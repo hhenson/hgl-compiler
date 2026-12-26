@@ -1,15 +1,18 @@
 //! One ordered image record. Borrow the body until all lengths are checked.
 //!
 //! A binding and sequence (two big-endian u64s, sequence starts at one)
-//! precede the tag. Status 0/1 and Begin 2/3 are fresh/stale. Begin 4/5
-//! reuses the held image. End is 6. Put 7 carries a total byte count, a
-//! key byte count, key and value. Remove 8 carries a key count and key.
-//! Counts are big-endian u32s.
+//! precede the tag. Status 0/1 and Begin 2/3 are fresh/stale. End 6 is
+//! empty, End 9 includes one final piece. Both name the Begin sequence
+//! and sealed revision (two u64s). Sequence coverage includes all markers.
+//! Put 7 carries a total byte count, key byte count, key and value.
+//! Remove 8 carries a key byte count and key. Counts are big-endian u32s.
+
+use std::rc::Rc;
 
 use super::Settings;
 use crate::Error;
 
-/// The two numbers identify both the stream and the exact preceding state.
+/// The ordered stream and position also identify the preceding state.
 pub(super) struct Header {
     /// Fresh for each new subscription.
     pub binding: u64,
@@ -17,48 +20,80 @@ pub(super) struct Header {
     pub number: u64,
 }
 
-/// A change replaces the whole value, including any missing fields.
-pub(super) enum Change<'a> {
+/// One whole value or a removal. The sender shares bytes and the receiver borrows them.
+pub(super) struct Piece<T> {
+    /// The affected key.
+    pub key: T,
+    /// None removes the key.
+    pub value: Option<T>,
+}
+
+/// A final piece and its End travel in one indivisible record.
+pub(super) enum Change<T> {
     Status(bool),
-    Begin { stale: bool, reuse: bool },
-    Put(&'a [u8], &'a [u8]),
-    Remove(std::rc::Rc<[u8]>),
-    End,
+    Begin(bool),
+    Piece(Piece<T>),
+    End {
+        begin: u64,
+        revision: u64,
+        last: Option<Piece<T>>,
+    },
 }
 
 impl Header {
-    /// Take the stream identity and position from the front.
-    pub fn read(bytes: &mut &[u8]) -> Result<Self, Error> {
-        Ok(Self {
-            binding: u64::from_be_bytes(take(bytes)?),
+    /// Discard retired bindings as soon as they are identifiable.
+    pub fn read(bytes: &mut &[u8], active: Option<u64>) -> Result<Option<Self>, Error> {
+        let binding = u64::from_be_bytes(take(bytes)?);
+        if Some(binding) != active {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            binding,
             number: u64::from_be_bytes(take(bytes)?),
-        })
+        }))
     }
 
     /// Write one previously admitted record.
-    pub fn encode(&self, change: Change<'_>) -> Vec<u8> {
+    pub fn encode(&self, change: Change<Rc<[u8]>>) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend(self.binding.to_be_bytes());
         out.extend(self.number.to_be_bytes());
         match change {
             Change::Status(stale) => out.push(u8::from(stale)),
-            Change::Begin { stale, reuse } => out.push(2 + u8::from(stale) + 2 * u8::from(reuse)),
-            Change::End => out.push(6),
-            Change::Put(key, value) => {
-                out.push(7);
-                // Admission already checked the combined length against a u32.
-                out.extend(((key.len() + value.len()) as u32).to_be_bytes());
-                out.extend((key.len() as u32).to_be_bytes());
-                out.extend_from_slice(key);
-                out.extend(value);
+            Change::Begin(stale) => out.push(2 + u8::from(stale)),
+            Change::End {
+                begin,
+                revision,
+                last,
+            } => {
+                // A cut before the last entry cannot turn into an empty End.
+                out.push(if last.is_some() { 9 } else { 6 });
+                out.extend(begin.to_be_bytes());
+                out.extend(revision.to_be_bytes());
+                if let Some(piece) = last {
+                    piece.write(&mut out);
+                }
             }
-            Change::Remove(key) => {
-                out.push(8);
-                out.extend((key.len() as u32).to_be_bytes());
-                out.extend_from_slice(&key);
-            }
+            Change::Piece(piece) => piece.write(&mut out),
         }
         out
+    }
+}
+
+impl Piece<Rc<[u8]>> {
+    fn write(self, out: &mut Vec<u8>) {
+        if let Some(value) = &self.value {
+            out.push(7);
+            // Admission already checked the combined length against a u32.
+            out.extend(((self.key.len() + value.len()) as u32).to_be_bytes());
+        } else {
+            out.push(8);
+        }
+        out.extend((self.key.len() as u32).to_be_bytes());
+        out.extend_from_slice(&self.key);
+        if let Some(value) = self.value {
+            out.extend_from_slice(&value);
+        }
     }
 }
 
@@ -68,38 +103,57 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
     Ok(*head)
 }
 
-impl<'a> Change<'a> {
+impl<'a> Piece<&'a [u8]> {
+    fn read(tag: u8, mut bytes: &'a [u8], settings: Settings) -> Result<Self, Error> {
+        if !matches!(tag, 7 | 8) {
+            return Err(Error::Malformed("image piece"));
+        }
+        let len = u32::from_be_bytes(take(&mut bytes)?) as usize;
+        settings.check_size(len)?;
+        let key = if tag == 7 {
+            u32::from_be_bytes(take(&mut bytes)?) as usize
+        } else {
+            len
+        };
+        if bytes.len() < len {
+            return Err(Error::Short);
+        }
+        if bytes.len() != len || key > len {
+            return Err(Error::Malformed("image entry"));
+        }
+        let (key, value) = bytes.split_at(key);
+        Ok(Self {
+            key,
+            value: (tag == 7).then_some(value),
+        })
+    }
+}
+
+impl<'a> Change<&'a [u8]> {
     /// Validate the complete body before applying any part of it.
     pub fn read(mut bytes: &'a [u8], settings: Settings) -> Result<Self, Error> {
         let [tag] = take(&mut bytes)?;
         match tag {
             0..=1 if bytes.is_empty() => Ok(Self::Status(tag == 1)),
-            2..=5 if bytes.is_empty() => Ok(Self::Begin {
-                stale: tag & 1 != 0,
-                reuse: tag >= 4,
-            }),
-            6 if bytes.is_empty() => Ok(Self::End),
-            7 | 8 => {
-                let len = u32::from_be_bytes(take(&mut bytes)?) as usize;
-                settings.check_size(len)?;
-                let key = if tag == 7 {
-                    u32::from_be_bytes(take(&mut bytes)?) as usize
+            2..=3 if bytes.is_empty() => Ok(Self::Begin(tag == 3)),
+            6 | 9 => {
+                let begin = u64::from_be_bytes(take(&mut bytes)?);
+                let revision = u64::from_be_bytes(take(&mut bytes)?);
+                let last = if tag == 9 {
+                    let [piece] = take(&mut bytes)?;
+                    Some(Piece::read(piece, bytes, settings)?)
+                } else if bytes.is_empty() {
+                    None
                 } else {
-                    len
+                    return Err(Error::Malformed("image end"));
                 };
-                if bytes.len() < len {
-                    return Err(Error::Short);
-                }
-                if bytes.len() != len || key > len {
-                    return Err(Error::Malformed("image entry"));
-                }
-                let (key, value) = bytes.split_at(key);
-                Ok(if tag == 7 {
-                    Self::Put(key, value)
-                } else {
-                    Self::Remove(key.into())
+                Ok(Self::End {
+                    begin,
+                    revision,
+                    last,
                 })
             }
+            7 | 8 => Ok(Self::Piece(Piece::read(tag, bytes, settings)?)),
             _ => Err(Error::Malformed("image marker")),
         }
     }

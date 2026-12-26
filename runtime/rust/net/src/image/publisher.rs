@@ -1,20 +1,23 @@
 //! The shared book and the independent position of each reader (#3533.1–2).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::rc::Rc;
 
-use super::message::{Change, Header};
+use super::message::{Change, Header, Piece};
 use super::{Book, Settings};
 use crate::{Error, Time};
 
 /// One dictionary and its bounded set of downstream readers.
 pub struct Publisher {
-    /// The latest complete source available downstream.
+    /// A relay publishes the raw book only after End.
     pub(super) book: Book,
     /// A relay without its first End cannot publish an empty book.
     pub(super) ready: bool,
+    /// A relay waits for upstream status or loss before its first report.
+    pub(super) known: bool,
     stale: bool,
+    revision: u64,
     settings: Settings,
     readers: BTreeMap<u64, Cursor>,
 }
@@ -26,7 +29,9 @@ impl Publisher {
         Self {
             book: Book::new(),
             ready: true,
+            known: true,
             stale: false,
+            revision: 0,
             settings,
             readers: BTreeMap::new(),
         }
@@ -58,10 +63,11 @@ impl Publisher {
     /// Replace a whole value or remove it with `None`.
     ///
     /// # Errors
-    /// An entry or the resulting dictionary would exceed its limit.
+    /// An entry or the dictionary would exceed its limit, or revisions ran out.
     pub fn change(&mut self, _now: Time, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
         self.settings
             .check_size(key.len().saturating_add(value.map_or(0, <[u8]>::len)))?;
+        let revision = self.next_revision()?;
         let key = if let Some(value) = value {
             self.settings.check_key(&self.book, key)?;
             let key: Rc<[u8]> = key.into();
@@ -72,14 +78,17 @@ impl Publisher {
         } else {
             return Ok(());
         };
+        self.revision = revision;
+        let value = self.book.get(&key);
         for cursor in self.readers.values_mut() {
-            cursor.changed(&key, value.is_some());
+            cursor.changed(&key, value);
         }
         Ok(())
     }
 
     /// Report loss immediately. Recovery starts a fresh image even if equal.
     pub fn set_stale(&mut self, now: Time, stale: bool) {
+        self.known = true;
         if self.stale == stale {
             return;
         }
@@ -96,18 +105,32 @@ impl Publisher {
     /// Start a new full load for each reader, abandoning any unfinished walk.
     pub fn reload(&mut self, _now: Time) {
         for cursor in self.readers.values_mut() {
-            cursor.restart(false);
+            cursor.restart();
         }
     }
 
-    /// A complete upstream image is now available (#3533.4).
-    pub(super) fn replace(&mut self, book: Book, stale: bool) {
-        self.ready = true;
-        self.book = book;
-        self.stale = stale;
-        for cursor in self.readers.values_mut() {
-            cursor.restart(true);
+    fn next_revision(&self) -> Result<u64, Error> {
+        self.revision
+            .checked_add(1)
+            .ok_or(Error::Unexpected("image revisions exhausted"))
+    }
+
+    /// Begin invalidates the raw book immediately (#3533.3, hgl_std#127/183185).
+    pub(super) fn begin(&mut self, now: Time, stale: bool) -> Result<(), Error> {
+        self.revision = self.next_revision()?;
+        self.book.clear();
+        self.ready = false;
+        self.reload(now);
+        if stale {
+            self.set_stale(now, true);
         }
+        Ok(())
+    }
+
+    /// Only a complete upstream image can start a downstream walk (#3533.4).
+    pub(super) fn finish(&mut self, stale: bool) {
+        self.ready = true;
+        self.stale = stale;
     }
 
     /// Take one marker or one immutable entry when this binding has room.
@@ -119,6 +142,9 @@ impl Publisher {
             .readers
             .get_mut(&binding)
             .ok_or(Error::Unexpected("image binding"))?;
+        if !self.known {
+            return Ok(None);
+        }
         let number = cursor
             .number
             .checked_add(1)
@@ -128,7 +154,13 @@ impl Publisher {
             cursor.status_due = false;
             Change::Status(stale)
         } else if self.ready {
-            let Some(change) = cursor.next(&self.book, self.stale) else {
+            let Some(change) = cursor.next(
+                &self.book,
+                self.stale,
+                number,
+                self.revision,
+                self.settings.keys,
+            ) else {
                 return Ok(None);
             };
             change
@@ -149,16 +181,65 @@ impl Publisher {
     pub fn tick(&mut self, _now: Time) {}
 }
 
+#[derive(Default)]
 enum Phase {
-    Begin(bool), // Can this reader reuse its previous complete book?
-    Walk(Option<Rc<[u8]>>),
-    CatchUp,
+    #[default]
+    Begin,
+    Walk {
+        begin: u64,
+        remaining: usize,
+        last: Option<Rc<[u8]>>,
+    },
+    Finish {
+        begin: u64,
+        revision: u64,
+        corrections: Pending,
+    },
     Live,
 }
 
-impl Default for Phase {
-    fn default() -> Self {
-        Self::Begin(false)
+/// A rewrite keeps its turn. A cancelled addition also gives up its turn,
+/// so churn cannot leave an unbounded queue of obsolete keys.
+#[derive(Default)]
+struct Pending {
+    entries: BTreeMap<Rc<[u8]>, Option<Rc<[u8]>>>,
+    turns: VecDeque<Rc<[u8]>>,
+}
+
+impl Pending {
+    fn record(&mut self, key: &Rc<[u8]>, value: Option<&Rc<[u8]>>, known: bool) {
+        if !known && value.is_none() {
+            if self.entries.remove(key).is_some() {
+                self.turns.retain(|k| k != key);
+            }
+        } else if self.entries.insert(key.clone(), value.cloned()).is_none() {
+            self.turns.push_back(key.clone());
+        }
+    }
+
+    fn take(&mut self, at: usize) -> Option<Piece<Rc<[u8]>>> {
+        let key = self.turns.remove(at)?;
+        let value = self.entries.remove(&key)?;
+        Some(Piece { key, value })
+    }
+
+    fn live(&mut self, sent: &mut BTreeSet<Rc<[u8]>>, limit: usize) -> Option<Piece<Rc<[u8]>>> {
+        // An addition can need a slot held by a retiring key. Let one
+        // removal go first, keeping the addition at the head of the queue.
+        let at = if sent.len() == limit && !sent.contains(self.turns.front()?) {
+            self.turns
+                .iter()
+                .position(|k| matches!(self.entries.get(k), Some(None)))?
+        } else {
+            0
+        };
+        let piece = self.take(at)?;
+        if piece.value.is_some() {
+            sent.insert(piece.key.clone());
+        } else {
+            sent.remove(&piece.key);
+        }
+        Some(piece)
     }
 }
 
@@ -167,93 +248,112 @@ struct Cursor {
     number: u64,
     status_due: bool,
     phase: Phase,
-    sent: Book,
-    // A reset during a difference load must use the last End, not a partial book.
-    base: Option<Book>,
-    puts: BTreeSet<Rc<[u8]>>,
-    removes: BTreeSet<Rc<[u8]>>,
+    // Membership after all fixed records, including any sealed corrections.
+    sent: BTreeSet<Rc<[u8]>>,
+    pending: Pending,
 }
 
 impl Cursor {
-    fn restart(&mut self, differences: bool) {
-        self.puts.clear();
-        self.removes.clear();
-        if let Some(base) = self.base.take() {
-            self.sent = base;
-            self.phase = Phase::Live;
-        }
-        let reuse = differences && matches!(self.phase, Phase::Live | Phase::Begin(true));
-        self.phase = Phase::Begin(reuse);
+    fn restart(&mut self) {
+        self.phase = Phase::Begin;
+        self.sent.clear();
+        self.pending = Pending::default();
     }
 
-    fn changed(&mut self, key: &Rc<[u8]>, present: bool) {
+    fn changed(&mut self, key: &Rc<[u8]>, value: Option<&Rc<[u8]>>) {
         match &self.phase {
-            Phase::Begin(_) | Phase::Walk(None) => return,
-            Phase::Walk(Some(last)) if key > last => return,
+            Phase::Begin | Phase::Walk { last: None, .. } => return,
+            Phase::Walk {
+                last: Some(last), ..
+            } if key > last => return,
             _ => {}
         }
-        if present {
-            self.removes.remove(key);
-            self.puts.insert(key.clone());
-        } else {
-            self.puts.remove(key);
-            // An addition that never left this process cancels completely.
-            if self.sent.contains_key(key) {
-                self.removes.insert(key.clone());
-            }
-        }
+        self.pending.record(key, value, self.sent.contains(key));
     }
 
-    fn begin(&mut self, book: &Book, reuse: bool) {
-        if reuse {
-            self.base = Some(self.sent.clone());
-            for key in self.sent.keys() {
-                if !book.contains_key(key) {
-                    self.removes.insert(key.clone());
-                }
+    fn next(
+        &mut self,
+        book: &Book,
+        stale: bool,
+        number: u64,
+        revision: u64,
+        limit: usize,
+    ) -> Option<Change<Rc<[u8]>>> {
+        match &mut self.phase {
+            Phase::Begin => {
+                self.phase = Phase::Walk {
+                    begin: number,
+                    remaining: book.len(),
+                    last: None,
+                };
+                return Some(Change::Begin(stale));
             }
-            for (key, value) in book {
-                if self.sent.get(key) != Some(value) {
-                    self.puts.insert(key.clone());
-                }
-            }
-            self.phase = Phase::CatchUp;
-        } else {
-            self.sent.clear();
-            self.phase = Phase::Walk(None);
+            Phase::Live => return self.pending.live(&mut self.sent, limit).map(Change::Piece),
+            _ => {}
         }
-    }
-
-    fn next<'a>(&mut self, book: &'a Book, stale: bool) -> Option<Change<'a>> {
-        if let Phase::Begin(reuse) = self.phase {
-            self.begin(book, reuse);
-            return Some(Change::Begin { stale, reuse });
-        }
-        // Retire old keys before sending new ones so even a full receiver fits.
-        if let Some(key) = self.removes.pop_first() {
-            self.sent.remove(&key);
-            return Some(Change::Remove(key));
-        }
-        if let Phase::Walk(last) = &mut self.phase {
+        let mut piece = None;
+        if let Phase::Walk {
+            begin,
+            remaining,
+            last,
+        } = &mut self.phase
+        {
             let lower = last.as_ref().map_or(Unbounded, Excluded);
-            if let Some((key, value)) = book.range::<Rc<[u8]>, _>((lower, Unbounded)).next() {
-                *last = Some(key.clone());
-                self.sent.insert(key.clone(), value.clone());
-                return Some(Change::Put(key, value));
+            let mut ahead = book.range::<Rc<[u8]>, _>((lower, Unbounded)).peekable();
+            if *remaining > 0
+                && let Some((key, value)) = ahead.next()
+            {
+                *remaining -= 1;
+                self.sent.insert(key.clone());
+                let current = Piece {
+                    key: key.clone(),
+                    value: Some(value.clone()),
+                };
+                if *remaining > 0 && ahead.peek().is_some() {
+                    *last = Some(key.clone());
+                    return Some(Change::Piece(current));
+                }
+                piece = Some(current);
             }
-            self.phase = Phase::CatchUp;
+
+            // #3533.2. Seal at this poll. An increasing tail cannot extend
+            // the walk. Include its values at the same cut as corrections.
+            for (key, value) in ahead {
+                self.pending.record(key, Some(value), false);
+            }
+            // Make space before applying additions to a full dictionary.
+            let entries = &self.pending.entries;
+            self.pending
+                .turns
+                .make_contiguous()
+                .sort_by_key(|k| matches!(entries.get(k), Some(Some(_))));
+            self.sent = book.keys().cloned().collect();
+            self.phase = Phase::Finish {
+                begin: *begin,
+                revision,
+                // Move the batch out, leaving an empty one for later writes.
+                corrections: std::mem::take(&mut self.pending),
+            };
         }
-        if let Some(key) = self.puts.pop_first() {
-            let (key, value) = book.get_key_value(&key)?;
-            self.sent.insert(key.clone(), value.clone());
-            return Some(Change::Put(key, value));
+        let Phase::Finish {
+            begin,
+            revision,
+            corrections,
+        } = &mut self.phase
+        else {
+            return None;
+        };
+        let last = piece.or_else(|| corrections.take(0));
+        if !corrections.turns.is_empty() {
+            return last.map(Change::Piece);
         }
-        if matches!(self.phase, Phase::CatchUp) {
-            self.base = None;
-            self.phase = Phase::Live;
-            return Some(Change::End);
-        }
-        None
+        let end = Change::End {
+            begin: *begin,
+            revision: *revision,
+            last,
+        };
+        self.phase = Phase::Live;
+        Some(end)
     }
 }
 
@@ -279,15 +379,16 @@ mod tests {
             source.change(now, &key, Some(&key)).unwrap();
             source.change(now, b"b", Some(&key)).unwrap();
             let c = &source.readers[&1];
-            assert_eq!(c.puts.len(), 2);
-            assert_eq!(c.removes.len(), 1);
-            assert!(c.puts.is_disjoint(&c.removes));
-            assert!(c.puts.iter().all(|k| source.book.contains_key(k)));
-            assert!(c.removes.iter().all(|k| c.sent.contains_key(k)));
+            assert_eq!(c.pending.entries.len(), 3);
+            assert_eq!(c.pending.turns.len(), 3);
+            for (key, value) in &c.pending.entries {
+                assert_eq!(value.as_ref(), source.book.get(key));
+                assert!(value.is_some() || c.sent.contains(key));
+            }
             source.change(now, &key, None).unwrap();
         }
         let c = &source.readers[&1];
-        assert_eq!(c.puts.len(), 1);
-        assert_eq!(c.removes.len(), 1);
+        assert_eq!(c.pending.entries.len(), 2);
+        assert_eq!(c.pending.turns.len(), 2);
     }
 }

@@ -1,26 +1,35 @@
-//! Receive one publisher and optionally serve its last complete image (#3533.3–5).
+//! Receive one publisher and optionally relay complete images (#3533.3–5).
 
-use super::message::{Change, Header};
+use std::rc::Rc;
+
+use super::message::{Change, Header, Piece};
 use super::{Book, Publisher, Settings};
 use crate::{Error, Time};
 
+/// One affected key. Equal replacements are visible as puts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// Read the new whole value from [`Reader::value`].
+    Put(Rc<[u8]>),
+    /// The key is no longer present.
+    Remove(Rc<[u8]>),
+}
+
 /// One checked step, visible before the owner supplies the next record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Publisher freshness, also reported before the first Begin. True means stale.
     Status(bool),
-    /// Invalidate raw output. The previous complete image is still readable.
+    /// The raw dictionary has been emptied. Each returning entry is new.
     Begin,
-    /// A whole value was supplied.
-    Put,
-    /// One key was removed.
-    Remove,
-    /// The staged book became the complete image.
-    End,
+    /// A single entry has changed.
+    Change(Edit),
+    /// The final edit, if any, and completion are visible together.
+    End(Option<Edit>),
 }
 
 struct Load {
-    staged: Book,
+    begin: u64,
     resets: u32,
     idle: Time,
     end: Time,
@@ -35,7 +44,7 @@ pub struct Reader {
     stale: bool,
     number: u64,
     needs_begin: bool,
-    incomplete: bool,
+    end_revision: Option<u64>,
     load: Option<Load>,
     cache: Publisher,
 }
@@ -46,6 +55,7 @@ impl Reader {
     pub fn new(settings: Settings) -> Self {
         let mut cache = Publisher::new(settings);
         cache.ready = false;
+        cache.known = false;
         Self {
             settings,
             binding: None,
@@ -53,7 +63,7 @@ impl Reader {
             stale: false,
             number: 0,
             needs_begin: true,
-            incomplete: true,
+            end_revision: None,
             load: None,
             cache,
         }
@@ -74,19 +84,26 @@ impl Reader {
     /// True until End, including after an interrupted load.
     #[must_use]
     pub fn initialising(&self) -> bool {
-        self.incomplete
+        !self.cache.ready
     }
 
-    /// The last complete image, held across loss and replaced only at End.
+    /// Raw value, empty at Begin and populated one record at a time.
+    #[must_use]
+    pub fn value(&self) -> &Book {
+        &self.cache.book
+    }
+
+    /// The current value only when complete. See [`LastComplete`] for a held view.
     #[must_use]
     pub fn complete(&self) -> Option<&Book> {
-        self.cache.ready.then_some(&self.cache.book)
+        self.cache.ready.then_some(self.value())
     }
 
-    /// The incomplete working image. A difference load starts from the held book.
+    /// The revision sealed by the last End on this binding. Live updates
+    /// follow that cut without changing the recorded revision.
     #[must_use]
-    pub fn partial(&self) -> Option<&Book> {
-        self.load.as_ref().map(|l| &l.staged)
+    pub fn end_revision(&self) -> Option<u64> {
+        self.end_revision
     }
 
     /// Accept a fresh upstream binding.
@@ -100,6 +117,7 @@ impl Reader {
         self.connected = true;
         self.binding = Some(binding);
         self.number = 0;
+        self.end_revision = None;
         Ok(())
     }
 
@@ -150,10 +168,9 @@ impl Reader {
     }
 
     fn accept(&mut self, now: Time, mut bytes: &[u8]) -> Result<Option<Event>, Error> {
-        let header = Header::read(&mut bytes)?;
-        if Some(header.binding) != self.binding {
+        let Some(header) = Header::read(&mut bytes, self.binding)? else {
             return Ok(None);
-        }
+        };
         if header.number == 0 {
             return Err(Error::Malformed("image sequence"));
         }
@@ -170,36 +187,38 @@ impl Reader {
         }
         let event = match change {
             Change::Status(stale) => {
+                self.cache.known = true;
                 if stale {
                     self.stale = true;
                     self.cache.set_stale(now, true);
                 }
                 Event::Status(stale)
             }
-            Change::Begin { stale, reuse } => {
-                self.begin(now, stale, reuse)?;
+            Change::Begin(stale) => {
+                self.begin(now, stale, header.number)?;
                 Event::Begin
             }
-            Change::Put(key, value) => {
-                self.change(now, key, Some(value))?;
-                Event::Put
-            }
-            Change::Remove(key) => {
-                self.change(now, &key, None)?;
-                Event::Remove
-            }
-            Change::End => {
+            Change::Piece(piece) => Event::Change(self.change(now, piece)?),
+            Change::End {
+                begin,
+                revision,
+                last,
+            } => {
                 let load = self.load.take().ok_or(Error::Unexpected("image end"))?;
-                self.cache.replace(load.staged, self.stale);
-                self.incomplete = false;
-                Event::End
+                if begin != load.begin || self.end_revision.is_some_and(|old| revision < old) {
+                    return Err(Error::Unexpected("image end"));
+                }
+                let edit = last.map(|piece| self.change(now, piece)).transpose()?;
+                self.end_revision = Some(revision);
+                self.cache.finish(self.stale);
+                Event::End(edit)
             }
         };
         self.number = header.number;
         Ok(Some(event))
     }
 
-    fn begin(&mut self, now: Time, stale: bool, reuse: bool) -> Result<(), Error> {
+    fn begin(&mut self, now: Time, stale: bool, begin: u64) -> Result<(), Error> {
         let mut idle = now.after(self.settings.idle);
         let mut end = now.after(self.settings.load);
         let mut resets = 0;
@@ -211,49 +230,34 @@ impl Reader {
             idle = load.idle;
             end = load.end;
         }
-        if reuse && self.needs_begin {
-            return Err(Error::Unexpected("new binding needs full image"));
-        }
-        let staged = if reuse {
-            self.complete()
-                .ok_or(Error::Unexpected("missing image base"))?
-                .clone()
-        } else {
-            Book::new()
-        };
-        self.incomplete = true;
+        self.cache.begin(now, stale)?;
         self.needs_begin = false;
         self.load = Some(Load {
-            staged,
+            begin,
             idle,
             end,
             resets,
         });
         self.stale = stale;
-        if stale || self.cache.ready {
-            self.cache.set_stale(now, true);
-        }
         Ok(())
     }
 
-    fn change(&mut self, now: Time, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
-        if let Some(load) = &mut self.load {
-            if let Some(value) = value {
-                self.settings.check_key(&load.staged, key)?;
-                load.staged.insert(key.into(), value.into());
-            } else if load.staged.remove(key).is_none() {
-                return Err(Error::Unexpected("missing image key"));
-            }
-            load.idle = now.after(self.settings.idle);
-            Ok(())
-        } else if !self.needs_begin {
-            if value.is_none() && !self.cache.book.contains_key(key) {
-                return Err(Error::Unexpected("missing image key"));
-            }
-            self.cache.change(now, key, value)
-        } else {
-            Err(Error::Unexpected("missing image begin"))
+    fn change(&mut self, now: Time, Piece { key, value }: Piece<&[u8]>) -> Result<Edit, Error> {
+        if self.needs_begin {
+            return Err(Error::Unexpected("missing image begin"));
         }
+        if value.is_none() && !self.cache.book.contains_key(key) {
+            return Err(Error::Unexpected("missing image key"));
+        }
+        self.cache.change(now, key, value)?;
+        if let Some(load) = &mut self.load {
+            load.idle = now.after(self.settings.idle);
+        }
+        Ok(if value.is_some() {
+            Edit::Put(key.into())
+        } else {
+            Edit::Remove(key.into())
+        })
     }
 
     /// Attach a downstream reader. With no complete image, it waits for one.
@@ -275,5 +279,21 @@ impl Reader {
     /// See [`Publisher::poll`].
     pub fn poll(&mut self, binding: u64) -> Result<Option<Vec<u8>>, Error> {
         self.cache.poll(binding)
+    }
+}
+
+/// Optional screen view (hgl_std#127, #3533.3). Observe after each event.
+/// The reader's flags still apply, including while this view holds old data.
+#[derive(Default)]
+pub struct LastComplete(Option<Book>);
+
+impl LastComplete {
+    /// Follow completed values and live changes. Across a reload, hold the
+    /// last complete dictionary. The copy shares all key and value bytes.
+    pub fn observe(&mut self, reader: &Reader) -> Option<&Book> {
+        if let Some(book) = reader.complete() {
+            self.0 = Some(book.clone());
+        }
+        self.0.as_ref()
     }
 }

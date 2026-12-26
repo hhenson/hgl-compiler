@@ -3,7 +3,7 @@
 //!
 //! The owner supplies canonical key bytes and whole replacement values from
 //! the agreed codec. Poll one binding only when it can take a message. A
-//! poll fixes one key or marker. Changes after that belong to a later poll.
+//! poll fixes at most one key and its marker. Later changes wait for another turn.
 //! Hold the returned bytes while sending them in blocks.
 //!
 //! Each binding has one ordered stream. Give a new connection a new, higher
@@ -11,26 +11,35 @@
 //! message numbers cover markers too, so End after a hole cannot commit.
 //! Report loss even when there is no next message to reveal a missing tail.
 //!
-//! The first load walks live keys. Behind the cursor, and later in steady
-//! state, remember only touched keys. A new key removed before its first
-//! send cancels. Replacing an existing key sends one whole value. End is
-//! chosen when both the walk and these corrections are exhausted in the
-//! same poll. This is the instant whose state the reader will have.
+//! #3533.1. Each touched key keeps its turn on rewrite. Removing an unsent
+//! addition cancels its turn. At capacity a removal may go first to make
+//! space for the next addition.
 //!
-//! A reader can itself publish. It holds the last complete book while the
-//! raw image starts over. A relay reload over an intact stream needs only
-//! Begin, differences from the reader's known base, and End. A new binding
-//! always needs a full image. Only a fresh Begin clears stale. While a
-//! replacement is incomplete the relay offers its previous book as stale.
-//! Without a complete book it sends status only. A gap, invalid record,
-//! reset limit or expired load retires just that binding. The owner then
-//! makes a new connection. Neither resets nor repeats extend a deadline.
+//! #3533.2. Walk at most the number of keys present at Begin. Sample live
+//! values ahead and collapse changes behind the last key. At exhaustion
+//! or the walk limit, seal the remaining suffix and corrections at that
+//! poll's revision. Drain these immutable records before End. Later writes
+//! collapse relative to the sealed membership and follow End. No sequence
+//! of edits can extend either phase indefinitely. Revisions count local
+//! book edits, including a relay's reset. The Begin sequence identifies
+//! each load on its binding.
 //!
-//! Bounds per binding are one sent book and pending keys from its union
-//! with the current book. During a difference load the sender also retains
-//! the last complete base for a restart. The receiver holds at most two
-//! books. Each has at most `keys` entries of at most `entry_bytes` bytes
-//! apiece. A single record adds at most 25 bytes of overhead.
+//! #3533.3–4, hgl_std#127/183185 and /183119. Begin empties the raw value.
+//! A fresh Begin also clears stale. A relay serves its complete book stale
+//! after loss. Once a new Begin arrives it waits for upstream End before
+//! restarting every downstream reader with the entire book. Only the
+//! optional [`LastComplete`] view holds old entries across Begin.
+//!
+//! A gap, invalid record, reset limit or expired load retires just that
+//! binding. Neither resets nor repeats extend a deadline.
+//!
+//! Each book holds at most `keys` entries of at most `entry_bytes` bytes.
+//! A cursor holds one membership set and a pending change per touched key
+//! in the union of that set and the current book. While finishing it also
+//! holds at most `keys` sealed removals and `keys` sealed values. Each poll
+//! emits at most one record of at most 42 + `entry_bytes` bytes. End
+//! includes the last piece, if present, in the same record (#3533.3).
+//! An empty book or a vanished unsent suffix can leave only End to send.
 
 mod message;
 mod publisher;
@@ -42,7 +51,7 @@ use std::time::Duration;
 
 use crate::Error;
 pub use publisher::Publisher;
-pub use reader::{Event, Reader};
+pub use reader::{Edit, Event, LastComplete, Reader};
 
 /// An ordered dictionary of immutable bytes. Cloning a book shares payloads.
 pub type Book = BTreeMap<Rc<[u8]>, Rc<[u8]>>;

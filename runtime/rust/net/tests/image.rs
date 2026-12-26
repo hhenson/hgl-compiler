@@ -1,10 +1,18 @@
 //! Virtual-time image protocol examples and adversarial histories (#3533).
-use hgl_net::image::{Event, Publisher, Reader, Settings};
+use hgl_net::image::{Edit, Event, LastComplete, Publisher, Reader, Settings};
 use hgl_net::{Error, Time};
 use std::time::Duration;
 
 const NOW: Time = Time(Duration::ZERO);
-
+fn put(key: u8) -> Event {
+    Event::Change(Edit::Put(vec![key].into()))
+}
+fn removed(key: u8) -> Event {
+    Event::Change(Edit::Remove(vec![key].into()))
+}
+fn final_put(key: u8) -> Event {
+    Event::End(Some(Edit::Put(vec![key].into())))
+}
 fn pair(settings: Settings) -> (Publisher, Reader) {
     let mut source = Publisher::new(settings);
     let mut reader = Reader::new(settings);
@@ -57,7 +65,7 @@ fn stalled_reader_gets_only_the_net_changes() {
     set(&mut source, 2, 21);
     assert_eq!(
         drain(|| source.poll(1).unwrap(), &mut reader),
-        [Event::Put, Event::Put]
+        [put(1), put(2)]
     );
     check(&reader, &[(1, 12), (2, 21)]);
 }
@@ -70,26 +78,26 @@ fn paused_walk_reads_ahead_and_repairs_behind_before_end() {
     set(&mut source, 3, 30);
     assert_eq!(step(&mut source, &mut reader), Event::Status(false));
     assert_eq!(step(&mut source, &mut reader), Event::Begin);
-    assert_eq!(step(&mut source, &mut reader), Event::Put);
+    assert_eq!(step(&mut source, &mut reader), put(1));
     set(&mut source, 1, 11);
     set(&mut source, 0, 9);
     set(&mut source, 3, 31);
-    assert_eq!(step(&mut source, &mut reader), Event::Put);
-    let partial = reader.partial().unwrap();
+    assert_eq!(step(&mut source, &mut reader), put(3));
+    let partial = reader.value();
     assert_eq!(&*partial[&[1][..]], &[10]);
     assert_eq!(&*partial[&[3][..]], &[31]);
     assert!(reader.initialising());
     assert!(reader.complete().is_none());
     assert_eq!(
         drain(|| source.poll(1).unwrap(), &mut reader),
-        [Event::Put, Event::Put, Event::End]
+        [put(1), final_put(0)]
     );
     check(&reader, &[(0, 9), (1, 11), (3, 31)]);
 }
 
 // #3533.3–4
 #[test]
-fn relay_holds_stale_and_reloads_by_difference() {
+fn relay_restarts_every_reader_with_all_equal_entries() {
     let (mut source, mut relay) = pair(Settings::default());
     set(&mut source, 1, 10);
     set(&mut source, 2, 20);
@@ -114,19 +122,18 @@ fn relay_holds_stale_and_reloads_by_difference() {
     }
     relay.connect(NOW, 4).unwrap();
     source.subscribe(NOW, 4).unwrap();
-    remove(&mut source, 2);
-    set(&mut source, 3, 30);
     drain(|| source.poll(4).unwrap(), &mut relay);
     for (id, client) in [2, 3].into_iter().zip(&mut clients) {
         let begin = relay.poll(id).unwrap().unwrap();
         assert_eq!(client.receive(NOW, &begin), Ok(Some(Event::Begin)));
         assert!(!client.stale() && client.initialising());
-        check(client, &[(1, 10), (2, 20)]);
+        assert!(client.value().is_empty());
+        assert!(client.complete().is_none());
         assert_eq!(
             drain(|| relay.poll(id).unwrap(), client),
-            [Event::Remove, Event::Put, Event::End]
+            [put(1), final_put(2)]
         );
-        check(client, &[(1, 10), (3, 30)]);
+        check(client, &[(1, 10), (2, 20)]);
     }
 }
 
@@ -138,13 +145,14 @@ fn resets_start_clean_then_report_the_limit() {
         ..Settings::default()
     });
     set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
     for _ in 0..3 {
         step(&mut source, &mut reader);
     }
-    assert_eq!(reader.partial().unwrap().len(), 1);
+    assert_eq!(reader.value().len(), 1);
     source.reload(NOW);
     assert_eq!(step(&mut source, &mut reader), Event::Begin);
-    assert!(reader.partial().unwrap().is_empty());
+    assert!(reader.value().is_empty());
     source.reload(NOW);
     let reset = source.poll(1).unwrap().unwrap();
     assert_eq!(
@@ -156,7 +164,7 @@ fn resets_start_clean_then_report_the_limit() {
 
 // #3533.3 and hgl_std#127. Freshness is independent of connectivity and End.
 #[test]
-fn freshness_and_the_complete_book_change_at_different_markers() {
+fn begin_clears_the_raw_value_and_only_the_optional_view_holds_it() {
     let mut reader = Reader::new(Settings::default());
     assert!(!reader.connected() && !reader.stale() && reader.initialising());
     reader.connect(NOW, 1).unwrap();
@@ -171,13 +179,18 @@ fn freshness_and_the_complete_book_change_at_different_markers() {
     drain(|| source.poll(1).unwrap(), &mut reader);
     assert!(!reader.initialising() && reader.stale());
     check(&reader, &[(1, 1)]);
+    let mut view = LastComplete::default();
+    let held = view.observe(&reader).unwrap().clone();
     source.set_stale(NOW, false);
     remove(&mut source, 1);
     assert_eq!(step(&mut source, &mut reader), Event::Begin);
     assert!(!reader.stale() && reader.initialising());
-    check(&reader, &[(1, 1)]);
-    assert_eq!(step(&mut source, &mut reader), Event::End);
+    assert!(reader.value().is_empty());
+    assert!(reader.complete().is_none());
+    assert_eq!(view.observe(&reader), Some(&held));
+    assert_eq!(step(&mut source, &mut reader), Event::End(None));
     check(&reader, &[]);
+    assert!(view.observe(&reader).unwrap().is_empty());
     reader.lost(NOW);
     assert!(!reader.connected() && reader.stale() && !reader.initialising());
     assert!(reader.connect(NOW, 1).is_err());
@@ -190,9 +203,9 @@ fn freshness_and_the_complete_book_change_at_different_markers() {
     assert!(!reader.stale());
 }
 
-// #3533.4–5. Interrupt the relay while it is correcting a previous image.
+// #3533.4–5. Never finish an abandoned source or mix two loads.
 #[test]
-fn interrupted_relay_difference_restarts_from_the_held_book() {
+fn interrupted_relay_walk_restarts_from_empty_after_upstream_end() {
     let (mut source, mut relay) = pair(Settings::default());
     let mut client = Reader::new(Settings::default());
     relay.subscribe(NOW, 2).unwrap();
@@ -200,25 +213,31 @@ fn interrupted_relay_difference_restarts_from_the_held_book() {
     set(&mut source, 1, 1);
     set(&mut source, 2, 2);
     drain(|| source.poll(1).unwrap(), &mut relay);
-    drain(|| relay.poll(2).unwrap(), &mut client);
-
-    source.reload(NOW);
-    remove(&mut source, 1);
-    drain(|| source.poll(1).unwrap(), &mut relay);
-    for expected in [Event::Status(true), Event::Begin, Event::Remove] {
+    for expected in [Event::Status(false), Event::Begin, put(1)] {
         let record = relay.poll(2).unwrap().unwrap();
         assert_eq!(client.receive(NOW, &record), Ok(Some(expected)));
     }
-    check(&client, &[(1, 1), (2, 2)]);
+    assert_eq!(client.value().len(), 1);
     source.reload(NOW);
-    set(&mut source, 1, 1);
+    remove(&mut source, 1);
     set(&mut source, 3, 3);
+    assert_eq!(step(&mut source, &mut relay), Event::Begin);
+    assert!(relay.value().is_empty());
+    assert_eq!(step(&mut source, &mut relay), put(2));
+    assert!(relay.poll(2).unwrap().is_none());
     drain(|| source.poll(1).unwrap(), &mut relay);
+    let begin = relay.poll(2).unwrap().unwrap();
+    assert_eq!(client.receive(NOW, &begin), Ok(Some(Event::Begin)));
+    assert!(client.value().is_empty());
     assert_eq!(
         drain(|| relay.poll(2).unwrap(), &mut client),
-        [Event::Status(true), Event::Begin, Event::Put, Event::End]
+        [put(2), final_put(3)]
     );
-    check(&client, &[(1, 1), (2, 2), (3, 3)]);
+    check(&client, &[(2, 2), (3, 3)]);
+    set(&mut source, 2, 4);
+    drain(|| source.poll(1).unwrap(), &mut relay);
+    assert_eq!(drain(|| relay.poll(2).unwrap(), &mut client), [put(2)]);
+    check(&client, &[(2, 4), (3, 3)]);
 }
 
 fn at(seconds: u64) -> Time {
@@ -233,6 +252,7 @@ fn only_new_pieces_refresh_idle_and_nothing_moves_the_total_deadline() {
         ..Settings::default()
     });
     set(&mut source, 1, 1);
+    set(&mut source, 2, 2);
     step(&mut source, &mut reader);
     let begin = source.poll(1).unwrap().unwrap();
     reader.receive(NOW, &begin).unwrap();
@@ -252,7 +272,8 @@ fn only_new_pieces_refresh_idle_and_nothing_moves_the_total_deadline() {
         Err(Error::Unexpected("image timeout"))
     );
     assert!(reader.stale() && reader.initialising() && !reader.connected());
-    assert!(reader.deadline().is_none() && reader.partial().is_none());
+    assert!(reader.deadline().is_none() && reader.complete().is_none());
+    assert_eq!(reader.value().len(), 1);
     reader.connect(at(8), 2).unwrap();
     source.subscribe(at(8), 2).unwrap();
     for _ in 0..2 {
@@ -264,7 +285,7 @@ fn only_new_pieces_refresh_idle_and_nothing_moves_the_total_deadline() {
     assert!(reader.tick(at(13)).is_err());
 }
 
-// #3533.1–3. Use the smallest full book, with a replacement during the walk.
+// #3533.1–3. Replace the only entry of the smallest full book.
 #[test]
 fn limits_apply_before_allocation_and_removals_make_space() {
     let settings = Settings {
@@ -285,7 +306,7 @@ fn limits_apply_before_allocation_and_removals_make_space() {
     set(&mut source, 2, 2);
     assert_eq!(
         drain(|| source.poll(1).unwrap(), &mut reader),
-        [Event::Remove, Event::Put, Event::End]
+        [removed(1), put(2)]
     );
     check(&reader, &[(2, 2)]);
     source.unsubscribe(NOW, 1);
@@ -297,7 +318,7 @@ fn limits_apply_before_allocation_and_removals_make_space() {
     step(&mut source, &mut reader);
     step(&mut source, &mut reader);
     let mut put = source.poll(1).unwrap().unwrap();
-    put[17..21].copy_from_slice(&u32::MAX.to_be_bytes());
+    put[34..38].copy_from_slice(&u32::MAX.to_be_bytes());
     assert_eq!(
         reader.receive(NOW, &put),
         Err(Error::TooLong {
@@ -324,26 +345,28 @@ fn limits_apply_before_allocation_and_removals_make_space() {
 }
 
 // #3533.1–2. Each poll is a possible pause. Compare against an independent
-// three-slot book at the instant End leaves the publisher, and after quiescence.
+// three-slot book at the revision named by End and after quiescence.
 fn history(order: &[u8]) -> Vec<Vec<u8>> {
     let (mut source, mut reader) = pair(Settings::default());
     let mut model = [Some(10), None, Some(30)];
     set(&mut source, 1, 10);
     set(&mut source, 3, 30);
     let mut records = Vec::new();
-    let mut send = |source: &mut Publisher, model: &[Option<u8>]| {
+    let mut states = vec![model]; // starts at revision two
+    let mut send = |source: &mut Publisher, states: &[[Option<u8>; 3]]| {
         let Some(bytes) = source.poll(1).unwrap() else {
             return false;
         };
         let event = reader.receive(NOW, &bytes).unwrap().unwrap();
         records.push(bytes);
-        if event == Event::End {
-            check(&reader, &entries(model));
+        if matches!(event, Event::End(_)) {
+            let revision = reader.end_revision().unwrap() as usize;
+            check(&reader, &entries(&states[revision - 2]));
         }
         true
     };
     for _ in 0..3 {
-        assert!(send(&mut source, &model));
+        assert!(send(&mut source, &states));
     }
     for op in order {
         match op {
@@ -364,16 +387,19 @@ fn history(order: &[u8]) -> Vec<Vec<u8>> {
                 model[2] = None;
             }
             4 => {
-                send(&mut source, &model);
+                send(&mut source, &states);
             }
             _ => {
                 for _ in 0..2 {
-                    send(&mut source, &model);
+                    send(&mut source, &states);
                 }
             }
         }
+        if *op < 4 {
+            states.push(model);
+        }
     }
-    while send(&mut source, &model) {}
+    while send(&mut source, &states) {}
     check(&reader, &entries(&model));
     records
 }
@@ -402,10 +428,11 @@ fn faults(records: &[Vec<u8>]) {
     for (i, record) in records.iter().enumerate() {
         for cut in 0..record.len() {
             let mut reader = replay(&records[..i]);
-            let before = reader.complete().cloned();
+            let before = (reader.value().clone(), reader.initialising());
             assert!(reader.receive(NOW, &record[..cut]).is_err());
             assert!(reader.stale() && !reader.connected());
-            assert_eq!(reader.complete(), before.as_ref());
+            assert_eq!(reader.value(), &before.0);
+            assert_eq!(reader.initialising(), before.1);
             assert_eq!(reader.receive(NOW, record), Ok(None));
         }
         let mut repeated = replay(&records[..=i]);
@@ -414,12 +441,13 @@ fn faults(records: &[Vec<u8>]) {
             assert!(repeated.receive(NOW, bytes).unwrap().is_some());
         }
         assert_eq!(repeated.receive(NOW, record), Ok(None));
-        assert_eq!(repeated.complete(), expected.complete());
+        assert_eq!(repeated.value(), expected.value());
+        assert_eq!(repeated.end_revision(), expected.end_revision());
         assert_eq!(repeated.stale(), expected.stale());
         assert_eq!(repeated.initialising(), expected.initialising());
 
         let mut lost = replay(&records[..i]);
-        let before = lost.complete().cloned();
+        let before = (lost.value().clone(), lost.initialising());
         if let Some(after) = records.get(i + 1) {
             assert_eq!(
                 lost.receive(NOW, after),
@@ -430,7 +458,8 @@ fn faults(records: &[Vec<u8>]) {
         }
         assert!(lost.stale() && !lost.connected());
         assert_eq!(lost.receive(NOW, record), Ok(None));
-        assert_eq!(lost.complete(), before.as_ref());
+        assert_eq!(lost.value(), &before.0);
+        assert_eq!(lost.initialising(), before.1);
         lost.connect(NOW, 2).unwrap();
         assert_eq!(lost.receive(NOW, record), Ok(None));
         let mut fresh = Publisher::new(Settings::default());
@@ -459,7 +488,7 @@ fn every_order_and_every_record_cut_lost_repeated_or_late() {
     permute(&mut [0, 1, 2, 3, 4, 5], 0);
 }
 
-// #3533.3–5. Exercise the additional stale, cached and reuse markers too.
+// #3533.3–5. Exercise stale joins and repeated full resets too.
 #[test]
 fn relay_markers_cut_lost_repeated_or_late() {
     let (mut source, mut relay) = pair(Settings::default());
@@ -499,7 +528,7 @@ fn bad_shapes_and_impossible_markers_retire_only_this_binding() {
     let begin = source.poll(1).unwrap().unwrap();
     let put = source.poll(1).unwrap().unwrap();
     let mut bad_key = put.clone();
-    bad_key[21..25].copy_from_slice(&u32::MAX.to_be_bytes());
+    bad_key[38..42].copy_from_slice(&u32::MAX.to_be_bytes());
     let mut trailing = put.clone();
     trailing.push(0);
     for malformed in [bad_key, trailing] {
@@ -511,8 +540,8 @@ fn bad_shapes_and_impossible_markers_retire_only_this_binding() {
         assert!(!reader.connected() && reader.stale() && reader.complete().is_none());
     }
 
-    for tag in [4, 6, 255] {
-        // reuse without a base, End without Begin, unknown
+    for tag in [4, 5, 6, 255] {
+        // reserved, truncated End, unknown
         let mut reader = replay(std::slice::from_ref(&status));
         let mut marker = begin.clone();
         marker[16] = tag;
@@ -529,6 +558,7 @@ fn joining_before_first_end_and_during_loss_never_exposes_a_partial_cache() {
     first.connect(NOW, 2).unwrap();
     relay.subscribe(NOW, 2).unwrap();
     set(&mut source, 1, 1);
+    set(&mut source, 2, 2);
     for _ in 0..3 {
         step(&mut source, &mut relay);
     }
@@ -548,8 +578,227 @@ fn joining_before_first_end_and_during_loss_never_exposes_a_partial_cache() {
     relay.subscribe(NOW, 4).unwrap();
     assert_eq!(
         drain(|| relay.poll(4).unwrap(), &mut late),
-        [Event::Status(true), Event::Begin, Event::Put, Event::End]
+        [Event::Status(true), Event::Begin, final_put(2)]
     );
     check(&late, &[(2, 2)]);
     assert!(late.connected() && late.stale() && !late.initialising());
+}
+
+// #3533.2. Write behind the cursor between every pair of polls.
+#[test]
+fn continuous_writes_cannot_postpone_end_or_change_its_revision() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+    for (i, expected) in [Event::Begin, put(1), put(2), final_put(1)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(step(&mut source, &mut reader), expected);
+        set(&mut source, 1, 11 + i as u8);
+        set(&mut source, 2, 21 + i as u8);
+    }
+    assert_eq!(reader.end_revision(), Some(6));
+    check(&reader, &[(1, 12), (2, 22)]);
+    assert_eq!(
+        drain(|| source.poll(1).unwrap(), &mut reader),
+        [put(1), put(2)]
+    );
+    check(&reader, &[(1, 14), (2, 24)]);
+}
+
+// #3533.2. The increasing tail is unbounded in time, even with two keys.
+#[test]
+fn replacing_the_tail_cannot_extend_the_walk() {
+    let (mut source, mut reader) = pair(Settings {
+        keys: 2,
+        ..Settings::default()
+    });
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    for (i, event) in [put(1), put(2), removed(1), final_put(3)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(step(&mut source, &mut reader), event);
+        let key = i as u8 + 1;
+        remove(&mut source, key);
+        set(&mut source, key + 2, (key + 2) * 10);
+    }
+    check(&reader, &[(2, 20), (3, 30)]);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    check(&reader, &[(5, 50), (6, 60)]);
+}
+
+// #3533.1. A replacement at the old value is still a change of that key.
+#[test]
+fn equal_readds_are_keyed_and_a_busy_key_cannot_starve_another() {
+    let (mut source, mut reader) = pair(Settings {
+        keys: 2,
+        ..Settings::default()
+    });
+    set(&mut source, 1, 10);
+    set(&mut source, 2, 20);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    for key in [2, 1] {
+        remove(&mut source, key);
+        set(&mut source, key, key * 10);
+        assert_eq!(step(&mut source, &mut reader), put(key));
+        assert!(source.poll(1).unwrap().is_none());
+    }
+    set(&mut source, 1, 11);
+    set(&mut source, 2, 21);
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    set(&mut source, 1, 12);
+    assert_eq!(step(&mut source, &mut reader), put(2));
+    check(&reader, &[(1, 11), (2, 21)]);
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    remove(&mut source, 2);
+    set(&mut source, 3, 30);
+    // Swap which key retires while the book stays full. The addition
+    // now precedes the removal that will make room for it.
+    remove(&mut source, 1);
+    set(&mut source, 2, 21);
+    assert_eq!(
+        drain(|| source.poll(1).unwrap(), &mut reader),
+        [put(2), removed(1), put(3)]
+    );
+    check(&reader, &[(2, 21), (3, 30)]);
+}
+
+// #3533.3. Loss and expiry leave the visible prefix intact until Begin.
+#[test]
+fn mid_reload_loss_and_expiry_keep_the_partial_raw_value_stale() {
+    for timeout in [false, true] {
+        let (mut source, mut reader) = pair(Settings::default());
+        set(&mut source, 9, 90);
+        drain(|| source.poll(1).unwrap(), &mut reader);
+        let mut held = LastComplete::default();
+        let old = held.observe(&reader).unwrap().clone();
+        remove(&mut source, 9);
+        set(&mut source, 1, 10);
+        set(&mut source, 2, 20);
+        source.reload(NOW);
+        assert_eq!(step(&mut source, &mut reader), Event::Begin);
+        assert_eq!(step(&mut source, &mut reader), put(1));
+        let partial = reader.value().clone();
+        assert_eq!(partial.len(), 1);
+        assert_eq!(&*partial[&[1][..]], &[10]);
+        if timeout {
+            assert!(reader.tick(at(5)).is_err());
+        } else {
+            reader.lost(at(5));
+        }
+        assert!(!reader.connected() && reader.initialising() && reader.stale());
+        assert_eq!(reader.value(), &partial);
+        assert_eq!(held.observe(&reader), Some(&old));
+        assert_eq!(
+            reader.receive(at(5), &source.poll(1).unwrap().unwrap()),
+            Ok(None)
+        );
+        source.subscribe(at(5), 2).unwrap();
+        reader.connect(at(5), 2).unwrap();
+        reader
+            .receive(at(5), &source.poll(2).unwrap().unwrap())
+            .unwrap();
+        assert_eq!(reader.value(), &partial);
+        assert_eq!(
+            reader.receive(at(5), &source.poll(2).unwrap().unwrap()),
+            Ok(Some(Event::Begin))
+        );
+        assert!(reader.value().is_empty() && !reader.stale());
+    }
+}
+
+// #3533.3. A checked End and its edit are one transition for the reader.
+#[test]
+fn one_key_and_a_final_removal_commit_with_end() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 10);
+    step(&mut source, &mut reader);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert!(reader.initialising() && reader.value().is_empty());
+    assert_eq!(step(&mut source, &mut reader), final_put(1));
+    assert!(!reader.initialising());
+    check(&reader, &[(1, 10)]);
+    source.reload(NOW);
+    set(&mut source, 2, 20);
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    remove(&mut source, 1);
+    assert_eq!(step(&mut source, &mut reader), put(2));
+    assert!(reader.initialising() && reader.value().len() == 2);
+    assert_eq!(
+        step(&mut source, &mut reader),
+        Event::End(Some(Edit::Remove(vec![1].into())))
+    );
+    assert!(!reader.initialising());
+    check(&reader, &[(2, 20)]);
+}
+
+// #3533.4. A relay knows upstream freshness only after status or loss.
+#[test]
+fn cold_relay_waits_for_freshness_or_loss() {
+    for loss in [true, false] {
+        let mut relay = Reader::new(Settings::default());
+        let mut client = Reader::new(Settings::default());
+        relay.subscribe(NOW, 2).unwrap();
+        client.connect(NOW, 2).unwrap();
+        assert!(relay.poll(2).unwrap().is_none());
+        relay.connect(NOW, 1).unwrap();
+        assert!(relay.poll(2).unwrap().is_none());
+        if loss {
+            relay.lost(NOW);
+        } else {
+            let mut source = Publisher::new(Settings::default());
+            source.set_stale(NOW, true);
+            source.subscribe(NOW, 1).unwrap();
+            assert_eq!(step(&mut source, &mut relay), Event::Status(true));
+        }
+        assert_eq!(
+            drain(|| relay.poll(2).unwrap(), &mut client),
+            [Event::Status(true)]
+        );
+        assert!(client.stale() && client.initialising());
+    }
+}
+
+// #3533.3. A retired binding is identifiable before its sequence arrives.
+#[test]
+fn identifiable_retired_prefixes_do_not_break_the_new_binding() {
+    let (mut source, mut reader) = pair(Settings::default());
+    let retired = source.poll(1).unwrap().unwrap();
+    reader.lost(NOW);
+    source.subscribe(NOW, 2).unwrap();
+    reader.connect(NOW, 2).unwrap();
+    for cut in 8..=retired.len() {
+        assert_eq!(reader.receive(NOW, &retired[..cut]), Ok(None));
+    }
+    assert_eq!(
+        drain(|| source.poll(2).unwrap(), &mut reader),
+        [Event::Status(false), Event::Begin, Event::End(None)]
+    );
+    assert!(reader.connected() && !reader.stale());
+}
+
+// #3533.2–3. Reject another load's End before committing the final key.
+#[test]
+fn a_wrong_begin_or_regressing_revision_cannot_commit_the_last_piece() {
+    for offset in [17, 25] {
+        let (mut source, mut reader) = pair(Settings::default());
+        set(&mut source, 1, 10);
+        drain(|| source.poll(1).unwrap(), &mut reader);
+        source.reload(NOW);
+        assert_eq!(step(&mut source, &mut reader), Event::Begin);
+        let mut end = source.poll(1).unwrap().unwrap();
+        end[offset..offset + 8].fill(0);
+        assert_eq!(
+            reader.receive(NOW, &end),
+            Err(Error::Unexpected("image end"))
+        );
+        assert!(reader.initialising() && reader.stale() && reader.value().is_empty());
+    }
 }
