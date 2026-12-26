@@ -411,6 +411,15 @@ struct listed<A, std::tuple<P...>> : std::bool_constant<(std::is_same_v<A, P> ||
 template <class S, class A>
 concept inherits = detail::listed<A, typename parents<std::remove_cvref_t<S>>::type>::value;
 
+namespace detail {
+/// True where `S` widens to the abstract struct `T`: either a concrete struct
+/// that inherits from `T` (`inherits`), or a sub-abstract struct whose
+/// conversion operator produces `T` (TYPE-3).
+template <class S, class T, class U = std::remove_cvref_t<S>>
+concept widens_to = !std::same_as<U, T> &&
+                    (inherits<U, T> || (requires { typename U::of_; } && std::is_convertible_v<const U&, T>));
+} // namespace detail
+
 /// A value of `T` held where C++ cannot hold it directly: the field of a
 /// struct that holds itself through a nullable (TYPE-6: "A recursive
 /// optional field whose terminating default is null"), whose payload the
@@ -421,7 +430,9 @@ concept inherits = detail::listed<A, typename parents<std::remove_cvref_t<S>>::t
 /// field of one names an incomplete `T`.
 /// One is given where a nullable of an abstract struct that `T` inherits
 /// from is expected (TYPE-3, TYPE-14), or of the delta of an atomic that
-/// holds either (TYPE-16), which is null where this one is.
+/// holds either (TYPE-16), which is null where this one is; and a self-holding
+/// abstract parent's `recursive<T>` accepts a subtype `S`, `recursive<S>`, or
+/// `std::optional<S>` directly.
 template <class T>
 class recursive {
   public:
@@ -431,6 +442,37 @@ class recursive {
     recursive() = default;
     recursive(std::nullopt_t) {}
     recursive(T value) : value_(std::make_unique<T>(std::move(value))) {}
+
+    /// Widens a concrete or sub-abstract struct `S` directly to `recursive<T>`
+    /// without chained user-defined conversions (TYPE-3, TYPE-6, TYPE-14).
+    template <class S>
+        requires detail::widens_to<S, T>
+    recursive(S&& value) : value_(std::make_unique<T>(static_cast<T>(std::forward<S>(value)))) {}
+
+    /// Widens a recursive nullable `S?` of a subtype `S` to `T?`, preserving
+    /// null (TYPE-3, TYPE-6, TYPE-14).
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    recursive(const recursive<S>& other)
+        : value_(other.has_value() ? std::make_unique<T>(static_cast<T>(*other)) : nullptr) {}
+
+    template <class S>
+        requires detail::widens_to<S, T>
+    recursive(recursive<S>&& other)
+        : value_(other.has_value() ? std::make_unique<T>(static_cast<T>(std::move(*other))) : nullptr) {}
+
+    /// Widens a non-recursive nullable `S?` (`std::optional<S>`) of a subtype
+    /// `S` to a self-holding abstract parent `T?`, preserving null (TYPE-3,
+    /// TYPE-6, TYPE-14).
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    recursive(const std::optional<S>& other)
+        : value_(other.has_value() ? std::make_unique<T>(static_cast<T>(*other)) : nullptr) {}
+
+    template <class S>
+        requires detail::widens_to<S, T>
+    recursive(std::optional<S>&& other)
+        : value_(other.has_value() ? std::make_unique<T>(static_cast<T>(std::move(*other))) : nullptr) {}
 
     recursive(const recursive& other)
         : value_(other.value_ ? std::make_unique<T>(*other.value_) : nullptr) {}
@@ -445,7 +487,7 @@ class recursive {
     recursive& operator=(recursive&&) noexcept = default;
 
     template <class A>
-        requires inherits<T, A>
+        requires detail::widens_to<const T&, A>
     operator std::optional<A>() const {
         return value_ ? std::optional<A>(A(*value_)) : std::nullopt;
     }

@@ -972,7 +972,8 @@ pub(super) fn property_type(field: &Type) -> Type {
 }
 
 /// True where the struct `of` holds itself (TYPE-6): a field of it, or
-/// of a struct it holds, at any depth, names it.
+/// of a struct it holds, at any depth, names it; an abstract struct holds
+/// every struct that inherits from it.
 fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
     let mut seen = BTreeSet::new();
     let mut next: Vec<(usize, usize)> = vec![of];
@@ -987,6 +988,34 @@ fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
                 }
                 if seen.insert(named) {
                     next.push(named);
+                }
+            }
+        }
+        // TYPE-6: "A field whose type is an abstract struct holds every
+        // struct that inherits from it."
+        for (module, module_of) in program.modules.iter().enumerate() {
+            for (declaration, detail) in module_of.details.iter().enumerate() {
+                let Detail::Struct(child) = detail else {
+                    continue;
+                };
+                if child.parents.iter().any(|parent| {
+                    matches!(
+                        parent,
+                        Type::Named {
+                            module: parent_module,
+                            declaration: parent_declaration,
+                            kind: NamedKind::Struct,
+                            ..
+                        } if (*parent_module, *parent_declaration) == at
+                    )
+                }) {
+                    let sub = (module, declaration);
+                    if sub == of {
+                        return true;
+                    }
+                    if seen.insert(sub) {
+                        next.push(sub);
+                    }
                 }
             }
         }
@@ -1368,10 +1397,12 @@ impl Emitter<'_> {
         // TYPE-6: a struct may hold itself only through a nullable
         // field, whose payload the target writes indirectly
         // (`hglrt::recursive`), naming the struct without needing it
-        // complete. A field that holds it any other way is one the
-        // target does not write.
+        // complete. A field that holds it any other way — including
+        // `atomic<Self>?`, whose inner payload is not indirected — is one
+        // the target does not write.
         if read.members.iter().any(|member| {
-            holds_this((self.module, index), &member.ty) && !matches!(member.ty, Type::Nullable(_))
+            holds_this((self.module, index), &member.ty)
+                && !matches!(&member.ty, Type::Nullable(inner) if indirect_payload(program, inner))
         }) {
             self.refuse(at, &reasons::RECURSIVE_STRUCT);
             return;
