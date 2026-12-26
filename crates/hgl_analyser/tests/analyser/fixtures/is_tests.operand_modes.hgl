@@ -1,0 +1,51 @@
+module is_tests.operand_modes
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+
+# TIME-1, TYPE-9: the loop reads the payload of row.
+fn direct<T, const key: str>(row: atomic<Point>, args: ...Point) -> i64 {
+    when valid(row) {
+        for name in row {
+            if name == key { if T is Shape { let s: set<T>? = null } }
+        }
+        return 0
+    }
+}
+
+instantiate direct<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate direct<Round, "x">
+
+# CTRL-12: the alias initializer is also a hook read.
+fn alias<T, const key: str>(row: atomic<Point>, args: ...Point) -> i64 {
+    when valid(row) {
+        var p = row
+        for name in p {
+            if name == key { if T is Shape { let s: set<T>? = null } }
+        }
+        return 0
+    }
+}
+
+instantiate alias<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate alias<Round, "x">
+
+# GEN-8, TYPE-18: B is given by the request's query.
+const fn nested<T, const B: bool>(args: ...Point) -> i64 {
+    for name in POINT {
+        if B { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate nested<Round, _>
+instantiate nested<Round, false>
+instantiate nested<Round, (type(1) == type(""))>
+# expect-error(type, "key.unstable")
+instantiate nested<Round, (type(1) == type(2))>
+# expect-error(type, "key.unstable")
+instantiate nested<Round, true>

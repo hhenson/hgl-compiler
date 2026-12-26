@@ -1,0 +1,54 @@
+module is_tests.irrelevant_keys
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Wide {
+    first: i64
+    second: i64
+    third: i64
+    fourth: i64
+    fifth: i64
+    sixth: i64
+    seventh: i64
+    eighth: i64
+}
+const POINT: Wide = Wide(
+    first: 1, second: 2, third: 3, fourth: 4,
+    fifth: 5, sixth: 6, seventh: 7, eighth: 8
+)
+
+# CTRL-15/16, GEN-7j: copying a field name into an unused local has
+# no bearing on the selected type. All eight loops contribute one pass.
+const fn deep<T>(args: ...Wide) -> i64 {
+    if T is Shape {
+        for n1 in POINT {
+            let seen1 = n1
+            for n2 in POINT {
+                let seen2 = n2
+                for n3 in POINT {
+                    let seen3 = n3
+                    for n4 in POINT {
+                        let seen4 = n4
+                        for n5 in POINT {
+                            let seen5 = n5
+                            for n6 in POINT {
+                                let seen6 = n6
+                                for n7 in POINT {
+                                    let seen7 = n7
+                                    for n8 in POINT {
+                                        let seen8 = n8
+                                        if true { if T is Round { let s: set<T>? = null } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate deep<Round>

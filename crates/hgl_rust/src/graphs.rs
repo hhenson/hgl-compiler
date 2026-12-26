@@ -5,9 +5,9 @@
 //! GraphBody, RunPlan --[Writer]--> Piece: Rust, what it reaches, what is left out
 //! ```
 //!
-//! A lifted call of a native candidate of core is a node of its own (FN-6). Its
-//! type stands in the function of the graph, before the first step: one for each
-//! such call in the source, however often a loop wires it.
+//! Each lifted call of a native candidate of core has its own Rust type in
+//! the graph function, however often a loop wires it. Equal calls share the
+//! first one's node when the graph is wired (FN-3, FN-6).
 //!
 //! It prints the steps that lowering gives, in their order, and decides
 //! nothing. It reads no expression and no callee of the typed tree: a value is
@@ -406,9 +406,9 @@ impl<'a> Writer<'a> {
             });
         let selected = policy.map_or(Policy::None, |(_, _, selected)| selected);
         let result = signature.result.as_ref().map(Type::to_string);
-        let Some(native) = candidates
-            .find(|native| native.policy == selected && Some(native.result) == result.as_deref())
-        else {
+        let Some((row, native)) = candidates.find(|(_, native)| {
+            native.policy == selected && Some(native.result) == result.as_deref()
+        }) else {
             if let Some((option, member, _)) = policy {
                 let option = match member {
                     Some(member) => format!("`{option}: .{member}`"),
@@ -499,7 +499,7 @@ impl<'a> Writer<'a> {
         // ERR-17.3, ERR-17.5: the native node fails at the lifted operation.
         let place = place(self.lowered, self.module, lifted.at);
         self.nodes.push_str(&node.text(native, result, &ty, &place));
-        node.wired(&ty)
+        node.wired(&ty, row)
     }
 
     /// A connection by its name, or an ordinary value. `at` is the step's.

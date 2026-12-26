@@ -1026,6 +1026,18 @@ impl ForwardingInstance {
         Some(instance)
     }
 
+    /// GEN-7, FN-19: this walk includes concrete pack entries in
+    /// the key even where the requirements walk needs none.
+    fn record_fit(&self, program: &crate::Program, rejected: bool) {
+        let key = program.instance_key(
+            self.declaration,
+            &self.generics,
+            &self.requirements,
+            self.inputs(),
+        );
+        program.record_call_fit(key, rejected);
+    }
+
     fn from_callee(
         program: &crate::Program,
         callee: &Callee,
@@ -1268,6 +1280,8 @@ pub(super) fn check_instances(
                         .push(instance.clone());
                 }
                 if forwarding.contains(&instance.declaration) {
+                    instance
+                        .record_fit(program, super::requirements::rejected_call(program, value));
                     roots.push((instance, value.at));
                 }
             }
@@ -1473,6 +1487,7 @@ pub(super) fn check_instances(
                         outgrown = true;
                         return;
                     }
+                    let rejected = super::requirements::rejected_call(program, value);
                     // The final body can make new calls wherever the
                     // entries affect a type, including in a callback.
                     if !independent
@@ -1512,10 +1527,12 @@ pub(super) fn check_instances(
                             child.constants.clone(),
                             at,
                             via,
+                            rejected,
                             discovered,
                         );
                     }
                     if forwarding.contains(&child.declaration) {
+                        child.record_fit(program, rejected);
                         let caller = *link.get_or_insert_with(|| {
                             let index = parents.len();
                             parents.push(ForwardingParent {

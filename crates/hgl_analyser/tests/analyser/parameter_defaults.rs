@@ -79,6 +79,44 @@ fn a_temporal_default_is_checked_against_what_it_publishes() {
     );
 }
 
+/// UNIT-8, TYPE-9, TYPE-14: normalize the generic input before a written
+/// null can omit it. A later positional argument keeps its own slot.
+#[test]
+fn a_generic_composite_decides_whether_null_omits_an_input() {
+    let checked = module(concat!(
+        "fn seen<T>(p: T, a: tuple<atomic<T>, i64>?, marker: i64 = 0) -> bool {\n",
+        "    when valid(p) { return valid(a) }\n",
+        "}\n",
+        "fn scalar(p: i64) -> bool => seen<i64>(p, null, 1)\n",
+        "fn atomic_input(p: list<i64>) -> bool => seen<list<i64>>(p, null, 1)\n",
+        "fn inferred(p: list<i64>) -> bool => seen(p, null, 1)\n",
+        "fn windows(p: i64, ws: list<rolling_window<i64, 2>>?) -> bool {\n",
+        "    when valid(p) { return valid(ws) }\n",
+        "}\n",
+        "fn omitted_windows(p: i64) -> bool => windows(p, null)\n",
+        "test bare_null_omits_windows { assert eval windows(p: [1], ws: null) == [false] }\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let (_, scalar) = sole_call(&checked, "scalar");
+    assert_eq!(scalar.len(), 3);
+    assert!(matches!(
+        scalar[1].value.kind,
+        ExprKind::Literal(Value::Null)
+    ));
+    assert_eq!(scalar[1].value.ty.to_string(), "tuple<i64, i64>?");
+    for caller in ["atomic_input", "inferred"] {
+        let (_, arguments) = sole_call(&checked, caller);
+        assert_eq!(arguments.len(), 2, "{caller}");
+        assert_eq!(arguments[1].parameter, Some(2), "{caller}");
+        assert!(matches!(
+            arguments[1].value.kind,
+            ExprKind::Literal(Value::Int(1))
+        ));
+    }
+    let (_, windows) = sole_call(&checked, "omitted_windows");
+    assert_eq!(windows.len(), 1);
+}
+
 /// UNIT-7 and UNIT-8: the omitted value is read in its own scope.
 /// GEN-7: each making call reports a default that fails for its instance.
 #[test]
