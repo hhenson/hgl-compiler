@@ -364,6 +364,387 @@ adaptor bad serves batches<rolling_window<i64, 2>> { #! local:type/channel.type 
     );
 }
 
+/// SVC-41, TYPE-12, TYPE-14, GEN-10, GEN-30: a type-pack expansion outside
+/// a struct admits 0 elements when its pack has minimum cardinality 0, and
+/// rejects at declaration only when its lower bound forces at least one
+/// non-ordinary element; concrete instantiations still test the expanded type.
+#[test]
+fn pack_expansions_outside_a_struct_respect_pack_cardinalities() {
+    channels(
+        r#"struct Box<T> { value: T }
+channel maybe_empty<...Ts>(send: tuple<...tuple<Ts, atomic<Pair>>>?)
+channel maybe_zero<...Ts{0}>(send: tuple<...tuple<Ts, atomic<Pair>>>?)
+channel maybe_window<...Ts>(send: tuple<...tuple<Ts, rolling_window<i64, 2>>>)
+channel maybe_window_result<...Ts>() -> tuple<...tuple<Ts, rolling_window<i64, 2>>>
+channel maybe_nested<...Us{1:*}, ...Ts>(send: tuple<...tuple<Us, ...tuple<Ts, atomic<Pair>>>>?)
+channel maybe_boxed_tuple<...Ts>(send: Box<tuple<...tuple<Ts, atomic<Pair>>>>?)
+channel non_empty_tuple<...Ts{1:*}>(send: tuple<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel exact_two_tuple<...Ts{2}>(send: tuple<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel non_empty_window<...Ts{1:*}>(send: tuple<...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel exact_two_window_result<...Ts{2}>() -> tuple<...tuple<Ts, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel nested_non_empty<...Us{1:*}, ...Ts{1:*}>(send: tuple<...tuple<Us, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+adaptor empty_ok serves maybe_empty { }
+adaptor empty_bad serves maybe_empty<i64> { } #! local:type/channel.type SVC-41
+adaptor window_ok serves maybe_window { }
+adaptor window_bad serves maybe_window<i64> { } #! local:type/channel.type SVC-41
+adaptor window_res_ok serves maybe_window_result { maybe_window_result = quiet<tuple<>>(1) }
+adaptor window_res_bad serves maybe_window_result<i64> { #! local:type/channel.type SVC-41
+    maybe_window_result = quiet<tuple<tuple<i64, rolling_window<i64, 2>>>>(1)
+}
+adaptor call_ok serves heard {
+    heard = quiet<i64>(1)
+    maybe_empty(quiet<tuple<>>(1))
+    maybe_window(quiet<tuple<>>(1))
+}
+adaptor call_empty_bad serves heard {
+    heard = quiet<i64>(1)
+    maybe_empty<i64>(quiet<tuple<tuple<i64, atomic<Pair>>>>(1)) #! local:type/channel.type SVC-41
+}
+adaptor call_window_bad serves heard {
+    heard = quiet<i64>(1)
+    maybe_window<i64>(quiet<tuple<tuple<i64, rolling_window<i64, 2>>>>(1)) #! local:type/channel.type SVC-41
+}
+"#,
+    );
+}
+
+/// SVC-41, TYPE-12, TYPE-14, GEN-10, GEN-30: forwarded packs in a struct
+/// respect both the caller pack's lower bound and the struct pack's lower bound.
+#[test]
+fn forwarded_packs_in_a_struct_respect_caller_and_struct_cardinalities() {
+    channels(
+        r#"struct Whole<...Us> { all: tuple<...Us> }
+struct NonEmpty<...Us{1:*}> { all: tuple<...Us> }
+struct AtLeastFive<...Us{5:*}> { all: tuple<...Us> }
+struct TimedPack<...Us{1:*}> { all: delta<tuple<...Us>> }
+channel whole_maybe<...Ts>(send: Whole<...tuple<Ts, atomic<Pair>>>?)
+channel whole_non_empty<...Ts{1:*}>(send: Whole<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel whole_exact_two<...Ts{2}>(send: Whole<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel struct_non_empty<...Ts>(send: NonEmpty<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel struct_at_least_five<...Ts>(send: AtLeastFive<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel struct_non_empty_padded<...Ts>(send: NonEmpty<i64, ...tuple<Ts, atomic<Pair>>>?)
+channel struct_non_empty_win<...Ts>(send: NonEmpty<...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel struct_whole_win<...Ts>(send: Whole<...tuple<Ts, rolling_window<i64, 2>>>)
+channel struct_timed_non_empty<...Ts{1:*}>(send: TimedPack<...tuple<Ts, atomic<Pair>>>?)
+adaptor whole_ok serves whole_maybe { }
+adaptor whole_bad serves whole_maybe<i64> { } #! local:type/channel.type SVC-41
+adaptor padded_ok serves struct_non_empty_padded { }
+adaptor padded_bad serves struct_non_empty_padded<i64> { } #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// SVC-41, TYPE-12, TYPE-14, GEN-10, GEN-30: independent forwarded packs may
+/// take unequal lengths to fit fixed-arity and bounded-pack structs, while
+/// repeated occurrences of the same pack share one length.
+#[test]
+fn unequal_multi_pack_lengths_are_judged_for_fixed_and_packed_structs() {
+    channels(
+        r#"struct Pair2<A, B> { a: A
+ b: B }
+struct First<A, B> { first: A
+ second: delta<B> }
+struct AllThree<A, B, C> { a: A
+ b: B
+ c: C }
+struct FirstTwoDelta<A, B, C> { a: delta<A>
+ b: delta<B>
+ c: C }
+struct Bounded<...Us{3:5}> { all: tuple<...Us> }
+struct Split<A, ...Us, B> { a: delta<A>
+ u: tuple<...Us>
+ b: delta<B> }
+channel odd_sum<...As{1:2}, ...Bs{1:2}>(send: AllThree<...tuple<As, atomic<Pair>>, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel odd_sum_mixed_bad<...As{1:2}, ...Bs{1:2}>(send: AllThree<...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel odd_sum_forced<...As{0:2}, ...Bs{0:2}>(send: AllThree<...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel odd_sum_zero_fits<...As{0:3}, ...Bs{0:2}>(send: AllThree<...As, ...tuple<Bs, atomic<Pair>>>?)
+channel odd_sum_delta_ok<...As{1:2}, ...Bs{1:2}>(send: FirstTwoDelta<...tuple<As, atomic<Pair>>, ...Bs>?)
+channel odd_sum_delta_bad<...As{1:2}, ...Bs{1:2}>(send: FirstTwoDelta<...Bs, ...tuple<As, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel odd_sum_win_bad<...As{0:2}, ...Bs{0:2}>(send: AllThree<...As, ...tuple<Bs, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel odd_sum_win_ok<...As{0:3}, ...Bs{0:2}>(send: AllThree<...As, ...tuple<Bs, rolling_window<i64, 2>>>)
+channel bounded_bad<...As{0:2}, ...Bs{0:2}>(send: Bounded<...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bounded_ok<...As{0:3}, ...Bs{0:2}>(send: Bounded<...As, ...tuple<Bs, atomic<Pair>>>?)
+channel split_empty_middle_ok<...Ts>(send: Split<...tuple<Ts, atomic<Pair>>>?)
+channel split_forced_middle_bad<...Ts{3:*}>(send: Split<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel same_pack_first_bad<...Ts>(send: First<...tuple<Ts, atomic<Pair>>, ...Ts>?) #! local:type/channel.type SVC-41
+channel same_pack_second_ok<...Ts>(send: First<...Ts, ...tuple<Ts, atomic<Pair>>>?)
+channel coupled_bad<...Ts>(send: Pair2<tuple<...tuple<Ts, atomic<Pair>>>, ...Ts>?) #! local:type/channel.type SVC-41
+channel coupled_win_bad<...Ts>(send: Pair2<tuple<...tuple<Ts, rolling_window<i64, 2>>>, ...Ts>) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// SVC-41, TYPE-12, TYPE-14, GEN-10, GEN-30: large pack bounds, indexed
+/// struct packs (`Us[k]`), inherited non-empty packs, and parity constraints
+/// from repeated packs stay exact without exponential blowup.
+#[test]
+fn large_indexed_and_parity_pack_bounds_are_judged() {
+    channels(
+        r#"const ZERO: i64 = 0
+const ONE: i64 = 1
+struct TenToFifteen<...Us{10:15}> { all: tuple<...Us> }
+struct Huge<...Us{10000:*}> { all: tuple<...Us> }
+struct IndexedOpen<...Us{2:*}> { first: Us[ZERO]
+ second: delta<Us[ONE]> }
+struct OddExact<...Us{3}> { all: tuple<...Us> }
+abstract struct BaseNonEmpty<...Us{1:*}> { all: tuple<...Us> }
+struct ChildNonEmpty<...Us{1:*}>: BaseNonEmpty<...Us> { n: i64 }
+channel ten_fits<...As{0:10}, ...Bs{0:10}>(send: TenToFifteen<...As, ...tuple<Bs, atomic<Pair>>>?)
+channel ten_forced<...As{0:9}, ...Bs{0:10}>(send: TenToFifteen<...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel huge_bad<...Ts{10000:*}>(send: Huge<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel idx_bad<...As{1:*}, ...Bs>(send: IndexedOpen<...tuple<As, atomic<Pair>>, ...Bs>?) #! local:type/channel.type SVC-41
+channel idx_ok<...As, ...Bs>(send: IndexedOpen<...As, ...tuple<Bs, atomic<Pair>>>?)
+channel parity_forced<...As, ...Bs>(send: OddExact<...As, ...As, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel child_bad<...Ts>(send: ChildNonEmpty<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// SVC-41, GEN-10d, GEN-30: a pack has one length in the whole of a type,
+/// and in both types of a channel.
+#[test]
+fn a_pack_has_one_length_throughout_a_channels_types() {
+    channels(
+        r#"const ZERO: i64 = 0
+struct Whole<...Us> { all: tuple<...Us> }
+struct Pair2<A, B> { a: A
+ b: B }
+struct Box<T> { value: T }
+channel beside<...Ts>(send: tuple<Pair2<...Ts>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel beside_later<...Ts>(send: tuple<delta<Pair2<...Ts>>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel beside_window<...Ts>(send: tuple<Pair2<...Ts>, ...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel beside_open<...Ts>(send: tuple<Whole<...Ts>, ...tuple<Ts, atomic<Pair>>>?)
+channel within<...Ts>(send: Pair2<Whole<...tuple<Ts, atomic<Pair>>>, ...Ts>?) #! local:type/channel.type SVC-41
+channel within_window<...Ts>(send: Pair2<Whole<...tuple<Ts, rolling_window<i64, 2>>>, ...Ts>) #! local:type/channel.type SVC-41
+channel within_open<...Ts>(send: Whole<Whole<...tuple<Ts, atomic<Pair>>>, ...Ts>?)
+channel inner<...Ts>(send: Box<...tuple<Ts, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel inner_window<...Ts>(send: Box<...tuple<Ts, ...tuple<Ts, rolling_window<i64, 2>>>>) #! local:type/channel.type SVC-41
+channel member<...Ts>(send: tuple<Ts[ZERO], ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel by_result<...Ts>(send: tuple<...tuple<Ts, atomic<Pair>>>?) -> Pair2<...Ts> #! local:type/channel.type SVC-41
+channel by_parameter<...Ts>(send: Pair2<...Ts>) -> tuple<...tuple<Ts, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel neither<...Ts>(send: tuple<...tuple<Ts, atomic<Pair>>>?) -> Whole<...Ts>
+"#,
+    );
+}
+
+/// SVC-41, GEN-10d: one choice of lengths meets all that a channel's two
+/// types are held to. A type that each half would admit by a length of its
+/// own is not enough.
+#[test]
+fn one_choice_of_lengths_meets_all_a_channel_is_held_to() {
+    channels(
+        r#"struct Whole<...Us> { all: tuple<...Us> }
+struct Box<T> { value: T }
+channel split<...As, ...Bs>(send: Box<...tuple<As, rolling_window<i64, 2>>, ...Bs>) -> tuple<...tuple<Bs, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel split_atomic<...As, ...Bs>(send: Box<...tuple<As, atomic<Pair>>, ...Bs>?) -> tuple<...tuple<Bs, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel split_sent<...As, ...Bs>(send: tuple<Box<...tuple<As, rolling_window<i64, 2>>, ...Bs>, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel neither_held<...As, ...Bs>(send: Whole<...tuple<As, rolling_window<i64, 2>>, ...Bs>) -> tuple<...tuple<Bs, rolling_window<i64, 2>>>
+channel one_held<...As, ...Bs>(send: Box<...tuple<As, rolling_window<i64, 2>>, ...Bs>) -> tuple<...tuple<As, rolling_window<i64, 2>>>
+"#,
+    );
+}
+
+/// SVC-41: a type that no lengths give a channel is judged by what it writes
+/// itself, whatever the channel's other type asks of the lengths.
+#[test]
+fn a_type_is_judged_where_the_other_leaves_it_no_lengths() {
+    channels(
+        r#"struct Whole<...Us> { all: tuple<...Us> }
+struct Box<T> { value: T }
+struct Pair2<A, B> { a: A
+ b: B }
+channel split_unsat<...Ts>(send: Box<...Ts>) -> tuple<Pair2<...Ts>, rolling_window<i64, 2>> #! local:type/channel.type SVC-41
+channel split_turned<...Ts>(send: tuple<Pair2<...Ts>, rolling_window<i64, 2>>) -> Box<...Ts> #! local:type/channel.type SVC-41
+channel split_plain<...Ts>(send: Box<...Ts>) -> Pair2<...Ts>
+channel bad_send(send: Box<i64, i64>) -> rolling_window<i64, 2> #! local:type/channel.type SVC-41; type/generic.argument_count GEN-2
+channel plain_send(send: Box<i64>) -> i64
+channel ch<A, B>(send: A) -> B
+adaptor bad serves ch<Box<i64, i64>, rolling_window<i64, 2>> { ch = quiet<rolling_window<i64, 2>>(1) } #! local:type/channel.type SVC-41; type/generic.argument_count GEN-2
+adaptor good serves ch<Box<i64>, i64> { ch = quiet<i64>(1) }
+channel no_length<...Bs{2:1}>(send: rolling_window<i64, 2>) -> Whole<...Bs> #! local:type/channel.type SVC-41; type/pack.cardinality GEN-10
+channel no_length_turned<...Bs{2:1}>(send: Whole<...Bs>) -> rolling_window<i64, 2> #! local:type/channel.type SVC-41; type/pack.cardinality GEN-10
+channel no_length_plain<...Bs{2:1}>(send: i64) -> Whole<...Bs> #! type/pack.cardinality GEN-10
+"#,
+    );
+}
+
+/// SVC-41, TYPE-9: "`atomic<S>` normalizes to S", so an `atomic` in the
+/// pattern of an expansion counts only where its payload cannot be such.
+#[test]
+fn an_atomic_a_pack_may_normalize_away_is_judged_by_each_instance() {
+    channels(
+        r#"struct Whole<...Us> { all: tuple<...Us> }
+channel one<...Ts{1}>(send: Whole<...atomic<Ts>>?)
+channel listed<...Ts{1:*}>(send: tuple<...atomic<Ts>>?)
+channel held<...Ts{1}>(send: Whole<...tuple<i64, atomic<Ts>>>?)
+channel absent<...Ts{1}>(send: Whole<...atomic<Ts?>>?)
+channel lists<...Ts{1}>(send: Whole<...atomic<list<Ts>>>?) #! local:type/channel.type SVC-41
+channel nested<...Ts{1}>(send: Whole<...atomic<delta<atomic<Ts>>>>?)
+channel nested_twice<...Ts{1}>(send: Whole<...atomic<delta<atomic<delta<atomic<Ts>>>>>>?)
+channel nested_list<...Ts{1}>(send: Whole<...atomic<delta<atomic<list<Ts>>>>>?) #! local:type/channel.type SVC-41
+adaptor scalar serves one<i64> { }
+adaptor composite serves one<Pair> { } #! local:type/channel.type SVC-41
+adaptor nested_scalar serves nested<i64> { }
+adaptor nested_composite serves nested<Pair> { } #! local:type/channel.type SVC-41
+adaptor scalars serves listed<i64, str> { }
+adaptor mixed serves listed<i64, Pair> { } #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// GEN-30: the lone name of a pack in its expansion's pattern is one type,
+/// and `...Ts` written there is every type.
+#[test]
+fn the_lone_name_of_a_pack_in_a_pattern_is_one_type() {
+    channels(
+        r#"struct Pair2<A, B> { a: A
+ b: B }
+struct Later<A, B> { a: delta<A>
+ b: B }
+channel lone<...Ts{2}>(send: tuple<...Pair2<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel lone_window<...Ts{2}>(send: tuple<...Pair2<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel lone_later<...Ts{2}>(send: tuple<...Later<atomic<Pair>, Ts>>?)
+channel lone_none<...Ts>(send: tuple<...Pair2<Ts, atomic<Pair>>>?)
+channel every<...Ts>(send: tuple<i64, ...Pair2<Ts, tuple<...tuple<Ts, atomic<Pair>>>>>?)
+channel every_some<...Ts{1:*}>(send: tuple<...Later<Ts, tuple<...tuple<Ts, atomic<Pair>>>>>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// GEN-14, GEN-10d: the packs around a value argument have lengths that
+/// give it to a value parameter.
+#[test]
+fn packs_leave_a_value_argument_its_value_parameter() {
+    channels(
+        r#"struct Mark<A, const n: i64, B> { a: A
+ b: B }
+struct Marks<...As{1:2}, const n: i64, B> { a: tuple<...As>
+ b: B }
+channel placed<...As{0:2}, ...Bs{0:2}>(send: Mark<...As, 1, ...tuple<Bs, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel placed_atomic<...As{0:2}, ...Bs{0:2}>(send: Mark<...As, 1, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel beside<...As{0:2}, ...Bs{0:2}>(send: Marks<...As, ...tuple<Bs, atomic<Pair>>, 1, i64>?)
+channel behind<...As{0:2}, ...Bs{0:2}>(send: Marks<...As, 1, ...tuple<Bs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// GEN-17: a struct shows the member of its pack that its key names, by
+/// whatever way the key and the pack reach the field.
+#[test]
+fn a_member_of_a_pack_is_found_by_its_key() {
+    channels(
+        r#"const ONE: i64 = 1
+struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Leaf<...Us> { value: Us[ONE] }
+struct Mid<A, B, ...Us> { two: delta<tuple<A, B>>
+ leaf: Leaf<...Us> }
+struct Root<...Us> { first: Leaf<i64, i64, ...Us>
+ second: Mid<...Us> }
+struct Last<...Us, A> { value: A }
+struct Ends<...Us> { last: Last<...Us> }
+struct Twice<...Us> { both: Pick<3, ...Us, ...Us> }
+channel far<...Ts{3}>(send: Pick<2, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel near<...Ts{2}>(send: Pick<2, ...tuple<Ts, atomic<Pair>>, i64>?)
+channel farther<...Ts{2:*}>(send: Pick<4000000000, ...tuple<Ts, atomic<Pair>>, i64>?)
+channel farthest<...Ts{5000000000}>(send: Pick<4000000000, ...tuple<Ts, atomic<Pair>>, i64>?) #! local:type/channel.type SVC-41
+channel fourth<...Ts{3}>(send: Root<...Ts, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel third<...Ts{2}>(send: Root<...Ts, atomic<Pair>, i64>?)
+channel all_four<...Ts{4}>(send: Root<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel last<...Ts{1:*}>(send: Ends<i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel not_last<...Ts{1:*}>(send: Ends<...tuple<Ts, atomic<Pair>>, i64>?)
+channel second_of_two<...Ts{2}>(send: Twice<...Ts>?)
+channel spread_twice<...Ts{1}>(send: Twice<...Ts, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel spread_first<...Ts{1}>(send: Twice<atomic<Pair>, ...Ts>?)
+"#,
+    );
+}
+
+/// GEN-10c, GEN-10d: lengths are found or ruled out exactly, however long.
+#[test]
+fn long_packs_are_judged_by_the_lengths_that_fit() {
+    channels(
+        r#"struct Exact<...Us{4999}> { all: tuple<...Us> }
+struct Longer<...Us{5000}> { all: tuple<...Us> }
+channel forced<...As{0:1000}, ...Bs{0:1000}, ...Cs{0:1}>(send: Exact<...As, ...As, ...Bs, ...Bs, ...Bs, ...tuple<Cs, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel forced_atomic<...As{0:1000}, ...Bs{0:1000}, ...Cs{0:1}>(send: Exact<...As, ...As, ...Bs, ...Bs, ...Bs, ...tuple<Cs, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel left_out<...As{0:1000}, ...Bs{0:1000}, ...Cs{0:1}>(send: Longer<...As, ...As, ...Bs, ...Bs, ...Bs, ...tuple<Cs, rolling_window<i64, 2>>>)
+"#,
+    );
+}
+
+/// GEN-13, SVC-41: what holds for every length is found however many the
+/// packs may have between them, and however deep a type is written.
+#[test]
+fn many_packs_and_deep_types_are_judged() {
+    let list = |write: &dyn Fn(usize) -> String| {
+        let packs: Vec<String> = (1..=13).map(write).collect();
+        packs.join(", ")
+    };
+    let packs = list(&|pack| format!("...A{pack}{{0:1}}"));
+    let spread = list(&|pack| format!("...A{pack}"));
+    let held = list(&|pack| format!("...tuple<A{pack}, atomic<Pair>>"));
+    let nested = |inner: &str| {
+        (0..30).fold(inner.to_string(), |inner, _| {
+            format!("Wrap<{inner}, ...Ts>")
+        })
+    };
+    let (plain, window) = (
+        nested("tuple<...list<Ts>>"),
+        nested("tuple<...tuple<Ts, rolling_window<i64, 2>>>"),
+    );
+    channels(&format!(
+        r#"struct Whole<...Us> {{ all: tuple<...Us> }}
+struct Some1<...Us{{1:*}}> {{ all: tuple<...Us> }}
+struct Wrap<T, ...Us> {{ value: T }}
+channel always<{packs}>(send: Whole<atomic<Pair>, {spread}>?) #! local:type/channel.type SVC-41
+channel one_of<{packs}>(send: Some1<{held}>?) #! local:type/channel.type SVC-41
+channel none_of<{packs}>(send: Whole<{held}>?)
+channel deep<...Ts>(send: {plain}?)
+channel deep_window<...Ts>(send: {window})
+channel deep_some<...Ts{{1:*}}>(send: {window}?) #! local:type/channel.type SVC-41
+"#
+    ));
+}
+
+/// TYPE-6, GEN-13: a struct that holds itself with its arguments moved
+/// shows what each step does.
+#[test]
+fn a_struct_that_moves_its_pack_is_judged() {
+    channels(
+        r#"const ONE: i64 = 1
+struct Turned<A, ...Us> { first: delta<A>
+ next: Turned<...Us, A>?
+ seen: Us[ONE] }
+struct Dropped<A, ...Us> { first: A
+ next: Rest<...Us>? }
+struct Rest<...Us> { some: tuple<...delta<Us>> }
+channel turned<...Ts{2}>(send: Turned<atomic<Pair>, ...Ts>?) #! local:type/channel.type SVC-41
+channel dropped<...Ts{2}>(send: Dropped<i64, ...Ts, atomic<Pair>>?)
+channel dropped_first<...Ts{2}>(send: Dropped<atomic<Pair>, ...Ts>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// SVC-41, GEN-10c, GEN-17: a pack has lengths with which the fields of a
+/// struct are types too. One that no length makes so is judged all the same.
+#[test]
+fn a_pack_has_a_length_that_the_fields_of_a_struct_take() {
+    channels(
+        r#"const TWO: i64 = 2
+struct Pair2<A, B> { a: A
+ b: B }
+struct Duo<...Us> { both: Pair2<...Us> }
+struct Pick<...Us> { third: Us[TWO] }
+channel duo<...Ts>(send: Duo<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel by_field<...Ts>(send: tuple<Duo<...Ts>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel by_key<...Ts>(send: tuple<Pick<...Ts>, ...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel fits_anyway<...Ts>(send: tuple<delta<Duo<i64, i64>>, ...tuple<Ts, atomic<Pair>>>?)
+channel too_few(send: Duo<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel two(send: Duo<i64, i64>?)
+"#,
+    );
+}
+
 // ---- Where a channel is called ----
 
 /// SVC-13 item 1: "A channel is called only in an adaptor's body, and in

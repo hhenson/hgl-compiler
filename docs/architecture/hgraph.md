@@ -473,8 +473,7 @@ pending (CSVC-11). No value is held there, so one delta cannot always say what
 they come to: a key removed and set again with fewer fields has lost some. The
 arrival is then two deltas, what was removed and what is set, which the call
 publishes in one evaluation. The form of the result type says what a delta's
-parts are, as its C++ type does not: `Adaptors::bind` is given it. A call of such
-a channel is reported yet (#2483), so a run only drops its offers.
+parts are, as its C++ type does not: `Adaptors::bind` is given it.
 
 A provider's header declares the structs and enums it names again
 (docs/hgraph-target.md, "Providers"), so `serve` ends with a function for

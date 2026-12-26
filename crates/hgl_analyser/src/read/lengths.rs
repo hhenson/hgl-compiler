@@ -4,11 +4,13 @@
 //! Part of the declaration reader. `applications.rs` counts and places the
 //! arguments of a generic type. Here a list is only a number of arguments
 //! and how often it spreads each pack, so that each question becomes: may
-//! these sums, of one length for each pack, have these values?
+//! these sums, of one length for each pack, have these values? The types a
+//! channel carries ask the same of all their applications at once
+//! ([`crate::ordinary`]).
 
 /// How many there are of something: the fewest and the most, where `None`
 /// is no limit.
-pub(super) type Range = (u64, Option<u64>);
+pub(crate) type Range = (u64, Option<u64>);
 
 /// How many tries that fit nothing one application may take. Sums of this
 /// kind can state hard puzzles, so a list made for it could take a search
@@ -20,37 +22,37 @@ const LIMIT: u32 = 10_000;
 /// limit before it could tell. As an error it ends every search it is in,
 /// since `?` passes it on.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Undecided;
+pub(crate) struct Undecided;
 
 /// The tries of one application that fitted nothing, counted over all its
 /// checks.
 #[derive(Default)]
-pub(super) struct Tries {
+pub(crate) struct Tries {
     failed: u32,
 }
 
 impl Tries {
     /// Counts one more, and stops the search where it is past the limit.
-    pub(super) fn fail(&mut self) -> Result<(), Undecided> {
+    pub(crate) fn fail(&mut self) -> Result<(), Undecided> {
         self.failed += 1;
         if self.past() { Err(Undecided) } else { Ok(()) }
     }
 
     /// True once a search has been stopped.
-    pub(super) fn past(&self) -> bool {
+    pub(crate) fn past(&self) -> bool {
         self.failed > LIMIT
     }
 }
 
 /// A stretch of a list, and how many arguments it must be.
-#[derive(Clone)]
-pub(super) struct Stretch {
+#[derive(Clone, PartialEq)]
+pub(crate) struct Stretch {
     /// How many arguments in it are no expansion.
-    pub(super) single: u64,
+    pub(crate) single: u64,
     /// How often it spreads each pack, in the order of the packs' lengths.
-    pub(super) times: Vec<u64>,
+    pub(crate) times: Vec<u64>,
     /// How many arguments it must be.
-    pub(super) takes: Range,
+    pub(crate) takes: Range,
 }
 
 /// A sum of the packs' lengths, each `times` over, from `least` to `most`.
@@ -67,7 +69,7 @@ struct Sum {
 /// An answer is exact, and there is none past the limit of `tries`. Each
 /// length tried narrows the others first, which settles a written list at
 /// once: only a list made for it reaches the limit.
-pub(super) fn some_lengths_fit(
+pub(crate) fn some_lengths_fit(
     lengths: &[Range],
     stretches: &[Stretch],
     tries: &mut Tries,

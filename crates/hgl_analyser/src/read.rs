@@ -57,7 +57,7 @@ use self::declarations::{Evidence, Kinds, declaration_kinds};
 mod applications;
 mod declarations;
 mod forms;
-mod lengths;
+pub(crate) mod lengths;
 mod packs;
 mod scan;
 pub(crate) use scan::{call_entries, generic_entries, written_type_range};
