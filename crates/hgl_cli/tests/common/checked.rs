@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
+use std::process::{Command as Process, ExitStatus};
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use walkdir::WalkDir;
@@ -597,6 +597,16 @@ pub fn commands(document: &Document) -> Result<Vec<Command>, Vec<String>> {
     }
 }
 
+/// Formats a process exit status identically across hosts when it ended
+/// with a status code, falling back to [`ExitStatus`]'s platform display
+/// when it did not (for example, when a signal stopped it).
+fn exit_status_text(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("status {code}"),
+        None => status.to_string(),
+    }
+}
+
 /// Item 1: runs each command of the document's `console` fences with
 /// the built `hgl`, in a copy of its sources made in `scratch`, which
 /// should be empty: the sources themselves are not written. A command
@@ -624,7 +634,7 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
                 format!(
                     "`{}` exited with {}, and the document shows {}\n{output}{}",
                     command.text,
-                    ran.status,
+                    exit_status_text(ran.status),
                     command.status,
                     String::from_utf8_lossy(&ran.stderr)
                 ),
@@ -852,7 +862,7 @@ pub fn sources_accepted(checked: &Checked) -> Vec<String> {
         vec![format!(
             "{}: `hgl test` rejects the sources ({})\n{}{}",
             relative_name(&checked.sources),
-            ran.status,
+            exit_status_text(ran.status),
             String::from_utf8_lossy(&ran.stdout),
             String::from_utf8_lossy(&ran.stderr)
         )]
