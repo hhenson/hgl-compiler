@@ -113,7 +113,8 @@ struct GrowVacant {
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<S> out) {
         const auto list = [&] {
             if constexpr (std::is_same_v<S, Growing>) {
-                return out;
+                // Borrow a fresh view so the move-only output is still available for the clear.
+                return hgraph::Out<Growing>{out.base().borrowed_ref(), out.evaluation_time()};
             } else {
                 return hglrt::child<0>(out);
             }
