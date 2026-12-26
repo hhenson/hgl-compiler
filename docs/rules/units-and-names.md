@@ -139,7 +139,11 @@ analyser: done
 
 lowering: partial
 
+- Choice lowering puts an ordinary switch's case bindings used afterwards in
+  the surrounding block, including those read through a later anonymous capture
+  (CTRL-6, FN-14, #3444).
 - An ordinary `switch` can bind a local read by a comprehension entry tail. Passing a case binding out of a temporal child graph remains unsupported (`CASE_BINDING`, CTRL-15, EXPR-17, #1042).
+- Left: value code keeps the typed tree for the targets to write.
 
 ## UNIT-13
 

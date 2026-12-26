@@ -11,7 +11,9 @@
 //! An arm and a block share the graph's locals: what they hold is lowered
 //! here, statement by statement, each with what is bound where it stands.
 
-use hgl_analyser::hir::{Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes};
+use hgl_analyser::hir::{
+    Callee, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
+};
 use hgl_diagnostics::Location;
 
 use crate::graphs::{alternative_statements, may_return, parts, returning, switch_cases_cover};
@@ -39,9 +41,9 @@ pub struct Choice {
     /// True for an `if` written as the `else if` of the choice around it,
     /// whose arm of `false` holds it alone.
     pub else_if: bool,
-    /// The locals a `switch`'s cases bind that are read after it. They are
-    /// declared before it, and a case that binds one assigns it (UNIT-12: "A
-    /// `switch` case has no scope of its own").
+    /// The locals a `switch`'s cases bind that are read after it, including
+    /// anonymous captures (FN-14). They are declared before it, and a case
+    /// that binds one assigns it (UNIT-12).
     pub binds: Vec<LocalId>,
 }
 
@@ -402,7 +404,7 @@ pub fn hoisted_body(statements: &[Stmt], hoisted: &[LocalId], locals: &[Local]) 
 }
 
 /// How many times `statements` name `local`, at any depth: each read of
-/// it, and each assignment to it.
+/// it, including each anonymous capture (FN-14), and each assignment to it.
 fn mentions(statements: &[Stmt], local: LocalId) -> usize {
     let mut found = 0;
     walk_statement_nodes(statements, &mut |node| match node {
@@ -413,7 +415,21 @@ fn mentions(statements: &[Stmt], local: LocalId) -> usize {
         | Node::Statement(Stmt::Assign { local: read, .. })
             if *read == local =>
         {
-            found += 1
+            found += 1;
+        }
+        Node::Expression(expression) => {
+            // The capture list names locals in this body. The anonymous
+            // function's own body uses a separate local table.
+            let callee = match &expression.kind {
+                ExprKind::Call { callee, .. } => callee,
+                ExprKind::StaticCallable(callee) => callee.as_ref(),
+                _ => return,
+            };
+            if let Callee::Anonymous(function) = callee
+                && function.captures.contains(&local)
+            {
+                found += 1;
+            }
         }
         _ => {}
     });

@@ -21,6 +21,9 @@ hgl_source.workspace = true
 serde.workspace = true
 walkdir.workspace = true
 
+[target.'cfg(not(unix))'.dependencies]
+same-file = "1.0.6"
+
 [dev-dependencies]
 # Compare the lowered program for fresh and shared core.
 hgl_lower.workspace = true

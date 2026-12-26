@@ -463,6 +463,7 @@ dependencies = [
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
+ "same-file",
  "serde",
  "tempfile",
  "walkdir",
@@ -588,6 +589,7 @@ dependencies = [
 name = "hgl_rust_driver"
 version = "2026.12.15"
 dependencies = [
+ "blake3",
  "dirs",
  "hgl_analyser",
  "hgl_diagnostics",
@@ -597,6 +599,7 @@ dependencies = [
  "hgl_runner",
  "hgl_rust",
  "hgl_source",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",
