@@ -28,8 +28,7 @@
 //! 6. An exclusive view of a frame comes from an exclusive borrow of what holds
 //!    it. The view of a slab's other slots refuses the one that is written.
 //!
-//! Generated code sees [`Stored`] and the views of `views.rs`. The rest is the
-//! engine's.
+//! Generated code sees [`Stored`] and the views of `views.rs`, and nothing else.
 
 use std::any::type_name;
 use std::marker::PhantomData;
@@ -106,6 +105,10 @@ unsafe impl<V: Stored> Stored for Dict<V> {
 }
 // SAFETY: as `Dict`.
 unsafe impl Stored for State {}
+// SAFETY: times and `Stored` values in a `Box`, which has a `drop`.
+unsafe impl<T: Stored> Stored for crate::replay::Cells<T> {}
+// SAFETY: a number and a `Wakes`.
+unsafe impl<T: Stored> Stored for crate::replay::Replay<T> {}
 
 /// `Clone` and `Copy`, whatever `T` is: `derive` would ask that `T` has them.
 macro_rules! copied {
@@ -260,8 +263,7 @@ impl Drop for Block {
     }
 }
 
-/// Where a frame or a block begins: an address and no reference, for the same
-/// reason.
+/// Where a frame or a block begins: an address, and no reference, as in `Block`.
 #[derive(Clone, Copy)]
 struct Bytes(NonNull<u8>);
 
@@ -277,9 +279,8 @@ impl Bytes {
         self.0.as_ptr().wrapping_add(at as usize)
     }
 
-    /// Drops the values of `drops`, last first. If a `drop` panics, the rest
-    /// is leaked. Safe where each is a place here whose value is made and
-    /// nothing uses again.
+    /// Drops the values of `drops`, last first. If one panics, the rest is leaked.
+    /// Safe where each is a place here whose value is made and nothing uses again.
     unsafe fn drop_values(self, drops: &[Dropped]) {
         for dropped in drops.iter().rev() {
             // SAFETY: the caller's promise. `drop` is that of the type that
@@ -289,13 +290,11 @@ impl Bytes {
     }
 }
 
-/// A frame whose values are being made. It counts them, and drops exactly those
-/// if the start does not end well.
+/// A frame whose values are being made. A start that fails drops exactly those.
 pub(crate) struct Start<'a> {
     bytes: Bytes,
     layout: &'a Layout,
-    /// Whether the frame is a copy of an image. Then only the values that need
-    /// a `drop` are made, and counted.
+    /// Whether it is a copy of an image: then only values with a `drop` are made.
     copied: bool,
     /// How many are made: the first ones.
     made: usize,

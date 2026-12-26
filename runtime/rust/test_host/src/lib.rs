@@ -31,8 +31,9 @@
 //! - A test has no time limit here. The driver starts one that has a limit in
 //!   a process of its own, and ends that (TST-17).
 //!
-//! A cell is written for a result of type `i64`. The text of other types is
-//! not there yet (slice V2 of `docs/design/hgl-rust/PLAN.md`).
+//! A cell is written for a result of a type that is [`Recorded`]: `i64` and
+//! `bool`. The text of other types is not there yet (slice V2 of
+//! `docs/design/hgl-rust/PLAN.md`).
 
 #![forbid(unsafe_code)]
 
@@ -44,10 +45,37 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use hgl_engine::{Driver, FOREVER, Failure, Failures, NEVER, Next, Place, Plan, Run, Time, Wiring};
+use hgl_engine::{
+    Driver, FOREVER, Failure, Failures, NEVER, Next, Place, Plan, Run, Stored, Time, Wiring,
+};
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
 pub const START: Time = NEVER + 1;
+
+/// A type of a result that a test records: its values have the text that a record
+/// gives them (`docs/architecture/runner.md`). `()` stands for no result.
+pub trait Recorded: Stored {
+    /// The value as the language writes it.
+    fn text(&self) -> String;
+}
+
+impl Recorded for i64 {
+    fn text(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl Recorded for bool {
+    fn text(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl Recorded for () {
+    fn text(&self) -> String {
+        "()".to_owned()
+    }
+}
 
 /// A test of the program.
 pub struct Test {
@@ -145,15 +173,20 @@ impl Results {
 
 impl Running<'_> {
     /// The statement `eval` at `at` (CEVAL-1): simulates the graph that `wire`
-    /// wires, from [`START`] until nothing is due.
-    pub fn eval(&mut self, at: Place, wire: impl FnOnce(&mut Wiring)) -> Result<(), Failures> {
+    /// wires, from [`START`] until nothing is due. `T` is the type of its result,
+    /// and `()` where it has none. Panics where the result is of another type.
+    pub fn eval<T: Recorded>(
+        &mut self,
+        at: Place,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> Result<(), Failures> {
         self.line = at.line;
         self.record("eval", &at.line.to_string());
         let mut wiring = Wiring::new();
         wire(&mut wiring);
         let plan = Arc::new(wiring.plan());
         let ended = simulate(&plan, |time, run| {
-            if let Some(text) = published(run) {
+            if let Some(text) = published::<T>(run) {
                 self.record("cell", &format!("{time} {text}"));
             }
         });
@@ -190,13 +223,13 @@ pub fn simulate(plan: &Arc<Plan>, mut cycled: impl FnMut(Time, &Run)) -> Result<
     run.end().map_err(|first| Failures { first, stop: None })
 }
 
-/// The text of what the graph's `i64` result published in the cycle that just
+/// The text of what the graph's result, a `T`, published in the cycle that just
 /// ran, if it published. A graph with no result publishes nothing. Panics where
 /// the result is of another type.
-pub fn published(run: &Run) -> Option<String> {
-    let result = run.root().result::<i64>()?;
+pub fn published<T: Recorded>(run: &Run) -> Option<String> {
+    let result = run.root().result::<T>()?;
     let value = result.modified().then(|| result.value())?;
-    value.map(i64::to_string)
+    value.map(T::text)
 }
 
 /// `text` on one line, as the driver reads it back.

@@ -497,6 +497,10 @@ disk is the recording. The reader's connector polls through the loop.
 
 ## 17. Record, replay, checkpoint, operations
 `record` and `replay` are core's HGL; the engine has its own for scalars until slice 3 and one case then runs both.
+The engine's `replay` (R2.2, hgl-compiler#3098) is one node, generic over the type, with no input. Its `const` is the list of cells,
+each the time since the start and the value; `_` is no cell. In `start` it asks for the wake of the first, and with each value it
+publishes for that of the next: one hint, no allocation in a tick, no wake for an empty list. The list is `Cells<T>`, the one
+`Stored` type that owns a list for a `const`; the plan holds it and drops it. The test host reads the result after each cycle, in place of `record`.
 Every input not fixed by T passes the tap, which can log `(T, channel, count taken)`: a real-time run replays over
 that log and the kept queues. A checkpoint is kept possible (`init` apart from `restore`, all named by path), not
 built. Operations: static descriptions, a status page and an event ring written by the graph thread, in the walk only.

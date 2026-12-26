@@ -321,7 +321,7 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
 fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
-    let eval = "test.eval(crate::at(24), |wiring| {";
+    let eval = "test.eval::<i64>(crate::at(24), |wiring| {";
     let divides = checked.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0)");
     let (_, ran) = checked.run(&divides).unwrap();
     for (index, (outcome, ending)) in ran.iter().enumerate() {
@@ -348,7 +348,7 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     assert_eq!((&*ran[0].1, &*ran[1].1), ("stopped", "not run"));
 
     let (_, ran) = checked
-        .run(&stops("test.eval(crate::at(25), |wiring| {"))
+        .run(&stops("test.eval::<i64>(crate::at(25), |wiring| {"))
         .unwrap();
     assert_eq!((&*ran[0].1, &*ran[1].1), ("passed", "stopped"));
 }

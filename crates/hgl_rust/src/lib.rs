@@ -6,12 +6,12 @@
 //! one executable that runs the program's tests. Building and running belong
 //! to the adjacent `hgl_rust_driver`, which also writes the manifests.
 //!
-//! **What it writes** is slice R2.1 of the plan
+//! **What it writes** is slices R2.1 and R2.2 of the plan
 //! (`docs/design/hgl-rust/PLAN.md`): a crate for each module, the functions of
-//! its graphs, and its tests of bare `eval`s, over `i64`, `f64` and `bool`.
-//! Everything else is left out, each piece with what calls it, and reported
-//! where it stands. A node is such a piece still, so the tests that run are of
-//! graphs that wire no node. The form is that of the program in
+//! its graphs, and its tests of bare `eval`s with the traces written out in them,
+//! over `i64`, `f64` and `bool`. Everything else is left out, each piece with what
+//! calls it, and reported where it stands. A node of HGL is such a piece still, so
+//! the one node in a graph of a test that runs is the engine's `replay` of a trace. The form is that of the program in
 //! `crates/hgl_rust_driver/tests/goldens/scalar`, whose nodes are by hand.
 //!
 //! - `names`: the Rust names of crates, functions, tests and locals.

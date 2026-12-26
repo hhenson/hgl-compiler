@@ -1,5 +1,10 @@
 //! Programs that the transpiler writes whole, through `hgl test`: compiled with
-//! Cargo and run. No node is written yet, so their graphs wire none.
+//! Cargo and run. No node of HGL is written yet: what gives their graphs a value is
+//! the engine's own `replay` of a trace.
+//!
+//! The HGL of `tests/goldens/traces` is such a program, and `hgraph.txt` beside it is
+//! hgraph's record of it, made in that directory with
+//! `hgl test hgl --target hgraph --record hgraph.txt`.
 
 use super::*;
 
@@ -68,9 +73,9 @@ fn quiet(path: &str) -> String {
     format!("module {path}\n\nexport fn quiet(const n: i64) {{ }}\n")
 }
 
-/// Writes `files`, each a path and its text, runs `hgl test` on them, and gives
-/// the record. The workspace is then in `w`.
-fn record(directory: &Path, files: &[(&str, &str)]) -> String {
+/// Writes `files`, each a path and its text, runs `hgl test` on them, and gives its
+/// status and the record. The workspace is then in `w`.
+fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
     let root = directory.join("hgl");
     fs::create_dir(&root).unwrap();
     for (path, text) in files {
@@ -83,9 +88,56 @@ fn record(directory: &Path, files: &[(&str, &str)]) -> String {
         None,
         Some(RecordFile::create(&record, TARGET).unwrap()),
     );
-    let success = format!("{:?}", ExitCode::SUCCESS);
-    assert_eq!(format!("{:?}", status.unwrap()), success);
-    fs::read_to_string(&record).unwrap()
+    (status.unwrap(), fs::read_to_string(&record).unwrap())
+}
+
+/// The record of `files`, whose tests all pass: see [`ran`].
+fn record(directory: &Path, files: &[(&str, &str)]) -> String {
+    let (status, record) = ran(directory, files);
+    // An `ExitCode` has no `==`.
+    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
+    record
+}
+
+/// CEVAL-1 to CEVAL-3, TST-6, TST-7: every trace publishes what it does on hgraph, and
+/// at the same times.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_record_of_the_traces_is_hgraphs() {
+    let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/traces");
+    let read = |path: &str| fs::read_to_string(goldens.join(path)).unwrap();
+    let directory = scratch();
+    let made = record(directory.path(), &[("traces.hgl", &read("hgl/traces.hgl"))]);
+    let expected = read("hgraph.txt").replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(made, expected);
+    // Nor does Cargo or the compiler warn of anything.
+    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
+
+/// A test that is not written keeps no other from running. The status says that one
+/// was not run.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_test_that_is_not_written_leaves_the_others_to_run() {
+    let source = "module m\n\
+        fn passed(x: i64) -> i64 => x\n\
+        fn more(x: i64) -> i64 => x + 1\n\
+        test runs { eval passed(x: [_, 7]) }\n\
+        test waits { eval more(x: [1]) }\n\
+        test also_runs { eval passed(x: [8]) }\n";
+    let directory = scratch();
+    let (status, record) = ran(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::from(EXIT_FAILED))
+    );
+    assert_eq!(
+        record,
+        "target hgl-rust\n\
+         test m::runs\neval 4\ncell 1 7\nended\npassed\n\
+         test m::waits\nnot run\n\
+         test m::also_runs\neval 6\ncell 0 8\nended\npassed\n"
+    );
 }
 
 /// LEX-1: every HGL name becomes a Rust one that compiles, with no warning, and

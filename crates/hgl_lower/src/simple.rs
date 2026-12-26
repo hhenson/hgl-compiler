@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! Operand, Ordinary --[simple]--> Simple --> (hgl_rust prints)
+//! a trace's Cell --[literal, micros]--> Simple, its time
 //! ```
 //!
 //! The hgl-rust target reads no expression of the analyser's. Slice N3 of
@@ -51,9 +52,19 @@ impl Operand {
     }
 }
 
+/// `time`, the time of a cell of a timed trace (TST-7), as microseconds from the
+/// run's start, where it is a `duration` literal. A `datetime` is none.
+pub fn micros(time: &Expr) -> Option<i64> {
+    match time.kind {
+        ExprKind::Literal(Value::Duration(micros)) if !time.widened => Some(micros),
+        _ => None,
+    }
+}
+
 /// `value` as a literal, with a minus or without. One that is taken as a `T?`
-/// (TYPE-14) or as an `f64` (EXPR-5) is none.
-fn literal(value: &Expr) -> Option<Simple> {
+/// (TYPE-14) or as an `f64` (EXPR-5) is none. A cell of a trace is read by it
+/// too: a test of bare `eval`s has no local.
+pub fn literal(value: &Expr) -> Option<Simple> {
     if value.widened {
         return None;
     }

@@ -48,8 +48,8 @@ ignoring case.
 ## The hgl-rust target
 
 `--target hgl-rust` is accepted, and neither the help nor the list of possible
-values names it: its transpiler writes graphs and tests of bare `eval`s, and no
-node yet ([the plan](../design/hgl-rust/PLAN.md), slices R2.1 to R2.7).
+values names it: its transpiler writes graphs, and tests of bare `eval`s with the
+[traces](runner.md#a-trace-on-the-hgl-rust-target) they are given, and no node yet ([the plan](../design/hgl-rust/PLAN.md), slices R2.1 to R2.7).
 
 | Command | What it does |
 | --- | --- |

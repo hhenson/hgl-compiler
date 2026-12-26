@@ -69,6 +69,12 @@ pub(crate) fn temporary(number: u32) -> String {
     format!("{TEMPORARY}{number}")
 }
 
+/// The name of the connection of the trace that is argument `number` of an `eval`.
+/// No name of HGL stands beside it: such a test has no local.
+pub(crate) fn input(number: usize) -> String {
+    format!("input{number}")
+}
+
 /// The name of each local of a body, by its place there. Two locals with one
 /// HGL name are in blocks beside each other (UNIT-12), and share the Rust one.
 pub(crate) fn locals<'a>(written: impl Iterator<Item = &'a str>) -> Vec<String> {
