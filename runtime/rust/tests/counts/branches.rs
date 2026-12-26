@@ -3,15 +3,15 @@
 
 use super::counted;
 use crate::common::branches::{
-    IF, SWITCH, StoppingCounter, Toggle, desc, map_counts, map_in_branch,
+    IF, SWITCH, StoppingCounter, Toggle, Total, desc, map_counts, map_in_branch,
 };
 use crate::common::keyed::Counted;
 use crate::common::members::{
     Act::{self, Remove, Set},
-    Both, Script, dict, drive,
+    Both, MAP, Script, dict, drive,
 };
 use crate::common::{Alone, START, Ticks};
-use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Piece, Wire, Wiring, stored};
+use hgl_engine::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Wire, Wiring, stored};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -210,6 +210,50 @@ fn map_reuses_subscriptions() {
             m.node::<Counted>((), (x,))
         });
     }
+}
+
+/// CTRL-2, MAP-5/7. The right side reserves slot zero for key 1.
+/// On return the left side presents four unmatched keys before it.
+#[test]
+fn inner_join_reuses_member_and_subscription() {
+    check_inner_join(true);
+}
+
+/// CTRL-2, MAP-5. A sparse join needs its warmed frame even without a
+/// subscription or a nested host to keep track of the returning key.
+#[test]
+fn inner_join_reuses_member_alone() {
+    check_inner_join(false);
+}
+
+fn check_inner_join(select: bool) {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (3, false), (4, true)]);
+    let other = w.replay(vec![(0, 99)]);
+    let keys = [2, 3, 4, 5, 1].map(|key| Set(key, 7));
+    let left = dict(&mut w, vec![(0, vec![Act::Clear]), (2, keys.into())]);
+    let right = dict(&mut w, vec![(0, vec![Set(1, 7)])]);
+    let result = w.if_else(
+        IF,
+        side,
+        |a| {
+            let left = a.outer(left);
+            let right = a.outer(right);
+            let counts = a.map(MAP, Join::Inner, (left, right), |m, (_, value)| {
+                let value = if select {
+                    let key = m.key();
+                    let all = m.outer_dict(right);
+                    m.select(all, key)
+                } else {
+                    value
+                };
+                m.node::<Counted>((), (value,))
+            });
+            a.node::<Total>((), (counts,))
+        },
+        |b| b.outer(other),
+    );
+    count_flips(w, result, 1, &[(3, Some(99)), (4, Some(1))]);
 }
 
 /// CTRL-2. Each member wants two distinct keys, one absent (END-10).

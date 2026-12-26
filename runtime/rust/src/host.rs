@@ -72,8 +72,8 @@ struct Member {
     looked_at: bool,
 }
 
-/// Storage for a member's own hosts. Only keys still held at a successful
-/// branch exit need matching when the branch is selected again.
+/// A warmed member slot and any storage for the member's own hosts.
+/// Only keys held at a successful branch exit need matching on return.
 #[derive(Default)]
 struct MemberHosts {
     held: Option<i64>,
@@ -196,21 +196,6 @@ impl State {
             self.failed = Some(failure);
         }
         Ok(())
-    }
-
-    /// MAP-7, CTRL-2. A fresh dictionary can assign a held key another
-    /// slot. Move its saved hosts before starting any member. Each swap
-    /// places one key permanently, including when slots form a cycle.
-    fn match_hosts(&mut self, keys: &Keys) {
-        for slot in 0..self.member_hosts.len() {
-            // Consume the mark before the swap. A displaced mark needs
-            // matching next, but each held key is visited exactly once.
-            while let Some(key) = self.member_hosts[slot].held.take() {
-                if let Some(target) = keys.find(key) {
-                    self.member_hosts.swap(slot, target as usize);
-                }
-            }
-        }
     }
 
     /// Save nested capacity only when the member's values can be dropped.
@@ -403,6 +388,32 @@ impl Template {
         own.by_key.resize(self.by_key.len(), Seen::default());
     }
 
+    /// CTRL-2, MAP-5/7. Give returning members slots in their old order
+    /// before unmatched keys can take them. Closing gaps only moves a key
+    /// down, so its frame and subscription list fit in the warmed storage.
+    /// Gather still determines membership and all input news from scratch.
+    fn match_members(&self, turn: &mut Turn<'_>) {
+        let hosts = &mut turn.own.member_hosts;
+        for old in 0..hosts.len() {
+            let Some(key) = hosts[old].held.take() else {
+                continue;
+            };
+            let sources = turn.splits[..self.splits.len()]
+                .iter()
+                .filter_map(Split::keys)
+                .filter(|keys| keys.find(key).is_some_and(|at| keys.held(at)))
+                .count();
+            if self.wants(sources as u8) {
+                let slot = turn.keys.slot(key) as usize;
+                debug_assert!(slot <= old);
+                hosts.swap(old, slot);
+            }
+        }
+        if let Some(last) = turn.keys.slots().checked_sub(1) {
+            self.make_room(turn.own, last);
+        }
+    }
+
     /// Step 1. Finds who has which key, and makes due what reads something new
     /// or whose wake has come.
     fn gather(&self, turn: &mut Turn<'_>, parent: Option<Report<'_>>) {
@@ -413,11 +424,11 @@ impl Template {
                 .get_or_insert_with(Box::default)
                 .clear();
         }
+        if turn.own.turn == NEVER && !turn.own.member_hosts.is_empty() {
+            self.match_members(turn);
+        }
         for split in 0..self.splits.len() {
             self.gather_split(turn, split);
-        }
-        if turn.own.turn == NEVER {
-            turn.own.match_hosts(turn.keys);
         }
         self.gather_wholes(turn, parent);
         self.gather_wants(turn);
@@ -537,9 +548,6 @@ impl Template {
         let members = slot as usize + 1;
         if own.members.len() < members {
             own.members.resize(members, Member::default());
-            if !self.nested.is_empty() && own.member_hosts.len() < members {
-                own.member_hosts.resize_with(members, MemberHosts::default);
-            }
             if !self.sources.is_empty() {
                 own.unseen.resize(members * self.sources.len(), None);
             }
@@ -724,8 +732,17 @@ impl Template {
         made.map_err(|failure| self.of_member(*failure, key))?;
 
         let own = &mut *turn.own;
-        if let Some(hosts) = own.member_hosts.get_mut(slot as usize) {
-            hosts
+        // A two-way inner join can leave gaps in the slab. Subscriptions
+        // and nested hosts may also be present for only some members.
+        let sparse = self.join == Join::Inner && self.splits.len() > 1;
+        let match_slots = !self.nested.is_empty()
+            || (!self.sources.is_empty() && (sparse || !self.by_key.is_empty()));
+        if match_slots && own.member_hosts.len() <= slot as usize {
+            own.member_hosts
+                .resize_with(slot as usize + 1, MemberHosts::default);
+        }
+        if !self.nested.is_empty() {
+            own.member_hosts[slot as usize]
                 .saved
                 .get_or_insert_with(|| Saved::new(&self.nested))
                 .exchange(turn.slab, slot);
