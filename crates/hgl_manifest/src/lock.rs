@@ -1,6 +1,7 @@
 //! The lock `hgl.lock` (LIB-10): its types, its text, and whether it is in
 //! step with the manifest.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -150,13 +151,19 @@ fn quoted(text: &str) -> String {
     out
 }
 
-/// A TOML key, bare where it may be.
-fn key(name: &str) -> String {
+/// One TOML key component. Quote literal dots in diagnostic paths (LIB-6)
+/// just as in the written lock (LIB-10).
+pub(crate) fn toml_key(name: &str) -> Cow<'_, str> {
     let bare = !name.is_empty()
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if bare { name.to_owned() } else { quoted(name) }
+    // Cow borrows a bare key and owns only the escaped spelling.
+    if bare {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(quoted(name))
+    }
 }
 
 /// A table's entries, one line each, in name order, in the forms of LIB-7.
@@ -179,7 +186,7 @@ pub(crate) fn write_entries(out: &mut String, entries: &Entries) {
                 format!("{{ path = {} }}", quoted(&path.to_string_lossy()))
             }
         };
-        let _ = writeln!(out, "{} = {value}", key(name));
+        let _ = writeln!(out, "{} = {value}", toml_key(name));
     }
 }
 
