@@ -238,8 +238,8 @@ impl<'a> Schema<'a> {
     }
 
     /// Return the first incompatible row, or an error for an unreadable
-    /// prefix. Stop immediately at a difference. A peer cannot make us
-    /// descend any deeper than our own validated description.
+    /// prefix. Comparison stops at the first difference. For an optional,
+    /// the diagnostic also looks at its immediate payload row if available.
     pub fn compare(&self, peer: &[u8]) -> Result<Option<Difference>, Error> {
         let max = self.settings.descriptor_bytes;
         limit(peer.len(), max as usize)?;
@@ -255,8 +255,8 @@ impl<'a> Schema<'a> {
                 }
                 return Ok(Some(Difference {
                     path: path.join("."),
-                    local: describe(here),
-                    remote: describe(there),
+                    local: describe(here, local, max),
+                    remote: describe(there, remote, max),
                 }));
             }
             if let Some((field, ..)) = here {
@@ -288,11 +288,17 @@ fn row<'a>(r: &mut Reader<'a>, max: u32) -> Result<Option<Row<'a>>, Error> {
     }
 }
 
-fn describe(row: Option<Row<'_>>) -> String {
-    match row {
-        Some((field, kind, detail, codec, version)) => {
-            format!("{field} {kind}({detail}) [{codec}/{version}]")
-        }
-        None => "<missing>".into(),
+fn describe(current: Option<Row<'_>>, mut rest: Reader<'_>, max: u32) -> String {
+    let Some((field, kind, detail, codec, version)) = current else {
+        return "<missing>".into();
+    };
+    // hgl_std#134 §5. The optional's type is on its item row. An unreadable
+    // suffix must not hide a mismatch already found at the field.
+    if kind == "optional"
+        && detail.is_empty()
+        && let Ok(Some(("item", payload, name, ..))) = row(&mut rest, max)
+    {
+        return format!("{field} optional({payload}({name})) [{codec}/{version}]");
     }
+    format!("{field} {kind}({detail}) [{codec}/{version}]")
 }
