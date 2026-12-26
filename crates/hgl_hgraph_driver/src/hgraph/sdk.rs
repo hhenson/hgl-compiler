@@ -48,7 +48,7 @@ use walkdir::WalkDir;
 use super::build::{
     Interrupt, lock, native_command, native_tool_command, quoted, write_if_changed, write_text,
 };
-use super::inputs::DirectoryLinks;
+use super::providers::sdk_headers;
 use super::stamp::file_digest;
 
 mod package;
@@ -633,7 +633,8 @@ impl Toolchain {
     /// kept in: a hash of all it depends on. The hash is the standard
     /// library's, which may change with Rust's release: a cache made by
     /// an `hgl` built with another is then made again.
-    pub(super) fn key(&self) -> String {
+    /// Refuse a partial scan before reuse and when checking a finished build.
+    pub(super) fn try_key(&self) -> Result<String, String> {
         let mut hash = DefaultHasher::new();
         FORMAT.hash(&mut hash);
         self.hgraph.build.hash(&mut hash);
@@ -661,14 +662,10 @@ impl Toolchain {
         ] {
             hash_file(&self.hgraph.sdk.join(file), &mut hash);
         }
-        hash_headers(
-            &self.hgraph.sdk.join("include"),
-            &mut DirectoryLinks::default(),
-            &mut hash,
-        );
+        sdk_headers(&self.hgraph.sdk.join("include"))?.hash(&mut hash);
         hash_dependency_libraries(&self.hgraph.deps.join("lib"), &mut hash);
         hgl_hgraph::runtime::FILES.hash(&mut hash);
-        format!("{:016x}", hash.finish())
+        Ok(format!("{:016x}", hash.finish()))
     }
 
     /// The description of this toolchain, made under `cache` the first
@@ -1275,36 +1272,6 @@ fn prefix(
 fn hash_file(path: &Path, hash: &mut DefaultHasher) {
     let digest = file_digest(path).ok();
     digest.as_ref().map(blake3::Hash::as_bytes).hash(hash);
-}
-
-/// Hash headers by their include paths and contents in a fixed order.
-/// Start a fresh walk at each directory link so no ancestor above the
-/// include directory needs to be listed (#2543).
-fn hash_headers(directory: &Path, through: &mut DirectoryLinks, hash: &mut DefaultHasher) {
-    let first = fs::canonicalize(directory);
-    for entry in WalkDir::new(directory)
-        .min_depth(1)
-        .sort_by_file_name()
-        .into_iter()
-        .flatten()
-    {
-        let path = entry.path();
-        if entry.path_is_symlink() && path.is_dir() {
-            let (Ok(first), Ok(parent), Ok(target)) = (
-                &first,
-                fs::canonicalize(path.parent().unwrap_or(directory)),
-                fs::canonicalize(path),
-            ) else {
-                continue;
-            };
-            through.follow(first, parent, &target, |through| {
-                hash_headers(path, through, hash);
-            });
-        } else if entry.file_type().is_file() || (entry.path_is_symlink() && path.is_file()) {
-            path.hash(hash);
-            hash_file(path, hash);
-        }
-    }
 }
 
 /// Only libraries directly under `lib` are inputs, including file links.
@@ -2684,6 +2651,13 @@ mod tests {
         assert!(debug.contains(HGRAPH_COMMIT), "{debug}");
     }
 
+    impl Toolchain {
+        /// The key for a test fixture whose inputs are all accessible.
+        fn key(&self) -> String {
+            self.try_key().unwrap()
+        }
+    }
+
     /// A toolchain of `build`'s libraries in `libexec`, for a debug build
     /// where `debug` says.
     fn toolchain(libexec: &Path, build: Build, debug: bool) -> Toolchain {
@@ -2992,6 +2966,146 @@ mod tests {
         assert_eq!(original, toolchain.key());
         fs::write(&header, "#define SDK_VERSION 2").unwrap();
         assert_ne!(original, toolchain.key());
+    }
+
+    /// #2543: the compiler can open a known file in a search-only directory.
+    /// A scan that cannot enumerate that directory must not give a reuse key.
+    #[cfg(unix)]
+    #[test]
+    fn sdk_ancestor_that_cannot_be_listed_refuses_a_key() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let bundle = release(None);
+        let toolchain = toolchain(&bundle.path().join("libexec"), Build::Optimised, false);
+        let sdk = &toolchain.hgraph.sdk;
+        let include = sdk.join("include");
+        fs::create_dir(&include).unwrap();
+        symlink("..", include.join("up")).unwrap();
+        let header = sdk.join("version.h");
+        fs::write(&header, "before").unwrap();
+        let original = toolchain.key();
+        let permissions = fs::metadata(sdk).unwrap().permissions();
+        fs::set_permissions(sdk, fs::Permissions::from_mode(0o100)).unwrap();
+        let listed = fs::read_dir(sdk).is_ok();
+        let before = toolchain.try_key();
+        fs::write(&header, "after").unwrap();
+        let visible = fs::read_to_string(include.join("up/version.h")).unwrap();
+        let after = toolchain.try_key();
+        fs::set_permissions(sdk, permissions).unwrap();
+        assert_eq!(visible, "after");
+        if listed {
+            // A privileged test runner can still list the directory.
+            assert_ne!(before.unwrap(), after.unwrap());
+        } else {
+            for key in [before, after] {
+                let error = key.unwrap_err();
+                assert!(error.contains("up may hold SDK headers"), "{error}");
+            }
+        }
+        assert_ne!(original, toolchain.key());
+    }
+
+    /// #2543: a walk back through an ordinary directory stops at the
+    /// active include root. Both sibling aliases still contribute paths.
+    #[cfg(unix)]
+    #[test]
+    fn sdk_ancestor_prunes_active_directories_and_keeps_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let sdk = tempfile::tempdir().unwrap();
+        let include = sdk.path().join("include");
+        fs::create_dir(&include).unwrap();
+        fs::write(include.join("inside.h"), "inside").unwrap();
+        fs::write(sdk.path().join("outside.h"), "outside").unwrap();
+        for alias in ["a", "b"] {
+            symlink("..", include.join(alias)).unwrap();
+        }
+        let visited = super::sdk_headers(&include).unwrap();
+        let expected = ["", "a", "a/outside.h", "b", "b/outside.h", "inside.h"];
+        assert_eq!(
+            visited.into_keys().collect::<Vec<_>>(),
+            expected.map(|name| include.join(name))
+        );
+    }
+
+    /// #2543: an ancestor link sees the workspace and cache grow between
+    /// the first key and the check before publishing a successful build.
+    #[cfg(unix)]
+    #[test]
+    fn sdk_ancestor_keeps_cold_and_warm_keys_equal_across_outputs() {
+        use crate::hgraph::{Stamp, Workspace};
+
+        let project = tempfile::tempdir().unwrap();
+        let mut toolchain = toolchain(project.path(), Build::Optimised, false);
+        toolchain.no_pch = true;
+        let include = toolchain.hgraph.sdk.join("include");
+        fs::create_dir_all(&include).unwrap();
+        std::os::unix::fs::symlink("../..", include.join("up")).unwrap();
+        let cache = project.path().join("cache");
+        let out = project.path().join("build");
+        let workspace = Workspace::open(Some(&out), &[], &cache, false).unwrap();
+        let header = out.join("version.h");
+        fs::write(&header, "first").unwrap();
+        let cold = toolchain.key();
+        assert!(toolchain.prepared(&cache, &cold).is_none());
+
+        let entry = super::toolchain_directory(&cache, &cold);
+        fs::create_dir_all(&entry).unwrap();
+        let _held = super::lock(&entry).unwrap();
+        super::mark_toolchain(&entry).unwrap();
+        fs::write(entry.join("runtime.a"), "runtime").unwrap();
+        assert_eq!(cold, toolchain.key());
+        let description = read_description(
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+        )
+        .unwrap();
+        description.save(&entry.join(super::DESCRIPTION)).unwrap();
+
+        fs::write(out.join("build.ninja"), "generated").unwrap();
+        fs::create_dir(out.join("run")).unwrap();
+        fs::write(out.join("run/app-demo"), "executable").unwrap();
+        Stamp::record_previous_optional(&workspace, &["run/app-demo".to_string()]).unwrap();
+        assert_eq!(cold, toolchain.key());
+        fs::write(out.join("build.ninja"), "regenerated").unwrap();
+        let warm = toolchain.key();
+        assert_eq!(cold, warm);
+        assert_eq!(toolchain.prepared(&cache, &warm), Some(description));
+        fs::write(&header, "second").unwrap();
+        let edited = toolchain.key();
+        assert_ne!(warm, edited);
+        assert!(toolchain.prepared(&cache, &edited).is_none());
+    }
+
+    /// #2543: a different include root, directory or file can change relative
+    /// includes or #pragma once even when the visible bytes stay the same.
+    #[cfg(unix)]
+    #[test]
+    fn sdk_retargeting_identical_headers_changes_the_key() {
+        use std::os::unix::fs::symlink;
+
+        let bundle = release(None);
+        let toolchain = toolchain(&bundle.path().join("libexec"), Build::Optimised, false);
+        let include = toolchain.hgraph.sdk.join("include");
+        let [one, two] = ["one", "two"].map(|name| {
+            let base = bundle.path().join(name);
+            let dir = base.join("inc");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("h.h"), "#pragma once\n#include \"../value.h\"").unwrap();
+            fs::write(base.join("value.h"), name).unwrap();
+            dir
+        });
+        let retarget = |link: &Path, first: &Path, second: &Path| {
+            symlink(first, link).unwrap();
+            let key = toolchain.key();
+            fs::remove_file(link).unwrap();
+            symlink(second, link).unwrap();
+            assert_ne!(key, toolchain.key(), "{}", link.display());
+            fs::remove_file(link).unwrap();
+        };
+        retarget(&include, &one, &two);
+        fs::create_dir(&include).unwrap();
+        retarget(&include.join("pick"), &one, &two);
+        retarget(&include.join("pick.h"), &one.join("h.h"), &two.join("h.h"));
     }
 
     /// #2543: the dependency scan stays shallow, even for directory links.
