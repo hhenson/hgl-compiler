@@ -87,6 +87,7 @@ pub mod statement;
 pub mod store;
 pub mod types;
 pub mod wire;
+pub mod writes;
 
 use hgl_analyser::{CallableLimits, Program};
 use hgl_diagnostics::{Category, Diagnostics};

@@ -6,13 +6,12 @@
 
 use hgl_diagnostics::render;
 
-use crate::{read_program, transpile_for};
+use crate::{read_bundled_program, transpile_for};
 
 /// The C++ of module `m`, whose text is `source`.
 #[track_caller]
 fn written(source: &str) -> String {
-    let files = std::iter::once(("m.hgl", source)).chain(hgl_analyser::CORE_FILES.iter().copied());
-    let (sources, program, mut diagnostics) = read_program(files);
+    let (sources, program, mut diagnostics) = read_bundled_program(&[("m.hgl", source)]);
     assert!(
         !diagnostics.has_errors(),
         "{}",

@@ -341,28 +341,48 @@ fn a_crate_with_nodes_names_what_it_uses() {
     }
 }
 
-/// NUM-3, NUM-12: the policy is an argument of the candidate, and only that of the
-/// entry is written, however it is given. Every other candidate is declined by name:
-/// one written in HGL, one with an option in braces, and one of other types.
+/// NUM-3, NUM-9, NUM-12: a checked body is found but its result type is declined.
+/// Unwritten candidates are declined by name, including with an explicit policy.
 #[test]
-fn every_other_candidate_is_declined_by_name() {
+fn unsupported_calls_name_the_missing_type_or_candidate() {
     let declined = [
-        ("x //{zero: .error} y", "floordiv_` with `zero: .error`"),
-        ("x %{zero: .error} y", "mod_` with `zero: .error`"),
-        ("x /{zero: .error} y", "div_` with `zero: .error`"),
-        ("x /{zero: .fail} y", "div_` with `zero: .fail`"),
-        ("x /{zero: .nan} y", "div_` with `zero: .nan`"),
-        ("a /{zero: Zero} b", "div_` with `zero: .nan`"),
-        ("a //{zero: .nan} b", "floordiv_` with `zero: .nan`"),
-        ("a //{zero: .fail} y", "floordiv_` with `zero: .fail`"),
-        ("x %{zero: .nan} b", "mod_` with `zero: .nan`"),
-        ("a %{zero: .fail} b", "mod_` with `zero: .fail`"),
-        ("a + y", "add_`"),
-        ("a * 2", "mul_`"),
-        ("x > y", "gt_`"),
-        ("x == y", "eq_`"),
-        ("a =={abs: 0.5} b", "eq_`"),
-        ("x > y && a > b", "gt_`"),
+        ("x //{zero: .error} y", "the type `result<i64, error>`"),
+        ("x %{zero: .error} y", "the type `result<i64, error>`"),
+        ("x /{zero: .error} y", "the type `result<f64, error>`"),
+        (
+            "x /{zero: .fail} y",
+            "the lifted call of `div_` with `zero: .fail`",
+        ),
+        (
+            "x /{zero: .nan} y",
+            "the lifted call of `div_` with `zero: .nan`",
+        ),
+        (
+            "a /{zero: Zero} b",
+            "the lifted call of `div_` with `zero: .nan`",
+        ),
+        (
+            "a //{zero: .nan} b",
+            "the lifted call of `floordiv_` with `zero: .nan`",
+        ),
+        (
+            "a //{zero: .fail} y",
+            "the lifted call of `floordiv_` with `zero: .fail`",
+        ),
+        (
+            "x %{zero: .nan} b",
+            "the lifted call of `mod_` with `zero: .nan`",
+        ),
+        (
+            "a %{zero: .fail} b",
+            "the lifted call of `mod_` with `zero: .fail`",
+        ),
+        ("a + y", "the lifted call of `add_`"),
+        ("a * 2", "the lifted call of `mul_`"),
+        ("x > y", "the lifted call of `gt_`"),
+        ("x == y", "the lifted call of `eq_`"),
+        ("a =={abs: 0.5} b", "the lifted call of `eq_`"),
+        ("x > y && a > b", "the lifted call of `gt_`"),
     ];
     let mut source = String::from("module m\nconst Zero: ZeroPolicy = .nan\n");
     let mut add = |index: usize, call: &str| {
@@ -381,8 +401,7 @@ fn every_other_candidate_is_declined_by_name() {
     let (text, said) = module(&source);
     // The first is that of the constant. Each function takes two lines.
     let expected = declined.iter().enumerate();
-    let expected =
-        expected.map(|(index, (_, what))| format!("{}: the lifted call of `{what}", 3 + 2 * index));
+    let expected = expected.map(|(index, (_, what))| format!("{}: {what}", 3 + 2 * index));
     assert_eq!(said[1..], expected.collect::<Vec<_>>());
     assert_eq!(text.matches("\nfn f").count(), 2, "{text}");
     assert!(
