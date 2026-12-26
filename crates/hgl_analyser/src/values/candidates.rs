@@ -4619,7 +4619,7 @@ fn instance<'s>(
     let defaulted = typer.settle_candidate_omitted(
         declaration,
         generics,
-        &type_packs,
+        (&type_packs, &[]),
         &own,
         defaults,
         &mut found,
@@ -4846,6 +4846,7 @@ fn candidate_bindings(
     // `ne_<T>` take such a pair until core has `compare_` of lists (OPS-14).
     let sizes_compare = Some(module) == typer.env.program.core()
         && matches!(declaration.name.as_str(), "eq_" | "ne_");
+    let mut contextual_pack = false;
     let mut type_packs = Vec::new();
     let mut tuple_inputs = Vec::new();
     // GEN-5, GEN-17: the result can give a tuple literal its place.
@@ -4883,6 +4884,7 @@ fn candidate_bindings(
         if let Some(generic) = type_pack(parameter, generics) {
             let mut entries = Vec::new();
             for (position, given) in arguments.enumerate() {
+                contextual_pack |= given.by_place && given.explicit.is_none();
                 if !whole(given.ty()) && !given.by_place {
                     return None;
                 }
@@ -5123,6 +5125,11 @@ fn candidate_bindings(
     }
     let bind = |found: &mut [Option<Argument>]| {
         typer.bind_by_requirement(declaration, generics, &type_packs, found);
+        // MAP-2: fit_pack_literals needs the key before an `each` can
+        // judge an inline dictionary. Admission checks the fitted pack.
+        if contextual_pack && reflects(owner, signature) && found.iter().any(Option::is_none) {
+            super::quantifiers::bind(typer.env.program, declaration, generics, &type_packs, found);
+        }
     };
     // GEN-3: a positive equality can solve the result without the
     // nullable place's guess. Keep the original admission bindings

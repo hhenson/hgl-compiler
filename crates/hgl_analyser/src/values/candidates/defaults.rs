@@ -195,15 +195,15 @@ impl Typer<'_> {
 
     /// GEN-2d, GEN-3c: settles omitted generic parameters of an operator
     /// candidate after `candidate_bindings` has run `bind_by_requirement`.
-    /// Non-failing defaults are taken together to a fixed point (in any
-    /// declaration order), re-running `bind_by_requirement` after each round,
-    /// and any remaining parameter whose default fails receives `unsaid()` so
-    /// admission and ranking judge it per GEN-2d condition 7.
+    /// Take defaults together before testing equalities again. A failure
+    /// reserves its slot so that a sibling default cannot replace it via
+    /// an equality. Keep dependent defaults for the later check of which
+    /// values admission or selection requires (GEN-2d, condition 7).
     pub(in crate::values) fn settle_candidate_omitted(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
-        type_packs: &[hir::TypePackArgument],
+        evidence: (&[hir::TypePackArgument], &[Location]),
         own: &[Location],
         defaults: &CandidateDefault<'_>,
         found: &mut [Option<Argument>],
@@ -217,10 +217,15 @@ impl Typer<'_> {
                     if found[index].is_some() || !matches!(generic.kind, GenericKind::Value(_)) {
                         continue;
                     }
-                    if let Some((default, false)) = defaults(generic, found)
-                        && let Some(argument) =
-                            defaulted_argument(self.env.program, default, index, own, found)
-                    {
+                    let Some((default, fails)) = defaults(generic, found) else {
+                        continue;
+                    };
+                    let argument = if fails {
+                        Some(Argument::Constant(unsaid()))
+                    } else {
+                        defaulted_argument(self.env.program, default, index, own, found)
+                    };
+                    if let Some(argument) = argument {
                         found[index] = Some(argument);
                         defaulted.push(index);
                         changed = true;
@@ -234,23 +239,7 @@ impl Typer<'_> {
             if !took_default {
                 break;
             }
-            self.bind_by_requirement(declaration, generics, type_packs, found);
-        }
-        loop {
-            let mut changed = false;
-            for (index, generic) in generics.iter().enumerate() {
-                if found[index].is_some() || !matches!(generic.kind, GenericKind::Value(_)) {
-                    continue;
-                }
-                if let Some((_, true)) = defaults(generic, found) {
-                    found[index] = Some(Argument::Constant(unsaid()));
-                    defaulted.push(index);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
+            self.bind_unheld(declaration, generics, evidence, found);
         }
         defaulted
     }

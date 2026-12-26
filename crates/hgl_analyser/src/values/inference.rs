@@ -952,10 +952,13 @@ impl<'a> Typer<'a> {
     ) {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         let before_reports = self.results.diagnostics.len();
+        // GEN-2d, GEN-13: validate even defaults provisionally used to
+        // place arguments. Later passes only retry unresolved dependencies.
+        let mut first = true;
         loop {
             let mut changed = false;
             for &index in defaulted {
-                if found[index].is_some() {
+                if !first && found[index].is_some() {
                     continue;
                 }
                 let generic = &generics[index];
@@ -1026,6 +1029,7 @@ impl<'a> Typer<'a> {
                     None => {}
                 }
             }
+            first = false;
             if !changed || self.results.diagnostics.len() != before_reports {
                 break;
             }
@@ -1741,33 +1745,11 @@ impl<'a> Typer<'a> {
         self.infer_written_values(places, &given.assigned, &learned.late, &mut learned.found);
         self.read_late_callbacks(places, &mut given, &mut learned.found);
         self.infer_from_result(name, places, &mut learned.found);
-        // GEN-17: only a dependent or reflected callback reads this trial.
-        // Its pack can change the binding, so keep defaults out of the
-        // evidence used to place the other arguments (GEN-2d, GEN-10b).
-        let needs_trial = given.dependent_pack.is_some()
-            || places.callable.is_some_and(|(_, _, signature)| {
-                signature.parameters.iter().any(|parameter| {
-                    matches!(&parameter.ty, Type::Function(template) if template.named_pack.is_some())
-                })
-            });
-        let mut callback_trial = learned.found.clone();
-        let callback_defaults = if needs_trial {
-            self.settle_defaults(places, &given, &[], &learned.late, &mut callback_trial)
-                .defaults()
-        } else {
-            Vec::new()
-        };
         // A resolved callback determines its reflected types before
         // another place can use a keyed member of those types (GEN-17).
         // Its part check waits for the shared packs (OPS-2).
         let before_packs = self.results.diagnostics.len();
-        let mut packs = self.read_callback_packs(
-            (name, list),
-            places,
-            &mut given,
-            (&callback_trial, &mut learned.found),
-            &callback_defaults,
-        );
+        let mut packs = self.read_callback_packs((name, list), places, &mut given, &mut learned);
         for (pack, bound_reported) in
             self.settle_call_packs(list, places, &given, &mut learned, &mut packs)
         {
@@ -2543,18 +2525,26 @@ impl<'a> Typer<'a> {
         (name, list): (&TokenSite, &SourceUse),
         places: &Places,
         given: &mut GivenArguments,
-        (provisional, found): (&[Option<Argument>], &mut [Option<Argument>]),
-        defaulted: &[usize],
+        learned: &mut Learned<'_>,
     ) -> CallPacks {
         let generics = places.generics;
         let mut packs = CallPacks::default();
-        if let Some(callable) = places.callable {
+        if let Some(callable) = places.callable
+            && (given.dependent_pack.is_some()
+                || callable.2.parameters.iter().any(|parameter| {
+                    matches!(&parameter.ty, Type::Function(template) if template.named_pack.is_some())
+                }))
+        {
+            // GEN-2d, GEN-17: the reflected pack may change the binding.
+            // Keep the defaults for reading the callback private to this trial.
+            let mut trial = learned.found.clone();
+            let defaulted = self.settle_defaults(places, given, &[], &learned.late, &mut trial).defaults();
             let unresolved = Argument::Type(Type::Unknown);
-            let map = known_arguments(generics, provisional, &unresolved);
+            let map = known_arguments(generics, &trial, &unresolved);
             let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),
                 (callable, given.dependent_pack),
-                (places.slots, &map, defaulted),
+                (places.slots, &map, &defaulted),
                 (&mut given.assigned, &mut given.values),
             );
             given.rejected_dependent |= rejected;
@@ -2565,7 +2555,12 @@ impl<'a> Typer<'a> {
             if let (Some(index), Some(value)) = (entry.slot, value)
                 && matches!(value.kind, hir::ExprKind::StaticCallable(_))
             {
-                infer(places.patterns[index], &value.ty, generics, found);
+                infer(
+                    places.patterns[index],
+                    &value.ty,
+                    generics,
+                    &mut learned.found,
+                );
             }
         }
         packs

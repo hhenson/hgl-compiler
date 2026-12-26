@@ -1003,6 +1003,12 @@ fn a_losing_candidate_rejects_for_what_its_admission_reads() {
             candidate(", const c: i64 = b", "c != 1"),
             rejects,
         ),
+        // GEN-2d: the same read through a forward reference.
+        (
+            plain.to_string(),
+            "impl const fn wide<T, const a: i64, const c: i64 = b, const b: i64 = 10 // a>(x: T) -> i64 requires c != 1 => 1\n".to_string(),
+            rejects,
+        ),
         (
             plain.to_string(),
             candidate(", const c: bool = a == 0 || b == 1", "c"),

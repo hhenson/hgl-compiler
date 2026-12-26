@@ -80,6 +80,7 @@ mod pending;
 mod piece;
 mod places;
 mod plan;
+mod publications;
 mod refs;
 #[cfg(doctest)]
 mod refused;

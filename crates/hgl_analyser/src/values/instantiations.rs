@@ -937,14 +937,12 @@ fn fill_defaults(
         .map(|generic| generic.at)
         .collect();
     typer.bind_unheld(candidate, &cand_sig.generics, (&[], &retained_cand), found);
-    let mut defaulted = Vec::new();
     let own: Vec<Location> = cand_sig.generics.iter().map(|generic| generic.at).collect();
-    let read_candidate_default = |index: usize, found: &[Option<Argument>]| {
-        let generic = &cand_sig.generics[index];
+    let read_candidate_default = |generic: &GenericParameter, found: &[Option<Argument>]| {
         let GenericKind::Value(declared) = &generic.kind else {
             return None;
         };
-        if found[index].is_some() || request.retains(&generic.name) {
+        if request.retains(&generic.name) {
             return None;
         }
         let default = typer.candidate_default(implementation, generic)?;
@@ -963,47 +961,14 @@ fn fill_defaults(
         let fails = read.fails(&own, found);
         Some((read.constant, fails))
     };
-    loop {
-        let mut took_default = false;
-        loop {
-            let mut changed = false;
-            for index in 0..cand_sig.generics.len() {
-                if let Some((constant, false)) = read_candidate_default(index, found)
-                    && let Some(argument) =
-                        defaulted_argument(typer.env.program, constant, index, &own, found)
-                {
-                    found[index] = Some(argument);
-                    defaulted.push(index);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-            took_default = true;
-        }
-        if !took_default {
-            break;
-        }
-        typer.bind_unheld(candidate, &cand_sig.generics, (&[], &retained_cand), found);
-    }
-    loop {
-        let mut changed = false;
-        for index in 0..cand_sig.generics.len() {
-            if let Some((constant, true)) = read_candidate_default(index, found) {
-                defaulted.push(index);
-                found[index] = Some(Argument::Constant(Constant {
-                    value: ConstantValue::Unknown,
-                    ..constant
-                }));
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    defaulted
+    typer.settle_candidate_omitted(
+        candidate,
+        &cand_sig.generics,
+        (&[], &retained_cand),
+        &own,
+        &read_candidate_default,
+        found,
+    )
 }
 
 /// Replaces `any` with `Type::Unknown` before candidate inference so a public

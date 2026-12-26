@@ -34,7 +34,8 @@
 //! `constant`; typing; and instance requests. A lexical fact is keyed by
 //! owner and term (`TermKey`). `boundary` checks the whole crate outside
 //! the builder. Debug builds verify the store against the parser's tree
-//! once per build, before TST-13 item checks reuse it.
+//! before TST-13 item checks reuse it. Only unchanged bundled files can
+//! reuse local verification from a previous build (#3221).
 //! `dump` prints the store for goldens.
 
 #[cfg(test)]

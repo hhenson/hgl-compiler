@@ -109,7 +109,7 @@ pub(crate) fn start(
     let node = cx.node;
     let started = started.unwrap_or_else(|said| Err(panicked(plan, said, node, Phase::Start)));
     started.map_err(|first| {
-        let ended = end(plan, frame, cx.now(), node, cx.given());
+        let ended = end(plan, frame, cx.now(), cx.walk, node, cx.given());
         Failures::new(*first, ended)
     })
 }
@@ -165,12 +165,14 @@ pub(crate) fn end(
     plan: &Plan,
     frame: &mut FrameMut<'_>,
     now: Time,
+    walk: u64,
     started: u32,
     given: &Given,
 ) -> Result<(), Failure> {
     frame.due().fill(0);
     let started = plan.stops.partition_point(|seq| *seq < started);
     let mut cx = Cx::ending(now).of(plan, given);
+    cx.walk = walk;
     let mut first = Ok(());
     for &seq in plan.stops[..started].iter().rev() {
         cx.node = seq;

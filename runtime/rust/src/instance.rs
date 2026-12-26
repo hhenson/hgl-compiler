@@ -10,6 +10,7 @@ use crate::graph::{self, Walked};
 use crate::memory::{Frame, In, Stored, Time};
 use crate::piece::Cx;
 use crate::plan::Plan;
+use crate::publications::Publications;
 use crate::sched::{FOREVER, InstanceId, Sched};
 use crate::views::NEVER;
 use crate::wakes::Found;
@@ -28,6 +29,11 @@ pub struct Instance {
     frame: Frame,
     /// The time of the last cycle, or of the start before the first.
     now: Time,
+    /// Which walk at `now` ran last, starting at zero. A wait resumes
+    /// that same walk, and a failure ends the instance in it (TIME-2).
+    walk: u64,
+    completed: bool,
+    publications: Publications,
     /// Whether it has nodes that run in its first cycle, at the time of its start,
     /// and has not had that cycle.
     begins: bool,
@@ -81,6 +87,9 @@ impl Instance {
             plan: Arc::clone(plan),
             frame,
             now,
+            walk: 0,
+            completed: false,
+            publications: Publications::default(),
             begins,
             ended: false,
             #[cfg(test)]
@@ -149,10 +158,20 @@ impl Instance {
     pub fn cycle(&mut self, now: Time, sched: &mut Sched) -> Result<(), Failure> {
         assert!(now >= self.now, "a cycle lies before the last one");
         assert!(now < FOREVER, "a cycle lies before `forever`");
+        if now != self.now {
+            self.walk = 0;
+        } else if self.completed {
+            self.walk = self.walk.checked_add(1).expect("walk number overflow");
+        }
+        self.completed = false;
         self.now = now;
         self.begins = false;
         let (hints, given) = sched.shared();
         let mut cx = Cx::new(now, self.id, hints, true).of(&self.plan, given);
+        cx.walk = self.walk;
+        if self.walk != 0 {
+            cx.publications = Some(&mut self.publications);
+        }
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
         let walked = graph::walk(&self.plan, &mut self.frame.write(), &mut cx);
@@ -160,7 +179,12 @@ impl Instance {
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
         match walked {
-            Ok(Walked::Done | Walked::Waits) => Ok(()),
+            Ok(Walked::Done) => {
+                self.completed = true;
+                self.publications.clear();
+                Ok(())
+            }
+            Ok(Walked::Waits) => Ok(()),
             Err(failure) => Err(*failure),
         }
     }
@@ -194,6 +218,6 @@ impl Instance {
             return Ok(());
         }
         let frame = &mut self.frame.write();
-        graph::end(&self.plan, frame, self.now, u32::MAX, given)
+        graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, given)
     }
 }

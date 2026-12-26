@@ -45,6 +45,15 @@ impl Clone for Entries {
     }
 }
 
+/// CAP-6, CRUN-8, TIME-12: reject the run's key before looking it up or
+/// binding its type. ERR-17 reports the place of the store operation.
+fn check_key(key: &str, place: Place) -> Result<(), Fault> {
+    if key == "run.output" {
+        return Err(Fault::new("store.reserved_key", place));
+    }
+    Ok(())
+}
+
 impl Entries {
     /// The place of a key, bound to `T` now if it was to nothing. It fails at `place`
     /// where the key has another type.
@@ -52,6 +61,7 @@ impl Entries {
     where
         T: Clone + Send + Sync + 'static,
     {
+        check_key(key, place)?;
         if !self.0.contains_key(key) {
             self.0.insert(key.into(), Box::new(None::<T>));
         }
@@ -69,7 +79,8 @@ impl Entries {
 ///
 /// The first [`get`](Self::get) or [`put`](Self::put) of a key binds its type. Another
 /// type then fails with `store.key_type`. HGL's `i64?` is an `Option<i64>`, and another
-/// type than `i64`.
+/// type than `i64`. All three operations fail with `store.reserved_key` for
+/// the run's own key `"run.output"` (CAP-6, CRUN-8, TIME-12).
 #[derive(Default)]
 pub struct Store {
     /// Nothing is borrowed from it for longer than a call.
@@ -99,9 +110,10 @@ impl Store {
 
     /// `has(global_state, key)`: whether the key has a value, whatever its type. A null
     /// is one.
-    pub fn has(&self, key: &str) -> bool {
+    pub fn has(&self, key: &str, place: Place) -> Result<bool, Fault> {
+        check_key(key, place)?;
         let entries = self.entries.borrow();
-        entries.0.get(key).is_some_and(|slot| (**slot).is_there())
+        Ok(entries.0.get(key).is_some_and(|slot| (**slot).is_there()))
     }
 
     /// `put(global_state, key, value)`, for the call at `place`.

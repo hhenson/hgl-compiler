@@ -2905,3 +2905,68 @@ fn angle_guard_keeps_the_hidden_callable_site() {
     let site = module.hidden_callable_sites.values().next().unwrap();
     assert_eq!(&*module.hidden_callables[site][0].0, "x");
 }
+
+/// UNIT-11, GEN-14, TST-13: only an explicit, identical attachment
+/// qualifies. The owner and file offsets are allowed to change.
+#[test]
+fn bundled_verification_follows_the_input() {
+    let mut sources = SourceMap::new();
+    let text = "module core\nfn f(v:bool = g(fn(x) => x<b,c>(d))) {}\n";
+    let file = sources.add("core.hgl", text).unwrap();
+    let mut diagnostics = Diagnostics::new();
+    let tokens = lex(&sources, file, &mut diagnostics);
+    let tree = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::DEFAULT,
+        &mut diagnostics,
+    );
+    assert!(diagnostics.is_empty());
+    assert_ne!(tree.comparisons, Default::default());
+    let source = sources.file(file).clone();
+    let base = Arc::new(crate::CoreInput::new(source.clone(), tree.clone(), vec![]));
+    let input = base.attach(file);
+    let slot = input.verification().unwrap();
+    assert!(slot.get().is_none());
+    let first = std::slice::from_ref(&input);
+    let cold = verify(&build(first), first);
+    assert!(slot.get().is_some());
+    assert_eq!(cold, verify(&build(first), first));
+
+    let mut sources = SourceMap::new();
+    let user = parsed(&mut sources, "a.hgl", "module aaa\nstruct A {}\n");
+    let file = sources.add("core.hgl", text).unwrap();
+    let mut fresh = ParsedFile::new(file, &tree).with_source(source);
+    fresh.compiler_supplied = true;
+    assert!(!fresh.shares_core());
+    let uncached = [user.clone(), fresh];
+    let warm = [user, base.attach(file)];
+    assert_eq!(
+        verify(&build(&warm), &warm),
+        verify(&build(&uncached), &uncached)
+    );
+
+    let mut changed = input.clone();
+    changed.comparisons = Default::default();
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.omit.push(Span::empty(0));
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.root = warm[0].root.clone();
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.source = None;
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.compiler_supplied = false;
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.rejection_owner = true;
+    assert!(!changed.shares_core());
+    let mut changed = input;
+    changed.supplied_configuration = Some(0);
+    assert!(!changed.shares_core());
+}

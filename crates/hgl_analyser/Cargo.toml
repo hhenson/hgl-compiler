@@ -22,6 +22,8 @@ rowan.workspace = true
 stacker.workspace = true
 
 [dev-dependencies]
+# Use the same bundled input as compiler commands.
+hgl_driver.workspace = true
 proc-macro2.workspace = true
 syn.workspace = true
 # Reads `layers.toml`, the table the layers test checks (#1957).
@@ -37,6 +39,10 @@ path = "tests/analyser/analyser_declarations.rs"
 [[test]]
 name = "analyser_generics"
 path = "tests/analyser/analyser_generics.rs"
+
+[[test]]
+name = "analyser_generic_instances"
+path = "tests/analyser/analyser_generic_instances.rs"
 
 [[test]]
 name = "analyser_calls"
