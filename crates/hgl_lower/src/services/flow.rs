@@ -180,7 +180,7 @@ struct Calls {
     children: HashMap<Visit, HashSet<Visit>>,
     seen: HashMap<Rc<Invocation>, Seen>,
     distinct: HashMap<BodyId, usize>,
-    /// Paths ending without another graph call, computed once per visit.
+    /// Paths ending without recursion, computed once per visit.
     base: HashMap<Visit, Option<Exit>>,
     /// A new outgoing edge can change a search only if the search
     /// examined that node. Interleaved calls elsewhere stay cheap.
@@ -366,6 +366,15 @@ const KNOWN_DEPTH: usize = 16;
 /// joined with the round before, so that they settle.
 const ROUNDS: usize = 16;
 
+/// The paths that can end before a recursive call returns (SVC-39).
+/// A helper can itself use helpers. Share their exits only during
+/// this base walk, whose starting body determines where recursion stops.
+#[derive(Default)]
+struct BaseWalk {
+    active: HashSet<BodyId>,
+    helpers: HashMap<Visit, Option<Exit>>,
+}
+
 /// Reads what reaches what in the graphs of one program.
 pub struct Flows<'a> {
     /// Bodies composed, excluding cache hits.
@@ -384,8 +393,7 @@ pub struct Flows<'a> {
     walked: HashSet<Key>,
     active: Vec<Frame>,
     invocations: Calls,
-    /// While reading the base paths, an inner graph has no exit yet.
-    base_only: bool,
+    base: BaseWalk,
     /// True where this round read a body before its walk ended.
     recursive: bool,
     changed: bool,
@@ -411,7 +419,7 @@ impl<'a> Flows<'a> {
             walked: HashSet::new(),
             active: Vec::new(),
             invocations: Calls::default(),
-            base_only: false,
+            base: BaseWalk::default(),
             recursive: false,
             changed: false,
             room: PASSES,
@@ -503,7 +511,7 @@ impl<'a> Flows<'a> {
         mut given: Vec<Given>,
         mut generics: Generics,
     ) -> Option<Exit> {
-        if self.base_only {
+        if self.base.active.contains(&id) {
             return None;
         }
         let depth = self
@@ -527,10 +535,33 @@ impl<'a> Flows<'a> {
             call,
             room: self.room,
         };
+        if !self.base.active.is_empty() {
+            if let Some(exit) = self.base.helpers.get(&visit) {
+                return exit.clone();
+            }
+            let previous = std::mem::replace(&mut self.generics, generics);
+            let exit = self.base_paths(id, body, given);
+            self.generics = previous;
+            self.base.helpers.insert(visit, exit.clone());
+            return exit;
+        }
         self.invocations.record(self.active.last(), &visit);
         let result = self.resolve(&visit, body, given, generics);
         self.invocations.returned(self.active.last(), &visit);
         result
+    }
+
+    /// Follow calls through other bodies, cutting a return to any
+    /// body already on this path even when the arguments have changed.
+    fn base_paths(&mut self, id: BodyId, body: &'a Body, given: Vec<Given>) -> Option<Exit> {
+        self.base.active.insert(id);
+        #[cfg(test)]
+        {
+            self.walks += 1;
+        }
+        let exit = self.compose(body, given);
+        self.base.active.remove(&id);
+        exit
     }
 
     /// Read a completed visit or compose it to a fixed point.
@@ -578,13 +609,8 @@ impl<'a> Flows<'a> {
                 && (seen.room < key.visit.room || !seen.depths.is_empty())
                 && !self.invocations.base.contains_key(&key.visit)
             {
-                self.base_only = true;
-                #[cfg(test)]
-                {
-                    self.walks += 1;
-                }
-                let base = self.compose(body, given.clone());
-                self.base_only = false;
+                let base = self.base_paths(visit.call.body, body, given.clone());
+                self.base.helpers.clear();
                 self.invocations.base.insert(key.visit.clone(), base);
             }
             self.active.push(Frame {

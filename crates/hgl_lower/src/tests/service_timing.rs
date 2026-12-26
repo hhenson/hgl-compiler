@@ -683,6 +683,23 @@ fn unknown_recursion_shares_the_fixed_point() {
     check_client(&client, &fan(13), true);
 }
 
+/// SVC-39, FN-15, ERR-7: the helper always returns a connection
+/// from x. Only the node that takes x depends on the unknown n.
+#[track_caller]
+fn check_fan_helper(client: &str, helpers: &str, tags: usize, bound: usize) {
+    let helpers = helpers.replace(
+        "if left == 0 { return x }",
+        "if left == 0 { return finish(x, n) }",
+    ) + "fn finish(x: i64, const n: i64) -> i64 {
+    if n == 1 { return x + 1 }
+    return x
+}
+";
+    let walks = work(client, &helpers).0;
+    assert!(walks <= bound, "{tags} tags, {walks} walks");
+    check_client(client, &helpers, true);
+}
+
 /// SVC-39, FN-15: recursive calls with both 1024 and 512 passes
 /// agree on x, whichever tags are active.
 #[test]
@@ -697,6 +714,7 @@ fn recursive_fans_share_answers_across_loop_budgets() {
         let walks = work(&client, &helpers).0;
         assert!(walks <= 4 * (1 + tags * tags), "{tags} tags, {walks} walks");
         check_client(&client, &helpers, true);
+        check_fan_helper(&client, &helpers, tags, 8 * (1 + tags * tags));
         // Even if the base can choose a different source, the choice
         // itself is independent of the callbacks and their budgets.
         let conditional = helpers.replace("return x }", "return if n == 1 { x } else { 0 } }");
@@ -718,8 +736,10 @@ fn primed_fans_share_answers_across_depths() {
         let helpers = fan(tags).replace(
             "if left == 0 { return x }",
             "if tag >= 100 && tag < 114 { return fan(x, left, n, tag + 1) }
-    if left == 0 { return x + 1 }",
+    if left == 0 { return x }",
         );
+        check_fan_helper(client, &helpers, tags, 4 * (17 + tags + tags * tags));
+        let helpers = helpers.replace("return x }", "return x + 1 }");
         let walks = work(client, &helpers).0;
         assert!(
             walks <= 2 * (17 + tags + tags * tags),
