@@ -487,6 +487,35 @@ fn malformed_headers_are_refused_before_the_payload() {
 }
 
 #[test]
+fn bad_header_after_payload_progress_fails_the_same_read() {
+    let message = head(0, 11);
+    let mut input = Piece {
+        message,
+        offset: 0,
+        total: 4,
+        bytes: b"ab",
+    }
+    .wire();
+    input.extend_from_within(..HEADER_LEN);
+
+    let mut reader = Reader::new(SETTINGS).unwrap();
+    let mut copied = Vec::new();
+    assert_eq!(
+        reader.read_with_progress(time(0), &input, |head, count| copied.push((head, count))),
+        Err(Error::Malformed("message sequence"))
+    );
+    assert_eq!(copied, [(message, 2)]);
+    assert!(reader.poll().is_none());
+
+    assert_eq!(
+        reader.read_with_progress(time(1), &input, |head, count| copied.push((head, count))),
+        Err(Error::Malformed("message sequence"))
+    );
+    assert_eq!(copied, [(message, 2)]);
+    assert!(reader.poll().is_none());
+}
+
+#[test]
 fn a_continuation_requires_the_next_offset_and_same_message() {
     let first = Piece {
         message: head(0, 11),
