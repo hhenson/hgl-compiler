@@ -33,7 +33,7 @@ use hgl_source::{FileId, Span};
 use crate::angles::{RangeKey, Split, Trial};
 use crate::codes;
 use crate::event::Event;
-use crate::grammar::{can_begin, is_reserved_word};
+use crate::grammar::{can_begin, is_reserved_word, starts_line_but_not_list_entry};
 use crate::input::Input;
 use crate::kind::SyntaxKind;
 
@@ -1298,7 +1298,7 @@ impl<'a> Parser<'a> {
             if depth == 0 && (kind == close || is_closer(kind)) {
                 break;
             }
-            if self.input.line_break_before(self.position) && starts_a_line(kind) {
+            if self.input.line_break_before(self.position) && starts_line_but_not_list_entry(kind) {
                 break;
             }
             if is_opener(kind) {
@@ -1445,38 +1445,6 @@ fn is_closer(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::RParen | SyntaxKind::RBracket | SyntaxKind::RBrace
-    )
-}
-
-/// True for a reserved word that starts a statement or declaration and can
-/// start nothing inside a list.
-fn starts_a_line(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::KwLet
-            | SyntaxKind::KwVar
-            | SyntaxKind::KwReturn
-            | SyntaxKind::KwState
-            | SyntaxKind::KwCache
-            | SyntaxKind::KwInject
-            | SyntaxKind::KwStart
-            | SyntaxKind::KwStop
-            | SyntaxKind::KwWhen
-            | SyntaxKind::KwFor
-            | SyntaxKind::KwWhile
-            | SyntaxKind::KwYield
-            | SyntaxKind::KwSwitch
-            | SyntaxKind::KwAssert
-            | SyntaxKind::KwTest
-            | SyntaxKind::KwUse
-            | SyntaxKind::KwExport
-            | SyntaxKind::KwImpl
-            | SyntaxKind::KwStruct
-            | SyntaxKind::KwEnum
-            | SyntaxKind::KwOperator
-            | SyntaxKind::KwInstantiate
-            | SyntaxKind::KwModule
-            | SyntaxKind::KwAbstract
     )
 }
 
