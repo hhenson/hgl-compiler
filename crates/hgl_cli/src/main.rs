@@ -1128,6 +1128,10 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
 /// `hgl prepare`: checks the project, and has the target write what the
 /// author of its native value functions implements (NATIVE-7).
 fn prepare(arguments: &PrepareArgs) -> ExitCode {
+    let driver = arguments.target.driver();
+    if let Err(status) = driver.check_prepare() {
+        return status;
+    }
     let project = arguments
         .project
         .prepared()
@@ -1138,10 +1142,7 @@ fn prepare(arguments: &PrepareArgs) -> ExitCode {
             sources,
             trees,
             diagnostics,
-        }) => arguments
-            .target
-            .driver()
-            .prepare(&program, &sources, &trees, &project, diagnostics),
+        }) => driver.prepare(&program, &sources, &trees, &project, diagnostics),
         Err(status) => status,
     }
 }

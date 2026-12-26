@@ -1,7 +1,7 @@
 //! Nodes that switch their inputs, in walks that are left in the middle, and how many
 //! bodies a tick runs.
 
-use super::{counted, with_waits};
+use super::{counted, named_cases, random_cases};
 use crate::common::activity::{CASES, Once};
 use crate::common::activity_model::random_activity;
 use crate::common::members::Act::Set;
@@ -10,46 +10,27 @@ use crate::{Dict, Join, Wiring};
 
 #[test]
 fn waits_do_not_change_the_cases() {
-    let seeds = if cfg!(miri) { 1 } else { 50 };
-    for seed in 0..seeds {
-        for (name, runs) in CASES {
-            println!("{name} with seed {seed}");
-            with_waits(seed, runs);
-        }
-    }
-}
-
-/// How many seeds each of four tests has, and how many times each has.
-const RUNS: (u64, i64) = if cfg!(miri) { (1, 15) } else { (5, 1500) };
-
-fn random(part: u64) {
-    let (seeds, steps) = RUNS;
-    let seeds = 100 + part * seeds..100 + (part + 1) * seeds;
-    for seed in seeds {
-        with_waits(seed, || {
-            random_activity(seed, steps);
-        });
-    }
+    named_cases(&CASES);
 }
 
 #[test]
 fn waits_do_not_change_random_activity_0() {
-    random(0);
+    random_cases(0, random_activity);
 }
 
 #[test]
 fn waits_do_not_change_random_activity_1() {
-    random(1);
+    random_cases(1, random_activity);
 }
 
 #[test]
 fn waits_do_not_change_random_activity_2() {
-    random(2);
+    random_cases(2, random_activity);
 }
 
 #[test]
 fn waits_do_not_change_random_activity_3() {
-    random(3);
+    random_cases(3, random_activity);
 }
 
 /// The reader filters: a tick from around makes the node of every member due, also where

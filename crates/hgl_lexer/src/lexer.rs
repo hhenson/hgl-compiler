@@ -623,36 +623,30 @@ impl<'a> Lexer<'a> {
                 format!("`{run}` is not a number: letters follow the exponent"),
                 "a float with an exponent cannot take a duration unit",
             )
-        } else if form == NumberForm::Duration {
-            // After the last unit comes another number. Either nothing
-            // usable follows it or its unit is unknown.
+        } else if matches!(form, NumberForm::Duration | NumberForm::Tenor) {
+            // LEX-18: the suffix after the last complete part has a
+            // missing or unknown unit (LEX-13, LEX-28).
+            let (kind, noun, note) = if form == NumberForm::Duration {
+                (
+                    TokenKind::Duration,
+                    "duration",
+                    "each part of a duration is a number followed by one of d, h, m, s, ms, us",
+                )
+            } else {
+                (
+                    TokenKind::Tenor,
+                    "tenor",
+                    "each part of a tenor is a whole number followed by one of Y, M, W, D, or by B alone",
+                )
+            };
             let number = shape::digit_run_length(rest.as_bytes(), |byte| byte.is_ascii_digit());
             let unit = leading_letters(&rest[number..]);
             let fault = if unit.is_empty() {
                 "its last number has no unit".to_string()
             } else {
-                format!("`{unit}` is not a duration unit")
+                format!("`{unit}` is not a {noun} unit")
             };
-            (
-                TokenKind::Duration,
-                format!("`{run}` is not a duration: {fault}"),
-                "each part of a duration is a number followed by one of d, h, m, s, ms, us",
-            )
-        } else if form == NumberForm::Tenor {
-            // After the last unit comes another number, or letters that
-            // are no unit of a tenor.
-            let number = shape::digit_run_length(rest.as_bytes(), |byte| byte.is_ascii_digit());
-            let unit = leading_letters(&rest[number..]);
-            let fault = if unit.is_empty() {
-                "its last number has no unit".to_string()
-            } else {
-                format!("`{unit}` is not a tenor unit")
-            };
-            (
-                TokenKind::Tenor,
-                format!("`{run}` is not a tenor: {fault}"),
-                "each part of a tenor is a whole number followed by one of Y, M, W, D, or by B alone",
-            )
+            (kind, format!("`{run}` is not a {noun}: {fault}"), note)
         } else {
             // A decimal integer or plain float with letters after it.
             let letters = leading_letters(rest);

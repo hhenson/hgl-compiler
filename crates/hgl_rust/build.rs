@@ -30,6 +30,24 @@ fn main() {
         println!("cargo::rerun-if-changed={}", sources.display());
         collect(&sources, &format!("runtime/{name}/src"), &mut files);
     }
+    // The engine's unit tests share these helpers with its integration tests.
+    let helpers = root.join("runtime/rust/tests/common");
+    println!("cargo::rerun-if-changed={}", helpers.display());
+    collect(&helpers, "runtime/engine/tests/common", &mut files);
+
+    // The value-rule tests share these cases with hgraph's C++ tests. Keep
+    // their paths relative to `crates/hgl_value_rules/src` in the emitted tree.
+    for suite in ["scalar", "temporal", "text"] {
+        let path = format!("runtime/hgraph/tests/{suite}_cases.inc");
+        let source = root.join(&path);
+        println!("cargo::rerun-if-changed={}", source.display());
+        files.push((
+            path,
+            source
+                .canonicalize()
+                .expect("the shared test cases are there"),
+        ));
+    }
     files.sort();
     let mut text = String::from("&[\n");
     for (path, source) in &files {

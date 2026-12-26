@@ -12,53 +12,18 @@
 //! later stage.
 
 mod common;
+mod expectations;
 
 use common::run;
+use expectations::{accepted, declarations, statements};
 use hgl_parser::{Entry, SyntaxKind};
 
-/// Parses `text`, which the grammar accepts, and gives the outline of what
-/// the root holds.
-fn accepted(entry: Entry, text: &str) -> String {
-    let outcome = run(entry, text);
-    assert_eq!(outcome.findings, [], "`{text}`\n{}", outcome.report);
-    assert!(!outcome.has_error_node(), "`{text}`");
-    let outline = outcome.outline();
-    // Drop the root's own `Fragment[` and `]`.
-    let inside = outline.find('[').expect("a root") + 1;
-    outline[inside..outline.len() - 1].to_string()
-}
-
-/// [`accepted`] for statements.
-fn statements(text: &str) -> String {
-    accepted(Entry::Statements, text)
-}
-
-/// [`accepted`] for declarations with no `module` line.
-fn declarations(text: &str) -> String {
-    accepted(Entry::Declarations, text)
-}
-
-/// Parses `text`, which the grammar rejects, and gives each diagnostic as
-/// `rule line:column: message`, with `-` where no rule is cited.
+/// Only the parser's local nesting limit has an uncatalogued code.
 fn rejected(entry: Entry, text: &str) -> Vec<String> {
-    let outcome = run(entry, text);
-    assert!(!outcome.findings.is_empty(), "`{text}` should be rejected");
-    outcome
-        .findings
-        .iter()
-        .map(|finding| {
-            // Every code is the catalogue's but the one for this
-            // compiler's own limit.
-            let limit = finding.code == "syntax.nesting_limit";
-            assert_eq!(finding.catalogued, !limit, "{}", finding.code);
-            format!(
-                "{} {}: {}",
-                finding.rule.unwrap_or("-"),
-                finding.at,
-                finding.message
-            )
-        })
-        .collect()
+    expectations::rejected(entry, text, |finding| {
+        let limit = finding.code == "syntax.nesting_limit";
+        assert_eq!(finding.catalogued, !limit, "{}", finding.code);
+    })
 }
 
 /// Checks that `text` parses to the same tree as `plain`, which is the

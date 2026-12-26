@@ -236,29 +236,61 @@ fn settled_pack_uses_independent_parts_of_written_constants() {
 }
 
 /// The same call where every type is known at the first reading.
-fn early_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
-    module(&format!(
+pub(super) fn early_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
+    module(&early_pack_source(declaration, chosen, call))
+}
+
+/// The direct reading, without the module header.
+fn early_pack_source(declaration: &str, chosen: &str, call: &str) -> String {
+    format!(
         "{declaration}\n\
          const fn run_it() -> bool {{\n\
              let chosen = {chosen}\n\
              return {call}\n\
          }}\n"
-    ))
+    )
+}
+
+/// The diagnostic codes from one reading of the call, in source order.
+pub(super) fn call_codes(checked: &Checked) -> Vec<String> {
+    checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.clone())
+        .collect()
 }
 
 /// The codes a call reports, read at once and in a graph instance.
-pub(super) fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
-    [early_pack_call, late_pack_call].map(|check| {
-        let checked = check(declaration, chosen, call);
-        let codes = checked.findings.iter().map(|finding| finding.code.clone());
-        codes.collect()
-    })
+fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
+    // UNIT-1, UNIT-11: both modules use core. Neither imports the other.
+    let early = early_pack_source(declaration, chosen, call);
+    let late = super::late_pack_source(declaration, chosen, call);
+    let checked = crate::common::check_broken(&[
+        ("early.hgl", &format!("module early\n{early}")),
+        ("late.hgl", &format!("module late\n{late}")),
+    ]);
+    assert_eq!(
+        checked.front_end_errors, 0,
+        "{declaration}\n{call} with {chosen}\n{}",
+        checked.report
+    );
+    // Findings are already in source order within each file.
+    let mut early = Vec::new();
+    let mut late = Vec::new();
+    for finding in checked.findings {
+        match finding.at.split_once(':') {
+            Some(("early.hgl", _)) => early.push(finding.code),
+            Some(("late.hgl", _)) => late.push(finding.code),
+            _ => panic!("unexpected finding {finding:?} for {declaration}\n{call} with {chosen}"),
+        }
+    }
+    [early, late]
 }
 
-/// The codes a call reports in a graph instance alone.
-fn late_codes(declaration: &str, chosen: &str, call: &str) -> Vec<String> {
+/// Exercise both readings even where only the graph's codes are specified.
+fn check_late_codes(declaration: &str, chosen: &str, call: &str, expected: &[&str]) {
     let [_, late] = both_codes(declaration, chosen, call);
-    late
+    assert_eq!(late, expected, "late: {declaration}\n{call} with {chosen}");
 }
 
 /// The types the first call of a body gives its packs.
@@ -325,9 +357,7 @@ fn partial_pack_reports_the_entry_that_lacks_context() {
         ),
     ] {
         let call = format!("f((chosen, {entry}))");
-        for codes in both_codes(declaration, "1", &call) {
-            assert_eq!(codes, [code], "{declaration}\n{call}");
-        }
+        check_both_codes(declaration, &[("1", &call, &[code])]);
     }
 }
 
@@ -340,9 +370,7 @@ fn partial_pack_reports_an_entry_inside_a_block_or_an_if() {
         ("f((chosen, if true { null } else { null }))", 2),
         ("f(if true { (chosen, null) } else { (2, 3) })", 1),
     ] {
-        for found in both_codes(ONE_TUPLE, "1", call) {
-            assert_eq!(found, vec!["type/null.context_type"; codes], "{call}");
-        }
+        check_both_codes(ONE_TUPLE, &[("1", call, &vec![NULL; codes])]);
     }
 }
 
@@ -363,9 +391,10 @@ fn partial_pack_reports_an_entry_of_a_constructor_field() {
 /// GEN-2b (item 4): parts of two arguments do not combine.
 #[test]
 fn partial_packs_of_two_tuples_do_not_combine() {
-    for codes in both_codes(TWO_TUPLES, "1", "f((null, 1), (chosen, null))") {
-        assert_eq!(codes, ["type/null.context_type", "type/null.context_type"]);
-    }
+    check_both_codes(
+        TWO_TUPLES,
+        &[("1", "f((null, 1), (chosen, null))", &[NULL, NULL])],
+    );
 }
 
 /// GEN-2b (item 4), GEN-12: a later whole tuple decides the pack, its
@@ -383,9 +412,7 @@ fn partial_pack_is_decided_by_a_later_whole_tuple() {
         ("(1, 2)", "f((null, 1), chosen)"),
         ("(1, 2, 3)", "f((null, 1), chosen)"),
     ] {
-        for codes in both_codes(TWO_TUPLES, chosen, call) {
-            assert_eq!(codes, ["type/type.mismatch"], "{chosen}\n{call}");
-        }
+        check_both_codes(TWO_TUPLES, &[(chosen, call, &[MISMATCH])]);
     }
 }
 
@@ -405,9 +432,10 @@ fn partial_pack_is_decided_by_the_values_that_share_it() {
         "f((chosen, []), 1, [2])",
         &["i64", "list<i64>"],
     );
-    for codes in both_codes(TUPLE_AND_VALUES, "1", "f((chosen, null), 1, 2)") {
-        assert_eq!(codes, ["type/type.mismatch"]);
-    }
+    check_both_codes(
+        TUPLE_AND_VALUES,
+        &[("1", "f((chosen, null), 1, 2)", &[MISMATCH])],
+    );
 }
 
 /// GEN-2, FN-17: a callback's written input is whole, and decides the
@@ -420,13 +448,14 @@ fn partial_pack_is_decided_by_a_callback_input() {
         "f((chosen, null), fn(t: tuple<i64, i64?>) => true)",
         &["i64", "i64?"],
     );
-    for codes in both_codes(
+    check_both_codes(
         TUPLE_AND_CALLBACK,
-        "1",
-        "f((1, null), fn(t: tuple<i64, i64>) => true)",
-    ) {
-        assert_eq!(codes, ["type/type.mismatch"]);
-    }
+        &[(
+            "1",
+            "f((1, null), fn(t: tuple<i64, i64>) => true)",
+            &[MISMATCH],
+        )],
+    );
     let named = module(
         "const fn whole(t: tuple<i64, i64?>) -> bool => true\nconst fn f<...Ps>(cb: const fn(tuple<...Ps>) -> bool) -> bool => true\nconst fn probe() -> bool => f(whole)\n",
     );
@@ -445,9 +474,9 @@ fn constructed(fields: &str) -> String {
 /// Both readings of each call, given `chosen`, report the same `codes`.
 fn check_both_codes(declaration: &str, cases: &[(&str, &str, &[&str])]) {
     for (chosen, call, codes) in cases {
-        for found in both_codes(declaration, chosen, call) {
-            assert_eq!(&found, codes, "{declaration}\n{chosen}\n{call}");
-        }
+        let [early, late] = both_codes(declaration, chosen, call);
+        assert_eq!(early, *codes, "early: {declaration}\n{call} with {chosen}");
+        assert_eq!(late, *codes, "late: {declaration}\n{call} with {chosen}");
     }
 }
 
@@ -1448,7 +1477,7 @@ fn a_list_of_two_types_rejects_beside_fixed_and_bound_parts() {
         let block = format!("{{ let q = 1\n (Box(val: q), null, {list}) }}");
         let built = constructed(&format!("a: {block}"));
         for (declaration, call) in [(&function, format!("f({block})")), (&structure, built)] {
-            assert_eq!(late_codes(declaration, "1", &call), codes, "{call}");
+            check_late_codes(declaration, "1", &call, codes);
         }
     }
     let spread = "const fn f<...As, ...Ps>(left: tuple<...As>, a: list<tuple<...As, ...Ps>>) -> bool => true";
@@ -1461,11 +1490,7 @@ fn a_list_of_two_types_rejects_beside_fixed_and_bound_parts() {
     ] {
         let call = format!("f((true,), {list})");
         for declaration in [spread, written] {
-            assert_eq!(
-                late_codes(declaration, "1", &call),
-                codes,
-                "{declaration}\n{call}"
-            );
+            check_late_codes(declaration, "1", &call, codes);
         }
     }
     for (entry, code) in [("[]", EMPTY), ("null", NULL)] {
@@ -1475,7 +1500,7 @@ fn a_list_of_two_types_rejects_beside_fixed_and_bound_parts() {
         let structure =
             "struct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<...As, ...Ps>> }";
         let built = constructed(&format!("left: (true,), a: [(true, chosen, {entry})]"));
-        assert_eq!(late_codes(structure, "1", &built), [code], "{built}");
+        check_late_codes(structure, "1", &built, &[code]);
     }
 }
 
@@ -1507,14 +1532,14 @@ fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
     for (last, codes) in [("1", &[][..]), ("\"x\"", &[MISMATCH])] {
         let call =
             format!("f((chosen,), (chosen, chosen, 1.5), [(chosen, 1.5), (chosen, {last})])");
-        assert_eq!(late_codes(split, "1", &call), codes, "{call}");
+        check_late_codes(split, "1", &call, codes);
     }
     // GEN-2b: a tuple that spreads two packs binds neither, so the list
     // decides its own (proposed GEN-31.3).
     let joined = "const fn f<...As, ...Bs>(joined: tuple<i64?, ...As, ...Bs>, a: list<tuple<...As>>) -> bool => true";
     for (last, codes) in [("1", &[MISMATCH][..]), ("1.5", &[])] {
         let call = format!("f((null, chosen, 1, true), [(chosen, 1.5), (chosen, {last})])");
-        assert_eq!(late_codes(joined, "1", &call), codes, "{call}");
+        check_late_codes(joined, "1", &call, codes);
     }
     for (last, codes) in [("1", &[MISMATCH][..]), ("1.5", &[])] {
         let list = format!("[(chosen, chosen, 1.5), (chosen, chosen, {last})]");
@@ -1569,9 +1594,9 @@ fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
         let built = constructed(&format!(
             "left: (true,), a: [(null, true, 1, chosen), (null, true, 1.5, {last})]"
         ));
-        assert_eq!(late_codes(&written, "1", &built), codes, "{built}");
+        check_late_codes(&written, "1", &built, codes);
         let call = format!("f([(chosen, 1, chosen), (chosen, 1.5, {last})])");
-        assert_eq!(late_codes(twice, "1", &call), codes, "{call}");
+        check_late_codes(twice, "1", &call, codes);
     }
     // GEN-10d: a pack spread twice in another field has one width, and a
     // position it fixes holds each entry to its type.
@@ -1601,22 +1626,18 @@ fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
             before.as_str()
         };
         let built = constructed(&format!("left: {entries}"));
-        assert_eq!(late_codes(declaration, "1", &built), codes, "{built}");
+        check_late_codes(declaration, "1", &built, codes);
     }
     // EXPR-8: a constructor written for its position is read in its place.
     let boxed = "struct Box<V> { val: V }\nconst fn f<...Ps>(a: list<tuple<Box<f64>, ...Ps>>) -> bool => true";
     let call = "f([(Box(val: 1.5), chosen), (Box(val: 1), chosen)])";
-    assert_eq!(
-        late_codes(boxed, "1.5", call),
-        Vec::<String>::new(),
-        "{call}"
-    );
+    check_late_codes(boxed, "1.5", call, &[]);
     // EXPR-9: entries of two types between the spreads still reject.
     for (other, codes) in [("\"x\"", &[MISMATCH][..]), ("chosen", &[])] {
         let built = constructed(&format!(
             "left: (true,), a: [(null, true, chosen), (null, true, {other})]"
         ));
-        assert_eq!(late_codes(&before, "1", &built), codes, "{built}");
+        check_late_codes(&before, "1", &built, codes);
     }
 }
 
@@ -1643,7 +1664,7 @@ fn a_field_beside_an_open_pack_fits_its_known_places() {
         let list = format!("[(null, {first}, chosen), (null, {second}, chosen)]");
         for list in [list.clone(), format!("{{ let q = 1\n {list} }}")] {
             let built = constructed(&format!("left: ({left},), a: {list}"));
-            assert_eq!(late_codes(structure, "1", &built), codes, "{built}");
+            check_late_codes(structure, "1", &built, codes);
         }
     }
     let nested = "const fn f<...Ps>(a: list<tuple<tuple<f64>, ...Ps>>) -> bool => true";
@@ -1653,7 +1674,7 @@ fn a_field_beside_an_open_pack_fits_its_known_places() {
         ("chosen", &[MISMATCH]),
     ] {
         let call = format!("f([(({entry},), chosen), ((1.5,), chosen)])");
-        assert_eq!(late_codes(nested, "1", &call), codes, "{call}");
+        check_late_codes(nested, "1", &call, codes);
     }
 }
 
@@ -1674,7 +1695,7 @@ fn a_split_settles_the_next_one_in_declared_order() {
         let built = constructed(&format!(
             "mid: (1, true), left: (1,), a: [(null, true, chosen), (null, {last}, chosen)]"
         ));
-        assert_eq!(late_codes(structure, "1", &built), codes, "{built}");
+        check_late_codes(structure, "1", &built, codes);
     }
 }
 
@@ -1767,8 +1788,7 @@ fn a_list_keeps_the_places_written_beside_the_pack() {
         let structure = format!("struct S<...Ps> {{ a: {pattern} }}");
         let built = constructed(&format!("a: {argument}"));
         for (declaration, call) in [(function, format!("f({argument})")), (structure, built)] {
-            let found = late_codes(&declaration, "1", &call);
-            assert_eq!(found, codes, "{declaration}\n{call}");
+            check_late_codes(&declaration, "1", &call, codes);
         }
     }
     let structure = "struct S<...Ps> { a: list<tuple<f64, ...Ps>> }";
@@ -1781,7 +1801,7 @@ fn a_list_keeps_the_places_written_beside_the_pack() {
         let used = format!(
             "{{ let s = S(a: [(1, chosen), (1.5, chosen)])\n let used: {ty} = s.a[0][{index}]\n true }}"
         );
-        assert_eq!(late_codes(structure, "1", &used), codes, "{used}");
+        check_late_codes(structure, "1", &used, codes);
     }
 }
 

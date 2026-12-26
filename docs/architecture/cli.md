@@ -3,8 +3,10 @@
 ## Project roots
 
 With no roots, `check`, `test`, `build`, `run`, `doc` and `emit` search upward
-for the nearest `hgl.toml`. Giving a file or directory bypasses the search
-and all manifest checks (LIB-12). See the [generic stats example](../../examples/generic-stats/README.md).
+for the nearest `hgl.toml`. The search skips a missing file. If lookup fails,
+the command names the path and exits 2 before reaching an outer project.
+Giving a file or directory bypasses the search and all manifest checks (LIB-12).
+See the [generic stats example](../../examples/generic-stats/README.md).
 
 - Each manifest supplies its own `source` directories (LIB-6). Only `test`
   adds the project's `tests` and libraries marked `test` in the lock.
@@ -54,14 +56,15 @@ values names it: its transpiler writes graphs, and tests of bare `eval`s with th
 | Command | What it does |
 | --- | --- |
 | `test` | Checks the rejection cases. Writes the program as a Cargo workspace, builds it and runs its tests; Cargo is not started where no selected test can run |
-| `emit --out DIR` | Writes all that `test` builds from, so that `cargo build --offline` works in `DIR` |
+| `emit --out DIR` | Writes a workspace that `cargo build --offline` can build and `cargo test --offline` can test in `DIR` |
 | `build`, `run`, `prepare`, `test --debug-build` | Say that the target does not write this yet, with status 2, and write nothing |
 
 - **Workspace.** A generated crate for each module of which something can be
   written, one executable for the program's tests that can run, and the engine, the test host and `hgl_value_rules`, which
-  `hgl` carries (`hgl_rust::runtime`). No other crate is needed, and nothing is
-  fetched. The driver writes the manifests.
-- **Place.** `--keep DIR`, or a directory for the program's roots under
+  `hgl` carries (`hgl_rust::runtime`), including the engine's test helpers and
+  the value-rule test fixtures.
+  No other crate is needed, and nothing is fetched. The driver writes the manifests.
+- **Place.** `--keep DIR`, or a directory for the program's source roots or explicit source files under
   `hgl-rust` in the cache that hgraph's builds use (`HGL_NATIVE_CACHE`). Its
   lock is held from the first write to the last test. Emitting to the same
   directory takes the same lock. Rewriting removes stale sources and manifests
@@ -469,7 +472,7 @@ wrote hgl.lock
 | --- | --- |
 | 0 | Every library is in the cache and the lock is written or in step |
 | 1 | A manifest, a library's tree or the lock is refused |
-| 2 | No `hgl.toml` was found, git failed, `--offline` would fetch, or a file could not be written |
+| 2 | No `hgl.toml` was found, manifest lookup failed, git failed, `--offline` would fetch, or a file could not be written |
 
 ## Native application debug launch
 

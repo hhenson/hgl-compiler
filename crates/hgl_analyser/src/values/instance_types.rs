@@ -21,7 +21,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::Slot;
 use crate::hir::TypePackArgument;
-use crate::key_types::{APPLICATIONS, DEPTH, struct_packs};
+use crate::key_types::struct_packs;
 use crate::pack_types::PackTypes;
 use crate::program::{Program, Role};
 use crate::signals::is_signal;
@@ -31,6 +31,10 @@ use crate::types::{
     Parameter, Signature, Type,
 };
 use crate::{codes, error};
+
+/// Limits of the GEN-10c field walk for spread argument counts.
+const DEPTH: usize = 32;
+const APPLICATIONS: usize = 256;
 
 /// The instance walk must count pack spreads in struct applications
 /// (GEN-7 I10, GEN-10c) and check dependent `ref` marks (FN-16) even
