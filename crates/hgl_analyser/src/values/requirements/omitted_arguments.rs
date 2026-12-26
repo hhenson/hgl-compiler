@@ -6,7 +6,7 @@
 use crate::body::terms::Predicate;
 use crate::declared::substitute_within;
 use crate::hir;
-use crate::program::{Binding, Declaration};
+use crate::program::Declaration;
 use crate::types::{Argument, Constant, GenericKind, GenericParameter, Type};
 use crate::values::inference::defaulted_argument;
 use crate::values::{SourceUse, Typer, quantifiers};
@@ -178,18 +178,7 @@ impl Typer<'_> {
         let mut conjuncts = Vec::new();
         quantifiers::positive(&condition, &mut conjuncts);
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        let parameter = |operand: &SourceUse| {
-            let Binding::Local { at, .. } = operand
-                .named_type()
-                .then(|| self.binding(operand))
-                .flatten()?
-            else {
-                return None;
-            };
-            generics.iter().position(|generic| {
-                generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
-            })
-        };
+        let parameter = |operand: &SourceUse| self.value_parameter_slot(generics, operand);
         loop {
             let mut changed = false;
             for conjunct in &conjuncts {
@@ -208,26 +197,6 @@ impl Typer<'_> {
                         (None, Some(index)) => (index, left),
                         _ => continue,
                     };
-                // GEN-10b.1, GEN-15a: an equality can offer a value
-                // parameter too. A view must have a witness even when
-                // the equality uses only the call's own parameters.
-                if let Some(domain) = conjunct.iteration_domain() {
-                    let Some(name) = conjunct.quantifier_name() else {
-                        continue;
-                    };
-                    if quantifiers::view_elements(
-                        self.env.program,
-                        domain,
-                        &name.text,
-                        generics,
-                        packs,
-                        found,
-                    )
-                    .is_none_or(|elements| elements.is_empty())
-                    {
-                        continue;
-                    }
-                }
                 let GenericKind::Value(ty) = &generics[index].kind else {
                     continue;
                 };
@@ -237,14 +206,42 @@ impl Typer<'_> {
                     .collect();
                 let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
                 let expected = substitute_within(ty, &map);
-                let Ok(value) =
-                    self.instance_default_value(constant.view(), &expected, (generics, &resolved))
-                else {
+                // GEN-10b.1, GEN-15a: use the first witness that can
+                // supply a value. An empty view cannot offer a binding.
+                let evaluate = |keys: &[(Location, &Argument)]| {
+                    self.instance_value_with_keys(
+                        constant.view(),
+                        &expected,
+                        (generics, &resolved),
+                        keys,
+                    )
+                    .ok()
+                    .filter(|value| crate::constant::worked_out(value) && !value.names_one_of(&own))
+                };
+                let value = if let Some(domain) = conjunct.iteration_domain() {
+                    let Some(name) = conjunct.quantifier_name() else {
+                        continue;
+                    };
+                    let at = Location::new(declaration.at.file, name.span);
+                    quantifiers::view_elements(
+                        self.env.program,
+                        domain,
+                        &name.text,
+                        generics,
+                        packs,
+                        found,
+                    )
+                    .and_then(|elements| {
+                        elements
+                            .iter()
+                            .find_map(|element| evaluate(&[(at, element)]))
+                    })
+                } else {
+                    evaluate(&[])
+                };
+                let Some(value) = value else {
                     continue;
                 };
-                if !crate::constant::worked_out(&value) || value.names_one_of(&own) {
-                    continue;
-                }
                 found[index] = Some(Argument::Constant(Constant {
                     text: constant.text().trim().to_string(),
                     value,

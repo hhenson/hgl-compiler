@@ -246,6 +246,16 @@ fn equality(
     true
 }
 
+/// GEN-10b.2: a set of types can offer a binding only for a
+/// parameter named by every alternative, in the written condition.
+pub(super) fn every_alternative_names(program: &Program, set: &SourceUse, at: Location) -> bool {
+    set.parts().all(|part| {
+        program
+            .written_of(part.owner, part.used)
+            .is_some_and(|written| super::inference::mentions(&written.ty, &[at]))
+    })
+}
+
 /// GEN-10: a membership in a set of types, as the body of an `any`,
 /// binds the one unresolved generic as an equality does. The
 /// alternatives are taken in the order written, and the first that can
@@ -319,6 +329,9 @@ fn membership(
                 }
             }
             1 => {
+                if !every_alternative_names(program, right, unresolved[0]) {
+                    continue;
+                }
                 let mut trial = found.to_vec();
                 infer(&alternative, &left, generics, &mut trial);
                 let map: Vec<_> = generics

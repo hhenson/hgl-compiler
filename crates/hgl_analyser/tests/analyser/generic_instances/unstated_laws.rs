@@ -248,9 +248,19 @@ fn a_default_that_reads_an_unstated_law_waits_with_it() {
     }
 }
 
-/// The values of the generic parameters, each a `bool`, that the call of the
-/// function `name` in `body` has.
+/// GEN-8: inspect Boolean arguments even beside a type or a pack.
 fn flags(checked: &Checked, body: &Body, name: &str) -> Vec<bool> {
+    constant_arguments(checked, body, name)
+        .into_iter()
+        .filter_map(|value| match value {
+            ConstantValue::Bool(flag) => Some(flag),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The constant arguments passed to the named function.
+fn constant_arguments(checked: &Checked, body: &Body, name: &str) -> Vec<ConstantValue> {
     let mut found = Vec::new();
     walk_statements(&body.statements, &mut |value: &Expr| {
         if let ExprKind::Call { callee, .. } = &value.kind
@@ -262,12 +272,9 @@ fn flags(checked: &Checked, body: &Body, name: &str) -> Vec<bool> {
             } = callee
             && checked.program.modules[*module].declarations[*declaration].name == name
         {
-            found.extend(generics.iter().map(|argument| match argument {
-                Argument::Constant(constant) => match constant.value {
-                    ConstantValue::Bool(value) => value,
-                    ref other => panic!("`{name}` has {other:?}"),
-                },
-                other => panic!("`{name}` has {other:?}"),
+            found.extend(generics.iter().filter_map(|argument| match argument {
+                Argument::Constant(constant) => Some(constant.value.clone()),
+                _ => None,
             }));
         }
     });
@@ -367,13 +374,14 @@ fn a_law_cannot_wait_for_an_equality_with_an_unbound_operand() {
 }
 
 /// GEN-8d: check the declaration and both choices of the deferred call.
-fn check_instances(source: &str) {
+fn check_instances(source: &str) -> Checked {
     let checked = module(&format!(
         "{source}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
          const fn from_int() -> bool => outer(sub, 1)\n\
          const fn from_text() -> bool => outer(sub, \"a\")\n"
     ));
     assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    checked
 }
 
 /// GEN-3c: after the argument gives k, the condition can bind other,
@@ -486,25 +494,117 @@ fn an_any_can_bind_a_value_by_equality_but_not_by_membership() {
         "any U in field_types(Row) { law == k }",
         "any U in field_types(S) { law == k }",
         "any U in field_types(S) { k == law }",
+        "any U in field_types(S) { (law) == k }",
     ] {
-        check_instances(&source(condition));
+        let checked = check_instances(&source(condition));
+        for (caller, flag) in [("from_int", true), ("from_text", false)] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            assert_eq!(
+                flags(&checked, &instance, "g"),
+                [flag, flag],
+                "{condition} in {caller}"
+            );
+        }
     }
     check_unresolved_law(&source("any U in field_types(Row) { k in {law} }"));
 }
 
-/// GEN-7c, GEN-18b.5: two pending arguments keep the equality
-/// from giving either wrap call a result type before inference.
+/// GEN-10b.1, GEN-17b: the first positional key supplies n. GEN-3c
+/// then uses that value to resolve a law before defaults.
 #[test]
-fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
-    let source = |condition: &str| {
-        format!(
-            "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const m: bool>(\
+fn an_equality_can_take_its_value_from_the_quantifier_key() {
+    let checked = module(
+        "const fn first<const n: i64, ...Ts>(xs: ...Ts) -> i64 requires any p in arg_keys(Ts) { n == p } => n\n\
+         const fn key() -> i64 => first(7)\n\
+         const fn g<const law: bool = associative(op), const n: i64, ...Ts>(\
+            op: const fn(i64, i64) -> i64, xs: ...Ts) -> bool \
+            requires law == (n == 0) && any p in arg_keys(Ts) { p == n } => law\n\
+         const fn outer(op: const fn(i64, i64) -> i64) -> bool => g(op, 7, 8)\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert!(matches!(
+        constant_arguments(&checked, body(&checked, "key"), "first").as_slice(),
+        [ConstantValue::Int(0)]
+    ));
+    assert!(matches!(
+        constant_arguments(&checked, body(&checked, "outer"), "g").as_slice(),
+        [ConstantValue::Bool(true), ConstantValue::Int(0)]
+    ));
+}
+
+/// GEN-8d, GEN-10b: the argument pack has one entry whose type is
+/// unknown until wrap is selected in each instance.
+#[test]
+fn a_pack_entry_can_wait_for_a_deferred_operator() {
+    check_instances(&format!(
+        "{WAITING}const fn g<const law: bool = associative(op), const k: bool, ...Ts>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, xs: ...Ts) -> bool \
+            requires any U in types(Ts) {{ U == Box<law> }} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+    ));
+}
+
+/// GEN-10f.5: the shape of S is known even while k is pending.
+#[test]
+fn a_field_witness_depends_on_the_equated_shape() {
+    let source = format!(
+        "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>) -> bool \
+            requires S == tuple<Box<k>, i64> && any U in field_types(S) {{ law == k }} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x))\n"
+    );
+    check_unresolved_law(&source);
+    check_unresolved_law(&source.replace("S == tuple<Box<k>, i64>", "tuple<Box<k>, i64> == S"));
+    check_instances(&source.replace("tuple<Box<k>, i64>", "Box<k>"));
+}
+
+/// GEN-10b.2: every alternative has to name the offered generic.
+#[test]
+fn a_membership_with_a_plain_alternative_cannot_bind_law() {
+    let source = format!(
+        "{WAITING}struct Row {{ a: i64\nb: tuple<Box<true>, Box<true>> }}\n\
+         const fn g<const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>) -> bool \
+            requires any U in field_types(Row) {{ U in {{i64, tuple<Box<k>, Box<law>>}} }} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x))\n"
+    );
+    check_unresolved_law(&source);
+    // The same rule holds in concrete inference even when the first
+    // field could match the generic alternative before the plain one.
+    let fixed = source
+        .replace("wrap(x))", "wrap(1))")
+        .replace("a: i64\nb:", "a:");
+    check_unresolved_law(&fixed);
+}
+
+/// Two pending arguments keep the equality from giving either wrap
+/// call a result type before inference.
+fn two_pending(condition: &str) -> String {
+    format!(
+        "{WAITING}struct Row {{ a: i64 }}\n\
+         const fn g<const law: bool = associative(op), const k: bool, const m: bool>(\
             op: const fn(i64, i64) -> i64, b: Box<k>, c: Box<m>) -> bool requires {condition} => k\n\
          const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
             requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
-        )
-    };
+    )
+}
+
+/// GEN-10b.2: a membership subject must admit the alternative.
+#[test]
+fn a_membership_cannot_bind_through_a_contradictory_subject() {
+    check_unresolved_law(&two_pending(
+        "any U in field_types(Row) { tuple<Box<m>, Box<k>, Box<k>> in {tuple<Box<law>, Box<true>, Box<false>>} }",
+    ));
+}
+
+/// GEN-7c, GEN-18b.5: repeated slots on both sides must agree.
+#[test]
+fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
     for condition in [
+        "tuple<Box<law>, Box<k>, Box<false>> == tuple<Box<m>, Box<true>, Box<k>>",
         "tuple<Box<law>, Box<true>, Box<false>> == tuple<Box<m>, Box<k>, Box<k>>",
         "tuple<Box<m>, Box<k>, Box<k>> == tuple<Box<law>, Box<true>, Box<false>>",
         "tuple<Box<law>, Box<law>, Box<true>, Box<true>> == tuple<Box<true>, Box<false>, Box<k>, Box<m>>",
@@ -512,9 +612,9 @@ fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
         "tuple<Box<law>, Box<law>, Box<k>, Box<m>> == tuple<Box<true>, Box<false>, Box<true>, Box<true>>",
         "tuple<Box<law>, Box<law>, Box<law>, Box<true>> == tuple<Box<k>, Box<true>, Box<false>, Box<m>>",
     ] {
-        check_unresolved_law(&source(condition));
+        check_unresolved_law(&two_pending(condition));
     }
-    check_instances(&source(
+    check_instances(&two_pending(
         "tuple<Box<law>, Box<law>> == tuple<Box<k>, Box<m>>",
     ));
 }
@@ -560,13 +660,32 @@ fn a_deferred_law_still_checks_the_shape_of_a_forwarded_type() {
     }
 }
 
+/// GEN-7c.2: unrelated forwarded parameters do not enlarge the
+/// finite domain needed for the law.
+#[test]
+fn unrelated_choices_cannot_hide_an_impossible_law() {
+    let names: Vec<_> = (0..12).map(|i| format!("A{i}")).collect();
+    let types = names.join(", ");
+    let choices = names
+        .iter()
+        .map(|name| format!("{name} in {{i64, str}}"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    check_unresolved_law(&format!(
+        "{WAITING}const fn g<S, V, const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S, z: V) -> bool requires S == Box<law> => law\n\
+         const fn outer<T, {types}>(op: const fn(i64, i64) -> i64, x: T, z: tuple<{types}>) -> bool \
+            requires T in {{i64, str}} && {choices} => g(op, wrap(x), x, z)\n"
+    ));
+}
+
 /// GEN-3c/d, GEN-8d, GEN-10b: when wrap waits for an instance, the
 /// argument passed straight through as T also becomes concrete there.
 fn check_forwarded_law(
     (generic, parameter): (&str, &str),
     condition: &str,
     cases: [(&str, &str); 2],
-) {
+) -> String {
     let [(first, a), (second, b)] = cases;
     let source = format!(
         "struct Box<const b: bool> {{ x: i64 }}\n\
@@ -585,6 +704,7 @@ fn check_forwarded_law(
     );
     let checked = module(&source);
     assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    source
 }
 
 /// GEN-3d: strip_null reads the forwarded type in each instance.
@@ -600,13 +720,26 @@ fn a_deferred_law_can_wait_for_a_forwarded_strip() {
 /// GEN-3c: match the forwarded type after the instance resolves it.
 #[test]
 fn a_deferred_law_can_wait_for_a_forwarded_type() {
-    check_forwarded_law(
+    let source = check_forwarded_law(
         ("S", "S"),
         "S == Box<law>",
         [
             ("Box<true>", "Box<true>(x: 1)"),
             ("Box<false>", "Box<false>(x: 2)"),
         ],
+    );
+    // GEN-7c.2: the third type cannot supply a Box, but is excluded.
+    let excluded = source
+        .replace(
+            "const fn g<",
+            "impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 3)\nconst fn g<",
+        )
+        .replace("} => g(op,", ", i64} && !(T == i64) => g(op,");
+    let checked = module(&excluded);
+    assert!(
+        checked.findings.is_empty(),
+        "{excluded}: {}",
+        checked.report
     );
 }
 

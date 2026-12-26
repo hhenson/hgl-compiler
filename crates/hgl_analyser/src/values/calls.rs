@@ -2715,7 +2715,11 @@ impl<'a> Typer<'a> {
             }
         }
         for pack in packs.iter().filter(|pack| !pack.infer_from_arguments) {
-            let open = deferred && pack.types.iter().any(|ty| mentions(ty, &caller));
+            let open = deferred
+                && pack
+                    .types
+                    .iter()
+                    .any(|ty| !whole(ty) || mentions(ty, &caller));
             fixed[pack.parameter] = !open;
             possible[pack.parameter] = true;
             has_forwarded |= open;
@@ -2732,22 +2736,30 @@ impl<'a> Typer<'a> {
             return check(&read.read.found, packs);
         }
 
-        // GEN-7c.2: check each admitted assignment separately. Witnesses
-        // for different choices of T cannot supply one another's inputs.
+        // GEN-7c.2: check each admitted assignment separately. Only
+        // slots read by the condition contribute to its witnesses, so
+        // unrelated forwarded tuples need no combinations here.
+        let Some(condition) = declaration.written_condition(self.env.program) else {
+            return check(&read.read.found, packs);
+        };
+        let reads: HashSet<_> = condition.generic_reads(self.env.program).collect();
+        let relevant = |slot: usize| reads.contains(&generics[slot].at);
         let domains = self.finite_domains();
         let choices: Vec<_> = domains
             .memberships()
             .into_iter()
             .filter(|(at, _)| {
                 let own = [*at];
-                read.read.found.iter().zip(&read.bound).any(|(arg, bound)| {
-                    *bound && arg.as_ref().is_some_and(|arg| forwarded(arg, &own))
-                }) || packs
-                    .iter()
-                    .any(|pack| pack.types.iter().any(|ty| mentions(ty, &own)))
+                read.read.found.iter().enumerate().any(|(slot, arg)| {
+                    read.bound[slot]
+                        && relevant(slot)
+                        && arg.as_ref().is_some_and(|arg| forwarded(arg, &own))
+                }) || packs.iter().any(|pack| {
+                    relevant(pack.parameter) && pack.types.iter().any(|ty| mentions(ty, &own))
+                })
             })
             .collect();
-        let trials = domains.ordinary_trials(&choices);
+        let trials = self.admitted_trials(&domains, &choices);
         if trials.is_empty() || trials.len() > crate::INSTANCES {
             return check(&read.read.found, packs);
         }

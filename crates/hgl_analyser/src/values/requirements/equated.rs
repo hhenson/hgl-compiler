@@ -5,6 +5,7 @@
 use hgl_diagnostics::Location;
 
 use super::super::dependent_packs::PackTypes;
+use super::super::fit::whole;
 use super::super::inference::unsaid;
 use super::super::quantifiers;
 use super::super::unification::infer;
@@ -25,18 +26,28 @@ impl Typer<'_> {
     /// The generic value parameter of the declaration being read that
     /// `operand`, a lone name, is.
     pub(super) fn own_value_parameter(&self, operand: &SourceUse) -> Option<&GenericParameter> {
-        let Binding::Local { at, .. } = operand
-            .named_type()
-            .then(|| self.binding(operand))
-            .flatten()?
-        else {
+        let generics = &self.env.signature.generics;
+        self.value_parameter_slot(generics, operand)
+            .map(|index| &generics[index])
+    }
+
+    /// EXPR-1, GEN-3c: a value parameter can be written as a named
+    /// operand or a lexical reference inside transparent parentheses.
+    pub(super) fn value_parameter_slot(
+        &self,
+        generics: &[GenericParameter],
+        operand: &SourceUse,
+    ) -> Option<usize> {
+        let name = operand.ungrouped();
+        if !name.named_type() && !name.is_name() {
+            return None;
+        }
+        let Binding::Local { at, .. } = self.binding(&name)? else {
             return None;
         };
-        self.env
-            .signature
-            .generics
+        generics
             .iter()
-            .find(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
+            .position(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
     }
 
     /// GEN-3c, GEN-10b: which parameters a positive equality or an
@@ -80,22 +91,58 @@ impl Typer<'_> {
                 (generic.at, blank)
             })
             .collect();
+        // GEN-10f.5: S == tuple<Box<k>, i64> fixes the shape of S
+        // before k arrives. A field view must respect such an equality
+        // whichever conjunct comes first.
+        let fields_of = |slot: usize| {
+            conjuncts.iter().find_map(|conjunct| {
+                if conjunct.predicate() != Some(Predicate::Equal) {
+                    return None;
+                }
+                let (left, right) = conjunct.predicate_pair()?;
+                let other = if parameter(&left) == Some(slot) {
+                    right
+                } else if parameter(&right) == Some(slot) {
+                    left
+                } else {
+                    return None;
+                };
+                let written = self.env.program.written_of(other.owner, other.used)?;
+                let ty = super::strip_null(types.project(&written.ty, &known).ok()?)?;
+                let fields = super::field_types(self.env.program, &ty)?;
+                Some(
+                    fields
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(Argument::Type)
+                        .collect::<Vec<_>>(),
+                )
+            })
+        };
         let mut sources = Vec::new();
-        for conjunct in conjuncts {
+        for conjunct in &conjuncts {
             let body = conjunct.iteration_body();
-            let relation = body.as_ref().unwrap_or(&conjunct).condition_term();
+            let relation = body.as_ref().unwrap_or(conjunct).condition_term();
             let Some((left, right)) = relation.predicate_pair() else {
                 continue;
             };
+            let membership = relation.predicate() == Some(Predicate::Membership)
+                && body.is_some()
+                && right.constraint_set();
+            let offered = membership.then(|| {
+                generics
+                    .iter()
+                    .map(|generic| {
+                        quantifiers::every_alternative_names(self.env.program, &right, generic.at)
+                    })
+                    .collect::<Vec<_>>()
+            });
             let mut consider = |view: Option<usize>, bindings: &[(Location, &Argument)]| {
                 let start = sources.len();
-                let mut record = |follows: &SourceUse, other: &SourceUse| {
+                let mut record = |follows: &SourceUse, other: &SourceUse, offer: bool| {
                     // GEN-10b.1-2: equality can bind a value parameter,
                     // whereas a membership can only offer type patterns.
-                    if follows.named_type()
-                        && let Some(index) = parameter(follows)
-                        && matches!(generics[index].kind, GenericKind::Value(_))
-                    {
+                    if let Some(index) = self.value_parameter_slot(generics, follows) {
                         if relation.predicate() == Some(Predicate::Equal) {
                             let mut inputs: Vec<_> = view.into_iter().collect();
                             other.visit(|part| {
@@ -117,23 +164,24 @@ impl Typer<'_> {
                         (generics, fixed),
                         (&types, bindings),
                         &blanks,
+                        |slot| offer && offered.as_ref().is_none_or(|slots| slots[slot]),
                         &mut sources,
                     )
                 };
-                match relation.predicate() {
-                    Some(Predicate::Equal) => {
-                        // GEN-1: a contradiction in either direction
-                        // rules out every binding from this equality.
-                        if !record(&left, &right) || !record(&right, &left) {
-                            sources.truncate(start);
+                if relation.predicate() == Some(Predicate::Equal) {
+                    // GEN-1: a contradiction in either direction
+                    // rules out every binding from this equality.
+                    if !record(&left, &right, true) || !record(&right, &left, true) {
+                        sources.truncate(start);
+                    }
+                } else if membership {
+                    // GEN-10b.2: check the subject for contradictions
+                    // too, but only alternatives can offer a binding.
+                    for alternative in right.parts() {
+                        if record(&left, &alternative, false) {
+                            record(&alternative, &left, true);
                         }
                     }
-                    Some(Predicate::Membership) if body.is_some() && right.constraint_set() => {
-                        for alternative in right.parts() {
-                            record(&alternative, &left);
-                        }
-                    }
-                    _ => {}
                 }
             };
             let Some(domain) = conjunct.iteration_domain() else {
@@ -151,7 +199,10 @@ impl Typer<'_> {
             // GEN-10b/f: a captured pack may have a known length and
             // still depend on the caller. Use its entries in this trial.
             let pending = parameter(&subject).filter(|&slot| !fixed[slot]);
-            if let Some(slot) = pending
+            let Some(name) = conjunct.quantifier_name() else {
+                continue;
+            };
+            let elements = if let Some(slot) = pending
                 && !packs
                     .iter()
                     .any(|pack| pack.parameter == slot && !pack.infer_from_arguments)
@@ -161,23 +212,27 @@ impl Typer<'_> {
                         Some(Argument::Type(
                             Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
                         ))
-                    ))
-            {
-                consider(pending, &known);
-                continue;
-            }
-            let Some(name) = conjunct.quantifier_name() else {
-                continue;
-            };
-            let Some(elements) = quantifiers::view_elements(
-                self.env.program,
-                domain,
-                &name.text,
-                generics,
-                packs,
-                found,
-            ) else {
-                continue;
+                    )) {
+                let Some(elements) = (callee.bare_name() == Some(crate::FIELD_TYPES))
+                    .then(|| fields_of(slot))
+                    .flatten()
+                else {
+                    consider(pending, &known);
+                    continue;
+                };
+                elements
+            } else {
+                let Some(elements) = quantifiers::view_elements(
+                    self.env.program,
+                    domain,
+                    &name.text,
+                    generics,
+                    packs,
+                    found,
+                ) else {
+                    continue;
+                };
+                elements
             };
             let at = Location::new(declaration.at.file, name.span);
             let mut bindings = known.clone();
@@ -303,6 +358,7 @@ fn pattern_sources(
     (generics, fixed): (&[GenericParameter], &[bool]),
     (packs, known): (&PackTypes<'_>, &[(Location, &Argument)]),
     blanks: &[(Location, &Argument)],
+    offers: impl Fn(usize) -> bool,
     sources: &mut Vec<(usize, Vec<usize>)>,
 ) -> bool {
     // GEN-8d: record dependencies before substituting a caller's type
@@ -338,18 +394,21 @@ fn pattern_sources(
         .zip(&inferred)
         .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
         .collect();
+    // GEN-1: a slot has the same binding on both sides.
     let checked = strip_null_where_resolved(substitute_within(&pattern, &trial));
+    let actual = strip_null_where_resolved(substitute_within(&actual, &trial));
     // GEN-7c: an open part may still meet its opposite, but cannot
     // repair a mismatch elsewhere. Closed types must agree exactly.
-    let compatible = if mentions_any(&checked) || mentions_any(&actual) {
-        types_may_meet(&checked, &actual, &|at| {
-            generics
-                .iter()
-                .any(|generic| generic.at == at && matches!(generic.kind, GenericKind::Pack { .. }))
-        })
-    } else {
-        same_type(&checked, &actual) == Some(true)
-    };
+    let compatible =
+        if !whole(&checked) || !whole(&actual) || mentions_any(&checked) || mentions_any(&actual) {
+            types_may_meet(&checked, &actual, &|at| {
+                generics.iter().any(|generic| {
+                    generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
+                })
+            })
+        } else {
+            same_type(&checked, &actual) == Some(true)
+        };
     if !compatible {
         return false;
     }
@@ -359,7 +418,7 @@ fn pattern_sources(
         infer(&pattern, &pattern, generics, &mut inferred);
     }
     for &index in &needed {
-        if inferred[index].is_some() {
+        if offers(index) && inferred[index].is_some() {
             let mut from = inputs.clone();
             from.extend(view);
             from.extend(needed.iter().copied().filter(|&i| i != index));
