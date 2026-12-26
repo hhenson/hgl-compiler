@@ -1,12 +1,13 @@
 """SDK scheduling, with scripted completions and no Cargo or subprocesses."""
 from concurrent.futures import Future
-from io import BytesIO
+from io import BytesIO, StringIO
+import json
 import os
 from pathlib import Path
 import signal
 from types import ModuleType
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 script = Path(__file__).parents[1] / "check-hgraph-sdk.sh"
 sdk = ModuleType("sdk")
@@ -62,7 +63,8 @@ class Sdk(unittest.TestCase):
     def test_gate_and_full_use_the_built_inventory(self):
         program = Mock(program="target/hgraph")
         program.header.return_value = ""
-        self.children.output.side_effect = ["", "a: test\nb: test\n"] * 5
+        self.children.run.return_value = 0
+        self.children.output.return_value = "a: test\nb: test\n"
         with patch.dict(sdk.runner, {"artifacts": Mock(return_value=([program], []))}), \
                 patch.object(Path, "read_text") as read, patch("sys.stdout"):
             read.return_value = "b\n"
@@ -72,6 +74,38 @@ class Sdk(unittest.TestCase):
                 read.return_value = bad
                 with self.assertRaises(SystemExit):
                     sdk.discover(self.children, [], True)
+
+    def test_cargo_failure_renders_or_preserves_json_before_exit(self):
+        diagnostic = "error: cannot compile\n"
+        message = json.dumps({"reason": "compiler-message", "message": {"rendered": diagnostic}})
+        output = message + '\n{"reason":"build-finished","success":false}\n'
+
+        def fail(command, stdout):
+            self.assertEqual(command.count("--message-format=json"), 1)
+            self.assertNotIn("--message-format", command)
+            self.assertIn("--locked", command)
+            stdout.write(output)
+            return 101
+
+        self.children.run.side_effect = fail
+        for options in ([], ["--message-format=json"], ["--message-format", "json"]):
+            with self.subTest(options=options), patch("sys.stdout", new_callable=StringIO) as out, \
+                    patch("sys.stderr", new_callable=StringIO) as err:
+                with self.assertRaises(SystemExit) as failed:
+                    sdk.discover(self.children, options, False)
+                self.assertEqual(failed.exception.code, 101)
+                self.assertEqual(out.getvalue(), output if options else "")
+                self.assertEqual(err.getvalue(), "" if options else diagnostic)
+                self.children.output.assert_not_called()
+
+    def test_empty_target_dir_keeps_times_inside_local_target(self):
+        with patch.dict(os.environ, CARGO_TARGET_DIR="", HGL_CPP_FLAGS=""), \
+                patch.object(sdk, "discover", return_value=("hgraph", ["a"])), \
+                patch.object(sdk, "schedule", return_value={"a": (0, 1)}), \
+                patch.dict(sdk.runner, {"read_times": Mock(return_value={})}), \
+                patch.object(Path, "write_text", autospec=True) as write, patch("sys.stdout"):
+            self.assertEqual(sdk.main(self.children, 1, 1, []), 0)
+            self.assertEqual(write.call_args.args[0], Path("target/sdk-plain-times.json").resolve())
 
     def test_last_case_can_take_every_slot_but_its_own(self):
         # The Mac starts with as many clients as jobs. Hold the first case
@@ -119,14 +153,22 @@ class Sdk(unittest.TestCase):
         self.assertEqual(sdk.ordered(names, {"a": 5, "b": 5, "quick": 1}),
                          ["a", "b", "quick", "new"])
 
-    def test_killed_harness_stops_remaining_group_members(self):
+    def test_killed_harness_holds_slot_until_descendant_is_gone(self):
         children = sdk.Children()
-        with patch.object(sdk.subprocess, "Popen") as popen, patch("os.killpg") as kill:
+        # The leader has died. Its child outlives TERM and only disappears
+        # on the final group probe, after escalation.
+        with patch.object(sdk.subprocess, "Popen") as popen, patch("os.killpg") as kill, \
+                patch.object(sdk, "monotonic", side_effect=[0, 0, sdk.grace]), \
+                patch.object(sdk, "sleep", side_effect=lambda _: self.assertIn(42, children.active)):
             child = popen.return_value.__enter__.return_value
             child.pid = 42
             child.wait.return_value = -signal.SIGKILL
+            kill.side_effect = [None, None, None, None, ProcessLookupError]
             self.assertEqual(children.run(["hgraph"]), 128 + signal.SIGKILL)
-            kill.assert_called_once_with(42, signal.SIGTERM)
+            self.assertEqual(kill.call_args_list, [
+                call(42, signal.SIGTERM), call(42, 0), call(42, 0),
+                call(42, signal.SIGKILL), call(42, 0),
+            ])
             self.assertFalse(children.active)
 
     def test_stop_during_launch_reaches_group_and_removes_fifo(self):
@@ -137,15 +179,21 @@ class Sdk(unittest.TestCase):
                 children.stop(sig)
                 return Mock(pid=42)
 
-            with patch.object(sdk.subprocess, "Popen") as popen, patch("os.killpg") as kill:
+            with patch.object(sdk.subprocess, "Popen") as popen, patch("os.killpg") as kill, \
+                    patch.object(signal, "setitimer") as timer, \
+                    patch.object(sdk, "sleep", side_effect=lambda _: children.escalate(signal.SIGALRM, None)):
                 popen.return_value.__enter__.side_effect = register
+                kill.side_effect = [None, None, None, ProcessLookupError]
                 with self.assertRaises(SystemExit) as stopped:
                     with sdk.budget(self.children, 2, 1, 1) as (env, _):
                         fifo = Path(env["MAKEFLAGS"].split("fifo:")[1])
                         children.run(["test"], env=env)
                 self.assertEqual(stopped.exception.code, 128 + sig)
                 self.assertTrue(popen.call_args.kwargs["start_new_session"])
-                kill.assert_called_once_with(42, signal.SIGTERM)
+                timer.assert_called_once_with(signal.ITIMER_REAL, sdk.grace)
+                self.assertEqual(kill.call_args_list, [
+                    call(42, signal.SIGTERM), call(42, 0), call(42, signal.SIGKILL), call(42, 0),
+                ])
                 self.assertFalse(children.active)
                 self.assertFalse(fifo.exists())
 

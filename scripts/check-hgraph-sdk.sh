@@ -20,11 +20,14 @@ import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
-from time import monotonic
+from time import monotonic, sleep
 
 runner = runpy.run_path("scripts/run-test-programs")
 crate = Path("crates/hgl_cli")
 level = "CMAKE_BUILD_PARALLEL_LEVEL"
+# hgl-ai cap --kill-after defaults to ten seconds. Leave the second half
+# for reaping and cleanup before the supervisor itself can be killed.
+grace = 10 / 2
 
 
 class Children:
@@ -33,19 +36,41 @@ class Children:
     def __init__(self):
         self.active = set()
         self.stopped = 0
+        self.stop_signal = signal.SIGTERM
 
     def stop(self, signum, frame=None):
+        if self.stopped:
+            return
         self.stopped = 128 + signum
+        # A group leader ignoring TERM can still be blocking child.wait().
+        signal.setitimer(signal.ITIMER_REAL, grace)
         for pid in self.active.copy():
-            self.terminate(pid)
+            self.send(pid, self.stop_signal)
+
+    def escalate(self, signum, frame):
+        self.stop_signal = signal.SIGKILL
+        for pid in self.active.copy():
+            self.send(pid, self.stop_signal)
 
     @staticmethod
-    def terminate(pid):
-        # Let Ninja forward TERM to the separate groups of its build edges.
+    def send(pid, sig):
         try:
-            os.killpg(pid, signal.SIGTERM)
+            os.killpg(pid, sig)
+            return True
         except ProcessLookupError:
-            pass
+            return False
+
+    def drain(self, pid):
+        # wait() reaps only the leader. Give Ninja time to stop its own
+        # build groups, keeping this case's slot until its group is gone.
+        deadline = monotonic() + grace
+        if not self.stopped:
+            self.send(pid, signal.SIGTERM)
+        tick = 1 / os.sysconf("SC_CLK_TCK")
+        while self.send(pid, 0):
+            if not self.stopped and monotonic() >= deadline:
+                self.send(pid, signal.SIGKILL)
+            sleep(tick)
 
     def run(self, command, **options):
         if self.stopped:
@@ -54,11 +79,10 @@ class Children:
             self.active.add(child.pid)
             try:
                 if self.stopped:  # signal during launch or registration
-                    self.terminate(child.pid)
+                    self.send(child.pid, self.stop_signal)
                 code = child.wait()
-                if code and not self.stopped:
-                    # A failed or killed harness can leave a native build.
-                    self.terminate(child.pid)
+                if code or self.stopped:
+                    self.drain(child.pid)
             finally:
                 self.active.remove(child.pid)
         if self.stopped:
@@ -127,11 +151,19 @@ def budget(children, jobs, cases, slots):
 
 def discover(children, options, gate):
     cargo = ["cargo", "test", "--locked", "-p", "hgl_cli", "--test", "hgraph", "--no-run"]
-    show = "--message-format=json" in options
-    if not show:
-        cargo.append("--message-format=json")
-    lines = children.output([*cargo, *options]).splitlines(keepends=True)
-    [program], _ = runner["artifacts"](lines, show)
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--message-format", default="")
+    args, options = parser.parse_known_args(options)
+    show = args.message_format.startswith("json")
+    cargo.append("--message-format=" + (args.message_format if show else "json"))
+    # Route diagnostics even when compilation failed before producing a test.
+    with TemporaryFile(mode="w+", encoding="utf-8") as log:
+        code = children.run([*cargo, *options], stdout=log)
+        log.seek(0)
+        programs, _ = runner["artifacts"](log, show)
+    if code:
+        sys.exit(code)
+    [program] = programs
     print(program.header(), end="", flush=True)
     path = Path(program.program).resolve()
     listing = children.output([path, "--ignored", "--list", "--format=terse"], cwd=crate)
@@ -209,7 +241,7 @@ def main(children, jobs, cases, options):
     if options[:1] in (["--gate"], ["--full"]):
         gate = options.pop(0) == "--gate"
     path, names = discover(children, options, gate)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or "target").resolve()
     mode = "sanitize" if sanitized else "plain"
     # A builder can clean its target between checkouts. Keep its history
     # beside the target as run-test-programs does, and local history inside.
@@ -243,6 +275,7 @@ if __name__ == "__main__":
     if not 1 <= args.cases <= args.jobs:
         parser.error("JOBS and CASES must be positive, and CASES must fit within JOBS")
     children = Children()
+    signal.signal(signal.SIGALRM, children.escalate)
     signal.signal(signal.SIGINT, children.stop)
     signal.signal(signal.SIGTERM, children.stop)
     try:
