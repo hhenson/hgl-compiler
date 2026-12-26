@@ -121,7 +121,7 @@ impl Family for References {
                     ..
                 },
             ) if matches!(inputs.as_slice(), [only] if is_out(&body.locals, *only))
-                && !followed(follow::candidates(emitter.program, &signature, body)).is_empty() =>
+                && !followed(follow::candidates(&signature, body)).is_empty() =>
             {
                 let written = emitter.expression(scope, value);
                 text.push_str(&format!("{indent}{DESIGNATES} = -1;\n{indent}{written};\n"));
@@ -149,7 +149,7 @@ enum Projection {
     /// A position of a growing list, chosen when the `return` runs.
     Element,
     Key,
-    Field(Vec<usize>, Option<Box<Type>>),
+    Field(Vec<usize>),
 }
 
 impl Place {
@@ -164,7 +164,7 @@ impl Place {
             Projection::Position(position) => format!("{input}{position}_"),
             Projection::Key => format!("{input}key_"),
             Projection::Element => format!("{input}elem_"),
-            Projection::Field(path, _) => {
+            Projection::Field(path) => {
                 let fields: Vec<String> = path.iter().map(usize::to_string).collect();
                 format!("{input}f{}_", fields.join("_"))
             }
@@ -189,7 +189,7 @@ fn followed(found: Vec<Designation>) -> Vec<Place> {
             }
             Path::Element(()) => Projection::Element,
             Path::Key(()) => Projection::Key,
-            Path::Field { members, ty } => Projection::Field(members, ty),
+            Path::Field(members) => Projection::Field(members),
         };
         ports.push(Place { local, projection });
     }
@@ -296,7 +296,7 @@ impl Emitter<'_> {
         signature: &Signature,
         body: &Body,
     ) -> Option<Designations> {
-        let found = follow::candidates(self.program, signature, body);
+        let found = follow::candidates(signature, body);
         for item in &found {
             // Report an unsupported container before its projection.
             if !matches!(item.path, Path::Whole | Path::Sample) {
@@ -330,14 +330,14 @@ impl Emitter<'_> {
                     self.temporal_schema(&declared.ty, declared.at)?,
                     format!("designated:{}[key]", declared.name),
                 ),
-                (Projection::Field(path, ty), _) => {
-                    let Some(field) = ty else {
+                (Projection::Field(path), ty) => {
+                    let Some(field) = follow::field_path_type(self.program, ty, path) else {
                         self.unsupported(declared.at, "a designation of this child");
                         return None;
                     };
                     let suffix: Vec<String> = path.iter().map(usize::to_string).collect();
                     (
-                        self.endpoint_schema(field, true, declared.at)?,
+                        self.endpoint_schema(&field, true, declared.at)?,
                         format!("designated:{}.{}", declared.name, suffix.join(".")),
                     )
                 }
@@ -497,7 +497,7 @@ impl Emitter<'_> {
         body: &Body,
         local_names: &names::LocalNames,
     ) -> Vec<String> {
-        followed(follow::candidates(self.program, signature, body))
+        followed(follow::candidates(signature, body))
             .into_iter()
             .map(|place| {
                 let port = local_names.local(&body.locals, place.local);
@@ -507,11 +507,11 @@ impl Emitter<'_> {
                         format!("::{}::element_port({port}, {position})", runtime::NAMESPACE),
                         Some((**element).clone()),
                     ),
-                    (Projection::Field(path, field), _) => (
+                    (Projection::Field(path), _) => (
                         path.iter().fold(port, |acc, &member| {
                             format!("::{}::field_port<{member}>({acc})", runtime::NAMESPACE)
                         }),
-                        field.as_deref().cloned(),
+                        follow::field_path_type(self.program, ty, path),
                     ),
                     (Projection::Whole, _) => (port, Some(ty.clone())),
                     // The node follows a key or a live index through the
@@ -605,14 +605,12 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let body = scope.body;
         let indent = INDENT.repeat(depth);
-        let following = followed(follow::candidates(self.program, signature, body));
+        let following = followed(follow::candidates(signature, body));
         let namespace = runtime::NAMESPACE;
         let admitted = self.admitted_designation(&indent);
         let follow =
             |view: &str| format!("{indent}::{namespace}::follow_designation({view}, {OUT});\n");
-        let Some(Designation { local, path, .. }) =
-            follow::write(self.program, signature, body, value)
-        else {
+        let Some(Designation { local, path, .. }) = follow::write(signature, body, value) else {
             self.unsupported(value.at, "a designation of this child");
             return None;
         };
@@ -628,14 +626,12 @@ impl Emitter<'_> {
                 ));
                 Some(text)
             }
-            Path::Whole | Path::Field { .. } => {
+            Path::Whole | Path::Field(_) => {
                 let Some((place, endpoint)) = following.iter().enumerate().find(|(_, item)| {
                     item.local == local
                         && match (&path, &item.projection) {
                             (Path::Whole, Projection::Whole) => true,
-                            (Path::Field { members, .. }, Projection::Field(other, _)) => {
-                                members == other
-                            }
+                            (Path::Field(members), Projection::Field(other)) => members == other,
                             _ => false,
                         }
                 }) else {

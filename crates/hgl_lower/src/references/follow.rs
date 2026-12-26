@@ -40,47 +40,33 @@ pub enum Path<S = ()> {
     Element(S),
     /// Follow the dictionary entry at the key given by the write.
     Key(S),
-    /// Follow a sequence of struct fields and tuple positions.
-    Field {
-        /// Member indices, outermost first.
-        members: Vec<usize>,
-        /// The declared type after substituting generic arguments, if known.
-        // Box keeps this variant small for the much more common scalar paths.
-        ty: Option<Box<Type>>,
-    },
+    /// Struct fields and tuple positions, outermost first. Use
+    /// [`field_path_type`] when the declared type is needed.
+    Field(Vec<usize>),
 }
 
 /// FN-16: distinct paths in first-use order across both `out =` and
 /// `return`. Reusing a path never moves it or fixes its selector.
-pub fn candidates(program: &Program, signature: &Signature, body: &Body) -> Vec<Designation> {
+pub fn candidates(signature: &Signature, body: &Body) -> Vec<Designation> {
     if !signature.reference {
         return Vec::new();
     }
-    // Compare only the input and member path. Resolve a field type once
-    // for each distinct path, even when several handlers write it.
-    let mut unique = Vec::new();
+    let mut unique: Vec<Designation> = Vec::new();
     for (local, how, at) in designations(&body.locals, Some(signature), &body.statements) {
+        let path = path(signature, body, local, how, || ());
         if !unique
             .iter()
-            .any(|(input, path, _)| *input == local && *path == how)
+            .any(|item| item.local == local && item.path == path)
         {
-            unique.push((local, how, at));
+            unique.push(Designation { local, path, at });
         }
     }
     unique
-        .into_iter()
-        .map(|(local, how, at)| Designation {
-            local,
-            path: path(program, signature, body, local, how, || ()),
-            at,
-        })
-        .collect()
 }
 
 /// FN-16: the path and selector of this particular write. A child
 /// outside the forms recognised by [`designated`] has no path here.
 pub fn write<'a>(
-    program: &Program,
     signature: &Signature,
     body: &Body,
     value: &'a Expr,
@@ -90,7 +76,7 @@ pub fn write<'a>(
     }
     let (local, how) = designated(&body.locals, Some(signature), value)?;
     // Only the three indexed forms of `designated` ask for a selector.
-    let path = path(program, signature, body, local, how, || {
+    let path = path(signature, body, local, how, || {
         let ExprKind::ChildEndpointOf(child) = &value.kind else {
             unreachable!("an indexed designation names a child");
         };
@@ -107,7 +93,6 @@ pub fn write<'a>(
 }
 
 fn path<S>(
-    program: &Program,
     signature: &Signature,
     body: &Body,
     local: usize,
@@ -124,15 +109,14 @@ fn path<S>(
         },
         Designated::Element => Path::Element(selector()),
         Designated::Key => Path::Key(selector()),
-        Designated::Field(members) => Path::Field {
-            ty: field_path_type(program, ty, &members).map(Box::new),
-            members,
-        },
+        Designated::Field(members) => Path::Field(members),
     }
 }
 
-/// The field's HGL type along a struct field path `path` starting from `root`.
-fn field_path_type(program: &Program, root: &Type, path: &[usize]) -> Option<Type> {
+/// FN-16: resolve a [`Path::Field`] from the input's declared type,
+/// substituting generic arguments at each struct. Only consumers of
+/// the type need this walk. Writes identify the path by member indices.
+pub fn field_path_type(program: &Program, root: &Type, path: &[usize]) -> Option<Type> {
     let mut ty = root.clone();
     for &member in path {
         ty = match &ty {
@@ -158,24 +142,11 @@ fn fixed_size(ty: &Type) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use hgl_analyser::Scalar;
     use hgl_analyser::hir::{Node, walk_statement_nodes};
-    use hgl_analyser::{Detail, Scalar};
 
     use super::*;
-    use crate::tests::program;
-
-    fn node<'a>(program: &'a Program, name: &str) -> (&'a Signature, &'a Body) {
-        let module = program.module("m").unwrap();
-        let index = module
-            .declarations
-            .iter()
-            .position(|decl| decl.name == name)
-            .unwrap();
-        let Detail::Callable(signature) = &module.details[index] else {
-            panic!("expected a node");
-        };
-        (signature, module.bodies[index].as_ref().unwrap())
-    }
+    use crate::tests::{body, program, signature};
 
     /// FN-16, TIME-10: sampling an input whole does not suppress following
     /// its children. Resolve a generic field through a tuple position.
@@ -198,25 +169,25 @@ fn plain(data: i64) -> i64 {
         )]);
         // The two returns have different types. Combine the analysed hooks
         // over the same input to exercise both paths in one candidate list.
-        let (signature, whole) = node(&program, "whole");
-        let (_, child) = node(&program, "child");
-        let mut both = whole.clone();
+        let mut both = body(&program, "m", "whole").clone();
+        let child = body(&program, "m", "child");
         both.statements.extend_from_slice(&child.statements);
-        let found = candidates(&program, signature, &both);
+        let found = candidates(signature(&program, "m", "whole"), &both);
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].local, &found[0].path), (0, &Path::Sample));
         assert_eq!(found[1].local, 0);
+        let Path::Field(members) = &found[1].path else {
+            panic!("expected a field through a tuple");
+        };
+        assert_eq!(members, &[1, 0]);
         assert_eq!(
-            found[1].path,
-            Path::Field {
-                members: vec![1, 0],
-                ty: Some(Box::new(Type::Scalar(Scalar::I64))),
-            }
+            field_path_type(&program, &both.locals[found[1].local].ty, members),
+            Some(Type::Scalar(Scalar::I64))
         );
 
-        let (ordinary, plain) = node(&program, "plain");
-        assert!(candidates(&program, ordinary, plain).is_empty());
-        assert!(candidates(&program, ordinary, &both).is_empty());
+        let ordinary = signature(&program, "m", "plain");
+        assert!(candidates(ordinary, body(&program, "m", "plain")).is_empty());
+        assert!(candidates(ordinary, &both).is_empty());
     }
 
     /// FN-16, TYPE-10: repeated writes keep their own selector expressions
@@ -237,8 +208,9 @@ fn pick(first: i64, second: i64, key: str, plain: i64, live: list<i64>,
 }
 "#;
         let program = program(&[("m.hgl", source)]);
-        let (signature, body) = node(&program, "pick");
-        let found = candidates(&program, signature, body);
+        let signature = signature(&program, "m", "pick");
+        let body = body(&program, "m", "pick");
+        let found = candidates(signature, body);
         assert_eq!(
             found
                 .iter()
@@ -261,7 +233,7 @@ fn pick(first: i64, second: i64, key: str, plain: i64, live: list<i64>,
         let mut writes = Vec::new();
         walk_statement_nodes(&body.statements, &mut |node| {
             if let Node::Expression(value) = node
-                && let Some(item) = write(&program, signature, body, value)
+                && let Some(item) = write(signature, body, value)
             {
                 writes.push(item);
             }
