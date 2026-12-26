@@ -32,13 +32,20 @@ const WIRE: (&str, &str) = ("wire.hgl", include_str!("fixtures/services/wire.hgl
 fn printed(sources: &SourceMap, lowered: &Lowered) -> String {
     let all = crate::print::lowered(lowered);
     let start = all.find("=== services").expect("a program with services");
+    let files: std::collections::HashMap<_, _> = lowered
+        .program
+        .modules
+        .iter()
+        .flat_map(|module| &module.files)
+        .map(|input| (input.file.to_string(), sources.file(input.file)))
+        .collect();
     let mut out = String::new();
     for word in all[start..].split_inclusive([' ', '\n']) {
         let place = word.trim_end();
         let written = place.strip_prefix('@').and_then(|place| {
             let (file, span) = place.split_once(':')?;
             let (start, end) = span.split_once("..")?;
-            let file = sources.files().get(file.parse::<usize>().ok()?)?;
+            let file = files.get(file)?;
             file.text()
                 .get(start.parse::<usize>().ok()?..end.parse::<usize>().ok()?)
         });

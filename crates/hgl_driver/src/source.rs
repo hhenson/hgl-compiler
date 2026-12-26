@@ -213,7 +213,7 @@ impl CoreBase {
         let mut diagnostics = Diagnostics::new();
         let mut files = Vec::new();
         for &(name, text) in inputs {
-            let file = sources.add(name, text).ok()?;
+            let file = sources.add_supplied(name, text).ok()?;
             let (tokens, tree) = parse_input(&sources, file, Limits::DEFAULT, &mut diagnostics);
             diagnostics.publish_warnings();
             if !diagnostics.is_empty() {
@@ -233,7 +233,9 @@ impl CoreBase {
             .iter()
             .zip(&self.files)
             .map(|(&(name, text), (_, input))| {
-                let file = sources.add(name, text).expect("core fit when parsed");
+                let file = sources
+                    .add_supplied(name, text)
+                    .expect("core fit when parsed");
                 input.attach(file)
             })
             .collect()
@@ -497,7 +499,7 @@ fn parse_sources_inner(
         files.extend(core);
     } else if !has_core {
         for (name, text) in hgl_analyser::CORE_FILES {
-            let file = match sources.add(name, text) {
+            let file = match sources.add_supplied(name, text) {
                 Ok(file) => file,
                 Err(error) => {
                     progress::end();

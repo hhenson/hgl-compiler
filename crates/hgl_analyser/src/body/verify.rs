@@ -25,6 +25,7 @@
 //! the `Recovered` and `Missing` origins and the gaps of the clean-parse
 //! check (`clean`) included.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
@@ -80,7 +81,7 @@ const LITERAL_ALL: usize = 256;
 const LITERAL_SAMPLE: usize = 64;
 
 /// Checks `store` against `files`' trees. Panics on a difference.
-pub(super) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
+pub(super) fn verify(store: &BodyStore, files: &[impl Borrow<ParsedFile>]) -> Stats {
     let mut stats = Stats {
         files: files.len(),
         owners: store.owners.len(),
@@ -90,6 +91,7 @@ pub(super) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
 
     let mut first = 0;
     for (file, parsed) in files.iter().enumerate() {
+        let parsed = parsed.borrow();
         let check = || verify_file(store, file, parsed, first);
         // OnceLock publishes counts only after every local assertion passed.
         let local = match parsed.verification() {
@@ -106,7 +108,7 @@ pub(super) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
             assert_eq!(body.key.file as usize, file);
             let root = body.sites.at(Location::new(parsed.file, body.span()));
             assert_eq!(root.map(|site| site.owner.index()), Some(first + offset));
-            // File IDs and owner offsets change as explicit files come and go.
+            // Check cross-file misses even when local checks were reused.
             if let Some(other) = elsewhere {
                 assert_eq!(body.sites.at(Location::new(other, body.span())), None);
                 stats.lookups += 1;
