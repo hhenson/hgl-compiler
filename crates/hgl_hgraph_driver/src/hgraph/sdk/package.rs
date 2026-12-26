@@ -21,17 +21,28 @@ use object::read::elf::{ElfFile, FileHeader};
 use object::read::macho::{LoadCommandVariant, MachHeader, MachOFile};
 use object::{FileKind, Object, ObjectSection, ObjectSegment, ReadRef};
 
-/// Each prefix, package and required library target in
-/// `runtime/hgraph/cmake/hglrtImports.cmake`.
-const PACKAGES: [(&str, &str, &[&str]); 4] = [
+/// Each prefix, package, installed export stem and required library
+/// targets of the pinned SDK (`runtime/hgraph/cmake/hglrtImports.cmake`).
+const PACKAGES: [(&str, &str, &str, &[&str]); 4] = [
     (
         "hgraph-sdk",
         "hgraph",
+        "hgraphTargets",
         &["hgraph::runtime", "hgraph::wiring"],
     ),
-    ("hgraph-deps", "fmt", &["fmt::fmt"]),
-    ("hgraph-deps", "spdlog", &["spdlog::spdlog"]),
-    ("hgraph-deps", "simdjson", &["simdjson::simdjson"]),
+    ("hgraph-deps", "fmt", "fmt-targets", &["fmt::fmt"]),
+    (
+        "hgraph-deps",
+        "spdlog",
+        "spdlogConfigTargets",
+        &["spdlog::spdlog"],
+    ),
+    (
+        "hgraph-deps",
+        "simdjson",
+        "simdjsonTargets",
+        &["simdjson::simdjson"],
+    ),
 ];
 
 /// The libraries of hgraph's own package that a build links.
@@ -174,25 +185,45 @@ pub(super) fn usable(directory: &Path) -> Result<Vec<String>, String> {
     // Every package and the files it imports are looked for before any
     // library is read: what is missing is said before what is cut short.
     let mut libraries = Vec::new();
-    for (prefix, name, targets) in PACKAGES {
-        libraries.extend(package(directory, prefix, name, targets)?);
+    for (prefix, name, export, targets) in PACKAGES {
+        libraries.extend(package(directory, prefix, name, export, targets)?);
     }
     let imports = libraries
         .into_iter()
         .map(|file| (file.shown, read(&file.path)));
+    let [sdk, deps] = LIBRARY_DIRECTORIES.map(|part| {
+        directory
+            .join(part)
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve `{part}`: {error}"))
+    });
+    let dirs = [sdk?, deps?];
     check_libraries(imports, &|name| {
-        LIBRARY_DIRECTORIES.iter().find_map(|directory_of| {
-            let candidate = directory.join(directory_of).join(name);
-            candidate
-                .is_file()
-                .then(|| (format!("{directory_of}/{name}"), read(&candidate)))
-        })
+        for (part, dir) in LIBRARY_DIRECTORIES.iter().zip(&dirs) {
+            let candidate = dir.join(name);
+            if !candidate.is_file() {
+                continue;
+            }
+            // The first file wins even if it is a link. Its destination
+            // must be in one of the two library directories (#3454).
+            let shown = format!("{part}/{name}");
+            let path = candidate
+                .canonicalize()
+                .map_err(|error| format!("cannot resolve `{shown}`: {error}"))?;
+            if !dirs.iter().any(|dir| path.parent() == Some(dir)) {
+                return Err(format!(
+                    "holds a loader link `{shown}` which resolves outside both library directories"
+                ));
+            }
+            return Ok(Some((shown, read(&path))));
+        }
+        Ok(None)
     })
 }
 
 /// Where a needed name's library is in one of the prefixes, as it is
 /// shown, and what reading it gave.
-type Found<'a> = &'a dyn Fn(&str) -> Option<(String, Read)>;
+type Found<'a> = &'a dyn Fn(&str) -> Result<Option<(String, Read)>, String>;
 
 /// Check each import and follow the files the loader will actually open.
 /// A loader name can denote a separate file with the same name in its
@@ -230,7 +261,7 @@ fn check_libraries(
             {
                 continue;
             }
-            let Some((path, library)) = found(name) else {
+            let Some((path, library)) = found(name)? else {
                 return Err(format!(
                     "holds `{shown}`, which {what} `{name}`, and neither `{}` nor `{}` holds it",
                     LIBRARY_DIRECTORIES[0], LIBRARY_DIRECTORIES[1]
@@ -271,12 +302,13 @@ fn package(
     directory: &Path,
     prefix: &str,
     name: &str,
+    export: &str,
     targets: &[&str],
 ) -> Result<Vec<Imported>, String> {
     let relative = format!("{prefix}/lib/cmake/{name}");
     let package = directory.join(&relative);
     let configs = [format!("{name}Config"), format!("{name}-config")];
-    let present: Vec<_> = configs
+    let mut present: Vec<_> = configs
         .into_iter()
         .filter(|stem| package.join(format!("{stem}.cmake")).is_file())
         .collect();
@@ -295,8 +327,11 @@ fn package(
             "holds a CMake package `{name}` that resolves outside `{relative}`"
         ));
     }
-    // Either version suffix is valid, but it must be paired with a
-    // config that exists, not just another spelling of the package name.
+    // The runtime finds hgraph unversioned first. Its later exact lookup
+    // must select the same config. Dependencies are exact from the start.
+    if name == "hgraph" {
+        present.truncate(1);
+    }
     if !present.iter().any(|stem| {
         ["-version", "Version"]
             .iter()
@@ -306,7 +341,10 @@ fn package(
             "holds no version file for `{name}` in `{relative}`"
         ));
     }
-    let imported = imported(&package, directory, prefix);
+    if !package.join(format!("{export}.cmake")).is_file() {
+        return Err(format!("holds no CMake export `{relative}/{export}.cmake`"));
+    }
+    let imported = imported(&package, directory, prefix, export);
     if imported.is_empty() {
         return Err(format!(
             "holds a CMake package `{name}` in `{relative}` that imports no library"
@@ -352,18 +390,20 @@ fn package(
     Ok(imported)
 }
 
-/// The files the CMake package in `package` imports, its install prefix
-/// being `directory`'s `prefix`: each that CMake's generated
-/// `*-targets-CONFIG.cmake` lists to check, `"${_IMPORT_PREFIX}/lib/..."`.
-fn imported(package: &Path, directory: &Path, prefix: &str) -> Vec<Imported> {
+/// The installed `<export>.cmake` loads only `<export>-*.cmake`. An
+/// unrelated backup cannot supply an import or invalidate one (#3454).
+fn imported(package: &Path, directory: &Path, prefix: &str, export: &str) -> Vec<Imported> {
+    let fragment = format!("{export}-");
     let mut files: Vec<PathBuf> = fs::read_dir(package)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "cmake")
+            path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name.starts_with(&fragment) && name.ends_with(".cmake")
+            })
         })
         .collect();
     files.sort();
@@ -545,7 +585,7 @@ mod tests {
             } else {
                 named(name)
             };
-            Some((format!("hgraph-deps/lib/{name}"), read))
+            Ok(Some((format!("hgraph-deps/lib/{name}"), read)))
         };
         assert_eq!(
             needs_problem("hgraph-sdk/lib/libhgraph_runtime.so", runtime(), &found),
@@ -591,14 +631,14 @@ mod tests {
             ];
             let found = |name: &str| {
                 if name == missing {
-                    return None;
+                    return Ok(None);
                 }
                 let read = if name == spdlog {
                     library(loaded)
                 } else {
                     named(name)
                 };
-                Some((format!("hgraph-deps/lib/{name}"), read))
+                Ok(Some((format!("hgraph-deps/lib/{name}"), read)))
             };
             let error = check_libraries(imports, &found).unwrap_err();
             assert!(
@@ -614,7 +654,7 @@ mod tests {
     fn a_library_needing_one_neither_prefix_holds_cannot_start() {
         // The debug SDK beside the release's optimised dependencies.
         let found = |name: &str| {
-            (name != "libfmtd.so.12").then(|| (format!("hgraph-deps/lib/{name}"), named(name)))
+            Ok((name != "libfmtd.so.12").then(|| (format!("hgraph-deps/lib/{name}"), named(name))))
         };
         assert_eq!(
             needs_problem("hgraph-sdk/lib/libhgraph_runtime.so", runtime(), &found),
@@ -635,7 +675,7 @@ mod tests {
             } else {
                 name
             };
-            Some((format!("hgraph-deps/lib/{name}"), named(own)))
+            Ok(Some((format!("hgraph-deps/lib/{name}"), named(own))))
         };
         assert_eq!(
             needs_problem("hgraph-sdk/lib/libhgraph_runtime.so", runtime(), &found),
@@ -647,7 +687,7 @@ mod tests {
         );
         // The system's libraries are the loader's to find.
         let whole = |name: &str| {
-            (name != "libc.so.6").then(|| (format!("hgraph-deps/lib/{name}"), named(name)))
+            Ok((name != "libc.so.6").then(|| (format!("hgraph-deps/lib/{name}"), named(name))))
         };
         assert_eq!(needs_problem("x", runtime(), &whole), None);
         // A debug fmt's file a link to an optimised one: a program linking
@@ -657,8 +697,9 @@ mod tests {
             needed: vec!["libc.so.6".to_string()],
         };
         let debug_only = |name: &str| {
-            name.starts_with("libfmtd")
-                .then(|| (format!("hgraph-deps/lib/{name}"), named(name)))
+            Ok(name
+                .starts_with("libfmtd")
+                .then(|| (format!("hgraph-deps/lib/{name}"), named(name))))
         };
         assert_eq!(
             needs_problem("hgraph-deps/lib/libfmtd.so.12.1.0", linked, &debug_only),

@@ -1621,18 +1621,31 @@ mod tests {
             format!("tag={tag}\ncommit={HGRAPH_COMMIT}\nbuild-type=Debug\n"),
         )
         .unwrap();
-        let packages: [(&str, &str, &str, &[&str]); 4] = [
+        let packages: [(&str, &str, &str, &str, &[&str]); 4] = [
             (
                 "hgraph-sdk",
                 "hgraph",
                 "Config",
+                "hgraphTargets",
                 &["libhgraph_runtime", "libhgraph_wiring"],
             ),
-            ("hgraph-deps", "fmt", "-config", &["libfmtd"]),
-            ("hgraph-deps", "spdlog", "Config", &["libspdlogd"]),
-            ("hgraph-deps", "simdjson", "-config", &["libsimdjson"]),
+            ("hgraph-deps", "fmt", "-config", "fmt-targets", &["libfmtd"]),
+            (
+                "hgraph-deps",
+                "spdlog",
+                "Config",
+                "spdlogConfigTargets",
+                &["libspdlogd"],
+            ),
+            (
+                "hgraph-deps",
+                "simdjson",
+                "-config",
+                "simdjsonTargets",
+                &["libsimdjson"],
+            ),
         ];
-        for (prefix, name, config, libraries) in packages {
+        for (prefix, name, config, export, libraries) in packages {
             let package = directory.join(prefix).join("lib/cmake").join(name);
             fs::create_dir_all(&package).unwrap();
             fs::write(package.join(format!("{name}{config}.cmake")), "").unwrap();
@@ -1652,7 +1665,8 @@ mod tests {
                      \"${{_IMPORT_PREFIX}}/lib/{file}\" )\n"
                 ));
             }
-            fs::write(package.join(format!("{name}-targets-debug.cmake")), targets).unwrap();
+            fs::write(package.join(format!("{export}.cmake")), "").unwrap();
+            fs::write(package.join(format!("{export}-debug.cmake")), targets).unwrap();
         }
     }
 
@@ -2189,8 +2203,8 @@ mod tests {
         let fmt = cmake.join("fmt/fmt-targets-debug.cmake");
         let original = fs::read_to_string(&fmt).unwrap();
         fs::copy(
-            cmake.join("spdlog/spdlog-targets-debug.cmake"),
-            cmake.join("fmt/spdlog-targets-debug.cmake"),
+            cmake.join("spdlog/spdlogConfigTargets-debug.cmake"),
+            cmake.join("fmt/fmt-targets-stray.cmake"),
         )
         .unwrap();
         fs::write(&fmt, "").unwrap();
@@ -2205,6 +2219,59 @@ mod tests {
             original.replace("_cmake_import_check_files_for_", "_IMPORT_CHECK_FILES_FOR_"),
         )
         .unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[test]
+    fn only_fragments_loaded_by_the_export_count() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let lib = bundle.path().join("libexec/hgraph-debug/hgraph-deps/lib");
+        let fmt = lib.join("cmake/fmt");
+        let fragment = fmt.join("fmt-targets-debug.cmake");
+        let backup = fmt.join("backup.cmake");
+        let original = fs::read_to_string(&fragment).unwrap();
+        let name = format!("libfmtd{SUFFIX}");
+        fs::create_dir(lib.join("old")).unwrap();
+        fs::copy(lib.join(&name), lib.join("old").join(&name)).unwrap();
+        fs::write(&backup, original.replace("/lib/", "/lib/old/")).unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+
+        fs::remove_file(&backup).unwrap();
+        fs::rename(fragment, backup).unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Err("package `fmt` in `hgraph-deps/lib/cmake/fmt` that imports no library"),
+        );
+    }
+
+    #[test]
+    fn debug_fragments_need_their_export_entry_file() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let debug = bundle.path().join("libexec/hgraph-debug");
+        for export in [
+            "hgraph-sdk/lib/cmake/hgraph/hgraphTargets.cmake",
+            "hgraph-deps/lib/cmake/fmt/fmt-targets.cmake",
+            "hgraph-deps/lib/cmake/spdlog/spdlogConfigTargets.cmake",
+            "hgraph-deps/lib/cmake/simdjson/simdjsonTargets.cmake",
+        ] {
+            fs::remove_file(debug.join(export)).unwrap();
+            check_debug_choice(bundle.path(), Err(export));
+            fs::write(debug.join(export), "").unwrap();
+        }
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[test]
+    fn the_first_hgraph_config_needs_its_own_version_file() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let package = bundle
+            .path()
+            .join("libexec/hgraph-debug/hgraph-sdk/lib/cmake/hgraph");
+        fs::write(package.join("hgraph-config.cmake"), "").unwrap();
+        let version = package.join("hgraphConfigVersion.cmake");
+        fs::rename(&version, package.join("hgraph-config-version.cmake")).unwrap();
+        check_debug_choice(bundle.path(), Err("no version file for `hgraph`"));
+        fs::write(version, "").unwrap();
         check_debug_choice(bundle.path(), Ok(""));
     }
 
@@ -2236,6 +2303,8 @@ mod tests {
             fmt.join("fmt-configVersion.cmake"),
         )
         .unwrap();
+        // Unlike hgraph, the initial exact lookup can skip an unversioned config.
+        fs::write(fmt.join("fmtConfig.cmake"), "").unwrap();
         check_debug_choice(bundle.path(), Ok(""));
     }
 
@@ -2266,6 +2335,33 @@ mod tests {
         let versioned = lib.join("libfmtd.so.12.1.0");
         fs::rename(outside, &versioned).unwrap();
         symlink(versioned, imported).unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_loader_link_must_stay_in_one_of_the_two_library_directories() {
+        use std::os::unix::fs::symlink;
+
+        let bundle = release(Some(HGRAPH_TAG));
+        let debug = bundle.path().join("libexec/hgraph-debug");
+        let lib = debug.join("hgraph-deps/lib");
+        let name = "libspdlogd.so.1.17";
+        let imported = lib.join(format!("libspdlogd{SUFFIX}"));
+        library(&imported, name, &[]);
+        let outside = bundle.path().join("other-spdlog");
+        fs::copy(&imported, &outside).unwrap();
+        let loaded = lib.join(name);
+        symlink(outside, &loaded).unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Err("`hgraph-deps/lib/libspdlogd.so.1.17` which resolves outside"),
+        );
+        fs::remove_file(&loaded).unwrap();
+        symlink(imported, &loaded).unwrap();
+        check_debug_choice(bundle.path(), Ok(""));
+        // A loader name in the SDK can also lead to the dependency prefix.
+        symlink(loaded, debug.join("hgraph-sdk/lib").join(name)).unwrap();
         check_debug_choice(bundle.path(), Ok(""));
     }
 
