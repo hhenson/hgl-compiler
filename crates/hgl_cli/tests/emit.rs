@@ -6,9 +6,9 @@ use std::{fs, path::Path};
 
 use common::{argument, hgl, scratch, text, write};
 
-/// An accepted program is written for the hgraph target, the one there
-/// is, where none is named: a header and units for each module, core's
-/// among them, and an entry unit for its tests.
+/// Without a named target, an accepted program is written for hgraph:
+/// a header and units for each module, core's among them, and an entry
+/// unit for its tests.
 #[test]
 fn an_accepted_program_is_written() {
     let directory = scratch("written");
@@ -174,12 +174,11 @@ fn nothing_is_written_for_what_cannot_be() {
     assert!(!out.exists());
 }
 
-/// `--target` takes `hgraph`, the one target: any other value, `cpp`
-/// among them (no alias is kept), is a usage error, status 2, that names the values it
-/// takes, and nothing is read or written.
+/// The old target name `cpp` is a usage error with status 2. The error
+/// lists the visible target, `hgraph`, and nothing is written.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
-fn a_target_other_than_hgraph_is_refused() {
+fn the_cpp_target_name_is_refused() {
     let directory = scratch("other_target");
     let source = write(&directory, "demo.hgl", "module demo\n");
     let out = directory.join("out");

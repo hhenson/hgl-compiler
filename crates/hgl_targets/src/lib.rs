@@ -17,9 +17,8 @@ pub enum Target {
     /// the bundle provides or `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
     #[default]
     Hgraph,
-    /// Rust against the engine that the compiler carries, built with Cargo.
-    /// It is accepted and not named to a user, as it writes no program yet
-    /// (hgl-compiler#2929).
+    /// Experimental Rust target against the engine the compiler carries.
+    /// It emits Cargo workspaces and runs tests for the supported subset.
     #[value(hide = true)]
     HglRust,
 }
