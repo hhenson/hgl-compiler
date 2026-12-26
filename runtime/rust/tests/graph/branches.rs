@@ -20,8 +20,15 @@ fn scalar_samples_and_fresh_state() {
     shows("5 - _ 6", branches::gated);
     shows("7 9 8 10 11 7", branches::choose);
     shows("1 2 - _ 1", branches::counter);
-    shows("1 2 - 1", branches::returns);
     shows("_ 1 3 - 2", branches::in_branch);
+}
+
+/// CTRL-2, CTRL-13. The inner if loses its held true at 2us. At 3us
+/// the counter starts fresh with the held input. hgraph misses this
+/// last tick (#3524), so this case stays outside the shared baseline.
+#[test]
+fn selector_returns() {
+    shows("1 2 - 1", branches::returns);
 }
 
 /// CTRL-2, CAP-4. No cycle for the alarm of the old branch at 4.
@@ -42,7 +49,7 @@ fn switch_in_each_member() {
     let result = branches::in_map(&mut w);
     w.result(result);
     let (cells, _) = ran::<Dict<i64>>(w, None);
-    assert_eq!(cells, ["0 {1: 1, 2: 7}", "1 {1: 2, 2: 1}", "2 {1: 8}"]);
+    assert_eq!(cells, ["0 {1: 1, 2: 7}", "1 {2: 1} -1", "2 {1: 8} -2"]);
 }
 
 /// CTRL-13. A branch that starts without a value loses the old result.

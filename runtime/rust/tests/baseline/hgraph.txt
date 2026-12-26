@@ -220,12 +220,6 @@ cell 1 2
 cell 4 1
 ended
 passed
-test bench.branches::selector_returns
-eval 64
-cell 0 1
-cell 1 2
-ended
-passed
 test bench.branches::cancelled
 eval 65
 cell 0 3

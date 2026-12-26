@@ -7,7 +7,8 @@ use hgl_engine::{
 
 use super::START;
 use super::keyed::Counted;
-use super::members::{Act::Set, MAP, Random, dict, drive, maybe};
+use super::members::Act::{Remove, Set};
+use super::members::{MAP, Random, dict, drive, maybe};
 use super::refs::row;
 use super::waits::PastAlarm;
 
@@ -102,12 +103,13 @@ pub fn cancelled(w: &mut Wiring) -> Wire<i64> {
 
 /// CTRL-2, MAP-7. One switch per member, using a split and a whole input.
 pub fn in_map(w: &mut Wiring) -> Wire<Dict<i64>> {
+    // TST-5, CEVAL-3. Each dictionary literal replaces the whole input.
     let d = dict(
         w,
         vec![
             (0, vec![Set(1, 1), Set(2, 2)]),
-            (1, vec![Set(2, 1)]),
-            (2, vec![Set(1, 2)]),
+            (1, vec![Remove(1), Set(2, 1)]),
+            (2, vec![Remove(2), Set(1, 2)]),
         ],
     );
     let x = row(w, "7 8");

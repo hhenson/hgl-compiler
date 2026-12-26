@@ -22,8 +22,8 @@ fn count(x: i64) -> i64 {
         return n }
 }
 fn fresh(side: bool, x: i64) -> i64 => if side { count(x) }
-fn returns(present: bool, side: bool, x: i64) -> i64 => fresh(if present { side }, x)
 
+/** A pending alarm leaves with its branch (CTRL-2, CAP-4). */
 fn later(x: i64) -> i64 {
     inject alarm
     when modified(x) { schedule(alarm, 4us)
@@ -61,7 +61,7 @@ test new_price { eval price([true, false], [7], [8]) }
 test no_else { eval gated([true, false, _, true], [5, _, 6]) }
 test three_cases { eval choose([1, 3, 2, 4, _, 1], [7], [8], [9], [10, _, _, _, 11]) }
 test counter { eval fresh([true, true, false, _, true], [1, 2, 3, 4]) }
-test selector_returns { eval returns([true, _, false, true], [true], [1, 2]) }
+
 test cancelled { eval timed([true, false, true], [3]) }
 test switch_in_map { eval in_map([{1: 1, 2: 2}, {2: 1}, {1: 2}], [7, 8]) }
 test map_in_branch { eval in_branch([false, true, _, false, true], [{1: 1}, _, {1: 2, 2: 3}]) }
