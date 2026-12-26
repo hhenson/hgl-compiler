@@ -1,12 +1,16 @@
 //! #3533. Keep the source as integer snapshots, independent of the
 //! encoded book, the publisher's cursor and its merging of waiting edits.
-use super::values::{integer, number};
+use super::{
+    pipe::Pipe,
+    values::{integer, number},
+};
 use hgl_net::{
-    ChannelId, Time,
+    ChannelId, SessionId, Time,
     image::{self, Event},
-    mux::{Fill, Mux, Offer, Size},
+    mux::{self, Fill, Mux, Offer, Size},
 };
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 type Snapshot = BTreeMap<i64, i64>;
 
@@ -31,10 +35,13 @@ pub(super) struct Book {
 
 impl Book {
     pub(super) fn new() -> Self {
-        let settings = image::Settings {
+        Self::with_settings(image::Settings {
             offer_spare: 32,
             ..Default::default()
-        };
+        })
+    }
+
+    fn with_settings(settings: image::Settings) -> Self {
         Self {
             history: BTreeMap::from([(0, Snapshot::new())]),
             publisher: image::Publisher::new(settings),
@@ -211,4 +218,92 @@ impl Book {
         assert_eq!(self.stale, self.source_stale);
         assert_eq!(&self.decoded(), self.history.last_key_value().unwrap().1);
     }
+}
+
+// #3595.5, hgl_std#134 §7. The two-delta limit always applies at the
+// publisher. It bounds reader lag only when changes fit the open offer.
+// Model immediate grants with 5 ms each way. Use a credited raw channel
+// for the records so a new offer need not wait for a sized slot's release.
+pub(super) fn overflow(edits: &[u64]) {
+    // One i64 pair needs 37 + 9 + 16 encoded bytes and 16 raw. Allow
+    // exactly one offered delta (one spare byte per limit) and one waiting.
+    let mut book = Book::with_settings(image::Settings {
+        offer_spare: 1,
+        delta_bytes: (63 + 17) + (62 + 16),
+        ..Default::default()
+    });
+    let start = Time::default();
+    for value in 1..=80 {
+        book.edit(start, &[(0, Some(value))]);
+    }
+    book.connect(start);
+    while let Some(record) = book.publisher.poll(book.binding).unwrap() {
+        book.data(start, &record, true);
+    }
+    assert_eq!(book.reader.revision(), Some(80));
+
+    let mut pipe = Pipe::new(SessionId(1), true, super::WINDOW);
+    let mut peer = Pipe::new(SessionId(1), false, super::WINDOW);
+    let id = pipe.open(&mut peer, start, 1, false)[0];
+    let mut grant = None;
+    let mut arrival = None;
+    let mut writes = Vec::new();
+    let mut deliveries = Vec::new();
+    for ms in 0..=36 {
+        let now = start.after(Duration::from_millis(ms));
+        if edits.contains(&ms) {
+            book.edit(now, &[(ms as i64 + 1, Some(1))]);
+        }
+        if grant == Some(ms) {
+            pipe.mux.ready(now, id).unwrap();
+            pipe.submit(now, |_, out| {
+                let record = book.publisher.poll(book.binding).unwrap().unwrap();
+                assert_eq!(record.len(), 62);
+                out[..record.len()].copy_from_slice(&record);
+                Fill {
+                    written: record.len(),
+                    more: false,
+                }
+            });
+            assert!(ms - edits[writes.len()] <= 20);
+            writes.push(ms);
+            grant = None;
+            arrival = Some(ms + 5);
+        }
+        // At 10 ms this offers 82 while 81 is still in the stream.
+        if grant.is_none()
+            && let Some(o) = book.publisher.offer(book.binding).unwrap()
+        {
+            assert_eq!((o.encoded, o.decoded), (63, 17));
+            grant = Some(ms + 10);
+        }
+        if arrival == Some(ms) {
+            let records = pipe.read(now, usize::MAX);
+            assert_eq!(records.len(), 1);
+            let mux::Event::Data(channel, data) = peer.mux.receive(now, &records[0]).unwrap()
+            else {
+                unreachable!()
+            };
+            assert_eq!(channel, id);
+            book.data(now, data, true);
+            peer.mux.taken(now, id, data.len()).unwrap();
+            assert!(ms - edits[deliveries.len()] <= 25);
+            deliveries.push(ms);
+            arrival = None;
+        }
+        if edits == [0, 1, 11] && (11..=14).contains(&ms) {
+            assert_eq!(book.reader.revision(), Some(80));
+            assert_eq!(book.history.last_key_value().unwrap().0, &83);
+            assert!(!pipe.idle());
+            assert_eq!((arrival, grant), (Some(15), Some(20)));
+        }
+        book.check(now);
+        assert_eq!(book.reader.revision(), Some(80 + deliveries.len() as u64));
+    }
+    assert_eq!(deliveries.len(), edits.len());
+    if edits == [0, 1, 11] {
+        assert_eq!(writes, [10, 20, 30]);
+        assert_eq!(deliveries, [15, 25, 35]);
+    }
+    book.caught_up();
 }

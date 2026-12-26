@@ -458,6 +458,7 @@ fn long_run() {
 #[test]
 fn waiting_edits_and_interrupted_reload() {
     use Action::*;
+    check(0, "overlapping image offers", &[0, 1, 11], book::overflow);
     let turn = Read(usize::MAX, usize::MAX);
     let put = |key, value| Write {
         mask: 3,
