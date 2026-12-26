@@ -40,20 +40,17 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         "crates/hgl_build_tool/Cargo.toml",
     ];
     let environment = ["CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS"];
+    let platform: &[&str] = match target {
+        Target::Macos => &["DEVELOPER_DIR", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"],
+        Target::Linux => &[],
+    };
     let mut inputs = BTreeMap::from([("target".to_string(), target.triple().to_string())]);
-    inputs.extend(
-        environment
-            .into_iter()
-            .map(|key| (key.to_string(), env::var(key).unwrap_or_default())),
-    );
+    for &key in environment.iter().chain(platform) {
+        inputs.insert(key.to_string(), env::var(key).unwrap_or_default());
+    }
 
     match target {
         Target::Macos => {
-            inputs.extend(
-                ["DEVELOPER_DIR", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"]
-                    .into_iter()
-                    .map(|key| (key.to_string(), env::var(key).unwrap_or_default())),
-            );
             for (key, command) in [
                 (
                     "compiler",
@@ -173,12 +170,7 @@ fn compiler(variable: &str, default: &str) -> Command {
 }
 
 fn probe(command: &mut Command) -> Option<String> {
-    command
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|result| result.status.success())
-        .and_then(|result| String::from_utf8(result.stdout).ok())
+    crate::text(command.stderr(Stdio::null())).ok()
 }
 
 fn sha256(bytes: impl AsRef<[u8]>) -> String {
