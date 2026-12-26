@@ -97,16 +97,7 @@ fn f(x: i64) -> i64 {
 test zero { eval f(x: [0]) }
 ";
     let directory = scratch();
-    let file = directory.path().join("m.hgl");
-    fs::write(&file, source).unwrap();
-    let arguments = arguments(&file, &directory.path().join("w"));
-    let (sources, prepared) = Checked::prepare(&arguments);
-    let checked = Checked {
-        output: transpiled(&prepared.program.unwrap(), &mut Diagnostics::new()),
-        report: prepared.report,
-        sources,
-        arguments,
-    };
+    let checked = Checked::from_source(directory.path(), source);
     let (_, ran) = checked.run(&checked.output).unwrap();
     assert_eq!(ran.len(), 1);
     assert_eq!(
