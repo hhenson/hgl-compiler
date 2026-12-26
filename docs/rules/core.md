@@ -242,6 +242,8 @@ hgraph: done
 
 hgl-rust: partial
 
+- The shared text and byte cases check concatenation and text repetition, including
+  the negative-count failure. Text and byte storage and emission still wait.
 - The native table covers unzoned temporal arithmetic, including `date + time`,
   shifts and differences, and duration arithmetic. Temporal emission and
   zoned operations (V3b) still wait.
@@ -282,10 +284,13 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The shared cases test order and equality for `date`, `time`, `datetime`,
-  `civil_datetime` and `duration`. The civil chronology follows the proposed
-  sentence of OPS-2. Generic comparison dispatch, temporal emission and zoned
-  equality (V3b) still wait.
+- The shared cases check Unicode code-point order for text, unsigned octet order
+  for bytes, and the equivalent outcome for equal values.
+- Temporal cases test order and equality for `date`, `time`, `datetime`,
+  `civil_datetime` and `duration`. Civil chronology follows the proposed
+  sentence of OPS-2.
+- Left: emission of text, byte, enum and temporal types, dispatch of the shared
+  generic `compare_` candidate, and zoned equality (V3b).
 
 ## OPS-3
 
@@ -296,9 +301,9 @@ analyser: done
 hgl-rust: partial
 
 - The shared numeric and Boolean cases verify the four outcome values and their
-  numbers. The temporal cases exercise the ordered outcomes through the same
-  conversion. The emitter still needs the HGL enum representation and generic
-  dispatch.
+  numbers. The text, byte and temporal cases check the three ordered outcomes
+  through the same Rust type. The emitter still needs the HGL enum representation
+  and generic dispatch.
 
 ## OPS-4
 
@@ -349,12 +354,15 @@ hgraph: done
 
 hgl-rust: partial
 
+- The tenor conversion uses TEN-9 text. Emitting `tenor` and `str` values
+  remains open.
 - The temporal natives convert a date to UTC midnight and an instant to its
   UTC date. The cases cover instants on both sides of the epoch. Temporal
   emission still waits.
 - Writes the five infallible lifted conversions between `i64`, `f64` and
-  `bool`. The numeric conversion table also tests the string and rounded
-  conversions, whose operand or result types the transpiler still declines.
+  `bool`. Shared cases also test scalar text, UTF-8 conversions, round-tripping
+  integers and octets, and rounded conversions. The emitter still needs text,
+  byte, enum, nullable and result types for these other conversions.
 
 ## OPS-7
 
@@ -373,9 +381,10 @@ hgl-rust: partial
 
 - The value rules round `f64` to `i64`, apply the NaN sentinel, and report
   `convert.invalid` for unrepresentable numbers or invalid numeric and Boolean
-  text. The shared conversion cases exercise these failures. Emission still
-  needs rounding, nullable, string and result types. Byte and enum
-  conversions remain outside this implementation.
+  text. Shared cases also check `convert.invalid` for malformed UTF-8 and
+  invalid integer and byte conversions. Tests check the unsigned overflow
+  message against pinned core. Emission still needs rounding, nullable, text,
+  byte, enum and result types.
 
 ## OPS-8
 
@@ -390,9 +399,10 @@ hgraph: done
 
 hgl-rust: partial
 
-- The numeric table distinguishes `.error` bodies that carry a conversion
-  failure as result data from `.fail` bodies that raise it. Rounding, nullable
-  NaN sentinels, strings and tagged result types still need emission support.
+- The numeric and UTF-8 bodies distinguish `.error` result data from escaping
+  `.fail` failures. The byte helpers honor size, byte order and signedness.
+  Emission still needs rounding, nullable NaN sentinels, text, byte and result
+  types, and the enum and configuration inputs for integer and byte conversions.
 
 ## OPS-9
 
@@ -442,7 +452,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The temporal cases check that equality agrees with the equivalent outcome.
+- The shared text, byte and temporal cases check that equality agrees with the
+  `equivalent` comparison outcome.
   The shared generic `compare_` declaration and HGL comparison defaults
   still need dispatch and emission.
 
@@ -484,6 +495,11 @@ hgraph: planned
 hgraph: done
 
 - `contiguous` is the runtime library's `fn_contiguous` (`text.h`): one block is given back as it is, and more are copied once (#2824).
+
+hgl-rust: partial
+
+- The value helper returns an already contiguous `Vec<u8>` with its existing
+  allocation, as checked by the shared cases. Byte storage and emission still wait.
 
 ## LIST-1
 
@@ -605,11 +621,23 @@ hgraph: done
 - Writes tenor arithmetic, comparison and date movement through the selected native or
   HGL candidate.
 
+hgl-rust: partial
+
+- The native table covers tenor arithmetic, comparison and the optional
+  `business_days` count. Operand emission and the HGL candidates for reversed
+  scaling and date movement (2b) remain open.
+
 ## TEN-2
 
 hgraph: done
 
 - Uses the native count arithmetic, including mixed-unit and range errors.
+
+hgl-rust: partial
+
+- Value rules check each count and report `tenor.mixed_units` or
+  `numeric.out_of_range`. The analyser folds the same operations. The Rust
+  target still needs to emit tenor arithmetic.
 
 ## TEN-3
 
@@ -618,12 +646,24 @@ hgraph: done
 - Uses count-wise tenor comparison, preserving the unordered result for incompatible
   counts or forms.
 
+hgl-rust: partial
+
+- Count-wise comparison gives all four `CmpResult` outcomes, including
+  unordered for crossed counts and different forms. Emitting these values
+  and calling the HGL comparison defaults (2b) remain open.
+
 ## TEN-4
 
 hgraph: done
 
 - Calls core's calendar movement candidate and its month-then-day native with checked
   final dates.
+
+hgl-rust: partial
+
+- `moved` clamps the day after shifting months, adds days and checks only
+  the final date. Emitting the date and tenor operands and calling the HGL
+  calendar functions (2b) remain open.
 
 ## TEN-5
 
@@ -636,6 +676,11 @@ hgraph: done
 
 - Binds the calendar argument or core's default and specializes the generic calls of the
   calendar predicate.
+
+hgl-rust: partial
+
+- `weekend` identifies Saturday and Sunday. Calendar arguments and
+  `business_day` calls await HGL value functions (2b).
 
 ## TEN-6
 
@@ -661,12 +706,23 @@ hgraph: done
 - Emits core's rolling candidates and the calendar primitives on which they depend.
 - Core's private `rolling_number(value: Rolling) -> i64` reads the declared member number directly from enum metadata (TYPE-7).
 
+hgl-rust: partial
+
+- `same_month` compares both year and month. Rolling candidates await HGL
+  value functions (2b) and `rolling_number` needs enum representation (3c).
+
 ## TEN-9
 
 hgraph: done
 
 - Writes the native tenor-to-text conversion including mixed month/day units, signed
   counts and zero.
+
+hgl-rust: partial
+
+- The value conversion writes the largest units with each count's sign
+  and preserves `0B` and `0D`. The transpiler still needs to emit the
+  `tenor` to `str` conversion.
 
 ## TEN-10
 
@@ -1742,6 +1798,11 @@ hgraph: partial
 hgraph: done
 
 - `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
+
+hgl-rust: partial
+
+- The shared cases check `len` of text in Unicode code points and bytes in
+  octets. Emission for these types and collection length still waits.
 
 ## COLL-2
 

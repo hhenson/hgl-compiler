@@ -279,7 +279,18 @@ impl Program {
                     .and_then(|defaults| defaults.get(slot))
                     .and_then(Option::as_ref)
                 {
-                    reader.read_input(&default.value, INPUT_DEPTH, &generics)?
+                    let selected;
+                    let value = if demand != Demand::StoreKey
+                        && !callee.type_packs().is_empty()
+                        && default.needs_pack_specialization()
+                    {
+                        selected =
+                            self.pack_format_default(callee, parameter, &generics, default)?;
+                        &selected
+                    } else {
+                        &default.value
+                    };
+                    reader.read_input(value, INPUT_DEPTH, &generics)?
                 } else if matches!(parameter.ty, Type::Nullable(_)) {
                     Expr {
                         kind: ExprKind::Literal(Value::Null),
@@ -336,6 +347,41 @@ impl Program {
             }
         }
         known
+    }
+
+    /// UNIT-8, CTRL-16, FMT-3: the declaration holds a deferred guard.
+    /// Select its arm with this call's keys before the bounded input read.
+    fn pack_format_default(
+        &self,
+        callee: &Callee,
+        parameter: &crate::Parameter,
+        generics: &[(Location, &GenericArgument)],
+        default: &crate::hir::DefaultExpr,
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::Unread;
+
+        let packs = callee.type_packs();
+        let own: Vec<_> = generics.iter().map(|&(at, _)| at).collect();
+        if !crate::values::default_arguments_settled(default, &own, callee.generics(), packs) {
+            return Err(Unread);
+        }
+        let mut reports = Diagnostics::new();
+        let selected = self.specialize_parameter_default(
+            default,
+            callee.declaration().ok_or(Unread)?,
+            callee.generics(),
+            packs,
+            &crate::Parameter {
+                ty: self.checked_layout_type(&parameter.ty, generics),
+                ..parameter.clone()
+            },
+            &mut reports,
+        );
+        // The omitted-default check reports failures at the call.
+        if reports.has_errors() {
+            return Err(Unread);
+        }
+        Ok(selected.value)
     }
 
     /// Follow a possible demand with the instance's types in place and its

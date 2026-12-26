@@ -306,6 +306,9 @@ pub(in crate::values) fn instances_hold(
                 if call.required.is_some()
                     || needs_instance
                     || passes_on(&call.generics, &declared)
+                    // GEN-1a, GEN-7p: an inferred pack can be the only
+                    // place the call passes on an enclosing type.
+                    || packs_pass_on(&call.type_packs, &declared)
                     // GEN-17: `Only<Ps[key]>` is told with the pack an
                     // instance is given.
                     || reflects(&call.generics, &declared)
@@ -836,21 +839,13 @@ pub(in crate::values) fn instances_hold(
                         let generics: Vec<Argument> = call
                             .generics
                             .iter()
-                            .map(|argument| match argument {
-                                // GEN-17: `Only<Ps[key]>` with the pack this
-                                // instance is given, `Only<i64>`.
-                                Argument::Type(ty)
-                                    if ty.any_part(
-                                        &|part| matches!(part, Type::PackMember { .. }),
-                                        &|_| false,
-                                    ) =>
+                            .map(|argument| {
+                                if let Argument::Type(ty) = argument
+                                    && let Some(ty) = project_members(ty, &map, &enclosing_packs)
                                 {
-                                    enclosing_packs.project(ty, &map).map_or_else(
-                                        |_| given_in(program, argument, &map, &declared),
-                                        |ty| Argument::Type(placed(ty, &declared)),
-                                    )
+                                    return Argument::Type(placed(ty, &declared));
                                 }
-                                _ => given_in(program, argument, &map, &declared),
+                                given_in(program, argument, &map, &declared)
                             })
                             .collect();
                         // ERR-9: "Failure during argument evaluation
@@ -903,10 +898,7 @@ pub(in crate::values) fn instances_hold(
                     }
                 };
                 let forwarded = type_packs.iter().any(|pack| pack.forwarded_from.is_some());
-                for pack in &mut type_packs {
-                    pack.place_types(|ty| placed(substitute_within(ty, &map), &declared));
-                    enclosing_packs.place_forwarded(pack);
-                }
+                place_packs(&mut type_packs, &map, &declared, &enclosing_packs);
                 calls.push(Resolved {
                     callee,
                     generics,
@@ -2247,6 +2239,38 @@ pub(super) fn packs_pass_on(packs: &[hir::TypePackArgument], declared: &[Locatio
         .any(|ty| mentions(ty, declared))
 }
 
+/// GEN-17b: resolve `Ps[key]` anywhere in an argument type before
+/// `placed` treats a remaining reference to the caller's pack as unknown.
+/// Keep ordinary substitution for types without members and failed lookups.
+fn project_members(
+    ty: &Type,
+    map: &[(Location, &Argument)],
+    packs: &PackTypes<'_>,
+) -> Option<Type> {
+    if !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false) {
+        return None;
+    }
+    packs.project(ty, map).ok()
+}
+
+/// GEN-1a, GEN-17b: a call or a requirement's answer can capture a
+/// member of the caller's pack without forwarding that pack as a whole.
+fn place_packs(
+    packs: &mut [hir::TypePackArgument],
+    map: &[(Location, &Argument)],
+    declared: &[Location],
+    enclosing: &PackTypes<'_>,
+) {
+    for pack in packs {
+        pack.place_types(|ty| {
+            let ty =
+                project_members(ty, map, enclosing).unwrap_or_else(|| substitute_within(ty, map));
+            placed(ty, declared)
+        });
+        enclosing.place_forwarded(pack);
+    }
+}
+
 /// `argument`, a generic argument a call in a generic body gives, with
 /// what a call of that body gives its parameters, `map`, in place.
 pub(super) fn given_in(
@@ -2703,10 +2727,7 @@ fn answered_in(
             requirements,
         } => {
             let mut type_packs = type_packs.clone();
-            for pack in &mut type_packs {
-                pack.place_types(|ty| placed(substitute_within(ty, map), declared));
-                enclosing_packs.place_forwarded(pack);
-            }
+            place_packs(&mut type_packs, map, declared, enclosing_packs);
             hir::Answer::Candidate {
                 operator: *operator,
                 module: *module,

@@ -1,13 +1,63 @@
-//! The text of a value with no specifier (core's FMT-5 and OPS-6), and a
-//! `str`, a date and a time as a literal.
+//! Operations on Unicode text and the text of scalar values, shared by
+//! the analyser and Rust transpiler.
 //!
-//! Each function adds to the end of a `String`, so that a text made of parts,
-//! as `format` makes one, is built in one allocation. A `bool` needs no
-//! function: Rust writes `true` and `false` too.
+//! The formatting helpers append to a `String`, so a text made of parts,
+//! as `format` makes one, uses a single buffer.
 
 use std::fmt::Write;
 
+use crate::Fault;
+use crate::compare::CmpResult;
 use crate::temporal::{CivilDateTime, DAY, Date, DateTime, Duration, HOUR, MINUTE, SECOND, Time};
+
+/// Counts Unicode code points (COLL-1, FMT-4).
+pub fn len(value: &str) -> i64 {
+    // A Rust string slice fits in isize::MAX bytes. There are no more code points.
+    value.chars().count() as i64
+}
+
+/// Joins the two texts in order (OPS-1).
+pub fn concat(left: &str, right: &str) -> String {
+    [left, right].concat()
+}
+
+/// Repeats text, failing for a negative count even if the text is empty
+/// (OPS-1). Capacity and allocation limits are Rust's.
+pub fn repeat(value: &str, count: i64) -> Result<String, Fault> {
+    if count < 0 {
+        return Err(Fault::OutOfRange);
+    }
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(value.repeat(usize::try_from(count).expect("text repetition exceeds string capacity")))
+}
+
+/// Orders text by code point (OPS-2, OPS-3). UTF-8 preserves this order.
+/// Core's default equality is the equal outcome (OPS-12).
+pub fn compare(left: &str, right: &str) -> CmpResult {
+    CmpResult::from_order(Some(left.cmp(right)))
+}
+
+/// Gives the decimal text of an integer (OPS-6).
+pub fn str_of_i64(value: i64) -> String {
+    let mut out = String::new();
+    i64_text(&mut out, value);
+    out
+}
+
+/// Gives the shortest round-tripping text of a float, with OPS-6's layout
+/// and spellings.
+pub fn str_of_f64(value: f64) -> String {
+    let mut out = String::new();
+    f64_text(&mut out, value);
+    out
+}
+
+/// Gives the text of a Boolean (OPS-6).
+pub fn str_of_bool(value: bool) -> String {
+    value.to_string()
+}
 
 /// Adds the decimal digits of `value`, after a `-` where it is below zero
 /// (OPS-6).

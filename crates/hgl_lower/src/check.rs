@@ -780,3 +780,210 @@ fn outputs(step: &Step) -> &[Output] {
         Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => &[],
     }
 }
+
+/// Check the identities, local roles and admission of written nodes
+/// (FN-2, TIME-3, TIME-4, FN-20). The index identifies the offending node.
+pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> {
+    use crate::nodes::{Demand, Guard, Role, Selects, Wake, Work};
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, node) in nodes.iter().enumerate() {
+        if !seen.insert(&node.of) {
+            return Err((index, "duplicate node id"));
+        }
+        let mut assigned = vec![false; node.locals.len()];
+        let mut assign = |local: usize, role| {
+            let Some(binding) = node.locals.get(local) else {
+                return Err((index, "missing local"));
+            };
+            if binding.role != role || assigned[local] {
+                return Err((index, "conflicting roles"));
+            }
+            assigned[local] = true;
+            Ok(())
+        };
+        for &local in &node.settings {
+            assign(local, Role::Setting)?;
+        }
+        for input in &node.inputs {
+            assign(input.local, Role::Input)?;
+        }
+        for cell in &node.cells {
+            assign(cell.local, Role::Cell)?;
+        }
+        for injection in &node.injected {
+            assign(injection.local, Role::Injected)?;
+        }
+        for (local, binding) in node.locals.iter().enumerate() {
+            if !assigned[local] && !matches!(binding.role, Role::Plain | Role::Out | Role::Held) {
+                return Err((index, "unassigned role"));
+            }
+        }
+        if let Some((timer, local)) = node.timer
+            && !node.injected.iter().any(|injection| {
+                injection.local == local && crate::nodes::Timer::of(injection.kind) == Some(timer)
+            })
+        {
+            return Err((index, "missing timer injection"));
+        }
+        let input = |local: &usize| node.inputs.iter().any(|item| item.local == *local);
+        for hook in node.start.iter().chain(&node.stop) {
+            block(node, &hook.code, false).map_err(|reason| (index, reason))?;
+        }
+        let Work::Handlers(handlers) = &node.work;
+        for handler in handlers {
+            if let Selects::Named(named) = &handler.selects
+                && !named.iter().all(input)
+            {
+                return Err((index, "selector names a non-input"));
+            }
+            // valid(out) is a condition on the result (TIME-7).
+            if handler.required().any(|local| {
+                !input(&local)
+                    && node
+                        .locals
+                        .get(local)
+                        .is_none_or(|binding| binding.role != Role::Out)
+            }) {
+                return Err((index, "invalid validity requirement"));
+            }
+            let timer = handler.needs_timer(!node.inputs.is_empty());
+            if node.timer.is_none() && timer {
+                return Err((index, "handler cannot run"));
+            }
+            let mut wake = node
+                .timer
+                .map(|_| if timer { Wake::Timer } else { Wake::Input });
+            let mut conditions = 0;
+            for (position, guard) in handler.guards.iter().enumerate() {
+                match guard {
+                    Guard::Woken(cause) if position == 0 && wake.take() == Some(*cause) => {}
+                    Guard::Woken(_) => return Err((index, "wrong wake guard")),
+                    Guard::Valid(_) if conditions == 0 => {}
+                    Guard::Valid(_) => return Err((index, "late validity guard")),
+                    Guard::Modified(named) if !named.iter().all(input) => {
+                        return Err((index, "modification names a non-input"));
+                    }
+                    Guard::Holds(value) if !is_condition(value) => {
+                        return Err((index, "non-boolean guard"));
+                    }
+                    Guard::Modified(_) | Guard::Holds(_) => conditions += 1,
+                }
+            }
+            if wake.is_some() {
+                return Err((index, "missing wake guard"));
+            }
+            if conditions != handler.conditions.len() {
+                return Err((index, "wrong condition count"));
+            }
+            block(node, &handler.body.code, true).map_err(|reason| (index, reason))?;
+        }
+        for check in &node.checks {
+            if !check.reads.iter().all(input) {
+                return Err((index, "check names a non-input"));
+            }
+        }
+        for input in &node.inputs {
+            if input.active
+                != handlers
+                    .iter()
+                    .any(|handler| handler.subscribes(input.local))
+            {
+                return Err((index, "wrong activity"));
+            }
+            let required = !handlers.is_empty()
+                && handlers
+                    .iter()
+                    .all(|handler| handler.required().any(|required| required == input.local))
+                && node
+                    .checks
+                    .iter()
+                    .filter(|check| !check.reads.is_empty())
+                    .all(|check| check.reads.contains(&input.local));
+            if required != (input.required == Demand::Valid) {
+                return Err((index, "wrong admission"));
+            }
+        }
+    }
+    Ok(())
+}
+
+// TYPE-8, CTRL-10, TIME-3. The analyser leaves both `any` and unknown
+// conditions open. An unannotated let can carry either into a hook.
+fn is_condition(value: &crate::code::Value) -> bool {
+    use hgl_analyser::{Scalar, Type};
+    matches!(
+        value.typed().ty,
+        Type::Unknown | Type::Scalar(Scalar::Bool | Scalar::Any)
+    )
+}
+
+// EXPR-3, CTRL-10, TIME-7, FN-7. Check every nested branch and the
+// adjacency of the two actions contributed by a publishing return.
+fn block(
+    node: &crate::nodes::Node,
+    block_code: &crate::code::Block,
+    evaluating: bool,
+) -> Result<(), &'static str> {
+    use crate::code::StatementKind;
+    use crate::nodes::Role;
+    for (index, statement) in block_code.statements.iter().enumerate() {
+        match &statement.kind {
+            StatementKind::Let { local, .. } => {
+                if node
+                    .locals
+                    .get(*local)
+                    .is_none_or(|binding| binding.role != Role::Plain)
+                {
+                    return Err("invalid let local");
+                }
+            }
+            StatementKind::If(choice) => {
+                if !is_condition(&choice.cond) {
+                    return Err("non-boolean if");
+                }
+                if choice.chained
+                    && !choice.otherwise.as_ref().is_some_and(|arm| {
+                        arm.statements.len() == 1
+                            && matches!(arm.statements[0].kind, StatementKind::If(_))
+                    })
+                {
+                    return Err("invalid else if");
+                }
+                block(node, &choice.then, evaluating)?;
+                if let Some(arm) = &choice.otherwise {
+                    block(node, arm, evaluating)?;
+                }
+            }
+            StatementKind::Publish { to, .. } => {
+                if !evaluating
+                    || node.output.as_ref().is_none_or(|out| out.reference)
+                    || to.root.is_some_and(|id| {
+                        node.locals
+                            .get(id)
+                            .is_none_or(|local| local.role != Role::Out)
+                    })
+                {
+                    return Err("invalid publication");
+                }
+                if to.root.is_none()
+                    && !block_code.statements.get(index + 1).is_some_and(|next| {
+                        next.at == statement.at && matches!(next.kind, StatementKind::Leave)
+                    })
+                {
+                    return Err("return missing leave");
+                }
+            }
+            StatementKind::Typed(_) | StatementKind::Leave => {}
+        }
+    }
+    Ok(())
+}
+
+/// Lowering verifies each program's node table only in debug builds.
+pub(crate) fn debug_nodes(values: &[crate::nodes::Node]) {
+    if cfg!(debug_assertions)
+        && let Err((index, rule)) = nodes(values)
+    {
+        panic!("node {:?}: {rule}", values[index].of);
+    }
+}

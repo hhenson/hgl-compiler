@@ -30,6 +30,12 @@ hgraph: partial
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
 
+hgl-rust: partial
+
+- Value rules use distinct Unicode text and unsigned octet sequences. Shared
+  cases check their length and order. Engine storage, key operations and
+  in-place append for these types still wait.
+
 ## TYPE-2
 
 lexer: done
@@ -486,7 +492,7 @@ analyser: partial
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
-- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. An input of a function type may be one (FN-17, #3113). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
+- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's `var`, `state`, `cache` or typed `let` holds no struct with a window in a field, its own, a parent's or a nested struct's, but inside the argument of a `delta` (`type.not_ordinary`), in an instance whose input is a bare `T` too (#2528)
 - Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
@@ -678,6 +684,12 @@ hgraph: done
 - Uses the shared SDK tenor scalar and preserves its two forms and checked counts in
   emitted values.
 
+hgl-rust: partial
+
+- The lexer, analyser and Rust value rules share `Tenor` and its two forms
+  with signed 64-bit counts. The Rust target still needs to emit tenor
+  values and calls.
+
 ## TYPE-18
 
 parser: done
@@ -759,3 +771,9 @@ hgraph: done
 
 - One type of the runtime library in one block or several, compared and hashed by its octets (#2823).
 - A constant, and each `bytes` made while its expression is evaluated, is one block. Tests: `bytes_in_blocks`, `demo.octets`.
+
+hgl-rust: partial
+
+- The flat byte value helper preserves both the octets and their allocation
+  through `contiguous`. The shared cases test both. Segmented byte storage,
+  constants and `is_contiguous` emission still wait.

@@ -109,6 +109,14 @@ fn ticks(tick: signal) -> i64 {
 }
 fn ticks_of(price: i64) -> i64 => ticks(price)
 
+fn present<T>(ref input: T) -> bool {
+    when valid(input) { return true }
+}
+# expect-error(function-kind, "ref.position")
+fn marked_tick(tick: signal) -> bool => present(tick)
+# expect-error(function-kind, "ref.position")
+fn marked_window(prices: rolling_window<f64, 3>) -> bool => present(prices)
+
 test references_and_signals {
     assert eval chosen(low: [1, 2, _], high: [8, _, 9], first: [true, _, false]) == [1, 2, 9]
     assert eval ticks_of(price: [5, _, 5]) == [1, _, 2]

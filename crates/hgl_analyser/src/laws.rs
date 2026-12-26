@@ -217,10 +217,14 @@ pub(crate) fn holds(
         .ordinary_parameters()
         .map(FunctionParameter::ty)
         .collect();
-    if operands.is_empty()
-        || operands
-            .iter()
-            .any(|ty| names_parameter(ty) || matches!(ty, Type::Unknown))
+    if operands.is_empty() {
+        // GEN-9, GEN-18: a selected zero-operand callback has no operand
+        // domain for a property clause to match.
+        return matches!(callback, Callee::Candidate { .. }).then_some(false);
+    }
+    if operands
+        .iter()
+        .any(|ty| names_parameter(ty) || matches!(ty, Type::Unknown))
     {
         return None;
     }

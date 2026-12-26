@@ -37,7 +37,7 @@ use hgl_analyser::{
     Signature, Type,
 };
 use hgl_lower::instances::Instances;
-use hgl_lower::nodes::{Handler, Timer};
+use hgl_lower::nodes::{Timer, Wake, When};
 
 use super::Emitter;
 use super::forms::Family;
@@ -78,7 +78,7 @@ pub(super) fn dated_wakes(
     instances: &Instances,
     states: &[(usize, Option<&Expr>)],
     start: &[Stmt],
-    running: &[Handler<'_>],
+    running: &[When<'_>],
     stop: &[Stmt],
 ) -> DatedWakes {
     let mut starting = DatedCalls::new(program, instances);
@@ -254,12 +254,13 @@ impl Family for Scheduling {
             }
             // SOURCE-1, TIME-8: a capability a source's body injects, lent
             // to it for the resumption it is read in.
-            ExprKind::Local(local) | ExprKind::Narrowed(local)
-                if emitter.kind() == Some(Kind::Source)
-                    && matches!(scope.body.locals[*local].kind, LocalKind::Inject(_)) =>
-            {
+            _ if emitter.kind() == Some(Kind::Source) => {
+                let local = value.local_read()?;
+                if !matches!(scope.body.locals[local].kind, LocalKind::Inject(_)) {
+                    return None;
+                }
                 scope.read = true;
-                Some(format!("{SLOT}.{}.get()", scope.local(*local)))
+                Some(format!("{SLOT}.{}.get()", scope.local(local)))
             }
             _ => None,
         }
@@ -366,12 +367,10 @@ pub(super) fn woken(
 /// TIME-3: a timer alone runs only scheduled or unsubscribed handlers.
 /// Even a satisfied `modified(data)` on passive data needs an input wake
 /// unless this handler also selects the timer.
-pub(super) fn wake_guard(timer: Option<Timer>, handler: &Handler) -> Option<String> {
-    timer?;
-    if handler.scheduled || handler.subscribed.is_empty() {
-        Some(TIMER_WOKE.to_string())
-    } else {
-        Some(INPUT_WOKE.to_string())
+pub(super) fn wake_guard(wake: Wake) -> &'static str {
+    match wake {
+        Wake::Timer => TIMER_WOKE,
+        Wake::Input => INPUT_WOKE,
     }
 }
 
