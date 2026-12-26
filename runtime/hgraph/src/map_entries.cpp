@@ -330,8 +330,12 @@ void forward_dictionary(const hgraph::TSOutputView& target, const hgraph::TSInpu
 /// Whether the entry at `slot` had a value before this cycle, of which `changed`
 /// says whether the dictionary records any change.
 bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool changed) {
-    return (changed && dictionary.slot_removed(slot)) ||
-           (dictionary.slot_published(slot) && !(changed && dictionary.slot_added(slot)));
+    // TIME-10, CTRL-13, END-5: slot_published includes a removal until the
+    // next mutation. Only a removal this cycle was still held before it.
+    if (dictionary.slot_removed(slot)) {
+        return changed;
+    }
+    return dictionary.slot_live(slot) && !(changed && dictionary.slot_added(slot)) && dictionary.slot_published(slot);
 }
 
 } // namespace
