@@ -565,7 +565,9 @@ fn a_header_that_is_not_the_declarations_stops_the_build() {
     write(&root, header, "#pragma once\n");
     refused(&["was not written by hgl prepare", repair]);
     write(&root, header, &right.replace("format 1:", "format 99:"));
-    refused(&["has format 99, and this hgl writes format 4"]);
+    let format = hgl_hgraph::provider::FORMAT;
+    let later = format!("has format 99, and this hgl writes format {format}");
+    refused(&[later.as_str()]);
 
     // The declaration changes, and the committed header does not.
     write(&root, header, &right);
