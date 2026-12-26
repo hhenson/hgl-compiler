@@ -332,3 +332,7 @@ analyser: done
 hgraph: planned
 
 - The first failure of a run, its file and its line, the same on every target.
+
+hgl-rust: partial
+
+- A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

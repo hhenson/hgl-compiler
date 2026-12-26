@@ -20,13 +20,16 @@ enum Action {
     After(Time),
     Return,
     BadPayload,
+    BadWrite(Time),
 }
-use Action::{After, At, BadPayload, Return};
+use Action::{After, At, BadPayload, BadWrite, Return};
 
 const SITE: Place = Place {
     file: "source.hgl",
     line: 7,
 };
+
+const WRITE_SITE: Place = Place { line: 12, ..SITE };
 
 stored! {
     /// The local is also a payload. It cannot borrow the body or its inputs.
@@ -45,28 +48,10 @@ impl Piece for List {
             line: 1,
         },
     };
-    const STARTS: bool = true;
     const STOPS: bool = true;
     type Consts = Box<[Action]>;
-    type In = ();
     type Out = i64;
-
-    fn init(_: &Self::Consts) -> Result<Self, Fault> {
-        Ok(Self {
-            index: 0,
-            label: Str::from(""),
-            source: Source::default(),
-        })
-    }
-
-    fn wakes(&mut self) -> Option<&mut Wakes> {
-        Some(self.source.wakes())
-    }
-
-    fn start(&mut self, _: &Self::Consts, cx: &mut Cx<'_>) -> Result<(), Fault> {
-        self.source.start(cx);
-        Ok(())
-    }
+    source_hooks!(index: 0, label: Str::from(""));
 
     fn run(
         &mut self,
@@ -94,9 +79,18 @@ impl Piece for List {
                     After(d) => Yield::after(d, self.label.clone(), SITE),
                     Return => return Ok(None),
                     BadPayload => Yield::after(-1, payload()?, SITE),
+                    BadWrite(d) => Yield::after(d, Str::from("-1"), WRITE_SITE),
                 }))
             },
-            |text| out.write(number(&text)),
+            |text, place| {
+                // Stand in for a list delta writer checking a dynamic position (TYPE-16f).
+                let index = number(&text);
+                if index < 0 {
+                    return Err(Fault::new("value.index_out_of_range", place));
+                }
+                out.write(index);
+                Ok(())
+            },
         )
     }
 
@@ -235,8 +229,23 @@ fn failure_names_the_operation_and_keeps_the_publication() {
     }
 }
 
-/// SOURCE-3, MAP-12. The key goes and returns before the old wake. Only
-/// the fresh body's wake can cause a cycle.
+/// TIME-7, TYPE-16f, ERR-5, ERR-17. Failure belongs to the yield that
+/// supplied the change. Stop must see no step after the failed write.
+#[test]
+fn a_failed_write_stops_at_the_yield_even_after_suspension() {
+    for delay in [0, 3] {
+        let actions = [At(START - 1), BadWrite(delay), BadPayload];
+        let (values, result) = cells(graph(&actions), i64::change);
+        assert!(values.is_empty());
+        let error = result.unwrap_err().first;
+        assert_eq!(error.code, "value.index_out_of_range");
+        assert_eq!((error.at, error.phase), (WRITE_SITE, Phase::Run));
+        assert_eq!(said(), [format!("{delay} 2 None")]);
+    }
+}
+
+/// SOURCE-3, MAP-7, CRUN-4. Re-entry starts a fresh body. The withdrawn
+/// wake of the old member must not cause a cycle.
 #[test]
 fn removing_a_member_retires_its_suspended_source() {
     let mut wiring = Wiring::new();
@@ -291,7 +300,7 @@ fn model(actions: &[Action]) -> Record {
                 break;
             }
             Return => break,
-            BadPayload => unreachable!(),
+            BadPayload | BadWrite(_) => unreachable!(),
         };
         targets.push(target);
         if !targets.is_sorted_by(|one, two| one < two) {

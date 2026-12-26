@@ -16,6 +16,32 @@ const fn at(line: u32) -> Place {
     }
 }
 
+/// SOURCE-2. Each hand-written source starts with a fresh body and
+/// schedules its first evaluation. A fixture may also check its constants.
+macro_rules! source_hooks {
+    ($($field:ident: $value:expr),+ $(; |$config:ident| $check:expr)?) => {
+        const STARTS: bool = true;
+        type In = ();
+
+        fn init(_consts: &Self::Consts) -> Result<Self, Fault> {
+            $(let $config = _consts; $check;)?
+            Ok(Self {
+                $($field: $value,)+
+                source: Source::default(),
+            })
+        }
+
+        fn wakes(&mut self) -> Option<&mut Wakes> {
+            Some(self.source.wakes())
+        }
+
+        fn start(&mut self, _: &Self::Consts, cx: &mut Cx<'_>) -> Result<(), Fault> {
+            self.source.start(cx);
+            Ok(())
+        }
+    };
+}
+
 stored! {
     /// `ticks` and `slow_ticks`, one loop with a different duration.
     pub struct Counter { at: i64, source: Source<i64> }
@@ -26,26 +52,9 @@ impl Piece for Counter {
         name: "ticks",
         at: at(5),
     };
-    const STARTS: bool = true;
     type Consts = Every;
-    type In = ();
     type Out = i64;
-
-    fn init(_: &Every) -> Result<Self, Fault> {
-        Ok(Self {
-            at: 0,
-            source: Source::default(),
-        })
-    }
-
-    fn wakes(&mut self) -> Option<&mut Wakes> {
-        Some(self.source.wakes())
-    }
-
-    fn start(&mut self, _: &Every, cx: &mut Cx<'_>) -> Result<(), Fault> {
-        self.source.start(cx);
-        Ok(())
-    }
+    source_hooks!(at: 0);
 
     fn run(
         &mut self,
@@ -68,7 +77,10 @@ impl Piece for Counter {
                 self.at += 1;
                 Ok(Some(Yield::after(delay, self.at, at(9))))
             },
-            |value| out.write(value),
+            |value, _| {
+                out.write(value);
+                Ok(())
+            },
         )
     }
 }
@@ -88,30 +100,12 @@ impl Piece for Changes {
         name: "changes",
         at: at(14),
     };
-    const STARTS: bool = true;
     type Consts = Load;
-    type In = ();
     type Out = Dict<i64>;
-
-    fn init(load: &Load) -> Result<Self, Fault> {
-        assert!(
-            !load.moves,
-            "only one_key and every_key are baseline sources"
-        );
-        Ok(Self {
-            at: 0,
-            source: Source::default(),
-        })
-    }
-
-    fn wakes(&mut self) -> Option<&mut Wakes> {
-        Some(self.source.wakes())
-    }
-
-    fn start(&mut self, _: &Load, cx: &mut Cx<'_>) -> Result<(), Fault> {
-        self.source.start(cx);
-        Ok(())
-    }
+    source_hooks!(at: 0; |load| assert!(
+        !load.moves,
+        "only one_key and every_key are baseline sources"
+    ));
 
     fn run(
         &mut self,
@@ -143,10 +137,11 @@ impl Piece for Changes {
                     at(if load.every { 29 } else { 18 }),
                 )))
             },
-            |delta| {
+            |delta, _| {
                 for offset in 0..delta.count {
                     out.set(delta.first + offset, delta.value + offset);
                 }
+                Ok(())
             },
         )
     }

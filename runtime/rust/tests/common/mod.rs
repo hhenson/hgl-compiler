@@ -21,6 +21,7 @@ pub mod refs_model;
 pub mod refs_ways;
 pub mod said;
 pub mod selects;
+#[macro_use]
 pub mod sources;
 pub mod timed;
 pub mod waiting;

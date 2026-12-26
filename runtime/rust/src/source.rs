@@ -61,7 +61,7 @@ impl<T> Yield<T> {
 /// locals, these belong to this invocation only (SOURCE-4).
 pub struct Source<T> {
     wakes: Wakes,
-    pending: Option<T>,
+    pending: Option<(T, Place)>,
 }
 
 registered! {
@@ -92,11 +92,13 @@ impl<T> Source<T> {
     /// Run at the evaluation time `now`. Each `step` resumes just after the
     /// last yield and returns `None` on a bare return or completion (SOURCE-4).
     /// Publish before resuming, even if the next step fails (ERR-8).
+    /// A write can itself fail (TIME-7, TYPE-16f). Give the writer the
+    /// original yield site (ERR-17) and stop on its first fault (ERR-5).
     pub fn resume(
         &mut self,
         now: Time,
         mut step: impl FnMut() -> Result<Option<Yield<T>>, Fault>,
-        mut publish: impl FnMut(T),
+        mut publish: impl FnMut(T, Place) -> Result<(), Fault>,
     ) -> Result<(), Fault> {
         // A further walk at this time must not advance the body.
         if !self.wakes.delivered() {
@@ -104,10 +106,11 @@ impl<T> Source<T> {
         }
         // SOURCE-3. Only a future yield crosses evaluations. On its wake
         // its target is now, so the previous time needs no frame slot.
-        let mut previous = self.pending.take().map(|change| {
-            publish(change);
-            now
-        });
+        let mut previous = None;
+        if let Some((change, place)) = self.pending.take() {
+            publish(change, place)?;
+            previous = Some(now);
+        }
         while let Some(next) = step()? {
             let target = next.target(now)?;
             if previous.is_some_and(|last| target <= last) {
@@ -116,12 +119,12 @@ impl<T> Source<T> {
             // Even a skipped past target counts towards strict ordering.
             previous = Some(target);
             if target > now {
-                self.pending = Some(next.change);
+                self.pending = Some((next.change, next.place));
                 self.wakes.at(target);
                 break;
             }
             if target == now {
-                publish(next.change);
+                publish(next.change, next.place)?;
             }
         }
         Ok(())
