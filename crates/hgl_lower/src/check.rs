@@ -768,7 +768,7 @@ impl Checker {
 fn outputs(step: &Step) -> &[Output] {
     match step {
         Step::Wire(wire) => wire.gives.as_slice(),
-        Step::KeyedMap(map) => std::slice::from_ref(&map.gives),
+        Step::KeyedMap(map) => map.gives.as_slice(),
         Step::Reduction(reduction) => std::slice::from_ref(&reduction.gives),
         Step::Selection(selection) => &selection.gives,
         Step::Each(each) => each

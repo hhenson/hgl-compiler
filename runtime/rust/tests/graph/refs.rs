@@ -2,6 +2,7 @@
 
 use crate::common::refs::CASES;
 use crate::common::refs_model::random_refs;
+use crate::common::refs_ways::{comes_back_with_another_key, leaves_without_a_value, random_ways};
 
 #[test]
 fn the_cases_give_their_rows() {
@@ -38,4 +39,20 @@ fn random_references_agree_with_the_model_2() {
 #[test]
 fn random_references_agree_with_the_model_3() {
     random(3);
+}
+
+#[test]
+fn an_entry_that_leaves_without_a_value_is_heard_of_everywhere() {
+    leaves_without_a_value();
+}
+
+#[test]
+fn an_entry_that_comes_back_with_another_key_is_a_new_one_everywhere() {
+    comes_back_with_another_key();
+}
+
+#[test]
+fn every_way_to_a_dictionary_tells_the_same() {
+    let (seeds, steps) = if cfg!(miri) { (1, 15) } else { (20, 1000) };
+    (0..seeds).for_each(|seed| random_ways(seed, steps));
 }

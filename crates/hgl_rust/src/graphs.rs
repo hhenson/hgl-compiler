@@ -41,8 +41,8 @@ use crate::program::place;
 use crate::{TARGET, codes};
 
 /// The last time that an `eval` can name, from its start at 1 us: the end of the year
-/// 9999 (TYPE-2). A run of hgraph fails where a trace goes past it, and this
-/// target declines the trace.
+/// 9999 (TYPE-2). Replay times may lie past the run's exclusive end
+/// (CEVAL-2, CRUN-2). The test host limits which cycles run.
 const LAST_TIME: i64 = 253_402_300_799_999_998;
 
 /// What one function or one test is written as.
@@ -171,8 +171,8 @@ impl<'a> Writer<'a> {
     }
 
     /// The statement of test `test` of the module that makes the run `plan`
-    /// (TST-8, CEVAL-1). `at` is the Rust of its place. Gives what it wrote.
-    pub(crate) fn eval(mut self, test: usize, plan: &RunPlan, at: &str) -> Piece {
+    /// (TST-8, CEVAL-1). `statement` counts from one within that test.
+    pub(crate) fn eval(mut self, test: usize, plan: &RunPlan, statement: usize) -> Piece {
         // SVC-11: one with adaptors to build, or that fails admission (RUN-2).
         // Lowering reports the second, and `hgl test` hears of it only here.
         let services = &self.lowered.services;
@@ -210,8 +210,9 @@ impl<'a> Writer<'a> {
             None => "()",
             Some(record) => self.recorded(&record.ty, plan.at),
         };
-        self.piece.text =
-            format!("        test.eval::<{result}>({at}, |wiring| {{\n{wired}        }})?;\n");
+        self.piece.text = format!(
+            "        test.eval::<{result}>({statement}, |wiring| {{\n{wired}        }})?;\n"
+        );
         self.piece
     }
 

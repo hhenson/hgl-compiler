@@ -65,6 +65,16 @@ impl Reports {
 /// resolved during body typing, by owner and term.
 pub(super) type ResolvedWritten = Vec<(TermKey, Type)>;
 
+/// What a concrete body reads of the branches it selects (CTRL-16).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum BranchRead {
+    /// The written location of a selected branch.
+    Arm(Location),
+    /// A type written in a branch that a test of a type selects, where it is
+    /// written, as the instance has it (GEN-7j).
+    Type(Location, Type),
+}
+
 /// The read's results and the driver sinks where they are collected.
 pub(super) struct Results<'a> {
     /// The ordered diagnostics sink shared with the other analyser passes.
@@ -78,7 +88,7 @@ pub(super) struct Results<'a> {
     /// Where deferred candidate selections are collected (GEN-7).
     selecting: &'a RefCell<Vec<Selecting>>,
     /// The committed pack branches a concrete body actually read (CTRL-16).
-    selected_pack_branches: Option<&'a RefCell<Vec<Location>>>,
+    selected_pack_branches: Option<&'a RefCell<Vec<BranchRead>>>,
     /// Whether a generic field loop needs a concrete struct layout (CTRL-12).
     generic_field_loop: Option<&'a Cell<bool>>,
     /// Whether a type check needs a concrete Type identity (TYPE-18).
@@ -205,7 +215,7 @@ impl<'a> Results<'a> {
     }
 
     /// Collects the pack branches a concrete body reads (CTRL-16).
-    pub(super) fn collect_pack_branches(&mut self, target: &'a RefCell<Vec<Location>>) {
+    pub(super) fn collect_pack_branches(&mut self, target: &'a RefCell<Vec<BranchRead>>) {
         self.selected_pack_branches = Some(target);
     }
 
@@ -503,9 +513,18 @@ impl<'a> Results<'a> {
         if let Some(target) = self.selected_pack_branches {
             let mut selected = target.borrow_mut();
             for arm in arms {
-                selected.push(arm);
+                selected.push(BranchRead::Arm(arm));
                 self.changes.get_mut().push(Change::PackBranch);
             }
+        }
+    }
+
+    /// Records a type written in a branch that this instance selects, for the
+    /// instance walk to follow the structs it applies (GEN-3, GEN-7j).
+    pub(super) fn record_branch_type(&mut self, at: Location, ty: &Type) {
+        if let Some(target) = self.selected_pack_branches {
+            target.borrow_mut().push(BranchRead::Type(at, ty.clone()));
+            self.changes.get_mut().push(Change::PackBranch);
         }
     }
 
@@ -600,7 +619,7 @@ impl<'a> Results<'a> {
 pub(super) struct ResultsState {
     reports: usize,
     changes: usize,
-    selected_pack_branches: Option<Vec<Location>>,
+    selected_pack_branches: Option<Vec<BranchRead>>,
     unsettled_list_size: bool,
     nested_query_selects: bool,
     generic_field_loop: Option<bool>,

@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -305,6 +306,104 @@ TEST_CASE("get gives the value of a key, or null (ERR-6)") {
     CHECK(hglrt::type_name<Published>() == "delta<i64?>");
     CHECK(hglrt::type_name<hglrt::nullable_delta<hglrt::list<i64>, hglrt::list<i64>>>() ==
           "delta<atomic<list<i64>?>>");
+}
+
+namespace {
+
+/// `call` fails with `expected_code`, raised at the line of the check: the
+/// caller's place, and none inside `collections.h` (ERR-1).
+template <class F>
+void check_dict_failure(F&& call, std::string_view expected_code, std::source_location at) {
+    try {
+        call();
+        FAIL_CHECK("expected failure " << expected_code);
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == expected_code);
+        CHECK(std::string{failure.where().file_name()} == at.file_name());
+        CHECK(failure.where().line() == at.line());
+    }
+}
+
+template <class F>
+void check_unstable(F&& call, std::source_location at = std::source_location::current()) {
+    check_dict_failure(std::forward<F>(call), hglrt::codes::key_unstable, at);
+}
+
+template <class F>
+void check_missing_key(F&& call, std::source_location at = std::source_location::current()) {
+    check_dict_failure(std::forward<F>(call), hglrt::codes::missing_key, at);
+}
+
+} // namespace
+
+TEST_CASE("dict reads, get, and writes reject an unstable key with caller location even when empty "
+          "(TYPE-1, IDX-4, ERR-6, ERR-1)") {
+    const hglrt::any unstable{f64{1.5}};
+    const hglrt::any stable{i64{1}};
+
+    // Never filled (`bucket_count() == 0`), emptied (equal to never-filled with
+    // buckets allocated), and filled: all three fail identically at the caller.
+    hglrt::dict<hglrt::any, i64> emptied{{stable, 1}};
+    emptied.erase(stable);
+    REQUIRE(emptied == hglrt::dict<hglrt::any, i64>{});
+
+    for (hglrt::dict<hglrt::any, i64> values :
+         {hglrt::dict<hglrt::any, i64>{}, emptied, hglrt::dict<hglrt::any, i64>{{stable, 1}}}) {
+        CAPTURE(values.size());
+        const hglrt::dict<hglrt::any, i64> before = values;
+        check_unstable([&] { static_cast<void>(hglrt::entry_at(std::as_const(values), unstable)); });
+        check_unstable([&] { hglrt::entry_at(values, unstable) += 1; });
+        check_unstable([&] { static_cast<void>(hglrt::get_dict_K__T__K(values, unstable)); });
+        check_unstable([&] { static_cast<void>(hglrt::get_dict_result(values, unstable)); });
+        check_unstable([&] { hglrt::entry(values, unstable) = 2; });
+        CHECK(values == before);
+
+        if (values.empty()) {
+            check_missing_key([&] { static_cast<void>(hglrt::entry_at(std::as_const(values), stable)); });
+            CHECK(hglrt::get_dict_K__T__K(values, stable) == std::nullopt);
+            const auto missing = hglrt::get_dict_result(values, stable);
+            REQUIRE_FALSE(missing.has_value());
+            CHECK(missing.error().code == hglrt::codes::missing_key);
+            // EXPR-3: RHS fails before entry_place assigns or checks the key.
+            check_missing_key([&] { hglrt::entry(values, unstable) = hglrt::entry_at(std::as_const(values), stable); });
+            CHECK(values.empty());
+        } else {
+            CHECK(hglrt::entry_at(std::as_const(values), stable) == 1);
+            CHECK(hglrt::get_dict_K__T__K(values, stable) == std::optional<i64>{1});
+            const auto present = hglrt::get_dict_result(values, stable);
+            REQUIRE(present.has_value());
+            CHECK(*present == 1);
+        }
+
+        hglrt::entry(values, stable) = 9;
+        CHECK(hglrt::entry_at(std::as_const(values), stable) == 9);
+    }
+
+    check_unstable([&] { static_cast<void>(hglrt::dict_of<hglrt::any, i64>({{unstable, 1}})); });
+}
+
+TEST_CASE("dict operations find an unstable any at any depth and allow plain f64 keys "
+          "(TYPE-1, IDX-4, ERR-6, ERR-1)") {
+    using Pair = std::tuple<hglrt::any, i64>;
+    const Pair unstable{hglrt::any{f64{1.5}}, 1};
+    hglrt::dict<Pair, i64> pairs;
+    check_unstable([&] { static_cast<void>(hglrt::entry_at(std::as_const(pairs), unstable)); });
+    check_unstable([&] { hglrt::entry_at(pairs, unstable) += 1; });
+    check_unstable([&] { static_cast<void>(hglrt::get_dict_K__T__K(pairs, unstable)); });
+    check_unstable([&] { static_cast<void>(hglrt::get_dict_result(pairs, unstable)); });
+    check_unstable([&] { hglrt::entry(pairs, unstable) = 1; });
+    check_unstable([&] { static_cast<void>(hglrt::dict_of<Pair, i64>({{unstable, 1}})); });
+    CHECK(pairs.empty());
+
+    // A key that is an `f64` and no `any` is still permitted (NUM-5).
+    hglrt::dict<f64, i64> numbers;
+    CHECK(hglrt::get_dict_K__T__K(numbers, 1.5) == std::nullopt);
+    const auto missing = hglrt::get_dict_result(numbers, 1.5);
+    REQUIRE_FALSE(missing.has_value());
+    CHECK(missing.error().code == hglrt::codes::missing_key);
+    check_missing_key([&] { static_cast<void>(hglrt::entry_at(std::as_const(numbers), 1.5)); });
+    hglrt::entry(numbers, 1.5) = 7;
+    CHECK(hglrt::entry_at(std::as_const(numbers), 1.5) == 7);
 }
 
 TEST_CASE("a list's and a dictionary's delta of atomic members holds each member's delta") {
