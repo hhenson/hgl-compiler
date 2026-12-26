@@ -301,6 +301,15 @@ pub(crate) fn krate(
         functions.iter().copied().chain(tests)
     };
     let engine: BTreeSet<&str> = pieces().flat_map(|piece| &piece.engine).copied().collect();
+    let mut uses: BTreeSet<String> = pieces()
+        .flat_map(|piece| &piece.reach.uses)
+        .filter(|(used, _, _)| *used != module)
+        .map(|(used, _, _)| names.crates[*used].clone())
+        .collect();
+    // LEX-1, UNIT-2: a dependency named `Result` hides the prelude type.
+    // Import the type where lifted nodes and tests need it. Calls to the
+    // other module still start with the absolute path `::Result::`.
+    let shadows_result = uses.contains("Result");
     let mut text = format!(
         "{HEADER}{ALLOWED}//! Module `{}`. Written by the hgl compiler. Do not edit.\n",
         lowered.program.modules[module].path
@@ -314,6 +323,9 @@ pub(crate) fn krate(
         many => {
             let _ = write!(text, "\nuse hgl_engine::{{{}}};\n", many.join(", "));
         }
+    }
+    if shadows_result && engine.contains("Piece") {
+        text.push_str("use std::result::Result;\n");
     }
     if engine.contains("Place") {
         let _ = write!(
@@ -333,16 +345,14 @@ pub(crate) fn krate(
         text.push_str(
             "\npub mod tests {\n    use hgl_engine::Failures;\n    use hgl_test_host::Running;\n",
         );
+        if shadows_result {
+            text.push_str("    use std::result::Result;\n");
+        }
         for test in tests {
             let _ = write!(text, "\n{}", test.piece.text);
         }
         text.push_str("}\n");
     }
-    let mut uses: BTreeSet<String> = pieces()
-        .flat_map(|piece| &piece.reach.uses)
-        .filter(|(used, _, _)| *used != module)
-        .map(|(used, _, _)| names.crates[*used].clone())
-        .collect();
     uses.insert(ENGINE.name.to_string());
     if pieces().any(|piece| piece.rules || piece.fails) {
         uses.insert(VALUE_RULES.name.to_string());
