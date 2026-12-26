@@ -145,6 +145,37 @@ fn a_test_that_is_not_written_leaves_the_others_to_run() {
     );
 }
 
+/// LEX-1, UNIT-2: a graph imported through an alias may come from a module
+/// named `Result`. Both the test and the lifted addition (FN-6) return
+/// Rust's `Result` in different scopes.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_graph_from_result_does_not_shadow_the_test_return_type() {
+    for module in ["Provider", "Result"] {
+        let directory = scratch();
+        let consumer = format!(
+            "module consumer\n\
+             use {module} as provider\n\
+             test smoke {{ eval provider::quiet(1) }}\n\
+             fn increment(x: i64) -> i64 => x + 1\n\
+             test lifted {{ eval increment([2]) }}\n"
+        );
+        let made = record(
+            directory.path(),
+            &[
+                ("provider.hgl", &quiet(module)),
+                ("consumer.hgl", &consumer),
+            ],
+        );
+        assert_eq!(
+            made,
+            "target hgl-rust\n\
+             test consumer::smoke\neval 3\nended\npassed\n\
+             test consumer::lifted\neval 5\ncell 0 3\nended\npassed\n"
+        );
+    }
+}
+
 /// LEX-1, UNIT-1: every HGL name becomes a Rust one that compiles, with no warning, and
 /// a call reaches its own function where a local has its name (UNIT-12).
 #[test]
