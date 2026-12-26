@@ -1558,6 +1558,12 @@ hgraph: partial
 
 - Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Growing-list tree, set and dictionary reduction await #370.
 
+hgl-rust: partial
+
+- The hand-wired engine reduces dictionary values. Its ordered fold can
+  take different member and accumulator types. Native lists, sets and
+  reduction emission remain open.
+
 ## RED-2
 
 hgraph: partial
@@ -1566,11 +1572,24 @@ hgraph: partial
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
 - Left: native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections (#370).
 
+hgl-rust: partial
+
+- Invalid positions drop out. A step starts fresh when both inputs
+  return. The tree distinguishes no members, a value, waiting for a whole
+  input and a callback without a result. Nullable callbacks and generated
+  whole-input checks remain open.
+
 ## RED-3
 
 hgraph: partial
 
 - A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2); the tree of a function that takes `V?` still rejects it. Native grouping awaits #370.
+
+hgl-rust: partial
+
+- The hand-wired tree groups by dictionary slot and combines values of
+  one type. Emitting the selected associative candidate and the fixed-list
+  fold remains open.
 
 ## RED-4
 
@@ -1581,6 +1600,12 @@ analyser: done
 hgraph: planned
 
 - #370.
+
+hgl-rust: partial
+
+- Dictionary wiring takes a tree callback whose associativity and
+  commutativity the caller supplies. Set support and emitting the
+  analyser's choice remain open.
 
 ## RED-5
 
@@ -1600,17 +1625,34 @@ hgraph: done
   designation in the step (EXPR-9, EXPR-15, #2614). A change of list length
   publishes the result again even if its value stays the same.
 
+hgl-rust: partial
+
+- The ordered fold uses dictionary keys as list positions. It waits for
+  the required seed and recomputes from the first changed position. Native
+  list storage and emission of the ordered candidate remain open.
+
 ## RED-6
 
 hgraph: partial
 
 - The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity. Native implementations await #370.
 
+hgl-rust: partial
+
+- The tree uses its supplied identity only when no valid member
+  remains. Emitting the identity from the selected call remains open.
+
 ## RED-7
 
 hgraph: planned
 
 - #367.
+
+hgl-rust: partial
+
+- The integer addition tests supply the laws and identity by hand.
+  Reading the operator declarations for emitted reductions, multiplication
+  and floating-point cases remain open.
 
 ## RED-8
 
