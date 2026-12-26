@@ -353,8 +353,15 @@ impl Locator {
             if self
                 .holder(name)
                 .is_some_and(|o| Some(o.grant) == attempt.grant)
+                && self
+                    .names
+                    .get(name)
+                    .is_none_or(|r| r.reported_on != Some(peer.session))
             {
-                self.announce(name, peer.session, None)?;
+                // A lost grant reply leaves the holder with only its two
+                // starts. On a new session this exact replay is a report,
+                // including for a challenge in flight (#134 §8).
+                self.announce(name, peer.session, Some(address))?;
             }
             // Recheck against the current winner. Never repeat a decided contest.
             self.decision(now, process, name, start);

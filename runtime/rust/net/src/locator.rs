@@ -26,8 +26,9 @@
 //! A retired report alone never supplies a route, even during collection.
 //! [`Notice::Waiting`] identifies a durable holder that has yet to report.
 //! Only a binding matching both starts and grant keeps its route and queue.
-//! [`Notice::WatchWithdrawn`] breaks a binding. A name never granted has
-//! an empty [`Notice::Current`]. A report after a snapshot advances the
+//! A withdrawal breaks the binding and fences earlier grants, even if
+//! it was the first snapshot. A name never granted has an empty
+//! [`Notice::Current`]. A report after a snapshot advances the
 //! same watch sequence even if the durable identity did not change.
 //! The engine owns authentication, prior-grant verification and transport
 //! of direct checks.
@@ -218,12 +219,26 @@ impl Owner {
 pub struct Fence {
     highest: Option<(Grant, ProcessId)>,
     start: Option<u64>,
+    withdrawn_through: Option<Grant>,
 }
 
 impl Fence {
+    fn withdraw(&mut self, run: u32) {
+        // Withdrawal is offline, before this run. Every prior grant is
+        // below its reserved base, even when we never saw the holder.
+        // A replacement issued in this run starts strictly above it.
+        let base = Grant(u64::from(run) << 32);
+        self.withdrawn_through = Some(self.highest.map_or(base, |(g, _)| base.max(g)));
+    }
+
+    fn has_history(&self) -> bool {
+        self.highest.is_some() || self.withdrawn_through.is_some()
+    }
+
     /// Observe an authenticated binding. Reject regressions and impostors.
     pub fn accept(&mut self, process: ProcessId, grant: Grant) -> bool {
         if grant.0 == 0
+            || self.withdrawn_through.is_some_and(|last| grant <= last)
             || self
                 .highest
                 .is_some_and(|(g, p)| grant < g || (grant == g && process != p))

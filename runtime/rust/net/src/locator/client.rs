@@ -70,6 +70,11 @@ struct Interest {
 }
 
 impl Interest {
+    fn withdraw(&mut self, run: u32) {
+        self.fence.withdraw(run);
+        self.install(None);
+    }
+
     // One ordered cut. A handle already taken belongs to core.
     fn install(&mut self, owner: Option<Owner>) {
         if self.known.as_ref().map(Owner::holder) != owner.as_ref().map(Owner::holder) {
@@ -340,6 +345,7 @@ impl Client {
     }
 
     fn apply(&mut self, now: Time, message: Message) -> Result<Option<Notice>, Error> {
+        let run = self.epoch;
         let withdrawn = matches!(message, Message::Withdrawn(..));
         let expired = matches!(message, Message::Expired(..));
         let notice = match message {
@@ -359,7 +365,7 @@ impl Client {
                 }
                 if withdrawn {
                     i.registration = None;
-                    i.install(None);
+                    i.withdraw(run);
                     Notice::Withdrawn(name)
                 } else {
                     if i.registration.as_ref().is_some_and(|r| r.grant.is_some()) {
@@ -431,7 +437,7 @@ impl Client {
                 }
             }
             Message::WatchWithdrawn(name) => {
-                self.watched(&name)?.install(None);
+                self.watched(&name)?.withdraw(run);
                 Notice::WatchWithdrawn(name)
             }
             Message::Waiting(name, holder) => {
@@ -450,7 +456,7 @@ impl Client {
                 let i = self.watched(&name)?;
                 // A previously granted name has a durable record even if
                 // withdrawn. "Never granted" here means history regressed.
-                if owner.as_ref().map_or(i.fence.highest.is_some(), |o| {
+                if owner.as_ref().map_or(i.fence.has_history(), |o| {
                     !i.fence.accepts_holder(o.holder())
                 }) {
                     i.install(None);

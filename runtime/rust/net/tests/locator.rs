@@ -2744,3 +2744,160 @@ fn watch_full_requires_an_actual_watch() {
     );
     assert!(matches!(other.notice(A), Some(Notice::Granted(..))));
 }
+
+// #3534.2–4, #134 §8. Both direct probes are lost. A can identify its
+// committed grant only by both starts because the original reply was lost.
+#[test]
+fn a_returning_unacknowledged_holder_gets_the_same_check_on_its_session() {
+    for restart in [true, false] {
+        for answers in [true, false] {
+            let mut w = World::new(settings());
+            w.claim(A);
+            let _lost = w.response(A);
+            let first = w.disk.as_ref().unwrap().current[NAME].clone().unwrap();
+            assert_eq!(w.clients[A].serving(NAME), None);
+            w.clients[A].disconnect(w.now, peer(A)).unwrap();
+            let start = if restart {
+                w.restart(2, Settings::default());
+                w.tick(20000);
+                connect_to_new_run(&mut w, B);
+                20000
+            } else {
+                w.locator.disconnect(w.now, peer(A)).unwrap();
+                0
+            };
+            w.claim(B);
+            let (target, check) = w.challenge();
+            assert_eq!(target, first);
+            assert_eq!(w.notice(B), None);
+            w.tick(start + 500);
+            assert_eq!(w.challenge().1, check);
+            w.tick(start + 750);
+            let a = rejoin(&mut w, A, 0);
+            let replay = w.request(A);
+            w.locator.receive(w.now, a, &replay, |_, _| false).unwrap();
+            assert_eq!(w.poll(), Some(Action::SessionChallenge(a, check.clone())));
+            assert_eq!(
+                w.notice_from(a),
+                Some(Notice::Granted(NAME.into(), first.grant))
+            );
+            let ack = w.request(A);
+            w.locator.receive(w.now, a, &ack, |_, _| false).unwrap();
+            assert_eq!(w.locator.deadline(), Some(at(start + 1000)));
+            if answers {
+                let reply = w.clients[A].answer_on_session(w.now, a, &check).unwrap();
+                w.locator
+                    .answer_on_session(at(start + 1000), a, &reply)
+                    .unwrap();
+            }
+            w.tick(start + 1000);
+            if answers {
+                assert_eq!(
+                    w.notice(B),
+                    Some(Notice::Rejected(NAME.into(), first.clone()))
+                );
+                assert_eq!(w.locator.owner(NAME), Some(&first));
+            } else {
+                assert!(matches!(w.notice_from(a), Some(Notice::Retired(..))));
+                assert!(matches!(w.after_check(B), Some(Notice::Granted(..))));
+            }
+        }
+    }
+}
+
+// #3534.1,3–5. Simulate a higher run restoring a pre-withdrawal disk.
+// The withdrawn route must stay fenced even when its graph reports.
+#[test]
+fn a_withdrawn_watch_rejects_the_old_holder_and_its_reported_route() {
+    for saw_grant in [true, false] {
+        let mut w = World::new(settings());
+        let first = w.grant_a();
+        let old = w.disk.clone();
+        w.clients[CALLER].watch(w.now, NAME).unwrap();
+        if saw_grant {
+            w.deliver(CALLER);
+            assert_eq!(
+                w.notice(CALLER),
+                Some(Notice::Current(NAME.into(), Some(first.clone())))
+            );
+        }
+        w.disk.as_mut().unwrap().withdraw(NAME, &first).unwrap();
+        w.restart(2, settings());
+        connect_to_new_run(&mut w, CALLER);
+        w.deliver(CALLER);
+        assert_eq!(w.notice(CALLER), Some(Notice::WatchWithdrawn(NAME.into())));
+        w.disk = old;
+        w.restart(3, settings());
+        connect_to_new_run(&mut w, CALLER);
+        w.deliver(CALLER);
+        let waiting = w.notice(CALLER);
+        connect_to_new_run(&mut w, A);
+        w.deliver(A);
+        assert_eq!(w.notice(A), None);
+        assert_eq!(w.locator.owner(NAME), Some(&first));
+        let reported = w.notice(CALLER);
+        assert_eq!(w.clients[CALLER].known(NAME), None);
+        assert_eq!(waiting, Some(Notice::Stale(NAME.into())));
+        assert_eq!(reported, Some(Notice::Stale(NAME.into())));
+        assert!(
+            w.clients[CALLER]
+                .enqueue(w.now, NAME, &first, Delivery::Reply(1))
+                .is_err()
+        );
+    }
+}
+
+// Withdrawal as the first snapshot still proves that a grant existed.
+#[test]
+fn a_first_withdrawal_rejects_missing_history_but_allows_a_successor() {
+    for rollback in [true, false] {
+        let mut w = World::new(settings());
+        let first = w.grant_a();
+        w.disk.as_mut().unwrap().withdraw(NAME, &first).unwrap();
+        w.restart(2, settings());
+        connect_to_new_run(&mut w, CALLER);
+        w.clients[CALLER].watch(w.now, NAME).unwrap();
+        w.deliver(CALLER);
+        assert_eq!(w.notice(CALLER), Some(Notice::WatchWithdrawn(NAME.into())));
+        w.deliver(CALLER);
+        if rollback {
+            w.disk = None;
+            w.restart(3, settings());
+            connect_to_new_run(&mut w, CALLER);
+            w.deliver(CALLER);
+            assert_eq!(w.notice(CALLER), Some(Notice::Stale(NAME.into())));
+        } else {
+            connect_to_new_run(&mut w, B);
+            w.claim(B);
+            let next = w.locator.owner(NAME).unwrap().clone();
+            assert!(next.grant > first.grant);
+            assert_eq!(w.notice(B), Some(Notice::Granted(NAME.into(), next.grant)));
+            assert_eq!(
+                w.notice(CALLER),
+                Some(Notice::Current(NAME.into(), Some(next.clone())))
+            );
+            assert_eq!(w.clients[CALLER].known(NAME), Some(&next));
+        }
+    }
+}
+
+// A provider can later watch the same name. Its registration withdrawal
+// alone must prevent a restored locator from reinstalling that grant.
+#[test]
+fn a_registration_withdrawal_also_fences_the_old_grant() {
+    let mut w = World::new(settings());
+    let first = w.grant_a();
+    let old = w.disk.clone();
+    w.disk.as_mut().unwrap().withdraw(NAME, &first).unwrap();
+    w.restart(2, settings());
+    connect_to_new_run(&mut w, A);
+    w.deliver(A);
+    assert_eq!(w.notice(A), Some(Notice::Withdrawn(NAME.into())));
+    assert_eq!(w.clients[A].serving(NAME), None);
+    w.disk = old;
+    w.restart(3, settings());
+    connect_to_new_run(&mut w, A);
+    w.clients[A].watch(w.now, NAME).unwrap();
+    w.deliver(A);
+    assert_eq!(w.notice(A), Some(Notice::Stale(NAME.into())));
+}
