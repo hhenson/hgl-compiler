@@ -17,8 +17,8 @@ use super::fit::{not_null, nullable, open, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
 use super::lifting::{
-    ImmediateValues, bound_by_loop, counted_when_built, fixed_list_extent, iteration_types,
-    no_else_type, while_connection,
+    bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
+    while_connection,
 };
 use super::modes::{CapturePlace, Modes};
 use super::operands::takes_its_type;
@@ -1931,7 +1931,15 @@ impl<'a> Typer<'a> {
                         let at = label.at;
                         self.report_failed_constant(written.view(), &of, at, "a `switch` label");
                     }
-                    let constant = read.ok();
+                    // CTRL-6, GEN-7 I8: a reread judges both duplicates
+                    // and return paths here, before placing the body.
+                    let constant = match read.ok() {
+                        Some(ConstantValue::Unevaluated) => {
+                            configured_label(self.env.program, &label, self.env.instance())
+                                .or(Some(ConstantValue::Unevaluated))
+                        }
+                        other => other,
+                    };
                     let case_type = if of == Type::Unknown { &label.ty } else { &of };
                     let value = constant.as_ref().and_then(|constant| {
                         children::label(self.env.program, constant, case_type)
@@ -2330,19 +2338,36 @@ pub(crate) fn covers_every_value(
     } else {
         return false;
     };
-    let covered: HashSet<_> = cases
-        .iter()
-        .filter_map(|case| match case.resolved_label(program, declared) {
-            Some(Label::Bool(side)) if boolean => Some(usize::from(side)),
+    let mut covered = HashSet::new();
+    let mut pending = 0;
+    for case in cases {
+        // A configured label can already have a value even if a skipped
+        // operand names a parameter. Only unresolved cases can add to it.
+        match case.resolved_label(program, declared) {
+            Some(Label::Bool(side)) if boolean => {
+                covered.insert(usize::from(side));
+            }
             Some(Label::Member(member))
                 if !boolean && case.label.ty == selector.ty && member < size =>
             {
-                Some(member)
+                covered.insert(member);
             }
-            _ => None,
-        })
-        .collect();
-    covered.len() == size || (declared && covers_remaining(cases, size - covered.len()))
+            None if declared && settled_by_instance(case) => pending += 1,
+            _ => {}
+        }
+    }
+    covered.len() + pending >= size
+}
+
+/// EXPR-13, CTRL-6: convert the selected implementation's result just
+/// like a literal or enum member supplied by placement.
+fn configured_label(
+    program: &Program,
+    label: &Expr,
+    instance: &[(Location, Argument)],
+) -> Option<ConstantValue> {
+    let result = crate::known_constants::configured_symbol(program, label, instance)?;
+    placed_label_constant(program, &result, 0, &mut HashMap::new())
 }
 
 impl hir::Case {
@@ -2355,8 +2380,8 @@ impl hir::Case {
         if !declared && let Some(value) = placed_label_value(program, &self.label) {
             return Some(value);
         }
-        crate::known_constants::configured_symbol(program, &self.label)
-            .and_then(ImmediateValues::as_selector)
+        configured_label(program, &self.label, &[])
+            .and_then(|constant| children::label(program, &constant, &self.label.ty))
     }
 }
 

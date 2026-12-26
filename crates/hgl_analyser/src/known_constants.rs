@@ -138,7 +138,11 @@ pub(crate) fn immediate_value(
 /// EXPR-13, GEN-5, CTRL-6: read a configured label through its selected
 /// implementation. Only a single return is supported, with no calls to
 /// string helpers. The arguments and return share one reader budget.
-pub(crate) fn configured_symbol(program: &Program, expression: &Expr) -> Option<Expr> {
+pub(crate) fn configured_symbol(
+    program: &Program,
+    expression: &Expr,
+    instance: &[(Location, GenericArgument)],
+) -> Option<Expr> {
     let ExprKind::Call {
         callee,
         form,
@@ -176,7 +180,12 @@ pub(crate) fn configured_symbol(program: &Program, expression: &Expr) -> Option<
     else {
         return None;
     };
-    let locals = reader.bind_arguments(arguments, INPUT_DEPTH, &[]).ok()?;
+    // GEN-7 I8: the caller's parameters are in scope in the operands
+    // and configuration, but not in the selected implementation.
+    let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
+    let locals = reader
+        .bind_arguments(arguments, INPUT_DEPTH, &generics)
+        .ok()?;
     reader.in_local_scope(result, INPUT_DEPTH, &locals).ok()
 }
 
@@ -916,13 +925,7 @@ impl<'a> Reader<'a> {
         } else {
             return Err(Unread);
         };
-        Ok(Expr {
-            kind: ExprKind::Literal(calculated.literal().ok_or(Unread)?),
-            at: value.at,
-            ty: value.ty.clone(),
-            category: ValueCategory::Value,
-            widened: false,
-        })
+        operation_result(value, calculated).ok_or(Unread)
     }
 
     /// The components of one joined pattern share the same depth budget.
@@ -953,6 +956,21 @@ impl<'a> Reader<'a> {
         }
         Ok(text)
     }
+}
+
+/// A builtin result at its original site. Keep the reader's text limit
+/// when the channel walk has already evaluated the operands separately.
+pub(crate) fn operation_result(value: &Expr, result: ConstantValue) -> Option<Expr> {
+    if matches!(&result, ConstantValue::Str(text) if text.len() > INPUT_BUDGET) {
+        return None;
+    }
+    Some(Expr {
+        kind: ExprKind::Literal(result.literal()?),
+        at: value.at,
+        ty: value.ty.clone(),
+        category: ValueCategory::Value,
+        widened: false,
+    })
 }
 
 /// A user's named candidate can run value code. Fold only the checked
