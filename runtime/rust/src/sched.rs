@@ -91,13 +91,15 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
     match driver {
         Driver::Simulation => hint.map_or(Next::End, Next::Cycle),
         Driver::RealTime { clock, arrival } => {
-            // A wake waits for the clock itself (CRUN-5); only an arrival or
-            // the run's end clamps to `earliest` (CRUN-3, CRUN-2).
+            // A cycle runs once the clock reaches its time (CRUN-5, CSVC-1):
+            // an arrival's time is clamped to `earliest` (CRUN-3, CRUN-2), and
+            // a scheduled wake at or before it takes precedence (CSVC-1).
             let now = clock.max(earliest);
             match hint {
                 Some(hint) if hint <= clock => Next::Cycle(hint),
                 _ if now >= end => Next::End,
-                _ if arrival => Next::Cycle(now),
+                _ if arrival && now <= clock => Next::Cycle(now),
+                _ if arrival => Next::Wait(now),
                 _ => Next::Wait(hint.unwrap_or(end)),
             }
         }
@@ -286,9 +288,9 @@ mod tests {
         );
     }
 
-    /// CRUN-3, CRUN-5: the clock has not moved since the last cycle at 10, or
-    /// went back. A scheduled wake waits for the clock, while an arrival clamps
-    /// to `earliest`.
+    /// CRUN-3, CRUN-5, CSVC-1: the clock has not moved since the last cycle at
+    /// 10, or went back. Both a scheduled wake and an arrival wait for the
+    /// clock to reach `earliest`.
     #[test]
     fn a_cycle_is_a_step_after_the_last() {
         for clock in [3, 10] {
@@ -298,19 +300,28 @@ mod tests {
             );
             assert_eq!(
                 choose(real_time(clock, true), None, 11, 100),
-                Next::Cycle(11)
+                Next::Wait(11)
             );
             assert_eq!(
                 choose(real_time(clock, true), Some(11), 11, 100),
-                Next::Cycle(11)
+                Next::Wait(11)
             );
             assert_eq!(
                 choose(real_time(clock, false), Some(12), 11, 100),
                 Next::Wait(12)
             );
+            assert_eq!(
+                choose(real_time(clock, true), Some(12), 11, 100),
+                Next::Wait(11)
+            );
         }
         assert_eq!(
             choose(real_time(11, false), Some(11), 11, 100),
+            Next::Cycle(11)
+        );
+        assert_eq!(choose(real_time(11, true), None, 11, 100), Next::Cycle(11));
+        assert_eq!(
+            choose(real_time(11, true), Some(11), 11, 100),
             Next::Cycle(11)
         );
         // No wake is before the last cycle. If one were, it would not go back.
@@ -320,8 +331,8 @@ mod tests {
         );
     }
 
-    /// CRUN-5: a run with a future `start` waits for the clock to reach it,
-    /// while an arrival clamps to `start`.
+    /// CRUN-5, CSVC-1: a run with a future `start` waits for the clock to reach
+    /// it, also when an arrival is pending.
     #[test]
     fn real_time_waits_for_a_future_start() {
         assert_eq!(
@@ -338,6 +349,18 @@ mod tests {
         );
         assert_eq!(
             choose(real_time(1000, true), Some(2000), 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(1000, true), None, 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(2000, true), Some(2000), 2000, FOREVER),
+            Next::Cycle(2000)
+        );
+        assert_eq!(
+            choose(real_time(2000, true), None, 2000, FOREVER),
             Next::Cycle(2000)
         );
 
