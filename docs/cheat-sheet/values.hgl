@@ -105,6 +105,22 @@ test a_character_and_an_octet {
     assert eval letter(word: ["ab", "cb", _], i: [-1, _, 0]) == ["b", "b", "c"]
 }
 
+# GEN-7, GEN-19e, EXPR-7: the selected candidate decides whether the read
+# is from an ordinary value or from a connection.
+operator word_for<T>(items: T) -> str?
+impl const fn word_for(items: list<i64>) -> str? => "ab"
+impl fn word_for(items: list<f64>) -> str? {
+    when valid(items) { return "ab" }
+}
+fn selected_letter<T>() -> str requires word_for(list<T>) -> str? {
+    let items: list<T> = []
+    let word = word_for(items)
+    return word[0]
+}
+fn from_a_value() -> str => selected_letter<i64>()
+# expect-error(type, "type.mismatch")
+fn from_a_connection() -> str => selected_letter<f64>()
+
 struct Desk {
     sizes: dict<str, i64>
     open: bool

@@ -3,11 +3,14 @@
 
 #include <hglrt/list_endpoints.h>
 
+#include <hgraph/runtime/graph.h>
+#include <hgraph/runtime/lifecycle_observer.h>
 #include <hgraph/types/time_series/ts_data/ops.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
 #include <cstddef>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -104,13 +107,13 @@ bool can_drop(const hgraph::TSValueTypeMetaData& schema) {
     }
 }
 
-/// Whether `part` is a collection that holds nothing. A dropped one is left as
-/// it is: given again in the evaluation, it is no change (END-5).
-bool is_empty(const hgraph::TSOutputView& part) {
+/// Whether `part` is an empty collection or a composite with no children.
+bool is_empty_collection(const hgraph::TSOutputView& part) {
     switch (part.schema()->kind) {
     case hgraph::TSTypeKind::TSS: return part.as_set().empty();
     case hgraph::TSTypeKind::TSD: return part.as_dict().empty();
-    case hgraph::TSTypeKind::TSL: return part.data_view().indexed_child_count() == 0;
+    case hgraph::TSTypeKind::TSL:
+    case hgraph::TSTypeKind::TSB: return part.data_view().indexed_child_count() == 0;
     default: return false;
     }
 }
@@ -208,6 +211,53 @@ void clear_dropped(const hgraph::TSOutputView& part) {
     detail::clear_windows(part, detail::WindowReset::Withdrawn);
 }
 
+/// TIME-7, END-5: the writer can give an empty child back with no tick. Keep
+/// its value until this writer leaves, then clear any positions still out
+/// of range (TIME-10, END-10). hgraph retains the removed storage this cycle.
+class EmptyTail final : public hgraph::LifecycleObserver {
+  public:
+    void defer(const hgraph::NodeView& writer, hgraph::LifecycleObserverList& observers,
+               const hgraph::TSOutputView& list, std::size_t index, hgraph::TSOutputView child) {
+        auto [pending, first] = writers_.try_emplace(writer.data());
+        if (first && registrations_[&observers]++ == 0) {
+            observers.add(this);
+        }
+        // A shrink and regrowth can leave the same slot pending again.
+        const auto* slot = child.data_view().data();
+        pending->second.try_emplace(slot, Entry{list.borrowed_ref(), index, std::move(child)});
+    }
+
+    void on_after_node_evaluation(const hgraph::NodeView& writer) override {
+        auto pending = writers_.extract(writer.data());
+        if (pending.empty()) {
+            return;
+        }
+        // Nested graphs share this list, while an interleaved executor has
+        // its own. Keep both registrations independent of writer completion.
+        auto& observers = writer.graph().lifecycle_observers();
+        auto registration = registrations_.find(&observers);
+        if (--registration->second == 0) {
+            observers.remove(this);
+            registrations_.erase(registration);
+        }
+        for (const auto& [slot, entry] : pending.mapped()) {
+            if (entry.index >= entry.list.data_view().indexed_child_count()) {
+                clear_dropped(entry.child);
+            }
+        }
+    }
+
+  private:
+    struct Entry {
+        hgraph::TSOutputView list;
+        std::size_t index;
+        hgraph::TSOutputView child;
+    };
+
+    std::unordered_map<const void*, std::unordered_map<const void*, Entry>> writers_;
+    std::unordered_map<hgraph::LifecycleObserverList*, std::size_t> registrations_;
+};
+
 } // namespace
 
 // By the schema, as `clear_windows` (windows.cpp): the forms of the parts do
@@ -266,11 +316,22 @@ void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
     if (size >= held) {
         return;
     }
+    // Even when the output forwards into a parent slot, the evaluation to
+    // await is that of the node publishing through the original output.
+    const auto writer = list.owner_node();
+    const auto graph = writer.valid() ? writer.graph() : hgraph::GraphView{};
+    auto storage = hgraph::resolve_forwarding_source(list.borrowed_ref());
+    const bool defer = graph.valid() && graph.evaluating() && storage.bound() && !storage.forwarding();
     // The list shrinks first. Cleared before, its last value would leave it with
     // none for a moment, which a dictionary around it records as a loss (END-5).
     std::vector<hgraph::TSOutputView> dropped;
     for (std::size_t index = size; index < held; ++index) {
-        if (auto child = list.indexed_child_at(index); !is_empty(child)) {
+        auto child = list.indexed_child_at(index);
+        if (defer && child.valid() && is_empty_collection(child)) {
+            thread_local EmptyTail pending;
+            pending.defer(writer, graph.lifecycle_observers(), storage, index,
+                          storage.indexed_child_at(index));
+        } else {
             dropped.push_back(std::move(child));
         }
     }

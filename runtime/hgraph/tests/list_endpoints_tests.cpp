@@ -621,19 +621,49 @@ std::vector<std::pair<datetime, EmptyRowsDelta>> empty_rows_deltas;
 std::vector<std::pair<datetime, bool>> empty_row0_direct;
 std::vector<std::pair<datetime, bool>> empty_row0_saved;
 std::vector<std::pair<datetime, bool>> empty_row1_saved;
+std::vector<bool> inner_row_seen;
+bool nested_evaluated;
+
+void drop_empty_rows_in_another_executor();
+
+struct NestedEvaluation {
+    static constexpr auto name = "test::nested_evaluation_between_writes";
+
+    static void eval(hgraph::DateTime) { nested_evaluated = true; }
+};
+
+// A nested node has the same observer list as the writer. Its exit must
+// leave the writer's deferred positions alone (TIME-7, END-5).
+void evaluate_nested(const hgraph::NodeView& writer, datetime now) {
+    hgraph::NodeBuilder node;
+    node.implementation<NestedEvaluation>();
+    hgraph::GraphBuilder builder;
+    builder.add_node(node);
+    auto child = builder.make_nested_graph(writer.pointer());
+    const auto graph = child.view();
+    graph.start(now);
+    graph.schedule_node(0, now);
+    REQUIRE(graph.evaluate(now));
+    graph.stop();
+}
 
 /// `[[], []]`, then in one evaluation `[]` followed by `[[]]` (restoring
 /// position 0 quietly while dropping position 1).
 struct RestoreEmptyRow {
     static constexpr auto name = "test::restore_empty_row";
 
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<EmptyRows> out_) {
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<EmptyRows> out_,
+                     hgraph::NodeView writer) {
         if (step.value() == 0) {
             hglrt::publish(out_, list<std::array<i64, 0>>{{}, {}});
             return;
         }
         hglrt::publish(out_, list<std::array<i64, 0>>{});
-        hglrt::publish(out_, list<std::array<i64, 0>>{{}});
+        if (step.value() == 1) {
+            evaluate_nested(writer, step.evaluation_time());
+            drop_empty_rows_in_another_executor();
+            hglrt::publish(out_, list<std::array<i64, 0>>{{}});
+        }
     }
 };
 
@@ -695,6 +725,25 @@ struct WatchEmptyRow1Saved {
     }
 };
 
+struct WatchInnerEmptyRow {
+    static constexpr auto name = "test::watch_inner_empty_row";
+
+    static void eval(hgraph::In<"row", EmptyRow, hgraph::InputValidity::Unchecked> row) {
+        inner_row_seen.push_back(row.valid());
+    }
+};
+
+// This executor drops both positions while the outer writer is between its
+// shrink and restore. Its saved reader must see the final drop (END-10).
+void drop_empty_rows_in_another_executor() {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 2}));
+        const auto saved =
+            hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+        hgraph::wire<WatchInnerEmptyRow>(wiring, saved);
+    });
+}
+
 /// `[[], []]` of empty dictionaries, then in one evaluation `[]` then `[[]]`.
 struct RestoreEmptyBook {
     static constexpr auto name = "test::restore_empty_book";
@@ -713,13 +762,19 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     empty_rows_deltas.clear();
     empty_row0_direct.clear();
     empty_row0_saved.clear();
+    empty_row1_saved.clear();
+    inner_row_seen.clear();
+    nested_evaluated = false;
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
         const auto saved0 =
             hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+        const auto saved1 =
+            hgraph::wire<SaveEmptyRow<1>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
         hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
         hgraph::wire<WatchEmptyRow0Direct>(wiring, hglrt::element_port(rows, 0));
         hgraph::wire<WatchEmptyRow0Saved>(wiring, saved0);
+        hgraph::wire<WatchEmptyRow1Saved>(wiring, saved1);
     });
     REQUIRE(empty_rows_deltas.size() == 2);
     // Step 1: only position 1 and the size changed; no false updated[0].
@@ -727,6 +782,9 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     // Direct and saved readers of child 0 do NOT wake at step 1 (start + 1us).
     CHECK(empty_row0_direct == std::vector<std::pair<datetime, bool>>{{start, true}});
     CHECK(empty_row0_saved == std::vector<std::pair<datetime, bool>>{{start, true}});
+    CHECK(empty_row1_saved == std::vector<std::pair<datetime, bool>>{{start, true}, {start + 1us, false}});
+    CHECK(inner_row_seen == std::vector<bool>{true, false});
+    CHECK(nested_evaluated);
 
     // Same-evaluation shrink then regrow with a gap at position 0 clears position 0
     // while leaving position 1 valid and quiet.

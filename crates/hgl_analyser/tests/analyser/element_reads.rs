@@ -176,6 +176,37 @@ fn a_nullable_connection_of_an_instance_is_refused_there() {
     marked(&[("m.hgl", &refused)]);
 }
 
+/// GEN-7, GEN-19e condition 3, EXPR-7: a known wrapper type still needs its
+/// element read checked when only the base's category awaited selection.
+#[test]
+fn an_element_read_is_checked_when_only_its_category_settles() {
+    for (wrapper, value, element) in [
+        ("str?", "\"ab\"", "str"),
+        ("bytes?", "convert<bytes>(\"ab\")", "i64"),
+        ("result<str, error>", "ok(\"ab\")", "str"),
+        ("result<bytes, error>", "ok(convert<bytes>(\"ab\"))", "i64"),
+        ("result<str?, error>", "ok(\"ab\")", "str"),
+    ] {
+        let source = format!(
+            r#"module m
+operator pick<T>(value: T) -> {wrapper}
+impl const fn pick(value: list<i64>) -> {wrapper} => {value}
+impl fn pick(value: list<f64>) -> {wrapper} {{ when valid(value) {{ return {value} }} }}
+
+fn first<T>() -> {element} requires pick(list<T>) -> {wrapper} {{
+    let empty: list<T> = []
+    let wrapped = pick(empty)
+    return wrapped[0]
+}}
+
+fn ordinary() -> {element} => first<i64>()
+fn temporal() -> {element} => first<f64>() #! type/type.mismatch GEN-19
+"#
+        );
+        marked(&[("m.hgl", &source)]);
+    }
+}
+
 /// GEN-20b, EXPR-3: an element of a `str` or a `bytes`, and in a graph one of a
 /// window, is read-only, whatever holds the value and whichever way it is
 /// written to.
