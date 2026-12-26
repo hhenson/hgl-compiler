@@ -485,6 +485,11 @@ hgraph: partial
   `publish` and its feedback follow SVC-52 and SVC-53.
   Endpoint restrictions are under END-9.
 
+hgl-rust: partial
+
+- The hand-wired ring holds ordinary engine values by count or inclusive age
+  and checks the minimum. Emission and endpoint reads remain open.
+
 ## TYPE-12
 
 parser: done
@@ -685,6 +690,11 @@ hgraph: partial
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
+
+hgl-rust: partial
+
+- Window storage distinguishes an arriving null from no arrival. Emitting
+  window deltas and propagating them to parents remain open.
 
 ## TYPE-17
 
