@@ -300,6 +300,7 @@ analyser: done
 
 - What an anonymous function may use from around it
 - An enclosing `var` parameter follows the same capture rule as a `var` local (`name.captured`). An anonymous function may read a `let` holding the parameter's value.
+- A value lambda in a hook captures a direct input as an endpoint when it passes it to an `endpoint<T>` parameter, including when a guard also asks about that input (TIME-9, #3190).
 - A call's callee is read as any expression is, so an anonymous function chosen by an `if` or taken from a list reads the node's inputs where it is written (TIME-1)
 - An endpoint operation in one is judged where the function is written, in a hook, an initialiser, a source, a value function, a graph or a test (TIME-9). `scheduled()` in one is always `scheduled.outside_node` (FN-9); the guards of TIME-4 and the phases of TIME-5 hold in it as around it
 
