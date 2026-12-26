@@ -26,8 +26,8 @@
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt};
 use hgl_analyser::{DeclarationKind, Detail, Injectable, Program, Type};
-pub(super) use hgl_lower::endpoints::constant_path;
 use hgl_lower::endpoints::{self, Declared, Read, Root, Selector, bound_local};
+pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
 
 use super::Emitter;
 use super::forms::Family;
@@ -97,13 +97,6 @@ pub(super) fn pool(program: &Program, ty: &Type) -> bool {
 
 /// The endpoints' family.
 pub(super) struct Endpoints;
-
-/// EXPR-2, IDX-2: a written getitem_ can give the key before the
-/// parent. Endpoint paths keep both operands in their original spans
-/// so that a binding can capture each selector in written order.
-pub(super) fn key_before_parent(base: &Expr, index: &Expr) -> bool {
-    base.at.file == index.at.file && index.at.span.end <= base.at.span.start
-}
 
 impl Emitter<'_> {
     /// The typed locator passed to a value helper that captures a

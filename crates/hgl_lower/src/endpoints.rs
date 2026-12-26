@@ -49,8 +49,15 @@ pub struct Step<'a> {
 pub struct Path<'a> {
     /// The local or binding the path starts at.
     pub root: Root,
-    /// Each selection once, in evaluation order (EXPR-2).
+    /// Each selection once, from root to child. For evaluation order
+    /// see [`key_before_parent`] (EXPR-2, IDX-2).
     pub steps: Vec<Step<'a>>,
+}
+
+/// EXPR-2, IDX-2: a named `getitem_` key written before its container
+/// is evaluated before the parent's selectors, including at a binding.
+pub fn key_before_parent(base: &Expr, index: &Expr) -> bool {
+    base.at.file == index.at.file && index.at.span.end <= base.at.span.start
 }
 
 /// Split a field and index chain rooted in a local or bound child (END-8).
@@ -75,8 +82,7 @@ pub fn path(mut value: &Expr) -> Option<Path<'_>> {
 }
 
 /// A typed read cannot cross a property of a non-struct (TIME-1, CAP-1).
-/// Recognise that before a target evaluates any earlier selectors. Index
-/// expressions, on the other hand, follow their parents (EXPR-2).
+/// Recognise that before a target evaluates any earlier selectors.
 pub fn read_path(value: &Expr) -> Option<Path<'_>> {
     let path = path(value)?;
     for step in &path.steps {
@@ -378,6 +384,31 @@ fn f(b: atomic<list<i64>?>, a: i64?, c: signal?, d: rolling_window<i64, 2>?, e: 
         );
         assert!(!optional_child(&locals[2].ty));
         assert!(!optional_child(&locals[3].ty));
+    }
+
+    /// IDX-2, EXPR-2, TIME-9: the named key precedes the parent even
+    /// though the row comes first on the path to the child.
+    #[test]
+    fn a_named_key_can_precede_the_row_selector() {
+        let program = program(&[(
+            "m.hgl",
+            r#"module m
+fn f(rows: list<list<i64, 2>, 2>, row: i64, col: i64) -> bool {
+    when { return valid(getitem_(key: col, container: rows[row])) }
+}
+"#,
+        )]);
+        let child = returned(body(&program, "m", "f"));
+        let path = read_path(child).unwrap();
+        let [row, col] = path.steps.as_slice() else {
+            panic!("two positions")
+        };
+        let (Some(Read::Position(i)), Some(Read::Position(j))) = (row.read(), col.read()) else {
+            panic!("two list selectors")
+        };
+        assert_eq!((i.local_read(), j.local_read()), (Some(1), Some(2)));
+        assert!(!key_before_parent(row.base, i));
+        assert!(key_before_parent(col.base, j));
     }
 
     /// EXPR-2, ERR-14: capture both selectors once in written order.
