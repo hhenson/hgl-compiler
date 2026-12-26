@@ -1064,16 +1064,32 @@ fn formatting_checks_a_pattern_returned_to_a_module_constant() {
     );
 }
 
-/// FMT-3/4 and UNIT-13: ordinary module helpers keep lexical frames and
-/// actual inputs distinct, including when the pattern is forwarded.
+/// FMT-3/4, UNIT-12 and UNIT-13: ordinary module helpers keep lexical frames
+/// and actual inputs distinct, including when the pattern is forwarded.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn formatting_checks_module_helper_arguments_and_immutable_locals() {
-    for helper in [
-        "const fn pattern(s: str) -> str => s",
-        "const fn pattern(s: str) -> str { let first = s\nlet second = first\nreturn second }",
-        "const fn id(s: str) -> str => s\nconst fn pattern(s: str) -> str => id(id(s))",
-        "const GLOBAL: str = \"{:x}\"\nconst fn pattern(s: str) -> str { let GLOBAL = s\nreturn GLOBAL }",
+    let format_only: &[(&str, &str)] = &[("type/format.specifier", "FMT-4")];
+    // UNIT-12: `let GLOBAL` hides the module constant `GLOBAL`, so it warns
+    // (`name.hides_declaration`) while keeping the local frame.
+    let hides_and_format: &[(&str, &str)] = &[
+        ("warning/name.hides_declaration", "UNIT-12"),
+        ("type/format.specifier", "FMT-4"),
+    ];
+    for (helper, expected) in [
+        ("const fn pattern(s: str) -> str => s", format_only),
+        (
+            "const fn pattern(s: str) -> str { let first = s\nlet second = first\nreturn second }",
+            format_only,
+        ),
+        (
+            "const fn id(s: str) -> str => s\nconst fn pattern(s: str) -> str => id(id(s))",
+            format_only,
+        ),
+        (
+            "const GLOBAL: str = \"{:x}\"\nconst fn pattern(s: str) -> str { let GLOBAL = s\nreturn GLOBAL }",
+            hides_and_format,
+        ),
     ] {
         let checked = with_core(&format!(
             "{helper}\nconst P: str = pattern(\"{{:.1f}}\")\nconst Q: str = pattern(\"{{:x}}\")\n\
@@ -1087,7 +1103,7 @@ fn formatting_checks_module_helper_arguments_and_immutable_locals() {
                 .iter()
                 .map(|f| (f.code.as_str(), f.rule))
                 .collect::<Vec<_>>(),
-            [("type/format.specifier", "FMT-4")],
+            expected,
             "{helper}: {}",
             checked.report
         );
