@@ -1,0 +1,18 @@
+[package]
+name = "hgl_alloc_count"
+description = "For tests only: how often a piece of code asks for memory."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# The one crate for tests of `hgl_net` with `unsafe` in it: an allocator cannot
+# be written without. So the crates that are tested can forbid it.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

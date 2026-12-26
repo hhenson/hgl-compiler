@@ -368,6 +368,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hgl_alloc_count"
+version = "2026.12.15"
+
+[[package]]
 name = "hgl_analyser"
 version = "2026.12.15"
 dependencies = [
@@ -546,6 +550,15 @@ version = "2026.12.15"
 dependencies = [
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "hgl_net"
+version = "2026.12.15"
+dependencies = [
+ "hgl_alloc_count",
+ "proc-macro2",
+ "syn",
 ]
 
 [[package]]
