@@ -10,7 +10,7 @@ mod tenors;
 /// The texts, and what `write` writes.
 mod text;
 
-/// Check a table shared with hgraph's operand_cases.h. Each operation takes
+/// Check a table shared with the hgraph tests. Each operation takes
 /// two operands unless listed in `unary`, when the right argument is empty.
 fn check_operand_cases(
     cases: &str,

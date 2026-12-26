@@ -349,14 +349,14 @@ hgraph: done
 
 hgl-rust: partial
 
+- The tenor conversion uses TEN-9 text. Emitting `tenor` and `str` values
+  remains open.
 - The temporal natives convert a date to UTC midnight and an instant to its
   UTC date. The cases cover instants on both sides of the epoch. Temporal
   emission still waits.
 - Writes the five infallible lifted conversions between `i64`, `f64` and
   `bool`. The numeric conversion table also tests the string and rounded
   conversions, whose operand or result types the transpiler still declines.
-- The tenor conversion uses TEN-9 text. Emitting `tenor` and `str` values
-  remains open.
 
 ## OPS-7
 

@@ -2,7 +2,7 @@
 // (temporal.h), against the observations core's scalar contract lists
 // (`spec/scalar-operators.md`, OPS-10) and the ends of each type's range, and by
 // a table shared with Rust.
-#include "operand_cases.h"
+#include "operand_rows.h"
 
 #include <hglrt/conversions.h>
 #include <hglrt/temporal.h>
@@ -25,6 +25,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -116,6 +117,8 @@ std::string written_order(const T& left, const T& right) {
 /// The result of a row's operation on its operands, or the name that the table
 /// gives its failure.
 std::string result_of(const std::string& operation, const std::string& left, const std::string& right) {
+    const bool unary = operation == "negate" || operation == "date_in_utc" || operation == "datetime_date";
+    REQUIRE(right.empty() == unary);
     const auto count = [](const std::string& text) { return i64{std::stoll(text)}; };
     const auto real = [](const std::string& text) { return std::bit_cast<f64>(std::stoull(text, nullptr, 16)); };
     const auto time = [&](const std::string& text) { return duration{count(text)}; };
@@ -211,7 +214,13 @@ std::string result_of(const std::string& operation, const std::string& left, con
 } // namespace
 
 TEST_CASE("the shared cases hold (OPS-1 to OPS-4, OPS-10, OPS-12, OPS-13, NUM-3, NUM-9, NUM-10, NUM-12)") {
-    hglrt::testing::check_operand_cases(shared_cases, {"negate", "date_in_utc", "datetime_date"}, result_of);
+    std::istringstream lines{shared_cases};
+    const auto rows = hglrt::testing::for_operand_rows(lines, [](const std::vector<std::string>& words) {
+        // The operation, one operand or two, and the result.
+        REQUIRE((words.size() == 3 || words.size() == 4));
+        CHECK(result_of(words[0], words[1], words.size() == 4 ? words[2] : "") == words.back());
+    });
+    CHECK(rows > 500);
 }
 
 TEST_CASE("a duration's arithmetic is exact and checked (OPS-1, OPS-10)") {

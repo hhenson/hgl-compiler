@@ -4,7 +4,7 @@
 // HGL over these natives, are written out below as the compiler is to write
 // them, so that business days are counted on calendars as core declares
 // them.
-#include "operand_cases.h"
+#include "operand_rows.h"
 
 #include <hglrt/tenors.h>
 #include <hglrt/traces.h>
@@ -14,8 +14,10 @@
 #include <chrono>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -237,13 +239,16 @@ date roll(Rolling rule, C calendar, date day) {
 } // namespace
 
 TEST_CASE("shared tenors and calendar primitives (TEN-1 to TEN-5, TEN-8, TEN-9)") {
-    hglrt::testing::check_operand_cases(
-        shared_cases, {"neg", "convert", "business_days", "weekend"},
-        [](const std::string& op, const std::string& a, const std::string& b) {
-            std::string found;
-            const auto code = code_raised([&] { found = result_of(op, a, b); });
-            return code.value_or(found);
-        });
+    std::istringstream lines{shared_cases};
+    const auto rows = hglrt::testing::for_operand_rows(lines, [](const std::vector<std::string>& words) {
+        const auto& op = words.front();
+        const bool unary = op == "neg" || op == "convert" || op == "business_days" || op == "weekend";
+        REQUIRE(words.size() == (unary ? 3U : 4U));
+        std::string found;
+        const auto code = code_raised([&] { found = result_of(op, words[1], unary ? "" : words[2]); });
+        CHECK(code.value_or(found) == words.back());
+    });
+    CHECK(rows > 500);
 }
 
 TEST_CASE("a tenor is its counts, and its arithmetic is count by count (TYPE-17, TEN-2)") {
