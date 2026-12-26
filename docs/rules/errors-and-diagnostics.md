@@ -375,3 +375,4 @@ hgl-rust: partial
 - A shared lifted scalar native reports the first call in wiring, even when
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes, adaptors and lifted HGL bodies.
+- A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

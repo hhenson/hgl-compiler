@@ -150,6 +150,12 @@ test restart_policy {
     assert eval keyed([["a": 2, "b": 5], delta<dict<str, i64>>(updated: ["a": 0]),
         delta<dict<str, i64>>(updated: ["a": 5, "b": 2])]) ==
         [["a": 5, "b": 2], _, delta<dict<str, i64>>(updated: ["b": 5])]
+    # ERR-8.6: a late member stays ended until its key leaves and re-enters.
+    assert eval keyed([["b": 5], delta<dict<str, i64>>(updated: ["a": 2]),
+        delta<dict<str, i64>>(updated: ["a": 0]), delta<dict<str, i64>>(updated: ["a": 5]),
+        delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: ["a": 5])]) ==
+        [["b": 2], delta<dict<str, i64>>(updated: ["a": 5]), _, _,
+        delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: ["a": 2])]
 }
 
 # ERR-8, ERR-4: the three Core regressions in captured_failures,

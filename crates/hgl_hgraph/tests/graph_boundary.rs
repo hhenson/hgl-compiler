@@ -40,6 +40,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-16 starts at 9105421ef (#3585).
     ("composites/construction.rs", 11, 9),
     ("store.rs", 32, 2),
+    // Child paths start at 0148ccf85 (#3582).
+    ("endpoints.rs", 38, 16),
 ];
 
 // At 063d53667 hooks already had no expression paths. Count the
@@ -52,6 +54,7 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
     ("types.rs", 42, 37),
     ("composites.rs", 60, 48),
+    ("endpoints.rs", 32, 11),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     ("composites/layouts.rs", 113, 63),
     // TYPE-16 starts at 9105421ef (#3585).

@@ -363,8 +363,8 @@ pub(crate) fn statement(
             value,
             at,
         } => {
-            let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = place.place_root().kind
-            else {
+            let root = place.place_root();
+            let Some(local) = root.local_read() else {
                 return Ok(None);
             };
             if !(site.is_connection)(local) {
@@ -372,7 +372,7 @@ pub(crate) fn statement(
             }
             (
                 *at,
-                builder.rebound_place(place, operator.is_some(), value, *at),
+                builder.rebound_place(place, &root.ty, operator.is_some(), value, *at),
                 Some(Output::Var(local)),
             )
         }

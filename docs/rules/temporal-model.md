@@ -315,6 +315,9 @@ lowering: partial
 
 - `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
+  distinguish endpoints from payloads, and identifies optional reads under admission
+  and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

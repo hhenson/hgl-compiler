@@ -530,6 +530,12 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
 namespace hglrt::detail {
 
 void mark_deferred_composition() noexcept {
+    // ERR-8: the first capture may be wired only when a deferred map
+    // member or branch starts. Register its observer before the run so
+    // it can retire the stopped part before the member evaluates again.
+    if (CaptureRun::active != nullptr) {
+        CaptureRun::active->needed = true;
+    }
     if (testing::current_clock != nullptr) {
         testing::current_clock->needed = true;
     }
