@@ -430,6 +430,112 @@ fn a_missing_cache_under_a_linked_prefix_is_refused() {
     }
 }
 
+/// LIB-11, #2488: after leaving an absent directory, the next component
+/// can be an existing link to the cache.
+#[cfg(unix)]
+#[test]
+fn a_cache_link_after_a_missing_component_is_followed() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    std::os::unix::fs::symlink("native/hgraph/demo", dir.join("direct")).unwrap();
+    let output = prepare_with(dir, Path::new("native/../direct"), &[], 2);
+    assert_eq!(text(&output.stdout), format!("refused    {HEADER}\n"));
+    assert!(!dir.join("native").exists());
+}
+
+/// LIB-11: the cache name can differ in case before either name exists.
+#[test]
+fn a_missing_cache_is_protected_across_case_aliases() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    for cache in ["native/hgraph/Demo", "Native/HGraph/demo"] {
+        let output = prepare_with(dir, Path::new(cache), &[], 2);
+        assert_eq!(text(&output.stdout), format!("refused    {HEADER}\n"));
+        assert!(!dir.join("native").exists());
+    }
+}
+
+/// LIB-11: the last allowed link still has a target. One more must fail
+/// explicitly, even if the target would be outside the provider tree.
+#[cfg(unix)]
+#[test]
+fn the_cache_link_limit_counts_expansions() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    let mut target = String::from("native/hgraph/demo");
+    for i in 1..=41 {
+        let name = format!("link{i}");
+        std::os::unix::fs::symlink(target, dir.join(&name)).unwrap();
+        target = name;
+    }
+    let output = prepare_with(dir, Path::new("link40"), &[], 2);
+    assert!(
+        text(&output.stderr).contains("is the library cache"),
+        "{output:?}"
+    );
+    assert!(!dir.join("native").exists());
+    fs::remove_file(dir.join("link1")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", dir.join("link1")).unwrap();
+    let output = prepare_with(dir, Path::new("link41"), &[], 2);
+    assert!(
+        text(&output.stderr).contains("too many symlinks"),
+        "{output:?}"
+    );
+    assert!(!dir.join("native").exists());
+    prepare_with(dir, Path::new("link40"), &[], 0);
+    assert!(dir.join(HEADER).is_file() && dir.join(STUB).is_file());
+}
+
+/// LIB-11: even an absent path can resolve to the project or an ancestor.
+#[test]
+fn a_missing_cache_can_contain_the_project() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    for cache in ["native/..", "native/../.."] {
+        let output = prepare_with(dir, Path::new(cache), &[], 2);
+        assert!(text(&output.stderr).contains("LIB-11"), "{output:?}");
+        assert!(!dir.join("native").exists());
+    }
+}
+
+/// LIB-11: a denied lookup must not turn an ordinary directory into the
+/// cache or hide the old headers it contains.
+#[cfg(unix)]
+#[test]
+fn a_denied_cache_lookup_does_not_hide_old_headers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    prepare(dir, &[], 0);
+    write(dir, "hgl.toml", "source = []\n");
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).unwrap();
+    let permissions = fs::metadata(&locked).unwrap().permissions();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    if locked.join("..").try_exists().is_ok() {
+        fs::set_permissions(&locked, permissions).unwrap();
+        return;
+    }
+    let cache = Path::new("locked/../native/hgraph");
+    let output = prepare_with(dir, cache, &[], 2);
+    project(dir);
+    fs::remove_file(dir.join(STUB)).unwrap();
+    prepare_with(dir, cache, &[], 2);
+    fs::set_permissions(&locked, permissions).unwrap();
+    assert!(!dir.join(STUB).exists());
+    assert!(text(&output.stderr).contains("locked"), "{output:?}");
+    assert!(
+        text(&output.stdout).contains(&format!("unneeded   {HEADER}")),
+        "{output:?}"
+    );
+}
+
 /// A name that is there and is no file is neither replaced nor taken for
 /// the author's source, and a comment that only starts as the mark does
 /// is the author's.

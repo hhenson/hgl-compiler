@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write as _};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
@@ -23,6 +23,16 @@ use hgl_source::SourceMap;
 use walkdir::WalkDir;
 
 use crate::{EXIT_FAILED, report};
+
+#[path = "../../../resolve_path.rs"]
+mod resolve_path;
+
+/// Keep both the configured name for live checks and its destination
+/// before the first write (LIB-11).
+struct Project<'a> {
+    args: &'a PrepareArgs,
+    cache: Option<PathBuf>,
+}
 
 /// The directory of this target's providers in a tree, by its parts.
 pub(super) const DIRECTORY: [&str; 2] = ["native", hgl_hgraph::TARGET];
@@ -93,13 +103,30 @@ pub(super) fn run(
             directory.display()
         );
     }
-    // Resolve the cache once, before writing a provider could create it.
-    let project = &PrepareArgs {
-        directory: project.directory.clone(),
-        manifest: project.manifest,
-        cache: project.cache.as_deref().map(cache_path),
+    // A failed lookup prevents writes, but the stale scan can still
+    // report the project's readable headers.
+    let (cache, can_write) = match project.cache.as_deref().map(cache_path).transpose() {
+        Ok(cache) => (cache, true),
+        Err(error) => {
+            eprintln!("hgl: cannot resolve the library cache: {error}");
+            failed = true;
+            (None, false)
+        }
     };
-    if !mine.is_empty() {
+    if let Some(cache) = &cache
+        && project.directory.starts_with(cache)
+    {
+        eprintln!(
+            "hgl: {}: a fetched library's tree is never changed (LIB-11)",
+            project.directory.display()
+        );
+        return ExitCode::from(EXIT_FAILED);
+    }
+    let project = &Project {
+        args: project,
+        cache,
+    };
+    if !mine.is_empty() && can_write {
         failed |= !write(project, &mine);
     } else if !failed {
         println!("nothing to prepare for {}", hgl_hgraph::TARGET);
@@ -142,7 +169,7 @@ fn prefixes(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Writes `providers` under `project`, and says whether each could be.
-fn write(project: &PrepareArgs, providers: &[Provider]) -> bool {
+fn write(project: &Project<'_>, providers: &[Provider]) -> bool {
     // Two names that differ in case alone are one file, or one directory,
     // on macOS. A module's path is ASCII.
     let mut spellings: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
@@ -206,8 +233,8 @@ fn slashed(path: &Path) -> String {
 
 /// Where `path` goes under `project`: every directory on the way is the
 /// project's own, and nothing there is spelled in another case.
-fn place(project: &PrepareArgs, path: &str) -> Result<PathBuf, String> {
-    let mut at = project.directory.clone();
+fn place(project: &Project<'_>, path: &str) -> Result<PathBuf, String> {
+    let mut at = project.args.directory.clone();
     let parts: Vec<_> = DIRECTORY.into_iter().chain(path.split('/')).collect();
     let (name, directories) = parts.split_last().expect("a provider's file has a name");
     for part in directories {
@@ -221,63 +248,62 @@ fn place(project: &PrepareArgs, path: &str) -> Result<PathBuf, String> {
     Ok(at.join(name))
 }
 
-/// LIB-11: the cache can be absent. Resolve links and `..` in the longest
-/// existing prefix, then add the missing components without creating them.
-fn cache_path(cache: &Path) -> PathBuf {
-    // Drop trailing separators so symlink_metadata sees a final link.
-    let mut path: PathBuf = cache.components().collect();
-    // A link can itself point at the missing directory. Bound the number
-    // of links we follow even if one changes during the lookup.
-    for _ in 0..40 {
-        let Some(prefix) = path
-            .ancestors()
-            .find(|part| part.symlink_metadata().is_ok())
-        else {
-            break;
-        };
-        let tail = path.strip_prefix(prefix).expect("an ancestor is a prefix");
-        let Ok(mut resolved) = prefix.canonicalize() else {
-            if let Ok(target) = prefix.read_link() {
-                let mut next = prefix.with_file_name(target);
-                next.extend(tail.components());
-                path = next;
-                continue;
+/// LIB-11: only a missing component may be assumed safe to append.
+fn cache_path(cache: &Path) -> Result<PathBuf, String> {
+    let resolved = resolve_path::resolve_path(cache, |part| match part.symlink_metadata() {
+        Ok(entry) if entry.is_symlink() => part.read_link().map(Some),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    })
+    .map_err(|error| format!("{}: {error}", cache.display()))?;
+
+    // Match the canonical spelling of the manifest directory, including
+    // the volume prefix on Windows, even when the cache itself is absent.
+    for prefix in resolved.ancestors() {
+        match prefix.canonicalize() {
+            Ok(mut path) => {
+                let tail = resolved
+                    .strip_prefix(prefix)
+                    .expect("an ancestor is a prefix");
+                path.extend(tail.components());
+                return Ok(path);
             }
-            break;
-        };
-        for part in tail.components() {
-            if part == Component::ParentDir {
-                resolved.pop();
-            } else {
-                resolved.push(part);
-            }
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", prefix.display())),
         }
-        return resolved;
     }
-    cache.to_path_buf()
+    Ok(resolved)
 }
 
 /// Why `directory`, which is below the project's, is no part of the
 /// project, where it is not: what it leads to is another's, or it is the
 /// tree of a library, which its own manifest heads, or it is the library
 /// cache (LIB-11).
-fn foreign(project: &PrepareArgs, directory: &Path) -> Option<String> {
+fn foreign(project: &Project<'_>, directory: &Path) -> Option<String> {
     let shown = directory.display();
     if fs::symlink_metadata(directory).is_ok_and(|found| found.is_symlink()) {
         return Some(format!(
             "{shown} is a link, and only the project's own directory is written"
         ));
     }
-    if fs::symlink_metadata(directory.join(project.manifest)).is_ok() {
+    if fs::symlink_metadata(directory.join(project.args.manifest)).is_ok() {
         return Some(format!(
             "{shown} has its own {}, and only this project's directory is written",
-            project.manifest
+            project.args.manifest
         ));
     }
-    let cache = project.cache.as_deref()?;
-    // The manifest directory is canonical and we refuse links on the way
-    // down, so even a missing provider directory has a path to compare.
-    let same = directory == cache || directory.canonicalize().is_ok_and(|path| path == cache);
+    let resolved = project.cache.as_deref()?;
+    let cache = project.args.cache.as_deref()?;
+    // For missing names apply the same case rule as spelled. Recheck the
+    // configured path too, since an earlier write may have made it live.
+    let case_alias = resolved.starts_with(&project.args.directory)
+        && directory
+            .as_os_str()
+            .eq_ignore_ascii_case(resolved.as_os_str());
+    let same = directory == resolved
+        || (case_alias && matches!(directory.try_exists(), Ok(false)))
+        || matches!((directory.canonicalize(), cache.canonicalize()), (Ok(a), Ok(b)) if a == b);
     same.then(|| format!("{shown} is the library cache, which is never written here (LIB-11)"))
 }
 
@@ -385,8 +411,8 @@ fn unreadable(error: &std::io::Error) -> String {
 /// The marked headers of `project` that no provider of `written` has, and
 /// what could not be read on the way. A directory that is not the
 /// project's own is not looked into.
-fn unneeded(project: &PrepareArgs, written: &[Provider]) -> (Vec<String>, Vec<String>) {
-    let mut root = project.directory.clone();
+fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<String>) {
+    let mut root = project.args.directory.clone();
     for part in DIRECTORY {
         root.push(part);
         if foreign(project, &root).is_some() {
