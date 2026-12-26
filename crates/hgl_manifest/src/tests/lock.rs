@@ -384,6 +384,30 @@ fn a_truncated_lock_is_out_of_step() {
 }
 
 #[test]
+fn a_shared_requirement_is_checked_once_before_orphans() {
+    // LIB-3, LIB-9, LIB-10: the higher test release still serves both tables.
+    let project =
+        manifest("[dependencies]\nstd = \"2026.12.1\"\n[test-dependencies]\nstd = \"2026.12.2\"\n");
+    let mut lock = lock_of(&project);
+    assert_eq!(step(&lock, &project), Ok(()));
+    assert!(!lock.libraries[0].test);
+    let Source::Release { release: held, .. } = &mut lock.libraries[0].source else {
+        panic!("expected a release");
+    };
+    *held = release("2026.12.1");
+    assert_eq!(
+        step(&lock, &project),
+        Err(OutOfStep::Library { name: "std".into() })
+    );
+    // Renaming the row makes it an orphan and leaves std missing.
+    lock.libraries[0].name = "extra".into();
+    assert_eq!(
+        step(&lock, &project),
+        Err(OutOfStep::NoLibrary { name: "std".into() })
+    );
+}
+
+#[test]
 fn an_in_memory_lock_must_have_only_one_row_per_library() {
     // LIB-10: even identical rows count twice, in either order.
     let project = manifest("[dependencies]\nstd = \"2026.12.1\"\n");

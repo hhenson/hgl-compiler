@@ -458,19 +458,19 @@ pub fn check_in_step(
             return Err(OutOfStep::Entry { table, name });
         }
     }
-    for (name, wanted) in project.requirements() {
-        let Some(row) = lock.libraries.iter().find(|row| row.name == name) else {
-            return Err(OutOfStep::NoLibrary { name });
+    let requirements = project.requirements();
+    for (name, wanted) in &requirements {
+        let Some(row) = lock.libraries.iter().find(|row| &row.name == name) else {
+            return Err(OutOfStep::NoLibrary { name: name.clone() });
         };
-        if row.test != wanted.test_only || !resolves_to(&name, &wanted.requirement, &row.source) {
-            return Err(OutOfStep::Library { name });
+        if row.test != wanted.test_only || !resolves_to(name, &wanted.requirement, &row.source) {
+            return Err(OutOfStep::Library { name: name.clone() });
         }
     }
-    let wanted = project.requirements();
     if let Some(row) = lock
         .libraries
         .iter()
-        .find(|row| !wanted.contains_key(&row.name))
+        .find(|row| !requirements.contains_key(&row.name))
     {
         return Err(OutOfStep::Orphan {
             name: row.name.clone(),
@@ -478,7 +478,7 @@ pub fn check_in_step(
     }
     // LIB-10: with missing and orphan rows ruled out, only a duplicate
     // can leave extra rows. A lock built in memory can bypass the reader.
-    if lock.libraries.len() > wanted.len() {
+    if lock.libraries.len() > requirements.len() {
         let mut seen = BTreeSet::new();
         for row in &lock.libraries {
             if !seen.insert(&row.name) {
@@ -492,12 +492,15 @@ pub fn check_in_step(
         let Source::Path { dependencies, .. } = &library.source else {
             continue;
         };
-        let name = library.name.clone();
-        let Some(manifest) = paths.get(&name) else {
-            return Err(OutOfStep::PathManifestMissing { name });
+        let Some(manifest) = paths.get(&library.name) else {
+            return Err(OutOfStep::PathManifestMissing {
+                name: library.name.clone(),
+            });
         };
         if *dependencies != manifest.dependencies {
-            return Err(OutOfStep::PathDependencies { name });
+            return Err(OutOfStep::PathDependencies {
+                name: library.name.clone(),
+            });
         }
     }
     Ok(())
