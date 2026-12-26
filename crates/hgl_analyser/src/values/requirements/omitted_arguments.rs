@@ -276,11 +276,6 @@ impl Typer<'_> {
             held,
             typer: Some(self),
         };
-        // Only fitted inputs can rule out a later source of a default.
-        let fitted = quantifiers::Witnesses {
-            packs: known,
-            ..search
-        };
         search.settle(&condition, found, &close, &|term, state| {
             let Some(callee) = *target else { return false };
             let holds = |trial: &[Option<Argument>]| {
@@ -289,7 +284,7 @@ impl Typer<'_> {
             match holds(state) {
                 Some(verdict) => !verdict,
                 None => self
-                    .trial_defaults(&fitted, state, &close)
+                    .trial_defaults(declaration, generics, held, state, &close)
                     .is_some_and(|trial| holds(&trial) == Some(false)),
             }
         })
@@ -301,13 +296,13 @@ impl Typer<'_> {
     /// with the caller, after the witnesses agree.
     fn trial_defaults(
         &self,
-        fitted: &quantifiers::Witnesses<'_, '_>,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        held: &[Location],
         state: &[Option<Argument>],
         close: &dyn Fn(&mut [Option<Argument>]),
     ) -> Option<Vec<Option<Argument>>> {
         let program = self.env.program;
-        let declaration = fitted.declaration;
-        let generics = fitted.generics;
         let any = quantifiers::positive_anys(program, declaration);
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         let mut trial = state.to_vec();
@@ -319,7 +314,7 @@ impl Typer<'_> {
                 let GenericKind::Value(ty) = &generic.kind else {
                     return None;
                 };
-                if fitted.held.contains(&generic.at) {
+                if held.contains(&generic.at) {
                     return None;
                 }
                 let default =
@@ -327,7 +322,7 @@ impl Typer<'_> {
                 // A pending view can still bind this slot before a default.
                 if any
                     .iter()
-                    .any(|term| self.witness_can_supply_value(term, fitted, found, index))
+                    .any(|term| self.witness_can_supply_value(term, generics, index))
                 {
                     return None;
                 }
@@ -355,11 +350,9 @@ impl Typer<'_> {
     fn witness_can_supply_value(
         &self,
         term: &SourceUse,
-        fitted: &quantifiers::Witnesses<'_, '_>,
-        found: &[Option<Argument>],
+        generics: &[GenericParameter],
         index: usize,
     ) -> bool {
-        let generics = fitted.generics;
         let Some(body) = term.iteration_body().map(|body| body.condition_term()) else {
             return false;
         };
@@ -375,13 +368,10 @@ impl Typer<'_> {
         };
         if body.predicate() == Some(Predicate::Membership) {
             return quantifiers::every_alternative_names(program, &right, at)
-                && right
-                    .parts()
-                    .any(|part| pattern(&part) && fitted.pair_may_meet(term, &left, &part, found));
+                && right.parts().any(|part| pattern(&part));
         }
         let supplies = |lhs: &SourceUse, rhs: &SourceUse| {
-            (self.value_parameter_slot(generics, lhs) == Some(index)
-                || (pattern(lhs) && fitted.pair_may_meet(term, lhs, rhs, found)))
+            (self.value_parameter_slot(generics, lhs) == Some(index) || pattern(lhs))
                 && self.value_parameter_slot(generics, rhs) != Some(index)
                 && !rhs.generic_reads(program).any(|read| read == at)
         };

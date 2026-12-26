@@ -383,9 +383,9 @@ fn infer_each(
     element
 }
 
-/// GEN-2d, GEN-3c: [`infer_value`] binds a parameter directly or
-/// inside a list or tuple. An expression such as N * 2 only reads N.
-pub(super) fn binds_value(constant: &Constant, at: Location) -> bool {
+/// GEN-3c: a position where [`infer_value`] can bind a value.
+/// Neither a pack lookup nor `strip_null` supplies its input.
+pub(super) fn value_position(ty: &Type, at: Location) -> bool {
     fn binds(value: &ConstantValue, at: Location) -> bool {
         match value {
             ConstantValue::Parameter { at: slot, .. } => *slot == at,
@@ -395,14 +395,11 @@ pub(super) fn binds_value(constant: &Constant, at: Location) -> bool {
             _ => false,
         }
     }
-    binds(&constant.value, at)
-}
-
-/// GEN-3c: neither a pack lookup nor `strip_null` supplies its input.
-pub(super) fn value_position(ty: &Type, at: Location) -> bool {
-    ty.any_part_within(&|_| false, &|constant| binds_value(constant, at), &|part| {
-        !matches!(part, Type::PackMember { .. } | Type::StripNull(_))
-    })
+    ty.any_part_within(
+        &|_| false,
+        &|constant| binds(&constant.value, at),
+        &|part| !matches!(part, Type::PackMember { .. } | Type::StripNull(_)),
+    )
 }
 
 /// [`infer_constant`], for the value `pattern` is, at any depth inside a
