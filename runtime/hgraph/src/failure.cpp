@@ -42,6 +42,9 @@ Failure::Failure(hglrt::error failure, std::source_location where)
     count_failure(error().context.has_value());
     if (auto* run = detail::CaptureRun::active) {
         run->where = where;
+        if (run->failed.hook && !run->first_hook) {
+            run->first_hook.emplace(*this);
+        }
     }
 }
 

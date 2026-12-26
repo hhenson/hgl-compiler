@@ -518,6 +518,15 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
                 rethrow_as_construction(failure, construction->node, construction->evaluation_time,
                                         true);
             }
+            // ERR-8, ERR-17: a failed switch start can bypass the error
+            // stream entirely. Preserve the SDK's node, phase and time
+            // while restoring the HGL location lost in that conversion.
+            if (captures.first_hook && !raised_at(escaped)) {
+                auto carried = carried_error(escaped);
+                if (carried && *carried == captures.first_hook->error()) {
+                    std::throw_with_nested(Failure{std::move(*carried), captures.first_hook->where()});
+                }
+            }
         } catch (...) {
         }
         std::rethrow_exception(failure);

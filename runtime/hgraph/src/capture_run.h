@@ -2,6 +2,8 @@
 // hgraph unwinds a nested graph or attaches a propagated error's context.
 #pragma once
 
+#include <hglrt/failure.h>
+
 #include <hgraph/runtime/graph.h>
 #include <hgraph/runtime/lifecycle_observer.h>
 #include <hgraph/types/generated.h>
@@ -9,6 +11,7 @@
 #include <cstddef>
 #include <exception>
 #include <map>
+#include <optional>
 #include <source_location>
 #include <utility>
 #include <vector>
@@ -28,6 +31,9 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     Operation current;
     Operation failed;
     std::source_location where;
+    // ERR-17: a restart can leave the executor directly as a canonical
+    // error. A later failure during cleanup must not replace its site.
+    std::optional<Failure> first_hook;
     // The SDK error stream cannot carry the HGL exception chain. A hook
     // or deferred construction failure escapes every surrounding boundary.
     std::exception_ptr escaping;

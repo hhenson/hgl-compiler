@@ -72,6 +72,24 @@ impl Hints {
         self.count
     }
 
+    /// CTRL-2, TIME-11. A fresh start can arm a timer for the first time.
+    /// Each start hook and each first evaluation can push a hint. Moving
+    /// a wake earlier leaves the old hint queued until its time comes first.
+    pub(crate) fn reserve_for_flip(&mut self, nodes: usize, starts: usize, frames: usize) {
+        let hints = (nodes + starts) * frames;
+        // The free list already covers any unused entries. Each reserve
+        // takes an additional count relative to its container's length.
+        self.entries
+            .reserve(hints.saturating_sub(self.entries.len()));
+        self.times.reserve(hints.saturating_sub(self.times.len()));
+        // Removing deadlines one by one can leave deleted buckets. Draining
+        // the empty index restores their capacity before reserve can grow it.
+        if self.lists.is_empty() && self.lists.capacity() < hints {
+            drop(self.lists.drain());
+        }
+        self.lists.reserve(hints.saturating_sub(self.lists.len()));
+    }
+
     /// The first entry of `at`, if that time has a hint.
     fn list(&mut self, at: Time) -> Option<u32> {
         if let Some((time, first)) = self.last

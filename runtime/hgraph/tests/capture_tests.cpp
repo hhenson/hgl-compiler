@@ -299,6 +299,9 @@ void check_hook_escape(const Dense<i64>& values) {
         const auto escaped = hglrt::carried_error(failure);
         REQUIRE(escaped.has_value());
         CHECK(escaped->code == "numeric.division_by_zero");
+        const auto site = hglrt::raised_at(failure);
+        REQUIRE(site.has_value());
+        CHECK(site->line() == 17);
         CHECK(hglrt::describe(failure).find("raised at audit/hooks.hgl:17") != std::string::npos);
     }
     CHECK(errors.empty());
@@ -341,8 +344,9 @@ struct CapturedRestart {
     }
 };
 
-TEST_CASE("a restart failure escapes the enclosing capture (ERR-8)") {
-    check_hook_escape<NestedCapture<CapturedRestart>>({-1, 2});
+TEST_CASE("a restart failure keeps its raise site across captures (ERR-8, ERR-17)") {
+    SUBCASE("direct restart") { check_hook_escape<CapturedRestart>({-1, 2}); }
+    SUBCASE("inside an enclosing capture") { check_hook_escape<NestedCapture<CapturedRestart>>({-1, 2}); }
 }
 
 using Book = hglrt::dict<hglrt::str, i64>;

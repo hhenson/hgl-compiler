@@ -58,8 +58,9 @@ impl Activity {
         self.active & bit(input) != 0
     }
 
-    /// Whether an active input woke this evaluation, by a tick or by a loss. It is
-    /// settled before the body, whatever that switches.
+    /// Whether an active input woke this evaluation, by a tick or by a loss.
+    /// This counts only the current walk, even when an earlier walk at the
+    /// same time left an input modified. The body cannot change this answer.
     ///
     /// The handlers of the inputs run only then (TIME-3), and an alarm that is due is
     /// `scheduled()` only where this is false (TIME-11).

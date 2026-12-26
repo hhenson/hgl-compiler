@@ -62,7 +62,7 @@ impl Demo {
     }
 }
 
-/// The test is not run, and says why and where; the rejection case is checked
+/// TST-4: the test is not run and says why and where; the rejection case is checked
 /// as on any target. Cargo is not looked for and nothing is written but the
 /// record.
 #[test]
@@ -84,7 +84,7 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         format!(
             "passed   rejection   {source}:4 const fn wrong\n\
              not run  executable  demo.one::holds\n    \
-             {source}:6:5: the hgl-rust target does not write an `assert` statement in a test yet\n\
+             {source}:6:5: the hgl-rust target does not write an `assert` of an ordinary value yet\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n",
             source = demo.source
