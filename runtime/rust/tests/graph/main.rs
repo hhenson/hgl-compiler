@@ -9,6 +9,7 @@ mod activity;
 #[macro_use]
 #[expect(dead_code, reason = "the counts and the bench have the rest")]
 mod common;
+mod branches;
 mod drivers;
 mod ending;
 mod given;

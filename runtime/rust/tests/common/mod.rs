@@ -30,6 +30,7 @@ pub mod waiting;
 pub mod waits;
 pub mod activity;
 pub mod activity_model;
+pub mod branches;
 pub mod waits_model;
 
 /// When every run starts. A source gives its first value 1 us later.

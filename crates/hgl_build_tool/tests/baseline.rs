@@ -23,7 +23,7 @@ use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
 use common::sources::{Changes, Counter, checked};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
-use common::{Program, activity, every, given, waits};
+use common::{Program, activity, branches, every, given, waits};
 use hgl_engine::{
     Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Next, NodeDesc, Out,
     Piece, Plan, Run, RunConfig, Stored, Time, Wire, Wiring, stored,
@@ -44,14 +44,47 @@ type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
 
 /// The modules, with their tests.
-const MODULES: [(&str, &[Case]); 7] = [
+const MODULES: [(&str, &[Case]); 8] = [
     ("activity", ACTIVITY),
+    ("branches", BRANCHES),
     ("children", CHILDREN),
     ("given", GIVEN),
     ("keyed", KEYED),
     ("scalar", SCALAR),
     ("timed", TIMED),
     ("waits", WAITS),
+];
+
+/// CTRL-2, CTRL-3, CTRL-6, CTRL-13, FN-3. Fixed scalar alternatives.
+const BRANCHES: &[Case] = &[
+    (
+        "shared_bid",
+        |w| no_input(w, |w| branches::shared(w, false)),
+        None,
+    ),
+    (
+        "shared_repeat",
+        |w| no_input(w, |w| branches::shared(w, true)),
+        None,
+    ),
+    ("same_price", |w| waited(w, branches::price, "7"), None),
+    (
+        "exclusive_end",
+        |w| waited(w, branches::price, "7 _ 9"),
+        None,
+    ),
+    ("new_price", |w| waited(w, branches::price, "8"), None),
+    ("no_else", |w| no_input(w, branches::gated), None),
+    ("three_cases", |w| no_input(w, branches::choose), None),
+    ("counter", |w| no_input(w, branches::counter), None),
+    ("cancelled", |w| no_input(w, branches::cancelled), None),
+    (
+        "switch_in_map",
+        |w| waited_by_key(w, branches::in_map, NUMBERS),
+        None,
+    ),
+    ("map_in_branch", |w| no_input(w, branches::in_branch), None),
+    ("sink", branches::sink, DIVISION),
 ];
 
 /// The tests of `activity.hgl`.
@@ -832,7 +865,7 @@ fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 92);
+    assert_eq!(ran, 104);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"

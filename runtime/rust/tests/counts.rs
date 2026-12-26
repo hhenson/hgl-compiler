@@ -28,6 +28,10 @@ mod common;
 mod activity;
 
 #[forbid(unsafe_code)]
+#[path = "counts/branches.rs"]
+mod branches;
+
+#[forbid(unsafe_code)]
 #[path = "counts/given.rs"]
 mod given;
 
