@@ -556,6 +556,8 @@ name = "hgl_net"
 version = "2026.12.15"
 dependencies = [
  "hgl_alloc_count",
+ "proc-macro2",
+ "syn",
 ]
 
 [[package]]

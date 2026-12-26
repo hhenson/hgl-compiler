@@ -9,6 +9,9 @@ repository.workspace = true
 
 [dev-dependencies]
 hgl_alloc_count = { path = "../alloc_count" }
+# `tests/layers.rs` reads the sources with these.
+proc-macro2.workspace = true
+syn.workspace = true
 
 [lints]
 workspace = true
