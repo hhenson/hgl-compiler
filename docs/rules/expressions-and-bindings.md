@@ -26,6 +26,7 @@ analyser: partial
 lowering: partial
 
 - Graph wiring holds arguments that act or can fail in evaluation order, written arguments before defaults; it names each temporary before its use and holds earlier arguments across a later rebinding, named calls included (`hgl_lower::wire`, #1656).
+- Hook operands use the call ordering rule, including checked reads. Changes include blocks with statements and calls that can assign a place through a `var` argument (FN-15, #3556). Calls themselves remain typed.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -107,6 +108,11 @@ analyser: partial
 - Left: A required-constant call to a `const fn` can pass checking without its
   failure being reported (UNIT-13, ERR-9).
 
+lowering: partial
+
+- Records integer literal widening in hook values as `Convert` (#3556).
+- Left: conversions inside still-typed calls and constructions.
+
 ## EXPR-6
 
 analyser: partial
@@ -121,6 +127,7 @@ analyser: partial
 
 lowering: partial
 
+- Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
 - Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`). A temporal `if` supplies separate branches.
 - Left: that composed guard.
 
