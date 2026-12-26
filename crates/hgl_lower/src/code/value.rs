@@ -1,0 +1,461 @@
+//! Ordinary expressions in concrete bodies. A typed container can lower
+//! one value here, using the same decisions as a written hook (#3556).
+
+use super::{Block, Lower, Reads};
+use crate::copies::{call_assigns, changes_in};
+use crate::graphs::{plain, returning};
+use hgl_analyser::hir::{
+    BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
+    UnaryOperator, Value as Literal,
+};
+use hgl_analyser::{Program, Type};
+use hgl_diagnostics::Location;
+
+/// A value and its conservative effects, including conditional operands (EXPR-2).
+#[derive(Debug, Clone)]
+pub struct Value {
+    /// Where this operation can fail (ERR-17.3).
+    pub at: Location,
+    /// The concrete type before fitting the value to its place.
+    pub ty: Type,
+    /// Evaluation may fail, including contextual reads.
+    pub fails: bool,
+    /// Evaluation may run statements or assign a place through a call.
+    pub changes: bool,
+    /// Every path gives null (TYPE-14).
+    pub null_only: bool,
+    /// The operation and its operands.
+    pub kind: ValueKind,
+}
+
+/// An ordinary expression. Only unmoved forms retain a typed subtree.
+#[derive(Debug, Clone)]
+pub enum ValueKind {
+    /// LEX-7 to LEX-12, TYPE-7, UNIT-13.
+    Literal(Constant),
+    /// A whole local, including an input or out (TIME-1, TIME-7).
+    Read(LocalId),
+    /// ERR-12. Read the payload of a local proved present.
+    Proved(LocalId),
+    /// TIME-9, END-7. None names all inputs, Some keeps written order.
+    Ask(EndpointOperation, Option<Vec<LocalId>>),
+    /// EXPR-5, NUM-1. Widen to the type of this value.
+    Convert(Box<Value>),
+    /// ERR-15. A failed result gives null.
+    OrNull(Box<Value>),
+    /// ERR-5, ERR-12, ERR-15. Read a payload at this site.
+    Take(Taken, Box<Value>),
+    /// ERR-12. The operand tested against null and whether equality was asked.
+    TestNull(Box<Value>, bool, Tested),
+    /// EXPR-6. Boolean negation.
+    Not(Box<Value>),
+    /// EXPR-6. Evaluate the right only if the left holds.
+    And(Box<Value>, Box<Value>),
+    /// EXPR-6. Evaluate the right only if the left does not hold.
+    Or(Box<Value>, Box<Value>),
+    /// CTRL-10. Only the selected branch runs. An absent else gives null.
+    If(Box<Selection>, Flow),
+    /// CTRL-5. Statements and the value they precede.
+    Do(Block, Option<Box<Value>>, Flow),
+    /// A call, construction, path or another form awaiting its slice.
+    Typed(Box<Expr>),
+}
+
+impl Value {
+    /// A local named directly, before or after refinement (ERR-12).
+    pub fn local(&self) -> Option<LocalId> {
+        match self.kind {
+            ValueKind::Read(id) | ValueKind::Proved(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// CTRL-10. Each branch supplies a value without an implicit else.
+    pub fn complete(&self) -> bool {
+        match &self.kind {
+            ValueKind::If(arms, _) => {
+                arms.then.complete() && arms.otherwise.as_ref().is_some_and(Self::complete)
+            }
+            ValueKind::Do(_, tail, _) => tail.as_deref().is_some_and(Self::complete),
+            _ => true,
+        }
+    }
+
+    /// Visit the possible results of a whole publication, skipping
+    /// conditions and preceding statements (TIME-7).
+    pub fn any_result(&self, test: &mut impl FnMut(&Self) -> bool) -> bool {
+        match &self.kind {
+            ValueKind::If(arms, _) => {
+                arms.then.any_result(test)
+                    || arms
+                        .otherwise
+                        .as_ref()
+                        .is_some_and(|arm| arm.any_result(test))
+            }
+            ValueKind::Do(_, tail, _) => tail.as_ref().is_some_and(|tail| tail.any_result(test)),
+            _ => test(self),
+        }
+    }
+}
+
+/// ERR-12. A test always sees a binding as declared, before refinement.
+pub(crate) fn tested_as(
+    local: Option<LocalId>,
+    ty: &Type,
+    null: bool,
+    nullable: impl Fn(LocalId) -> bool,
+) -> Tested {
+    if null {
+        Tested::Null
+    } else if let Some(id) = local
+        && nullable(id)
+    {
+        Tested::Binding(id)
+    } else if matches!(ty, Type::Nullable(_)) {
+        Tested::Optional
+    } else {
+        Tested::Present
+    }
+}
+
+/// The three sources of a literal value.
+#[derive(Debug, Clone)]
+pub enum Constant {
+    /// The decoded literal.
+    Written(Literal),
+    /// UNIT-13. The module and declaration, evaluated on first use.
+    Named(usize, usize),
+    /// TYPE-7. The module, enum and member.
+    Member(usize, usize, usize),
+}
+
+impl Constant {
+    /// UNIT-13, LEX-12. Is the named initializer itself a literal
+    /// requiring no run-time check?
+    pub fn simple_initializer(program: &Program, module: usize, declaration: usize) -> bool {
+        program.modules[module]
+            .constants
+            .get(declaration)
+            .and_then(Option::as_ref)
+            .is_some_and(|constant| {
+                matches!(constant.value.kind, ExprKind::Literal(_))
+                    && !crate::calls::may_fail(&constant.value)
+            })
+    }
+}
+
+/// What a comparison with null tests (ERR-12, TYPE-14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tested {
+    /// Both sides are literal null.
+    Null,
+    /// Test a binding as declared, even after narrowing.
+    Binding(LocalId),
+    /// Test a computed optional.
+    Optional,
+    /// Evaluate for effects, then report present.
+    Present,
+}
+
+/// How to take a payload (ERR-3, ERR-5, ERR-12).
+#[derive(Debug, Clone, Copy)]
+pub enum Taken {
+    /// Check a nullable. The enclosing body handles a null failure.
+    Nullable,
+    /// Read a child proved present (ERR-12, ERR-14).
+    PresentChild,
+    /// Check a result. The enclosing body handles its error.
+    Result,
+    /// The success payload of a proved result.
+    Success,
+    /// The error payload of a proved result.
+    Error,
+}
+
+/// ERR-5, ERR-12. Propagation in a still-typed owner. Only a value
+/// function can return an error. Its E can admit a result failure
+/// without admitting the built-in error of a null read.
+#[derive(Default, Clone, Copy)]
+pub struct Propagation {
+    /// A checked result can return from this body.
+    pub result: bool,
+    /// A null read can return from this body.
+    pub nullable: bool,
+}
+
+impl Propagation {
+    /// Collect the owner's propagation needs once, outside its closed values.
+    pub fn of(statements: &[Stmt]) -> Self {
+        let mut owner = Self::default();
+        hgl_analyser::hir::walk_statements(statements, &mut |expr| owner.observe(expr));
+        owner
+    }
+
+    /// Include a typed guard under the same error handler as its body.
+    pub fn observe(&mut self, expr: &Expr) {
+        match expr.kind {
+            ExprKind::Raised {
+                raise: Raise::Return,
+                ..
+            } => self.result = true,
+            ExprKind::NullRead {
+                raise: Raise::Return,
+                ..
+            } => self.nullable = true,
+            _ => {}
+        }
+    }
+}
+
+/// A choice used as a value (CTRL-10).
+#[derive(Debug, Clone)]
+pub struct Selection {
+    /// Evaluated once before either branch.
+    pub cond: Value,
+    /// The true arm.
+    pub then: Value,
+    /// The false arm, including a direct else-if.
+    pub otherwise: Option<Value>,
+}
+
+/// Control flow through a value (CTRL-10, EXPR-2).
+#[derive(Debug, Clone, Copy)]
+pub enum Flow {
+    /// Each arm is an expression alone.
+    Plain,
+    /// The arms run statements and give values.
+    Statements,
+    /// A path returns from the enclosing body. The flag records whether
+    /// evaluation can change a binding or endpoint outside this value.
+    Returning(bool),
+}
+
+/// The context of an expression in a concrete body.
+pub struct Values<'a> {
+    /// Declarations for mutation analysis.
+    pub program: &'a Program,
+    /// Bindings in this body.
+    pub locals: &'a [Local],
+    /// Reader-specific checks (ERR-15).
+    pub reads: &'a dyn Reads,
+    /// TIME-3. The enclosing handler selects modified([]).
+    pub selected_empty: bool,
+}
+
+impl Lower<'_> {
+    pub(crate) fn values(&self) -> Values<'_> {
+        Values {
+            program: self.program,
+            locals: &self.body.locals,
+            reads: self,
+            selected_empty: self.selected_empty,
+        }
+    }
+}
+
+impl Values<'_> {
+    /// Lower a value, retaining one typed leaf where lowering stops.
+    pub fn value(&self, expr: &Expr) -> Value {
+        self.lower(expr)
+            .unwrap_or_else(|| self.finish(expr, ValueKind::Typed(Box::new(expr.clone()))))
+    }
+
+    fn finish(&self, expr: &Expr, kind: ValueKind) -> Value {
+        use ValueKind as K;
+        // EXPR-2, FN-15. Only a typed leaf needs a walk for mutations.
+        let changes = match &kind {
+            K::Typed(_) => {
+                let mut assigns = false;
+                expr.walk(&mut |part| {
+                    assigns |= call_assigns(self.program, self.locals, part, |_| true);
+                });
+                assigns || crate::calls::changes(expr)
+            }
+            K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => false,
+            K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {
+                of.changes
+            }
+            K::And(a, b) | K::Or(a, b) => a.changes || b.changes,
+            K::If(arms, _) => {
+                arms.cond.changes
+                    || arms.then.changes
+                    || arms.otherwise.as_ref().is_some_and(|v| v.changes)
+            }
+            K::Do(block, tail, _) => {
+                !block.statements.is_empty() || tail.as_ref().is_some_and(|v| v.changes)
+            }
+        };
+        Value {
+            at: expr.at,
+            null_only: null_only(expr),
+            ty: expr.ty.clone(),
+            fails: self.reads.may_fail_here(expr),
+            changes,
+            kind,
+        }
+    }
+
+    fn flow(&self, expr: &Expr, simple: bool) -> Flow {
+        if returning(Some(expr)) {
+            Flow::Returning(assigns_outside(self.program, self.locals, expr))
+        } else if simple {
+            Flow::Plain
+        } else {
+            Flow::Statements
+        }
+    }
+
+    /// Lower a recognised root. Typed callers can borrow an unmoved
+    /// root in place, without copying its entire subtree.
+    pub fn lower(&self, expr: &Expr) -> Option<Value> {
+        use ValueKind as K;
+        let part = |expr: &Expr| Box::new(self.value(expr));
+        let kind = match &expr.kind {
+            ExprKind::Literal(value) => K::Literal(Constant::Written(value.clone())),
+            ExprKind::Constant {
+                module,
+                declaration,
+            } => K::Literal(Constant::Named(*module, *declaration)),
+            ExprKind::EnumMember {
+                module,
+                declaration,
+                member,
+            } => K::Literal(Constant::Member(*module, *declaration, *member)),
+            ExprKind::Local(local) => K::Read(*local),
+            ExprKind::Narrowed(local) => K::Proved(*local),
+            ExprKind::Endpoint { operation, inputs } if question(*operation) => {
+                if self.selected_empty
+                    && *operation == EndpointOperation::Modified
+                    && inputs.as_ref().is_some_and(Vec::is_empty)
+                {
+                    K::Literal(Constant::Written(Literal::Bool(true)))
+                } else {
+                    K::Ask(*operation, inputs.clone())
+                }
+            }
+            ExprKind::Widen(value) => K::Convert(part(value)),
+            ExprKind::OrNull { result, .. } => K::OrNull(part(result)),
+            ExprKind::Raised { result, .. } => K::Take(Taken::Result, part(result)),
+            ExprKind::NullRead { value, .. } => K::Take(Taken::Nullable, part(value)),
+            ExprKind::PresentChild(value) => K::Take(Taken::PresentChild, part(value)),
+            ExprKind::Payload { result, success } => K::Take(
+                if *success {
+                    Taken::Success
+                } else {
+                    Taken::Error
+                },
+                part(result),
+            ),
+            ExprKind::Unary {
+                operator: UnaryOperator::Not,
+                operand,
+            } => K::Not(part(operand)),
+            ExprKind::Binary {
+                operator,
+                left,
+                right,
+                ..
+            } => match operator {
+                BinaryOperator::And => K::And(part(left), part(right)),
+                BinaryOperator::Or => K::Or(part(left), part(right)),
+                BinaryOperator::Equal | BinaryOperator::NotEqual => {
+                    let equal = *operator == BinaryOperator::Equal;
+                    let tested = if is_null(left) {
+                        right
+                    } else if is_null(right) {
+                        left
+                    } else {
+                        return None;
+                    };
+                    let test = tested_as(tested.local_read(), &tested.ty, is_null(tested), |id| {
+                        matches!(self.locals[id].ty, Type::Nullable(_))
+                    });
+                    K::TestNull(part(tested), equal, test)
+                }
+                _ => return None,
+            },
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } => K::If(
+                Box::new(Selection {
+                    cond: self.value(condition),
+                    then: self.value(then),
+                    otherwise: otherwise.as_deref().map(|arm| self.value(arm)),
+                }),
+                self.flow(expr, plain(then) && otherwise.as_deref().is_none_or(plain)),
+            ),
+            ExprKind::Block { statements, value } => {
+                let block = self.reads.value_block(statements, self.locals);
+                K::Do(
+                    block,
+                    value.as_deref().map(part),
+                    self.flow(expr, statements.is_empty()),
+                )
+            }
+            _ => return None,
+        };
+        Some(self.finish(expr, kind))
+    }
+}
+
+/// The endpoint operations which only ask a question (TIME-9, END-7).
+pub fn question(operation: EndpointOperation) -> bool {
+    matches!(
+        operation,
+        EndpointOperation::Valid
+            | EndpointOperation::AllValid
+            | EndpointOperation::Modified
+            | EndpointOperation::LastModified
+            | EndpointOperation::IsActive
+    )
+}
+
+fn is_null(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Literal(Literal::Null))
+}
+
+/// CTRL-10, TYPE-14. Every possible value of this expression is null.
+pub fn null_only(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block {
+            value: Some(tail), ..
+        } => null_only(tail),
+        ExprKind::If {
+            then, otherwise, ..
+        } => null_only(then) && otherwise.as_deref().is_none_or(null_only),
+        _ => is_null(value),
+    }
+}
+
+/// True where evaluating `value` assigns a place bound outside it (EXPR-3,
+/// FN-15), or changes an endpoint (END-4, END-5), which something evaluated
+/// before it may have read.
+fn assigns_outside(program: &hgl_analyser::Program, locals: &[Local], value: &Expr) -> bool {
+    let mut inside = Vec::new();
+    let mut endpoint = false;
+    value.walk_nodes(&mut |node| match node {
+        Node::Statement(Stmt::Declare { local, .. }) => inside.push(*local),
+        Node::Expression(Expr {
+            kind:
+                ExprKind::Endpoint { operation, .. }
+                | ExprKind::PackedEndpoint { operation, .. }
+                | ExprKind::ChildEndpoint { operation, .. },
+            ..
+        }) => {
+            endpoint |= matches!(
+                operation,
+                EndpointOperation::Activate
+                    | EndpointOperation::Passivate
+                    | EndpointOperation::Invalidate
+            );
+        }
+        _ => {}
+    });
+    endpoint
+        || (0..locals.len())
+            .filter(|local| !inside.contains(local))
+            .any(|local| changes_in(program, locals, value, local))
+}
