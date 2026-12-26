@@ -1,0 +1,10 @@
+module m.two # main file
+
+test first {
+    assert eval keep(x: [1]) == [1]
+    assert apply(fn(x) => x + 1, 1) == 2
+}
+
+const fn keep(x: i64) -> i64 => x
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+# eval-run: compiler, 1 test: equal offsets across parts must give distinct C++ names

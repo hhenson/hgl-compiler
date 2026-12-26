@@ -17,19 +17,25 @@ error make_error(std::string message, std::optional<std::string> code) {
 
 namespace {
 thread_local std::uint64_t raised = 0;
+thread_local bool propagated_origin = false;
 } // namespace
 
 std::uint64_t failures_raised() noexcept {
     return raised;
 }
 
-void count_failure() noexcept {
+void count_failure(bool propagated) noexcept {
     ++raised;
+    propagated_origin = propagated;
+}
+
+bool propagated_failure() noexcept {
+    return propagated_origin;
 }
 
 Failure::Failure(hglrt::error failure, std::source_location where)
     : hgraph::ExecutionFailure(std::move(failure)), where_(where) {
-    count_failure();
+    count_failure(error().context.has_value());
 }
 
 void fail(std::string_view code, std::string message, std::source_location where) {

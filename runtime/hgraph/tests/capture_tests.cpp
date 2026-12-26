@@ -172,6 +172,7 @@ TEST_CASE("a capture of a call with no result is its error alone, with where it 
     CHECK(errors[0].context->evaluation_time == start + 1us);
     REQUIRE(errors[1].context.has_value());
     CHECK(errors[1].context->evaluation_time == start + 3us);
+    CHECK(errors[1].context->node == errors[0].context->node);
 }
 
 /// `fn fail_at_start(value: i64) -> i64 { start { fail } when { return value } }`.

@@ -10,6 +10,8 @@
 #include <hgraph/types/metadata/type_registry.h>
 
 #include <array>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -22,6 +24,39 @@ struct Attempt {
     hgraph::GraphValue* part = nullptr;
     i64 key = 0;
     bool ended = false;
+
+    // ERR-4, RUN-4: the SDK identifies a node in a particular activation.
+    // A new activation of the same wiring still reports the original node.
+    // Keep the first identity by wiring slot, scoped to this capture.
+    std::map<std::size_t, std::string> origins;
+    std::optional<error> replacement;
+
+    void remember_origin(const hgraph::GraphView& graph, const error& failure, hgraph::DateTime now) {
+        replacement.reset();
+        if (propagated_failure() || !failure.context || failure.context->evaluation_time != now) {
+            return;
+        }
+        const auto& identity = failure.context->node;
+        const auto name = std::string_view{identity}.substr(0, identity.find('@'));
+        std::optional<std::size_t> slot;
+        for (std::size_t i = 0; i < graph.node_count(); ++i) {
+            const auto* schema = graph.node_at(i).schema();
+            if (schema && schema->display_name && name == schema->display_name) {
+                if (slot) {
+                    // Two calls of one function need distinct identities.
+                    return;
+                }
+                slot = i;
+            }
+        }
+        if (slot) {
+            const auto& first = origins.try_emplace(*slot, identity).first->second;
+            if (first != identity) {
+                replacement = failure;
+                replacement->context->node = first;
+            }
+        }
+    }
 
     static Attempt& of(const hgraph::NodeView& selector) {
         return *static_cast<Attempt*>(selector.runtime_cache());
@@ -58,6 +93,18 @@ constexpr const char* result_name = "hgl.capture_result";
 struct CaptureResult {
     bool following = false;
 
+    static void publish_error(const hgraph::TSOutputView& output, const hgraph::TSInputView& source,
+                              const hgraph::TSInputView& key, hgraph::DateTime now) {
+        auto& attempt = Attempt::of(key.bound_output().owner_node());
+        if (attempt.replacement) {
+            const hgraph::Value value{*attempt.replacement};
+            static_cast<void>(output.begin_mutation(now).copy_value_from(value.view()));
+            attempt.replacement.reset();
+        } else {
+            hgraph::forward_delta(output, source);
+        }
+    }
+
     static void evaluate(const hgraph::NodeView& node, hgraph::DateTime now) {
         auto& state = *static_cast<CaptureResult*>(node.runtime_cache());
         const auto inputs = node.input(now);
@@ -65,14 +112,14 @@ struct CaptureResult {
         const auto output = node.output(now);
         if (output.schema()->kind == hgraph::TSTypeKind::TS) {
             if (source.valid() && source.modified()) {
-                hgraph::forward_delta(output, source);
+                publish_error(output, source, inputs.indexed_child_at(1), now);
             }
             return;
         }
         const auto failure = source.indexed_child_at(1);
         const bool failed = failure.valid() && failure.modified();
         if (failed) {
-            hgraph::forward_delta(output.indexed_child_at(1), failure);
+            publish_error(output.indexed_child_at(1), failure, inputs.indexed_child_at(1), now);
         }
         if (inputs.indexed_child_at(1).modified()) {
             state.following = false;
@@ -126,6 +173,7 @@ void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::
     auto& attempt = Attempt::of(selector);
     if (auto* part = std::exchange(attempt.part, nullptr)) {
         attempt.ended = true;
+        attempt.remember_origin(part->view(), checked_value(failure), now);
         // The SDK has finished evaluating this child. Stop outside the
         // catch so teardown failures escape and completed writes survive.
         part->view().stop();

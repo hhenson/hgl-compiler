@@ -800,10 +800,12 @@ template <class Req>
 struct Send {
     static constexpr auto name = "hgl.service.send";
 
-    static void eval(InstanceOf<RequestBook> instance, ClientInput client,
+    // CTRL-2, ERR-8: a new client samples a held request once, even
+    // through a second child boundary where the argument itself is quiet.
+    static void eval(InstanceOf<RequestBook> instance, hgraph::In<"client", hgraph::TS<requestor_id>> client,
                      hgraph::In<"argument", hgraph::TS<Req>> argument, hgraph::Scalar<"timeout", duration> timeout,
                      hgraph::DateTime now) {
-        if (argument.modified()) {
+        if (client.modified() || argument.modified()) {
             instance.value().book->send(client.value(), std::make_shared<const Req>(argument.value()),
                                         timeout.value(), now);
         }

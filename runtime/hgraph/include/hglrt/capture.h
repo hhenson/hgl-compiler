@@ -142,13 +142,40 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     struct Part : named<G> {
         static R compose(hgraph::Wiring& wiring, P... parameters) {
             hgraph::wire<CapturePart>(wiring);
-            return G::compose(wiring, std::forward<P>(parameters)...);
+            if constexpr (std::is_void_v<R>) {
+                G::compose(wiring, std::forward<P>(parameters)...);
+            } else {
+                auto result = G::compose(wiring, std::forward<P>(parameters)...);
+                // A list of boundary inputs has no single output for the
+                // enclosing switch to follow. Give it a local writer (EXPR-9).
+                if constexpr (list_schema<typename R::schema>::value) {
+                    if (result.erased().is_structural_source() ||
+                        (!result.erased().is_null_source() && !result.node())) {
+                        return selected_child_result(wiring, result);
+                    }
+                }
+                return result;
+            }
         }
     };
 
+    // A REF boundary parameter is a placeholder, not itself the endpoint
+    // designated by the caller. Passing it straight to a second subgraph
+    // would designate the placeholder even while the caller holds no REF.
+    // Relay the designation and its withdrawal in the branch (TIME-10).
+    template <class A>
+    static const A& part_input(hgraph::Wiring&, const A& input) {
+        return input;
+    }
+
+    template <class S>
+    static auto part_input(hgraph::Wiring& wiring, const hgraph::Port<hgraph::REF<S>>& input) {
+        return hgraph::wire<WholeInput<S>>(wiring, input);
+    }
+
     struct Live : named<G> {
         static auto compose(hgraph::Wiring& wiring, P... parameters) {
-            ShapedChild child = compile_shaped_child<Part>(wiring, parameters...);
+            ShapedChild child = compile_shaped_child<Part>(wiring, part_input(wiring, parameters)...);
             const hgraph::Port<void> boundary{
                 wiring, hgraph::compiled::try_except_(wiring, child.inputs, std::move(child.graph), capture_options)};
             if constexpr (std::is_void_v<R>) {

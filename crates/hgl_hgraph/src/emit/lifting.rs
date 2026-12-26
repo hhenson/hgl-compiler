@@ -143,11 +143,7 @@ impl Emitter<'_> {
         };
         let name = if self.kind() == Some(Kind::Entry) {
             let unique = self.temporary();
-            format!(
-                "equal_0{}_{}_{unique}_",
-                compare.at.file.index(),
-                compare.at.span.start
-            )
+            format!("{}{unique}_", self.entry_name("equal", compare.at))
         } else {
             names::temporary("equal", self.temporary())
         };
@@ -194,11 +190,7 @@ impl Emitter<'_> {
         let publish = self.temporal_publish(&form.ty, OUT, value, form.at);
         let name = if self.kind() == Some(Kind::Entry) {
             let unique = self.temporary();
-            format!(
-                "read_0{}_{}_{unique}_",
-                form.at.file.index(),
-                form.at.span.start
-            )
+            format!("{}{unique}_", self.entry_name("read", form.at))
         } else {
             names::temporary("read", self.temporary())
         };
@@ -463,7 +455,7 @@ impl Emitter<'_> {
         // of the test's namespace, ahead of the test, where every test of
         // the module writes its own: it is named by where its call is.
         let name = if self.kind() == Some(Kind::Entry) {
-            format!("lifted_0{}_{}_", at.file.index(), at.span.start)
+            self.entry_name("lifted", at)
         } else {
             names::temporary("lifted", self.temporary())
         };

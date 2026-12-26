@@ -128,7 +128,11 @@ class Failure : public hgraph::ExecutionFailure {
 
 /// Counts a failure that is raised as hgraph's own exception and not as a
 /// `Failure`, which counts itself.
-void count_failure() noexcept;
+void count_failure(bool propagated = false) noexcept;
+
+/// ERR-4: did the most recent HGL failure already carry its origin when
+/// raised? Propagation can happen in the same cycle as the first failure.
+[[nodiscard]] bool propagated_failure() noexcept;
 
 /// Fails with the catalogued execution code `code` and `message` (ERR-1).
 [[noreturn]] void fail(std::string_view code, std::string message,

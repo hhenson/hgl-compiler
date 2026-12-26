@@ -150,7 +150,7 @@ fn a_capture_labels_each_configuration_of_one_name_apart() {
 fn capture_passes_the_restart_policy_to_the_runtime() {
     let emitted = written(
         "module probe.names\n\n\
-         fn price(x: i64) -> i64 => 12 // x\n\
+         fn price(x: i64) -> i64 { when { return 12 // x } }\n\
          fn watch(x: i64, const again: bool) -> i64 =>\n\
          \x20   capture{restart: again}(price, x).value\n",
     );

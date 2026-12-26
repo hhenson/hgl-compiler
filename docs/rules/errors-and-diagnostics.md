@@ -181,6 +181,12 @@ hgraph: partial
 - The failure ends the part in that cycle. A selector in the enclosing graph
   starts a fresh part on the next input tick unless restart is disabled.
   A parent node retains both outputs. A feed read inside contributes a tick too.
+- A reference crosses the branch by designation. A new request client samples
+  a held argument when it joins. The same directly wired node keeps its first
+  error identity across attempts when its name identifies a single node in
+  the part. For ambiguous names the SDK supplies the identity.
+- Three traces in the pinned core still assume a surviving child (hgl_core#884).
+  The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
 - Start and stop failures must escape even through nested boundaries (#2079).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.

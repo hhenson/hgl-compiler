@@ -11,5 +11,12 @@
 
 # Cases whose written trace is not the one the pinned specification gives, each
 # under the issue that corrects it in core. The case fails by its trace, and one
-# that passes fails the check until it is taken off: none.
+# that passes fails the check until it is taken off.
 [differences]
+# ERR-8 ends a failed part. The pinned traces assume it stays live.
+# The replacement assertions run in hgl_cli/tests/hgraph/captured_functions.rs.
+"hgl_core#884" = [
+    "conformance.runtime::a_captured_failure_keeps_the_child_live",
+    "conformance.runtime::a_failed_pass_keeps_its_last_write_and_its_next_wake",
+    "conformance.runtime::propagating_a_retained_error_preserves_its_origin",
+]

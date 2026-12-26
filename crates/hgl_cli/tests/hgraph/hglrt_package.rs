@@ -136,7 +136,7 @@ fn the_exported_package_takes_only_its_recorded_sdk() {
     // it installs.
     let packages = |name: &str, sdk: &Path| {
         let build = runtime(name, sdk, &deps);
-        // How many jobs is the caller's to say: `CMAKE_BUILD_PARALLEL_LEVEL`.
+        // Inherit the Ninja jobserver or CMAKE_BUILD_PARALLEL_LEVEL.
         let output = run(Command::new(&cmake)
             .arg("--build")
             .arg(&build)

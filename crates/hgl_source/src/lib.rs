@@ -109,6 +109,8 @@ impl fmt::Display for LineCol {
 /// The reason a source file was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceError {
+    /// The map has exhausted one half of the file id space.
+    TooManyFiles,
     /// The text is longer than `u32::MAX` bytes, which a [`Span`] cannot
     /// address.
     TooLarge {
@@ -120,6 +122,7 @@ pub enum SourceError {
 impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            SourceError::TooManyFiles => f.write_str("too many source files"),
             SourceError::TooLarge { name } => {
                 write!(f, "{name}: source files are limited to 4 GiB")
             }
@@ -331,16 +334,38 @@ impl SourceFile {
 
 /// Identifies one file in a [`SourceMap`].
 ///
-/// A small copyable handle (an index), so that a diagnostic or syntax node
-/// can name its file without borrowing the file itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// The high bit reserves a separate range for compiler-supplied files
+/// (UNIT-11). They sort after user files regardless of analysis order.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FileId(u32);
 
 impl FileId {
-    /// The position of the file in its [`SourceMap`], counting from zero in
-    /// the order files were added.
+    const SUPPLIED: u32 = 1 << 31;
+
+    /// The numeric id, suitable for sorting but not indexing a slice.
     pub fn index(self) -> usize {
         self.0 as usize
+    }
+
+    /// The position among compiler-supplied files, or None for a user file.
+    pub fn supplied_index(self) -> Option<usize> {
+        self.0.checked_sub(Self::SUPPLIED).map(|i| i as usize)
+    }
+}
+
+impl fmt::Display for FileId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.supplied_index() {
+            Some(i) => write!(f, "s{i}"),
+            None => self.0.fmt(f),
+        }
+    }
+}
+
+// Locations nested in a dump's Debug payload use the same compact id.
+impl fmt::Debug for FileId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileId({self})")
     }
 }
 
@@ -351,6 +376,8 @@ impl FileId {
 #[derive(Debug, Clone, Default)]
 pub struct SourceMap {
     files: Vec<SourceFile>,
+    /// The first supplied file follows all user files in dense storage.
+    users: usize,
 }
 
 impl SourceMap {
@@ -365,7 +392,22 @@ impl SourceMap {
         name: impl Into<String>,
         text: impl Into<String>,
     ) -> Result<FileId, SourceError> {
-        Ok(self.push(SourceFile::new(name, text)?))
+        self.push(SourceFile::new(name, text)?)
+    }
+
+    /// Adds a compiler-supplied file (UNIT-11). Add these in bundle order
+    /// so that their ids stay the same across programs.
+    pub fn add_supplied(
+        &mut self,
+        name: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Result<FileId, SourceError> {
+        let position = self.files.len() - self.users;
+        if position >= FileId::SUPPLIED as usize {
+            return Err(SourceError::TooManyFiles);
+        }
+        self.files.push(SourceFile::new(name, text)?);
+        Ok(FileId(FileId::SUPPLIED + position as u32))
     }
 
     /// Adds a file from its bytes as read from disk and returns its id. See
@@ -375,22 +417,35 @@ impl SourceMap {
         name: impl Into<String>,
         bytes: Vec<u8>,
     ) -> Result<FileId, SourceError> {
-        Ok(self.push(SourceFile::from_bytes(name, bytes)?))
+        self.push(SourceFile::from_bytes(name, bytes)?)
     }
 
-    fn push(&mut self, file: SourceFile) -> FileId {
-        let id = FileId(self.files.len() as u32);
-        self.files.push(file);
-        id
+    fn push(&mut self, file: SourceFile) -> Result<FileId, SourceError> {
+        if self.users >= FileId::SUPPLIED as usize {
+            return Err(SourceError::TooManyFiles);
+        }
+        let id = FileId(self.users as u32);
+        // Normally an append. A later user file leaves supplied ids intact.
+        self.files.insert(self.users, file);
+        self.users += 1;
+        Ok(id)
     }
 
-    /// The file an id names. Ids come only from this map's `add` functions,
-    /// so the lookup cannot fail for a correctly used id.
+    /// Looks up either kind of id, returning None for a missing file.
+    pub fn get(&self, id: FileId) -> Option<&SourceFile> {
+        let (users, supplied) = self.files.split_at(self.users);
+        match id.supplied_index() {
+            Some(i) => supplied.get(i),
+            None => users.get(id.index()),
+        }
+    }
+
+    /// The file an id from this map names.
     pub fn file(&self, id: FileId) -> &SourceFile {
-        &self.files[id.index()]
+        self.get(id).expect("file belongs to this source map")
     }
 
-    /// All files, in the order they were added (so in [`FileId`] order).
+    /// All files in id order, user files first and then supplied files.
     pub fn files(&self) -> &[SourceFile] {
         &self.files
     }
@@ -568,6 +623,28 @@ mod tests {
         assert!(file.has_byte_order_mark());
         assert_eq!(file.text(), "a");
         assert_eq!(file.encoding_error().unwrap().offset, 1);
+    }
+
+    /// UNIT-11: interleaving the two ranges changes neither one's ids.
+    #[test]
+    fn supplied_ids_sort_after_users_and_lookup_stays_dense() {
+        let mut map = SourceMap::new();
+        let core = map.add_supplied("core", "one").unwrap();
+        let user = map.add_bytes("a", b"two".to_vec()).unwrap();
+        let part = map.add_supplied("part", "three").unwrap();
+        let next = map.add("b", "four").unwrap();
+        assert_eq!([user.index(), next.index()], [0, 1]);
+        assert!(next < core && core < part);
+        assert_eq!(core.index(), 1 << 31);
+        assert_eq!(part.to_string(), "s1");
+        assert_eq!(map.file(core).text(), "one");
+        assert_eq!(map.file(part).text(), "three");
+        assert_eq!(map.file(next).text(), "four");
+        assert_eq!(map.files().len(), 4);
+        let mut other = SourceMap::new();
+        assert_eq!(other.add_supplied("core", "one").unwrap(), core);
+        assert!(other.get(user).is_none());
+        assert!(other.get(part).is_none());
     }
 
     #[test]

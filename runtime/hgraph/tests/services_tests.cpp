@@ -352,6 +352,9 @@ TEST_CASE("a captured failure cancels the client and drops pending replies (ERR-
     // A new client can send when both inputs tick after the first failure.
     CHECK(run_request(Row::third, in_capture({_, 1}, {9, 1})) ==
           Ran{{"0: requests {}", "1: requests {1}", "4: got 1 -> 2", "5: requests {}"}, 4});
+    // CTRL-2: only the guard ticks. The new client samples the held argument.
+    CHECK(run_request(Row::third, in_capture({1}, {9, 1})) ==
+          Ran{{"0: requests {}", "1: requests {1}", "4: got 1 -> 2", "5: requests {}"}, 4});
     delays = {{1, -1}};
     timeout = 3us;
     CHECK(run_request(Row::third, in_capture({1}, {1, _, _, 9})).lines ==
