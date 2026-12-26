@@ -29,6 +29,9 @@ const VALID: u32 = 2;
 const WAS_HELD: u32 = 4;
 const WAS_VALID: u32 = 8;
 const WRITTEN: u32 = 16;
+// Only a valid entry needs WRITTEN. For an absent key the same bit
+// distinguishes a removal from a write barrier alone (END-10, END-11).
+const REMOVED: u32 = WRITTEN;
 const TOUCHED: u32 = 32;
 const INVALIDATED: u32 = 64;
 const RETIRED: u32 = 128;
@@ -164,6 +167,10 @@ fn settle(stamp: &mut Time, now: Time, valid: bool, changed: bool) {
     }
 }
 
+fn published(stamp: Time, now: Time) -> bool {
+    now > NEVER && stamp == now
+}
+
 impl<K: Eq + Hash + Default> Table<K> {
     fn empty() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -260,7 +267,9 @@ impl<K: Eq + Hash + Default> Table<K> {
                 publish(at, state & VALID != 0);
             }
             word.state &= !INVALIDATED;
-            if word.state & HELD == 0 {
+            // Use this walk's marks. A previous walk may have already
+            // ended the target whose key is still indexed for the delta.
+            if state & (HELD | REMOVED) == REMOVED {
                 // The last generation may finish its tenure, never wrap.
                 if let Some(next) = word.state.checked_add(GENERATION) {
                     word.state = next;
@@ -385,7 +394,7 @@ impl<K: Eq + Hash + Default> Table<K> {
     /// Remove a held key. The key stays readable for the cycle delta (END-5).
     pub fn leave(&mut self, at: u32) {
         assert!(self.held(at));
-        self.mark(at, HELD | VALID | WRITTEN, 0);
+        self.mark(at, HELD | VALID, REMOVED);
     }
 
     /// Report a publication by slot. TIME-7 forbids restoring a value after
@@ -438,7 +447,7 @@ impl<K: Eq + Hash + Default> Table<K> {
         self.index.advance(&self.words);
         for at in 0..self.words.len() {
             if self.held(at) {
-                self.edit(at, HELD | VALID | WRITTEN, 0);
+                self.edit(at, HELD | VALID, REMOVED);
             }
         }
         self.wrote = true;
@@ -525,6 +534,38 @@ impl<K: Eq + Hash + Default> Table<K> {
             let delta = change(self.words[at].state);
             (delta.key || delta.entry).then_some((at, delta))
         })
+    }
+
+    // END-3, END-4, MAP-10. Each view supplies its plane's publication
+    // stamp and decides which changes to include. Some(empty) is a tick.
+    fn cycle_slots(
+        &self,
+        now: Time,
+        stamp: Time,
+        include: impl Fn(Change) -> bool,
+    ) -> Option<impl Iterator<Item = u32>> {
+        published(stamp, now).then(|| {
+            self.changes(now)
+                .filter_map(move |(at, change)| include(change).then_some(at))
+        })
+    }
+
+    // Apply the same publication gate to the most recent walk alone.
+    fn latest_slots(
+        &self,
+        now: Time,
+        stamp: Time,
+        include: impl Fn(Change) -> bool,
+    ) -> impl Iterator<Item = u32> {
+        let slots = if published(stamp, now) {
+            self.latest(now)
+        } else {
+            &[]
+        };
+        slots
+            .iter()
+            .copied()
+            .filter(move |&at| include(self.latest_change(at, now)))
     }
 
     /// Slots touched by the latest evaluation alone (#3233).

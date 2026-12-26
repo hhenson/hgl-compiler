@@ -148,6 +148,12 @@ fn main() {
         allocations(size);
     }
     println!("Empty, quiet tick, update and steady churn allocated nothing.");
+    let (cell, slot) = Dict::<i64, f64>::slot_bytes();
+    let tag = size_of::<Option<f64>>() - size_of::<f64>();
+    println!(
+        "Dict<i64, f64> cell {cell} B, slot {slot} B before indexing \
+         (memory-types §3 estimated 32 B, Option tag and padding add {tag} B)."
+    );
     if std::env::args().any(|arg| arg == "--bench") {
         println!("members   Table / stand-in / Dict / HashMap, ns (update, change keys)");
         for size in [16, 1000, 100_000, 1_000_000] {

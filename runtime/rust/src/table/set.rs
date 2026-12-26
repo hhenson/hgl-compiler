@@ -125,7 +125,7 @@ impl<'a, K: Eq + Hash + Default> Keys<'a, K> {
 
     /// END-5. Whether this cycle published a set, even an empty one.
     pub fn modified(&self) -> bool {
-        self.last_modified() == Some(self.now)
+        super::published(self.table.keys_at, self.now)
     }
 
     /// END-4. Whether the set lost its value in this cycle.
@@ -155,27 +155,16 @@ impl<'a, K: Eq + Hash + Default> Keys<'a, K> {
     /// an empty delta. Only slots touched in this cycle are visited.
     pub fn delta(&self) -> Option<impl Iterator<Item = KeyChange<'a, K>> + use<'a, K>> {
         let table = self.table;
-        self.modified().then(|| {
-            table
-                .changes(self.now)
-                .filter(|(_, change)| change.key)
-                .map(move |(at, _)| table.key_change(at))
-        })
+        let slots = table.cycle_slots(self.now, table.keys_at, |change| change.key)?;
+        Some(slots.map(move |at| table.key_change(at)))
     }
 
     /// Membership changes for a reader that already saw earlier walks of
     /// this cycle. Like the cycle delta, loss reports no removals (END-4).
     pub fn latest(&self) -> impl Iterator<Item = KeyChange<'a, K>> + use<'a, K> {
-        let (table, now) = (self.table, self.now);
-        let slots = if self.modified() {
-            table.latest(now)
-        } else {
-            &[]
-        };
-        slots
-            .iter()
-            .copied()
-            .filter(move |&at| table.latest_change(at, now).key)
+        let table = self.table;
+        table
+            .latest_slots(self.now, table.keys_at, |change| change.key)
             .map(move |at| table.key_change(at))
     }
 }

@@ -3,7 +3,7 @@
 
 use super::Change::{Removed, Updated};
 use super::*;
-use crate::table::{MARKS, Net, check_slot};
+use crate::table::{GENERATION, MARKS, Net, RETIRED, check_slot};
 use crate::value_struct;
 
 mod laws;
@@ -13,6 +13,48 @@ value_struct! {
 }
 
 const ERROR: Result<(), &str> = Err("value.write_after_invalidate");
+
+/// END-10, END-11. Only the first walk removes a key. The second
+/// bars writes without spending the last generation of the slot.
+#[test]
+fn absent_invalidation_preserves_the_last_generation() {
+    let mut d = Dict::<i64, i64>::default();
+    d.evaluate(1, |out| out.set(7, 1)).unwrap();
+    let at = d.table.find(&7).unwrap();
+    d.table.words[at].state |= !MARKS - GENERATION;
+    let old = d.table.id(at);
+    d.evaluate(2, |out| out.remove(&7));
+    assert_eq!(d.table.words[at].generation(), old.generation + 1);
+    d.evaluate(2, |out| {
+        out.invalidate_entry(7);
+        assert_eq!(out.set(7, 2), ERROR);
+    });
+    assert_eq!(d.table.words[at].state & RETIRED, 0);
+    assert!(d.entry(&7, 2).held_before());
+    assert!(d.delta(2).unwrap().eq([Removed(&7)]));
+    d.evaluate(3, |out| out.set(8, 3)).unwrap();
+    assert_eq!(d.table.find(&8), Some(at));
+    assert_eq!(d.table.resolve(old), None);
+    d.evaluate(4, |out| out.remove(&8));
+    assert_ne!(d.table.words[at].state & RETIRED, 0);
+}
+
+/// END-10. A designation can be taken even between an add and a
+/// removal. A later invalidation must not hide the actual removal.
+#[test]
+fn a_transient_member_still_ends_its_generation() {
+    let mut d = Dict::<i64, i64>::default();
+    let old = d.evaluate(1, |out| {
+        out.enter(7).unwrap();
+        let table = &out.read().table;
+        let id = table.id(table.find(&7).unwrap());
+        out.remove(&7);
+        out.invalidate_entry(7);
+        id
+    });
+    d.evaluate(1, |out| out.set(7, 2)).unwrap();
+    assert_eq!(d.table.resolve(old), None);
+}
 
 /// TIME-7, END-3 to END-6, END-11. Failed writes must not publish a
 /// prefix, restore a removed key or erase an earlier completed write.
@@ -24,6 +66,7 @@ fn explicit_invalidation_bars_only_the_invalidated_place() {
         assert_eq!(out.set(1, 3), ERROR);
     });
     assert!(!d.valid() && !d.keys(1).valid());
+    assert_eq!(d.table.words[0].generation(), 0);
     d.evaluate(2, |out| out.replace(&[(1, 5), (2, 8)])).unwrap();
     d.evaluate(3, |out| {
         out.invalidate_entry(1);
@@ -57,6 +100,7 @@ fn explicit_invalidation_bars_only_the_invalidated_place() {
     });
     assert!(d.lost(4) && d.keys(4).lost());
     assert!(d.delta(4).is_none());
+    assert_eq!(d.latest(4).count(), 0);
     assert!(!d.entry(&1, 4).lost());
     assert!(d.entry(&2, 4).lost());
     d.evaluate(5, |out| out.apply(&[], &[9])).unwrap();

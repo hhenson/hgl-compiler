@@ -20,6 +20,21 @@ impl Default for Str {
 
 /// A dictionary with a table key that also satisfies [`Value::KEY`].
 /// V needs no sentinel or default. A published null is a value (TYPE-14).
+///
+/// TYPE-1. Even a Rust-hashable scalar needs a key hash in its HGL definition.
+///
+/// ```compile_fail,E0080
+/// use hgl_engine::{scalar, stored, table::dict::Dict};
+/// stored! {
+///     #[derive(Clone, Copy, Default, Eq, PartialEq, Hash)]
+///     struct Price { units: i64 }
+/// }
+/// scalar!(Price, "price", 1, market::Price,
+///     |p: Price| p.units as u64, |w| Some(Price { units: w as i64 }),
+///     |out: &mut String, p: Price| out.push_str(&p.units.to_string()),
+///     None, None, None);
+/// let _ = Dict::<Price, i64>::default();
+/// ```
 pub struct Dict<K, V> {
     table: Table<K>,
     cells: Blocks<Cell<V>>,
@@ -39,6 +54,8 @@ impl<K: Stored + Value + Eq + Hash + Default, V: Value> Default for Dict<K, V> {
 struct Cell<V> {
     stamp: Stamp,
     // Retain a removed value through the cycle. Only VALID permits a read.
+    // Option also represents a slot that has never owned a V. For f64
+    // its tag and padding cost 8 B beyond the study in memory-types §3.
     value: Option<V>,
 }
 
@@ -112,6 +129,14 @@ pub enum Change<'a, K, V> {
 }
 
 impl<K: Eq + Hash + Default, V> Dict<K, V> {
+    /// For the table benchmark. Bytes in the cell and in the full slot
+    /// across the three columns, excluding the index and spare capacity.
+    #[doc(hidden)]
+    pub const fn slot_bytes() -> (usize, usize) {
+        let cell = size_of::<Cell<V>>();
+        (cell, size_of::<K>() + size_of::<super::Word>() + cell)
+    }
+
     /// TIME-7, ERR-5. Run one evaluation. The guard stamps completed writes
     /// on every exit, including an early error or an unwinding panic.
     pub fn evaluate<R>(&mut self, now: Time, run: impl FnOnce(&mut Write<'_, K, V>) -> R) -> R {
@@ -183,25 +208,16 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     /// END-3, END-5. After evaluation, the cycle's net value changes.
     /// A first empty publication gives an empty iterator, silence gives None.
     pub fn delta(&self, now: Time) -> Option<impl Iterator<Item = Change<'_, K, V>>> {
-        (self.last_modified() == Some(now)).then(|| {
-            self.table
-                .changes(now)
-                .filter(|(_, d)| d.entry)
-                .map(|(at, _)| self.change(at))
-        })
+        let slots = self
+            .table
+            .cycle_slots(now, self.table.entries_at, |change| change.entry)?;
+        Some(slots.map(|at| self.change(at)))
     }
 
     /// TIME-7. Changes since the previous walk, for a reader that saw it.
     pub fn latest(&self, now: Time) -> impl Iterator<Item = Change<'_, K, V>> {
-        let slots = if self.last_modified() == Some(now) {
-            self.table.latest(now)
-        } else {
-            &[]
-        };
-        slots
-            .iter()
-            .copied()
-            .filter(move |&at| self.table.latest_change(at, now).entry)
+        self.table
+            .latest_slots(now, self.table.entries_at, |change| change.entry)
             .map(|at| self.change(at))
     }
 }
