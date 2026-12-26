@@ -228,6 +228,12 @@ impl Keys {
         }
     }
 
+    /// CTRL-2. A returning map can touch every slot in one turn.
+    /// Vec::reserve takes an additional count. Each slot occurs at most once.
+    pub(crate) fn reserve_for_flip(&mut self) {
+        self.touched.reserve(self.keys.len() - self.touched.len());
+    }
+
     /// After a branch has stopped its map, only allocation capacity survives
     /// (CTRL-2). Even the same key in the same slot has a new identity (END-10).
     pub(crate) fn reset(&mut self) {

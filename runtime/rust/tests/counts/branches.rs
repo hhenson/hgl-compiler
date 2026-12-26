@@ -8,7 +8,7 @@ use crate::common::branches::{
 use crate::common::keyed::Counted;
 use crate::common::members::{
     Act::{self, Remove, Set},
-    Script, dict, drive,
+    Both, Script, dict, drive,
 };
 use crate::common::{Alone, START, Ticks};
 use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Piece, Wire, Wiring, stored};
@@ -175,6 +175,8 @@ fn map_reuses_member_switches() {
 #[test]
 fn member_switch_follows_held_key() {
     check_reentry(
+        3,
+        1,
         vec![
             (0, vec![Set(1, 7), Set(2, 8)]),
             (2, vec![Remove(1), Set(2, 9)]),
@@ -197,23 +199,50 @@ fn member_switch_follows_held_key() {
 /// one for the same key must both reuse the map's capacity.
 #[test]
 fn map_reuses_subscriptions() {
-    check_reentry(vec![(0, vec![Set(1, 7)])], |m, d, _| {
+    for keys in [1, 5] {
+        // Grow one key at a time, then retire and restore all of them at once.
+        let mut inputs = vec![(0, vec![Set(1, 7)])];
+        inputs.extend((2..=keys).map(|key| (key, vec![Set(key, 7)])));
+        check_reentry((keys + 1).max(3), keys, inputs, |m, d, _| {
+            let key = m.key();
+            let all = m.outer_dict(d);
+            let x = m.select(all, key);
+            m.node::<Counted>((), (x,))
+        });
+    }
+}
+
+/// CTRL-2. Each member wants two distinct keys, one absent (END-10).
+/// The list of changes has to hold six heads even with just three members.
+#[test]
+fn subscriptions_can_outnumber_members() {
+    let inputs = (1..=3).map(|key| (key, vec![Set(key, key + 10)])).collect();
+    check_reentry(4, 3, inputs, |m, d, other| {
         let key = m.key();
         let all = m.outer_dict(d);
-        let x = m.select(all, key);
-        m.node::<Counted>((), (x,))
+        let a = m.select(all, key);
+        let b = m.select(all, other);
+        let both = m.node::<Both>((), (a, b));
+        m.node::<Counted>((), (both,))
     });
 }
 
 fn check_reentry(
+    exit: hgl_engine::Time,
+    fresh_total: i64,
     inputs: Script<Vec<Act>>,
     member: impl FnOnce(&mut Wiring, Wire<Dict<i64>>, Wire<i64>) -> Wire<i64>,
 ) {
     let mut w = Wiring::new();
-    let side = w.replay(vec![(0, false), (1, true), (3, false), (4, true)]);
+    let side = w.replay(vec![(0, false), (1, true), (exit, false), (exit + 1, true)]);
     let d = dict(&mut w, inputs);
     let result = map_counts(&mut w, side, d, Some(99), member);
-    count_flips(w, result, 2, &[(3, Some(99)), (4, Some(1))]);
+    count_flips(
+        w,
+        result,
+        2,
+        &[(exit, Some(99)), (exit + 1, Some(fresh_total))],
+    );
 }
 
 /// END-4. Ending a map needs no list of deferred removals.
@@ -251,7 +280,7 @@ fn count_flips(
 ) {
     w.result(result);
     let before = Cell::new(super::counts());
-    let mut checked = 0;
+    let mut measured = Vec::with_capacity(flips.len());
     drive(
         w,
         |_| before.set(super::counts()),
@@ -260,15 +289,18 @@ fn count_flips(
             if time == 2 {
                 assert_eq!(result.value(), Some(&at_two));
             }
-            if let Some(&(at, expected)) = flips.get(checked)
+            if let Some(&(at, expected)) = flips.get(measured.len())
                 && time == at
             {
                 assert_eq!(result.value().copied(), expected);
-                assert_eq!(made.allocations, 0, "time={time} {made:?}");
-                checked += 1;
+                measured.push((time, made));
             }
         },
     )
     .unwrap();
-    assert_eq!(checked, flips.len());
+    assert_eq!(measured.len(), flips.len());
+    assert!(
+        measured.iter().all(|(_, made)| made.allocations == 0),
+        "{measured:?}"
+    );
 }

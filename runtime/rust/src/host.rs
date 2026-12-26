@@ -912,9 +912,18 @@ impl Template {
             hints,
             wakes,
             wants,
+            look,
             ..
         } = &mut **own;
         wants.settle(|dict| self.by_key[dict as usize].up, cx);
+        // CTRL-2. Even when keys arrived one by one, a flip retires all
+        // subscriptions at once and re-entry gathers every held key.
+        if !self.sources.is_empty() {
+            debug_assert!(look.is_empty());
+            look.reserve(members.len());
+            turn.keys.reserve_for_flip();
+            wants.reserve_for_flip();
+        }
         let first = hints.first_wake(|at, hint| find(&self.plan, slab, members, at, hint));
         wakes.pending = first.unwrap_or(NEVER);
         if let Some(at) = wakes.after(turn.now + 1) {
@@ -930,19 +939,24 @@ impl Template {
         }
         turn.own.wakes = Wakes::new();
         let mut first = turn.own.unstopped.take().map_or(Ok(()), Err);
-        // Normally a stop can use the old slots, even for keys that left.
-        // A replacement before gather can have a different slot layout (MAP-7).
+        // CTRL-2, MAP-7. A flip can precede gather. Resolve each live
+        // member against the current splits, even where it had no entry.
+        // Outside branches only a replacement can invalidate an old slot.
+        let in_branch = !self.sources.is_empty();
         for split in 0..self.splits.len() {
             let from = turn.splits[split];
-            if from
-                .keys()
-                .is_some_and(|keys| turn.own.splits[split].replaced(keys))
-            {
-                for (slot, member) in turn.own.members.iter().enumerate() {
-                    let at = &mut turn.own.slots[slot * self.splits.len() + split];
-                    if member.live && is_slot(*at) {
-                        let key = turn.keys.key(slot as u32);
-                        *at = from.slot_at_stop(key, member.valid & 1 << split != 0);
+            let Some(keys) = from.keys() else { continue };
+            if !in_branch && !turn.own.splits[split].replaced(keys) {
+                continue;
+            }
+            for (slot, member) in turn.own.members.iter().enumerate() {
+                let at = &mut turn.own.slots[slot * self.splits.len() + split];
+                if member.live && (in_branch || is_slot(*at)) {
+                    let key = turn.keys.key(slot as u32);
+                    let current = from.slot_at_stop(key, member.valid & 1 << split != 0);
+                    // Preserve ABSENT and earlier loss marks if still missing.
+                    if is_slot(current) || is_slot(*at) {
+                        *at = current;
                     }
                 }
             }

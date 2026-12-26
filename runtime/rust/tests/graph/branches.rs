@@ -326,6 +326,42 @@ fn map_restarts_with_changed_keys() {
     shows("3 - _ 7 0 - 0 9", map_with_stop_hooks);
 }
 
+/// CTRL-2, MAP-7. The old branch stops before gathering the new
+/// dictionary entry. Its one live member sees it only in the stop hook.
+#[test]
+fn split_arrives_on_flip() {
+    use crate::common::members::{
+        Act::{Clear, Set},
+        Finds, MAP, dict, said,
+    };
+
+    for (change, right_at_stop) in [(Clear, "-"), (Set(2, 7), "-"), (Set(1, 7), "7 0 ago new")] {
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true), (1, false)]);
+        let left = dict(&mut w, vec![(0, vec![Set(1, 1)])]);
+        let right = dict(&mut w, vec![(0, vec![Clear]), (1, vec![change])]);
+        let result = w.if_then(IF, side, |a| {
+            let left = a.outer(left);
+            let right = a.outer(right);
+            let values = a.map(MAP, hgl_engine::Join::Outer, (left, right), |m, (l, r)| {
+                let key = m.key();
+                m.node::<Finds>((), (key, l, r, key))
+            });
+            a.node::<branches::Total>((), (values,))
+        });
+        w.result(result);
+        said();
+        drive::<i64>(w, |_| {}, |_, _| {}).unwrap();
+        assert_eq!(
+            said(),
+            [
+                "run 1: 1 0 ago new, -, 1 0 ago new".to_owned(),
+                format!("stop 1: 1 1 ago, {right_at_stop}, 1 1 ago"),
+            ]
+        );
+    }
+}
+
 /// CTRL-2, ERR-8. Both members stop on a flip even if the first fails.
 /// The failure still names the branch and the member that failed.
 #[test]

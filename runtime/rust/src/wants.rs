@@ -110,6 +110,13 @@ impl Wants {
         }
     }
 
+    /// CTRL-2. After settlement, leave room for a change to every head
+    /// across all dictionaries. One member can want several keys.
+    pub(crate) fn reserve_for_flip(&mut self) {
+        debug_assert!(self.changed.is_empty());
+        self.changed.reserve(self.heads.len());
+    }
+
     /// CTRL-2. After successful branch teardown the members and their
     /// enclosing subscriptions have left. Reuse the indexes without
     /// building free lists for a map that will start from scratch.
