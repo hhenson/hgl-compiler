@@ -265,32 +265,60 @@ impl World {
             })
     }
 
+    // A rival retry must leave L's newer choice intact even before Live.
+    // Recover it from the driver's Choose and Close history.
+    fn newer_choice(&self, i: usize, rival: Attempt) -> Option<(Attempt, Option<Time>)> {
+        let link = self.sides[i].as_ref()?;
+        if rival.from != self.ids[1 - i] || self.ids[i] > rival.from {
+            return None;
+        }
+        self.history.iter().rev().find_map(|f| {
+            if let Action::Send(a, Message::Choose(s)) = f.action
+                && f.from == i
+                && a != rival
+                && Some(s) > rival.replaces
+                && self.opened[i].contains(&a)
+            {
+                Some((a, link.deadline()))
+            } else {
+                None
+            }
+        })
+    }
+
     fn open(&mut self, (i, a, start): (usize, Attempt, Time)) {
         let now = self.now;
-        let stale = self.stale_open(i, a) || now > start.after(settings().handshake);
+        let newer = self.newer_choice(i, a);
+        let expired = now > start.after(settings().handshake);
+        let stale = self.stale_open(i, a);
         let Some(link) = &mut self.sides[i] else {
             return;
         };
         let before = (link.live(), link.deadline());
         let result = link.opened(now, a, start);
-        if stale {
+        if stale || (expired && a.from == self.ids[i]) {
             assert!(result.is_err(), "stale dial admitted at {i}: {a:?}");
         } else if a.from == self.ids[i] {
             assert!(result.is_ok(), "outstanding dial lost: {a:?}");
+        } else if let Some(s) = a.replaces {
+            self.abandoned[i].push(s);
         }
         if result.is_err() {
             assert_eq!((link.live(), link.deadline()), before);
             assert_eq!(link.poll(), None);
+            self.check();
             return;
         }
         if a.from == self.ids[i] {
             self.dialing[i] = None;
-        } else if let Some(s) = a.replaces {
-            self.abandoned[i].push(s);
         }
         self.opened[i].push(a);
         self.drain(i);
-        if self.ids[i] > self.ids[1 - i] {
+        assert_eq!(self.newer_choice(i, a), newer);
+        if expired {
+            assert!(self.closed[i].contains(&a));
+            assert!(!self.opened[i].contains(&a));
+        } else if self.ids[i] > self.ids[1 - i] {
             assert!(
                 self.opened[i].contains(&a),
                 "follower closed a healthy dial"
@@ -426,6 +454,7 @@ impl World {
 
     fn cut(&mut self, i: usize, a: Attempt) {
         let now = self.now;
+        let newer = self.newer_choice(i, a);
         if !self.opened[i].contains(&a) && self.dialing[i] != Some(a) {
             self.closed[i].push(a);
             if a.from == self.ids[1 - i]
@@ -437,6 +466,7 @@ impl World {
         }
         self.part(i).broken(now, a).unwrap();
         self.drain(i);
+        assert_eq!(self.newer_choice(i, a), newer);
     }
 
     fn die(&mut self, i: usize) {
@@ -636,6 +666,25 @@ fn every_prefix_is_safe_and_recovers() {
         skip_choice(&mut race, x);
         states += race.explore(3);
     }
+    // On L, race the older retry's open and close with Accept for z.
+    let (mut lower, _, rival) = awaiting_accept();
+    states += lower.explore(3);
+    lower.cut(1, rival);
+    states += lower.explore(3);
+    // A retry accepted at 1 ms has expired by H's silence deadline.
+    // Race its authentication and close with the timer and pending write.
+    let mut late = World::established(0);
+    let (x, _) = late.using[0].unwrap();
+    late.cut(0, x);
+    late.timer(0);
+    late.now = ms(1);
+    late.timer(0);
+    late.now = ms(2);
+    late.timer(1);
+    late.now = ms(6);
+    late.timer(0);
+    late.now = ms(7);
+    states += late.explore(3);
     eprintln!("{states} prefixes");
 }
 
@@ -749,7 +798,7 @@ fn partial_bytes_and_writes_move_independent_deadlines() {
 // #3528 promises 1, 3 and 4. hgl_std#134, Connection and channels.
 // Either side may have detected failure first. Hold back the old close.
 #[test]
-fn replacement_retires_only_the_named_session() {
+fn replacement_retires_the_named_session_and_preserves_its_successor() {
     for i in 0..2 {
         let mut w = World::established(i);
         let (old, s) = w.using[i].unwrap();
@@ -1371,4 +1420,263 @@ fn skipped_choice_close_before_open_also_retires_the_old_path() {
     assert_eq!(w.part(1).deadline(), before);
     assert!(w.writes.is_empty());
     w.heal(true);
+}
+
+// #3528 promise 4. Both ends have retired 1. L has chosen z for 2 but
+// hasn't heard Accept yet. H's competing y can only retire through 1.
+fn awaiting_accept() -> (World, Attempt, Attempt) {
+    let mut w = World::established(0);
+    let (old, _) = w.using[0].unwrap();
+    for i in 0..2 {
+        w.cut(i, old);
+        w.timer(i);
+    }
+    w.now = ms(1);
+    w.timer(0);
+    w.timer(1);
+    let z = w.open_pair(0);
+    let y = w.dialing[1].unwrap();
+    assert_eq!(y.replaces, Some(SessionId(1)));
+    assert!(w.saw(Action::Send(z, Message::Choose(SessionId(2)))));
+    assert_eq!(w.using, [None; 2]);
+    (w, z, y)
+}
+
+#[test]
+fn older_retry_preserves_the_newer_choice_awaiting_accept() {
+    for close_first in [false, true] {
+        let (mut w, z, y) = awaiting_accept();
+        let deadline = w.part(0).deadline();
+        assert_eq!(deadline, Some(ms(6)));
+        if close_first {
+            w.cut(1, y);
+            let close = w.pending.pop().unwrap();
+            assert_eq!(close.action, Action::Close(y));
+            w.deliver(close);
+        }
+        let incoming = w.opens.remove(1);
+        assert_eq!(incoming.1, y);
+        w.open(incoming);
+        assert!(!w.saw(Action::Close(z)));
+        assert_eq!(w.opened[0], [z]);
+        assert_eq!(w.part(0).deadline(), deadline);
+        // No clock step, redial or substitute choice can repair this trace.
+        w.handshake();
+        assert_eq!(w.using, [Some((z, SessionId(2))); 2]);
+    }
+}
+
+// #3528 promise 4, hgl_std#134 §3. H missed choice 2.
+// The retry naming it authenticates just after its own admission budget.
+#[test]
+fn expired_retry_retires_the_old_carrier_in_either_notification_order() {
+    let x = Attempt {
+        from: ProcessId(1),
+        to: ProcessId(2),
+        number: 1,
+        replaces: None,
+    };
+    let s = SessionId(1);
+    let z = Attempt {
+        number: 3,
+        replaces: Some(SessionId(2)),
+        ..x
+    };
+    for close_first in [false, true] {
+        let mut h = Link::new(x.to, x.from, Settings::default()).unwrap();
+        h.opened(ms(0), x, ms(0)).unwrap();
+        h.receive(ms(0), x, Message::Choose(s)).unwrap();
+        assert_eq!(actions(&mut h), [Action::Send(x, Message::Accept(s))]);
+        h.receive(ms(0), x, Message::Confirm(s)).unwrap();
+        assert_eq!(actions(&mut h), [Action::Send(x, Message::Confirmed(s))]);
+        h.confirmed_written(ms(0), x, s).unwrap();
+        assert_eq!(actions(&mut h), [Action::Live(x, s)]);
+        h.tick(ms(2000), 0).unwrap();
+        assert_eq!(actions(&mut h), [Action::Send(x, Message::Heartbeat(s))]);
+        h.sent(ms(2000), x).unwrap();
+
+        let now = ms(3501);
+        let mut expected = vec![Action::Stop(x, s), Action::Dead(x, s), Action::Close(x)];
+        if close_first {
+            h.broken(now, z).unwrap();
+        } else {
+            let result = h.opened(now, z, ms(500));
+            assert_eq!(h.live(), None);
+            result.unwrap();
+            expected.push(Action::Close(z));
+        }
+        assert_eq!(actions(&mut h), expected);
+        assert_eq!(h.deadline(), Some(now));
+        if close_first {
+            assert!(h.opened(now, z, ms(500)).is_err());
+        } else {
+            h.broken(now, z).unwrap();
+        }
+        assert!(h.receive(now, z, Message::Choose(SessionId(3))).is_err());
+        assert_eq!(h.poll(), None);
+        h.tick(now, 0).unwrap();
+        assert_eq!(h.deadline(), Some(ms(3751)));
+        h.tick(ms(3751), 0).unwrap();
+        assert!(matches!(h.poll(), Some(Action::Dial(a)) if a.replaces == z.replaces));
+    }
+}
+
+// #3528 promises 1 and 4. Once Renew has been drained, even a fresh
+// incoming attempt must wait for a new pair of process starts.
+fn check_renewal(mut h: Link, a: Attempt, now: Time) {
+    assert_eq!(h.live(), None);
+    assert_eq!(h.deadline(), None);
+    let later = Attempt {
+        number: a.number + 1,
+        replaces: Some(SessionId(u64::MAX)),
+        ..a
+    };
+    assert!(h.opened(now, later, now).is_err());
+    h.broken(now, later).unwrap();
+    h.broken(now, a).unwrap();
+    assert!(
+        h.receive(now, a, Message::Choose(SessionId(u64::MAX)))
+            .is_err()
+    );
+    assert!(h.confirmed_written(now, a, SessionId(u64::MAX)).is_err());
+    for t in [now, ms(4000), ms(8000)] {
+        h.tick(t, 0).unwrap();
+        assert_eq!(h.poll(), None);
+        assert_eq!(h.deadline(), None);
+    }
+    h.restarted(ms(8000), ProcessId(3)).unwrap();
+    h.tick(ms(8000), 0).unwrap();
+    h.tick(ms(8250), 0).unwrap();
+    assert_eq!(
+        actions(&mut h),
+        [Action::Dial(Attempt {
+            from: a.to,
+            to: ProcessId(3),
+            number: 1,
+            replaces: None
+        })]
+    );
+}
+
+fn incoming(number: u64) -> Attempt {
+    Attempt {
+        from: ProcessId(1),
+        to: ProcessId(2),
+        number,
+        replaces: None,
+    }
+}
+
+// hgl_std#134 §3. Retirement through the last session leaves no successor,
+// even if the retry itself is too late or already closed.
+#[test]
+fn retirement_through_max_renews_on_open_close_or_expiry() {
+    let a = Attempt {
+        replaces: Some(SessionId(u64::MAX)),
+        ..incoming(2)
+    };
+    check_record(a, a.encode(), Attempt::decode);
+    for (now, closed) in [(ms(500), false), (ms(500), true), (ms(3501), false)] {
+        let mut h = Link::new(a.to, a.from, Settings::default()).unwrap();
+        // Both an outstanding dial and an undecided path must end first.
+        h.tick(now, 0).unwrap();
+        let Some(Action::Dial(out)) = h.poll() else {
+            panic!("missing dial")
+        };
+        h.opened(now, incoming(1), now).unwrap();
+        let mut expected = Vec::new();
+        if closed {
+            h.broken(now, a).unwrap();
+        } else {
+            h.opened(now, a, ms(500)).unwrap();
+            expected.push(Action::Close(a));
+        }
+        expected.extend([
+            Action::Close(out),
+            Action::Close(incoming(1)),
+            Action::Renew,
+        ]);
+        assert_eq!(actions(&mut h), expected);
+        assert!(h.opened(now, out, now).is_err());
+        h.broken(now, out).unwrap();
+        check_renewal(h, a, now);
+    }
+}
+
+#[test]
+fn last_choice_can_confirm_and_renews_only_on_loss() {
+    let a = incoming(1);
+    let s = SessionId(u64::MAX);
+    let choose = Message::Choose(s);
+    check_record(choose, choose.encode(), Message::decode);
+    let mut h = Link::new(a.to, a.from, Settings::default()).unwrap();
+    h.opened(ms(0), a, ms(0)).unwrap();
+    h.receive(ms(0), a, choose).unwrap();
+    assert_eq!(actions(&mut h), [Action::Send(a, Message::Accept(s))]);
+
+    let mut lost = h.clone();
+    let rival = Attempt {
+        replaces: Some(s),
+        ..incoming(2)
+    };
+    lost.broken(ms(1), a).unwrap();
+    assert_eq!(actions(&mut lost), [Action::Close(a), Action::Renew]);
+    check_renewal(lost, a, ms(1));
+
+    let mut replaced = h.clone();
+    replaced.opened(ms(1), rival, ms(1)).unwrap();
+    assert_eq!(
+        actions(&mut replaced),
+        [Action::Close(a), Action::Close(rival), Action::Renew]
+    );
+    check_renewal(replaced, rival, ms(1));
+
+    let mut expired = h.clone();
+    expired.tick(ms(3000), 0).unwrap();
+    assert_eq!(actions(&mut expired), [Action::Close(a), Action::Renew]);
+    check_renewal(expired, a, ms(3000));
+
+    h.receive(ms(1), a, Message::Confirm(s)).unwrap();
+    assert_eq!(actions(&mut h), [Action::Send(a, Message::Confirmed(s))]);
+    h.confirmed_written(ms(1), a, s).unwrap();
+    assert_eq!(actions(&mut h), [Action::Live(a, s)]);
+    let mut restarted = h.clone();
+    restarted.restarted(ms(2), ProcessId(3)).unwrap();
+    let mut ended = vec![Action::Stop(a, s), Action::Dead(a, s), Action::Close(a)];
+    assert_eq!(actions(&mut restarted), ended);
+    h.broken(ms(2), a).unwrap();
+    ended.push(Action::Renew);
+    assert_eq!(actions(&mut h), ended);
+    check_renewal(h, a, ms(2));
+}
+
+// The wire encodes absence as zero. A typed carrier cannot supply zero
+// as a real session or even consume a dial number with such a record.
+#[test]
+fn zero_replacement_cannot_poison_either_notification() {
+    let good = Attempt {
+        from: ProcessId(2),
+        to: ProcessId(1),
+        ..incoming(1)
+    };
+    let bad = Attempt {
+        replaces: Some(SessionId(0)),
+        ..good
+    };
+    for closed in [false, true] {
+        let mut l = Link::new(bad.to, bad.from, Settings::default()).unwrap();
+        if closed {
+            l.broken(ms(0), bad).unwrap();
+        } else {
+            assert!(l.opened(ms(0), bad, ms(0)).is_err());
+        }
+        assert_eq!(l.poll(), None);
+        l.tick(ms(0), 0).unwrap();
+        let Some(Action::Dial(out)) = l.poll() else {
+            panic!("missing initial dial")
+        };
+        assert_eq!(out.replaces, None);
+        check_record(out, out.encode(), Attempt::decode);
+        l.opened(ms(0), good, ms(0)).unwrap();
+    }
 }
