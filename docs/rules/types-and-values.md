@@ -664,6 +664,7 @@ analyser: partial
 
 lowering: partial
 
+- Gives construction and reads the same ordered properties, substituted types and omitted values for collection, tuple, struct, nullable and atomic-nullable deltas (`hgl_lower::types::delta_properties`). A field named `removed` keeps its slot and hides the removal property (TYPE-16i).
 - Says which inputs a consumer reads directly, whole value and delta, and which need an endpoint of their own to track projected children and their deltas (`hgl_lower::wire::readers`).
 - Left: the forms the `hgraph` entry lists.
 

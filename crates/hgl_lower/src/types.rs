@@ -5,8 +5,10 @@
 
 use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Member, NamedKind, Program, Type};
 
+mod deltas;
 mod structs;
 
+pub use deltas::{DeltaOmission, DeltaProperty, DeltaSlot, DeltaValue, delta_properties};
 pub use structs::{
     ancestors, holds_itself, inherited, inherits, parent_structs, recursive_struct, structs_in,
     visit_structs,

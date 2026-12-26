@@ -4,7 +4,9 @@ use hgl_analyser::hir::{Argument, Expr, ExprKind, Value};
 use hgl_analyser::{Detail, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{DefaultValue, applied_field_default, field_default};
-use hgl_lower::types::{inherited, property_type};
+use hgl_lower::types::{
+    DeltaOmission, DeltaProperty, DeltaSlot, DeltaValue, delta_properties, inherited,
+};
 
 use crate::emit::Emitter;
 use crate::emit::calls::{changes, may_fail};
@@ -419,40 +421,28 @@ impl Emitter<'_> {
             }
             Type::Delta(of) => {
                 let ns = runtime::NAMESPACE;
-                // A struct's delta's property is of its field's name.
-                let field = match &**of {
-                    Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
-                    } => match hgl_lower::types::field_of(program, of, member) {
-                        Some(field) => Some(identifier(&field.name)),
-                        None => Some(REMOVED_FIELDS.to_string()),
-                    },
-                    _ => None,
-                };
+                let property = delta_properties(program, of)
+                    .and_then(|slots| slots.get(member).map(|slot| slot.property));
                 let written = self.expression(scope, base);
-                match (&**of, member) {
-                    (Type::Set(_), 0) => format!("({written}).added"),
-                    (Type::Set(_) | Type::Dict { .. }, 1) => format!("({written}).removed"),
-                    (Type::Dict { .. } | Type::Tuple(_), 0) => format!("({written}).updated"),
-                    // A list's delta keeps its changes in order of their
-                    // positions; HGL's `updated` and `removed` are a
-                    // dictionary and a set, made where they are read.
-                    (Type::List { .. }, 0) => format!("::{ns}::updated_of({written})"),
-                    (Type::List { .. } | Type::Tuple(_), 1) => {
+                match property {
+                    Some(DeltaProperty::Added) => format!("({written}).added"),
+                    // Hgraph stores list changes by position. Make the
+                    // dictionary and set where the properties are read.
+                    Some(DeltaProperty::Updated) if matches!(**of, Type::List { .. }) => {
+                        format!("::{ns}::updated_of({written})")
+                    }
+                    Some(DeltaProperty::Removed)
+                        if matches!(**of, Type::List { .. } | Type::Tuple(_)) =>
+                    {
                         format!("::{ns}::removed_of({written})")
                     }
-                    (Type::List { .. }, 2) => format!("({written}).size_modified"),
-                    // "the property `value`, a `delta<V>?`" (or a `W?` for
-                    // `atomic<W?>`): the optional the delta holds.
-                    (Type::Nullable(_), 0) => format!("({written}).value"),
-                    (Type::Atomic(inner), 0) if matches!(&**inner, Type::Nullable(_)) => {
-                        format!("({written}).value")
-                    }
-                    _ => match field {
-                        Some(field) => format!("({written}).{field}"),
-                        None => self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
-                    },
+                    Some(DeltaProperty::Updated) => format!("({written}).updated"),
+                    Some(DeltaProperty::Removed) => format!("({written}).removed"),
+                    Some(DeltaProperty::SizeModified) => format!("({written}).size_modified"),
+                    Some(DeltaProperty::Value) => format!("({written}).value"),
+                    Some(DeltaProperty::Field(name)) => format!("({written}).{}", identifier(name)),
+                    Some(DeltaProperty::RemovedFields) => format!("({written}).{REMOVED_FIELDS}"),
+                    None => self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
                 }
             }
             // TYPE-24: `is_contiguous`, the one member of a `bytes`.
@@ -481,149 +471,30 @@ impl Emitter<'_> {
         let Some(ty) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
         };
-        // Each property's type (C++ and HGL), and what it is when left out.
-        let (empty, property_types): (Vec<(String, String)>, Vec<Type>) = match &**of {
-            Type::Set(element) => {
-                let set_ty = Type::Set(element.clone());
-                let Some(set) = self.written_type(&set_ty, value.at) else {
-                    return "0".to_string();
-                };
-                (
-                    vec![
-                        (set.clone(), format!("{set}{{}}")),
-                        (set.clone(), format!("{set}{{}}")),
-                    ],
-                    vec![set_ty.clone(), set_ty],
-                )
-            }
-            Type::Dict { key, value: held } => {
-                let updated_ty = Type::Dict {
-                    key: key.clone(),
-                    value: Box::new(Type::delta((**held).clone())),
-                };
-                let removed_ty = Type::Set(key.clone());
-                let (Some(updated), Some(removed)) = (
-                    self.written_type(&updated_ty, value.at),
-                    self.written_type(&removed_ty, value.at),
-                ) else {
-                    return "0".to_string();
-                };
-                (
-                    vec![
-                        (updated.clone(), format!("{updated}{{}}")),
-                        (removed.clone(), format!("{removed}{{}}")),
-                    ],
-                    vec![updated_ty, removed_ty],
-                )
-            }
-            Type::List { element, .. } => {
-                let position = Box::new(Type::Scalar(hgl_analyser::Scalar::I64));
-                let updated_ty = Type::Dict {
-                    key: position.clone(),
-                    value: Box::new(Type::delta((**element).clone())),
-                };
-                let removed_ty = Type::Set(position.clone());
-                let (Some(updated), Some(removed)) = (
-                    self.written_type(&updated_ty, value.at),
-                    self.written_type(&removed_ty, value.at),
-                ) else {
-                    return "0".to_string();
-                };
-                (
-                    vec![
-                        (updated.clone(), format!("{updated}{{}}")),
-                        (removed.clone(), format!("{removed}{{}}")),
-                        (
-                            "::std::optional<::hgraph::Int>".to_string(),
-                            "::std::nullopt".to_string(),
-                        ),
-                    ],
-                    vec![updated_ty, removed_ty, Type::Nullable(position)],
-                )
-            }
-            Type::Tuple(positions) => {
-                let updated_ty = Type::updated_positions(positions);
-                let removed_ty = Type::Set(Box::new(Type::Scalar(hgl_analyser::Scalar::I64)));
-                let (Some(updated), Some(removed)) = (
-                    self.written_type(&updated_ty, value.at),
-                    self.written_type(&removed_ty, value.at),
-                ) else {
-                    return "0".to_string();
-                };
-                (
-                    vec![
-                        (updated.clone(), format!("{updated}{{}}")),
-                        (removed.clone(), format!("{removed}{{}}")),
-                    ],
-                    vec![updated_ty, removed_ty],
-                )
-            }
-            Type::Nullable(inner) => (
-                vec![(ty.clone(), String::new())],
-                vec![property_type(inner)],
-            ),
-            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
-                (vec![(ty.clone(), String::new())], vec![(**inner).clone()])
-            }
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            } => {
-                let Some(fields) = program.field_types(of) else {
-                    return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION);
-                };
-                let mut properties = Vec::new();
-                let mut types = Vec::new();
-                for field in &fields {
-                    let prop_ty = property_type(field);
-                    let Some(property) = self.written_type(&prop_ty, value.at) else {
-                        return "0".to_string();
-                    };
-                    properties.push((property, "::std::nullopt".to_string()));
-                    types.push(prop_ty);
-                }
-                let names = Type::Set(Box::new(Type::Scalar(hgl_analyser::Scalar::Str)));
-                let Some(removed) = self.written_type(&names, value.at) else {
-                    return "0".to_string();
-                };
-                properties.push((removed, "{}".to_string()));
-                types.push(names);
-                (properties, types)
-            }
-            _ => return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION),
+        let Some(properties) = delta_properties(program, of) else {
+            return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION);
         };
-        let nullable_any_delta = matches!(
-            &**of,
-            Type::Nullable(inner) if **inner == Type::Scalar(hgl_analyser::Scalar::Any)
-        ) || matches!(
-            &**of,
-            Type::Atomic(atomic)
-                if matches!(
-                    &**atomic,
-                    Type::Nullable(inner) if **inner == Type::Scalar(hgl_analyser::Scalar::Any)
-                )
-        );
-        let mut nullable_any_arg: Option<(bool, bool)> = None;
+        let nullable = properties
+            .first()
+            .filter(|slot| slot.property == DeltaProperty::Value);
+        let nullable_any = nullable.is_some_and(|slot| {
+            matches!(&slot.ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any))
+        });
+        let Some(empty) = self.delta_defaults(&properties, value.at) else {
+            return "0".to_string();
+        };
+        let mut supplied = DeltaValue::Omitted;
         let mut given = Vec::new();
         for argument in arguments {
-            let Some(slot) = argument.parameter.filter(|&slot| slot < empty.len()) else {
+            let Some(slot) = argument.parameter.filter(|&slot| slot < properties.len()) else {
                 return self.missing_reason(argument.value.at, &reasons::UNKNOWN_DELTA_ARGUMENT);
             };
-            if !self.check_any_conversion(&property_types[slot], &argument.value) {
+            if !self.check_any_conversion(&properties[slot].ty, &argument.value) {
                 return "0".to_string();
             }
-            if nullable_any_delta {
-                let is_null = matches!(argument.value.kind, ExprKind::Literal(Value::Null));
-                nullable_any_arg = Some((is_null, matches!(argument.value.ty, Type::Nullable(_))));
-                if is_null {
-                    given.push(Given {
-                        slot,
-                        text: "::std::optional<::hglrt::any>{}".to_string(),
-                        fails: false,
-                        changes: false,
-                        refers: false,
-                        ty: empty[slot].0.clone(),
-                    });
+            if nullable.is_some() {
+                supplied = DeltaValue::of(Some(&argument.value));
+                if nullable_any && supplied == DeltaValue::Null {
                     continue;
                 }
             }
@@ -632,59 +503,35 @@ impl Emitter<'_> {
             };
             given.push(written);
         }
-        for (slot, (property, left_out)) in empty.iter().enumerate() {
+        if nullable.is_some() {
+            // TYPE-16g: a nullable argument publishes even its null.
+            // Materialize `any` to disambiguate the two C++ constructors.
+            let text = given.pop().map(|arg| arg.text).unwrap_or_default();
+            let text = match (nullable_any, supplied) {
+                (true, DeltaValue::Null) => "::std::optional<::hglrt::any>{}".to_string(),
+                (true, DeltaValue::Nullable) => format!("::std::optional<::hglrt::any>({text})"),
+                (true, DeltaValue::Present) => format!("::{}::any({text})", runtime::NAMESPACE),
+                _ => text,
+            };
+            return match supplied {
+                DeltaValue::Null | DeltaValue::Nullable => format!("{ty}::of({text})"),
+                DeltaValue::Omitted | DeltaValue::Present => format!("{ty}{{{text}}}"),
+            };
+        }
+        let slots = empty.len();
+        for (slot, (property, left_out)) in empty.into_iter().enumerate() {
             if !given.iter().any(|written| written.slot == slot) {
                 given.push(Given {
                     slot,
-                    text: left_out.clone(),
+                    text: left_out,
                     fails: false,
                     changes: false,
                     refers: false,
-                    ty: property.clone(),
+                    ty: property,
                 });
             }
         }
-        // A `T?` given to a nullable's delta is what it published, a null
-        // among them (TYPE-16g).
-        let given_nullable = arguments.iter().any(|argument| {
-            matches!(argument.value.kind, ExprKind::Literal(Value::Null))
-                || matches!(argument.value.ty, Type::Nullable(_))
-        });
-        let wrap_nullable_any = |text: String| -> String {
-            match nullable_any_arg {
-                Some((true, _)) => text,
-                Some((false, true)) => format!("::std::optional<::hglrt::any>({text})"),
-                Some((false, false)) => format!("::{}::any({text})", runtime::NAMESPACE),
-                None => text,
-            }
-        };
         match &**of {
-            // `delta<i64?>(value: 7)` holds 7, and `delta<i64?>()` is a
-            // published null; likewise `delta<atomic<W?>>`. For `delta<any?>`,
-            // materialize `any` or `std::optional<any>` explicitly so C++ does
-            // not hit ambiguity between `nullable_delta`'s two constructors.
-            Type::Nullable(_) => {
-                let text = given
-                    .pop()
-                    .map(|value| wrap_nullable_any(value.text))
-                    .unwrap_or_default();
-                if given_nullable {
-                    format!("{ty}::of({text})")
-                } else {
-                    format!("{ty}{{{text}}}")
-                }
-            }
-            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
-                let text = given
-                    .pop()
-                    .map(|value| wrap_nullable_any(value.text))
-                    .unwrap_or_default();
-                if given_nullable {
-                    format!("{ty}::of({text})")
-                } else {
-                    format!("{ty}{{{text}}}")
-                }
-            }
             Type::List { element, .. } => {
                 // A position's delta, where the library's default is not
                 // it: an atomic element's (TYPE-16).
@@ -695,19 +542,66 @@ impl Emitter<'_> {
                     return "0".to_string();
                 };
                 let made = format!("::{}::list_delta_of<{list}{member}>", runtime::NAMESPACE);
-                let slots = empty.len();
                 self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
             }
             Type::Tuple(_) => {
                 let made = format!("::{}::tuple_delta_of<{ty}>", runtime::NAMESPACE);
-                let slots = empty.len();
                 self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
             }
-            _ => {
-                let slots = empty.len();
-                self.made_in_order(scope, (&ty, &ty), slots, given, ("{", "}"))
-            }
+            _ => self.made_in_order(scope, (&ty, &ty), slots, given, ("{", "}")),
         }
+    }
+
+    /// TYPE-16d: spell omitted properties before visiting any argument.
+    fn delta_defaults(
+        &mut self,
+        properties: &[DeltaSlot<'_>],
+        at: Location,
+    ) -> Option<Vec<(String, String)>> {
+        let default = |slot: &DeltaSlot<'_>, ty: String| {
+            let text = match slot.omitted {
+                DeltaOmission::Null => "::std::nullopt".to_string(),
+                DeltaOmission::Empty if slot.property == DeltaProperty::RemovedFields => {
+                    "{}".to_string()
+                }
+                DeltaOmission::Empty | DeltaOmission::NullPositions => format!("{ty}{{}}"),
+            };
+            (ty, text)
+        };
+        let mut empty = Vec::with_capacity(properties.len());
+        match properties {
+            // A nullable uses its own constructor, with no aggregate members.
+            [slot] if slot.property == DeltaProperty::Value => return Some(empty),
+            [added, removed] if added.property == DeltaProperty::Added => {
+                let set = self.written_type(&added.ty, at)?;
+                empty.extend([default(added, set.clone()), default(removed, set)]);
+            }
+            // Check both types even when the first is refused. Struct
+            // fields instead stop at the first refusal.
+            [updated, removed, ..] if updated.property == DeltaProperty::Updated => {
+                let (updates, removals) = (
+                    self.written_type(&updated.ty, at),
+                    self.written_type(&removed.ty, at),
+                );
+                empty.extend([default(updated, updates?), default(removed, removals?)]);
+            }
+            _ => {}
+        }
+        for slot in &properties[empty.len()..] {
+            empty.push(default(slot, self.written_type(&slot.ty, at)?));
+        }
+        // TYPE-16i: the aggregate still has its last member when HGL
+        // reserves the name for a field. No argument can fill that member.
+        if properties
+            .iter()
+            .any(|slot| slot.property == DeltaProperty::Field("removed"))
+        {
+            empty.push((
+                format!("::{}::set<::hgraph::Str>", runtime::NAMESPACE),
+                "{}".to_string(),
+            ));
+        }
+        Some(empty)
     }
 
     /// The C++ place a field of the struct `base` is (EXPR-3), `base`
