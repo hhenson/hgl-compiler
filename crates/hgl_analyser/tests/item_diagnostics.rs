@@ -100,3 +100,62 @@ fn an_application_rejects_other_statements_before_its_run() {
         checked.report
     );
 }
+
+/// UNIT-14: place application statements on line four, after the declarations.
+fn application(statements: &str) -> String {
+    format!(
+        "application a\n\
+         const fn bind<T>{{limit: i64 = 1}}(x: T) -> T => x\n\
+         fn f() -> i64 => 1\n\
+         {statements}\n\
+         run f()\n"
+    )
+}
+
+#[track_caller]
+fn rejected_pair(statements: &str) {
+    let source = application(statements);
+    let checked = check(&[("a.hgl", &source)]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "a.hgl:4:1 phase/application.statement UNIT-14",
+            "a.hgl:5:1 phase/application.statement UNIT-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn generic_calls_are_application_statements() {
+    // UNIT-14, EXPR-10: configuration can follow generic arguments.
+    rejected_pair("bind<i64>{limit: 2}(1)\nget<i64>(global_state, \"k\")");
+}
+
+#[test]
+fn assignments_are_rejected_before_resolving_the_place() {
+    // UNIT-14, EXPR-3: both simple and indexed assignments are statements.
+    rejected_pair("x = 1\nxs[0] += 2");
+}
+
+#[test]
+fn recovery_keeps_each_following_application_statement() {
+    // UNIT-14: a syntax error must not hide later statements.
+    let source = application("1 + 2\nlet x = 1\nif true { }");
+    let checked = common::check_broken(&[("a.hgl", &source)]);
+    let [syntax] = checked.front_end_findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(syntax.at, "a.hgl:4:1");
+    assert_eq!(syntax.code, "parse/syntax.expected_token");
+    assert_eq!(
+        checked.summary(),
+        [
+            "a.hgl:5:1 phase/application.statement UNIT-14",
+            "a.hgl:6:1 phase/application.statement UNIT-14",
+        ],
+        "{}",
+        checked.report
+    );
+}

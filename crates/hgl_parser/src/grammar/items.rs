@@ -135,9 +135,7 @@ impl Parser<'_> {
             let Some(item) = self.item_kind() else {
                 // UNIT-14: keep other statements distinct so the analyser
                 // can reject each at its own word (application.statement).
-                if scope == Scope::Application
-                    && (super::is_statement_keyword(self.current()) || self.at(KwIf))
-                {
+                if self.at_application_statement(scope) {
                     let errors = self.errors;
                     self.start(StoreStmt);
                     self.statement();
@@ -146,7 +144,7 @@ impl Parser<'_> {
                     continue;
                 }
                 self.expected("a declaration");
-                self.skip_to_item(in_test);
+                self.skip_to_item(scope);
                 continue;
             };
             match item {
@@ -311,9 +309,18 @@ impl Parser<'_> {
         }
     }
 
+    /// UNIT-14: after ruling out declarations and ordinary store items,
+    /// a name can still begin a generic call (EXPR-10) or assignment
+    /// (EXPR-3). Recovery must stop at the same words as normal parsing.
+    fn at_application_statement(&self, scope: Scope) -> bool {
+        scope == Scope::Application
+            && (super::is_statement_keyword(self.current())
+                || matches!(self.current(), KwIf | Ident))
+    }
+
     /// Steps over tokens, into one `Error` node, up to the next line that
-    /// starts a declaration. Takes at least one token.
-    fn skip_to_item(&mut self, in_test: bool) {
+    /// starts an item. Takes at least one token.
+    fn skip_to_item(&mut self, scope: Scope) {
         let mut depth = 0usize;
         self.start(Error);
         loop {
@@ -328,10 +335,12 @@ impl Parser<'_> {
             }
             if depth == 0 {
                 // The `}` that closes the enclosing test context.
-                if in_test && self.at(RBrace) {
+                if scope == Scope::Test && self.at(RBrace) {
                     break;
                 }
-                if self.at_line_start() && self.item_kind().is_some() {
+                if self.at_line_start()
+                    && (self.item_kind().is_some() || self.at_application_statement(scope))
+                {
                     break;
                 }
             }

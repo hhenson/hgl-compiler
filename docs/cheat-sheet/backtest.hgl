@@ -2,7 +2,7 @@ application sheet.backtest
 
 use sheet.tests::{beats}
 
-const fn bind{limit: i64 = 1}(x: i64) -> i64 => x
+const fn bind<T>{limit: i64 = 1}(x: T) -> T => x
 
 inject run_config{length: 3s}
 inject global_state
@@ -12,5 +12,9 @@ put(global_state, "limit", 3)
 let limit = 3
 # expect-error(phase, "application.statement")
 bind{limit: 2}(1)
+# expect-error(phase, "application.statement")
+bind<i64>{limit: 2}(1)
+# expect-error(phase, "application.statement")
+x = 1
 
 eval beats()
