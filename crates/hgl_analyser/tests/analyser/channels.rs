@@ -739,7 +739,7 @@ channel duo<...Ts>(send: Duo<...tuple<Ts, atomic<Pair>>>?) #! local:type/channel
 channel by_field<...Ts>(send: tuple<Duo<...Ts>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
 channel by_key<...Ts>(send: tuple<Pick<...Ts>, ...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
 channel fits_anyway<...Ts>(send: tuple<delta<Duo<i64, i64>>, ...tuple<Ts, atomic<Pair>>>?)
-channel too_few(send: Duo<atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel too_few(send: Duo<atomic<Pair>>?) #! local:type/channel.type SVC-41; type/generic.argument_count GEN-10
 channel two(send: Duo<i64, i64>?)
 "#,
     );

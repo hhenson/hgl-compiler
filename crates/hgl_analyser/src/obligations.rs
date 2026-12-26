@@ -71,7 +71,7 @@ impl Obligation {
             Need::TestScope => given.inputs.test_candidates.is_some(),
             Need::Functions => given.functions,
             Need::NoResult => given.generics.contains(&Argument::NoResult),
-            Need::Signal => crate::signals::binds_signal(given.generics),
+            Need::Signal => crate::signals::binds_signal(given.generics, given.inputs.type_packs),
             Need::PackEntries => given.pack_entries,
             Need::Constants => !given.inputs.constants.is_empty(),
             Need::Generics => !given.generics.is_empty(),
