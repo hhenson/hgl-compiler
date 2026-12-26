@@ -89,8 +89,10 @@ fn an_arrival_has_its_own_cycle() {
     run.cycle(150).expect("no node fails");
     assert_eq!(log(), ["run 1 woken at 150"]);
     arrive(&mut run, 160);
-    // The clock stands still: a step of 1 us (CRUN-3).
-    assert_eq!(run.next(with_arrival(160)), Next::Cycle(161));
+    // The clock stands still: a step of 1 us (CRUN-3), waiting until the clock
+    // reaches it (CSVC-1, CRUN-5).
+    assert_eq!(run.next(with_arrival(160)), Next::Wait(161));
+    assert_eq!(run.next(with_arrival(161)), Next::Cycle(161));
 }
 
 /// CRUN-2.

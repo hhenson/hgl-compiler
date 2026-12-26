@@ -70,7 +70,6 @@ pub(crate) fn run(arguments: &DocArgs) -> ExitCode {
         return status;
     }
 
-    let input_count = parsed.files.len() - parsed.supplied;
     let roots: Vec<_> = arguments
         .project
         .roots
@@ -84,21 +83,21 @@ pub(crate) fn run(arguments: &DocArgs) -> ExitCode {
             })
         })
         .collect();
-    let paths: Vec<_> = parsed
-        .sources
-        .files()
+    let paths: std::collections::HashMap<_, _> = parsed
+        .files
         .iter()
-        .enumerate()
-        .map(|(index, source)| {
-            if index < input_count {
-                portable_path(Path::new(source.name()), &roots)
-            } else {
+        .map(|input| {
+            let name = parsed.sources.file(input.file).name();
+            let path = if input.file.supplied_index().is_some() {
                 // Compiled-in core names already describe their logical location.
-                source.name().to_string()
-            }
+                name.to_owned()
+            } else {
+                portable_path(Path::new(name), &roots)
+            };
+            (input.file, path)
         })
         .collect();
-    let path = |file: hgl_source::FileId| paths[file.index()].clone();
+    let path = |file| paths[&file].clone();
     let result = match arguments.format {
         Format::Html => site::write(
             arguments

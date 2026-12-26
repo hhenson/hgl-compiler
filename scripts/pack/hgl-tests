@@ -4,11 +4,11 @@
 hgl-tests all             every test program, as `cargo test --workspace`
 hgl-tests crate NAME      those of one crate, as `cargo test -p NAME`
 hgl-tests sdk gate|full   the SDK cases of hgl_cli: those of gate.txt, or every one
+hgl-tests pool PROGRAM... a sequential native build command with one implicit job
 hgl-tests run PROGRAM...  a command from the root of the sources
 """
 import json
 import os
-import re
 import subprocess
 import sys
 
@@ -37,8 +37,8 @@ for binary in pack["binaries"]:
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", path], check=True)
 
 
-def run(program, *arguments, passed=None):
-    """Runs one program from its crate, and adds the names of the tests that pass to `passed`."""
+def run(program):
+    """Run one program from its crate."""
     path = f"{tree}/{program['program']}"
     env = dict(os.environ)
     if program["kind"] == "doc":
@@ -48,37 +48,20 @@ def run(program, *arguments, passed=None):
     else:
         print(f"     Running {program['label']} ({path})", flush=True)
     with subprocess.Popen(
-        [path, *arguments], cwd=f"{tree}/{program['crate']}", stdout=subprocess.PIPE, env=env
+        [path], cwd=f"{tree}/{program['crate']}", stdout=subprocess.PIPE, env=env
     ) as child:
         for line in child.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
-            name = re.fullmatch(rb"test (.*) \.\.\. ok\n", line)
-            if name and passed is not None:
-                passed.append(name[1].decode())
     if child.returncode != 0:
         print(f"error: {program['label']} of {program['crate']} failed", flush=True)
         sys.exit(child.returncode if child.returncode > 0 else 128 - child.returncode)
 
 
-def sdk(selection):
-    """Shares the step's jobs between up to eight cases, or one job for each on macOS
-    (hgl-ai#2035)."""
-    jobs = int(os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "1"))
-    cases = jobs if sys.platform == "darwin" else min(jobs, 8)
-    os.environ["CMAKE_BUILD_PARALLEL_LEVEL"] = str(jobs // cases)
-    [program] = [p for p in pack["programs"] if p["program"].endswith("/hgl_cli-test-hgraph")]
-    arguments, passed = ["--ignored", f"--test-threads={cases}"], []
-    if selection == "full":
-        run(program, *arguments, passed=passed)
-        wanted = passed
-    else:
-        with open(f"{tree}/crates/hgl_cli/tests/hgraph/gate.txt", encoding="utf-8") as gate:
-            wanted = gate.read().split()
-        run(program, *arguments, "--exact", *wanted, passed=passed)
-    # A test program passes when a name matches no test, and when nothing ran.
-    if not passed or sorted(passed) != sorted(wanted):
-        sys.exit(f"error: SDK cases that did not pass: {sorted(set(wanted) - set(passed))}")
+def pool(*arguments):
+    """Use the supervisor shipped in the tracked sources, like run-test-programs."""
+    os.chdir(tree)
+    os.execv(sys.executable, [sys.executable, "scripts/sdk_pool.py", *arguments])
 
 
 # No `match`: Apple's Python is 3.9.
@@ -91,8 +74,13 @@ if command == "all" and not arguments:
 elif command == "crate" and len(arguments) == 1:
     chosen = [p for p in pack["programs"] if p["crate"] == f"crates/{arguments[0]}"]
 elif command == "sdk" and arguments in (["gate"], ["full"]):
-    sdk(arguments[0])
-    sys.exit()
+    jobs = int(os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "1"))
+    # Keep the existing case limits (hgl-ai#2035). The pool shares spare jobs.
+    cases = jobs if sys.platform == "darwin" else min(jobs, 8)
+    [program] = [p for p in pack["programs"] if p["program"].endswith("/hgl_cli-test-hgraph")]
+    pool(str(jobs), str(cases), "--" + arguments[0], "--packed", program["program"])
+elif command == "pool" and arguments:
+    pool(os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "1"), "1", "--command", *arguments)
 elif command == "run" and arguments:
     os.chdir(tree)
     os.execv(arguments[0], arguments)

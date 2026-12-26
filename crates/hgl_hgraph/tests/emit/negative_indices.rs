@@ -196,7 +196,7 @@ struct WithCall<...Ts> {
     }
 }
 
-export const fn run() -> i64 =>
+export const fn run_defaults() -> i64 =>
     from_end<-1, str>((\"a\", 5))
     + WithCall<str, bool>(items: (\"a\", true, 5)).fallback
 ",

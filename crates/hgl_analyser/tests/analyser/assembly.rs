@@ -15,13 +15,31 @@ fn program_exposes_attached_source_lines_and_text() {
     let lib_text =
         "module demo\r\n\rconst fn one() -> i64 => 1\ntest ok {\n    assert one() == 1\n}\n";
     let app_text = "application demo.app\n\nuse demo::{one}\n\neval one()\n";
-    let parsed = [("demo.hgl", lib_text), ("app.hgl", app_text)].map(|(name, text)| {
+    let parsed = [
+        ("demo.hgl", lib_text),
+        ("app.hgl", app_text),
+        ("part.hgl", "module demo part extra\n"),
+    ]
+    .map(|(name, text)| {
         let input = parse_file(&mut sources, name, text, &mut Diagnostics::new());
         let source = sources.file(input.file).clone();
         input.with_source(source)
     });
     let mut diagnostics = Diagnostics::new();
     let program = analyse(&parsed, &mut diagnostics);
+
+    // UNIT-1, UNIT-14: the header names the file, independently of the source path.
+    assert_eq!(program.file_name(parsed[0].file).as_deref(), Some("demo"));
+    assert_eq!(
+        program.file_name(parsed[1].file).as_deref(),
+        Some("demo.app")
+    );
+    assert_eq!(
+        program.file_name(parsed[2].file).as_deref(),
+        Some("demo#extra")
+    );
+    let outside = sources.add("outside.hgl", "").unwrap();
+    assert_eq!(program.file_name(outside), None);
 
     let demo = program.module("demo").expect("demo module");
     let decl = &demo.declarations[0];

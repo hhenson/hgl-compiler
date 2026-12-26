@@ -208,7 +208,15 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_rust",
         program: Program::Test("runtime"),
-        tests: &["the_carried_crates_have_the_dependencies_their_manifests_name"],
+        tests: &[
+            "the_carried_crates_have_the_dependencies_their_manifests_name",
+            "the_oldest_rust_is_the_one_this_repository_pins",
+        ],
+    },
+    Check {
+        krate: "hgl_targets",
+        program: Program::Lib,
+        tests: &["tests::every_target_has_the_same_limits"],
     },
 ];
 

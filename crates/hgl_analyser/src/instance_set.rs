@@ -836,7 +836,7 @@ fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
         }
         let key = format!(
             "anonymous:{}:{}:{}:{types:?}:{result:?}:{generic_arguments:?}:{type_packs:?}:{pack_inputs:?}:{encoded}",
-            function.at.file.index(),
+            program.file_name(function.at.file)?,
             function.at.span.start,
             function.template.value,
         );
