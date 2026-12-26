@@ -135,8 +135,8 @@ pub(crate) struct Source<'a> {
     pub(crate) module: &'a str,
     pub(crate) part: Option<&'a str>,
     pub(crate) file: String,
-    pub(crate) line: u32,
-    pub(crate) column: u32,
+    pub(crate) line: u64,
+    pub(crate) column: u64,
     #[serde(skip)]
     pub(crate) at: Location,
 }

@@ -93,10 +93,21 @@ impl Span {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineCol {
     /// Line number; the first line is 1.
-    pub line: u32,
+    pub line: u64,
     /// Column number; the first character of a line is 1. Counted in Unicode
     /// scalar values, so a multi-byte character advances the column by one.
-    pub column: u32,
+    pub column: u64,
+}
+
+impl LineCol {
+    // At EOF either one-based coordinate can be u32::MAX + 1, even though
+    // the byte offset still fits in a Span.
+    fn from_indices(line: usize, column: usize) -> Self {
+        Self {
+            line: line as u64 + 1,
+            column: column as u64 + 1,
+        }
+    }
 }
 
 impl fmt::Display for LineCol {
@@ -276,8 +287,8 @@ impl SourceFile {
     }
 
     /// Number of lines. An empty file has one (empty) line.
-    pub fn line_count(&self) -> u32 {
-        self.line_starts.len() as u32
+    pub fn line_count(&self) -> u64 {
+        self.line_starts.len() as u64
     }
 
     /// The zero-based index of the line that contains the byte at `offset`.
@@ -324,11 +335,8 @@ impl SourceFile {
         }
         let line = self.line_index(offset as u32);
         let line_start = self.line_starts[line] as usize;
-        let column = self.text[line_start..offset].chars().count() + 1;
-        LineCol {
-            line: line as u32 + 1,
-            column: column as u32,
-        }
+        let column = self.text[line_start..offset].chars().count();
+        LineCol::from_indices(line, column)
     }
 }
 
@@ -495,6 +503,21 @@ mod tests {
         assert_eq!(file.line_col(3), LineCol { line: 2, column: 1 });
         // End of file, after the final line feed.
         assert_eq!(file.line_col(6), LineCol { line: 3, column: 1 });
+        assert_eq!(file.line_col(6).line, file.line_count());
+        assert_eq!(file.line_col(6).line, file.line_number(6) as u64);
+    }
+
+    #[test]
+    fn eof_positions_can_exceed_the_largest_byte_offset() {
+        // Test the counts directly instead of allocating a 4 GiB file of
+        // spaces (one line) or LFs (LEX-15, one more line than breaks).
+        for bytes in [u32::MAX - 1, u32::MAX] {
+            let end = u64::from(bytes) + 1;
+            let spaces = LineCol::from_indices(0, bytes as usize);
+            assert_eq!((spaces.line, spaces.column), (1, end));
+            let breaks = LineCol::from_indices(bytes as usize, 0);
+            assert_eq!((breaks.line, breaks.column), (end, 1));
+        }
     }
 
     #[test]
