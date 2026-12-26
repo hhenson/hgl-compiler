@@ -58,7 +58,7 @@ struct Member {
     /// How many dictionaries have the key.
     sources: u8,
     /// One bit per split for current validity, then the same bits for
-    /// cycle entry (CTRL-13), then one queue mark for this slot.
+    /// cycle entry (CTRL-13).
     valid: u8,
     /// Whether there is a member. That is not the same as a key of the result:
     /// the member of a `mesh` may be no key of it.
@@ -69,22 +69,11 @@ struct Member {
 
 impl Member {
     const CURRENT: u8 = (1 << MOST_SPLITS) - 1;
-    const QUEUED: u8 = 1 << (2 * MOST_SPLITS);
-
-    /// A split can flip on every walk or lose its key. One entry covers
-    /// all the splits of this slot until the next cycle.
-    fn queue(&mut self, changed: &mut Vec<u32>, slot: u32) {
-        if self.valid & Self::QUEUED == 0 {
-            self.valid |= Self::QUEUED;
-            changed.push(slot);
-        }
-    }
 
     /// Save current validity for the next cycle without changing it.
     fn remember(&mut self) {
         let current = self.valid & Self::CURRENT;
-        // Starting a member in an already queued slot keeps its mark.
-        self.valid = (self.valid & Self::QUEUED) | current | (current << MOST_SPLITS);
+        self.valid = current | (current << MOST_SPLITS);
     }
 
     fn before(&self) -> u8 {
@@ -123,7 +112,8 @@ pub(crate) struct State {
     /// [`GONE`] or [`LEFT`].
     slots: Vec<u32>,
     /// Member slots with a split that lost a key or changed validity this cycle.
-    changed_splits: Vec<u32>,
+    /// One bit covers all splits and walks, even if every slot changes (G2, G4).
+    changed_splits: Due,
     due: Due,
     /// The slots for which step 2 has to look whether a member stops or starts.
     look: Vec<u32>,
@@ -169,7 +159,7 @@ impl State {
             publications: None,
             members: Vec::new(),
             slots: Vec::new(),
-            changed_splits: Vec::new(),
+            changed_splits: Due::new(),
             due: Due::new(),
             look: Vec::new(),
             ended: Vec::new(),
@@ -185,18 +175,15 @@ impl State {
     /// CTRL-13. Advance the splits of each changed member once per cycle.
     /// Even a stop before gather must see the preceding cycle's final bits.
     fn advance_splits(&mut self, splits: usize) {
-        // G2, G4. More walks of the same slots cannot grow the list.
         #[cfg(test)]
-        assert!(
-            self.changed_splits.len() <= self.members.len(),
-            "{} queued for {} member slots",
-            self.changed_splits.len(),
-            self.members.len()
-        );
-        for slot in self.changed_splits.drain(..) {
+        let mut last = None;
+        while let Some(slot) = self.changed_splits.take() {
+            #[cfg(test)]
+            assert!(
+                last.replace(slot).is_none_or(|prior| prior < slot),
+                "slot queued twice"
+            );
             let member = &mut self.members[slot as usize];
-            debug_assert_ne!(member.valid & Member::QUEUED, 0, "slot queued twice");
-            member.valid &= !Member::QUEUED;
             member.remember();
             // At most MOST_SPLITS positions. A lost key may have come back.
             let first = slot as usize * splits;
@@ -479,7 +466,7 @@ impl Template {
         if from.has_value(at) != (member.valid & bit != 0) {
             member.valid ^= bit;
             if member.live {
-                member.queue(&mut own.changed_splits, slot);
+                own.changed_splits.add(slot);
             }
         }
         if !had {
@@ -511,7 +498,7 @@ impl Template {
             (LEFT, News::Keys)
         };
         own.slots[place] = mark;
-        member.queue(&mut own.changed_splits, slot);
+        own.changed_splits.add(slot);
         member.valid &= !(1 << split);
         member.sources -= 1;
         look_at(&mut own.look, member, slot);
@@ -531,6 +518,7 @@ impl Template {
         if own.members.len() < members {
             own.members.resize(members, Member::default());
             own.slots.resize(members * self.splits.len(), ABSENT);
+            own.changed_splits.grow(members);
             own.due.grow(members);
         }
     }
@@ -670,7 +658,7 @@ impl Template {
         let own = &mut *turn.own;
         self.make_room(own, new);
         let old = &mut own.members[slot as usize];
-        // Only current values follow the key. The queue names the old slot.
+        // Only current values follow the key. The change bit names the old slot.
         let sources = std::mem::take(&mut old.sources);
         let valid = old.valid & Member::CURRENT;
         old.valid &= !Member::CURRENT;
@@ -705,7 +693,7 @@ impl Template {
         let own = &mut *turn.own;
         let (frame, others) = turn.slab.one(slot);
         // CTRL-2. This member held nothing before its start. Seed the
-        // next cycle here so starting a member needs no change list entry.
+        // next cycle here so starting a member needs no change bit.
         let member = &mut own.members[slot as usize];
         member.remember();
         let up = Up {

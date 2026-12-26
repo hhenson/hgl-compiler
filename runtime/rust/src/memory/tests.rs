@@ -1253,10 +1253,10 @@ fn restoring_a_stamp_keeps_its_history() {
     assert!(!In::new(&place, 10).held_before());
     assert!(In::new(&place, 20).held_before());
 
-    let request = place.replace_stamp(-20);
-    assert_eq!(request, 10);
+    let request = place.lend_stamp(-20, 20);
     assert!(In::new(&place, 20).lost());
-    assert_eq!(place.replace_stamp(request), -20);
+    assert!(In::new(&place, 20).held_before());
+    place.restore_stamp(request);
     assert_eq!(place.stamp(), 10);
     assert!(!In::new(&place, 10).held_before());
 }

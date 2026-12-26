@@ -249,7 +249,7 @@ impl<P: Piece> Record<P> {
                 // END-6, TIME-10. Show the final designation time to the hook.
                 // The request is exclusively borrowed until its stamp is restored,
                 // including when the hook panics.
-                let request = resolved.map(|stamp| out.replace_stamp(stamp));
+                let request = resolved.map(|stamp| out.lend_stamp(stamp, cx.now()));
                 let stopped = caught(|| {
                     if !P::STOPS {
                         return Ok(());
@@ -258,7 +258,7 @@ impl<P: Piece> Record<P> {
                     own.stop(consts, inputs, In::new(out, cx.now()), cx)
                 });
                 if let Some(stamp) = request {
-                    out.replace_stamp(stamp);
+                    out.restore_stamp(stamp);
                 }
                 // Also where that failed or panicked. What the log does then does not
                 // hide it: the first failure is the one to report.

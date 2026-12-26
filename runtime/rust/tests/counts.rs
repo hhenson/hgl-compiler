@@ -418,6 +418,53 @@ fn a_member_takes_96_bytes_beside_its_key_and_frame() {
     }
 }
 
+/// G2, G4, MAP-10. The first loss of every value must fit in the space
+/// made for the slots, even when the host's lists have just doubled.
+#[test]
+fn clearing_every_split_value_stays_within_the_member_budget() {
+    use common::keyed::mapped;
+    use common::members::{Act::Set, Clears, dict};
+    use hgl_engine::Dict;
+
+    let keys = if cfg!(miri) { 400 } else { 132_000 };
+    let [(base_clear, base_bytes), (clear, bytes)] = [false, true].map(|map| {
+        let mut wiring = Wiring::new();
+        let all = |value| (0..keys).map(|key| Set(key, value)).collect();
+        let source = dict(&mut wiring, vec![(1, all(1)), (2, all(0))]);
+        let values = wiring.map(MAP, Join::Inner, (source,), |inner, (x,)| {
+            inner.node::<Clears>((), (x,))
+        });
+        let result = if map {
+            mapped(&mut wiring, values)
+        } else {
+            values
+        };
+        wiring.result(result);
+        let plan = Arc::new(wiring.plan());
+        let ((mut run, clear), held) = counted(|| {
+            let mut run = Run::start(&plan, 8, FOREVER).unwrap();
+            run.cycle(9).unwrap();
+            let (_, clear) = counted(|| run.cycle(10).unwrap());
+            (run, clear)
+        });
+        let result = run.root().result::<Dict<i64>>().unwrap();
+        assert_eq!(result.keys().count() as i64, keys);
+        if !map {
+            assert_eq!(result.removed().count() as i64, keys);
+        }
+        run.end().unwrap();
+        (clear, held.bytes)
+    });
+    let frame = (MEMBER as u64).next_multiple_of(16) as i64;
+    let host = (bytes - base_bytes) as f64 / keys as f64 - (frame + 8) as f64;
+    let extra = clear - base_clear;
+    println!(
+        "{extra:?} on clearing {keys} values, {host:.2} bytes retained per member beside key and frame"
+    );
+    assert_eq!(extra, NOTHING);
+    assert!(host <= 96.0, "{host} bytes for a member of {keys}");
+}
+
 /// The plan is made before there is a member, and no start adds to it: what a
 /// member starts with is one graph's plan, however many there are.
 #[test]

@@ -16,7 +16,7 @@ pub const NEVER: Time = 0;
 /// this change. Even FOREVER fits with a bit to spare.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
-struct Stamp(Time);
+pub(crate) struct Stamp(Time);
 
 registered! {
     [] Stamp { Self(word) }
@@ -65,6 +65,13 @@ registered! {
     [T: Stored] Stamped<T> { Self { stamp, value } }
 }
 
+impl Stamped<()> {
+    /// The resolver saves only the designation time for the stop hook (END-6).
+    pub(crate) fn replace_stamp(&mut self, stamp: Time) {
+        self.stamp = self.stamp.changed(stamp);
+    }
+}
+
 impl<T> Stamped<T> {
     /// A place that never had a value. Its memory holds `placeholder`, which
     /// no view shows.
@@ -79,12 +86,16 @@ impl<T> Stamped<T> {
         self.stamp.time()
     }
 
-    /// Lend the stop hook the designation time without disturbing the
-    /// request's history when its own time is restored (END-6).
-    pub(crate) fn replace_stamp(&mut self, stamp: Time) -> Time {
-        let previous = self.stamp();
-        self.stamp = Stamp::new(stamp, self.stamp.held());
-        previous
+    /// END-6, CTRL-13. The resolver may have moved since the last request.
+    /// Lend its time with the request's validity on entry to *this* cycle.
+    pub(crate) fn lend_stamp(&mut self, stamp: Time, now: Time) -> Stamp {
+        let lent = Stamp::new(stamp, self.stamp.held_before(now));
+        std::mem::replace(&mut self.stamp, lent)
+    }
+
+    /// Restore both the request time and its original cycle's history.
+    pub(crate) fn restore_stamp(&mut self, request: Stamp) {
+        self.stamp = request;
     }
 
     /// What lies there, valid or not. Only the engine sees it.
