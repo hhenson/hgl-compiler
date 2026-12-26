@@ -381,6 +381,16 @@ impl Program {
         self.private_operator_uses.borrow_mut().extend(caller.owner);
     }
 
+    /// GEN-16i: discard the uses a tentative read added for this declaration.
+    pub(crate) fn restore_requirement_uses(&self, owner: OwnerId, mark: usize) {
+        let mut uses = self.requirement_uses.borrow_mut();
+        if mark == 0 {
+            uses.remove(&owner);
+        } else if let Some(recorded) = uses.get_mut(&owner) {
+            recorded.truncate(mark);
+        }
+    }
+
     /// Drops the parts reported after the first `mark`
     /// ([`Program::reported_parts`]): a reading taken back reported none.
     pub(crate) fn truncate_reported_parts(&self, mark: usize) {

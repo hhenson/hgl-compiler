@@ -665,6 +665,11 @@ roots before moving a recognized stamp aside. The build still reports
 the original error. An input at a stamp path takes precedence over
 changing that stamp (#3476).
 
+Before starting Ninja for a build, the driver checks its logs, the logs'
+`.recompact` paths, `.ninja_lock`, and the compiler depfile for each planned
+object against the same sources. It rejects unresolved symlinks at these
+outputs because the tools can create directories before writing them (#3550).
+
 `hgl build ROOT...` checks the program, writes production files and builds
 its production units and application executables. `--tests` includes test
 definitions and builds a test executable for each module with runnable
@@ -688,6 +693,8 @@ The version 1 JSON description includes its absolute path as
 `compileCommands` when requested. A reused build can restore the
 database without compiling. An unchanged database keeps its timestamp,
 and a command without the flag leaves it alone.
+An export checks the database path against the sources on both cold and
+reused builds (#3550).
 
 The providers of the program's own native functions and adaptors
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The

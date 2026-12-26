@@ -289,7 +289,7 @@ fn made_always(program: &Program, (module, position): Declared) -> Vec<Reached> 
         }
     });
     let owner = declaration.typing_owner();
-    let branches = crate::values::tables::type_test_branches(program, owner);
+    let branches = crate::values::tables::unjudged_branches(program, owner);
     for (at, ty) in program.owner_types(owner, branches) {
         if outside(at) {
             apply(ty, &mut found);
@@ -333,14 +333,6 @@ fn composed_by_an_instance(
             });
             let decided = match node.term() {
                 Term::Iterate { .. } => node.iteration_domain(),
-                Term::Select { .. } => node.guard().filter(|guard| {
-                    guard.operations().any(|part| {
-                        matches!(
-                            part.predicate(),
-                            Some(Predicate::Is | Predicate::Membership)
-                        )
-                    })
-                }),
                 _ => None,
             };
             let generic = |read: Use| {
@@ -358,16 +350,36 @@ fn composed_by_an_instance(
         }
     }
     // A fixed-size list whose size names a generic value parameter.
+    let Some(Detail::Callable(signature)) = program.modules[module].details.get(position) else {
+        return apart;
+    };
+    let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
     let sized = |ty: &Type| {
         matches!(ty, Type::List { size: Some(size), .. }
-            if !crate::constant::worked_out(&size.value))
+            if size.value.names_one_of(&own) || !crate::constant::worked_out(&size.value))
             || matches!(ty, Type::Parameter { .. })
     };
+    collect_deferred(body, &sized, &mut apart);
+    apart
+}
+
+/// FN-14, GEN-16i: collect deferred branches and loops in nested bodies too.
+fn collect_deferred(body: &hir::Body, sized: &dyn Fn(&Type) -> bool, apart: &mut Vec<Span>) {
     hir::walk_statement_nodes(&body.statements, &mut |node| match node {
         Node::Statement(Stmt::For { sequence, at, .. }) if sized(&sequence.ty) => {
             apart.push(at.span);
         }
         Node::Expression(expression) => {
+            // CTRL-16: the typer leaves this marker only when an instance
+            // chooses a branch. A runtime guard checks both branches.
+            if matches!(expression.kind, ExprKind::DeferredPackCondition) {
+                apart.push(expression.at.span);
+            }
+            if let Some(Callee::Anonymous(function)) =
+                crate::instance_set::called_or_referenced(expression)
+            {
+                collect_deferred(&function.body, sized, apart);
+            }
             if let ExprKind::ListComprehension { sequence, .. } = &expression.kind
                 && sized(&sequence.ty)
             {
@@ -376,7 +388,6 @@ fn composed_by_an_instance(
         }
         _ => {}
     });
-    apart
 }
 
 impl Typer<'_> {
