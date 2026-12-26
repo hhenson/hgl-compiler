@@ -150,14 +150,14 @@ fn float_division_of_special_operands() {
     }
 }
 
-/// NUM-1 to NUM-3: true division of two `i64` is the `f64` nearest the exact
+/// NUM-3: true division of two `i64` is the `f64` nearest the exact
 /// quotient, for operands past 2^53 too.
 #[test]
 fn integer_true_division_rounds_once() {
     assert_eq!(divide(9_007_199_254_740_993, 3), 3_002_399_751_580_331.0);
     assert_eq!(divide(7, 2), 3.5);
     assert_eq!(divide(-7, 2), -3.5);
-    assert_eq!(divide(i64::MAX, 1), 2f64.powi(63));
+    assert_eq!(divide(i64::MAX, 1), 9_223_372_036_854_775_807.0);
     assert_eq!(divide(1, i64::MIN), -(2f64.powi(-63)));
     // 2^53 + 1 over 1 is a tie between 2^53 and 2^53 + 2: the even.
     assert_eq!(divide(9_007_199_254_740_993, 1), 9_007_199_254_740_992.0);
