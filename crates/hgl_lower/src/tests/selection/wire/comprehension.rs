@@ -3,7 +3,7 @@
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps};
 use crate::each::{Entry, Over};
 use crate::reasons;
-use hgl_analyser::hir::{ExprKind, Stmt};
+use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 
 const COMPREHENSION: &str = include_str!("../../fixtures/comprehension/m.hgl");
 
@@ -129,6 +129,15 @@ fn ordinary_parent(xs: list<i64, 2>, flag: bool, route: i64, const outer: i64) -
         }
         if flag { saved } else { item }
     }]
+
+# FN-14, RED-5: the tail reads saved only through the static combiner.
+fn callback(xs: list<i64, 2>, ys: list<i64>, route: i64, const outer: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch outer {
+            default: switch route { default: let saved = item + 2 }
+        }
+        reduce(fn(acc: i64, m: i64) => acc + m + saved, ys, 0)
+    }]
 "#;
     let program = program(&[("m.hgl", source)]);
     for name in [
@@ -137,14 +146,29 @@ fn ordinary_parent(xs: list<i64, 2>, flag: bool, route: i64, const outer: i64) -
         "nested",
         "ordinary_child",
         "ordinary_parent",
+        "callback",
     ] {
         let at = At::new(&program, name, 0);
         let ExprKind::ListComprehension { entry, .. } = &returned(at.body).kind else {
             panic!("expected a comprehension")
         };
-        let ExprKind::Block { statements, .. } = &entry.kind else {
+        let ExprKind::Block { statements, value } = &entry.kind else {
             panic!("expected a block entry")
         };
+        if name == "callback" {
+            let saved = at.local("saved");
+            let mut checked = false;
+            value.as_ref().unwrap().walk(&mut |expr| {
+                if let ExprKind::StaticCallable(callee) = &expr.kind
+                    && let Callee::Anonymous(function) = callee.as_ref()
+                {
+                    assert!(function.captures.contains(&saved));
+                    assert!(crate::selection::case_binding_reads(&[], Some(expr))(saved));
+                    checked = true;
+                }
+            });
+            assert!(checked, "the combiner must be a static anonymous callable");
+        }
         let Stmt::Switch {
             at: switch,
             default,
@@ -160,7 +184,7 @@ fn ordinary_parent(xs: list<i64, 2>, flag: bool, route: i64, const outer: i64) -
         let [switched, last] = each.pass.as_slice() else {
             panic!("expected only the switch and the entry slot")
         };
-        let (switched, switch) = if name == "ordinary_parent" {
+        let (switched, switch) = if matches!(name, "ordinary_parent" | "callback") {
             let Stmt::Switch { at, .. } = &default.as_ref().unwrap()[0] else {
                 panic!("expected the inner switch")
             };
@@ -183,6 +207,51 @@ fn ordinary_parent(xs: list<i64, 2>, flag: bool, route: i64, const outer: i64) -
                 ..
             })]
         ));
+    }
+}
+
+/// EXPR-17, CTRL-13, CTRL-15, UNIT-12: an ordinary or temporal arm that
+/// refuses an escaping case binding keeps its result slot and skips its tail.
+#[test]
+fn a_refused_switch_leaves_a_result_slot_in_either_kind_of_arm() {
+    let source = r#"module m
+fn choose(xs: list<i64, 2>, PHASEflag: bool, route: i64) -> list<i64, 2> =>
+    [for item in xs: if flag {
+        switch route {
+            default: switch route { default: let saved = item + 2 }
+        }
+        let copy = saved
+        copy
+    } else { item }]
+"#;
+    for phase in ["", "const "] {
+        let source = source.replace("PHASE", phase);
+        let program = program(&[("m.hgl", &source)]);
+        let at = At::new(&program, "choose", 0);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        let [Step::Each(each)] = run.steps.as_slice() else {
+            panic!("expected a comprehension")
+        };
+        let (body, from) = match each.pass.last().unwrap().steps.as_slice() {
+            [Step::Selection(selection)] => {
+                let arm = &selection.branches[0];
+                (&arm.body.body, &arm.sources[0])
+            }
+            [Step::Choice(choice)] => {
+                let arm = &choice.arms[0];
+                (&arm.body, arm.gives.as_ref().unwrap())
+            }
+            _ => panic!("expected an entry choice"),
+        };
+        let [switched, last] = body.as_slice() else {
+            panic!("expected the refused switch and a result slot")
+        };
+        let [Step::Refused { error, .. }] = switched.steps.as_slice() else {
+            panic!("expected the nested case binding to be refused")
+        };
+        assert_eq!(error.reason, &reasons::CASE_BINDING);
+        assert!(!switched.ends);
+        assert!(last.silent(from));
     }
 }
 

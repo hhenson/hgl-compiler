@@ -18,6 +18,8 @@
 //! a capability a child reads, say, is the target's to report.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::{
@@ -25,7 +27,7 @@ use crate::{
     instances::Instances,
     reasons::{self, Reason},
     statement::{self, Evaluate, Statement},
-    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, Wired, readers::Readers},
+    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, readers::Readers},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
@@ -407,9 +409,10 @@ pub(crate) fn statement(
             // after the `switch` is not expressed yet.
             let mut bound = Vec::new();
             crate::choice::case_bindings(std::slice::from_ref(statement), true, &mut bound);
-            let outlives = bound.into_iter().any(|local| {
-                case_binding_used(rest, None, local) || case_reads.is_some_and(|reads| reads(local))
-            });
+            let reads_rest = case_binding_reads(rest, None);
+            let outlives = bound
+                .into_iter()
+                .any(|local| reads_rest(local) || case_reads.is_some_and(|reads| reads(local)));
             if outlives {
                 let unwritten = Unwritten {
                     at: *at,
@@ -818,19 +821,26 @@ pub(crate) fn refuses_case_binding(step: &Step) -> bool {
     }
 }
 
-/// True where the statements or the entry tail read or assign `local`.
-pub(crate) fn case_binding_used(statements: &[Stmt], tail: Option<&Expr>, local: LocalId) -> bool {
-    let mut found = false;
-    walk_block_nodes_if(statements, tail, &mut |node| {
-        if found {
-            return false;
-        }
-        let (mut read, mut declared) = (Vec::new(), Vec::new());
-        named_in(node, &mut read, &mut declared);
-        found = read.contains(&local);
-        !found
-    });
-    found
+/// Tests whether the statements or their tail use a case binding (UNIT-12).
+/// The first lookup collects the names for all subsequent lookups.
+pub(crate) fn case_binding_reads<'a>(
+    statements: &'a [Stmt],
+    tail: Option<&'a Expr>,
+) -> impl Fn(LocalId) -> bool + 'a {
+    let reads = OnceCell::new();
+    move |local| {
+        reads
+            .get_or_init(|| {
+                let mut read = Vec::new();
+                let mut declared = Vec::new();
+                walk_block_nodes_if(statements, tail, &mut |node| {
+                    named_in(node, &mut read, &mut declared);
+                    true
+                });
+                read.into_iter().collect::<HashSet<_>>()
+            })
+            .contains(&local)
+    }
 }
 
 /// An `if` or a `switch` over the connection `key` that stands as a
@@ -1300,7 +1310,12 @@ fn child(
         },
         ..*site
     };
-    let (mut body, bound) = statement::run(&site, &branch.statements, false);
+    let (mut body, bound) =
+        statement::run_with_tail(&site, &branch.statements, branch.value.as_ref(), false);
+    let refused = gives
+        .iter()
+        .any(|output| !matches!(output, Output::Returned(_)))
+        && statement::result_after_case_refusal(&mut body);
     let site = Site {
         bound: &bound,
         ..site
@@ -1313,6 +1328,7 @@ fn child(
         let ty = output.ty(site.locals);
         sources.push(match (output, &branch.value) {
             (Output::Returned(_), _) => continue,
+            _ if refused => last.silent(at, ty),
             (Output::Var(local), _) => Operand::Local { local: *local },
             (Output::Value { .. }, Some(value)) => {
                 if gives.len() == 1 {
@@ -1320,9 +1336,7 @@ fn child(
                 }
                 last.taken(value, ty)
             }
-            (Output::Value { .. }, None) => {
-                last.push(at, Wired::Silent { ty: ty.clone() }, ty, false)
-            }
+            (Output::Value { .. }, None) => last.silent(at, ty),
         });
     }
     if !sources.is_empty() {

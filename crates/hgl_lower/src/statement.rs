@@ -124,9 +124,9 @@ fn lower_with_case_reads(
             let steps = match wire::statement(site, statement, in_value) {
                 Ok(Some(steps)) => steps,
                 Ok(None) => {
-                    let after = case_reads.map(|outer| {
-                        move |local| selection::case_binding_used(rest, None, local) || outer(local)
-                    });
+                    let reads_rest = selection::case_binding_reads(rest, None);
+                    let after =
+                        case_reads.map(|outer| move |local| reads_rest(local) || outer(local));
                     let after = after
                         .as_ref()
                         .map(|reads| reads as &dyn Fn(LocalId) -> bool);
@@ -156,6 +156,34 @@ pub(crate) fn run(
     in_value: bool,
 ) -> (Vec<Statement>, Vec<LocalId>) {
     run_with_case_reads(site, statements, None, in_value)
+}
+
+/// Lowers the statements before a result, including uses in that result
+/// when checking for escapes from temporal switches (UNIT-12).
+pub(crate) fn run_with_tail(
+    site: &Site,
+    statements: &[Stmt],
+    tail: Option<&Expr>,
+    in_value: bool,
+) -> (Vec<Statement>, Vec<LocalId>) {
+    let Some(tail) = tail else {
+        return run(site, statements, in_value);
+    };
+    let reads_tail = selection::case_binding_reads(&[], Some(tail));
+    run_with_case_reads(site, statements, Some(&reads_tail), in_value)
+}
+
+/// Keeps a case-binding refusal and its labels before a synthetic result
+/// slot. The caller supplies a silent connection in place of the skipped result.
+pub(crate) fn result_after_case_refusal(body: &mut [Statement]) -> bool {
+    if let Some(last) = body.last_mut()
+        && last.steps.iter().any(selection::refuses_case_binding)
+    {
+        last.ends = false;
+        true
+    } else {
+        false
+    }
 }
 
 /// Lowers a run with uses in the enclosing comprehension pass available

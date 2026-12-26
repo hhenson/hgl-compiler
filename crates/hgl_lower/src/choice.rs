@@ -20,7 +20,7 @@ use crate::graphs::{alternative_statements, may_return, parts, returning, switch
 use crate::reasons;
 use crate::selection::{Form, Key, Output, Site, Step, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
-use crate::wire::{Builder, Operand, Unwritten, Wired};
+use crate::wire::{Builder, Operand, Unwritten};
 
 /// `if n > 0 { .. } else { .. }`, `switch n { .. }` over an ordinary value
 /// (CTRL-1, CTRL-11, CTRL-15).
@@ -292,20 +292,17 @@ fn gives(
     statements: &[Stmt],
     given: Option<&Expr>,
 ) -> (Vec<Statement>, Operand) {
-    let (mut body, bound) = statement::run(site, statements, false);
+    let (mut body, bound) = statement::run_with_tail(site, statements, given, false);
+    let refused = statement::result_after_case_refusal(&mut body);
     let site = Site {
         bound: &bound,
         ..*site
     };
     let mut last = Builder::new(&site);
-    let (at, from) = match given {
-        Some(given) => (given.at, last.taken(given, &value.ty)),
-        None => {
-            let silent = Wired::Silent {
-                ty: value.ty.clone(),
-            };
-            (value.at, last.push(value.at, silent, &value.ty, false))
-        }
+    let at = given.map_or(value.at, |given| given.at);
+    let from = match given.filter(|_| !refused) {
+        Some(given) => last.taken(given, &value.ty),
+        None => last.silent(at, &value.ty),
     };
     body.push(Statement {
         at,

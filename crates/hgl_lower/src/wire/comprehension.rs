@@ -1,7 +1,7 @@
 //! EXPR-17: lower a composed list in the enclosing graph. Its source
 //! runs once, while its entry has a fresh run for each pass.
 
-use super::{Builder, Operand, Unwritten, Wired};
+use super::{Builder, Operand, Unwritten};
 use crate::each::{Each, Entry, Over};
 use crate::reasons;
 use crate::selection::{self, Output, Site, Step};
@@ -71,28 +71,14 @@ impl Builder<'_, '_> {
             unrolled: true,
             ..*self.site
         };
-        let reads_entry = |local| selection::case_binding_used(&[], Some(entry), local);
-        let (mut pass, bound) =
-            statement::run_with_case_reads(&site, &leading, Some(&reads_entry), true);
+        let (mut pass, bound) = statement::run_with_tail(&site, &leading, Some(entry), true);
         let site = Site {
             bound: &bound,
             ..site
         };
         let mut last = Builder::new(&site);
-        let from = if let Some(switched) = pass.last_mut()
-            && switched.steps.iter().any(selection::refuses_case_binding)
-        {
-            // UNIT-12: keep the switch's refusal and its labels. The pass
-            // still needs an entry slot, filled without reading the missing local.
-            switched.ends = false;
-            last.push(
-                entry.at,
-                Wired::Silent {
-                    ty: element.clone(),
-                },
-                element,
-                false,
-            )
+        let from = if statement::result_after_case_refusal(&mut pass) {
+            last.silent(entry.at, element)
         } else {
             last.taken(entry, element)
         };

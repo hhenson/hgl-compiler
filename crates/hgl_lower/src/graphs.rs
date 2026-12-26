@@ -417,8 +417,8 @@ pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize>
 }
 
 /// Adds what `node`, a part of a child graph's statements, names to
-/// `read`, and what it declares to `declared`: a local read or
-/// assigned, and a `let`, a `var` or a loop's names.
+/// `read`, and what it declares to `declared`: a local read or assigned,
+/// an anonymous capture (FN-14), and a `let`, a `var` or a loop's names.
 pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: &mut Vec<usize>) {
     use hgl_analyser::hir::Node;
     match node {
@@ -433,14 +433,16 @@ pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: 
             kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
             ..
         }) => read.push(*local),
-        Node::Expression(Expr {
-            kind:
-                ExprKind::Call {
-                    callee: Callee::Anonymous(function),
-                    ..
-                },
-            ..
-        }) => read.extend(&function.captures),
+        Node::Expression(expression) => {
+            let callee = match &expression.kind {
+                ExprKind::Call { callee, .. } => callee,
+                ExprKind::StaticCallable(callee) => callee.as_ref(),
+                _ => return,
+            };
+            if let Callee::Anonymous(function) = callee {
+                read.extend(&function.captures);
+            }
+        }
         _ => {}
     }
 }
