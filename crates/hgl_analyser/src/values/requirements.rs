@@ -1011,7 +1011,13 @@ impl<'a> Typer<'a> {
                 })
         };
         if !direct_false && !exhausted_false {
-            return false;
+            // GEN-3c.3: a key equality can exhaust its value offers
+            // independently of the type and membership trials above.
+            let declared = &self.env.program.modules[callee.0].declarations[callee.1];
+            let mut trial = raw_generics.to_vec();
+            if !self.bind_value_conjuncts(declared, parameters, type_packs, &[], &mut trial, true) {
+                return false;
+            }
         }
         if unmet_reported(self.results.diagnostics, at) {
             // A repeat is not reported, but is rejected all the same.
