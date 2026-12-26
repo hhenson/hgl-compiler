@@ -18,6 +18,24 @@ pub enum Bind {
 /// Facts about local reads needed to bind a let. Reader variants can
 /// introduce checked reads of otherwise ordinary inputs (ERR-15).
 pub trait Reads {
+    /// CTRL-10. Hooks lower the statements in each value arm. Other
+    /// bodies keep theirs typed until their own statement slice.
+    fn value_block(
+        &self,
+        statements: &[hgl_analyser::hir::Stmt],
+        locals: &[hgl_analyser::hir::Local],
+    ) -> super::Block {
+        super::Block {
+            statements: statements
+                .iter()
+                .map(|stmt| super::Statement {
+                    at: crate::statement::statement_at(stmt, locals),
+                    kind: super::StatementKind::Typed(Box::new(stmt.clone())),
+                })
+                .collect(),
+        }
+    }
+
     /// TIME-1. An input read gives a new value.
     fn input(&self, local: LocalId) -> bool;
 

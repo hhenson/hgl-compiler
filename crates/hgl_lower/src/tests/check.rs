@@ -722,8 +722,8 @@ fn choose(x: i64, const enabled: any, const take: any) -> i64 {
     let StatementKind::If(choice) = &handler.body.code.statements[0].kind else {
         panic!("missing hook if")
     };
-    assert_eq!(guard.typed().ty, Type::Scalar(Scalar::Any));
-    assert_eq!(choice.cond.typed().ty, Type::Scalar(Scalar::Any));
+    assert_eq!(guard.ty, Type::Scalar(Scalar::Any));
+    assert_eq!(choice.cond.ty, Type::Scalar(Scalar::Any));
 }
 
 /// TYPE-8, EXPR-3, CTRL-10. Joining two `any` arms currently gives
@@ -754,15 +754,15 @@ fn choose(x: bool, const p: any, const q: any) -> i64 {
     let StatementKind::If(choice) = &statements[1].kind else {
         panic!("missing hook if")
     };
-    assert_eq!(value.typed().ty, Type::Unknown);
-    assert_eq!(choice.cond.typed().ty, Type::Unknown);
+    assert_eq!(value.ty, Type::Unknown);
+    assert_eq!(choice.cond.ty, Type::Unknown);
 }
 
 /// TIME-3, TIME-4, EXPR-3, CTRL-10, FN-7. Corrupt one lowered fact
 /// at a time, including actions in a nested branch.
 #[test]
 fn a_broken_handler_fails_at_the_changed_action() {
-    use crate::code::{StatementKind, Value};
+    use crate::code::StatementKind;
     use crate::nodes::{Guard, Handler, Wake, Work};
     use hgl_analyser::{Scalar, Type};
 
@@ -784,7 +784,7 @@ fn a_broken_handler_fails_at_the_changed_action() {
         h.guards[4] = Guard::Modified(vec![3])
     });
     breaks("non-boolean guard", |h| {
-        let Guard::Holds(Value::Typed(value)) = &mut h.guards[5] else {
+        let Guard::Holds(value) = &mut h.guards[5] else {
             panic!()
         };
         value.ty = Type::Scalar(Scalar::I64);
@@ -805,7 +805,7 @@ fn a_broken_handler_fails_at_the_changed_action() {
         choice
     }
     breaks("non-boolean if", |h| {
-        let Value::Typed(cond) = &mut choice(h).cond;
+        let cond = &mut choice(h).cond;
         cond.ty = Type::Scalar(Scalar::I64);
     });
     breaks("invalid else if", |h| {
@@ -819,5 +819,319 @@ fn a_broken_handler_fails_at_the_changed_action() {
     });
     breaks("return missing leave", |h| {
         choice(h).then.statements.pop();
+    });
+}
+
+fn hook_value(node: &mut crate::nodes::Node, index: usize) -> &mut crate::code::Value {
+    use crate::code::{Change, StatementKind};
+    let crate::nodes::Work::Handlers(handlers) = &mut node.work;
+    match &mut handlers[0].body.code.statements[index].kind {
+        StatementKind::Let { value, .. }
+        | StatementKind::Publish {
+            change: Change::Whole(value),
+            ..
+        } => value,
+        _ => panic!("expected a value site"),
+    }
+}
+
+fn breaks(
+    node: &crate::nodes::Node,
+    index: usize,
+    reason: &str,
+    change: impl FnOnce(&mut crate::code::Value),
+) {
+    let mut copy = node.clone();
+    change(hook_value(&mut copy, index));
+    assert_eq!(check::nodes(&[copy]), Err((0, reason)));
+}
+
+const VALUES: &str = include_str!("fixtures/nodes/values/m.hgl");
+
+/// FN-15, EXPR-2. A typed call can assign a place without a block.
+#[test]
+fn hook_value_tracks_var_arguments() {
+    use crate::code::ValueKind as K;
+    let mut node = checked_node(
+        r#"module m
+const fn set_flag_valued(var v: bool) -> bool {
+    v = true
+    return v
+}
+fn observed(x: bool) -> bool {
+    when {
+        var v = x
+        let b = !set_flag_valued(v)
+        return b
+    }
+}
+"#,
+        "observed",
+    );
+    let value = hook_value(&mut node, 1);
+    let K::Not(call) = &value.kind else { panic!() };
+    assert!(matches!(call.kind, K::Typed(_)));
+    assert!(call.changes && value.changes);
+}
+
+/// EXPR-2. Ordering uses the same conservative rule as typed call arguments.
+#[test]
+fn hook_value_orders_fallible_operands() {
+    use crate::code::ValueKind as K;
+    let mut node = checked_node(VALUES, "checked");
+    let choice = hook_value(&mut node, 3);
+    let K::If(arms, _) = &choice.kind else {
+        panic!()
+    };
+    assert!(choice.fails && arms.cond.fails);
+    let mut choose = checked_node(VALUES, "choose");
+    assert!(hook_value(&mut choose, 3).fails);
+    let K::TestNull(input, ..) = &hook_value(&mut choose, 1).kind else {
+        panic!()
+    };
+    assert!(!input.fails);
+}
+
+/// CTRL-10, FN-7. A nested exit leaves its owner, including inside a choice.
+#[test]
+fn hook_value_checks_choice_flow() {
+    use crate::code::{Flow, ValueKind as K};
+    let node = checked_node(VALUES, "branches");
+    for index in [1, 0] {
+        breaks(&node, index, "invalid choice flow", |value| {
+            let K::If(_, flow) = &mut value.kind else {
+                panic!()
+            };
+            *flow = Flow::Plain;
+        });
+    }
+    breaks(&node, 1, "invalid block flow", |value| {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        let K::Do(_, _, flow) = &mut arms.then.kind else {
+            panic!()
+        };
+        *flow = Flow::Statements;
+    });
+}
+
+/// TIME-9, END-7. A question needs the right endpoints and result.
+#[test]
+fn hook_value_checks_question_operands() {
+    use crate::code::ValueKind as K;
+    use hgl_analyser::hir::EndpointOperation::*;
+    let node = checked_node(VALUES, "choose");
+    for (op, inputs) in [
+        (Modified, Some(vec![2])),
+        (IsActive, None),
+        (IsActive, Some(vec![0, 1])),
+        (AllValid, Some(vec![0])),
+        (LastModified, Some(vec![0])),
+    ] {
+        breaks(&node, 0, "invalid endpoint question", |value| {
+            let K::And(left, _) = &mut value.kind else {
+                panic!()
+            };
+            left.kind = K::Ask(op, inputs);
+        });
+    }
+}
+
+/// ERR-3, ERR-5, ERR-12. Both the container and its payload must agree.
+#[test]
+fn hook_value_checks_take_types() {
+    use crate::code::ValueKind as K;
+    use hgl_analyser::{Scalar, Type};
+    let node = checked_node(VALUES, "checked");
+    breaks(&node, 0, "invalid nullable take", |value| {
+        let K::Take(_, of) = &mut value.kind else {
+            panic!()
+        };
+        of.kind = K::Read(0);
+        of.ty = node.locals[0].ty.clone();
+    });
+    breaks(&node, 0, "wrong read container", |value| {
+        let K::Take(_, of) = &mut value.kind else {
+            panic!()
+        };
+        of.kind = K::Read(0);
+    });
+    breaks(&node, 2, "invalid result take", |value| {
+        let K::Take(how, _) = &mut value.kind else {
+            panic!()
+        };
+        *how = crate::code::Taken::Error;
+    });
+    for (index, reason) in [
+        (0, "invalid nullable take"),
+        (1, "invalid result conversion"),
+        (2, "invalid result take"),
+    ] {
+        breaks(&node, index, reason, |value| {
+            value.ty = Type::Scalar(Scalar::Bool)
+        });
+    }
+}
+
+/// GEN-7, ERR-12. Preserve unresolved operand types until instantiation.
+#[test]
+fn hook_value_allows_open_takes() {
+    use crate::code::ValueKind as K;
+    let mut node = checked_node(VALUES, "checked");
+    for index in [0, 2] {
+        let K::Take(_, of) = &mut hook_value(&mut node, index).kind else {
+            panic!()
+        };
+        of.ty = hgl_analyser::Type::Unknown;
+    }
+    assert_eq!(check::nodes(&[node]), Ok(()));
+}
+
+/// GEN-13a.2, TYPE-14. Placement keeps the declared optional type
+/// even when the supplied constant is its non-null payload.
+#[test]
+fn hook_value_accepts_a_placed_nullable_constant() {
+    use crate::code::{Constant, ValueKind as K};
+    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+
+    let mut node = checked_node(
+        "module m
+fn pick<const n: i64?>(x: i64) -> i64? { when { return n } }
+fn use_pick(x: i64) -> i64? => pick<1>(x)
+",
+        "pick",
+    );
+    assert!(node.of.instance.is_some());
+    let value = hook_value(&mut node, 0);
+    assert_eq!(
+        value.ty,
+        Type::Nullable(Box::new(Type::Scalar(Scalar::I64)))
+    );
+    assert!(matches!(
+        value.kind,
+        K::Literal(Constant::Written(Literal::Int(1)))
+    ));
+    breaks(&node, 0, "wrong literal type", |value| {
+        value.kind = K::Literal(Constant::Written(Literal::Bool(true)));
+    });
+}
+
+/// ERR-12. Only the payload of a declared optional can be read by proof.
+#[test]
+fn hook_value_checks_proved_bindings() {
+    use crate::code::{Value, ValueKind as K};
+    use hgl_analyser::{Scalar, Type};
+
+    fn proved(value: &mut Value) -> &mut Value {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        let K::Do(_, Some(tail), _) = &mut arms.then.kind else {
+            panic!()
+        };
+        assert!(matches!(tail.kind, K::Proved(1)));
+        tail
+    }
+
+    let choose = checked_node(VALUES, "choose");
+    breaks(&choose, 5, "invalid proved read", |value| {
+        proved(value).kind = K::Proved(6);
+    });
+    breaks(&choose, 5, "invalid proved read", |value| {
+        proved(value).ty = Type::Scalar(Scalar::I64);
+    });
+    breaks(&choose, 5, "missing read local", |value| {
+        proved(value).kind = K::Proved(usize::MAX);
+    });
+}
+
+/// EXPR-5, EXPR-6, TIME-9, ERR-12, ERR-15, CTRL-10. Break individual
+/// operations, including the right of a short circuit and an arm's tail.
+#[test]
+fn a_broken_hook_value_fails_at_the_changed_operand() {
+    use crate::code::{Tested, ValueKind as K};
+    use hgl_analyser::{Scalar, Type, hir::EndpointOperation};
+
+    let choose = checked_node(VALUES, "choose");
+    breaks(&choose, 0, "invalid endpoint question", |value| {
+        let K::And(left, _) = &mut value.kind else {
+            panic!()
+        };
+        let K::Ask(op, _) = &mut left.kind else {
+            panic!()
+        };
+        *op = EndpointOperation::Invalidate;
+    });
+    breaks(&choose, 0, "invalid logical operands", |value| {
+        let K::And(_, right) = &mut value.kind else {
+            panic!()
+        };
+        right.ty = Type::Scalar(Scalar::I64);
+    });
+    breaks(&choose, 0, "invalid negation", |value| {
+        let K::And(_, right) = &mut value.kind else {
+            panic!()
+        };
+        let K::Or(_, last) = &mut right.kind else {
+            panic!()
+        };
+        let K::Not(operand) = &mut last.kind else {
+            panic!()
+        };
+        operand.ty = Type::Scalar(Scalar::Str);
+    });
+    breaks(&choose, 1, "invalid null test", |value| {
+        let K::TestNull(_, _, test) = &mut value.kind else {
+            panic!()
+        };
+        *test = Tested::Present;
+    });
+    breaks(&choose, 4, "invalid widening", |value| {
+        value.ty = Type::Scalar(Scalar::Bool);
+    });
+    breaks(&choose, 4, "wrong literal type", |value| {
+        let K::Convert(operand) = &mut value.kind else {
+            panic!()
+        };
+        operand.kind = K::Literal(crate::code::Constant::Written(
+            hgl_analyser::hir::Value::Bool(true),
+        ));
+    });
+    breaks(&choose, 5, "non-boolean value if", |value| {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        arms.cond.ty = Type::Scalar(Scalar::I64);
+    });
+    let checked = checked_node(VALUES, "checked");
+    breaks(&checked, 0, "unchecked take", |value| value.fails = false);
+    breaks(&checked, 1, "invalid result conversion", |value| {
+        let K::OrNull(result) = &mut value.kind else {
+            panic!()
+        };
+        result.ty = Type::Scalar(Scalar::Bool);
+    });
+    breaks(&checked, 2, "invalid result take", |value| {
+        let K::Take(_, result) = &mut value.kind else {
+            panic!()
+        };
+        result.ty = Type::Scalar(Scalar::Bool);
+    });
+    let branches = checked_node(VALUES, "branches");
+    breaks(&branches, 0, "unrecorded statements", |value| {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        arms.then.changes = false;
+    });
+    breaks(&branches, 1, "return missing leave", |value| {
+        let K::If(arms, _) = &mut value.kind else {
+            panic!()
+        };
+        let K::Do(block, _, _) = &mut arms.then.kind else {
+            panic!()
+        };
+        block.statements.pop();
     });
 }

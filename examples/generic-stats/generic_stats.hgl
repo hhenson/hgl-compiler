@@ -157,7 +157,7 @@ test an_audit_row_is_held_in_a_struct {
         cells: (changed_fields(before, after), after.currency, after.minor),
     )
     assert audit_names(row.cells) == "minor;"
-    assert row.cells[2] == 250
+    assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
 }
 
