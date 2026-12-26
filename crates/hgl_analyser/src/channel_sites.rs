@@ -76,7 +76,7 @@ fn count_body(
         adaptor,
         declared,
         locals: &body.locals,
-        bindings: Vec::new(),
+        known_locals: Vec::new(),
         diagnostics,
     };
     count.block(&body.statements, None, &mut Sites::new());
@@ -89,8 +89,9 @@ struct Count<'a> {
     /// A generic declaration may rely on distinct labels in valid instances.
     declared: bool,
     locals: &'a [Local],
-    /// The constant reader shares immutable initializers through `Rc`.
-    bindings: Vec<(LocalId, Rc<Expr>)>,
+    /// Ordinary `let` values computed from this body's typed statements.
+    /// The constant reader shares these values through `Rc`.
+    known_locals: Vec<(LocalId, Rc<Expr>)>,
     diagnostics: &'a mut Diagnostics,
 }
 
@@ -103,9 +104,9 @@ impl Count<'_> {
     /// Adds the sites of `statements` and `tail` to `sites`, those that
     /// come before them.
     fn block(&mut self, statements: &[Stmt], tail: Option<&Expr>, sites: &mut Sites) {
-        let before = self.bindings.len();
+        let before = self.known_locals.len();
         walk_block_nodes_if(statements, tail, &mut |node| self.node(node, sites));
-        self.bindings.truncate(before);
+        self.known_locals.truncate(before);
     }
 
     fn expression(&mut self, value: &Expr, sites: &mut Sites) {
@@ -118,7 +119,7 @@ impl Count<'_> {
         if let Some((stop, left, right)) = ordinary_link(value) {
             return self.logical(stop, left, right, sites);
         }
-        let before = self.bindings.len();
+        let before = self.known_locals.len();
         let result = match &value.kind {
             ExprKind::Block { statements, value } => {
                 self.statements(statements, sites);
@@ -155,12 +156,12 @@ impl Count<'_> {
                 crate::known_constants::composed_value(
                     self.program,
                     value,
-                    &self.bindings,
+                    &self.known_locals,
                     &results,
                 )
             }
         };
-        self.bindings.truncate(before);
+        self.known_locals.truncate(before);
         result
     }
 
@@ -226,7 +227,7 @@ impl Count<'_> {
                     return true;
                 }
                 if let Some(value) = self.evaluated(value, sites) {
-                    self.bindings.push((*local, Rc::new(value)));
+                    self.known_locals.push((*local, Rc::new(value)));
                 }
                 false
             }
