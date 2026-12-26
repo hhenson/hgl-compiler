@@ -91,7 +91,7 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
 pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
     match expected.omission_removed() {
         Type::Nullable(payload) => fixed_list_for_unsized(payload, actual),
-        _ => fixed_list_for_unsized(expected, actual),
+        present => fixed_list_for_unsized(present, actual),
     }
 }
 
@@ -417,41 +417,6 @@ impl<'a> Typer<'a> {
         self.fit(value, expected, what)
     }
 
-    /// The type `value` says the generic parameters of the place it is
-    /// given to stand for; `listed` is true for a parameter of a value
-    /// function. GEN-11: "No type holds a reference
-    /// (TYPE-12), so argument inference removes none: a generic binds
-    /// from the type of the connection it is given, at a `ref` parameter
-    /// as at any other (FN-16)." A connection given to a function's
-    /// parameter in composition says it with the `?` that marks omission
-    /// removed, which is no part of what it is given (TYPE-14), and a
-    /// window's given to a value function's parameter as the list it
-    /// holds (`lifted_window`).
-    ///
-    /// FN-1: a value function's "parameter and result types are ordinary
-    /// value types", and GEN-1: "ordinary positions require value
-    /// types", which a window is not (TYPE-12). TYPE-11: a window's
-    /// value "given to a lifted helper (FN-12), is a `list<V>` of the
-    /// values held". So what a window says of the parameter it is given
-    /// is that list, whatever the parameter's pattern: the `T` of
-    /// `list<T>` is V, and a bare `T` is `list<V>`. An `atomic<S>` says S in
-    /// the same way, at any depth but in a `delta` (GEN-5d, FN-6, TYPE-9):
-    /// the T of a `dict<str, T>` given a `dict<str, atomic<Order>>` is
-    /// `Order`.
-    pub(super) fn inferred_from(&self, listed: bool, value: &Expr, takes: Takes) -> Type {
-        if takes != Takes::Parameters || !self.composes(value) {
-            return value.ty.clone();
-        }
-        let given = value.ty.omission_removed();
-        if listed && matches!(given, Type::RollingWindow { .. }) {
-            return window_value(given);
-        }
-        if listed {
-            return ordinary_place(self.env.program, given).into_owned();
-        }
-        given.clone()
-    }
-
     /// True where `value`, given to a parameter of type `ty`, is a
     /// window's connection given in composition to a value function's
     /// `list<V>` (`listed`), which the function is lifted over. FN-12: "A
@@ -475,29 +440,6 @@ impl<'a> Typer<'a> {
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))
-    }
-
-    /// True where `value`, given to a parameter of type `ty`, is an
-    /// atomic, or holds one at some depth, whose complete ordinary payload the parameter takes
-    /// (TYPE-9: "`atomic<V>` stops expansion at a complete ordinary V",
-    /// and "an atomic payload is an ordinary value type"). The argument
-    /// stays the atomic: in composition a lifted value helper (FN-12)
-    /// reads the payload whole once per publication, and in value code
-    /// an atomic value is its payload.
-    pub(super) fn lifted_atomic(
-        &self,
-        ty: &Type,
-        listed: bool,
-        value: &Expr,
-        takes: Takes,
-    ) -> bool {
-        takes == Takes::Parameters
-            && listed
-            && match ordinary_place(self.env.program, value.ty.omission_removed()) {
-                // GEN-5d: the atomics stand at any depth but in a `delta`.
-                Cow::Owned(payload) => self.admits(ty, &payload),
-                Cow::Borrowed(_) => false,
-            }
     }
 
     /// Reports a value of type `ty` in a place that expects `expected`
@@ -1736,29 +1678,117 @@ fn lifted_input(ty: &Type) -> Option<Type> {
 /// value function given where `fn(...)` is expected is lifted there
 /// (FN-17a), and takes each input as lifting passes it.
 pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
+    template_agrees(expected, actual, false)
+}
+
+/// FN-17a/b, GEN-7a D1: reject a fixed disagreement even before the
+/// template supplies the callback's generic arguments. A projected
+/// member or expansion still needs its pack.
+pub(super) fn possible_template(expected: &FunctionType, actual: &FunctionType) -> bool {
+    template_agrees(expected, actual, true)
+}
+
+fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: bool) -> bool {
+    let fits = |left: &Type, right: &Type| {
+        if possible {
+            same_type(left, right) != Some(false)
+        } else {
+            agree(left, right)
+        }
+    };
+    let fits_input = |input: &FunctionParameter, parameter: &FunctionParameter| {
+        fits(input.ty(), parameter.ty())
+            || !expected.value
+                && actual.value
+                && lifted_input(input.ty()).is_some_and(|read| fits(&read, parameter.ty()))
+    };
+    // FN-17b, GEN-10c: the two signatures must admit a common
+    // input count, including mandatory entries in either suffix.
+    let fixed = || {
+        actual
+            .ordinary_parameters()
+            .take_while(|p| !possible || p.declared().is_none_or(|p| p.pack.is_none()))
+    };
+    let count = fixed().count();
+    let arity = if possible && count < actual.ordinary_parameters().count() {
+        let (mut min, mut max) = (count as u64, count as u64);
+        let mut suffix = actual.ordinary_parameters().skip(count).peekable();
+        let mut slots = expected.ordinary_parameters().skip(count);
+        while let Some(input) = suffix.next() {
+            let (lower, upper) = input
+                .declared()
+                .filter(|p| p.pack.is_some())
+                .map_or((1, Some(1)), |p| p.pack_bounds);
+            // FN-17b: compare each mandatory slot at a fixed position.
+            // The last pack must also cover any remaining fixed inputs.
+            let required = if suffix.peek().is_none() {
+                expected.parameters.len()
+            } else {
+                lower as usize
+            };
+            if min == max
+                && slots
+                    .by_ref()
+                    .take(required)
+                    .any(|slot| !fits_input(slot, input))
+            {
+                return false;
+            }
+            min = min.saturating_add(lower);
+            max = max.saturating_add(upper.unwrap_or(u64::MAX));
+        }
+        let prefix = expected.parameters.len() as u64;
+        let (lower, upper) = expected
+            .named_pack
+            .as_ref()
+            .map_or((0, Some(0)), |p| p.bounds);
+        min <= prefix.saturating_add(upper.unwrap_or(u64::MAX))
+            && prefix.saturating_add(lower) <= max
+    } else {
+        takes_input_count(expected, count)
+    };
     (!expected.value || actual.value)
-        && takes_input_count(expected, actual.ordinary_parameters().count())
+        && arity
         && (actual.named_pack.is_none() || expected.named_pack.is_some())
         && expected
             .ordinary_parameters()
-            .zip(actual.ordinary_parameters())
+            .zip(fixed())
             .all(|(input, parameter)| {
                 parameter.declared().is_none_or(plain_parameter)
                     && input
                         .name()
                         .is_none_or(|name| Some(name) == parameter.name())
-                    && (agree(input.ty(), parameter.ty())
-                        || !expected.value
-                            && actual.value
-                            && lifted_input(input.ty())
-                                .is_some_and(|read| agree(&read, parameter.ty())))
+                    && fits_input(input, parameter)
             })
         && match (&expected.result, &actual.result) {
-            (Some(expected), Some(actual)) => agree(expected, actual),
+            (Some(expected), Some(actual)) => fits(expected, actual),
             (None, None) => true,
             (Some(_), None) => expected.result_admits_none,
-            _ => false,
+            (None, Some(_)) => possible && actual.result_admits_none,
         }
+}
+
+/// A candidate can take its operator's configuration default (GEN-6).
+pub(super) fn missing_callback_configuration<'a>(
+    signature: &'a Signature,
+    public: Option<&Signature>,
+) -> Option<&'a Parameter> {
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .find(|(index, parameter)| {
+            parameter.configuration
+                && !parameter.has_default
+                && !public.is_some_and(|public| {
+                    public
+                        .parameters
+                        .iter()
+                        .zip(public.candidate_parameters(signature))
+                        .any(|(input, slot)| slot == Some(*index) && input.has_default)
+                })
+        })
+        .map(|(_, parameter)| parameter)
 }
 
 /// True for a parameter a template's input can stand for: no `var`, `const`
@@ -1815,6 +1845,20 @@ pub(super) fn operator_callback_type(
 }
 
 impl<'a> Typer<'a> {
+    /// FN-18: a function type supplies no configuration.
+    pub(super) fn callback_configuration(&mut self, at: Location, parameter: &Parameter) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!(
+                "the configuration parameter `{}` has no default",
+                parameter.name
+            ),
+            "FN-18",
+        ));
+    }
+
     /// Reports a function that does not fit the template it is given to
     /// (FN-17).
     pub(super) fn template_mismatch(

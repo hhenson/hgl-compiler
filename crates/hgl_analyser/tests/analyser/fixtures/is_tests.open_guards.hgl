@@ -1,0 +1,125 @@
+module is_tests.open_guards
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point {
+    x: i64
+    y: i64
+}
+
+const POINT: Point = Point(x: 1, y: 2)
+const KEY: str = "a"
+
+# GEN-8, CTRL-16: an open value selects neither branch.
+const fn nested<T, const key: str>() -> i64 {
+    for name, value in POINT {
+        if name == key { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate nested<Round, _>
+instantiate nested<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate nested<Round, "y">
+
+const fn entry<T, const N: i64, ...Ts>() -> i64 {
+    for k in arg_keys(Ts) {
+        if k == N { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate entry<Round, _, i64>
+instantiate entry<Round, 1, i64>
+# expect-error(type, "key.unstable")
+instantiate entry<Round, 0, i64>
+
+# GEN-17: a named pack is supplied by the call, never by instantiate.
+const fn negated<T, ...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate negated<Round>
+# The body reader's present-key case in a field loop is #3458.
+# expect-error(type, "key.unstable")
+const ABSENT: i64 = negated<Round>(b: 1)
+
+# The positional pass supplies both concrete controls for negation.
+const fn negated_pass<T, ...Ts, ...Ps>(args: ...{Ps}) -> i64 {
+    for k in arg_keys(Ts) {
+        if !(KEY in arg_keys(Ps)) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate negated_pass<Round, str>
+const PRESENT: i64 = negated_pass<Round, str>(a: 1)
+# expect-error(type, "key.unstable")
+const NO_KEY: i64 = negated_pass<Round, str>(b: 1)
+
+const fn compound<T, ...Ts, ...Ps>(args: ...{Ps}) -> i64 {
+    for k in arg_keys(Ts) {
+        if k == 0 && KEY in arg_keys(Ps) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate compound<Round, str>
+const MISSING: i64 = compound<Round, str>(b: 1)
+# expect-error(type, "key.unstable")
+const FOUND: i64 = compound<Round, str>(a: 1)
+
+# TYPE-18: the type query sees the field value for this pass only.
+const fn queried<S, T>(row: S) -> i64 requires S in struct {
+    for name, value in row {
+        if type(value) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate queried<Point, Round>
+# expect-error(type, "key.unstable")
+instantiate queried<Round, Round>
+
+const fn concrete<T>() -> i64 {
+    for name, value in POINT {
+        if type(value) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate concrete<Round>
+
+# GEN-7j, TYPE-18: the declaration holds a generic struct. Only its
+# second field can satisfy the query, after substitution.
+struct Pair<U> {
+    number: i64
+    other: U
+}
+
+const fn held<T, U>(row: Pair<U>) -> i64 {
+    for name, value in row {
+        if type(value) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate held<Round, _>
+instantiate held<Round, i64>
+# expect-error(type, "key.unstable")
+instantiate held<Round, str>
+
+# CTRL-16: an ordinary parameter still makes a mixed guard nonconstant.
+const fn mixed<T, ...Ts, ...Ps>(flag: bool, args: ...{Ps}) -> i64 {
+    for k in arg_keys(Ts) {
+        if flag && KEY in arg_keys(Ps) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate mixed<Round, str>

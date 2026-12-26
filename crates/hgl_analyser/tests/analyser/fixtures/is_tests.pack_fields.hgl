@@ -1,0 +1,57 @@
+module is_tests.pack_fields
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+const FIRST: i64 = 0
+
+# CTRL-15, GEN-17: the pass name is a constant key.
+const fn named<T, ...Ps>(args: ...{Ps}) -> i64 requires "x" in arg_keys(Ps) {
+    for name, value in POINT {
+        if type(args[name]) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate named<Round>
+const NUMBER: i64 = named<Round>(x: 1)
+# expect-error(type, "key.unstable")
+const TEXT: i64 = named<Round>(x: "")
+
+# FN-19, GEN-17: a homogeneous entry type can itself be a pack member.
+const fn dependent<T, ...Ts{1}>(args: ...Ts[FIRST]) -> i64 {
+    for name, value in POINT {
+        if type(args[0]) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate dependent<Round, i64>
+# expect-error(type, "key.unstable")
+instantiate dependent<Round, str>
+
+# GEN-8, TYPE-18: both ways of retaining U leave the query open.
+const fn element<T, U>(args: ...U) -> i64 {
+    for name, value in POINT {
+        if type(args[0]) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate element<Round>
+instantiate element<Round, _>
+instantiate element<Round, i64>
+# expect-error(type, "key.unstable")
+instantiate element<Round, str>
+
+# CTRL-16: a runtime guard still requires both arms.
+const fn mixed<T, U>(flag: bool, args: ...U) -> i64 {
+    for name, value in POINT {
+        if flag && type(args[0]) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate mixed<Round>

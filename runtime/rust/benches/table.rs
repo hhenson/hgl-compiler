@@ -12,49 +12,15 @@ use hgl_engine::Dict;
 use hgl_engine::memory::Stamped;
 use hgl_engine::table::{Table, dict_step};
 
-/// This separate executable counts calls to the system allocator, as
-/// tests/counts.rs does. The engine's table itself forbids unsafe code.
-mod counting {
-    #![allow(unsafe_code)]
+/// Counts what this program asks for. A module and not a dependency: the engine
+/// names no other crate.
+#[path = "../alloc_count/src/lib.rs"]
+mod counting;
 
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    thread_local! {
-        static MADE: Cell<u64> = const { Cell::new(0) };
-    }
-
-    struct Counting;
-
-    // SAFETY: pass every allocation and deallocation unchanged to System.
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            MADE.set(MADE.get() + 1);
-            // SAFETY: the caller supplied the layout.
-            unsafe { System.alloc(layout) }
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            // SAFETY: the block and its layout came from System.
-            unsafe { System.dealloc(ptr, layout) }
-        }
-
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-            MADE.set(MADE.get() + 1);
-            // SAFETY: the caller's block, layout and requested size.
-            unsafe { System.realloc(ptr, layout, size) }
-        }
-    }
-
-    #[global_allocator]
-    static ALLOCATOR: Counting = Counting;
-
-    pub(super) fn no_allocations<T>(run: impl FnOnce() -> T) -> T {
-        let before = MADE.get();
-        let value = run();
-        assert_eq!(MADE.get(), before);
-        value
-    }
+fn no_allocations<T>(run: impl FnOnce() -> T) -> T {
+    let (value, asked) = counting::allocations(run);
+    assert_eq!(asked, 0);
+    value
 }
 
 fn step(table: &mut Table<i64>, now: i64, old: Option<i64>, key: i64) {
@@ -68,7 +34,6 @@ fn step(table: &mut Table<i64>, now: i64, old: Option<i64>, key: i64) {
 }
 
 fn allocations(size: i64) {
-    use counting::no_allocations;
     let mut table = no_allocations(Table::<i64>::default);
     for k in 0..size {
         step(&mut table, k + 1, None, k);

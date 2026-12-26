@@ -29,8 +29,7 @@
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
 
-use hgl_diagnostics::Location;
-use hgl_lower::nodes::Handler;
+use hgl_lower::nodes::When;
 
 use super::Emitter;
 use super::forms::Family;
@@ -78,16 +77,36 @@ struct Window {
 /// (hgl-compiler#2417). An instance of core's `replay` is not reported: the
 /// library gives it the change that each cell of a trace makes (TST-9).
 pub(super) fn refuses_whole(emitter: &mut Emitter, given: &Expr) -> bool {
+    refuse_window(
+        emitter,
+        &given.ty,
+        given.at,
+        gives_window(emitter.program, given),
+    )
+}
+
+/// TYPE-11. Only a value that can be published can carry a whole window.
+pub(super) fn refuses_value(emitter: &mut Emitter, given: &hgl_lower::code::Value) -> bool {
+    let holds = given.any_result(&mut |leaf| match &leaf.kind {
+        hgl_lower::code::ValueKind::Typed(expr) => gives_window(emitter.program, expr),
+        _ => holds_window(emitter.program, &leaf.ty),
+    });
+    refuse_window(emitter, &given.ty, given.at, holds)
+}
+
+fn refuse_window(
+    emitter: &mut Emitter,
+    ty: &Type,
+    at: hgl_diagnostics::Location,
+    holds: bool,
+) -> bool {
     let replay = emitter
         .temporal
         .as_ref()
         .is_some_and(|context| context.replay);
-    let refused = !replay && gives_window(emitter.program, given);
+    let refused = !replay && holds;
     if refused {
-        emitter.refuse(
-            given.at,
-            reasons::with(&reasons::WHOLE_WINDOW, &[&given.ty]),
-        );
+        emitter.refuse(at, reasons::with(&reasons::WHOLE_WINDOW, &[ty]));
     }
     refused
 }
@@ -110,13 +129,17 @@ fn gives_window(program: &Program, given: &Expr) -> bool {
             arguments.iter().any(|argument| gives(&argument.value))
         }
         ExprKind::ListComprehension { entry, .. } => gives(entry),
-        _ => holds_part(
-            program,
-            &given.ty,
-            &|part| matches!(part, Type::RollingWindow { .. }),
-            &mut Vec::new(),
-        ),
+        _ => holds_window(program, &given.ty),
     }
+}
+
+fn holds_window(program: &Program, ty: &Type) -> bool {
+    holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::RollingWindow { .. }),
+        &mut Vec::new(),
+    )
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a
@@ -238,9 +261,9 @@ impl Emitter<'_> {
 }
 
 /// True where the header of `handler` names `out`, the local of the
-/// node's result: it subscribes to it, requires it, or tests it.
-fn selects(handler: &Handler, out: usize) -> bool {
-    if handler.subscribed.contains(&out) || handler.required.contains(&out) {
+/// node's result: it requires it or tests it.
+fn selects(handler: &When, out: usize) -> bool {
+    if handler.header.required().any(|id| id == out) {
         return true;
     }
     let tested: Vec<Stmt> = handler
@@ -248,20 +271,7 @@ fn selects(handler: &Handler, out: usize) -> bool {
         .iter()
         .map(|condition| Stmt::Expr((*condition).clone()))
         .collect();
-    let mut found = false;
-    hgl_analyser::hir::walk_statements(&tested, &mut |value| {
-        found |= match &value.kind {
-            ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local) => {
-                *local == out
-            }
-            ExprKind::Endpoint {
-                inputs: Some(inputs),
-                ..
-            } => inputs.contains(&out),
-            _ => false,
-        };
-    });
-    found
+    super::nodes::reads_out(&tested, |id| id == out)
 }
 
 /// True where `ty` is a struct, whose delta is no whole struct (TYPE-16).
@@ -333,7 +343,7 @@ impl Family for Windows {
         &self,
         emitter: &mut Emitter<'_>,
         ty: &Type,
-        selected: &[(&Handler<'_>, Location)],
+        selected: &[When<'_>],
         handlers: &str,
     ) -> Option<String> {
         window(emitter, ty)?;
@@ -345,10 +355,12 @@ impl Family for Windows {
             .as_ref()
             .and_then(|context| context.roles.iter().position(|role| *role == Role::Out));
         if let Some(out) = out {
-            for (handler, at) in selected {
+            for handler in selected {
                 if selects(handler, out) {
-                    emitter
-                        .unsupported(*at, "a handler that selects on a node's own window result");
+                    emitter.unsupported(
+                        handler.header.body.source.at,
+                        "a handler that selects on a node's own window result",
+                    );
                 }
             }
         }
@@ -518,7 +530,7 @@ impl Family for Windows {
                         emitter.missing(value.at, "this read of a window into a `result`"),
                     );
                 }
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind
+                if let Some(local) = read.local_read()
                     && window_type(emitter, locals, local)
                         .is_none_or(|ty| window(emitter, &ty).is_none())
                 {
@@ -526,10 +538,8 @@ impl Family for Windows {
                         emitter.missing(value.at, "this read of a window into a `result`"),
                     );
                 }
-                let view = match read.kind {
-                    ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                        emitter.observation_view(locals, local)?
-                    }
+                let view = match read.local_read() {
+                    Some(local) => emitter.observation_view(locals, local)?,
                     _ => emitter.read_endpoint_view(scope, read)?,
                 };
                 scope.read = true;

@@ -157,7 +157,7 @@ test an_audit_row_is_held_in_a_struct {
         cells: (changed_fields(before, after), after.currency, after.minor),
     )
     assert audit_names(row.cells) == "minor;"
-    assert row.cells[2] == 250
+    assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
 }
 
@@ -179,7 +179,13 @@ const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
 const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
 
+/** Read a number using the same conversion policy for every input type. */
+const STRICT: InvalidPolicy = .fail
+const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
+    convert<f64>{invalid: STRICT}(value)
+
 test movement_from_the_first_reading {
+    assert reading_change<0>([reading("3.0"), reading("5.0")]) == 2.0
     assert reading_change<0>([3.0, 5.0]) == 2.0
 }
 
@@ -307,4 +313,19 @@ test a_forward_trade_alone_has_months {
     let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
     assert months_to_settle(spot) == 0
     assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}
+
+operator active_batch<T>(batch: T) -> bool
+impl const fn active_batch<T>(batch: T) -> bool => true
+impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
+
+const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
+
+fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
+    let lots = if active_batch(batch) { fills }
+    return transform(neg_, lots)
+}
+
+test reverse_active_fills {
+    assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }

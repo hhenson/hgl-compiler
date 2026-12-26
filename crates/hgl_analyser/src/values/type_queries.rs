@@ -238,12 +238,9 @@ fn query_type_with_bindings_inner(
                 return QueryType::Unresolved;
             };
             let mut ty = typer.in_type_query(|typer| {
+                let first = typer.flow.locals().len();
                 let value = typer.read_source(&operand, None);
-                // TIME-13, as in [`Typer::type_query_operand`].
-                let locals = typer.flow.locals();
-                let given = (typer.env.instance(), &*typer.env.generic_locations());
-                let used = (query.owner, query.used);
-                program.keep_cold_pools(query.at(), used, &value, locals, given);
+                typer.keep_query_facts(query, &value, first);
                 value.ty
             });
             if !map.is_empty() {
@@ -1506,6 +1503,23 @@ impl<'a> Typer<'a> {
         Some(self.env.program.operand_use(node.owner, node.used))
     }
 
+    /// TYPE-18: an operand disappears from the typed expression. Keep the
+    /// bindings it introduces (UNIT-12) and its callbacks (FN-7, ERR-10).
+    /// The pool check needs the enclosing locals as well (TIME-13).
+    fn keep_query_facts(&self, query: &SourceUse, value: &crate::hir::Expr, first: usize) {
+        let locals = self.flow.locals();
+        self.results
+            .record_warning_reads(&locals[first..], |visit| value.walk(visit));
+        let given = (self.env.instance(), &*self.env.generic_locations());
+        self.env.program.keep_cold_pools(
+            query.at(),
+            (query.owner, query.used),
+            value,
+            locals,
+            given,
+        );
+    }
+
     /// TYPE-18: check a cold `type(e)` operand without runtime effects,
     /// preserving operand diagnostics while discarding local mutations.
     pub(super) fn type_query_operand(&mut self, query: &SourceUse) -> (Type, QueryType) {
@@ -1545,12 +1559,8 @@ impl<'a> Typer<'a> {
                 .results
                 .set_nested_query_selects(enclosing_selection || (querying && selects));
             typer.results.discard_selections(&mark.results);
-            // TIME-13 is asked of every use of a pool, a cold one too.
             if let Some(value) = &operand {
-                let locals = typer.flow.locals();
-                let program = typer.env.program;
-                let given = (typer.env.instance(), &*typer.env.generic_locations());
-                program.keep_cold_pools(at, (query.owner, query.used), value, locals, given);
+                typer.keep_query_facts(query, value, mark.flow.locals().len());
             }
             // TYPE-18 evaluates nothing of the operand. Its local
             // effects and deferred calls do not belong to the body.

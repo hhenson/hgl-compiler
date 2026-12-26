@@ -20,11 +20,13 @@ use super::requirements::{
     emit_labeled_instance_report, past_the_limit,
 };
 use super::{PackTypes, Tables, Typer, Written, lifting, tables};
+use crate::body::OwnerId;
 use crate::declared::names_parameter;
 use crate::hir::{
     self, Body, Callee, ConfigurationRead, DefaultExpr, Expr, ExprKind, Value, walk_statements_mut,
 };
 use crate::program::{Module, Program};
+use crate::program_tables::{Entry, Obligation};
 use crate::types::{Argument, Detail, FieldRef, GenericKind, Parameter, Signature, Type};
 use crate::{codes, error};
 
@@ -37,8 +39,9 @@ pub(super) fn check(
     let mut made = Vec::new();
     // ERR-9: what reading the declarations reported is not told again.
     let read = diagnostics.as_slice().to_vec();
-    let mut visit = |value: &Expr| {
+    let mut visit = |value: &Expr, owner| {
         let defaults = Defaults {
+            owner,
             reported: &read,
             read: read.len(),
             ..Defaults::default()
@@ -52,17 +55,28 @@ pub(super) fn check(
             for default in defaults.iter().flatten() {
                 // Check inherited defaults at their original declarations.
                 if declaration.declares_default(default) {
-                    default.value.walk(&mut visit);
+                    default
+                        .value
+                        .walk(&mut |value| visit(value, declaration.owner));
                 }
             }
         }
     }
     for (unit, module) in program.modules.iter().enumerate() {
         for (declaration, body) in module.bodies.iter().enumerate() {
+            let owner = module.declarations[declaration].owner;
+            let mut declared = |value: &Expr| visit(value, owner);
             if let Some(body) = source.body((unit, declaration)).or(body.as_ref()) {
-                hir::walk_statements(&body.statements, &mut visit);
+                hir::walk_statements(&body.statements, &mut declared);
+            }
+            // FN-20: each expect condition is stored separately from the body.
+            if let Some(lines) = module.expectations.get(declaration) {
+                for line in &lines.lines {
+                    line.condition.walk(&mut declared);
+                }
             }
         }
+        let mut visit = |value: &Expr| visit(value, None);
         for body in module.statement_bodies() {
             hir::walk_statements(&body.statements, &mut visit);
         }
@@ -82,6 +96,8 @@ pub(super) fn check(
 /// makes are bounded by INSTANCES (GEN-13).
 #[derive(Default)]
 struct Defaults<'a> {
+    /// The declaration under the initial walk. Instances have already selected.
+    owner: Option<OwnerId>,
     /// The uses followed, by the place of the default.
     seen: HashMap<Location, Vec<DefaultUse>>,
     /// The arguments of each declaration whose defaults are left out.
@@ -161,6 +177,7 @@ fn follow_defaults<'a>(
     mut defaults: Defaults<'a>,
 ) {
     defaults.visit(program, value, diagnostics);
+    defaults.owner = None;
     defaults.pack_conditions_only = false;
     while let Some(default) = defaults.pending.pop() {
         if defaults.exhausted {
@@ -197,16 +214,51 @@ impl<'a> Defaults<'a> {
                 check_inherited_defaults(program, self, (callee, value.at), supplied, diagnostics);
             }
             ExprKind::Construct { .. } => self.check_field_defaults(program, value, diagnostics),
-            ExprKind::StaticCallable(callee)
-                if let Callee::Anonymous(function) = callee.as_ref() =>
-            {
-                hir::walk_statements(&function.body.statements, &mut |value| {
-                    self.visit(program, value, diagnostics);
-                });
+            ExprKind::StaticCallable(callee) => {
+                if let Callee::Anonymous(function) = callee.as_ref() {
+                    hir::walk_statements(&function.body.statements, &mut |value| {
+                        self.visit(program, value, diagnostics);
+                    });
+                } else if let Some((module, index)) = callee.declaration()
+                    // GEN-7e: only the final candidate supplies defaults.
+                    && !self.owner.is_some_and(|owner| {
+                        let deferred = program.deferred_uses.borrow();
+                        deferred.of(owner).is_some_and(|uses| provisional_callback(value, uses))
+                    })
+                    && let Some(Detail::Callable(signature)) =
+                        program.modules[module].details.get(index)
+                {
+                    // FN-17, FN-18: a named callback receives its ordinary
+                    // arguments from its caller and omits its configuration.
+                    let supplied = |slot: usize| !signature.parameters[slot].configuration;
+                    check_declared_defaults(
+                        program,
+                        self,
+                        (callee, value.at),
+                        supplied,
+                        diagnostics,
+                    );
+                    check_inherited_defaults(
+                        program,
+                        self,
+                        (callee, value.at),
+                        supplied,
+                        diagnostics,
+                    );
+                }
             }
             _ => {}
         }
     }
+}
+
+/// GEN-7e, FN-18: a deferred reference can gain or lose configuration
+/// defaults when the concrete operands select its final candidate.
+fn provisional_callback(value: &Expr, deferred: &[Obligation]) -> bool {
+    matches!(&value.kind, ExprKind::StaticCallable(callee) if matches!(callee.as_ref(), Callee::Candidate { .. }))
+        && deferred
+            .iter()
+            .any(|item| item.entry == Entry::Select && contains_location(value.at, item.at))
 }
 
 /// True where an instance can resolve a default's expected type or
@@ -231,67 +283,84 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
                     })
             })
     };
-    if unit.selecting.get(declaration).is_some_and(|calls| {
-        calls
-            .iter()
-            .any(|call| has_default((call.operator.module, call.operator.declaration)))
-    }) {
+    if [&unit.selecting, &unit.expect_selecting]
+        .iter()
+        .any(|sites| {
+            sites.get(declaration).is_some_and(|calls| {
+                calls
+                    .iter()
+                    .any(|call| has_default((call.operator.module, call.operator.declaration)))
+            })
+        })
+    {
         return true;
     }
-    let Some(Some(body)) = unit.bodies.get(declaration) else {
-        return false;
-    };
     fn in_body(
         program: &Program,
         body: &Body,
         has_default: &dyn Fn((usize, usize)) -> bool,
+        deferred: &[Obligation],
     ) -> bool {
         let mut found = false;
         hir::walk_statements(&body.statements, &mut |value| {
             if found {
                 return;
             }
-            match &value.kind {
-                ExprKind::Call {
-                    callee:
-                        Callee::Required {
-                            configuration: Some(_),
-                            ..
-                        },
+            // Calls and FN-17 references select the same defaults.
+            found = match crate::instance_set::called_or_referenced(value) {
+                Some(Callee::Required {
+                    configuration: Some(_),
                     ..
-                } => found = true,
-                ExprKind::Call {
-                    callee:
-                        Callee::Candidate {
-                            operator,
-                            module,
-                            declaration,
-                            ..
-                        },
+                }) => true,
+                Some(Callee::Required { operator, .. }) => has_default(*operator),
+                Some(Callee::Candidate {
+                    operator,
+                    module,
+                    declaration,
                     ..
-                } => found = has_default(*operator) || has_default((*module, *declaration)),
-                ExprKind::Call {
-                    callee: Callee::Required { operator, .. },
-                    ..
-                } => found = has_default(*operator),
-                ExprKind::Call { callee, .. } => {
-                    found = callee.declaration().is_some_and(has_default);
+                }) => {
+                    has_default(*operator)
+                        || has_default((*module, *declaration))
+                        || provisional_callback(value, deferred)
                 }
-                ExprKind::Construct { .. } => {
-                    found = omitted_fields(program, value)
-                        .any(|(_, field)| program.field_default_depends(field));
+                Some(Callee::Anonymous(function)) => {
+                    in_body(program, &function.body, has_default, deferred)
                 }
-                ExprKind::StaticCallable(callee)
-                    if let Callee::Anonymous(function) = callee.as_ref() =>
-                {
-                    found = in_body(program, &function.body, has_default);
+                Some(Callee::Unread) => matches!(value.kind, ExprKind::StaticCallable(_)),
+                Some(callee) => callee.declaration().is_some_and(has_default),
+                None => {
+                    matches!(value.kind, ExprKind::Construct { .. })
+                        && omitted_fields(program, value)
+                            .any(|(_, field)| program.field_default_depends(field))
                 }
-                _ => {}
-            }
+            };
         });
         found
     }
-    in_body(program, body, &has_default)
+    let Some(owner) = unit
+        .declarations
+        .get(declaration)
+        .and_then(|declared| declared.owner)
+    else {
+        return false;
+    };
+    let deferred = program.deferred_uses.borrow();
+    let needs_instance = |body: &Body| {
+        in_body(
+            program,
+            body,
+            &has_default,
+            deferred.of(owner).map_or(&[], Vec::as_slice),
+        )
+    };
+    unit.bodies
+        .get(declaration)
+        .and_then(Option::as_ref)
+        .is_some_and(needs_instance)
+        || unit
+            .expectations
+            .get(declaration)
+            .is_some_and(|lines| !lines.lines.is_empty() && needs_instance(&lines.as_body()))
 }
 
 /// UNIT-8: uses the specialized body's actual candidate and argument slots.
@@ -310,11 +379,13 @@ pub(super) fn check_instance(
         graph_diagnostics.emit(report.clone());
     }
     let mut reports = instance.faults().placing.clone();
-    instance.checked.walk_calls(&mut |value| {
+    instance.checked.walk_calls_with_lines(&mut |value| {
         if matches!(
             value.kind,
             ExprKind::Call { .. } | ExprKind::Construct { .. }
-        ) {
+        ) || matches!(&value.kind, ExprKind::StaticCallable(callee)
+            if !matches!(callee.as_ref(), Callee::Anonymous(_)))
+        {
             follow_defaults(
                 program,
                 value,

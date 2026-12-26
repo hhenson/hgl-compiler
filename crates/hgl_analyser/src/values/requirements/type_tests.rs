@@ -16,7 +16,7 @@ use crate::values::fit::{is_or_inherits, whole};
 use crate::values::modes::Modes;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Code, Location};
 
 impl Typer<'_> {
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
@@ -230,8 +230,9 @@ impl Typer<'_> {
 
     /// EXPR-34, conditions 3 and 5: reads each of `parts`, which is left to the
     /// instances (GEN-7, GEN-7j), for what the types of the tests `x is S` in
-    /// it name in the declaration. An instance judges what the part does:
-    /// nothing else of this reading is kept.
+    /// it name in the declaration. A pack key defers the branch but
+    /// still requires proof of a called function's requirements (GEN-7c,
+    /// GEN-7j.2). Preserve a failed admission trial across rollback.
     pub(in crate::values) fn name_tests(
         &mut self,
         parts: impl IntoIterator<Item = SourceUse>,
@@ -264,7 +265,15 @@ impl Typer<'_> {
             let tests_value = |inner: SourceUse| {
                 inner.predicate() == Some(Predicate::Is) && !self.tests_type(&inner)
             };
-            if !admit && !part.operations().any(tests_value) {
+            let key_branch = part
+                .parent()
+                .and_then(|parent| parent.guard())
+                .is_some_and(|guard| guard.ungrouped().predicate() == Some(Predicate::Membership));
+            if !admit
+                && !part
+                    .operations()
+                    .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner))
+            {
                 continue;
             }
             let program = self.env.program;
@@ -277,7 +286,20 @@ impl Typer<'_> {
                     read(typer, &part);
                 });
             });
-            let kept = self.results.branch_admissions_since(&mark.results);
+            let mut kept = self.results.branch_admissions_since(&mark.results);
+            // GEN-7c.4, GEN-7j.2: even outside a field pass, a direct key
+            // guard defers selection but still needs proof for calls.
+            if key_branch && !admit {
+                kept.extend(
+                    self.results.diagnostics.as_slice()[reports..]
+                        .iter()
+                        .filter(|report| {
+                            report.code == Code::Catalogued(codes::REQUIRES_UNMET)
+                                && report.rule == Some("GEN-7c")
+                        })
+                        .cloned(),
+                );
+            }
             self.take_back(mark, false);
             if !admit {
                 // A read for test names does not spend the program's allowance (EXPR-5).
@@ -336,7 +358,7 @@ enum Folded {
 
 /// Whether an instance has nothing more to say of `ty`: it names no generic
 /// parameter and no member of a pack, and it is known.
-fn closed(ty: &Type) -> bool {
+pub(super) fn closed(ty: &Type) -> bool {
     !ty.any_part(
         &|part| {
             matches!(
