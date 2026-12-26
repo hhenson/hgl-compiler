@@ -1,7 +1,8 @@
 //! Place a contextual read at the producer, consumer or a separate step
 //! in the graph (ERR-4, ERR-12, ERR-15).
 
-use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner};
+use super::inputs::reader_read;
+use super::{Builder, Held, Operand, Unwritten, Wired};
 use crate::selection::{Output, Step, bind_expression};
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
 use hgl_analyser::{Detail, NamedKind, Phase, Scalar, TestCandidateScope, Type};
@@ -83,13 +84,7 @@ pub fn watches_failure(reads: &[Read]) -> Option<&[Read]> {
 
 pub(super) fn reader_chain(mut value: &Expr) -> Vec<Read> {
     let mut chain = Vec::new();
-    while let Some(inner) = reader_inner(value) {
-        let kind = match value.kind {
-            ExprKind::Raised { raise, .. } => ReadKind::Raised(raise),
-            ExprKind::NullRead { raise, .. } => ReadKind::NullRead(raise),
-            ExprKind::OrNull { .. } => ReadKind::OrNull,
-            _ => unreachable!("reader_inner identifies a contextual read"),
-        };
+    while let Some((inner, kind)) = reader_read(value) {
         chain.push(Read::new(value, inner, kind));
         value = inner;
     }
@@ -304,4 +299,194 @@ pub fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
         _ => return None,
     };
     Some((tested, *operator == BinaryOperator::Equal))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{reader_inner, reader_operand};
+    use hgl_analyser::hir::{NULL_READ_CODE, ValueCategory};
+    use hgl_source::{FileId, SourceMap, Span};
+
+    fn test_file() -> FileId {
+        SourceMap::new()
+            .add("test.hgl", "0123456789")
+            .expect("synthetic test file")
+    }
+
+    fn connection(kind: ExprKind, ty: Type, file: FileId, start: u32, end: u32) -> Expr {
+        Expr {
+            kind,
+            ty,
+            at: Location::new(file, Span::new(start, end)),
+            category: ValueCategory::Connection,
+            widened: false,
+        }
+    }
+
+    // ERR-12, ERR-15: a nested chain of consumer reads peels each form
+    // once and records Read provenance in evaluation order.
+    #[test]
+    fn nested_reader_chain_records_reads_in_evaluation_order() {
+        let file = test_file();
+        let i64_ty = Type::Scalar(Scalar::I64);
+        let inner_result = Type::Result {
+            value: Box::new(i64_ty.clone()),
+            error: Box::new(Type::Error),
+        };
+        let nullable_result = Type::Nullable(Box::new(inner_result.clone()));
+        let outer_result = Type::Result {
+            value: Box::new(inner_result.clone()),
+            error: Box::new(Type::Error),
+        };
+
+        let base = connection(ExprKind::Local(0), outer_result.clone(), file, 0, 1);
+        let or_null = connection(
+            ExprKind::OrNull {
+                result: Box::new(base.clone()),
+                reader: true,
+            },
+            nullable_result.clone(),
+            file,
+            1,
+            2,
+        );
+        let null_read = connection(
+            ExprKind::NullRead {
+                value: Box::new(or_null),
+                raise: Raise::Reader,
+                code: NULL_READ_CODE,
+            },
+            inner_result.clone(),
+            file,
+            2,
+            3,
+        );
+        let raised = connection(
+            ExprKind::Raised {
+                result: Box::new(null_read.clone()),
+                raise: Raise::Reader,
+            },
+            i64_ty.clone(),
+            file,
+            3,
+            4,
+        );
+
+        assert_eq!(
+            reader_read(&raised),
+            Some((&null_read, ReadKind::Raised(Raise::Reader)))
+        );
+        assert_eq!(reader_inner(&raised), Some(&null_read));
+        assert_eq!(reader_operand(&raised), &base);
+        assert_eq!(
+            reader_chain(&raised),
+            [
+                Read {
+                    kind: ReadKind::OrNull,
+                    input: outer_result,
+                    input_at: Location::new(file, Span::new(0, 1)),
+                    ty: nullable_result.clone(),
+                    at: Location::new(file, Span::new(1, 2)),
+                    test_candidates: None,
+                },
+                Read {
+                    kind: ReadKind::NullRead(Raise::Reader),
+                    input: nullable_result,
+                    input_at: Location::new(file, Span::new(1, 2)),
+                    ty: inner_result.clone(),
+                    at: Location::new(file, Span::new(2, 3)),
+                    test_candidates: None,
+                },
+                Read {
+                    kind: ReadKind::Raised(Raise::Reader),
+                    input: inner_result,
+                    input_at: Location::new(file, Span::new(2, 3)),
+                    ty: i64_ty,
+                    at: Location::new(file, Span::new(3, 4)),
+                    test_candidates: None,
+                },
+            ]
+        );
+    }
+
+    // ERR-12, ERR-15: producer forms and ordinary expressions stop peeling,
+    // both on their own and beneath a consumer read.
+    #[test]
+    fn non_reader_forms_stop_peeling() {
+        let file = test_file();
+        let i64_ty = Type::Scalar(Scalar::I64);
+        let nullable_i64 = Type::Nullable(Box::new(i64_ty.clone()));
+        let result_i64 = Type::Result {
+            value: Box::new(i64_ty.clone()),
+            error: Box::new(Type::Error),
+        };
+
+        let base = connection(ExprKind::Local(0), result_i64, file, 0, 1);
+        let call_raised = connection(
+            ExprKind::Raised {
+                result: Box::new(base.clone()),
+                raise: Raise::CallNode,
+            },
+            i64_ty.clone(),
+            file,
+            1,
+            2,
+        );
+        let producer = connection(
+            ExprKind::OrNull {
+                result: Box::new(base.clone()),
+                reader: false,
+            },
+            nullable_i64.clone(),
+            file,
+            2,
+            3,
+        );
+        let call_null = connection(
+            ExprKind::NullRead {
+                value: Box::new(producer.clone()),
+                raise: Raise::CallNode,
+                code: NULL_READ_CODE,
+            },
+            i64_ty.clone(),
+            file,
+            3,
+            4,
+        );
+
+        for form in [&base, &call_raised, &producer, &call_null] {
+            assert_eq!(reader_read(form), None);
+            assert_eq!(reader_inner(form), None);
+            assert_eq!(reader_operand(form), form);
+            assert!(reader_chain(form).is_empty());
+        }
+
+        let outer = connection(
+            ExprKind::NullRead {
+                value: Box::new(producer.clone()),
+                raise: Raise::Reader,
+                code: NULL_READ_CODE,
+            },
+            i64_ty.clone(),
+            file,
+            4,
+            5,
+        );
+        assert_eq!(
+            reader_read(&outer),
+            Some((&producer, ReadKind::NullRead(Raise::Reader)))
+        );
+        assert_eq!(reader_inner(&outer), Some(&producer));
+        assert_eq!(reader_operand(&outer), &producer);
+        let expected = Read {
+            kind: ReadKind::NullRead(Raise::Reader),
+            input: nullable_i64,
+            input_at: Location::new(file, Span::new(2, 3)),
+            ty: i64_ty,
+            at: Location::new(file, Span::new(4, 5)),
+            test_candidates: None,
+        };
+        assert_eq!(reader_chain(&outer), [expected]);
+    }
 }

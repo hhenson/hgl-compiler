@@ -2,7 +2,9 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::Output;
 
 use serde_json::{Value, json};
 
@@ -529,24 +531,7 @@ fn debug_launches_group_tests_and_build_only_missing_modules() {
 
     let results = Path::new(launch["resultsFile"].as_str().unwrap());
     assert!(!results.exists());
-    let output = Command::new(launch["executable"].as_str().unwrap())
-        .args(
-            launch["arguments"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_str().unwrap()),
-        )
-        .current_dir(launch["workingDirectory"].as_str().unwrap())
-        .envs(
-            launch["environment"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(key, value)| (key, value.as_str().unwrap())),
-        )
-        .output()
-        .unwrap();
+    let output = super::run_debug_launch(launch);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let content = fs::read_to_string(results).unwrap();
     let lines: Vec<_> = content.lines().collect();
