@@ -2,11 +2,15 @@
 //! and check the lifetimes and publications that a value alone cannot show.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
-use hgl_engine::{Fault, In, Join, ReduceStep, Reduction, Wiring};
+use hgl_engine::{
+    Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, ReduceStep, Reduction, Wiring, stored,
+};
 
+use crate::common::Alone;
 use crate::common::members::Act::{self, Clear, Remove, Set};
-use crate::common::members::{Clears, MAP, dict, drive, gives, maybe, value};
+use crate::common::members::{Clears, MAP, desc, dict, drive, gives, maybe, value};
 
 /// A positive number is whole. -1 stands for a partial member (FN-12),
 /// -2 makes the step invalidate its result. The map invalidates a zero.
@@ -178,7 +182,11 @@ impl ReduceStep for Count {
     fn combine(&mut self, a: i64, b: &i64) -> Result<Reduction<i64>, Fault> {
         CALLS.set(CALLS.get() + 1);
         self.0 += 1;
-        Ok(Reduction::Value(a + b + self.0))
+        Ok(match a {
+            -2 => Reduction::GaveNone,
+            -1 => Reduction::Waits,
+            _ => Reduction::Value(a + b + self.0),
+        })
     }
 }
 
@@ -353,4 +361,140 @@ fn a_batch_reaches_each_pair_once() {
     )
     .unwrap();
     assert_eq!(counts(), (0, 7, 0));
+}
+
+/// RED-2. Losing a child result ends its parent's step. Only the child
+/// keeps counting through the loss, including when it waits for a whole input.
+#[test]
+fn only_the_parent_restarts_after_a_child_loses_its_value() {
+    for missing in [-2, -1] {
+        let mut w = Wiring::new();
+        let entries = dict(
+            &mut w,
+            vec![
+                (1, vec![Set(0, 1), Set(1, 1), Set(2, 3)]),
+                (2, vec![Set(0, missing)]),
+                (3, vec![Set(0, 1)]),
+            ],
+        );
+        let result = w.reduce::<Count, _>(entries, None);
+        w.result(result);
+        let mut got = Vec::new();
+        drive(
+            w,
+            |_| {},
+            |_, result: In<'_, i64>| {
+                got.push((result.value().copied(), counts()));
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            [
+                (Some(7), (2, 0, 2)),
+                ((missing == -2).then_some(3), (0, 1, 1)),
+                (Some(9), (1, 0, 2)),
+            ]
+        );
+        assert_eq!(counts(), (0, 2, 0));
+    }
+}
+
+/// END-4, RED-2. Repeated invalidation is quiet, including above a
+/// pass-through. An equal publication of the passing side still ticks.
+#[test]
+fn an_invalid_pair_does_not_tick_the_other_side() {
+    for extra in [false, true] {
+        let mut w = Wiring::new();
+        let mut initial = vec![Set(0, -2), Set(1, 1), Set(2, 3)];
+        if extra {
+            initial.extend([Set(3, 0), Set(4, 1), Remove(3)]);
+        }
+        let entries = dict(
+            &mut w,
+            vec![
+                (1, initial),
+                (2, vec![Set(1, 2)]),
+                (3, vec![Set(2, 3)]),
+                (4, vec![Remove(0), Remove(1)]),
+            ],
+        );
+        let result = w.reduce::<Count, _>(entries, None);
+        w.result(result);
+        let mut got = Vec::new();
+        drive(
+            w,
+            |_| {},
+            |_, result: In<'_, i64>| {
+                got.push((*result.value().unwrap(), result.modified(), counts()));
+            },
+        )
+        .unwrap();
+        let more = usize::from(extra);
+        let first = if extra { 5 } else { 3 };
+        let last = if extra { 6 } else { 3 };
+        assert_eq!(
+            got,
+            [
+                (first, true, (1 + more, 0, 1 + more)),
+                (first, false, (0, 0, 1)),
+                (last, true, (0, 0, more)),
+                (last, false, (0, 1, 0)),
+            ]
+        );
+        assert_eq!(counts(), (0, more, 0));
+    }
+}
+
+/// TIME-2, TIME-3, RED-5. An append on the second walk sees the held
+/// seed. Its repeated publication on the third walk really does run the prefix.
+#[test]
+fn seed_notifications_belong_to_one_walk() {
+    let mut w = Wiring::new();
+    let entries = dict(
+        &mut w,
+        vec![(1, vec![Set(0, 1), Set(1, 1)]), (2, vec![Set(2, 1)])],
+    );
+    let seed = value(&mut w, vec![(1, 10), (2, 10)]);
+    let result = w.reduce_ordered::<Count>(entries, seed);
+    w.result(result);
+    let mut run = Alone::start(&Arc::new(w.plan()), 9).unwrap();
+    run.wake(seed.node());
+    for (node, expected, work) in [
+        (entries.node(), 14, (2, 0, 2)),
+        (entries.node(), 16, (1, 0, 1)),
+        (seed.node(), 19, (0, 0, 3)),
+    ] {
+        run.wake(node);
+        run.cycle(10).unwrap();
+        assert_eq!(
+            (run.result::<i64>().unwrap().value().copied(), counts()),
+            (Some(expected), work)
+        );
+    }
+    run.stop().unwrap();
+    assert_eq!(counts(), (0, 3, 0));
+}
+
+node! {
+    /// A new backing dictionary with the same position (TYPE-16).
+    Replaced, 1, {},
+    (v: i64) -> Dict<i64>,
+    |_own, out, _cx| {
+        out.write(Dict::default());
+        out.set(0, *v.value().unwrap());
+    }
+}
+
+/// RED-2, RED-5. A position that remains valid keeps its own callback.
+#[test]
+fn replacing_the_backing_dictionary_keeps_the_ordered_step() {
+    let mut w = Wiring::new();
+    let v = value(&mut w, vec![(1, 1), (2, 1)]);
+    let positions = w.node::<Replaced>((), (v,));
+    let seed = value(&mut w, vec![(1, 10)]);
+    let result = w.reduce_ordered::<Count>(positions, seed);
+    w.result(result);
+    gives::<i64>(w, &["1 12", "2 13"]);
+    assert_eq!(counts(), (1, 1, 2));
 }

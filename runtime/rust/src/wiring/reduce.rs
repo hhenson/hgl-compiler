@@ -27,7 +27,7 @@ pub trait ReduceStep: Default + Send + Sync + 'static {
     /// The type of the accumulator, also the member type in a tree.
     type Acc: Stored + Copy + Default;
 
-    /// Called on fresh state when both sides first have members.
+    /// Called on fresh state when both inputs first have values.
     fn start(&mut self) {}
 
     /// Called once before discarding a live step's state.
@@ -63,7 +63,8 @@ impl Wiring {
         positions: Wire<Dict<F::Member>>,
         zero: Wire<F::Acc>,
     ) -> Wire<F::Acc> {
-        self.node::<Chain<F>>((), (positions, zero))
+        let seed = self.node::<WatchSeed<F::Acc>>((), (zero,));
+        self.node::<Chain<F>>((), (positions, seed))
     }
 }
 
@@ -90,10 +91,10 @@ fn source<T>(items: In<'_, Dict<T>>) -> Option<&Dict<T>> {
     (items.valid() || matches!(dict.entries, Entries::Members(..))).then_some(dict)
 }
 
-/// RED-2. Only Empty permits the identity at the root. A missing mark in
-/// the array means this pair is already queued for evaluation.
-#[derive(Clone, Copy)]
+/// RED-2. Only Empty permits the identity at the root.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Mark {
+    #[default]
     Empty,
     Value,
     Waits,
@@ -143,34 +144,43 @@ registered! {
     [F: ReduceStep] Steps<F> { Self { state, live } }
 }
 
-/// Separate arrays avoid padding a byte mark out to the size of a value.
+/// Keep the old mark until evaluation. One bit for each side that
+/// changed also tells whether the pair is already queued (TIME-2).
+#[derive(Default)]
+struct Pair {
+    mark: Mark,
+    changed: u8,
+}
+
+const LEFT: u8 = 1;
+const RIGHT: u8 = 2;
+
+/// Separate arrays avoid padding each pair out to the size of a value.
 struct Level<F: ReduceStep> {
-    marks: Vec<Option<Mark>>,
+    pairs: Vec<Pair>,
     values: Vec<F::Acc>,
     steps: Steps<F>,
 }
 
 impl<F: ReduceStep> Level<F> {
     fn grow(&mut self, pairs: usize) {
-        let old = self.marks.len();
-        grow(&mut self.marks, pairs);
-        self.marks[old..].fill(Some(Mark::Empty));
+        grow(&mut self.pairs, pairs);
         grow(&mut self.values, pairs);
         self.steps.resize(pairs);
     }
 
     fn get(&self, i: usize) -> (Mark, F::Acc) {
-        if i >= self.marks.len() {
+        if i >= self.pairs.len() {
             return (Mark::Empty, F::Acc::default());
         }
-        (
-            self.marks[i].expect("lower level is complete"),
-            self.values[i],
-        )
+        (self.pairs[i].mark, self.values[i])
     }
 
-    fn queue(&mut self, i: u32) -> bool {
-        self.marks[i as usize].take().is_some()
+    fn queue(&mut self, child: u32) -> bool {
+        let pair = &mut self.pairs[(child / 2) as usize];
+        let first = pair.changed == 0;
+        pair.changed |= if child.is_multiple_of(2) { LEFT } else { RIGHT };
+        first
     }
 }
 
@@ -186,37 +196,35 @@ fn leaf<T: Stored + Copy + Default>(dict: &Dict<T>, i: usize) -> (Mark, T) {
 }
 
 impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Level<F> {
-    /// RED-2. The step belongs to the fork of two nonempty subtrees,
-    /// even when a result below it is temporarily unavailable.
-    fn pair(&mut self, i: usize, (a, x): (Mark, T), (b, y): (Mark, T)) -> Result<(), Fault> {
+    /// RED-2. A step lives while both inputs have values. The step
+    /// itself may give none, which stops its parent alone.
+    fn pair(&mut self, i: usize, (a, x): (Mark, T), (b, y): (Mark, T)) -> Result<bool, Fault> {
         use Mark::{Empty, GaveNone, Value, Waits};
-        let (mark, value) = match (a, b) {
-            (Empty, _) => {
-                self.steps.stop(i);
-                (b, y)
+        let pair = &mut self.pairs[i];
+        let changed = std::mem::take(&mut pair.changed);
+        let was_running = self.steps.live[i];
+        let (mark, value, wrote) = if (a, b) == (Value, Value) {
+            match self.steps.running(i).combine(x, &y)? {
+                Reduction::Value(v) => (Value, v, true),
+                Reduction::Waits => (Waits, T::default(), false),
+                Reduction::GaveNone => (GaveNone, T::default(), false),
             }
-            (_, Empty) => {
-                self.steps.stop(i);
-                (a, x)
-            }
-            _ => {
-                let f = self.steps.running(i);
-                match (a, b) {
-                    (Waits, _) | (_, Waits) => (Waits, T::default()),
-                    (GaveNone, _) => (b, y),
-                    (_, GaveNone) => (a, x),
-                    (Value, Value) => match f.combine(x, &y)? {
-                        Reduction::Value(v) => (Value, v),
-                        Reduction::Waits => (Waits, T::default()),
-                        Reduction::GaveNone => (GaveNone, T::default()),
-                    },
-                    _ => unreachable!("both subtrees have members"),
-                }
+        } else {
+            self.steps.stop(i);
+            match (a, b) {
+                (Waits, _) | (_, Waits) => (Waits, T::default(), false),
+                (Value, _) => (Value, x, was_running || changed & LEFT != 0),
+                (_, Value) => (Value, y, was_running || changed & RIGHT != 0),
+                (Empty, Empty) => (Empty, T::default(), false),
+                _ => (GaveNone, T::default(), false),
             }
         };
-        self.marks[i] = Some(mark);
+        // END-4. An equal write still ticks. Repeated absence is quiet,
+        // but a different kind of absence can change the result above.
+        let notify = wrote || mark != pair.mark;
+        pair.mark = mark;
         self.values[i] = value;
-        Ok(())
+        Ok(notify)
     }
 }
 
@@ -233,10 +241,10 @@ registered! {
 impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Tree<F> {
     fn clear(&mut self) {
         for level in &mut self.levels {
-            for i in 0..level.marks.len() {
+            for (i, pair) in level.pairs.iter_mut().enumerate() {
                 level.steps.stop(i);
+                *pair = Pair::default();
             }
-            level.marks.fill(Some(Mark::Empty));
         }
         self.due.clear();
     }
@@ -252,7 +260,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Tree<F> {
         if self
             .levels
             .first()
-            .is_some_and(|bottom| bottom.marks.len() >= pairs)
+            .is_some_and(|bottom| bottom.pairs.len() >= pairs)
         {
             return;
         }
@@ -269,7 +277,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Tree<F> {
                     .last()
                     .map_or_else(|| leaf(dict, 0), |l| l.get(0));
                 self.levels.push(Level {
-                    marks: vec![Some(mark)],
+                    pairs: vec![Pair { mark, changed: 0 }],
                     values: vec![value],
                     steps: Steps::new(),
                 });
@@ -280,8 +288,8 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Tree<F> {
     }
 
     /// Walk from the bottom. The list of parent indices fits in the space
-    /// just read. Taking a mark coalesces siblings even on an unordered delta.
-    fn walk(&mut self, dict: &Dict<T>) -> Result<(), Fault> {
+    /// just read. Return whether the root changed or published a value.
+    fn walk(&mut self, dict: &Dict<T>) -> Result<bool, Fault> {
         for depth in 0..self.levels.len() {
             // Split the slice to read the level below while writing this one.
             let (below, rest) = self.levels.split_at_mut(depth);
@@ -291,17 +299,24 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Tree<F> {
             for n in 0..self.due.len() {
                 let at = self.due[n];
                 let left = at as usize * 2;
-                level.pair(at as usize, read(left), read(left + 1))?;
-                if let Some(parent) = above.first_mut()
-                    && parent.queue(at / 2)
-                {
+                if !level.pair(at as usize, read(left), read(left + 1))? {
+                    continue;
+                }
+                let Some(parent) = above.first_mut() else {
+                    self.due.clear();
+                    return Ok(true);
+                };
+                if parent.queue(at) {
                     self.due[next] = at / 2;
                     next += 1;
                 }
             }
             self.due.truncate(next);
+            if next == 0 {
+                break;
+            }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -353,22 +368,25 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
         let all = first || replaced;
         if let Some(bottom) = self.levels.first_mut() {
             if all {
-                for i in 0..bottom.marks.len() {
-                    bottom.queue(i as u32);
+                for (i, pair) in bottom.pairs.iter_mut().enumerate() {
+                    pair.changed = LEFT | RIGHT;
                     self.due.push(i as u32);
                 }
             } else {
                 for &slot in slots {
-                    if dict.keys.news(slot) == News::Value && bottom.queue(slot / 2) {
+                    if dict.keys.news(slot) == News::Value && bottom.queue(slot) {
                         self.due.push(slot / 2);
                     }
                 }
             }
         }
-        let changed = all || !self.due.is_empty() || self.levels.is_empty() && !slots.is_empty();
-        if !self.due.is_empty() {
-            self.walk(dict)?;
-        }
+        let changed = if self.levels.is_empty() {
+            all || slots
+                .iter()
+                .any(|&slot| dict.keys.news(slot) == News::Value)
+        } else {
+            !self.due.is_empty() && self.walk(dict)?
+        };
         let (mark, value) = self
             .levels
             .last()
@@ -390,6 +408,49 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         self.clear();
+        Ok(())
+    }
+}
+
+/// TIME-2, TIME-3. This node hears only the seed. Stamp each notification,
+/// including a loss or an equal write, with its walk within the cycle.
+/// The ordinary input stamp alone covers every walk at that time.
+struct WatchSeed<T>(std::marker::PhantomData<fn(T) -> T>);
+
+#[derive(Default)]
+struct Seed<T> {
+    value: Option<T>,
+    walk: u64,
+}
+
+registered! {
+    [T: Stored] WatchSeed<T> { Self(marker) }
+}
+registered! {
+    [T: Stored] Seed<T> { Self { value, walk } }
+}
+
+impl<T: Stored + Copy + Default> Piece for WatchSeed<T> {
+    const DESC: &'static NodeDesc = REDUCE;
+    type Consts = ();
+    type In = (T,);
+    type Out = Seed<T>;
+
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Self(std::marker::PhantomData))
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (zero,): (In<'_, T>,),
+        out: &mut Out<'_, Seed<T>>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.write(Seed {
+            value: zero.value().copied(),
+            walk: cx.walk,
+        });
         Ok(())
     }
 }
@@ -459,7 +520,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
     const DESC: &'static NodeDesc = REDUCE;
     const STOPS: bool = true;
     type Consts = ();
-    type In = (Dict<F::Member>, F::Acc);
+    type In = (Dict<F::Member>, Seed<F::Acc>);
     type Out = F::Acc;
 
     fn init(_: &()) -> Result<Self, Fault> {
@@ -474,11 +535,12 @@ impl<F: ReduceStep> Piece for Chain<F> {
     fn run(
         &mut self,
         _: &(),
-        (items, zero): (In<'_, Dict<F::Member>>, In<'_, F::Acc>),
+        (items, zero): (In<'_, Dict<F::Member>>, In<'_, Seed<F::Acc>>),
         out: &mut Out<'_, F::Acc>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let seed = zero.value().copied();
+        let seed = zero.value().and_then(|input| input.value);
+        let seeded = zero.modified() && zero.value().is_some_and(|input| input.walk == cx.walk);
         let Some(dict) = source(items) else {
             if self.seen.take().is_some() {
                 self.clear();
@@ -489,16 +551,11 @@ impl<F: ReduceStep> Piece for Chain<F> {
         let keys = &dict.keys;
         let first = self.seen.is_none();
         let (replaced, slots) = self.seen.get_or_insert_default().gather(keys, cx.now());
-        if replaced {
-            self.clear();
-        }
+        // RED-5. A replacement changes the slots. Positions that still
+        // have both inputs keep their steps across the rescan.
         let all = first || replaced;
-        let mut from = if all || zero.modified() || zero.lost() {
-            0
-        } else {
-            self.last.len()
-        };
-        let mut length = self.last.len();
+        let mut from = if all || seeded { 0 } else { self.last.len() };
+        let mut length = if all { 0 } else { self.last.len() };
         let mut visit = |slot| {
             let key = keys.key(slot);
             assert!((0..i64::from(BLOCKED)).contains(&key), "a list position");
@@ -532,7 +589,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
     fn stop(
         &mut self,
         _: &(),
-        _: (In<'_, Dict<F::Member>>, In<'_, F::Acc>),
+        _: (In<'_, Dict<F::Member>>, In<'_, Seed<F::Acc>>),
         _: In<'_, F::Acc>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
