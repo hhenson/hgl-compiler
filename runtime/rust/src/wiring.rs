@@ -23,9 +23,11 @@ use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Plan, Record};
 use crate::store::Store;
 
+mod branch;
 mod map;
 mod refs;
 
+pub use branch::{BranchScalar, Cases};
 use map::Outer;
 pub use map::Splits;
 use refs::{Candidate, References};
@@ -268,6 +270,8 @@ impl Kinds {
 
     /// Where the output of a placed node lies. Panics if it is no `T`.
     fn link<T: Stored>(&self, node: &Wired) -> Link<T> {
+        #[cfg(test)]
+        LINKS.update(|links| links + 1);
         let mut found: Option<Link<T>> = None;
         self.all[node.kind as usize].link(node.of_kind, &mut found);
         found.expect("a wire has the type of its node's output")
@@ -286,6 +290,12 @@ impl Kinds {
         };
         self.all[kind as usize].record(of_kind, &mut from, readers, to);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Links bound by this test, including the results of child graphs.
+    pub(crate) static LINKS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The nodes that hear of an output, by `seq`. Those that hear of the same lie

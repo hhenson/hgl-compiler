@@ -1,0 +1,235 @@
+//! Fixed scalar alternatives wired through the public engine API.
+
+use crate::common::branches::{self, IF, SWITCH};
+use crate::common::members::drive;
+use crate::common::refs::{row, shows};
+use crate::common::waits::ran;
+use crate::nodes::{
+    Act::{Lose, Write},
+    Pass, Play, Run, fail, log,
+};
+use hgl_engine::{Dict, In, Phase, Wiring};
+
+/// CTRL-2, CTRL-3, CTRL-6, CTRL-13. A dash is a loss, an underscore silence.
+#[test]
+fn scalar_samples_and_fresh_state() {
+    shows("7 7 _ 8", |w| branches::shared(w, false));
+    shows("7 _ 8", |w| branches::shared(w, true));
+    shows("7 7", |w| branches::price(w, "7"));
+    shows("7 8", |w| branches::price(w, "8"));
+    shows("5 - _ 6", branches::gated);
+    shows("7 9 8 10 11 7", branches::choose);
+    shows("1 2 - _ 1", branches::counter);
+    shows("1 2 - 1", branches::returns);
+    shows("_ 1 3 - 2", branches::in_branch);
+}
+
+/// CTRL-2, CAP-4. No cycle for the alarm of the old branch at 4.
+#[test]
+fn a_cancelled_alarm_does_not_wake_its_replacement() {
+    let mut w = Wiring::new();
+    let result = branches::cancelled(&mut w);
+    w.result(result);
+    let (cells, cycles) = ran::<i64>(w, None);
+    assert_eq!(cycles, [0, 1, 2, 6]);
+    assert_eq!(cells, ["0 3", "1 lost -", "2 3", "6 -1"]);
+}
+
+/// CTRL-2, MAP-7. The two instances can select independently.
+#[test]
+fn switch_in_each_member() {
+    let mut w = Wiring::new();
+    let result = branches::in_map(&mut w);
+    w.result(result);
+    let (cells, _) = ran::<Dict<i64>>(w, None);
+    assert_eq!(cells, ["0 {1: 1, 2: 7}", "1 {1: 2, 2: 1}", "2 {1: 8}"]);
+}
+
+/// CTRL-13. A branch that starts without a value loses the old result.
+/// A repeat does not wake a reader again. Check f64 too.
+#[test]
+fn empty_on_entry() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, true), (1, false), (2, false)]);
+    let a = w.replay(vec![(0, 2.5)]);
+    let b = w.replay(vec![(3, 2.5)]);
+    let result = w.if_else(IF, side, |i| i.outer(a), |i| i.outer(b));
+    w.result(result);
+    let mut cells = Vec::new();
+    drive(
+        w,
+        |_| {},
+        |_, v: In<'_, f64>| cells.push((v.value().copied(), v.lost(), v.modified())),
+    )
+    .unwrap();
+    assert_eq!(
+        cells,
+        [
+            (Some(2.5), false, true),
+            (None, true, false),
+            (None, false, false),
+            (Some(2.5), false, true)
+        ]
+    );
+}
+
+/// CTRL-6. Unmatched reports the host, after stopping the old child.
+#[test]
+fn unmatched() {
+    let mut w = Wiring::new();
+    let key = row(&mut w, "1 2");
+    let result = w.switch(SWITCH, key, |cases| {
+        cases.case(1, |b| {
+            let input = b.outer(key);
+            b.node::<Pass>(1, (input,))
+        })
+    });
+    w.result(result);
+    let failed = drive::<i64>(w, |_| {}, |_, _| {}).unwrap_err();
+    assert_eq!(failed.first.code, "switch.unmatched");
+    assert_eq!(failed.first.node, SWITCH);
+    assert_eq!(failed.first.at, SWITCH.at);
+    assert!(log().last().unwrap().starts_with("stop 1 "));
+}
+
+/// CTRL-6. Label equality is checked once in the wiring.
+#[test]
+#[should_panic(expected = "duplicate case")]
+fn duplicate() {
+    let mut w = Wiring::new();
+    let key = row(&mut w, "1");
+    w.switch(SWITCH, key, |cases| {
+        cases.case(1, |b| b.outer(key));
+        cases.case(1, |b| b.outer(key));
+    });
+}
+
+/// CTRL-2. The old child stops before the next start. Even two
+/// different unmatched values start fresh instances of the default.
+#[test]
+fn flips_run_the_hooks_in_order() {
+    let mut w = Wiring::new();
+    let key = w.node::<Play>(1, ());
+    let x = w.node::<Play>(2, ());
+    let result = w.switch(SWITCH, key, |cases| {
+        cases.case(1, |b| {
+            let x = b.outer(x);
+            b.node::<Pass>(3, (x,))
+        });
+        cases.default(|b| {
+            let x = b.outer(x);
+            b.node::<Pass>(4, (x,))
+        });
+    });
+    w.result(result);
+    let mut run = Run::start(w.plan());
+    let key = key.node();
+    run.walk(10, &[key, x.node()], &[(1, Write(1)), (2, Write(7))]);
+    assert_eq!(
+        run.walk(11, &[key], &[(1, Write(2))]),
+        [
+            "stop 3 at 11, out 10",
+            "init 4",
+            "start 4 at 11",
+            "run 4 7 new"
+        ]
+    );
+    assert!(run.walk(12, &[key], &[(1, Write(2))]).is_empty());
+    assert_eq!(
+        run.walk(13, &[key], &[(1, Write(3))]),
+        ["stop 4 at 13, out 11", "start 4 at 13", "run 4 7 new"]
+    );
+    assert_eq!(run.walk(14, &[key], &[(1, Lose)]), ["stop 4 at 14, out 13"]);
+    assert_eq!(run.result(), None);
+    run.0.stop().unwrap();
+}
+
+/// FN-3, ERR-4. A sink keeps the unused result's host.
+#[test]
+fn unread_conditional() {
+    let mut w = Wiring::new();
+    branches::sink(&mut w);
+    let tick = row(&mut w, "1 2");
+    w.result(tick);
+    let mut times = Vec::new();
+    let failed = drive::<i64>(w, |t| times.push(t), |_, _| {}).unwrap_err();
+    assert_eq!(times, [0, 1]);
+    assert_eq!(failed.first.node.name, "Check");
+    assert_eq!(failed.first.path.steps[0].node, IF);
+}
+
+/// ERR-8, ERR-17. The first failing stop is reported alongside a failed
+/// start or walk. A failed flip stops the old child only once.
+#[test]
+fn child_failures_keep_their_phase_path_and_cleanup() {
+    for (fault, phase) in [
+        ("init 2", Phase::Init),
+        ("start 2", Phase::Start),
+        ("run 2", Phase::Run),
+        ("stop 2", Phase::Stop),
+    ] {
+        let mut w = Wiring::new();
+        let route = row(&mut w, "5 6");
+        let result = w.switch(SWITCH, route, |cases| {
+            cases.case(5, |b| {
+                let x = b.outer(route);
+                let x = b.node::<Pass>(1, (x,));
+                b.node::<Pass>(2, (x,))
+            });
+            cases.default(|b| b.node::<Play>(3, ()));
+        });
+        w.result(result);
+        fail(&[fault, "stop 1"]);
+        let failed = drive::<i64>(w, |_| {}, |_, _| {}).unwrap_err();
+        fail(&[]);
+        assert_eq!((failed.first.phase, failed.first.at.line), (phase, 2));
+        assert_eq!(failed.first.node.name, "Pass");
+        assert_eq!(failed.first.path.to_string(), "`switch`[5]");
+        let lines = log();
+        assert!(!lines.iter().any(|s| s.starts_with("start 3")));
+        if matches!(phase, Phase::Start | Phase::Run) {
+            let stop = failed.stop.unwrap();
+            assert_eq!((stop.phase, stop.at.line), (Phase::Stop, 1));
+            assert_eq!(stop.path, failed.first.path);
+        }
+        let stops = lines.iter().filter(|s| s.starts_with("stop 1")).count();
+        assert_eq!(stops, usize::from(phase != Phase::Init));
+    }
+}
+
+/// CTRL-2, TIME-2. A second walk must distinguish an earlier sample
+/// from a second publication and from a loss at the start time.
+#[test]
+fn further_walks_do_not_repeat_the_sample() {
+    let mut w = Wiring::new();
+    let key = w.node::<Play>(1, ());
+    let x = w.node::<Play>(2, ());
+    let result = w.switch(SWITCH, key, |cases| {
+        cases.case(1, |b| b.outer(x));
+        cases.default(|b| {
+            let x = b.outer(x);
+            b.node::<Pass>(3, (x,))
+        });
+    });
+    let observed = w.node::<Pass>(4, (result,));
+    w.result(observed);
+    let mut run = Run::start(w.plan());
+    let (k, x) = (key.node(), x.node());
+    run.walk(10, &[k, x], &[(1, Write(1)), (2, Write(7))]);
+    assert!(run.walk(10, &[k], &[(1, Write(1))]).is_empty());
+    assert_eq!(run.walk(10, &[x], &[(2, Write(7))]), ["run 4 7 new"]);
+    run.walk(10, &[k], &[(1, Write(2))]);
+    assert!(run.walk(10, &[k], &[(1, Write(2))]).is_empty());
+    assert_eq!(
+        run.walk(10, &[x], &[(2, Lose)]),
+        ["run 3 - lost", "run 4 - lost"]
+    );
+    assert_eq!(run.result(), None);
+    run.0.stop().unwrap();
+}
+
+/// CTRL-2, CTRL-13. The unpaused public API agrees with the same model.
+#[test]
+fn random_branches() {
+    super::run_model(0, branches::random);
+}

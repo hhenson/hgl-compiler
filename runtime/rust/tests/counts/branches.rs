@@ -1,0 +1,111 @@
+//! CTRL-2. The host runs one child only and reuses each visited slab.
+//! Count the retained bytes separately from the allocation-free cycles.
+
+use super::counted;
+use crate::common::branches::{SWITCH, desc};
+use crate::common::{Alone, START, Ticks};
+use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Wire, Wiring, stored};
+use std::cell::Cell;
+use std::sync::Arc;
+
+thread_local! {
+    static RUNS: Cell<[usize;2]> = const { Cell::new([0;2]) };
+}
+
+stored! { struct Probe {} }
+impl Piece for Probe {
+    const DESC: &'static NodeDesc = &desc("probe", 1);
+    type Consts = i64;
+    type In = (i64,);
+    type Out = i64;
+
+    fn init(_: &i64) -> Result<Self, Fault> {
+        Ok(Self {})
+    }
+
+    fn run(
+        &mut self,
+        id: &i64,
+        (x,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        let mut runs = RUNS.get();
+        runs[*id as usize] += 1;
+        RUNS.set(runs);
+        out.write(*x.value().unwrap());
+        Ok(())
+    }
+}
+
+stored! { struct Toggle { side: bool } }
+
+impl Piece for Toggle {
+    const DESC: &'static NodeDesc = &desc("toggle", 1);
+    type Consts = ();
+    type In = ();
+    type Out = bool;
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Self { side: false })
+    }
+    fn run(
+        &mut self,
+        _: &(),
+        (): (),
+        out: &mut Out<'_, bool>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        self.side = !self.side;
+        out.write(self.side);
+        Ok(())
+    }
+}
+
+fn probe(b: &mut Wiring, id: i64, x: Wire<i64>) -> Wire<i64> {
+    let x = b.outer(x);
+    b.node::<Probe>(id, (x,))
+}
+
+/// CTRL-2, CTRL-13. Both children read x. Every selector tick flips
+/// branches. Every input tick must reach only the selected child.
+#[test]
+fn flips_ticks_and_quiet_cycles() {
+    let mut w = Wiring::new();
+    let key = w.node::<Toggle>((), ());
+    let x = w.node::<Ticks>(100, ());
+    let result = w.switch(SWITCH, key, |cases| {
+        cases.case(true, |b| probe(b, 0, x));
+        cases.default(|b| probe(b, 1, x));
+    });
+    w.result(result);
+    let plan = Arc::new(w.plan());
+    let mut run = Alone::start(&plan, START).unwrap();
+    let mut now = START;
+    let mut cycle = |flip: bool, tick: bool, expected: [usize; 2]| {
+        now += 1;
+        let ((), made) = counted(|| {
+            if flip {
+                run.wake(key.node());
+            }
+            if tick {
+                run.wake(x.node());
+            }
+            run.cycle(now).unwrap();
+        });
+        assert_eq!(RUNS.take(), expected);
+        made
+    };
+    let first = cycle(true, true, [1, 0]);
+    let second = cycle(true, false, [0, 1]);
+    println!(
+        "frame {} bytes, retained at each first selection {first:?} {second:?}",
+        plan.frame_bytes()
+    );
+    for _ in 0..10 {
+        assert_eq!(cycle(true, false, [1, 0]).allocations, 0);
+        assert_eq!(cycle(true, false, [0, 1]).allocations, 0);
+        assert_eq!(cycle(false, true, [0, 1]).allocations, 0);
+        assert_eq!(cycle(false, false, [0, 0]).allocations, 0);
+    }
+    run.stop().unwrap();
+}

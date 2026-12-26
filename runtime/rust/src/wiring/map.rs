@@ -28,6 +28,8 @@ use crate::refs::Ref;
 
 /// What the wiring of a member has of the one around.
 pub(crate) struct Outer {
+    /// Only a map member has a key and can subscribe by key.
+    member: bool,
     /// The number of that wiring's layout.
     around: LayoutId,
     /// What the references of that wiring may name, while this one is wired.
@@ -374,9 +376,9 @@ struct Reads {
 
 /// What the used nodes of a graph need of the one that holds it: whether one is called
 /// as the graph ends, and whether one reads how long a cycle takes.
-struct Uses {
-    stops: bool,
-    clocked: bool,
+pub(super) struct Uses {
+    pub(super) stops: bool,
+    pub(super) clocked: bool,
 }
 
 impl Wiring {
@@ -399,25 +401,12 @@ impl Wiring {
         splits: S,
         inner: impl FnOnce(&mut Wiring, S::Entries) -> Wire<V>,
     ) -> Wire<Dict<V>> {
-        let mut member = Wiring {
-            storage: self.storage,
-            outer: Some(Outer {
-                around: self.layout.id(),
-                leads: std::mem::take(&mut self.graph.refs.leads),
-                ports: Vec::new(),
-                key: None,
-            }),
-            globals: std::mem::take(&mut self.globals),
-            ..Wiring::new()
-        };
+        let mut member = self.child(true);
         let entries = splits.split(&mut Ports { inner: &mut member });
         let split = member.ports().len();
         debug_assert!(split <= MOST_SPLITS);
         let result = inner(&mut member, entries);
-        if let Some(outer) = &mut member.outer {
-            self.graph.refs.leads = std::mem::take(&mut outer.leads);
-        }
-        self.globals = std::mem::take(&mut member.globals);
+        self.finish_child(&mut member);
         // First, as it refuses a wire of another wiring.
         member.result(result);
         let own = |port: &Port| port.node != result.node.index;
@@ -455,8 +444,45 @@ impl Wiring {
         wire
     }
 
-    /// A value of the graph around, for the nodes of a member (CTRL-2). `wire`
-    /// is one of the [`Wiring`] whose [`map`](Self::map) this is the inside of.
+    /// Begins a member or a branch. It borrows the outer graph's reference
+    /// candidates and the store shared across the wiring of the run (FN-9).
+    pub(super) fn child(&mut self, member: bool) -> Wiring {
+        Wiring {
+            storage: self.storage,
+            outer: Some(Outer {
+                member,
+                around: self.layout.id(),
+                leads: std::mem::take(&mut self.graph.refs.leads),
+                ports: Vec::new(),
+                key: None,
+            }),
+            globals: std::mem::take(&mut self.globals),
+            ..Wiring::new()
+        }
+    }
+
+    /// Takes back what the child borrowed.
+    pub(super) fn finish_child(&mut self, child: &mut Wiring) {
+        let outer = child.outer.as_mut().expect(NO_OUTER);
+        self.graph.refs.leads = std::mem::take(&mut outer.leads);
+        self.globals = std::mem::take(&mut child.globals);
+    }
+
+    /// Leads the whole inputs of a branch in the same order as its edges.
+    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[Tell]> {
+        let ports = self.outer.as_ref().expect(NO_OUTER);
+        ports
+            .ports
+            .iter()
+            .enumerate()
+            .map(|(nth, port)| {
+                let node = &self.graph.nodes[port.node as usize];
+                (port.lead)(nth, around, &mut self.kinds, node).seen
+            })
+            .collect()
+    }
+
+    /// A value of the graph around, for the nodes of a member or branch (CTRL-2).
     ///
     /// Panics if it is of another one, or if this is no such inside.
     pub fn outer<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
@@ -509,6 +535,7 @@ impl Wiring {
     /// [`map`](Self::map).
     pub fn key(&mut self) -> Wire<i64> {
         let outer = self.outer.as_ref().expect(NO_OUTER);
+        assert!(outer.member, "only a map member has a key");
         if let Some(key) = outer.key {
             return key;
         }
@@ -553,6 +580,9 @@ impl Wiring {
 
     /// Whether a node of it is a dictionary around, read by key.
     pub(super) fn is_by_key(&self, node: u32) -> bool {
+        if !self.outer.as_ref().is_some_and(|outer| outer.member) {
+            return false;
+        }
         let ports = self.ports();
         let port = ports.binary_search_by_key(&node, |port| port.node);
         port.is_ok_and(|port| ports[port].how == Through::ByKey)
@@ -562,7 +592,11 @@ impl Wiring {
     /// first `split` are dictionaries that it splits. A port after these that no
     /// used node reads goes (FN-3). `by_key` says of a node around whether it is
     /// itself a port that is read by key. Gives too what the used nodes need.
-    fn edges_around(&mut self, split: usize, by_key: impl Fn(u32) -> bool) -> (Vec<Edge>, Uses) {
+    pub(super) fn edges_around(
+        &mut self,
+        split: usize,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
         let result = self.result.as_ref().map(|result| result.node);
         let ends = self.sinks.iter().copied().chain(result);
         let used = plan::used(&self.graph, ends);
@@ -572,6 +606,12 @@ impl Wiring {
             clocked: any(&self.clocked),
         };
         let mut reads = vec![Reads::default(); used.len()];
+        // A branch can return a port directly. Its host reads that value
+        // even when no node of the child does (CTRL-13).
+        if let Some(result) = result {
+            reads[result as usize].any = true;
+            reads[result as usize].active = true;
+        }
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {
                 let reads = &mut reads[input.node() as usize];
