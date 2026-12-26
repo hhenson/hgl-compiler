@@ -3,6 +3,7 @@
 
 use super::{real, whole, written, written_f64};
 use crate::Fault;
+use crate::compare::CmpResult;
 use crate::temporal::{CivilDateTime, Date, DateTime, Duration, Time, zero_as_error};
 
 /// The cases shared with `runtime/hgraph/tests/temporal_tests.cpp`. The file
@@ -41,15 +42,14 @@ fn checked<T>(result: Result<Result<T, Fault>, Fault>, value: impl FnOnce(T) -> 
 }
 
 /// OPS-2, OPS-3, OPS-12: equality is the equivalent outcome of temporal order.
-fn order<T: Ord>(left: T, right: T) -> String {
-    use std::cmp::Ordering;
-
-    let order = left.cmp(&right);
-    assert_eq!(left == right, order.is_eq());
+fn order<T: PartialOrd>(left: T, right: T) -> String {
+    let order = CmpResult::from_order(left.partial_cmp(&right));
+    assert_eq!(left == right, order == CmpResult::Equivalent);
     match order {
-        Ordering::Less => "less",
-        Ordering::Equal => "equivalent",
-        Ordering::Greater => "greater",
+        CmpResult::Less => "less",
+        CmpResult::Equivalent => "equivalent",
+        CmpResult::Greater => "greater",
+        CmpResult::Unordered => "unordered",
     }
     .to_owned()
 }
@@ -83,7 +83,7 @@ fn result_of(operation: &str, left: &str, right: &str) -> String {
             Err(fault) => format!("{fault:?}"),
         },
         "ratio_error" => checked(
-            zero_as_error(duration(left).checked_ratio(duration(right))),
+            Ok(duration(left).checked_ratio(duration(right))),
             written_f64,
         ),
         "floor_divide" => written(duration(left).floor_divided_by(duration(right))),
@@ -210,4 +210,14 @@ fn a_value_outside_its_range_is_none() {
         assert_eq!(DateTime::from_micros(at).is_some(), made, "{at}");
         assert_eq!(CivilDateTime::from_micros(at).is_some(), made, "{at}");
     }
+}
+
+/// OPS-2: an earlier one is below a later one, on both sides of 1970, and a
+/// duration by its signed length.
+#[test]
+fn values_are_ordered_by_their_time() {
+    assert!(Date::new(1969, 12, 31) < Date::new(1970, 1, 1));
+    assert!(DateTime::from_micros(-1) < DateTime::from_micros(0));
+    assert!(CivilDateTime::from_micros(-1) < CivilDateTime::from_micros(0));
+    assert!(Duration::from_micros(-300) < Duration::default());
 }

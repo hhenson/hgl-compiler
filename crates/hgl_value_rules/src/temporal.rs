@@ -178,14 +178,11 @@ impl Duration {
         }
     }
 
-    /// `self / other` under `.fail`: a zero divisor is a fault (NUM-3).
+    /// `self / other` for `.fail` and `.error`. A zero divisor is the only
+    /// error, raised by `.fail` and returned as data by `.error` (NUM-3, NUM-9).
     #[inline]
     pub fn checked_ratio(self, other: Self) -> Result<f64, Fault> {
-        if other.0 == 0 {
-            Err(Fault::ZeroDivisor)
-        } else {
-            Ok(self.ratio(other))
-        }
+        crate::convert::checked_division(other.0 == 0, || self.ratio(other))
     }
 
     /// `self // other`: how many whole `other` there are, rounded toward
