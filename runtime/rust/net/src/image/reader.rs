@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::message::{Change, Header, Piece};
-use super::{Book, Offer, Publisher, Settings};
+use super::{Block, Book, Offer, Publisher, Settings};
 use crate::{Error, Time};
 
 /// One affected key. Equal replacements are visible as puts.
@@ -27,6 +27,8 @@ pub enum Event {
     Begin,
     /// A single entry has changed.
     Change(Edit),
+    /// Several live keys committed together, in increasing key order.
+    Delta(Vec<Edit>),
     /// The final edit, if any, and completion are visible together.
     End(Option<Edit>),
 }
@@ -119,6 +121,7 @@ pub struct Reader {
     unseen: Book,
     end_revision: Option<u64>,
     load: Option<Load>,
+    partial: Option<(usize, Vec<u8>)>,
     cache: Publisher,
 }
 
@@ -140,6 +143,7 @@ impl Reader {
             unseen: Book::new(),
             end_revision: None,
             load: None,
+            partial: None,
             cache,
         }
     }
@@ -181,6 +185,12 @@ impl Reader {
         self.end_revision
     }
 
+    /// Revision of the complete current book after End and any live deltas.
+    #[must_use]
+    pub fn revision(&self) -> Option<u64> {
+        (self.start == Start::Started && self.load.is_none()).then_some(self.minimum_revision)
+    }
+
     /// Accept a fresh upstream binding.
     ///
     /// # Errors
@@ -201,6 +211,7 @@ impl Reader {
 
     /// Retire the binding. An interrupted load stays incomplete.
     pub fn lost(&mut self, now: Time) {
+        self.partial = None;
         self.connected = false;
         self.unseen.clear();
         self.load = None;
@@ -229,6 +240,54 @@ impl Reader {
             return Err(Error::Unexpected("image timeout"));
         }
         Ok(())
+    }
+
+    /// Collect one live block. Only the last contiguous block may produce
+    /// a change. A retired binding or repeated complete record is ignored.
+    ///
+    /// # Errors
+    /// A gap, a size violation or a malformed delta retires this binding.
+    pub fn receive_block(&mut self, now: Time, block: Block) -> Result<Option<Event>, Error> {
+        if !self.connected || Some(block.binding) != self.binding || block.number <= self.number {
+            return Ok(None);
+        }
+        let result = self.collect(now, block);
+        if result.is_err() {
+            self.lost(now);
+        }
+        result
+    }
+
+    fn collect(&mut self, now: Time, block: Block) -> Result<Option<Event>, Error> {
+        self.tick(now)?;
+        if self.revision().is_none()
+            || block.number - self.number != 1
+            || block.total as u64 > self.settings.load_bytes
+            || block.total > self.settings.delta_bytes as usize
+            || block.bytes.is_empty()
+            || block.bytes.len() > block.total.saturating_sub(block.offset)
+        {
+            return Err(Error::Unexpected("image block"));
+        }
+        let (total, bytes) = self
+            .partial
+            .get_or_insert_with(|| (block.total, Vec::new()));
+        if *total != block.total || bytes.len() != block.offset {
+            return Err(Error::Unexpected("image block gap"));
+        }
+        bytes.extend_from_slice(&block.bytes);
+        if bytes.len() != *total {
+            return Ok(None);
+        }
+        let bytes = std::mem::take(bytes);
+        self.partial = None;
+        if bytes.get(..8) != Some(&block.binding.to_be_bytes()[..])
+            || bytes.get(8..16) != Some(&block.number.to_be_bytes()[..])
+            || bytes.get(16) != Some(&13)
+        {
+            return Err(Error::Unexpected("image block header"));
+        }
+        self.accept(now, &bytes)
     }
 
     /// Apply one complete message. Repeats, retired traffic and empty
@@ -260,7 +319,7 @@ impl Reader {
             return Ok(None);
         }
         // Strictly greater above, so the difference cannot underflow.
-        if header.number - self.number != 1 {
+        if self.partial.is_some() || header.number - self.number != 1 {
             return Err(Error::Unexpected("image gap"));
         }
         let change = Change::read(bytes, self.settings)?;
@@ -273,12 +332,26 @@ impl Reader {
             return Err(Error::Unexpected("missing image status"));
         }
         let event = match change {
-            Change::Empty => {
-                if self.start != Start::Started || self.load.is_some() {
-                    return Err(Error::Unexpected("empty image delta"));
+            Change::Delta {
+                base,
+                target,
+                pieces,
+            } => {
+                if self.revision() != Some(base)
+                    || target <= base
+                    || target - base < pieces.len() as u64
+                {
+                    return Err(Error::Unexpected("image delta revision"));
                 }
-                self.number = header.number;
-                return Ok(None);
+                if pieces.is_empty() {
+                    if target - base < 2 {
+                        return Err(Error::Unexpected("empty image delta"));
+                    }
+                    self.minimum_revision = target;
+                    self.number = header.number;
+                    return Ok(None);
+                }
+                self.apply_delta(&pieces, target)?
             }
             Change::Unavailable(stale) => {
                 // A late withdrawal cannot cancel an outstanding promise.
@@ -307,7 +380,12 @@ impl Reader {
                 self.begin(now, stale, header.number, cost)?;
                 Event::Begin
             }
-            Change::Piece(piece) => Event::Change(self.change(now, piece, None)?),
+            Change::Piece(piece) => {
+                if self.load.is_none() {
+                    return Err(Error::Unexpected("missing image begin"));
+                }
+                Event::Change(self.change(now, piece, None)?)
+            }
             Change::End {
                 begin,
                 revision,
@@ -333,6 +411,25 @@ impl Reader {
         };
         self.number = header.number;
         Ok(Some(event))
+    }
+
+    fn apply_delta(&mut self, pieces: &[Piece<&[u8]>], target: u64) -> Result<Event, Error> {
+        self.cache.apply_delta(pieces)?;
+        let edits: Vec<_> = pieces
+            .iter()
+            .map(|piece| {
+                if piece.value.is_some() {
+                    Edit::Put(piece.key.into())
+                } else {
+                    Edit::Remove(piece.key.into())
+                }
+            })
+            .collect();
+        self.minimum_revision = target;
+        Ok(match edits.as_slice() {
+            [edit] => Event::Change(edit.clone()),
+            _ => Event::Delta(edits),
+        })
     }
 
     fn status(&mut self, now: Time, stale: bool) {
@@ -396,6 +493,25 @@ impl Reader {
         }
         // Update private evidence first. A failed check retires this
         // binding before either the reader or its clients see the edit.
+        // A forward visit proves every smaller unvisited key was absent.
+        // Corrections behind the cursor have no such unseen keys left.
+        if value.is_some()
+            && let Some(load) = &mut self.load
+        {
+            while self
+                .unseen
+                .first_key_value()
+                .is_some_and(|(old, _)| old.as_ref() < key)
+            {
+                if let Some((missing, _)) = self.unseen.pop_first() {
+                    load.capacity.last.remove(&missing);
+                    self.minimum_revision = self
+                        .minimum_revision
+                        .checked_add(1)
+                        .ok_or(Error::Unexpected("image revision overflow"))?;
+                }
+            }
+        }
         let old = self.unseen.remove(key);
         let key: Rc<[u8]> = key.into();
         let cost = match (&mut self.load, value) {
@@ -448,6 +564,14 @@ impl Reader {
     /// See [`Publisher::offer`].
     pub fn offer(&mut self, binding: u64) -> Result<Option<Offer>, Error> {
         self.cache.offer(binding)
+    }
+
+    /// Write one block of a live downstream grant.
+    ///
+    /// # Errors
+    /// See [`Publisher::poll_block`].
+    pub fn poll_block(&mut self, binding: u64, limit: usize) -> Result<Block, Error> {
+        self.cache.poll_block(binding, limit)
     }
 
     /// Take one downstream message, consuming any live grant.

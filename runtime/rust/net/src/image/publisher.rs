@@ -8,7 +8,7 @@ use super::message::{self, Change, Header, Piece};
 use super::{Book, Settings};
 use crate::{Error, Time};
 
-/// Space for one post-End edit, held until the next write on this binding.
+/// Space for one whole live delta, held until first write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     /// Maximum image record length, before carrier framing.
@@ -18,34 +18,79 @@ pub struct Offer {
 }
 
 impl Offer {
-    fn new(bytes: usize, put: bool) -> Result<Self, Error> {
-        let header = if put {
-            message::PUT_HEADER
-        } else {
-            message::REMOVE_HEADER
-        };
-        let encoded = bytes as u64 + header as u64;
-        Ok(Self {
+    fn charge(self) -> u64 {
+        u64::from(self.encoded) + u64::from(self.decoded)
+    }
+
+    fn reserve(mut self, settings: Settings) -> Self {
+        let spare = u64::from(settings.offer_spare)
+            .min(u64::from(settings.delta_bytes).saturating_sub(self.charge()) / 2)
+            .min(settings.load_bytes.saturating_sub(self.encoded.into()))
+            as u32;
+        self.encoded += spare;
+        self.decoded += spare;
+        self
+    }
+}
+
+/// One carrier block of an already granted live delta.
+pub struct Block {
+    /// Reader binding for this transfer.
+    pub binding: u64,
+    /// Consecutive image record number shared by all its blocks.
+    pub number: u64,
+    /// Position of the first byte in the encoded delta.
+    pub offset: usize,
+    /// Total bytes expected before applying the delta.
+    pub total: usize,
+    /// Contiguous bytes starting at the offset.
+    pub bytes: Vec<u8>,
+}
+
+struct Writing {
+    reserved: u64,
+    bytes: Vec<u8>,
+    offset: usize,
+}
+
+// Keep wide totals while later changes may exceed the offer.
+#[derive(Clone, Copy, Default)]
+struct Size {
+    body: u64,
+    raw: u64,
+}
+
+impl Size {
+    fn edit(key: &[u8], value: Option<&[u8]>, known: bool) -> Self {
+        if value.is_none() && !known {
+            return Self::default();
+        }
+        let raw = key.len() as u64 + value.map_or(0, |v| v.len() as u64);
+        Self {
+            body: raw + if value.is_some() { 9 } else { 5 },
+            raw,
+        }
+    }
+
+    fn limits(self) -> Result<Offer, Error> {
+        let encoded = message::DELTA_HEADER as u64 + self.body;
+        Ok(Offer {
             encoded: encoded.try_into().map_err(|_| Error::TooLong {
                 asked: encoded,
                 limit: u32::MAX.into(),
             })?,
-            decoded: bytes as u32,
+            decoded: self.raw as u32,
         })
-    }
-
-    fn fits(self, key: &[u8], value: Option<&[u8]>) -> bool {
-        let bytes = key.len() + value.map_or(0, <[u8]>::len);
-        Self::new(bytes, value.is_some())
-            .is_ok_and(|size| size.encoded <= self.encoded && size.decoded <= self.decoded)
     }
 }
 
 struct Offered {
     limits: Offer,
-    // An existing key keeps its last fitting edit. For a new key we
-    // reserve a whole entry and can choose the oldest survivor at grant.
-    piece: Option<Piece<Rc<[u8]>>>,
+    // Last fitting cut, retained while the entire newer delta is too big.
+    target: u64,
+    delta: Pending,
+    projected: Size,
+    closed: bool,
 }
 
 /// One dictionary and its bounded set of downstream readers.
@@ -103,10 +148,13 @@ impl Publisher {
     /// its header with End. Recheck at Begin because the book can grow.
     fn admit(book: &Book, settings: Settings, spent: u64) -> Result<u64, Error> {
         let mut total = settings.charge(spent, settings.record_bytes(message::HEADER))?;
+        settings.check_idle(settings.record_bytes(message::EMPTY_END))?;
         settings.charge(total, settings.record_bytes(message::EMPTY_END))?;
         total = settings.charge(total, message::FINAL_EXTRA)?;
         for (key, value) in book {
-            total = settings.charge(total, message::piece_bytes(settings, key, Some(value)))?;
+            let cost = message::piece_bytes(settings, key, Some(value));
+            settings.check_idle(cost + message::FINAL_EXTRA)?;
+            total = settings.charge(total, cost)?;
         }
         Ok(settings.load_bytes - total)
     }
@@ -142,6 +190,87 @@ impl Publisher {
         let value = self.book.get(&key);
         for cursor in self.readers.values_mut() {
             cursor.changed(&key, value);
+            cursor.commit(revision, self.settings);
+        }
+        Ok(())
+    }
+
+    /// Publish a cycle of replacements and removals as one indivisible
+    /// change. Each distinct edit costs one revision. Only the last value
+    /// for a repeated key is retained.
+    ///
+    /// # Errors
+    /// An entry, the touched keys, the resulting book or the revision
+    /// would exceed its limit. No part of the cycle is applied on error.
+    pub fn cycle<'a>(
+        &mut self,
+        _now: Time,
+        changes: impl IntoIterator<Item = (&'a [u8], Option<&'a [u8]>)>,
+    ) -> Result<(), Error> {
+        let mut entries = BTreeMap::new();
+        for (key, value) in changes {
+            self.settings
+                .check_size(key.len().saturating_add(value.map_or(0, <[u8]>::len)))?;
+            entries.insert(key, value);
+            if entries.len() > self.settings.keys.saturating_mul(2) {
+                return Err(Error::Unexpected("image cycle size"));
+            }
+        }
+        let pieces: Vec<_> = entries
+            .into_iter()
+            .filter(|(key, value)| value.is_some() || self.book.contains_key(*key))
+            .map(|(key, value)| Piece { key, value })
+            .collect();
+        self.apply_delta(&pieces)
+    }
+
+    // Keys are unique in both a local cycle and a checked wire delta. An interrupted downstream
+    // walk may seal before it, never between two edits of the same cut.
+    pub(super) fn apply_delta(&mut self, pieces: &[Piece<&[u8]>]) -> Result<(), Error> {
+        if pieces.is_empty() {
+            return Ok(());
+        }
+        let mut count = self.book.len();
+        for piece in pieces {
+            let known = self.book.contains_key(piece.key);
+            if piece.value.is_some() {
+                count += usize::from(!known);
+            } else if known {
+                count -= 1;
+            } else {
+                return Err(Error::Unexpected("missing image key"));
+            }
+        }
+        if count > self.settings.keys {
+            return Err(Error::TooLong {
+                asked: count as u64,
+                limit: self.settings.keys as u64,
+            });
+        }
+        let revision = self
+            .revision
+            .checked_add(pieces.len() as u64)
+            .ok_or(Error::Unexpected("image revisions exhausted"))?;
+        for cursor in self.readers.values_mut() {
+            cursor.seal_walk(&self.book, self.revision);
+        }
+        for put in [false, true] {
+            for piece in pieces.iter().filter(|p| p.value.is_some() == put) {
+                let key: Rc<[u8]> = piece.key.into();
+                let value: Option<Rc<[u8]>> = piece.value.map(Into::into);
+                if let Some(v) = &value {
+                    self.book.insert(key.clone(), v.clone());
+                } else {
+                    self.book.remove(&key);
+                }
+                for cursor in self.readers.values_mut() {
+                    cursor.changed(&key, value.as_ref());
+                }
+            }
+        }
+        self.revision = revision;
+        for cursor in self.readers.values_mut() {
+            cursor.commit(revision, self.settings);
         }
         Ok(())
     }
@@ -220,40 +349,86 @@ impl Publisher {
         if let Some(offered) = &cursor.offered {
             return Ok(Some(offered.limits));
         }
-        if cursor.status_due || !matches!(cursor.phase, Phase::Live) {
+        if cursor.writing.is_some() || cursor.status_due || !matches!(cursor.phase, Phase::Live) {
             return Ok(None);
         }
-        let Some(at) = cursor.pending.next_live(&cursor.sent, self.settings.keys) else {
+        if cursor.pending.entries.is_empty() {
             return Ok(None);
-        };
+        }
         if cursor.number == u64::MAX {
             return Err(Error::Unexpected("image sequence exhausted"));
         }
-        let (key, value) = cursor
-            .pending
-            .turns
-            .get(at)
-            .and_then(|key| cursor.pending.entries.get_key_value(key))
-            .ok_or(Error::Unexpected("missing image turn"))?;
-        let offered = if cursor.sent.contains(key) {
-            let bytes = key.len() + value.as_ref().map_or(0, |v| v.len());
-            let limits = Offer::new(bytes, value.is_some())?;
-            Offered {
-                limits,
-                piece: cursor.pending.send(at, &mut cursor.sent),
-            }
-        } else {
-            Offered {
-                limits: Offer::new(self.settings.entry_bytes as usize, true)?,
-                piece: None,
-            }
-        };
-        let limits = offered.limits;
-        cursor.offered = Some(offered);
+        let projected = cursor.pending.size;
+        let limits = projected.limits()?.reserve(self.settings);
+        cursor.offered = Some(Offered {
+            limits,
+            target: self.revision,
+            delta: std::mem::take(&mut cursor.pending),
+            projected,
+            closed: false,
+        });
         Ok(Some(limits))
     }
 
-    /// Take one marker or one immutable entry when this binding has room.
+    /// Spend a grant on the first block, then yield between blocks. The
+    /// caller schedules other bindings before requesting the next block.
+    ///
+    /// # Errors
+    /// Zero block size, missing offer, or errors from [Self::poll].
+    pub fn poll_block(&mut self, binding: u64, limit: usize) -> Result<Block, Error> {
+        if limit == 0 {
+            return Err(Error::Unexpected("empty image block"));
+        }
+        let cursor = self
+            .readers
+            .get(&binding)
+            .ok_or(Error::Unexpected("image binding"))?;
+        if cursor.writing.is_none() {
+            let reserved = cursor
+                .offered
+                .as_ref()
+                .ok_or(Error::Unexpected("missing image offer"))?
+                .limits
+                .charge();
+            let bytes = self
+                .poll(binding)?
+                .ok_or(Error::Unexpected("missing image delta"))?;
+            let cursor = self
+                .readers
+                .get_mut(&binding)
+                .ok_or(Error::Unexpected("image binding"))?;
+            cursor.writing = Some(Writing {
+                reserved,
+                bytes,
+                offset: 0,
+            });
+        }
+        let cursor = self
+            .readers
+            .get_mut(&binding)
+            .ok_or(Error::Unexpected("image binding"))?;
+        let writing = cursor
+            .writing
+            .as_mut()
+            .ok_or(Error::Unexpected("missing image delta"))?;
+        let total = writing.bytes.len();
+        let offset = writing.offset;
+        let end = offset.saturating_add(limit).min(total);
+        let bytes = writing.bytes[offset..end].to_vec();
+        writing.offset = end;
+        if end == total {
+            cursor.writing = None;
+        }
+        Ok(Block {
+            binding,
+            number: cursor.number,
+            offset,
+            total,
+            bytes,
+        })
+    }
+
+    /// Take a marker, an initial piece or a complete live delta with space to write it.
     /// With a live offer, this consumes its grant and always writes a record.
     ///
     /// # Errors
@@ -273,16 +448,15 @@ impl Publisher {
             .get_mut(&binding)
             .ok_or(Error::Unexpected("image binding"))?;
 
+        if cursor.writing.is_some() {
+            return Err(Error::Unexpected("unfinished image blocks"));
+        }
         let number = cursor
             .number
             .checked_add(1)
             .ok_or(Error::Unexpected("image sequence exhausted"))?;
         let change = if let Some(offered) = cursor.offered.take() {
-            // A reset has already saved the old turn, even on a cold relay.
-            let piece = offered
-                .piece
-                .or_else(|| cursor.pending.send(0, &mut cursor.sent));
-            piece.map_or(Change::Empty, Change::Piece)
+            cursor.delta(offered.delta, offered.target)
         } else if !self.ready && cursor.availability != Availability::Promised {
             let stale = self.known.then_some(self.stale);
             if cursor.availability == Availability::Unavailable(stale) {
@@ -300,13 +474,10 @@ impl Publisher {
             if matches!(cursor.phase, Phase::Begin) {
                 cursor.room = Self::admit(&self.book, self.settings, cursor.spent)?;
             }
-            let Some(change) = cursor.next(
-                &self.book,
-                self.stale,
-                number,
-                self.revision,
-                self.settings.keys,
-            ) else {
+            if matches!(cursor.phase, Phase::Live) {
+                cursor.pending.size.limits()?;
+            }
+            let Some(change) = cursor.next(&self.book, self.stale, number, self.revision) else {
                 return Ok(None);
             };
             change
@@ -363,6 +534,7 @@ enum Phase {
 #[derive(Default)]
 struct Pending {
     entries: BTreeMap<Rc<[u8]>, Option<Rc<[u8]>>>,
+    size: Size,
     turns: VecDeque<Rc<[u8]>>,
 }
 
@@ -374,6 +546,13 @@ impl Pending {
     }
 
     fn record(&mut self, key: &Rc<[u8]>, value: Option<&Rc<[u8]>>, known: bool) {
+        let old = self
+            .entries
+            .get(key)
+            .map_or_else(Size::default, |v| Size::edit(key, v.as_deref(), true));
+        let new = Size::edit(key, value.map(AsRef::as_ref), known);
+        self.size.raw = self.size.raw - old.raw + new.raw;
+        self.size.body = self.size.body - old.body + new.body;
         if !known && value.is_none() {
             self.discard(key);
         } else if self.entries.insert(key.clone(), value.cloned()).is_none() {
@@ -385,29 +564,6 @@ impl Pending {
         let key = self.turns.remove(at)?;
         let value = self.entries.remove(&key)?;
         Some(Piece { key, value })
-    }
-
-    fn next_live(&self, sent: &BTreeSet<Rc<[u8]>>, limit: usize) -> Option<usize> {
-        // An addition can need a slot held by a retiring key. Let one
-        // removal go first, keeping the addition at the head of the queue.
-        let first = self.turns.front()?;
-        if sent.len() == limit && !sent.contains(first) {
-            self.turns
-                .iter()
-                .position(|k| matches!(self.entries.get(k), Some(None)))
-        } else {
-            Some(0)
-        }
-    }
-
-    fn send(&mut self, at: usize, sent: &mut BTreeSet<Rc<[u8]>>) -> Option<Piece<Rc<[u8]>>> {
-        let piece = self.take(at)?;
-        if piece.value.is_some() {
-            sent.insert(piece.key.clone());
-        } else {
-            sent.remove(&piece.key);
-        }
-        Some(piece)
     }
 }
 
@@ -431,7 +587,9 @@ struct Cursor {
     room: u64,
     availability: Availability,
     phase: Phase,
+    base: u64,
     offered: Option<Offered>,
+    writing: Option<Writing>,
     // Membership after all fixed records, including any sealed corrections.
     sent: BTreeSet<Rc<[u8]>>,
     pending: Pending,
@@ -439,13 +597,7 @@ struct Cursor {
 
 impl Cursor {
     fn restart(&mut self) {
-        // The accepted turn precedes the boundary. Do not merge a later
-        // generation or freshness change into its grant.
-        if let Some(offered) = &mut self.offered
-            && offered.piece.is_none()
-        {
-            offered.piece = self.pending.take(0);
-        }
+        // An outstanding offer still precedes the boundary.
         self.phase = Phase::Begin;
         self.sent.clear();
         self.pending = Pending::default();
@@ -461,7 +613,7 @@ impl Cursor {
         key: &[u8],
         value: Option<&[u8]>,
     ) {
-        let Phase::Walk { begin, last, .. } = &self.phase else {
+        let Phase::Walk { last, .. } = &self.phase else {
             return;
         };
         let ahead = last.as_ref().is_none_or(|k| key > k.as_ref());
@@ -485,14 +637,23 @@ impl Cursor {
         // A deletion must not leave a previously sent piece without its
         // completion tick. Seal before it takes the last unread key.
         let lower = last.as_ref().map_or(Unbounded, Excluded);
-        let mut suffix = book.range::<Rc<[u8]>, _>((lower, Unbounded));
+        let suffix = book.range::<Rc<[u8]>, _>((lower, Unbounded));
         let last_unread =
             ahead && value.is_none() && last.is_some() && suffix.clone().nth(1).is_none();
-        if cost <= available && !last_unread {
+        if cost <= available && cost + message::FINAL_EXTRA <= settings.idle_limit() && !last_unread
+        {
             self.room = available - cost;
             return;
         }
-        for (k, v) in &mut suffix {
+        self.seal_walk(book, revision);
+    }
+
+    fn seal_walk(&mut self, book: &Book, revision: u64) {
+        let Phase::Walk { begin, last, .. } = &self.phase else {
+            return;
+        };
+        let lower = last.as_ref().map_or(Unbounded, Excluded);
+        for (k, v) in book.range::<Rc<[u8]>, _>((lower, Unbounded)) {
             self.pending.record(k, Some(v), false);
         }
         self.seal(book, *begin, revision);
@@ -506,23 +667,87 @@ impl Cursor {
             } if key > last => return,
             _ => {}
         }
-        // #3533, hgl_std#134 review 14313. A larger replacement waits
-        // behind the offer. If it shrinks again, fold it back into this turn.
-        if let Some(offered) = &mut self.offered
-            && let Some(piece) = &mut offered.piece
-            && piece.key == *key
-            && offered.limits.fits(key, value.map(AsRef::as_ref))
-        {
-            piece.value = value.cloned();
-            if value.is_some() {
-                self.sent.insert(key.clone());
-            } else {
-                self.sent.remove(key);
+        let known = self.sent.contains(key);
+        if let Some(offer) = &mut self.offered {
+            // Measure the whole base-to-current delta. The pending map
+            // itself starts at the last fitting target, not at the base.
+            let first = offer.delta.entries.get(key);
+            if !offer.closed {
+                let old = self
+                    .pending
+                    .entries
+                    .get(key)
+                    .or(first)
+                    .map_or_else(Size::default, |v| Size::edit(key, v.as_deref(), known));
+                let new = Size::edit(key, value.map(AsRef::as_ref), known);
+                offer.projected.body = offer.projected.body - old.body + new.body;
+                offer.projected.raw = offer.projected.raw - old.raw + new.raw;
             }
-            self.pending.discard(key);
+            self.pending
+                .record(key, value, first.map_or(known, Option::is_some));
+        } else {
+            self.pending.record(key, value, known);
+        }
+    }
+
+    // #3533/189495. The first non-fitting cycle closes the offer for
+    // good. Even a later shrink belongs to the collecting delta.
+    fn commit(&mut self, revision: u64, settings: Settings) {
+        if !matches!(self.phase, Phase::Live | Phase::Finish { .. }) {
             return;
         }
-        self.pending.record(key, value, self.sent.contains(key));
+        if let Some(offer) = &mut self.offered
+            && !offer.closed
+        {
+            if offer.projected.limits().is_ok_and(|size| {
+                size.encoded <= offer.limits.encoded && size.decoded <= offer.limits.decoded
+            }) {
+                for (key, value) in std::mem::take(&mut self.pending).entries {
+                    offer
+                        .delta
+                        .record(&key, value.as_ref(), self.sent.contains(&key));
+                }
+                offer.target = revision;
+                return;
+            }
+            offer.closed = true;
+        }
+        if self.pending.entries.is_empty() {
+            return;
+        }
+        let reserved = self.offered.as_ref().map_or(0, |o| o.limits.charge())
+            + self.writing.as_ref().map_or(0, |w| w.reserved);
+        if !self.pending.size.limits().is_ok_and(|size| {
+            u64::from(size.encoded) <= settings.load_bytes
+                && reserved + size.charge() <= u64::from(settings.delta_bytes)
+        }) {
+            self.restart();
+        }
+    }
+
+    fn delta(&mut self, delta: Pending, target: u64) -> Change<Rc<[u8]>> {
+        let base = std::mem::replace(&mut self.base, target);
+        let pieces = delta
+            .entries
+            .into_iter()
+            .map(|(key, value)| {
+                if !matches!(self.phase, Phase::Live) {
+                    // A reset already discarded this generation's membership.
+                    return Piece { key, value };
+                }
+                if value.is_some() {
+                    self.sent.insert(key.clone());
+                } else {
+                    self.sent.remove(&key);
+                }
+                Piece { key, value }
+            })
+            .collect();
+        Change::Delta {
+            base,
+            target,
+            pieces,
+        }
     }
 
     fn seal(&mut self, book: &Book, begin: u64, revision: u64) {
@@ -547,7 +772,6 @@ impl Cursor {
         stale: bool,
         number: u64,
         revision: u64,
-        limit: usize,
     ) -> Option<Change<Rc<[u8]>>> {
         match &mut self.phase {
             Phase::Begin => {
@@ -559,8 +783,11 @@ impl Cursor {
                 return Some(Change::Begin(stale));
             }
             Phase::Live => {
-                let at = self.pending.next_live(&self.sent, limit)?;
-                return self.pending.send(at, &mut self.sent).map(Change::Piece);
+                if self.pending.entries.is_empty() {
+                    return None;
+                }
+                let delta = std::mem::take(&mut self.pending);
+                return Some(self.delta(delta, revision));
             }
             _ => {}
         }
@@ -614,6 +841,7 @@ impl Cursor {
             revision: *revision,
             last,
         };
+        self.base = *revision;
         self.phase = Phase::Live;
         Some(end)
     }

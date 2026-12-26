@@ -13,6 +13,17 @@ fn removed(key: u8) -> Event {
 fn final_put(key: u8) -> Event {
     Event::End(Some(Edit::Put(vec![key].into())))
 }
+fn delta(changes: &[Event]) -> Event {
+    Event::Delta(
+        changes
+            .iter()
+            .map(|event| match event {
+                Event::Change(edit) => edit.clone(),
+                _ => panic!("expected an edit"),
+            })
+            .collect(),
+    )
+}
 fn pair(settings: Settings) -> (Publisher, Reader) {
     let mut source = Publisher::new(settings);
     let mut reader = Reader::new(settings);
@@ -65,7 +76,7 @@ fn stalled_reader_gets_only_the_net_changes() {
     set(&mut source, 2, 21);
     assert_eq!(
         drain(|| source.poll(1).unwrap(), &mut reader),
-        [put(1), put(2)]
+        [delta(&[put(1), put(2)])]
     );
     check(&reader, &[(1, 12), (2, 21)]);
 }
@@ -306,7 +317,7 @@ fn limits_apply_before_allocation_and_removals_make_space() {
     set(&mut source, 2, 2);
     assert_eq!(
         drain(|| source.poll(1).unwrap(), &mut reader),
-        [removed(1), put(2)]
+        [delta(&[removed(1), put(2)])]
     );
     check(&reader, &[(2, 2)]);
     source.unsubscribe(NOW, 1);
@@ -605,7 +616,7 @@ fn continuous_writes_cannot_postpone_end_or_change_its_revision() {
     check(&reader, &[(1, 12), (2, 22)]);
     assert_eq!(
         drain(|| source.poll(1).unwrap(), &mut reader),
-        [put(1), put(2)]
+        [delta(&[put(1), put(2)])]
     );
     check(&reader, &[(1, 14), (2, 24)]);
 }
@@ -653,9 +664,8 @@ fn equal_readds_are_keyed_and_a_busy_key_cannot_starve_another() {
     }
     set(&mut source, 1, 11);
     set(&mut source, 2, 21);
-    assert_eq!(step(&mut source, &mut reader), put(1));
+    assert_eq!(step(&mut source, &mut reader), delta(&[put(1), put(2)]));
     set(&mut source, 1, 12);
-    assert_eq!(step(&mut source, &mut reader), put(2));
     check(&reader, &[(1, 11), (2, 21)]);
     assert_eq!(step(&mut source, &mut reader), put(1));
     remove(&mut source, 2);
@@ -666,7 +676,7 @@ fn equal_readds_are_keyed_and_a_busy_key_cannot_starve_another() {
     set(&mut source, 2, 21);
     assert_eq!(
         drain(|| source.poll(1).unwrap(), &mut reader),
-        [put(2), removed(1), put(3)]
+        [delta(&[removed(1), put(2), put(3)])]
     );
     check(&reader, &[(2, 21), (3, 30)]);
 }
@@ -1544,7 +1554,8 @@ const RTT: Duration = Duration::from_millis(10);
 fn live_book(limit: u16) -> (Publisher, Reader) {
     let (mut source, mut reader) = pair(Settings {
         keys: limit.into(),
-        entry_bytes: u32::from(BOOK_KEYS) + 3,
+        entry_bytes: 2 * u32::from(BOOK_KEYS) + 3,
+        offer_spare: 1,
         ..Settings::default()
     });
     for i in 0..BOOK_KEYS {
@@ -1612,9 +1623,9 @@ fn a_growing_string_every_ten_ms_always_writes_the_last_fitting_value() {
     source.change(now, &key, Some(string.as_bytes())).unwrap();
     for _ in 0..BOOK_KEYS {
         let offer = source.offer(1).unwrap().unwrap();
-        assert_eq!(offer.decoded as usize, key.len() + string.len());
-        assert_eq!(offer.encoded, 25 + offer.decoded);
-        string.push('b');
+        assert_eq!(offer.decoded as usize, key.len() + string.len() + 1);
+        assert_eq!(offer.encoded, 46 + offer.decoded);
+        string.push('é');
         source
             .change(now.after(RTT / 2), &key, Some(string.as_bytes()))
             .unwrap();
@@ -1625,7 +1636,7 @@ fn a_growing_string_every_ten_ms_always_writes_the_last_fitting_value() {
             &mut reader,
             offer,
             0,
-            &string.as_bytes()[..string.len() - 1],
+            &string.as_bytes()[..string.len() - 2],
         );
     }
     let offer = source.offer(1).unwrap().unwrap();
@@ -1646,30 +1657,76 @@ fn all_ten_thousand_waiting_keys_get_a_turn_despite_continuous_growth() {
     for i in 0..BOOK_KEYS {
         source.change(NOW, &i.to_be_bytes(), Some(b"1")).unwrap();
     }
-    let mut now = NOW;
+    let first = source.offer(1).unwrap().unwrap();
     for i in 0..BOOK_KEYS {
-        let offer = source.offer(1).unwrap().unwrap();
         source
-            .change(now.after(RTT / 2), &i.to_be_bytes(), Some(b"22"))
+            .change(NOW.after(RTT / 2), &i.to_be_bytes(), Some(b"222"))
             .unwrap();
-        now = now.after(RTT);
-        grant_put(now, &mut source, &mut reader, offer, i, b"1");
     }
-    assert_eq!(now.since(NOW), Duration::from_secs(100));
-    assert!(now.since(NOW) <= RTT * (4 * u32::from(BOOK_KEYS) + 1));
-    for i in 0..BOOK_KEYS {
-        let offer = source.offer(1).unwrap().unwrap();
+    let mut now = NOW;
+    let (mut sibling, mut peer) = pair(Settings::default());
+    drain(|| sibling.poll(1).unwrap(), &mut peer);
+    let mut previous = b"0".as_slice();
+    for value in [b"1".as_slice(), b"222"] {
+        let limits = source.offer(1).unwrap().unwrap();
+        if now == NOW {
+            assert_eq!(limits, first);
+        }
         now = now.after(RTT);
-        grant_put(now, &mut source, &mut reader, offer, i, b"22");
+        let mut blocks = 0;
+        loop {
+            let block = source.poll_block(1, 16 << 10).unwrap();
+            blocks += 1;
+            assert!(block.total <= limits.encoded as usize);
+            let last = block.offset + block.bytes.len() == block.total;
+            // Give each block its serialization time at one MiB/s.
+            now = now.after(Duration::from_nanos(
+                (block.bytes.len() as u64 * 1_000_000_000).div_ceil(1 << 20),
+            ));
+            let result = reader.receive_block(now, block).unwrap();
+            if last {
+                assert!(
+                    matches!(result, Some(Event::Delta(edits)) if edits.len() == BOOK_KEYS.into())
+                );
+                break;
+            }
+            assert_eq!(result, None);
+            assert!(
+                reader
+                    .complete()
+                    .unwrap()
+                    .values()
+                    .all(|v| v.as_ref() == previous)
+            );
+            sibling.change(now, b"s", Some(&[blocks])).unwrap();
+            let record = sibling.poll(1).unwrap().unwrap();
+            assert!(peer.receive(now, &record).unwrap().is_some());
+        }
+        assert!(blocks > 1);
+        assert!(
+            reader
+                .complete()
+                .unwrap()
+                .values()
+                .all(|v| v.as_ref() == value)
+        );
+        if previous == b"0" {
+            assert!(now.since(NOW) < Duration::from_millis(125));
+        }
+        previous = value;
     }
+    assert!(now.since(NOW) < Duration::from_millis(270));
     assert_eq!(source.offer(1), Ok(None));
 }
 
-// #3533.1. Fold in the last fitting replacement, even after overflow.
+// #3533.1. Keep the last fitting replacement, even if the next one shrinks.
 // A different client can still collapse everything into one turn.
 #[test]
 fn fitting_changes_merge_until_grant_and_overflow_stays_private() {
-    let (mut source, mut reader) = pair(Settings::default());
+    let (mut source, mut reader) = pair(Settings {
+        offer_spare: 1,
+        ..Settings::default()
+    });
     set(&mut source, 1, 10);
     drain(|| source.poll(1).unwrap(), &mut reader);
     let mut fast = Reader::new(Settings::default());
@@ -1678,16 +1735,17 @@ fn fitting_changes_merge_until_grant_and_overflow_stays_private() {
     drain(|| source.poll(2).unwrap(), &mut fast);
     set(&mut source, 1, 11);
     let offer = source.offer(1).unwrap().unwrap();
-    source.change(NOW, &[1], Some(b"large")).unwrap();
     set(&mut source, 1, 12);
+    source.change(NOW, &[1], Some(b"large")).unwrap();
+    set(&mut source, 1, 13);
     source.change(NOW, &[1], Some(b"larger")).unwrap();
     assert_eq!(source.offer(1), Ok(Some(offer)));
     let record = source.poll(1).unwrap().unwrap();
-    assert_eq!(record.len(), offer.encoded as usize);
+    assert!(record.len() < offer.encoded as usize);
     assert_eq!(reader.receive(NOW, &record), Ok(Some(put(1))));
     check(&reader, &[(1, 12)]);
     let next = source.offer(1).unwrap().unwrap();
-    assert_eq!(next.decoded, 7);
+    assert_eq!(next.decoded, 8);
     assert_eq!(step(&mut source, &mut reader), put(1));
     assert_eq!(&*reader.value()[&[1][..]], b"larger");
     assert_eq!(drain(|| source.poll(2).unwrap(), &mut fast), [put(1)]);
@@ -1700,6 +1758,7 @@ fn fitting_changes_merge_until_grant_and_overflow_stays_private() {
 #[test]
 fn a_readd_cannot_steal_the_grant_that_makes_room() {
     let (mut source, mut reader) = pair(Settings {
+        offer_spare: 1,
         keys: 2,
         ..Settings::default()
     });
@@ -1710,17 +1769,21 @@ fn a_readd_cannot_steal_the_grant_that_makes_room() {
     set(&mut source, 3, 30);
     remove(&mut source, 1);
     set(&mut source, 2, 21);
-    assert_eq!(step(&mut source, &mut reader), put(2));
+    assert_eq!(
+        step(&mut source, &mut reader),
+        delta(&[removed(1), put(2), put(3)])
+    );
+    remove(&mut source, 2);
     let offer = source.offer(1).unwrap().unwrap();
-    assert_eq!((offer.encoded, offer.decoded), (22, 1));
+    assert_eq!((offer.encoded, offer.decoded), (44, 2));
+    source.change(NOW, &[2], Some(b"")).unwrap();
+    let record = source.poll(1).unwrap().unwrap();
+    assert_eq!(record.len(), 43);
+    assert_eq!(reader.receive(NOW, &record), Ok(Some(removed(2))));
+    assert_eq!(step(&mut source, &mut reader), put(2));
     remove(&mut source, 2);
     source.change(NOW, &[1], Some(b"")).unwrap();
-    for expected in [removed(1), put(3), removed(2), put(1)] {
-        let limits = source.offer(1).unwrap().unwrap();
-        let record = source.poll(1).unwrap().unwrap();
-        assert!(record.len() <= limits.encoded as usize);
-        assert_eq!(reader.receive(NOW, &record), Ok(Some(expected)));
-    }
+    assert_eq!(step(&mut source, &mut reader), delta(&[put(1), removed(2)]));
     assert_eq!(reader.value().len(), 2);
     assert_eq!(&*reader.value()[&[1][..]], b"");
     assert_eq!(&*reader.value()[&[3][..]], &[30]);
@@ -1733,7 +1796,7 @@ fn a_vanished_addition_keeps_the_grant_without_a_phantom_tick() {
     let (mut source, mut reader) = pair(Settings::default());
     assert_eq!(source.offer(1), Ok(None));
     drain(|| source.poll(1).unwrap(), &mut reader);
-    set(&mut source, 1, 1);
+    source.change(NOW, &[1], Some(b"room")).unwrap();
     let offer = source.offer(1).unwrap().unwrap();
     remove(&mut source, 1);
     source.change(NOW, &[2], Some(b"more")).unwrap();
@@ -1744,7 +1807,7 @@ fn a_vanished_addition_keeps_the_grant_without_a_phantom_tick() {
     let limits = source.offer(1).unwrap().unwrap();
     remove(&mut source, 3);
     let empty = source.poll(1).unwrap().unwrap();
-    assert_eq!(empty.len(), 17);
+    assert_eq!(empty.len(), 37);
     assert!(empty.len() <= limits.encoded as usize);
     assert_eq!(reader.receive(NOW, &empty), Ok(None));
     assert_eq!(reader.receive(NOW, &empty), Ok(None));
@@ -1757,10 +1820,10 @@ fn a_vanished_addition_keeps_the_grant_without_a_phantom_tick() {
     assert_eq!(step(&mut source, &mut reader), Event::Begin);
     let mut invalid = source.poll(1).unwrap().unwrap();
     invalid.truncate(16);
-    invalid.push(empty[16]);
+    invalid.extend(&empty[16..]);
     assert_eq!(
         reader.receive(NOW, &invalid),
-        Err(Error::Unexpected("empty image delta"))
+        Err(Error::Unexpected("image delta revision"))
     );
 }
 
@@ -1800,4 +1863,280 @@ fn relay_writes_the_offered_turn_before_the_freshness_boundary() {
     );
     check(&client, &[(1, 12)]);
     assert!(client.stale());
+}
+
+// #3533.2. B is the first visited key, proving A left even though B and
+// A both return at their old values after the interruption.
+#[test]
+fn a_reset_preserves_absence_before_the_first_walked_key() {
+    for revision in [6_u64, 2] {
+        let (mut source, mut reader) = pair(Settings {
+            keys: 2,
+            ..Settings::default()
+        });
+        set(&mut source, 1, 1);
+        set(&mut source, 2, 2);
+        drain(|| source.poll(1).unwrap(), &mut reader);
+        remove(&mut source, 1);
+        set(&mut source, 3, 3);
+        source.reload(NOW);
+        assert_eq!(step(&mut source, &mut reader), Event::Begin);
+        assert_eq!(step(&mut source, &mut reader), put(2));
+        remove(&mut source, 3);
+        set(&mut source, 1, 1);
+        source.reload(NOW);
+        assert_eq!(step(&mut source, &mut reader), Event::Begin);
+        assert_eq!(step(&mut source, &mut reader), put(1));
+        let mut end = source.poll(1).unwrap().unwrap();
+        end[25..33].copy_from_slice(&revision.to_be_bytes());
+        if revision == 6 {
+            assert_eq!(reader.receive(NOW, &end), Ok(Some(final_put(2))));
+            check(&reader, &[(1, 1), (2, 2)]);
+        } else {
+            assert_eq!(
+                reader.receive(NOW, &end),
+                Err(Error::Unexpected("image end"))
+            );
+            assert!(!reader.value().contains_key(&[2][..]));
+            assert!(reader.initialising() && reader.stale());
+        }
+    }
+}
+
+// #3533.1, hgl_std#134 §7. The first visible live update is a real cut.
+#[test]
+fn a_stalled_live_book_never_exposes_a_mixed_revision() {
+    let (mut source, mut reader) = pair(Settings::default());
+    set(&mut source, 1, 0);
+    set(&mut source, 2, 0);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    set(&mut source, 1, 1);
+    set(&mut source, 2, 1);
+    set(&mut source, 1, 2);
+    step(&mut source, &mut reader);
+    check(&reader, &[(1, 2), (2, 1)]);
+    assert_eq!(source.poll(1), Ok(None));
+}
+
+// #3533, hgl_std#134 §7. Only a whole record advances the idle deadline.
+#[test]
+fn admission_refuses_a_piece_that_cannot_beat_idle() {
+    let settings = Settings {
+        entry_bytes: 768 << 10,
+        bytes_per_second: 128 << 10,
+        ..Settings::default()
+    };
+    let mut source = Publisher::new(settings);
+    source
+        .change(NOW, b"k", Some(&vec![1; (768 << 10) - 1]))
+        .unwrap();
+    assert!(source.subscribe(NOW, 1).is_err());
+}
+
+// #3533/189495. The grant takes 80 to 81. A new key at 82 overflows.
+// Rewriting A at 83 cannot cross that cut, even though A alone fits.
+#[test]
+fn overflow_at_82_keeps_the_whole_offer_at_81() {
+    let (mut source, mut reader) = pair(Settings {
+        offer_spare: 1,
+        ..Settings::default()
+    });
+    for _ in 0..80 {
+        set(&mut source, 1, 0);
+    }
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    assert_eq!(reader.revision(), Some(80));
+    set(&mut source, 1, 1);
+    let offer = source.offer(1).unwrap().unwrap();
+    assert_eq!((offer.encoded, offer.decoded), (49, 3));
+    set(&mut source, 2, 1);
+    set(&mut source, 1, 2);
+    assert_eq!(source.offer(1), Ok(Some(offer)));
+    assert_eq!(step(&mut source, &mut reader), put(1));
+    assert_eq!(reader.revision(), Some(81));
+    check(&reader, &[(1, 1)]);
+    assert_eq!(step(&mut source, &mut reader), delta(&[put(1), put(2)]));
+    assert_eq!(reader.revision(), Some(83));
+    check(&reader, &[(1, 2), (2, 1)]);
+}
+
+// #3533.1. The overflowing cycle stays together through a relay,
+// even if its first edit would fit by itself.
+#[test]
+fn a_cycle_fits_or_waits_as_a_whole_even_through_a_relay() {
+    let settings = Settings {
+        offer_spare: 1,
+        ..Settings::default()
+    };
+    let (mut source, mut relay) = pair(settings);
+    set(&mut source, 1, 0);
+    set(&mut source, 2, 0);
+    drain(|| source.poll(1).unwrap(), &mut relay);
+    let mut client = Reader::new(settings);
+    relay.subscribe(NOW, 2).unwrap();
+    client.connect(NOW, 2).unwrap();
+    drain(|| relay.poll(2).unwrap(), &mut client);
+    set(&mut source, 1, 1);
+    step(&mut source, &mut relay);
+    let offer = relay.offer(2).unwrap().unwrap();
+    source
+        .cycle(
+            NOW,
+            [
+                (b"\x01".as_slice(), Some(b"\x02".as_slice())),
+                (&[2], Some(&[1])),
+            ],
+        )
+        .unwrap();
+    assert_eq!(step(&mut source, &mut relay), delta(&[put(1), put(2)]));
+    assert_eq!(relay.offer(2), Ok(Some(offer)));
+    let bytes = relay.poll(2).unwrap().unwrap();
+    assert_eq!(client.receive(NOW, &bytes), Ok(Some(put(1))));
+    check(&client, &[(1, 1), (2, 0)]);
+    assert_eq!(
+        drain(|| relay.poll(2).unwrap(), &mut client),
+        [delta(&[put(1), put(2)])]
+    );
+    check(&client, &[(1, 2), (2, 1)]);
+}
+
+// #3533/189495. With spare room both later changes can be folded in.
+// Check every byte cut plus invalid bases, targets, duplicate keys and
+// a missing removal after a valid first edit.
+#[test]
+fn a_wrong_base_or_bad_second_edit_never_applies_the_first() {
+    let (mut source, _) = pair(Settings::default());
+    set(&mut source, 1, 0);
+    set(&mut source, 2, 0);
+    let mut records = Vec::new();
+    while let Some(record) = source.poll(1).unwrap() {
+        records.push(record);
+    }
+    set(&mut source, 1, 1);
+    let offered = source.offer(1).unwrap().unwrap();
+    set(&mut source, 2, 1);
+    set(&mut source, 1, 2);
+    let record = source.poll(1).unwrap().unwrap();
+    assert!(record.len() <= offered.encoded as usize);
+    for (offset, byte) in [(24, 1), (32, 3), (57, 1)] {
+        let mut bad = record.clone();
+        bad[offset] = byte;
+        let mut reader = replay(&records);
+        assert!(reader.receive(NOW, &bad).is_err());
+        assert!(!reader.connected() && reader.stale());
+        check(&reader, &[(1, 0), (2, 0)]);
+    }
+    let mut bad = record[..48].to_vec();
+    bad.extend([8, 0, 0, 0, 1, 9]);
+    let mut reader = replay(&records);
+    assert_eq!(
+        reader.receive(NOW, &bad),
+        Err(Error::Unexpected("missing image key"))
+    );
+    check(&reader, &[(1, 0), (2, 0)]);
+    records.push(record);
+    faults(&records);
+    let reader = replay(&records);
+    assert_eq!(reader.revision(), Some(5));
+    check(&reader, &[(1, 2), (2, 1)]);
+}
+
+// #3533/189495. Both the offered and writing stages reserve 52 bytes.
+// Growth needs 54 more. A limit of 105 forces a reset after the grant.
+#[test]
+fn both_live_deltas_count_against_the_binding_even_mid_write() {
+    for limit in [105, 106] {
+        for writing in [true, false] {
+            let (mut source, mut reader) = pair(Settings {
+                delta_bytes: limit,
+                offer_spare: 1,
+                ..Settings::default()
+            });
+            set(&mut source, 1, 0);
+            drain(|| source.poll(1).unwrap(), &mut reader);
+            set(&mut source, 1, 1);
+            let offer = source.offer(1).unwrap().unwrap();
+            assert_eq!(offer.encoded + offer.decoded, 52);
+            if writing {
+                let first = source.poll_block(1, 7).unwrap();
+                assert_eq!(reader.receive_block(NOW, first), Ok(None));
+                assert_eq!(source.offer(1), Ok(None));
+            }
+            source.change(NOW, &[1], Some(b"abc")).unwrap();
+            let block = source.poll_block(1, 64).unwrap();
+            assert_eq!(reader.receive_block(NOW, block), Ok(Some(put(1))));
+            check(&reader, &[(1, 1)]);
+            if limit == 105 {
+                assert_eq!(step(&mut source, &mut reader), Event::Begin);
+                assert_eq!(step(&mut source, &mut reader), final_put(1));
+            } else {
+                assert_eq!(step(&mut source, &mut reader), put(1));
+            }
+            assert_eq!(&*reader.value()[&[1][..]], b"abc");
+        }
+    }
+}
+
+// #3533.3. A gap or an excess length cannot expose a block prefix.
+#[test]
+fn live_blocks_check_coverage_and_limits_before_commit() {
+    for oversize in [false, true] {
+        let (mut source, mut reader) = pair(Settings::default());
+        set(&mut source, 1, 0);
+        drain(|| source.poll(1).unwrap(), &mut reader);
+        set(&mut source, 1, 1);
+        source.offer(1).unwrap().unwrap();
+        let first = source.poll_block(1, 10).unwrap();
+        assert_eq!(reader.receive_block(NOW, first), Ok(None));
+        let mut rest = source.poll_block(1, 128).unwrap();
+        if oversize {
+            rest.total = usize::MAX;
+        } else {
+            rest.offset -= 1;
+        }
+        assert!(reader.receive_block(NOW, rest).is_err());
+        assert!(reader.stale() && !reader.connected());
+        check(&reader, &[(1, 0)]);
+    }
+}
+
+// #3533, hgl_std#134 §7. At 128 KiB/s, a framed final Put of exactly
+// 640 KiB hits the exclusive idle deadline. One byte less succeeds.
+#[test]
+fn a_piece_just_under_idle_succeeds_and_later_growth_seals_first() {
+    let settings = Settings {
+        bytes_per_second: 128 << 10,
+        framing_bytes: 3,
+        entry_bytes: 768 << 10,
+        ..Settings::default()
+    };
+    let exact = vec![1; (640 << 10) - 42 - 3 - 1];
+    let below = &exact[1..];
+    let mut source = Publisher::new(settings);
+    source.change(NOW, b"k", Some(&exact)).unwrap();
+    assert_eq!(
+        source.subscribe(NOW, 1),
+        Err(Error::TooLong {
+            asked: 640 << 10,
+            limit: (640 << 10) - 1
+        })
+    );
+    source.change(NOW, b"k", Some(below)).unwrap();
+    source.subscribe(NOW, 1).unwrap();
+    let mut reader = Reader::new(settings);
+    reader.connect(NOW, 1).unwrap();
+    assert_eq!(step(&mut source, &mut reader), Event::Status(false));
+    assert_eq!(step(&mut source, &mut reader), Event::Begin);
+    source.change(NOW, b"k", Some(&exact)).unwrap();
+    let record = source.poll(1).unwrap().unwrap();
+    assert_eq!(record.len() + 3, (640 << 10) - 1);
+    let arrival = Time(Duration::from_nanos(
+        (((640_u64 << 10) - 1) * 1_000_000_000).div_ceil(128 << 10),
+    ));
+    assert_eq!(reader.receive(arrival, &record), Ok(Some(final_put(b'k'))));
+    assert_eq!(reader.revision(), Some(2));
+    assert_eq!(reader.value()[b"k".as_slice()].len(), below.len());
+    let live = source.poll(1).unwrap().unwrap();
+    assert_eq!(reader.receive(at(11), &live), Ok(Some(put(b'k'))));
+    assert_eq!(reader.value()[b"k".as_slice()].len(), exact.len());
 }

@@ -2,34 +2,40 @@
 //! service-network.md, "Image service", hgl-compiler#3533).
 //!
 //! The owner supplies canonical key bytes and whole replacement values from
-//! the agreed codec. Poll one binding only when it can take a message. A
-//! poll fixes at most one key and its marker. Later changes wait for another turn.
-//! Hold the returned bytes while sending them in blocks.
+//! the agreed codec. A poll fixes a marker, an initial piece or a complete
+//! live delta. Hold it until sent or use [`Publisher::poll_block`] to yield
+//! between blocks of a live grant.
 //!
 //! Each binding has one ordered stream. Give a new connection a new, higher
 //! binding number, including across publisher restarts. Its consecutive
 //! message numbers cover markers too, so End after a hole cannot commit.
 //! Report loss even when there is no next message to reveal a missing tail.
 //!
-//! #3533.1. Each touched key keeps its turn on rewrite. Removing an unsent
-//! addition cancels its turn. At capacity a removal may go first to make
-//! space for the next addition.
+//! #3533.1 and comment 189495. A live delta names its exact base and
+//! target. It contains one final edit per touched key in key order. An
+//! unsent addition followed by removal disappears. [`Reader`] checks the
+//! whole delta before publishing it in one step. [`Publisher::change`] is
+//! one cycle. Use [`Publisher::cycle`] to keep several edits indivisible.
 //!
-//! After End, call [`Publisher::offer`] for a carrier that grants space
-//! before the first write (hgl_std#134 review 14313). One delta carries
-//! one key. The offer holds the last fitting edit to an existing key.
-//! Growth beyond either limit waits in the next delta. A new key reserves
-//! a full entry so another waiting edit can use the grant if it vanishes.
-//! If all additions vanish, a numbered empty delta advances the stream
-//! without ticking a value. A marker closes compaction on the prior offer.
+//! [`Publisher::offer`] reserves the collecting delta with spare space
+//! in both representations. Until first write, merge whole cycles while
+//! the result fits. The first overflow closes the offer at the preceding
+//! revision. All later changes collect relative to that cut, even if they
+//! shrink. An empty collecting delta needs no offer. An offered delta that
+//! empties spends its grant with a numbered record and no value tick.
 //!
-//! On a continuously served live binding, a key that stays pending waits
-//! at most `4 * keys + 1` grants. Allow one outstanding grant, then at
-//! most `2 * keys` turns in the union of sent and current keys. Each turn
-//! needs at most one extra removal to make space. A removal offer is too
-//! short for a Put, so even an immediate re-add cannot take that slot.
-//! Later turns join at the back. At 10 ms per grant and 10,000 keys this
-//! conservative bound is 400.01 s. It assumes no refusal, reset or loss.
+//! A continuously served client is at most two deltas behind. Allow the
+//! current and next grant, plus their serialization and scheduling time.
+//! With 10 ms grants, 10,000 pending keys need one 10 ms round trip plus
+//! the time for their bytes. This assumes no refusal, reset or loss.
+//!
+//! One offered or writing delta and one collecting delta share
+//! `delta_bytes`. Count the encoded and raw payload bounds together,
+//! including reserved headroom. Each encoded delta is also bounded by
+//! `load_bytes`. Excess resets only that binding after its current write.
+//! Give the carrier the returned offer limits. When it grants space, poll
+//! once for the record or poll blocks through the last byte. The reader
+//! buffers contiguous blocks and commits only at the last one.
 //!
 //! #3533.2. Walk at most the number of keys present at Begin. Sample live
 //! values ahead and collapse changes behind the last key. Seal the remaining
@@ -42,7 +48,8 @@
 //! each load on its binding. Each live edit raises the minimum revision
 //! the reader will accept at the next End. Across Begin, keep only private
 //! evidence of previously observed entries. Each changed or missing key
-//! costs a revision. An unchanged reload may repeat the same revision.
+//! costs a revision. A forward visit proves any skipped earlier key absent,
+//! including across resets. An unchanged reload may repeat the same revision.
 //! At each Put only `keys - 1` other keys could have remained present.
 //! Across resets count forced removals for returning keys and forced
 //! reinsertions for unchanged returns. A changed return already costs
@@ -63,27 +70,28 @@
 //! readers when it learns upstream freshness. The interval then starts
 //! only when the relay promises a load with Status.
 //! Further status messages cannot extend it. After Begin, a fresh Status
-//! is out of phase. On timeout the reader marks
-//! the binding stale and disconnected. Retry uses a new binding number.
+//! is out of phase. On timeout the reader marks the binding stale and
+//! disconnected. Retry uses a new binding number.
 //!
 //! #3533, hgl_std#134 §7. Both ends count image headers and the caller's
 //! framing allowance. Reserve the whole walk through End before Begin.
 //! If an edit would exceed the reservation, seal just before that edit.
 //! Its value waits in the separate bounded set of post-cut changes.
 //! Resets share the original byte cap and deadline. The default is 32 MiB
-//! at 1 MiB/s plus 5 s slack. Rates are per binding.
+//! at 1 MiB/s plus 5 s slack. Rates are per binding. Reserve enough idle
+//! time for every framed piece even if it must carry End. If a change
+//! would reach the exclusive idle deadline, seal before that change.
 //!
 //! A gap, invalid record, reset limit or expired load retires just that
 //! binding. Neither resets nor repeats extend a deadline.
 //!
 //! Each book holds at most `keys` entries of at most `entry_bytes` bytes.
-//! A cursor holds one membership set and a pending change per touched key
-//! in the union of that set and the current book. A live offer holds at
-//! most one additional fitting edit. While finishing a load the cursor also
-//! holds at most `keys` sealed removals and `keys` sealed values. Each poll
-//! emits at most one record of at most 42 + `entry_bytes` bytes. End
-//! includes the last piece in the same record (#3533.3). Only an empty
-//! load can end without a piece.
+//! A cursor retains one membership set and at most one entry per key in
+//! each delta, bounded by the union of the base and target books. During
+//! the load the sealed suffix and corrections can instead hold up to
+//! `keys` removals and `keys` values. An initial record takes at most
+//! 42 + `entry_bytes` bytes. End includes the last piece in the same
+//! record (#3533.3). Only an empty load can end without a piece.
 
 mod message;
 mod publisher;
@@ -94,7 +102,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::Error;
-pub use publisher::{Offer, Publisher};
+pub use publisher::{Block, Offer, Publisher};
 pub use reader::{Edit, Event, LastComplete, Reader};
 
 /// An ordered dictionary of immutable bytes. Cloning a book shares payloads.
@@ -117,6 +125,10 @@ pub struct Settings {
     pub idle: Duration,
     /// Combined byte allowance from the first Begin through End, including resets.
     pub load_bytes: u64,
+    /// Combined encoded and raw byte budget for both live deltas per reader.
+    pub delta_bytes: u32,
+    /// Extra encoded and raw bytes to request when first offering a delta.
+    pub offer_spare: u32,
     /// Additional bytes to budget for the carrier around each image record.
     pub framing_bytes: u32,
     /// Sustained transfer rate admitted for this binding, in bytes per second.
@@ -135,6 +147,8 @@ impl Default for Settings {
             begin: Duration::from_secs(5),
             idle: Duration::from_secs(5),
             load_bytes: 32 << 20,
+            delta_bytes: 16 << 20,
+            offer_spare: 256,
             framing_bytes: 0,
             bytes_per_second: 1 << 20,
             slack: Duration::from_secs(5),
@@ -157,6 +171,21 @@ impl Settings {
         Ok(Duration::from_secs(self.load_bytes / rate)
             .saturating_add(Duration::from_nanos(nanos as u64))
             .saturating_add(self.slack))
+    }
+
+    // A complete piece must arrive strictly before the idle deadline.
+    fn idle_limit(self) -> u64 {
+        let nanos = self.idle.as_nanos().saturating_sub(1);
+        (nanos.saturating_mul(self.bytes_per_second.into()) / 1_000_000_000).min(u64::MAX.into())
+            as u64
+    }
+
+    fn check_idle(self, asked: u64) -> Result<(), Error> {
+        let limit = self.idle_limit();
+        if asked > limit {
+            return Err(Error::TooLong { asked, limit });
+        }
+        Ok(())
     }
 
     fn record_bytes(self, len: usize) -> u64 {
