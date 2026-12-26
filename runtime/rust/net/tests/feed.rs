@@ -17,12 +17,17 @@ const ROUTE: Binding = Binding {
     session: SessionId(5),
     channel: ChannelId(6),
 };
+const NEXT: Binding = Binding {
+    channel: ChannelId(7),
+    ..ROUTE
+};
 
 fn value(n: u8) -> Bytes {
     Bytes::from([n])
 }
 
-fn encode(mut m: Message) -> Vec<u8> {
+fn encode(mut message: impl std::borrow::BorrowMut<Message>) -> Vec<u8> {
+    let m = message.borrow_mut();
     let mut out = Vec::new();
     loop {
         let mut block = [0; 3];
@@ -64,6 +69,23 @@ fn receive(w: &mut Writer, p: ProcessId, r: &mut Reader, now: Time) {
     r.receive(now, ROUTE, &encode(w.poll(p).unwrap())).unwrap();
 }
 
+fn abort(w: &mut Writer, r: &mut Reader, now: Time, binding: Binding, reason: Reason) {
+    let action = w.poll_abort().unwrap();
+    assert_eq!(
+        (action.process, action.binding, action.reason),
+        (A, binding, reason)
+    );
+    r.aborted(now, binding, &action.payload()).unwrap();
+    state(r, State::Broken(reason));
+    assert!(w.poll_abort().is_none());
+}
+
+fn rebind(w: &mut Writer, r: &mut Reader, now: Time) {
+    r.restart(now, NEXT).unwrap();
+    w.attach(now, A, NEXT).unwrap();
+    w.receive(now, A, NEXT, &control(r)).unwrap();
+}
+
 fn sample(r: &mut Reader, n: u8) {
     state(r, State::Connected);
     assert!(matches!(r.poll(), Some(Event::Sample(v)) if v == value(n)));
@@ -79,6 +101,215 @@ fn publish(w: &mut Writer, now: Time, n: u8) {
 }
 
 #[test]
+fn steady_one_cycle_lag_survives_count_and_age_limits() {
+    // #3532.3. There is always another complete cycle waiting when the
+    // graph returns a receipt. The writer must release just the delivered one.
+    let s = Settings {
+        cycles: 3,
+        age: Duration::from_millis(2),
+        ..Settings::default()
+    };
+    let mut w = Writer::new(s, value(1)).unwrap();
+    let mut r = start(&mut w, A, s);
+    for n in 2..=20 {
+        let now = Time(Duration::from_millis(u64::from(n - 1)));
+        publish(&mut w, now, n);
+        receive(&mut w, A, &mut r, now);
+        if n == 2 {
+            sample(&mut r, 1);
+        } else {
+            change(&mut r, n - 1);
+        }
+        w.receive(now, A, ROUTE, &control(&mut r)).unwrap();
+        assert_eq!(w.deadline(), Some(now.after(s.age)));
+    }
+    change(&mut r, 20);
+    w.receive(Time(Duration::from_millis(20)), A, ROUTE, &control(&mut r))
+        .unwrap();
+    assert_eq!(w.deadline(), None);
+    assert!(w.subscribed(A));
+}
+
+#[test]
+fn receipts_cannot_release_a_partly_filled_batch() {
+    // #3532.3. Use real receipts from a fully emitted copy of the trace.
+    let s = Settings::default();
+    let mut w = Writer::new(s, value(1)).unwrap();
+    let mut r = start(&mut w, A, s);
+    receive(&mut w, A, &mut r, AT);
+    sample(&mut r, 1);
+    let first = control(&mut r);
+    publish(&mut w, AT, 2);
+    receive(&mut w, A, &mut r, AT);
+    change(&mut r, 2);
+    let last = control(&mut r);
+    let mut w = Writer::new(s, value(1)).unwrap();
+    start(&mut w, A, s);
+    publish(&mut w, AT, 2);
+    assert_eq!(w.poll(A).unwrap().fill(&mut [0; 21]), (21, false));
+    for ack in [&first, &last] {
+        assert!(w.receive(AT, A, ROUTE, ack).is_err());
+        assert_eq!(w.deadline(), Some(AT.after(s.age)));
+    }
+    assert_eq!(w.poll(A).unwrap().fill(&mut [0; 11]), (11, false));
+    assert!(w.receive(AT, A, ROUTE, &last).is_err());
+    assert_eq!(w.poll(A).unwrap().fill(&mut [0; 1]), (1, true));
+    w.receive(AT, A, ROUTE, &last).unwrap();
+    assert_eq!(w.deadline(), None);
+}
+
+#[test]
+fn rejected_delta_drops_the_suffix_and_restarts_without_a_bad_receipt() {
+    // #3532.1,3,4. The third record fails after a valid sample and delta.
+    let s = Settings {
+        bytes: 32,
+        ..Settings::default()
+    };
+    for (bad, reason) in [(3, Reason::Invalid), (4, Reason::Bytes)] {
+        let mut w = Writer::new(s, value(1)).unwrap();
+        let mut r = Reader::with_delta(s, ROUTE, |_, delta| match **delta {
+            [3] => Err(hgl_net::Error::Malformed("delta")),
+            [4] => Ok(Bytes::from([0; 33])),
+            _ => Ok(delta.clone()),
+        });
+        w.attach(AT, A, ROUTE).unwrap();
+        r.subscribe(AT, 1).unwrap();
+        w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+        publish(&mut w, AT, 2);
+        let later = AT.after(Duration::from_secs(1));
+        publish(&mut w, later, bad);
+        publish(&mut w, later, 5);
+        receive(&mut w, A, &mut r, later);
+        sample(&mut r, 1);
+        let ack = control(&mut r);
+        assert_eq!(&ack[9..], &1_u64.to_be_bytes());
+        w.receive(later, A, ROUTE, &ack).unwrap();
+        change(&mut r, 2);
+        let ack = control(&mut r);
+        assert_eq!(&ack[9..], &2_u64.to_be_bytes());
+        w.receive(later, A, ROUTE, &ack).unwrap();
+        assert_eq!(w.deadline(), Some(later.after(s.age)));
+        state(&mut r, State::Broken(reason));
+        assert!(r.poll().is_none());
+        r.restart(later, ROUTE).unwrap();
+        w.receive(later, A, ROUTE, &control(&mut r)).unwrap();
+        receive(&mut w, A, &mut r, later);
+        sample(&mut r, 5);
+    }
+}
+
+#[test]
+fn zero_credit_mid_cycle_aborts_only_the_lagging_binding() {
+    // #3532.3,4 and hgl_std#134 review 14137. Data stalls after the
+    // committed fragment. Only the reserved control path remains available.
+    let s = Settings {
+        age: Duration::from_secs(2),
+        ..Settings::default()
+    };
+    let mut w = Writer::new(s, value(1)).unwrap();
+    let mut slow = start(&mut w, A, s);
+    let mut fast = start(&mut w, B, s);
+    for (p, r) in [(A, &mut slow), (B, &mut fast)] {
+        receive(&mut w, p, r, AT);
+        sample(r, 1);
+        w.receive(AT, p, ROUTE, &control(r)).unwrap();
+    }
+
+    // The reader accepts two complete cycles but has yet to deliver them.
+    for n in 2..=3 {
+        publish(&mut w, AT, n);
+        receive(&mut w, B, &mut fast, AT);
+        change(&mut fast, n);
+        w.receive(AT, B, ROUTE, &control(&mut fast)).unwrap();
+    }
+    receive(&mut w, A, &mut slow, AT);
+    let body = Bytes::from([4; 64]);
+    w.publish(AT, body.clone(), body.clone());
+    let mut fragment = [0; 32];
+    assert_eq!(w.poll(A).unwrap().fill(&mut fragment), (32, false));
+    assert_eq!(&fragment[26..], &[4; 6]);
+    receive(&mut w, B, &mut fast, AT);
+    assert!(matches!(fast.poll(),Some(Event::Change(v)) if v==body));
+    w.receive(AT, B, ROUTE, &control(&mut fast)).unwrap();
+
+    // No more data turns for A. B continues even on the expiry tick.
+    let due = AT.after(s.age);
+    let before = AT.after(Duration::from_secs(1));
+    w.tick(before);
+    assert!(w.poll_abort().is_none());
+    publish(&mut w, before, 5);
+    receive(&mut w, B, &mut fast, before);
+    change(&mut fast, 5);
+    w.receive(before, B, ROUTE, &control(&mut fast)).unwrap();
+    assert!(Bytes::strong_count(&body) > 1);
+    w.tick(due);
+    assert_eq!(Bytes::strong_count(&body), 1);
+    let action = w.poll_abort().unwrap();
+    assert_eq!(
+        (action.process, action.binding, action.reason),
+        (A, ROUTE, Reason::Age)
+    );
+    assert!(w.poll_abort().is_none());
+    assert!(w.poll(A).is_none());
+    publish(&mut w, due, 6);
+    receive(&mut w, B, &mut fast, due);
+    change(&mut fast, 6);
+    w.receive(due, B, ROUTE, &control(&mut fast)).unwrap();
+    assert_eq!(w.deadline(), None);
+
+    // The owner drops the partial assembly and delivers the abort in order.
+    for _ in 0..2 {
+        slow.aborted(due, action.binding, &action.payload())
+            .unwrap();
+    }
+    change(&mut slow, 2);
+    change(&mut slow, 3);
+    state(&mut slow, State::Broken(Reason::Age));
+    assert!(slow.poll().is_none());
+    rebind(&mut w, &mut slow, due);
+    assert!(
+        slow.aborted(due, action.binding, &action.payload())
+            .is_err()
+    );
+    slow.receive(due, NEXT, &encode(w.poll(A).unwrap()))
+        .unwrap();
+    sample(&mut slow, 6);
+    assert!(w.subscribed(B));
+}
+
+#[test]
+fn rapid_rejoin_cannot_splice_a_partial_batch() {
+    // #3532.2,4. The leave and rejoin may cross an abort in either direction.
+    for deliver_leave in [false, true] {
+        let s = Settings::default();
+        let mut w = Writer::new(s, value(1)).unwrap();
+        let mut r = start(&mut w, A, s);
+        assert_eq!(w.poll(A).unwrap().fill(&mut [0; 21]), (21, false));
+        r.leave(AT, 10);
+        if deliver_leave {
+            w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+        }
+        r.subscribe(AT, 11).unwrap();
+        w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+        assert!(w.poll(A).is_none());
+        // A break for the older join conveys channel loss only.
+        let reason = if deliver_leave {
+            Reason::Lost
+        } else {
+            Reason::Withdrawn
+        };
+        let action = w.poll_abort().unwrap();
+        assert_eq!(action.reason, Reason::Withdrawn);
+        r.aborted(AT, ROUTE, &action.payload()).unwrap();
+        state(&mut r, State::Broken(reason));
+        publish(&mut w, AT, 2);
+        rebind(&mut w, &mut r, AT);
+        r.receive(AT, NEXT, &encode(w.poll(A).unwrap())).unwrap();
+        sample(&mut r, 2);
+    }
+}
+
+#[test]
 fn one_join_shared_sample_and_every_cycle_until_last_leave() {
     // #3532.1,2,5 and SVC-37. The peak must remain visible.
     let s = Settings::default();
@@ -91,10 +322,12 @@ fn one_join_shared_sample_and_every_cycle_until_last_leave() {
     receive(&mut w, A, &mut r, AT);
     assert!(w.poll(A).is_none());
     sample(&mut r, 10);
+    w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
     change(&mut r, 12);
     let late = r.subscribe(AT, 12).unwrap().unwrap();
     assert_eq!(late, value(12));
     assert!(Bytes::ptr_eq(&late, &r.subscribe(AT, 13).unwrap().unwrap()));
+    w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
     change(&mut r, 10);
     assert_eq!(r.subscribers().collect::<Vec<_>>(), [10, 11, 12, 13]);
     w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
@@ -134,12 +367,11 @@ fn slow_process_alone_breaks_then_resamples() {
     }
     assert!(w.subscribed(B));
     assert!(!w.subscribed(A));
-    receive(&mut w, A, &mut slow, AT);
-    state(&mut slow, State::Broken(Reason::Cycles));
-    slow.restart(AT, ROUTE).unwrap();
-    w.receive(AT, A, ROUTE, &control(&mut slow)).unwrap();
-    w.receive(AT, A, ROUTE, &late).unwrap();
-    receive(&mut w, A, &mut slow, AT);
+    abort(&mut w, &mut slow, AT, ROUTE, Reason::Cycles);
+    rebind(&mut w, &mut slow, AT);
+    assert!(w.receive(AT, A, ROUTE, &late).is_err());
+    w.receive(AT, A, NEXT, &late).unwrap();
+    slow.receive(AT, NEXT, &encode(w.poll(A).unwrap())).unwrap();
     sample(&mut slow, 4);
 }
 
@@ -203,14 +435,11 @@ fn oldest_receipt_and_record_bytes_break_at_threshold() {
     let due = then.after(age);
     w.tick(due);
     assert_eq!(w.deadline(), None);
-    receive(&mut w, A, &mut r, due);
-    state(&mut r, State::Broken(Reason::Age));
-    r.restart(due, ROUTE).unwrap();
-    w.receive(due, A, ROUTE, &control(&mut r)).unwrap();
+    abort(&mut w, &mut r, due, ROUTE, Reason::Age);
+    rebind(&mut w, &mut r, due);
     // Two headers (5 each) plus one and two payload bytes reach 13.
     w.publish(due, Bytes::default(), Bytes::from([1, 2]));
-    receive(&mut w, A, &mut r, due);
-    state(&mut r, State::Broken(Reason::Bytes));
+    abort(&mut w, &mut r, due, NEXT, Reason::Bytes);
     assert!(w.poll(A).is_none());
     assert!(!w.subscribed(A));
 }
@@ -390,7 +619,7 @@ fn all_batch_orders_deliver_only_a_complete_prefix_then_break() {
     for n in 1..8 {
         publish(&mut w, AT, n);
     }
-    let messages: Vec<_> = std::iter::from_fn(|| w.poll(A)).map(encode).collect();
+    let messages: Vec<_> = std::iter::from_fn(|| w.poll(A).map(encode)).collect();
     assert_eq!(messages.len(), 4);
     schedules(&messages, |order| {
         let mut r = Reader::new(s, ROUTE);
@@ -506,7 +735,8 @@ fn all_receipt_orders_release_only_a_sent_prefix() {
         start(&mut w, A, s);
         publish(&mut w, times[1], 1);
         publish(&mut w, times[2], 2);
-        w.poll(A).unwrap();
+        let batch = encode(w.poll(A).unwrap());
+        assert_eq!(batch.len(), 21 + 3 * 6);
         let mut through = 0;
         for m in order {
             if m.len() < receipts[0].len() {
@@ -643,7 +873,7 @@ fn all_orders_of_break_and_data_fence_the_next_join() {
     start(&mut w, A, s);
     let initial = encode(w.poll(A).unwrap());
     w.withdraw(AT);
-    let stop = encode(w.poll(A).unwrap());
+    let stop = w.poll_abort().unwrap().payload().to_vec();
     let messages = [initial, stop];
     schedules(&messages, |order| {
         let mut w = Writer::new(s, value(30)).unwrap();
@@ -655,7 +885,7 @@ fn all_orders_of_break_and_data_fence_the_next_join() {
                 r.receive(AT, ROUTE, m).unwrap();
                 accepted = true;
             } else if *m == messages[1] {
-                r.receive(AT, ROUTE, m).unwrap();
+                r.aborted(AT, ROUTE, m).unwrap();
                 reason = Reason::Withdrawn;
                 break;
             } else {
@@ -769,12 +999,10 @@ fn oversize_sample_is_released_and_the_next_join_can_fit() {
     let mut w = Writer::new(s, large.clone()).unwrap();
     assert_eq!(Bytes::strong_count(&large), 1);
     let mut r = start(&mut w, A, s);
-    receive(&mut w, A, &mut r, AT);
-    state(&mut r, State::Broken(Reason::Bytes));
+    abort(&mut w, &mut r, AT, ROUTE, Reason::Bytes);
     publish(&mut w, AT, 7);
-    r.restart(AT, ROUTE).unwrap();
-    w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
-    receive(&mut w, A, &mut r, AT);
+    rebind(&mut w, &mut r, AT);
+    r.receive(AT, NEXT, &encode(w.poll(A).unwrap())).unwrap();
     sample(&mut r, 7);
 }
 
@@ -785,13 +1013,13 @@ fn blocks_preserve_a_frozen_batch_while_the_writer_advances() {
     let data = Bytes::from([42; 1024]);
     let mut w = Writer::new(s, data.clone()).unwrap();
     let mut r = start(&mut w, A, s);
-    let mut message = w.poll(A).unwrap();
+    let message = w.poll(A).unwrap();
     assert_eq!(message.fill(&mut []), (0, false));
     let mut out = vec![0; 100];
     assert_eq!(message.fill(&mut out), (100, false));
     publish(&mut w, AT, 1);
     assert!(Bytes::strong_count(&data) > 1);
-    out.extend(encode(message));
+    out.extend(encode(w.poll(A).unwrap()));
     r.receive(AT, ROUTE, &out).unwrap();
     state(&mut r, State::Connected);
     assert!(matches!(r.poll(),Some(Event::Sample(v)) if v == data));

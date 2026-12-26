@@ -153,6 +153,19 @@ impl Reader {
         }
     }
 
+    /// The channel discarded its partial assembly and delivered the reserved
+    /// abort. If it crossed a new join, that join also lost the channel.
+    pub fn aborted(&mut self, now: Time, binding: Binding, payload: &[u8]) -> Result<(), Error> {
+        let result = if payload.first() == Some(&BREAK) {
+            self.receive(now, binding, payload)
+        } else {
+            Err(Error::Malformed("feed abort"))
+        };
+        // Preserve an accepted reason. A retired join's reason is ignored.
+        self.lost(now, binding);
+        result
+    }
+
     /// Check an entire message before admitting any of its cycles.
     pub fn receive(&mut self, _now: Time, binding: Binding, input: &[u8]) -> Result<(), Error> {
         if binding != self.binding {
@@ -246,8 +259,8 @@ impl Reader {
         Ok(())
     }
 
-    /// Deliver one event. Receipt follows successful delivery of a complete
-    /// prefix. Even a loss with a full backlog has a reserved break event.
+    /// Deliver one event. Poll again for its receipt before the next graph
+    /// cycle. Even a loss with a full backlog has a reserved break event.
     pub fn poll(&mut self) -> Option<Event> {
         if let Some(m) = self.control.take() {
             return Some(Event::Send(m));
@@ -279,8 +292,10 @@ impl Reader {
                 self.current = Some(body.clone());
                 Event::Sample(body)
             };
-            if self.pending.is_empty() && self.closing.is_none() {
-                self.control = Some(Message::new(ACK, self.join, &self.accepted.to_be_bytes()));
+            if self.closing.is_none() {
+                // #3532.3. A later accepted cycle may still fail to apply.
+                let delivered = self.accepted - self.pending.len() as u64;
+                self.control = Some(Message::new(ACK, self.join, &delivered.to_be_bytes()));
             }
             return Some(event);
         }

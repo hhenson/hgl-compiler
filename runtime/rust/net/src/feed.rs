@@ -10,8 +10,12 @@
 //!
 //! The owner opens a fresh authenticated [Binding] for an agreed selection
 //! and type. Pass the actual source binding with each complete message.
-//! Drain poll after inputs, giving each event its own graph cycle. Give
-//! outgoing [Message]s to the ordered channel in turn. A missing final
+//! Drain [Writer::poll_abort] after inputs, including ticks, even at zero
+//! credit. Route each [Abort] over the channel's reserved control path.
+//! A leave or replacement during a partial write also requires an abort.
+//! After [Reader::aborted], rejoin on a fresh channel if still interested.
+//! Use [Writer::poll] on a data turn. Give each reader graph event its
+//! own cycle, polling for its receipt before the next. A missing final
 //! message cannot be distinguished from silence here. Report carrier loss,
 //! truncation or failed delivery to both ends, including for quiet streams
 //! and calls. Never reuse a retired channel.
@@ -44,7 +48,7 @@ mod writer;
 pub use calls::{Calls, Completion, OutcomeUnknown, Request};
 pub use message::Message;
 pub use reader::{Event, Reader, State};
-pub use writer::Writer;
+pub use writer::{Abort, Writer};
 
 use crate::{ChannelId, Error, Grant, ProcessId, SessionId};
 use std::rc::Rc;

@@ -32,6 +32,7 @@ const REASONS: &[Reason] = &[
 pub struct Message {
     parts: VecDeque<Bytes>,
     offset: usize,
+    started: bool,
 }
 
 impl Message {
@@ -42,15 +43,16 @@ impl Message {
         Self {
             parts: VecDeque::from([header.into()]),
             offset: 0,
+            started: false,
         }
     }
 
-    pub(super) fn broken(join: u64, reason: Reason) -> Self {
-        let code = REASONS
-            .iter()
-            .position(|r| *r == reason)
-            .expect("every reason has a code");
-        Self::new(BREAK, join, &[code as u8])
+    pub(super) fn complete(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    pub(super) fn partial(&self) -> bool {
+        self.started && !self.complete()
     }
 
     pub(super) fn payload(&mut self, bytes: Bytes) {
@@ -82,8 +84,20 @@ impl Message {
                 self.offset = 0;
             }
         }
-        (n, self.parts.is_empty())
+        self.started |= n != 0;
+        (n, self.complete())
     }
+}
+
+pub(super) fn abort(join: u64, reason: Reason) -> [u8; 10] {
+    let mut payload = [0; 10];
+    payload[0] = BREAK;
+    payload[1..9].copy_from_slice(&join.to_be_bytes());
+    payload[9] = REASONS
+        .iter()
+        .position(|r| *r == reason)
+        .expect("every reason has a code") as u8;
+    payload
 }
 
 pub(super) fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], Error> {

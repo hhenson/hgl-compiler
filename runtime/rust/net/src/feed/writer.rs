@@ -6,6 +6,29 @@ use super::{Binding, Bytes, Message, Reason, Settings, limit};
 use crate::{Error, ProcessId, Time};
 use std::collections::{BTreeMap, VecDeque};
 
+/// An ordered channel abort (#3532.3). Use reserved control capacity even
+/// if no more data can be sent. Finish the committed frame, cancel unsent
+/// fragments and discard incomplete assembly before delivering the payload.
+#[derive(Debug)]
+pub struct Abort {
+    /// Only this process loses the selection.
+    pub process: ProcessId,
+    /// Channel to abort.
+    pub binding: Binding,
+    /// Why the writer stopped this interest.
+    pub reason: Reason,
+    join: u64,
+}
+
+impl Abort {
+    /// Carry these bytes with the abort. Deliver them to
+    /// [super::Reader::aborted] after all complete messages before it.
+    #[must_use]
+    pub fn payload(&self) -> [u8; 10] {
+        message::abort(self.join, self.reason)
+    }
+}
+
 /// Current state and the independent interests in one selection.
 pub struct Writer {
     settings: Settings,
@@ -27,7 +50,10 @@ struct Backlog {
     pending: VecDeque<(Time, Bytes)>,
     bytes: usize,
     received: u64,
-    sent: u64,
+    emitted: u64,
+    // Last assigned cycle and the owner's resumable cursor. Keeping it here
+    // lets a lag break release even a partially filled batch immediately.
+    filling: Option<(u64, Message)>,
 }
 
 impl Backlog {
@@ -35,8 +61,18 @@ impl Backlog {
         self.pending.front().map(|(at, _)| at.after(settings.age))
     }
 
+    fn finish_batch(&mut self) {
+        if let Some((last, batch)) = &self.filling
+            && batch.complete()
+        {
+            self.emitted = *last;
+            self.filling = None;
+        }
+    }
+
     fn acknowledge(&mut self, through: u64) -> Result<(), Error> {
-        if through > self.sent {
+        self.finish_batch();
+        if through > self.emitted {
             return Err(Error::Unexpected("receipt ahead of sent cycles"));
         }
         while self.received < through {
@@ -50,21 +86,28 @@ impl Backlog {
         Ok(())
     }
 
-    fn batch(&mut self, join: u64, max: u32) -> Option<Message> {
+    fn batch(&mut self, join: u64, max: u32) -> Option<&mut Message> {
+        self.finish_batch();
+        if self.filling.is_none() {
+            self.filling = self.assign(join, max);
+        }
+        self.filling.as_mut().map(|(_, batch)| batch)
+    }
+
+    fn assign(&self, join: u64, max: u32) -> Option<(u64, Message)> {
         // The sent prefix is still in the deque until acknowledged.
-        let offset = (self.sent - self.received) as usize;
+        let offset = (self.emitted - self.received) as usize;
         let count = (self.pending.len() - offset).min(max as usize);
         if count == 0 {
             return None;
         }
-        let mut fields = (self.sent + 1).to_be_bytes().to_vec();
+        let mut fields = (self.emitted + 1).to_be_bytes().to_vec();
         fields.extend((count as u32).to_be_bytes());
         let mut out = Message::new(BATCH, join, &fields);
-        for (_, body) in self.pending.range(offset..offset + count) {
-            out.cycle(self.sent == 0, body.clone());
-            self.sent += 1;
+        for (i, (_, body)) in self.pending.range(offset..offset + count).enumerate() {
+            out.cycle(self.emitted == 0 && i == 0, body.clone());
         }
-        Some(out)
+        Some((self.emitted + count as u64, out))
     }
 }
 
@@ -122,7 +165,14 @@ impl Peer {
                     // A leave can arrive before its join. Keep the number
                     // even when the peer no longer holds any cycles.
                     self.join = join;
-                    self.broken = None;
+                    // A new join cannot splice its sample into the previous
+                    // join's half-written batch. Retire the channel first.
+                    if let Some((_, batch)) = self.active.as_ref().and_then(|a| a.filling.as_ref())
+                        && batch.partial()
+                    {
+                        self.stop(Reason::Withdrawn);
+                        return Ok(());
+                    }
                     self.active = (kind == JOIN).then(Backlog::default);
                     if let Some(sample) = current {
                         self.push(now, sample, settings);
@@ -212,6 +262,10 @@ impl Writer {
             .filter(|p| p.binding == binding)
             .ok_or(Error::Unexpected("feed binding"))?;
         peer.expire(now, self.settings);
+        // An incoming control cannot rescind a committed abort.
+        if peer.broken.is_some() {
+            return Ok(());
+        }
         peer.control(now, input, self.current.as_ref(), self.settings)
     }
 
@@ -238,12 +292,25 @@ impl Writer {
         self.peers.get(&process).is_some_and(|p| p.active.is_some())
     }
 
-    /// Take the next message for a process on its turn.
-    pub fn poll(&mut self, process: ProcessId) -> Option<Message> {
+    /// Drain after every input, independently of data credit. An abort
+    /// retires this binding. Attach a fresh one before resubscribing.
+    pub fn poll_abort(&mut self) -> Option<Abort> {
+        let (&process, peer) = self.peers.iter().find(|(_, p)| p.broken.is_some())?;
+        let abort = Abort {
+            process,
+            binding: peer.binding,
+            join: peer.join,
+            reason: peer.broken?,
+        };
+        self.peers.remove(&process);
+        Some(abort)
+    }
+
+    /// Borrow the current data message on a credited turn. After a partial
+    /// fill the next poll resumes at the same byte. Only a completely filled
+    /// batch can be acknowledged (#3532.3).
+    pub fn poll(&mut self, process: ProcessId) -> Option<&mut Message> {
         let p = self.peers.get_mut(&process)?;
-        if let Some(reason) = p.broken.take() {
-            return Some(Message::broken(p.join, reason));
-        }
         p.active.as_mut()?.batch(p.join, self.settings.batch)
     }
 
