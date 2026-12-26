@@ -50,7 +50,10 @@ pub enum Join {
 }
 
 /// A slot of a host: what it knows of one key.
+/// G2. Packing saves two bytes per slot for the split change set.
+/// The generation can be unaligned, so read it by value.
 #[derive(Clone, Copy, Default)]
+#[repr(C, packed(2))]
 struct Member {
     /// How many members the slot had. With the slot it names one of them, so
     /// that a hint for an earlier one is told apart.
@@ -58,26 +61,33 @@ struct Member {
     /// How many dictionaries have the key.
     sources: u8,
     /// One bit per split for current validity, then the same bits for
-    /// cycle entry (CTRL-13).
-    valid: u8,
-    /// Whether there is a member. That is not the same as a key of the result:
-    /// the member of a `mesh` may be no key of it.
-    live: bool,
-    /// Whether it is in [`State::look`].
-    looked_at: bool,
+    /// cycle entry (CTRL-13). The next bits mark a live member and a
+    /// slot in [`State::look`].
+    flags: u8,
 }
 
 impl Member {
     const CURRENT: u8 = (1 << MOST_SPLITS) - 1;
+    const LIVE: u8 = 1 << (2 * MOST_SPLITS);
+    const LOOKED_AT: u8 = Self::LIVE << 1;
+
+    /// A live member of a `mesh` need not be a key of the result.
+    fn live(&self) -> bool {
+        self.flags & Self::LIVE != 0
+    }
+
+    fn current(&self) -> u8 {
+        self.flags & Self::CURRENT
+    }
 
     /// Save current validity for the next cycle without changing it.
     fn remember(&mut self) {
-        let current = self.valid & Self::CURRENT;
-        self.valid = current | (current << MOST_SPLITS);
+        let before = Self::CURRENT << MOST_SPLITS;
+        self.flags = (self.flags & !before) | (self.current() << MOST_SPLITS);
     }
 
     fn before(&self) -> u8 {
-        (self.valid >> MOST_SPLITS) & Self::CURRENT
+        (self.flags >> MOST_SPLITS) & Self::CURRENT
     }
 }
 
@@ -231,11 +241,9 @@ fn slot_of(member: InstanceId) -> u32 {
 /// that stopped has no wake, and nor has one that the slot had before.
 fn find(plan: &Plan, slab: &mut Slab, members: &[Member], at: Time, hint: Hint) -> Found {
     let slot = slot_of(hint.instance);
-    let Member {
-        generation, live, ..
-    } = members[slot as usize];
+    let member = members[slot as usize];
     let mut found = Found::Nothing;
-    if live && number(slot, generation) == hint.instance {
+    if member.live() && number(slot, member.generation) == hint.instance {
         let job = Job::Find(slab.one(slot).0, at, &mut found);
         plan.records.call(hint.node, job);
     }
@@ -361,7 +369,7 @@ impl Template {
         if own.turn != *now {
             while let Some(slot) = own.ended.pop() {
                 // Unless the slot has a member again, or its values are gone.
-                if !own.members[slot as usize].live && turn.slab.holds(slot) {
+                if !own.members[slot as usize].live() && turn.slab.holds(slot) {
                     turn.slab.clear(slot);
                 }
             }
@@ -371,7 +379,7 @@ impl Template {
         let members = &own.members;
         turn.keys.begin(*now, |slot| {
             let member = &members[slot as usize];
-            if member.live || member.sources > 0 {
+            if member.live() || member.sources > 0 {
                 Fate::Keep
             } else if member.generation == last_generation() {
                 Fate::Retire
@@ -463,9 +471,9 @@ impl Template {
         *place = at;
         let member = &mut own.members[slot as usize];
         let bit = 1 << split;
-        if from.has_value(at) != (member.valid & bit != 0) {
-            member.valid ^= bit;
-            if member.live {
+        if from.has_value(at) != (member.flags & bit != 0) {
+            member.flags ^= bit;
+            if member.live() {
                 own.changed_splits.add(slot);
             }
         }
@@ -473,7 +481,7 @@ impl Template {
             member.sources += 1;
             look_at(&mut own.look, member, slot);
         }
-        if member.live {
+        if member.live() {
             let news = from.news(at);
             if turn.walk != 0
                 && let Some(all) = &mut own.publications
@@ -492,17 +500,17 @@ impl Template {
         // Where the entry had no value, none is lost (END-5). A `map` over the
         // entry still hears of it, and so does a reference to an entry of it, here
         // and in the graphs inside.
-        let (mark, news) = if member.valid & 1 << split != 0 {
+        let (mark, news) = if member.flags & 1 << split != 0 {
             (GONE, News::Value)
         } else {
             (LEFT, News::Keys)
         };
         own.slots[place] = mark;
         own.changed_splits.add(slot);
-        member.valid &= !(1 << split);
+        member.flags &= !(1 << split);
         member.sources -= 1;
         look_at(&mut own.look, member, slot);
-        if member.live {
+        if member.live() {
             if turn.walk != 0
                 && let Some(all) = &mut own.publications
             {
@@ -516,6 +524,17 @@ impl Template {
     fn make_room(&self, own: &mut State, slot: u32) {
         let members = slot as usize + 1;
         if own.members.len() < members {
+            // G2. Stagger the three growth points in whole slab blocks.
+            // When the result doubles at 8 blocks, give members room for
+            // 9 and slots for 10. Subsequent doublings stay apart, leaving
+            // at most a quarter extra here when the result grows.
+            if members > own.members.capacity() {
+                let block = crate::places::slots(crate::places::place(slot).0) as usize;
+                if own.members.len() == 8 * block {
+                    own.members.reserve_exact(block);
+                    own.slots.reserve_exact(2 * block * self.splits.len());
+                }
+            }
             own.members.resize(members, Member::default());
             own.slots.resize(members * self.splits.len(), ABSENT);
             own.changed_splits.grow(members);
@@ -535,7 +554,7 @@ impl Template {
             for slot in 0..turn.own.members.len() as u32 {
                 #[cfg(test)]
                 crate::trial::count(|counts| counts.told += 1);
-                if turn.own.members[slot as usize].live {
+                if turn.own.members[slot as usize].live() {
                     self.wake_member(turn.slab, &mut turn.own.due, slot, port, news);
                 }
             }
@@ -618,8 +637,8 @@ impl Template {
         for nth in 0..turn.own.look.len() {
             let slot = turn.own.look[nth];
             let member = &mut turn.own.members[slot as usize];
-            member.looked_at = false;
-            if member.live && !self.wants(member.sources) {
+            member.flags &= !Member::LOOKED_AT;
+            if member.live() && !self.wants(member.sources) {
                 turn.own.changed = true;
                 let stopped = self.stop_member(turn, slot);
                 turn.keys.leave(slot);
@@ -629,14 +648,14 @@ impl Template {
         for nth in 0..turn.own.look.len() {
             let slot = turn.own.look[nth];
             let member = &turn.own.members[slot as usize];
-            if !member.live && self.wants(member.sources) {
+            if !member.live() && self.wants(member.sources) {
                 turn.own.changed = true;
                 match self.start_member(turn, slot) {
                     // From now on it is a key of the result (MAP-10).
                     Ok(slot) => turn.keys.enter(slot),
                     Err(failure) => turn.own.fail(failure)?,
                 }
-            } else if !member.live && member.sources == 0 {
+            } else if !member.live() && member.sources == 0 {
                 // The key waited here for the other dictionary, and has left.
                 turn.keys.touch(slot);
             }
@@ -660,10 +679,10 @@ impl Template {
         let old = &mut own.members[slot as usize];
         // Only current values follow the key. The change bit names the old slot.
         let sources = std::mem::take(&mut old.sources);
-        let valid = old.valid & Member::CURRENT;
-        old.valid &= !Member::CURRENT;
+        let valid = old.current();
+        old.flags &= !Member::CURRENT;
         let member = &mut own.members[new as usize];
-        (member.sources, member.valid) = (sources, valid);
+        (member.sources, member.flags) = (sources, valid);
         let splits = self.splits.len();
         for split in 0..splits {
             let old = &mut own.slots[slot as usize * splits + split];
@@ -701,7 +720,7 @@ impl Template {
             parent: None,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
-            valid: member.valid,
+            valid: member.current(),
             before: 0,
             started: now,
             stops: false,
@@ -738,7 +757,7 @@ impl Template {
             let (news, _) = tell(&frame.read(), now, None);
             wake(plan, &mut frame, port, news);
         }
-        member.live = true;
+        member.flags |= Member::LIVE;
         own.due.add(slot);
         Ok(slot)
     }
@@ -749,7 +768,7 @@ impl Template {
         let own = &mut *turn.own;
         own.due.remove(slot);
         own.wants.leave(slot);
-        own.members[slot as usize].live = false;
+        own.members[slot as usize].flags &= !Member::LIVE;
         own.ended.push(slot);
         let (frame, _) = turn.slab.one(slot);
         let up = Up {
@@ -757,7 +776,7 @@ impl Template {
             parent: None,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
-            valid: own.members[slot as usize].valid,
+            valid: own.members[slot as usize].current(),
             before: own.members[slot as usize].before(),
             started,
             stops: true,
@@ -797,7 +816,7 @@ impl Template {
             parent,
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
-            valid: own.members[slot as usize].valid,
+            valid: own.members[slot as usize].current(),
             before: own.members[slot as usize].before(),
             started,
             stops: false,
@@ -899,15 +918,15 @@ impl Template {
             {
                 for (slot, member) in turn.own.members.iter().enumerate() {
                     let at = &mut turn.own.slots[slot * self.splits.len() + split];
-                    if member.live && is_slot(*at) {
+                    if member.live() && is_slot(*at) {
                         let key = turn.keys.key(slot as u32);
-                        *at = from.slot_at_stop(key, member.valid & 1 << split != 0);
+                        *at = from.slot_at_stop(key, member.flags & 1 << split != 0);
                     }
                 }
             }
         }
         for slot in 0..turn.own.members.len() as u32 {
-            if turn.own.members[slot as usize].live {
+            if turn.own.members[slot as usize].live() {
                 first = first.and(self.stop_member(turn, slot));
             }
         }
@@ -922,7 +941,8 @@ fn slots_of(slots: &[u32], slot: u32, splits: usize) -> &[u32] {
 
 /// Notes that step 2 has to look at a slot.
 fn look_at(look: &mut Vec<u32>, member: &mut Member, slot: u32) {
-    if !std::mem::replace(&mut member.looked_at, true) {
+    if member.flags & Member::LOOKED_AT == 0 {
+        member.flags |= Member::LOOKED_AT;
         look.push(slot);
     }
 }
