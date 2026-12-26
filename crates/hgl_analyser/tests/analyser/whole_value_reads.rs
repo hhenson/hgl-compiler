@@ -9,7 +9,7 @@
 use crate::common;
 
 use common::{Checked, body, check};
-use hgl_analyser::hir::{ExprKind, Node, Stmt, walk_statement_nodes};
+use hgl_analyser::hir::{ExprKind, Node, Stmt, walk_statement_nodes, walk_statements};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -288,4 +288,45 @@ fn a_struct_with_an_optional_field_is_read_whole_under_all_valid() {
         checked.summary(),
         ["m.hgl:13:25 phase/payload.unguarded TIME-1"]
     );
+}
+
+/// TYPE-9, TYPE-14, GEN-7: an unresolved atomic that can become a scalar
+/// does not remove the enclosing list's nullable type. A list of concrete
+/// atomic structs uses the suffix for omission instead.
+#[test]
+fn an_atomic_element_only_marks_omission_when_it_stays_atomic() {
+    let checked = common::module(concat!(
+        "struct Quote { bid: i64 }\n",
+        "fn leave<T>(xs: list<atomic<T>>?) -> bool requires T in {i64, f64} {\n",
+        "    when valid(xs) {\n",
+        "        var held = xs\n",
+        "        held = null\n",
+        "        return true\n",
+        "    }\n",
+        "}\n",
+        "fn ints(xs: list<i64>) -> bool => leave<i64>(xs)\n",
+        "fn reals(xs: list<f64>) -> bool => leave<f64>(xs)\n",
+        "fn leave_atoms(xs: list<atomic<Quote>>?) -> bool {\n",
+        "    when valid(xs) {\n",
+        "        var held = xs\n",
+        "        held = null\n",
+        "        return true\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:15:16 type/type.mismatch TYPE-14"],
+        "{}",
+        checked.report
+    );
+    for name in ["ints", "reals"] {
+        let mut widened = None;
+        walk_statements(&body(&checked, name).statements, &mut |value| {
+            if let ExprKind::Call { arguments, .. } = &value.kind {
+                widened = Some(arguments[0].value.widened);
+            }
+        });
+        assert_eq!(widened, Some(true), "{name}");
+    }
 }

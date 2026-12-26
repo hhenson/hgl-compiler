@@ -13,6 +13,7 @@
 //! it", so either is held to its type as any connection is.
 
 use crate::hir::TypePackArgument;
+use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Type};
 
 /// True when a connection of `given` is taken by a temporal place of
@@ -56,7 +57,10 @@ impl Type {
 /// regardless of its operand. Named types require their declarations.
 fn non_ordinary_shape(ty: &Type) -> bool {
     match ty {
-        Type::Signal | Type::Atomic(_) | Type::RollingWindow { .. } => true,
+        Type::Signal | Type::RollingWindow { .. } => true,
+        // TYPE-9: an unresolved atomic payload can normalize to a scalar,
+        // so it cannot decide that the enclosing `?` only marks omission.
+        Type::Atomic(payload) => stays_atomic(payload),
         Type::List { element, .. } | Type::Dict { value: element, .. } => {
             non_ordinary_shape(element)
         }

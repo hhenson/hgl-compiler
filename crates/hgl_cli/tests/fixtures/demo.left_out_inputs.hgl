@@ -1,5 +1,5 @@
 module demo.left_out_inputs
-# eval-run: compiler, 18 tests: an optional temporal input left out, given `null` and connected, on the hgraph runtime
+# eval-run: compiler, 19 tests: an optional temporal input left out, given `null` and connected, on the hgraph runtime
 
 # UNIT-8, TYPE-14: the `?` of a type that is no ordinary value says only that the
 # input may be left out, and a `null` written for one leaves it out.
@@ -26,6 +26,16 @@ fn seen_tuple<T>(p: i64, a: tuple<atomic<T>, i64>?) -> bool {
 fn null_scalars(p: i64) -> bool => seen_tuple<i64>(p, null)
 test a_generic_tuple_of_scalars_receives_null {
     assert eval null_scalars(p: [1]) == [true]
+}
+
+# GEN-17b, UNIT-8, TST-5: the reflected window type decides omission
+# before the eval trace uses its arrivals.
+const FIRST: i64 = 0
+fn reflected_window<...Ts>(w: rolling_window<Ts[FIRST], 2>?, xs: ...Ts) -> bool {
+    when valid(xs[0]) { return valid(w) }
+}
+test null_leaves_out_a_reflected_window {
+    assert eval reflected_window<i64>(null, [1]) == [false]
 }
 
 const fn held(items: list<f64>) -> i64 { var n = 0
