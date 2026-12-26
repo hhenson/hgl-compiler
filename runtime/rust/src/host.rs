@@ -122,8 +122,9 @@ pub(crate) struct State {
 registered! {
     [] State {
         Self {
-            turn, changed, begun, there, members, slots, gone, due,
-            look, ended, raised, hints, wakes, wants, failed, unstopped,
+            turn, gathered, walking, changed, begun, there, splits, by_key,
+            publications, members, slots, gone, due, look, ended, raised,
+            hints, wakes, wants, failed, unstopped,
         }
     }
 }

@@ -70,6 +70,10 @@ pub(crate) fn last_generation() -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DictId(u64);
 
+registered! {
+    [] DictId { Self(id) }
+}
+
 impl DictId {
     fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -92,7 +96,7 @@ pub(crate) struct EntryId {
 }
 
 registered! {
-    [] EntryId { Self { since, slot, generation } }
+    [] EntryId { Self { dict, slot, generation } }
 }
 
 /// The number of the slot after so many others. The last numbers are none: a host
@@ -135,6 +139,15 @@ pub(crate) struct Keys {
     later: Later,
 }
 
+registered! {
+    [] Keys {
+        Self {
+            index, keys, marks, generations, touched, free, dict, revision,
+            open, at, held, valid, ticks, keyed, again, later,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Later {
     marks: ByNumber<u32, u8>,
@@ -143,11 +156,19 @@ struct Later {
     keyed: u32,
 }
 
+registered! {
+    [] Later { Self { marks, touched, ticks, keyed } }
+}
+
 /// Which dictionary and which evaluation a host has already read (TYPE-16).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Seen {
     dict: Option<DictId>,
     revision: u64,
+}
+
+registered! {
+    [] Seen { Self { dict, revision } }
 }
 
 impl Seen {
@@ -182,12 +203,6 @@ fn baseline(marks: u8) -> u8 {
 fn count(count: &mut u32, was: bool, is: bool) {
     // Wrapping: the step down is an addition too.
     *count = count.wrapping_add(u32::from(is).wrapping_sub(u32::from(was)));
-}
-
-registered! {
-    [] Keys {
-        Self { index, keys, marks, generations, touched, free, since, open, at, held, valid, ticks, keyed }
-    }
 }
 
 impl Keys {
