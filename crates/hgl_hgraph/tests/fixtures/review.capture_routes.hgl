@@ -628,6 +628,30 @@ fn choose_relayed(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
 }
 fn chosen_relayed(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_relayed(probe, yes, p, q))
 
+# CTRL-15, EXPR-7, FN-16: the fresh local in the expanded pass needs both ports.
+fn choose_saved(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    var x = a
+    for i in 0..<1 {
+        if probe == 1 { for j in 0..<0 { if probe == 2 { return b } } }
+        let saved = choose_presence(probe, yes, a, b)
+        x = saved
+    }
+    return x
+}
+fn chosen_saved(probe: i64, p: Pair, q: Pair) -> i64 => unpack(probe, choose_saved(probe, true, p, q))
+
+# CTRL-15, FN-16, FN-19: the expanded item designates the fitted pack slot.
+fn via_pack(probe: i64, fallback: Pair, values: ...Pair) -> Pair {
+    var x = fallback
+    for item in values {
+        for j in 0..<0 { if probe == 2 { return fallback } }
+        x = item
+    }
+    return x
+}
+fn chosen_pack(probe: i64, p: Pair, q: Pair) -> i64 => unpack(probe, via_pack(probe, q, p))
+fn chosen_pack_two(probe: i64, p: Pair, q: Pair) -> i64 => unpack(probe, via_pack(probe, q, q, p))
+
 fn c_bypassed(sel: i64, raw: Pair, probe: i64) -> i64 {
     let seen = capture(chosen_bypassed, probe, pick_pair(sel, raw), raw, true)
     return seen.value
@@ -648,7 +672,19 @@ fn s_relayed(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
     let x = pick_pair(sel, raw)
     return if open { chosen_relayed(probe, x, raw, true) } else { 0 }
 }
-test forward_relayed_start { assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+fn c_saved(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_saved, probe, pick_pair(sel, raw), raw)
+    return seen.value
+}
+fn c_pack(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_pack, probe, pick_pair(sel, raw), raw)
+    return seen.value
+}
+test forward_relayed_start {
+    assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+    assert eval c_saved([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+    assert eval c_pack([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
 test forward_relayed_late { assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
 test forward_relayed_switch { assert eval s_relayed([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
 

@@ -1225,11 +1225,80 @@ fn collection_passes_keep_designations_for_possible_collisions() {
 fn capture_routes() -> &'static str {
     static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     CPP.get_or_init(|| {
-        emit_modules(&[(
-            "review.capture_routes.hgl",
-            include_str!("fixtures/review.capture_routes.hgl"),
-        )])
+        emit_checked(
+            &[(
+                "review.capture_routes.hgl",
+                include_str!("fixtures/review.capture_routes.hgl"),
+            )],
+            check_expanded_demands,
+        )
     })
+}
+
+/// CTRL-15, EXPR-7, FN-16, FN-19: demand reaches the expanded declaration
+/// wire and the actual slot supplying the returned pack item.
+fn check_expanded_demands(lowered: &hgl_lower::Lowered) {
+    use hgl_lower::references::{Demand, call_references, graph_routes};
+    use hgl_lower::selection::Step;
+    use hgl_lower::services::BodyId;
+    use hgl_lower::wire::Wired;
+
+    let program = lowered.program;
+    let module = program.module_index("review.capture_routes").unwrap();
+    let unit = &program.modules[module];
+    let index = |name: &str| {
+        unit.declarations
+            .iter()
+            .position(|d| d.name == name)
+            .unwrap()
+    };
+    let call_in = |caller: &str, callee: &str| {
+        let id = BodyId::Declared((module, index(caller)));
+        let body = lowered.graphs.body(id).unwrap().as_ref().unwrap();
+        let target = (module, index(callee));
+        body.graph
+            .body
+            .iter()
+            .flat_map(|s| &s.steps)
+            .find_map(|step| {
+                if let Step::Wire(wire) = step
+                    && let Wired::Call { call, .. } = &wire.what
+                    && call.callee.declaration() == Some(target)
+                {
+                    return Some((wire, call.as_ref()));
+                }
+                None
+            })
+            .unwrap_or_else(|| panic!("missing {callee} in {caller}"))
+    };
+    let graph = index("choose_saved");
+    let hgl_analyser::Detail::Callable(signature) = &unit.details[graph] else {
+        panic!("choose_saved")
+    };
+    let body = unit.bodies[graph].as_ref().unwrap();
+    let routes = graph_routes(program, &lowered.instances, signature, body, false);
+    let (saved, _) = call_in("choose_saved", "choose_presence");
+    let (_, call) = call_in("chosen_saved", "choose_saved");
+    let caller = call_references(program, &lowered.instances, call, Demand::Projected);
+    assert_eq!(routes.forwarded, [2, 3].into());
+    assert_eq!(caller.forwarded, routes.forwarded);
+    assert_eq!(routes.uses.for_wire(saved), Demand::Projected);
+    // CTRL-15, EXPR-3: each pass overwrites x. Only the last item reaches unpack.
+    for (caller, last) in [("chosen_pack", 2), ("chosen_pack_two", 3)] {
+        let (_, pack) = call_in(caller, "via_pack");
+        for demand in [Demand::Reference, Demand::Projected] {
+            let routes = call_references(program, &lowered.instances, pack, demand);
+            assert_eq!(routes.forwarded, [last].into(), "{caller}");
+            assert_eq!(routes.arguments.get(last), demand, "{caller}");
+            for earlier in 1..last {
+                assert_eq!(
+                    routes.arguments.get(earlier),
+                    Demand::Ordinary,
+                    "{caller} slot {earlier}"
+                );
+            }
+        }
+    }
 }
 
 /// The `compose` line of the capture child in the graph `name`.
@@ -1279,7 +1348,12 @@ fn capture_keeps_the_designation_of_a_reference_input() {
 // value port and a separate `REF` port, and reaches a graph's `*_refs_` form.
 #[test]
 fn capture_keeps_both_routes_of_a_projected_reference() {
-    for (name, callee) in [("caught", "unpack"), ("wrapped", "wrap")] {
+    for (name, callee) in [
+        ("caught", "unpack"),
+        ("wrapped", "wrap"),
+        ("c_saved", "chosen_saved"),
+        ("c_pack", "chosen_pack"),
+    ] {
         let child = captured_compose(name);
         assert!(
             child.contains(&format!("::hgraph::Port<{PAIR}> input_"))
@@ -1667,6 +1741,12 @@ fn a_paired_form_forwards_past_a_bypassed_arm_and_through_a_returned_call() {
             "w_::choose_presence_hgl_refs_(wiring_, probe_hgl, yes_hgl, a_hgl, b_hgl, ref_"
         ) && relayed.contains(".first, routes_"),
         "{relayed}"
+    );
+    // CTRL-15, EXPR-7, FN-16: an expanded local also keeps the value port.
+    let saved = refs_of("choose_saved");
+    assert!(
+        saved.contains("w_::choose_presence_hgl_refs_(wiring_, probe_hgl, yes_hgl, a_hgl, b_hgl, ref_02_, ref_03_);"),
+        "{saved}"
     );
 }
 

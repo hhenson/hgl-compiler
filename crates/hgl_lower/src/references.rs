@@ -452,16 +452,7 @@ pub fn graph_routes(
 ) -> GraphRoutes {
     let expanded = instances.expansions.borrow();
     let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
-    let mut demand = DemandGraph::for_body(body);
-    analysis.collect_hir_stmts(
-        &body.statements,
-        &body.locals,
-        signature.result.as_ref(),
-        true,
-        &mut demand,
-    );
-    // The same computation as a caller's summary of this graph.
-    let summary = analysis.compute_callable(signature, Some(Phase::Graph), Some(body));
+    let (summary, mut demand) = analysis.graph_summary(signature, body);
     // FN-20: a guarded graph returns no parameter unchanged to its caller.
     let unchanged = if guarded {
         None
@@ -610,8 +601,8 @@ struct DemandGraph<'body> {
     body: Option<&'body Body>,
     /// OnceCell shares one lookup table across all bounds in this graph.
     known: OnceCell<Vec<(usize, Rc<Expr>)>>,
-    /// A write site stays the same when a HIR statement becomes a wire.
-    writes: HashMap<(usize, Location), DemandNode>,
+    /// Expanded passes can write one source site with different inputs.
+    writes: Vec<((usize, Location), DemandNode)>,
     /// Edges `(src, dst)` along which reference demand flows backward.
     ref_edges: Vec<(DemandNode, DemandNode)>,
     /// Edges `(src, dst)` along which projection and return demand flow backward.
@@ -704,17 +695,12 @@ impl<'body> DemandGraph<'body> {
     /// Allocate the target before visiting the RHS, but install it only
     /// afterwards so that x = f(x) reads the previous x (EXPR-3).
     fn write(&mut self, local: usize, at: Location) -> DemandNode {
-        // CTRL-15, EXPR-3, FN-16: expanded passes write the same local at
-        // the same source location. Forwarding tracks each write separately.
-        // Only wire demand needs to look the node up by source location.
-        if self.forwarding {
-            return self.fresh_node();
-        }
-        if let Some(node) = self.writes.get(&(local, at)) {
-            return *node;
-        }
+        // CTRL-15, EXPR-3, FN-16: each expanded assignment has a distinct
+        // reaching value, even when its source location repeats.
         let node = self.fresh_node();
-        self.writes.insert((local, at), node);
+        if !self.forwarding {
+            self.writes.push(((local, at), node));
+        }
         node
     }
 
@@ -822,14 +808,16 @@ impl<'body> DemandGraph<'body> {
                 })
                 .collect()
         };
-        let writes = self
-            .writes
-            .iter()
-            .map(|(&site, node)| {
-                let demand = Demand::from_uses(refs.contains(node), projected.contains(node));
-                (site, demand)
-            })
-            .collect();
+        // EXPR-7: only combine demands for the wire lookup after solving
+        // the edges, so a later read never reaches an overwritten input.
+        let mut writes = HashMap::new();
+        for &(site, node) in &self.writes {
+            let usage = writes.entry(site).or_insert(Demand::Ordinary);
+            *usage = Demand::from_uses(
+                *usage == Demand::Reference || refs.contains(&node),
+                *usage == Demand::Projected || projected.contains(&node),
+            );
+        }
         RouteDemands {
             references: locals(&refs),
             projected: locals(&projected),
@@ -1280,10 +1268,6 @@ impl<'a> RefUseAnalysis<'a> {
         if !signature.result.as_ref().is_some_and(can_wrap_ref) {
             return BTreeSet::new();
         }
-        // CTRL-5, CTRL-14, CTRL-15, FN-16: the return and write scans must
-        // see exactly the passes that selection lowering composed. This also
-        // keeps the held source of an empty fixed-list connection (TYPE-10).
-        let body = self.expanded.get(body);
         let mut demand = DemandGraph::for_body(body);
         demand.forwarding = true;
         self.collect_hir_stmts(
@@ -1305,50 +1289,63 @@ impl<'a> RefUseAnalysis<'a> {
             .collect()
     }
 
+    /// CTRL-5, CTRL-14, CTRL-15, FN-16: use the same expanded passes for
+    /// wire demand, returned inputs and forwarding. The wires name fresh
+    /// locals, including the held inputs of a fitted pack (EXPR-7, FN-19).
+    fn graph_summary(
+        &mut self,
+        signature: &Signature,
+        body: &'a Body,
+    ) -> (CalleeRefSummary, DemandGraph<'a>) {
+        let body = self.expanded.get(body);
+        let mut summary = CalleeRefSummary::default();
+        let mut demand = DemandGraph::for_body(body);
+        self.collect_hir_stmts(
+            &body.statements,
+            &body.locals,
+            signature.result.as_ref(),
+            true,
+            &mut demand,
+        );
+        let uses = demand.solve_uses();
+        let returned_ref_locals = demand.solve_return_ref();
+        let returned_val_locals = demand.solve_return_value();
+        for (index, param) in signature.parameters.iter().enumerate() {
+            if param.constant {
+                continue;
+            }
+            if can_wrap_ref(&param.ty) {
+                if uses.references.contains(&index) {
+                    summary.ref_params.insert(index);
+                }
+                if returned_ref_locals.contains(&index) {
+                    summary.returned_ref_params.insert(index);
+                }
+                if returned_val_locals.contains(&index) {
+                    summary.returned_value_params.insert(index);
+                }
+            }
+            if uses.projected.contains(&index) {
+                summary.projected_params.insert(index);
+            }
+        }
+        summary.split_ref_params = graph_split(signature, &uses);
+        summary.forwarded_params = self.graph_forwarded(signature, body);
+        (summary, demand)
+    }
+
     fn compute_callable(
         &mut self,
         signature: &Signature,
         phase: Option<Phase>,
         body: Option<&'a Body>,
     ) -> CalleeRefSummary {
-        let mut summary = CalleeRefSummary::default();
         if phase == Some(Phase::Graph) {
-            if let Some(body) = body {
-                let mut demand = DemandGraph::for_body(body);
-                self.collect_hir_stmts(
-                    &body.statements,
-                    &body.locals,
-                    signature.result.as_ref(),
-                    true,
-                    &mut demand,
-                );
-                let uses = demand.solve_uses();
-                let returned_ref_locals = demand.solve_return_ref();
-                let returned_val_locals = demand.solve_return_value();
-                for (index, param) in signature.parameters.iter().enumerate() {
-                    if param.constant {
-                        continue;
-                    }
-                    if can_wrap_ref(&param.ty) {
-                        if uses.references.contains(&index) {
-                            summary.ref_params.insert(index);
-                        }
-                        if returned_ref_locals.contains(&index) {
-                            summary.returned_ref_params.insert(index);
-                        }
-                        if returned_val_locals.contains(&index) {
-                            summary.returned_value_params.insert(index);
-                        }
-                    }
-                    if uses.projected.contains(&index) {
-                        summary.projected_params.insert(index);
-                    }
-                }
-                summary.split_ref_params = graph_split(signature, &uses);
-                summary.forwarded_params = self.graph_forwarded(signature, body);
-            }
-            return summary;
+            return body.map_or_else(CalleeRefSummary::default, |body| {
+                self.graph_summary(signature, body).0
+            });
         }
+        let mut summary = CalleeRefSummary::default();
         for (index, param) in signature.parameters.iter().enumerate() {
             if !param.constant && param.reference {
                 summary.ref_params.insert(index);
