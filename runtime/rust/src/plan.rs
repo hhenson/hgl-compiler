@@ -199,6 +199,9 @@ impl<P: Piece> Called for Record<P> {
                 let mut out = Out::new(out, cx.now());
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
+                if changed {
+                    cx.record(at.link(), News::Value);
+                }
                 after(own, &done, cx.now() + 1, cx);
                 done
             }
