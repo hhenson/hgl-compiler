@@ -646,13 +646,21 @@ impl<'a> Typer<'a> {
         index: usize,
         decided: &Argument,
     ) -> bool {
+        // GEN-2b, FN-17: as in read_operator_arguments, an unbound
+        // sibling type gives no context until a candidate supplies it.
+        let unknown = Argument::Type(Type::Unknown);
         let bindings: Vec<_> = public
             .generics
             .iter()
             .zip(by_literal)
             .enumerate()
             .filter_map(|(i, (generic, value))| {
-                let value = if i == index { decided } else { value.as_ref()? };
+                let value = match value {
+                    _ if i == index => decided,
+                    Some(value) => value,
+                    None if matches!(generic.kind, GenericKind::Type) => &unknown,
+                    None => return None,
+                };
                 Some((generic.at, value))
             })
             .collect();
@@ -2959,13 +2967,14 @@ fn mask_literals(ty: &Type, values: &[&Expr]) -> Type {
     masked.unwrap_or_else(|| ty.clone())
 }
 
-/// GEN-2b, EXPR-5: a part already unknown in the probe, such as [] or
-/// null, gave no type. Only a part made unknown by masking is an integer
-/// literal. Typed integers and nullable values keep their types (TYPE-14).
+/// GEN-2b, EXPR-5: an unbound sibling expects no type, and a part already
+/// unknown in the probe gives none. Only a part made unknown by masking
+/// is an integer literal. Typed integers and nullable values keep their
+/// types (TYPE-14).
 /// The caller checks the bracket syntax and list length (EXPR-9, TYPE-10).
 fn types_literals(decided: &Type, probed: &Type, mask: &Type) -> bool {
     match (decided, probed, mask) {
-        (_, Type::Unknown, _) => true,
+        (Type::Unknown, _, _) | (_, Type::Unknown, _) => true,
         (Type::Scalar(Scalar::I64 | Scalar::F64), _, Type::Unknown) => true,
         (Type::Nullable(decided), Type::Nullable(probed), Type::Nullable(mask)) => {
             types_literals(decided, probed, mask)

@@ -1283,6 +1283,47 @@ fn callback_context_keeps_peers_beside_untyped_tuple_members() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-2b, FN-17: only the candidate decides U. The callback still
+/// needs the T supplied by y for the candidate's requirement to hold.
+fn check_unbound_sibling(sibling: &str, expected: &str, arguments: &str) {
+    let checked = module(&format!(
+        "operator pick<T, U>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool\n\
+         impl const fn pick<T>(f: const fn(T) -> bool, x: tuple<T, {sibling}>, y: T) -> bool requires T == {expected} => f(y)\n\
+         const fn picked() -> bool => pick(fn(a) => true, {arguments})\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-5, EXPR-9: the empty sequence does not constrain the list beside it.
+#[test]
+fn callback_context_leaves_an_empty_sibling_for_the_candidate() {
+    check_unbound_sibling("list<str>", "list<f64>", "([1], []), [2.5]");
+}
+
+/// EXPR-5, TYPE-14: the candidate can supply the nullable type for null.
+#[test]
+fn callback_context_leaves_a_null_sibling_for_the_candidate() {
+    check_unbound_sibling("str?", "list<f64>", "([1], null), [2.5]");
+}
+
+/// GEN-2b: a partly known tuple decides no type for its generic.
+#[test]
+fn callback_context_leaves_a_partial_tuple_for_the_candidate() {
+    check_unbound_sibling("tuple<i64, list<str>>", "f64", "(1, (2, [])), 2.5");
+}
+
+/// FN-17, EXPR-9: a reflected callback also keeps the peer's list type
+/// while the candidate supplies the empty sequence's type.
+#[test]
+fn callback_context_reflects_the_peer_beside_an_unbound_sibling() {
+    let checked = module(concat!(
+        "operator pick_pack<T, U, ...Ps>(f: const fn(T, ...{Ps}) -> bool, x: tuple<T, U>, y: T) -> bool\n",
+        "impl const fn pick_pack<T>(f: const fn(T) -> bool, x: tuple<T, list<str>>, y: T) -> bool requires T == list<f64> => f(y)\n",
+        "const fn picked() -> bool => pick_pack(fn(a) => a == [2.5], ([1], []), [2.5])\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-5, EXPR-5, EXPR-9, TYPE-10: without an any candidate, wrong
 /// lengths, entry syntax and typed integer members still reject.
 #[test]
