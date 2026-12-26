@@ -1,0 +1,61 @@
+module is_tests.loop_passes
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+struct Row { p: atomic<Point> }
+const POINT: Point = Point(x: 1)
+
+# GEN-17, CTRL-16: the first pass selects the integer alone.
+const fn by_key<T, ...Ts>(args: ...Ts) -> i64 {
+    for k in arg_keys(Ts) {
+        let v = if k == 0 { 1 } else { 1.0 }
+        if type(v) == type(1.0) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate by_key<Round>
+instantiate by_key<Round, i64>
+# expect-error(type, "key.unstable")
+instantiate by_key<Round, i64, str>
+
+# CTRL-12/15: the ordinary iteration supplies the next loop's domain.
+const fn nested<T, ...Ts>(rows: list<Point>, args: ...Ts) -> i64 {
+    for k in arg_keys(Ts) {
+        for row in rows {
+            for name, value in row {
+                if name == "x" { if T is Shape { let s: set<T>? = null } }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate nested<Round>
+instantiate nested<i64, i64>
+# expect-error(type, "key.unstable")
+instantiate nested<Round, i64>
+
+# TYPE-9/12: the field binding holds a Point.
+const fn atomic_field<T>(row: Row, args: ...Point) -> i64 {
+    for name, value in row {
+        if type(value) == type(POINT) { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate atomic_field<i64>
+# expect-error(type, "key.unstable")
+instantiate atomic_field<Round>
+
+# CTRL-12/16: the ordinary loop alone does not select an arm.
+const fn ordinary<T>(rows: list<Point>, args: ...Point) -> i64 {
+    for row in rows {
+        if false { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate ordinary<Round>

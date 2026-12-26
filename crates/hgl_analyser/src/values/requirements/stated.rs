@@ -130,7 +130,7 @@ impl Given<'_> {
 impl Typer<'_> {
     /// The combinations of `memberships` to judge a call for. More than the
     /// limit are left whole for the caller to report.
-    pub(super) fn admitted_trials(
+    pub(in crate::values) fn admitted_trials(
         &self,
         domains: &FiniteDomains,
         memberships: &[(Location, Vec<Argument>)],

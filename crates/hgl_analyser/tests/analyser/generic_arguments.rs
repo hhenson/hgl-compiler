@@ -235,7 +235,8 @@ fn brackets_beside_a_null_and_in_a_branch_bind_the_generics() {
 /// GEN-5d, FN-6: a connection says a lifted function's parameter by the
 /// value passed, "an `atomic<S>` as its S", at any depth but in a `delta`.
 /// TYPE-9: an `atomic<U?>` may be the ordinary `U?`, so a body that writes
-/// one is not rejected where it is declared.
+/// one is not rejected where it is declared. A struct membership can
+/// prove that the `?` on an atomic input only marks omission (TYPE-14).
 #[test]
 fn an_atomic_given_to_a_lifted_function_says_its_payload() {
     let shared = concat!(
@@ -255,6 +256,11 @@ fn an_atomic_given_to_a_lifted_function_says_its_payload() {
             "fn outer<U>(q: atomic<U?>) -> atomic<U?> => kept<atomic<U?>>(q)\n",
             "fn made(x: i64?) -> i64? => outer<i64>(x)\n",
             "fn changed<U>(q: atomic<delta<U>>) -> atomic<delta<U>> => kept<atomic<delta<U>>>(q)\n",
+            "struct Trade { size: i64 }\n",
+            "const fn one_of<U>(x: U) -> i64 requires U in {Quote, Trade} => 1\n",
+            "fn count<T>(x: atomic<T>?) -> i64 requires T in {Quote, Trade} => one_of(x)\n",
+            "fn count_quote(x: atomic<Quote>) -> i64 => count(x)\n",
+            "fn count_trade(x: atomic<Trade>) -> i64 => count(x)\n",
         )
     ));
     assert_eq!(accepted.summary(), [""; 0], "{}", accepted.report);

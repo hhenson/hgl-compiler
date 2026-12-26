@@ -46,6 +46,9 @@ pub(super) struct InstanceInputs<'a> {
     pub(super) settled_results: Option<&'a HashMap<Location, (Location, Type)>>,
     /// Known const parameter values by lexical binding.
     pub(super) const_inputs: &'a [(Location, Expr)],
+    /// GEN-7j: a branch trial can know some entries and still need
+    /// declaration typing for other packs or an open key.
+    pub(super) partial_pack_entries: bool,
     /// Concrete value and type pack entries.
     pub(super) pack_inputs: Option<PackInputs<'a>>,
     /// The type packs of the instance (GEN-10, GEN-17).
@@ -104,15 +107,21 @@ impl<'a> Env<'a> {
         self.applications.get(&key).copied()
     }
 
-    /// The phase of the declaration being read, `None` where a
-    /// stand-in body is read instead (a test's, an application's).
-    pub(super) fn declaration_phase(&self) -> Option<Phase> {
-        let position = self
-            .module
+    /// Position of this declaration in the module, if it has one.
+    pub(super) fn declaration_index(&self) -> Option<usize> {
+        self.module
             .declarations
             .iter()
-            .position(|declaration| std::ptr::eq(declaration, self.declaration))?;
-        self.module.phases.get(position).copied().flatten()
+            .position(|declaration| std::ptr::eq(declaration, self.declaration))
+    }
+
+    /// The phase of the declaration being read, or none for a stand-in.
+    pub(super) fn declaration_phase(&self) -> Option<Phase> {
+        self.module
+            .phases
+            .get(self.declaration_index()?)
+            .copied()
+            .flatten()
     }
 
     /// CTRL-16: a pack member fault held until its branch is read.
@@ -232,6 +241,7 @@ impl<'a> Env<'a> {
             && std::ptr::eq(self.applications, other.applications)
             && self.test_candidates == other.test_candidates
             && mine.arguments.as_deref() == theirs.arguments.as_deref()
+            && mine.partial_pack_entries == theirs.partial_pack_entries
             && same(mine.absent_type_uses, theirs.absent_type_uses)
             && same(mine.guarded_pack_faults, theirs.guarded_pack_faults)
             && same(mine.unsettled_results, theirs.unsettled_results)

@@ -1,0 +1,93 @@
+module is_tests.callback_domains
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+const fn once(f: const fn(Point) -> i64) -> i64 => f(POINT)
+
+# FN-14: the alias depends on a parameter of the deferred lambda.
+const fn around<T>(args: ...Point) -> i64 {
+    if T is Shape {
+        return once(fn(row: Point) -> i64 {
+            let p = row
+            for name in p {
+                if name == "x" { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        })
+    }
+    return 0
+}
+
+instantiate around<i64>
+# expect-error(type, "key.unstable")
+instantiate around<Round>
+
+# FN-17: the accepting parameter supplies the omitted type.
+const fn contextual<T, const key: str>(args: ...Point) -> i64 {
+    if T is Shape {
+        return once(fn(row) -> i64 {
+            for name in row {
+                if name == key { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        })
+    }
+    return 0
+}
+
+instantiate contextual<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate contextual<Round, "x">
+
+# UNIT-10, GEN-17: types here is a user function.
+const fn types(p: Point) -> Point => p
+const fn ordinary<T, const key: str>(args: ...Point) -> i64 {
+    if T is Shape {
+        for name in types(POINT) {
+            if name == key { if T is Round { let s: set<T>? = null } }
+        }
+    }
+    return 0
+}
+
+instantiate ordinary<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate ordinary<Round, "x">
+
+# GEN-2, FN-17: a sibling argument fixes the callback's input.
+const fn apply<U>(item: U, f: const fn(U) -> i64) -> i64 => f(item)
+const fn inferred<T, const key: str>(args: ...Point) -> i64 {
+    if T is Shape {
+        let initial = POINT
+        return apply(initial, f: fn(row) -> i64 {
+            for field in row {
+                if field == key { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        })
+    }
+    return 0
+}
+
+instantiate inferred<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate inferred<Round, "x">
+
+# GEN-8, FN-17: the call itself can supply the callback input.
+const fn explicit<T, const key: str>(args: ...Point) -> i64 {
+    if T is Shape {
+        return apply<Point>(POINT, fn(row) -> i64 {
+            for field in row {
+                if field == key { if T is Round { let s: set<T>? = null } }
+            }
+            return 0
+        })
+    }
+    return 0
+}
+
+instantiate explicit<Round, "z">
+# expect-error(type, "key.unstable")
+instantiate explicit<Round, "x">

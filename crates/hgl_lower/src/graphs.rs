@@ -400,7 +400,7 @@ pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize>
         Node::Statement(Stmt::For { names, .. }) => declared.extend(names),
         Node::Statement(Stmt::Assign { local, .. }) => assigned.push(*local),
         Node::Statement(Stmt::AssignPlace { place, .. }) => {
-            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind {
+            if let Some(local) = place.place_root().local_read() {
                 assigned.push(local);
             }
         }

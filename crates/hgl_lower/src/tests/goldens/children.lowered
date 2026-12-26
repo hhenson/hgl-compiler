@@ -491,36 +491,7 @@
       return: i64 = child xs#0: list<i64, 2> by at [0] @0:731..737
           [0] index:
             Expr {
-              kind: Call {
-                callee: Candidate {
-                  operator: (0, 30),
-                  operator_generics: [],
-                  operator_type_packs: [],
-                  module: 0,
-                  declaration: 473,
-                  generics: [],
-                  type_packs: [],
-                  requirements: [],
-                  test_candidates: None,
-                },
-                arguments: [
-                  Argument {
-                    parameter: Some(0),
-                    pack: None,
-                    value: Expr {
-                      kind: Literal(Int(1)),
-                      ty: Scalar(I64),
-                      at: @0:735..736,
-                      category: Value,
-                      widened: false,
-                    },
-                  },
-                ],
-                form: Unary(Negate),
-                text: None,
-                braced: [],
-                lifted: false,
-              },
+              kind: Literal(Int(-1)),
               ty: Scalar(I64),
               at: @0:734..736,
               category: Value,
@@ -544,7 +515,7 @@
       %0: i64 = constant value [0]: i64 @0:838..844
           [0] value:
             Expr {
-              kind: Constant { module: 1, declaration: 11 },
+              kind: Literal(Int(-1)),
               ty: Scalar(I64),
               at: @0:838..844,
               category: Value,

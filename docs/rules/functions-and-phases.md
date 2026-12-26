@@ -70,6 +70,14 @@ hgraph: partial
 - Left: `atomic<V>?` is not written as a temporal value, constant or not, and a tuple's
   connection is not widened to a `T?` parameter (#2501).
 
+hgl-rust: partial
+
+- Within one graph, equal lifted scalar natives share the first call's output
+  before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
+  policy, endpoints in parameter order and scalar binding. The sign of zero
+  counts and all NaNs match.
+- Left: sharing for other node kinds and non-scalar configuration.
+
 ## FN-4
 
 analyser: partial
@@ -118,6 +126,12 @@ hgraph: partial
 - The node calls the instance that the call's own arguments select, also where a constant of the graph decides it, as the pattern of a `format` does (GEN-2, FMT-3, #745).
 - So does a helper with no result, as a `debug_print` of connections that no graph candidate takes (DBG-1, #1570).
 - Left: the forms the `lowering` entry reports.
+
+hgl-rust: partial
+
+- Supported scalar natives lift over active inputs, with at most one scalar
+  argument as configuration. Equal calls share a node (FN-3).
+- Left: lifted HGL bodies and inputs with fallbacks or delayed admission.
 
 ## FN-7
 
@@ -353,6 +367,7 @@ analyser: partial
 lowering: partial
 
 - Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
+- A whole `ref` parameter is sampled. An ordinary input and children of either kind are followed. Lowering lists each path once in first-use order, with the fixed list extent or the field and tuple path's type, and keeps each write's index or key (`hgl_lower::references::follow`, TIME-10).
 - Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a structural child, or through another keyed split. This includes a node that returns the child by reference (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
 - Computes the same for the inputs of a `capture`, the graph parameters that need both routes, and those a graph may return with their designation through any return, other than through a selection over a connection (`capture_references`, `graph_routes`, #2105).

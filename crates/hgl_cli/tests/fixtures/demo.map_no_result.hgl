@@ -1,6 +1,6 @@
 module demo.map_no_result
 
-# eval-run: compiler, 13 tests: how the hgraph target writes a map with no result (#3149)
+# eval-run: compiler, 16 tests: native map children and callback inputs (#3149, #3294)
 
 # A native `map` of a function that gives no result gives none (MAP-10,
 # hgl-compiler#3149). A child has nothing to look at, so each notes what it did
@@ -182,6 +182,55 @@ fn widened_at(items: list<i64>, other: i64, ask: bool) -> dict<str, str> {
 test a_nullable_parameter_splits_a_collection {
     assert eval widened(items: [{"a": 1}], others: [{"b": 2}], ask: [_, true]) == [_, {"a": "some none", "b": "none some"}]
     assert eval widened_at(items: [[1]], other: [2], ask: [_, true]) == [_, {"at 0": "some some"}]
+}
+
+# MAP-1, MAP-2, MAP-10, TYPE-14: the same atomic input can be split by key
+# or position. A second atomic input is optional and can be supplied whole.
+struct Quote { bid: i64 }
+fn note_quote(q: atomic<Quote>?) {
+    inject global_state
+    when valid(q) {
+        put(global_state, "log", added(get(global_state, "log"), "quote", format("{}", q.bid)))
+    }
+}
+fn quotes_by_key(items: dict<str, atomic<Quote>>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(note_quote, items)
+    return log_at(ask)
+}
+fn quotes_by_position(items: list<atomic<Quote>>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(note_quote, items)
+    return log_at(ask)
+}
+test an_omissible_atomic_parameter_splits_a_collection {
+    assert eval quotes_by_key(items: [{"a": Quote(bid: 4)}], ask: [_, true]) == [_, {"quote": "4"}]
+    assert eval quotes_by_position(items: [[Quote(bid: 7)]], ask: [_, true]) == [_, {"quote": "7"}]
+}
+fn bid_diff(q: atomic<Quote>?, reference: atomic<Quote>?) -> i64 {
+    when valid(q) {
+        return q.bid - (if valid(reference) { reference.bid } else { 0 })
+    }
+}
+fn differences(items: dict<str, atomic<Quote>>, reference: atomic<Quote>) -> dict<str, i64> =>
+    map(bid_diff, items, reference: reference)
+fn bids(items: dict<str, atomic<Quote>>) -> dict<str, i64> => map(bid_diff, items)
+test an_omissible_atomic_parameter_takes_a_whole_input {
+    assert eval differences(items: [{"a": Quote(bid: 4)}], reference: [Quote(bid: 2)]) == [{"a": 2}]
+    assert eval bids(items: [{"a": Quote(bid: 4)}]) == [{"a": 4}]
+}
+
+# MAP-2, TYPE-12, TYPE-14: a dictionary of atomic quotes is non-ordinary.
+# The split row and the whole reference both keep their dictionary schema.
+fn both_rows(row: dict<str, atomic<Quote>>?, reference: dict<str, atomic<Quote>>?) -> bool {
+    when valid(row) { return valid(reference) }
+}
+fn rows_ready(rows: dict<str, dict<str, atomic<Quote>>>, reference: dict<str, atomic<Quote>>) -> dict<str, bool> =>
+    map(both_rows, rows, reference: reference)
+test an_omissible_composite_parameter_binds_a_split_and_a_whole_input {
+    assert eval rows_ready(rows: [{"a": {"x": Quote(bid: 9)}}], reference: [{"x": Quote(bid: 5)}]) == [{"a": true}]
 }
 
 # ---- What a child is, and what is in it ------------------------------------------

@@ -535,19 +535,31 @@ hgraph: done
 
 ## IDX-1
 
-analyser: unscheduled
+analyser: partial
+
+- The written `getitem_` and constant-name `getattr_` calls use the same reads as brackets and dots on built-in collections and structs. The owner gives a literal its schema (GEN-19, #3120). Tested in `element_reads` and `value_code`.
+- Binding bracket and dot syntax to program candidates remains open (#1283).
 
 hgraph: unscheduled
 
 ## IDX-2
 
-analyser: unscheduled
+analyser: partial
 
-hgraph: unscheduled
+- Hook child reads keep their endpoint paths, guards and bindings. A result owns `value` and `error`, including after graph selection (TIME-9, ERR-3, #3120). Tested in `element_reads` and `value_code`.
+- Excluding every language property from candidate selection through wrappers still needs coverage, including nullable date properties (#2157).
+
+hgraph: partial
+
+- A hook evaluates nested selectors in written order, both at a read and when binding a child (EXPR-2, TIME-9, #3120). Tested in `emit/elements.rs`.
+- Collection entries of `out` and the remaining capability and property forms still need support.
 
 ## IDX-3
 
-analyser: unscheduled
+analyser: partial
+
+- Checks list indices, fixed bounds and constant tuple positions. The written container type supplies tuple element types, and a fixed list keeps its bounds when passed as an unsized list (EXPR-7, EXPR-8, #3120). Tested in `element_reads` and `negative_indices`.
+- List and tuple indexing still uses the language read directly. Binding the corresponding core candidates remains open (#1283).
 
 hgraph: unscheduled
 
@@ -574,7 +586,10 @@ hgraph: unscheduled
 
 ## IDX-6
 
-analyser: unscheduled
+analyser: partial
+
+- A written `getitem_` can select a program candidate for a struct. Built-in collections keep their own reads. Graph instances check the settled owner, key and result types (GEN-7, GEN-19, #3120). Tested in `element_reads` and `generic_instances`.
+- Candidate binding for bracket and dot syntax remains open (#1283), including selection between temporal and lifted value candidates.
 
 hgraph: partial
 
@@ -789,6 +804,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
+- A window lends its arrival even below the minimum. An exit alone has no delta.
+  Reader sampling and checked reads remain open.
 
 ## END-4
 
@@ -834,6 +851,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
+- Repeated writes to a window at one time retain the last arrival and displace
+  at most one value by count. Subscriber notification remains open.
 
 ## END-6
 
@@ -851,6 +870,8 @@ hgraph: done
 hgl-rust: partial
 
 - The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated reads remain open.
+- Window storage retains the time of the latest arrival or exit across silence.
+  Samples and reads of the pre-evaluation time of a window output remain open.
 
 ## END-7
 
@@ -920,6 +941,12 @@ hgraph: partial
 - Left: Reports a handler selecting on its own window result, a native
   call borrowing that result in its `when`, and unsupported window reads
   and operations.
+
+hgl-rust: partial
+
+- The ring retains arrivals in order, lends departures and tracks validity,
+  minimum span or count, last change and next exit. The caller requests exits.
+  Reader samples, wakes and checked reads remain open.
 
 ## END-10
 
@@ -1291,6 +1318,10 @@ runner: planned
 
 - `start` inclusive and `end` exclusive; what a null `start` and a null `end` mean in each mode.
 
+hgl-rust: partial
+
+- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end. Inheritance, computed bounds and real time remain unsupported.
+
 ## CRUN-3
 
 hgraph: done
@@ -1303,6 +1334,12 @@ hgraph: done
 runner: planned
 
 - Evaluation time constant in a cycle and later in each by a microsecond or more; the earliest start
+
+hgl-rust: partial
+
+- Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
+- Window exits use the microsecond step and exclude deadlines at or beyond
+  `forever`. Scheduling those exits remains open.
 
 ## CRUN-4
 
@@ -1325,6 +1362,10 @@ hgraph: done
 
 - The application and integration hosts use the real-time clock to wait for scheduled
   work and run due cycles.
+
+hgl-rust: partial
+
+- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. An absolute wall timer shares the socket wait on Linux and macOS. `Driver::RealTime` catches up one cycle a turn (#3578). No emitted real-time host yet.
 
 ## CRUN-6
 
@@ -1424,8 +1465,8 @@ lowering: partial
 
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
-- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`: the child reads the `T`, and its call widens it (TYPE-14, #1562).
-- Left: the forms the `hgraph` entry lists.
+- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape establishes that it is non-ordinary, including lists, dictionaries and tuples whose children establish that (TYPE-12, TYPE-14, #3294).
+- Left: shapes whose ordinariness depends on a named declaration, such as `dict<str, Box<atomic<Quote>>>?` (#2064), and the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -1553,6 +1594,12 @@ hgraph: partial
 
 - Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Growing-list tree, set and dictionary reduction await #370.
 
+hgl-rust: partial
+
+- The hand-wired engine reduces dictionary values. Its ordered fold can
+  take different member and accumulator types. Native lists, sets and
+  reduction emission remain open.
+
 ## RED-2
 
 hgraph: partial
@@ -1561,11 +1608,24 @@ hgraph: partial
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
 - Left: native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections (#370).
 
+hgl-rust: partial
+
+- Invalid positions drop out. A step starts fresh when both inputs
+  return. The tree distinguishes no members, a value, waiting for a whole
+  input and a callback without a result. Nullable callbacks and generated
+  whole-input checks remain open.
+
 ## RED-3
 
 hgraph: partial
 
 - A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2); the tree of a function that takes `V?` still rejects it. Native grouping awaits #370.
+
+hgl-rust: partial
+
+- The hand-wired tree groups by dictionary slot and combines values of
+  one type. Emitting the selected associative candidate and the fixed-list
+  fold remains open.
 
 ## RED-4
 
@@ -1576,6 +1636,12 @@ analyser: done
 hgraph: planned
 
 - #370.
+
+hgl-rust: partial
+
+- Dictionary wiring takes a tree callback whose associativity and
+  commutativity the caller supplies. Set support and emitting the
+  analyser's choice remain open.
 
 ## RED-5
 
@@ -1595,17 +1661,34 @@ hgraph: done
   designation in the step (EXPR-9, EXPR-15, #2614). A change of list length
   publishes the result again even if its value stays the same.
 
+hgl-rust: partial
+
+- The ordered fold uses dictionary keys as list positions. It waits for
+  the required seed and recomputes from the first changed position. Native
+  list storage and emission of the ordered candidate remain open.
+
 ## RED-6
 
 hgraph: partial
 
 - The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity. Native implementations await #370.
 
+hgl-rust: partial
+
+- The tree uses its supplied identity only when no valid member
+  remains. Emitting the identity from the selected call remains open.
+
 ## RED-7
 
 hgraph: planned
 
 - #367.
+
+hgl-rust: partial
+
+- The integer addition tests supply the laws and identity by hand.
+  Reading the operator declarations for emitted reductions, multiplication
+  and floating-point cases remain open.
 
 ## RED-8
 
@@ -2084,6 +2167,10 @@ hgraph: partial
 - The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
+
+hgl-rust: partial
+
+- By hand, `hgl_io::Loop` admits a bounded batch of completions to a root source in the next cycle, at the scheduled time when a wake is due (#3578). No channels or connector yet.
 
 ## CSVC-2
 

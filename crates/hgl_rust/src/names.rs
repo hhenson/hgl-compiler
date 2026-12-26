@@ -26,8 +26,28 @@ const KEYWORDS: &[&str] = &[
 /// test host, and its own. Those that only nodes use (slice R2.4) are here
 /// already, so that a program's names stay as they are.
 const WRITTEN: &[&str] = &[
-    "Cx", "Err", "FILE", "Failures", "Fault", "In", "NodeDesc", "None", "Ok", "Out", "Piece",
-    "Place", "Running", "Some", "Wire", "Wiring", "at", "failed", "stored", "test", "tests",
+    "Cx",
+    "Err",
+    "FILE",
+    "Failures",
+    "Fault",
+    "In",
+    "NodeDesc",
+    "None",
+    "Ok",
+    "Out",
+    "Piece",
+    "Place",
+    "Running",
+    "Some",
+    "TestResult",
+    "Wire",
+    "Wiring",
+    "at",
+    "failed",
+    "stored",
+    "test",
+    "tests",
     "wiring",
 ];
 

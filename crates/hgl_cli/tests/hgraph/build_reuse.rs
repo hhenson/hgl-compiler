@@ -73,6 +73,9 @@ impl NinjaTrace {
         publish_executable(
             &bin.join("ninja"),
             r#"#!/bin/sh
+if [ "$1" = -C ] && [ "$2" = "$HGL_TEST_BUILD_WORKSPACE" ] && [ "$3" = -t ] && [ "$4" = compdb ]; then
+    printf '%s\n' compdb >>"$HGL_TEST_BUILD_TRACE"
+fi
 if [ "$1" = -C ] && [ "$2" = "$HGL_TEST_BUILD_WORKSPACE" ] && [ "$3" != -t ]; then
     if [ -n "$HGL_TEST_BUILD_TERM" ]; then
         trap 'exec </dev/null; touch "$HGL_TEST_BUILD_TERM"; exit 130' TERM
@@ -126,9 +129,14 @@ exec "$HGL_TEST_REAL_NINJA" "$@"
     }
 
     fn calls(&self) -> usize {
+        self.calls_to("build")
+    }
+
+    fn calls_to(&self, operation: &str) -> usize {
         fs::read_to_string(&self.trace)
             .unwrap_or_default()
             .lines()
+            .filter(|line| *line == operation)
             .count()
     }
 }

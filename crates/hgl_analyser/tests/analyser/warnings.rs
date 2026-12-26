@@ -9,8 +9,8 @@ const NONE: [&str; 0] = [];
 
 /// Checks one file of module `m` against the marks on its lines.
 #[track_caller]
-fn lines(text: &str) {
-    marked(&[("m.hgl", &format!("module m\n{text}"))]);
+fn lines(text: &str) -> common::Checked {
+    marked(&[("m.hgl", &format!("module m\n{text}"))])
 }
 
 // ---- `warning.unknown` ----
@@ -88,6 +88,443 @@ test drops {
     1 + 1 #! warning/statement.no_effect ERR-10
     assert true
 }
+"#,
+    );
+}
+
+/// ERR-10, TYPE-18: a call inside `type(e)` never runs. A call beside
+/// the query still counts, and a query used as a value is not dropped.
+#[test]
+fn a_type_query_does_not_run_its_operand() {
+    lines(
+        r#"const fn seen(x: i64) -> i64 => x
+const fn check(x: i64) -> Type {
+    type(seen(x)) #! warning/statement.no_effect ERR-10
+    type(seen(x)) == type(x) #! warning/statement.no_effect ERR-10
+    (type(seen(x)), seen(x))
+    return type(seen(x))
+}
+"#,
+    );
+}
+
+/// ERR-10, FN-7, FN-17: an arrow drops its expression under the same
+/// conditions as a block, including when the parameter supplies the result.
+#[test]
+fn a_void_arrow_drops_its_expression() {
+    lines(
+        r#"const fn seen(x: i64) -> i64 => x
+const fn drop_named(x: i64) => x + 1 #! warning/statement.no_effect ERR-10
+const fn called(x: i64) => seen(x)
+@suppress_warning("statement.no_effect")
+const fn quiet(x: i64) => x + 1
+const fn run_void(f: const fn(i64)) { f(1) }
+const fn given() {
+    run_void(fn(x: i64) => x + 1) #! warning/statement.no_effect ERR-10
+    run_void(fn(x: i64) => { x + 1 }) #! warning/statement.no_effect ERR-10
+    run_void(fn(x: i64) => seen(x))
+}
+"#,
+    );
+}
+
+/// ERR-9, ERR-10, TYPE-18: a rejected query does not hide an earlier
+/// dropped statement. A valid dropped query warns just once, at the query.
+#[test]
+fn a_rejected_query_keeps_independent_statement_warnings() {
+    let checked = lines(
+        r#"const fn seen(x: i64) -> i64 => x
+const fn q() {
+    type({
+        1 + 1 #! warning/statement.no_effect ERR-10
+        seen(missing) #! name/name.unknown UNIT-10
+    })
+    type({ #! warning/statement.no_effect ERR-10
+        2 + 2
+        seen(0)
+    })
+}
+"#,
+    );
+    assert_eq!(checked.findings[0].primary, "1 + 1");
+}
+
+/// GEN-7, CTRL-6: the label requires both instances to be checked.
+/// Only the signal needs a body reread. TYPE-12 rejects at its call.
+#[track_caller]
+fn check_labelled_drop(expect: &str, body: &str, expression: &str) {
+    let source = format!(
+        r#"fn drop_one<const k: i64, T>(x: T, n: i64) -> i64{expect}
+{{
+    when {{
+        {body}
+        switch n {{
+            case k: return 1
+            default: return 0
+        }}
+    }}
+}}
+fn bad(t: signal, n: i64) -> i64 => drop_one<0>(t, n) #! type/type.not_ordinary TYPE-12
+"#
+    );
+    let rejected = lines(&source.replace(" #! warning/statement.no_effect ERR-10", ""));
+    assert_eq!(rejected.findings[0].primary, "drop_one<0>(t, n)");
+    // EXPR-5, ERR-9: the switch still forces an instance for an
+    // ill-typed call. Only a fitting call can validate its drops.
+    let wrong =
+        "fn wrong(v: i64) -> i64 => drop_one<0, i64>(v, true) #! type/type.mismatch EXPR-5\n";
+    let invalid = format!("{source}{wrong}");
+    lines(&invalid.replace(" #! warning/statement.no_effect ERR-10", ""));
+    let good = "fn good(v: i64, n: i64) -> i64 => drop_one<0, i64>(v, n)\n";
+    let mixed = format!("{source}{good}");
+    for both in [format!("{mixed}{wrong}"), format!("{invalid}{good}")] {
+        assert_eq!(lines(&both).findings[0].primary, expression);
+    }
+    let checked = lines(&mixed);
+    assert_eq!(checked.findings[0].primary, expression);
+    // TYPE-12: naming signal explicitly adds its own position error.
+    let explicit = mixed.replace("drop_one<0>", "drop_one<0, signal>").replace(
+        "type/type.not_ordinary TYPE-12",
+        "type/type.not_ordinary TYPE-12; type/signal.position TYPE-12",
+    );
+    lines(&explicit);
+}
+
+/// GEN-7, ERR-10: without a generic label the scalar call needs no
+/// instance. Only the signal enters the table and rejects (TYPE-12).
+#[track_caller]
+fn check_shared_drop(expect: &str, body: &str, expression: &str) {
+    let plain = format!(
+        r#"fn drop_one<T>(x: T, n: i64) -> i64{expect}
+{{
+    when {{
+        {body}
+        return n
+    }}
+}}
+fn bad(t: signal, n: i64) -> i64 => drop_one(t, n) #! type/type.not_ordinary TYPE-12
+"#
+    );
+    let rejected = plain.replace(" #! warning/statement.no_effect ERR-10", "");
+    lines(&rejected);
+    // ERR-9: a second, ill-typed call does not validate the dropped value.
+    lines(&format!(
+        "{rejected}fn wrong(v: i64) -> i64 => drop_one(v, true) #! type/type.mismatch EXPR-5\n"
+    ));
+    // EXPR-5: the mismatch labels the valid scalar call itself.
+    // Only the consumer rejects its result.
+    let consumer = lines(&format!(
+        "{plain}fn need(flag: bool) -> bool => flag\n\
+         fn use_it(v: i64, n: i64) -> bool => need(drop_one(v, n)) #! type/type.mismatch EXPR-5\n"
+    ));
+    assert_eq!(consumer.findings[0].primary, expression);
+    assert_eq!(consumer.findings[2].primary, "drop_one(v, n)");
+    // GEN-7, ERR-9: the error labels the outer call, which contains
+    // the entire successful call. Only the outer call rejects.
+    let nested = plain.replace(
+        "fn bad(t: signal, n: i64) -> i64 => drop_one(t, n)",
+        "fn both(t: signal, v: i64, n: i64) -> i64 => drop_one(t, drop_one(v, n))",
+    );
+    let checked = lines(&nested);
+    assert_eq!(checked.findings[0].primary, expression);
+    assert_eq!(checked.findings[1].primary, "drop_one(t, drop_one(v, n))");
+    // GEN-7: a call reached through a relay can reuse the body too.
+    lines(&format!(
+        "{plain}fn relay<T>(v: T, n: i64) -> i64 => drop_one(v, n)\n\
+         fn good(v: i64, n: i64) -> i64 => relay(v, n)\n"
+    ));
+    let checked = lines(&format!(
+        "{plain}fn good(v: i64, n: i64) -> i64 => drop_one(v, n)\n"
+    ));
+    assert_eq!(checked.findings[0].primary, expression);
+    assert_eq!(checked.findings[1].primary, "drop_one(t, n)");
+    let program = &checked.program;
+    let instances = program.instances();
+    let calls = instances.instances().iter().filter(|instance| {
+        let (module, index) = instance.key().declaration;
+        program.modules[module].declarations[index].name == "drop_one"
+    });
+    assert_eq!(calls.count(), 1);
+}
+
+/// GEN-7, CTRL-6, EXPR-5: the same scalar instance can be made by
+/// callers whose arguments fit and by callers whose arguments fail.
+#[test]
+fn a_reused_body_needs_a_fitting_call() {
+    check_hook(check_labelled_drop);
+}
+
+/// FN-20, GEN-7, EXPR-5: the same applies to a reread condition.
+#[test]
+fn a_reread_condition_needs_a_fitting_call() {
+    check_condition(check_labelled_drop);
+}
+
+/// ERR-9, ERR-10, EXPR-1: when an instance keeps the declaration body,
+/// it also keeps the written expression a hook drops, grouping included.
+#[test]
+fn a_reused_body_keeps_its_dropped_expressions() {
+    check_hook(check_shared_drop);
+}
+
+fn check_hook(check: fn(&str, &str, &str)) {
+    for value in ["(x)", "x"] {
+        check(
+            "",
+            &format!("{value} #! warning/statement.no_effect ERR-10"),
+            value,
+        );
+    }
+}
+
+/// FN-20, ERR-9, ERR-10: a condition reads its own statements even if
+/// the instance reuses the declaration body.
+#[test]
+fn an_instance_keeps_the_dropped_expressions_of_its_expectations() {
+    check_condition(check_shared_drop);
+}
+
+fn check_condition(check: fn(&str, &str, &str)) {
+    for value in ["(x)", "x"] {
+        let expect = format!(
+            r#"
+    expect {{
+        {value} #! warning/statement.no_effect ERR-10
+        true
+    }} raises "numeric.out_of_range""#
+        );
+        check(&expect, "", value);
+    }
+}
+
+/// FN-20, CTRL-16, GEN-7: only the instance checks the binding. UNIT-12
+/// still applies when an unrelated error rejects the condition (ERR-9).
+#[test]
+fn a_rejected_condition_keeps_its_known_binding_types() {
+    for initializer in [
+        "missing",
+        "{ #! warning/name.hides_declaration UNIT-12
+                let bad = missing
+                1
+            }",
+    ] {
+        lines(&format!(
+            r#"const fn helper(x: i64) -> i64 => x
+const fn selected<T>(x: T) -> i64
+    expect {{
+        if T is i64 {{
+            let helper = {initializer}
+        }}
+        true
+    }} raises "numeric.out_of_range"
+=> if T is i64 {{ 1 }} else {{ 0 }}
+const USED: i64 = selected(1) #! name/name.unknown UNIT-10
+"#
+        ));
+    }
+}
+
+/// GEN-7, EXPR-1, ERR-10: the successful pack drops the grouped
+/// expression even though the signal pack rejects its payload (TYPE-12).
+#[test]
+fn a_checked_pack_drops_the_grouped_expression() {
+    let checked = lines(
+        r#"fn grouped<...As>(items: ...As) {
+    when { (items[0]) } #! warning/statement.no_effect ERR-10
+}
+fn relay(tick: signal) { grouped(tick, 0) } #! type/type.not_ordinary TYPE-12
+fn relay_value(value: i64) { grouped(value, 0) }
+"#,
+    );
+    assert_eq!(checked.findings[0].primary, "(items[0])");
+}
+
+/// GEN-7, CTRL-16, ERR-10: the successful instance drops the whole
+/// conditional even though its checked body holds only the selected arm.
+#[test]
+fn a_checked_instance_drops_the_folded_conditional() {
+    let checked = lines(
+        r#"const fn drop_if<T>(x: T) => if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+const fn use_it() { drop_if(1) } #! name/name.unknown UNIT-10
+const fn use_text() { drop_if("ok") }
+"#,
+    );
+    assert_eq!(
+        checked.findings[0].primary,
+        "if T is i64 { missing } else { 0 }"
+    );
+}
+
+// CTRL-16, GEN-7: the i64 reading rejects the conditional. Only
+// another reading that drops a value can establish ERR-10.
+const FOLDED: &str = r#"const fn f<T>(x: T, n: i64) => if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+const fn bad() { f(1, 0) } #! name/name.unknown UNIT-10
+"#;
+
+const FITTING_CALL: &str = "const fn good() { f(\"ok\", 1) }\n";
+
+/// EXPR-5, ERR-9: an invalid call can select a value arm. Only a
+/// fitting caller can use that instance to establish the drop.
+#[track_caller]
+fn check_folded_call(argument: &str) {
+    let source = format!(
+        "{FOLDED}const fn wrong() {{ f(\"ok\", {argument}) }} #! type/type.mismatch EXPR-5\n"
+    );
+    lines(&source.replace(" #! warning/statement.no_effect ERR-10", ""));
+    lines(&format!("{source}{FITTING_CALL}"));
+}
+
+/// ERR-9, ERR-10: a selected value alone does not establish the drop.
+#[test]
+fn a_folded_drop_needs_a_fitting_call() {
+    check_folded_call("true");
+}
+
+/// UNIT-10, EXPR-5: the call includes the module alias even though
+/// the callee's name starts after it.
+#[test]
+fn a_qualified_call_with_bad_arguments_cannot_restore_a_drop() {
+    let library = format!("module lib\nexport {FOLDED}");
+    let wrong = r#"module m
+use lib as l
+const fn wrong() { l::f("ok", true) } #! type/type.mismatch EXPR-5
+"#;
+    marked(&[
+        (
+            "lib.hgl",
+            &library.replace(" #! warning/statement.no_effect ERR-10", ""),
+        ),
+        ("m.hgl", wrong),
+    ]);
+    marked(&[
+        ("lib.hgl", &library),
+        (
+            "m.hgl",
+            &format!("{wrong}{}", FITTING_CALL.replace("f(", "l::f(")),
+        ),
+    ]);
+}
+
+/// CTRL-10, EXPR-5: the tail supplies the argument, even when a
+/// recovery type on the enclosing block matches the parameter.
+#[test]
+fn a_block_argument_needs_a_fitting_tail() {
+    check_folded_call("{ true }");
+    check_folded_call("{ { true } }");
+    check_folded_call("if true { true } else { 1 }");
+}
+
+/// ERR-9, CTRL-10: an error in an earlier statement is independent
+/// of the value the block gives the call.
+#[test]
+fn a_block_argument_keeps_a_fitting_tail_after_an_error() {
+    lines(&format!(
+        r#"{FOLDED}const fn caller() {{ f("ok", {{
+    let invalid: i64 = true #! type/type.mismatch EXPR-5
+    1
+}}) }}
+"#
+    ));
+}
+
+/// ERR-9, EXPR-5: a rejected argument of the call in the tail does
+/// not change the type of the tail's own result.
+#[test]
+fn a_nested_argument_error_leaves_the_block_result_intact() {
+    lines(&format!(
+        r#"{FOLDED}const fn keep(n: i64) -> i64 => n
+const fn caller() {{ f("ok", {{ keep(true) }}) }} #! type/type.mismatch EXPR-5
+"#
+    ));
+}
+
+/// GEN-7, CTRL-16: a rejection discovered while reading a selected
+/// branch cannot erase a fitting root call to the same instance.
+#[test]
+fn a_late_rejection_keeps_an_earlier_fitting_caller() {
+    let relay = r#"const fn relay<U>(u: U) { if U is i64 { f("ok", true) } }
+const fn wrong() { relay(1) } #! type/type.mismatch EXPR-5
+"#;
+    lines(&format!("{FOLDED}{FITTING_CALL}{relay}"));
+    lines(&format!("{FOLDED}{relay}{FITTING_CALL}"));
+    lines(&format!("{FOLDED}{relay}").replace(" #! warning/statement.no_effect ERR-10", ""));
+}
+
+/// ERR-9, ERR-10, GEN-7: an error elsewhere in an instance leaves the
+/// conditional it checked and dropped intact (CTRL-16).
+#[test]
+fn a_later_error_does_not_discard_an_earlier_drop() {
+    let checked = lines(
+        r#"const fn f<T>(x: T) {
+    if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+    if T is str { let bad = absent }
+}
+const fn a() { f(1) } #! name/name.unknown UNIT-10
+const fn b() { f("ok") } #! name/name.unknown UNIT-10
+"#,
+    );
+    assert_eq!(
+        checked.findings[0].primary,
+        "if T is i64 { missing } else { 0 }"
+    );
+}
+
+/// FN-20, ERR-9, ERR-10: failure of a later statement discards the
+/// condition's typed body, but not the earlier value it dropped.
+#[test]
+fn a_rejected_condition_keeps_an_independent_drop() {
+    lines(
+        r#"const fn f<T>(x: T) -> i64
+    expect {
+        if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+        if T is str { let bad = absent }
+        true
+    } raises "numeric.out_of_range"
+=> if T is i64 { 1 } else { 0 }
+const A: i64 = f(1) #! name/name.unknown UNIT-10
+const B: i64 = f("ok") #! name/name.unknown UNIT-10
+"#,
+    );
+}
+
+/// CTRL-10, CTRL-16, ERR-9, ERR-10: the only successful reading
+/// ends in a declaration. It has no value to drop.
+#[test]
+fn a_folded_branch_without_a_value_does_not_restore_a_warning() {
+    lines(
+        r#"const fn drop_if<T>(x: T) => if T is i64 { missing } else { let n = 0 }
+const fn use_it() { drop_if(1) } #! name/name.unknown UNIT-10
+const fn use_text() { drop_if("ok") }
+"#,
+    );
+}
+
+/// ERR-9, ERR-10, GEN-7: the call reports the rejection of the arrow,
+/// but the original error site still belongs to the dropped expression.
+#[test]
+fn a_rejected_instance_arrow_does_not_also_warn() {
+    lines(
+        r#"const fn drop_if<T>(x: T) => if T is i64 { missing } else { 0 }
+const fn use_it() { drop_if(1) } #! name/name.unknown UNIT-10
+const fn drop_ok<T>(x: T) => if T is i64 { 1 } else { 0 } #! warning/statement.no_effect ERR-10
+"#,
+    );
+}
+
+/// TYPE-18, FN-7, FN-17, ERR-10: the type query uses the call's result,
+/// but its callback's own tail can still be a dropped statement.
+#[test]
+fn a_void_callback_in_a_query_drops_its_tail() {
+    lines(
+        r#"const fn invoke(f: const fn(i64)) -> i64 {
+    f(1)
+    return 0
+}
+const fn keep(f: const fn(i64) -> i64) -> i64 => f(1)
+const fn q() -> Type => type(invoke(fn(x) => x + 1)) #! warning/statement.no_effect ERR-10
+const fn used() -> Type => type(keep(fn(x) => x + 1))
+@suppress_warning("statement.no_effect")
+const fn quiet() -> Type => type(invoke(fn(x) => x + 1))
 "#,
     );
 }
@@ -409,6 +846,120 @@ const fn called(helper: const fn(i64) -> i64) -> i64 => helper(1) #! warning/nam
 const fn of_a_value(value: i64) -> i64 {
     let helper = value #! warning/name.hides_declaration UNIT-12
     return helper
+}
+"#,
+    );
+}
+
+/// ERR-9, UNIT-12, FN-17: a rejected initializer does not establish a
+/// value binding that hides the function. A different binding still can.
+#[test]
+fn a_rejected_binding_does_not_also_warn_that_it_hides_a_function() {
+    lines(
+        r#"const fn helper(x: i64) -> i64 => x
+const LIMIT: i64 = 1
+const fn named() {
+    let helper = helper #! type/function.value FN-17
+}
+const fn missing() {
+    let helper = unknown_symbol #! name/name.unknown UNIT-10
+    let LIMIT = unknown_limit #! name/name.unknown UNIT-10
+    let named = 1 #! warning/name.hides_declaration UNIT-12
+}
+"#,
+    );
+    // FN-17: the missing function.value on an unannotated anonymous
+    // initializer is #2445. Check only for the spurious UNIT-12 warning.
+    let literal = module(
+        "const fn helper(x: i64) -> i64 => x\nconst fn literal() { let helper = fn(y: i64) -> i64 => y }\n",
+    );
+    assert!(
+        !literal
+            .findings
+            .iter()
+            .any(|finding| finding.code == "warning/name.hides_declaration"),
+        "{}",
+        literal.report
+    );
+}
+
+/// UNIT-12, ERR-9: a separate error in a block need not prevent typing
+/// its result. Keep the known binding from a direct call (TYPE-18) and
+/// a selected generic branch (CTRL-16).
+#[test]
+fn a_known_binding_in_a_direct_call_or_instance_still_hides_a_function() {
+    lines(
+        r#"const fn helper(x: i64) -> i64 => x
+const fn direct() -> Type {
+    return type((fn(x: i64) -> i64 {
+        let helper = { #! warning/name.hides_declaration UNIT-12
+            let bad = missing #! name/name.unknown UNIT-10
+            x
+        }
+        return helper
+    })(1))
+}
+const fn selected<T>(x: T) -> i64 {
+    if T is i64 {
+        let helper = { #! warning/name.hides_declaration UNIT-12
+            let bad = missing
+            1
+        }
+        return helper
+    }
+    return 0
+}
+const USED: i64 = selected(1) #! name/name.unknown UNIT-10
+const fn rejected<T>(x: T) -> i64 {
+    if T is i64 {
+        let helper = missing
+    }
+    return 0
+}
+const ALSO_USED: i64 = rejected(1) #! name/name.unknown UNIT-10
+"#,
+    );
+}
+
+/// GEN-7, CTRL-16, TYPE-18, UNIT-12: the instance alone reads the direct
+/// call inside the query. Its local has a type despite the other error.
+#[test]
+fn a_direct_call_in_an_instance_query_keeps_its_binding_type() {
+    lines(
+        r#"const fn helper(x: i64) -> i64 => x
+const fn direct<T>(n: T) -> Type {
+    if T is i64 {
+        return type((fn(x: i64) -> i64 {
+            let helper = { #! warning/name.hides_declaration UNIT-12
+                let bad = missing
+                x
+            }
+            return helper
+        })(1))
+    }
+    return type(n)
+}
+const fn use_it() -> Type => direct(1) #! name/name.unknown UNIT-10
+"#,
+    );
+}
+
+/// ERR-9, UNIT-12, TYPE-18: keep a query's known binding type without
+/// treating the rejected binding alongside it as a value.
+#[test]
+fn a_query_keeps_known_local_types_for_hiding_warnings() {
+    lines(
+        r#"const LIMIT: i64 = 1
+const OTHER: i64 = 2
+const fn q() -> Type {
+    return type({
+        let LIMIT = { #! warning/name.hides_declaration UNIT-12
+            let bad = missing #! name/name.unknown UNIT-10
+            1
+        }
+        let OTHER = absent #! name/name.unknown UNIT-10
+        LIMIT
+    })
 }
 "#,
     );

@@ -30,7 +30,8 @@ and not the whole book each time.
 - The set of a dictionary's keys with `keys` ([SET-1][core-mapping]).
 - A dictionary of whole events, `dict<str, atomic<Fill>>`, each entry
   given whole to its child of `map` ([TYPE-9][types], [TYPE-16][types],
-  [MAP-2][core-mapping]).
+  [MAP-2][core-mapping]). Each child can also get the same whole reference
+  fill at an omissible input ([TYPE-14][types], [UNIT-8][units]).
 - A dictionary keyed by an enum, `dict<Side, i64>` ([TYPE-1][types]).
 - A loop form with two names over a dictionary, one reporting row for each
   entry ([EXPR-17][expressions], [CTRL-12][control]).
@@ -259,6 +260,31 @@ test the_last_fill_of_each_instrument_is_kept_whole {
 }
 ```
 
+To compare each instrument's last fill with a reference fill, split
+`last_fills(fill)` and pass `reference` whole to every child
+([MAP-2][core-mapping]). The callback's `?` permits omission. It reads
+each atomic fill once the input is valid ([TYPE-14][types]).
+
+```hgl
+fn quantity_difference(fill: atomic<Fill>?, reference: atomic<Fill>?) -> i64 {
+    when valid(fill) && valid(reference) { return fill.quantity - reference.quantity }
+}
+```
+
+```hgl
+export fn fill_differences(fill: atomic<Fill>, reference: atomic<Fill>) -> dict<str, i64> =>
+    map(quantity_difference, last_fills(fill), reference: reference)
+```
+
+```hgl
+test each_last_fill_uses_the_same_reference {
+    assert eval fill_differences(
+        fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50)],
+        reference: [Fill(instrument: "reference", quantity: 40)],
+    ) == [["AAPL": 60], ["AAPL": 60, "MSFT": 10]]
+}
+```
+
 A key need not be a scalar. `traded` keeps a total for each side of the
 market, its key an enum ([TYPE-1][types]); a struct or a tuple can be
 one too:
@@ -367,6 +393,18 @@ export fn closing_position(opening: i64, bought: i64, sold: i64) -> i64 {
 
 test buys_and_sales_reconcile_to_the_close {
     assert eval closing_position([100], [8], [3]) == [105]
+}
+```
+
+Divide a long position by its lot size to count whole lots. A change to
+zero fails the run even after it has published a count ([TST-10][tests]).
+
+```hgl
+fn whole_lots(quantity: i64, lot_size: i64) -> i64 => quantity // lot_size
+
+test lots_need_a_nonzero_size {
+    assert eval whole_lots([125, _, 200], [50]) == [2, _, 4]
+    assert raises("numeric.division_by_zero") { eval whole_lots([125], [50, 0]) }
 }
 ```
 
@@ -587,8 +625,10 @@ passed   executable  examples.positions::exposure_needs_a_position_and_a_price
 passed   executable  examples.positions::an_instrument_without_a_price_leaves_the_book
 passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
 passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kept_whole
+passed   executable  examples.positions::each_last_fill_uses_the_same_reference
 passed   executable  examples.positions::each_side_of_the_market_keeps_its_own_total
 passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
+passed   executable  examples.positions::lots_need_a_nonzero_size
 passed   executable  examples.positions::both_scenarios_start_at_the_same_balance
 passed   executable  examples.positions::configured_fees_are_charged_per_lot
 passed   executable  examples.positions::each_sale_leaves_one_lot_fewer
@@ -599,7 +639,7 @@ passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 passed   executable  examples.positions::a_feed_switch_keeps_an_uninterrupted_session
 rejection cases: 0 passed, 0 failed
-executable cases: 17 passed, 0 failed, 0 not run
+executable cases: 18 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
