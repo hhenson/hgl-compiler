@@ -247,3 +247,33 @@ fn query_replay_preserves_proofs_and_open_results() {
         include_str!("fixtures/is_tests.query_replay.hgl"),
     );
 }
+
+/// ERR-3/12, EXPR-34, TYPE-18: a query sees the facts on the path
+/// that reaches it through an earlier statement or an enclosing arm.
+#[test]
+fn branch_queries_follow_surviving_proofs() {
+    as_annotated(
+        "is_tests.path_proofs.hgl",
+        include_str!("fixtures/is_tests.path_proofs.hgl"),
+    );
+}
+
+/// TIME-1/4/5/6, CTRL-12, TYPE-9: a node's bindings and the values a
+/// hook reads supply the domains and items of deferred loops.
+#[test]
+fn hook_loops_use_node_bindings_and_held_items() {
+    as_annotated(
+        "is_tests.hook_loops.hgl",
+        include_str!("fixtures/is_tests.hook_loops.hgl"),
+    );
+}
+
+/// GEN-7e/8a, TYPE-18: a retained type can still change an operator's
+/// result, whether the request omitted it or supplied a hole.
+#[test]
+fn omitted_types_leave_operator_results_open() {
+    as_annotated(
+        "is_tests.open_results.hgl",
+        include_str!("fixtures/is_tests.open_results.hgl"),
+    );
+}

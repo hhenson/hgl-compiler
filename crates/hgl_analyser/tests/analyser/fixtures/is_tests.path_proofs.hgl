@@ -1,0 +1,142 @@
+module is_tests.path_proofs
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+
+# ERR-12: only the later alias is on the surviving path.
+const fn survives<T>(x: str?, args: ...Point) -> i64 {
+    let before = x
+    if x == null { return 0 }
+    let after = x
+    for name, value in POINT {
+        if type(before) != type("") && type(after) == type("") {
+            if T is Shape { let s: set<T>? = null }
+        }
+    }
+    return 0
+}
+
+instantiate survives<i64>
+# expect-error(type, "key.unstable")
+instantiate survives<Round>
+
+# ERR-12: a path that rejoins proves nothing here.
+const fn rejoins<T>(x: str?, args: ...Point) -> i64 {
+    if x == null { let n = 0 }
+    for name in POINT {
+        if type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate rejoins<Round>
+
+# CTRL-12: the body sees the true side of the loop guard.
+const fn during<T>(x: str?, args: ...Point) -> i64 {
+    while x != null {
+        let y = x
+        for name in POINT {
+            if type(y) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+        return 0
+    }
+    return 0
+}
+
+instantiate during<i64>
+# expect-error(type, "key.unstable")
+instantiate during<Round>
+
+# CTRL-6, ERR-3: the case selects the proof, even when it comes second.
+const fn labelled<T>(x: str?, args: ...Point) -> i64 {
+    switch x != null {
+        case false: { return 0 }
+        case true: {
+            let y = x
+            for name in POINT {
+                if type(y) == type("") { if T is Shape { let s: set<T>? = null } }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate labelled<i64>
+# expect-error(type, "key.unstable")
+instantiate labelled<Round>
+
+# CTRL-6: default sees the side the label leaves out.
+const fn otherwise<T>(x: str?, args: ...Point) -> i64 {
+    switch x == null {
+        case true: { return 0 }
+        default: {
+            for name in POINT {
+                if type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+            }
+        }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate otherwise<Round>
+
+# EXPR-34: a successful struct test also proves presence.
+const fn refined<T>(x: Shape?, args: ...Point) -> i64 {
+    if x is Round {
+        let y = x
+        for name in POINT {
+            if type(y) == type(Round(name: "r", radius: 1.0)) {
+                if T is Shape { let s: set<T>? = null }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate refined<i64>
+# expect-error(type, "key.unstable")
+instantiate refined<Round>
+
+# EXPR-34, ERR-12: the false arm does not prove a matching struct.
+const fn missed<T>(x: Shape?, args: ...Point) -> i64 {
+    if x is Round {
+        return 0
+    } else {
+        for name in POINT {
+            if type(x) == type(Round(name: "r", radius: 1.0)) {
+                if T is Shape { let s: set<T>? = null }
+            }
+        }
+    }
+    return 0
+}
+
+instantiate missed<Round>
+
+# CTRL-10, ERR-12: a terminating arm in an initializer also controls
+# the path to the query, even when the local itself is never read.
+const fn through_value<T>(x: str?, args: ...Point) -> i64 {
+    let n = if x != null { 1 } else { return 0 }
+    for name in POINT {
+        if type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate through_value<Round>
+
+# ERR-12: leaving a while proves the false side of its guard.
+const fn on_exit<T>(x: str?, args: ...Point) -> i64 {
+    while x == null { return 0 }
+    for name in POINT {
+        if type(x) == type("") { if T is Shape { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+# expect-error(type, "key.unstable")
+instantiate on_exit<Round>

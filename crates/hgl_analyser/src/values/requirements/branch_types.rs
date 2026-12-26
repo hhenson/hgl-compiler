@@ -14,19 +14,24 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
-use crate::body::terms::{IterationKind, Predicate};
+use crate::body::terms::{
+    Head, Hook as BodyHook, IterationKind, Match, Operand, Policy, Predicate, Primitive,
+};
 use crate::body::walk::Edge;
 use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
-use crate::hir::{Local, PackInput, PackKey, TypePackArgument};
+use crate::hir::{Hook, Local, PackInput, PackKey, TypePackArgument};
 use crate::program::{Binding, LocalKind, Program};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::whole;
 use crate::values::held::held_type;
-use crate::values::operands::{ungrouped, written_null};
+use crate::values::modes::{Initializer, Modes};
+use crate::values::operands::ungrouped;
 use crate::values::pack_entries::{pack_key_argument, pack_operand};
 use crate::values::tables::{BranchTypes, Tables};
-use crate::values::{Env, PackInputs, SourceUse, Typer, candidates, instance_types, sizes, tables};
+use crate::values::{
+    BOOL, Env, Fact, PackInputs, SourceUse, Typer, candidates, instance_types, sizes, tables,
+};
 
 use super::instances::{Made, MakingCall, MakingPath, applied_in};
 
@@ -140,7 +145,20 @@ pub(in crate::values) fn branches_left_out(
         [(_, pack)] if matches!(pack.types.as_slice(), [] | [Type::Unknown]) => &none,
         _ => packs,
     };
-    InstanceBranches::of(program, callee, map, packs).left_out
+    // GEN-8a, GEN-7e: after defaults and requires, an omitted type
+    // has the same status as a hole. In particular it cannot select
+    // an operator's generic fallback just because it still has a name.
+    let unknown = Argument::Type(Type::Unknown);
+    let mut given = map.to_vec();
+    if let Some(Detail::Callable(signature)) = program.modules[callee.0].details.get(callee.1) {
+        for parameter in &signature.generics {
+            if parameter.kind == GenericKind::Type && !map.iter().any(|(at, _)| *at == parameter.at)
+            {
+                given.push((parameter.at, &unknown));
+            }
+        }
+    }
+    InstanceBranches::of(program, callee, &given, packs).left_out
 }
 
 /// Loop bindings in one pass, outermost first, each with where the
@@ -528,10 +546,10 @@ impl BranchReader<'_> {
         let mut silent = Diagnostics::new();
         let mut typer = Typer::from_env(env, &selecting, &mut silent);
         let mark = typer.mark();
-        if let Some(node) = scope {
-            self.scope(&mut typer, node, &given, pass);
-        }
-        let result = read(&mut typer, &given);
+        let hook = scope.and_then(|node| self.scope(&mut typer, node, &given, pass));
+        // TIME-1: loop_bindings reads a hook's held items. A nested
+        // TYPE-18 operand still clears the hook while reading its type.
+        let result = typer.with_position(Modes::HOOK, hook, |typer| read(typer, &given));
         typer.take_back(mark, false);
         result
     }
@@ -689,15 +707,15 @@ impl BranchReader<'_> {
         found.next().is_none().then_some(first)
     }
 
-    /// Restore the bindings needed by a deferred loop domain or a cold
-    /// guard. Replay only the initializers it references, in lexical order.
+    /// Restore the bindings and facts for a deferred domain or cold guard.
+    /// Return the hook where the domain supplies its items (TIME-1).
     fn scope(
         &self,
         typer: &mut Typer<'_>,
         node: &SourceUse,
         given: &[(Location, &Argument)],
         pass: &Pass,
-    ) {
+    ) -> Option<Hook> {
         let program = self.env.program;
         // FN-19: parameter_pack uses the local index as a signature slot.
         // Install every parameter before declaring any pass bindings.
@@ -724,18 +742,24 @@ impl BranchReader<'_> {
                 else {
                     continue;
                 };
-                if *kind == LocalKind::GenericParameter || typer.flow.declared().contains_key(at) {
+                if *kind == LocalKind::GenericParameter {
+                    continue;
+                }
+                // A parameter or iteration binding can need a proof too.
+                needed.insert(*at);
+                if typer.flow.declared().contains_key(at) {
                     continue;
                 }
                 // GEN-7e: a unique inferred local may still hold the
                 // declaration's provisional result. Replay its binding.
-                if matches!(
+                if !matches!(
                     kind,
-                    LocalKind::Let | LocalKind::Var | LocalKind::State | LocalKind::Cache
-                ) {
-                    needed.insert(*at);
-                } else if *kind != LocalKind::Iteration
-                    && let Some(local) = self.recorded(*at)
+                    LocalKind::Let
+                        | LocalKind::Var
+                        | LocalKind::State
+                        | LocalKind::Cache
+                        | LocalKind::Iteration
+                ) && let Some(local) = self.recorded(*at)
                     && let Ok(ty) = self.packs.project(&local.ty, given)
                 {
                     typer.declare(&local.name, *at, *kind, ty, true);
@@ -743,17 +767,29 @@ impl BranchReader<'_> {
             }
         };
         references(node.used, &mut needed);
-        // Follow the lexical path backwards for dependencies. Replay it
-        // forwards so a proof or pass never refines an earlier initializer.
-        enum Replay {
-            Local(SourceUse),
-            Guard(SourceUse, bool),
-            Loop(SourceUse),
+        let (path, hook) = self.path(node, needed, references);
+        for step in path.into_iter().rev() {
+            step.restore(typer, pass);
         }
+        hook
+    }
+
+    /// Follow the lexical path backwards for dependencies. Playing it
+    /// forwards keeps a proof or pass from refining an earlier initializer.
+    fn path(
+        &self,
+        node: &SourceUse,
+        mut needed: HashSet<Location>,
+        mut references: impl FnMut(Use, &mut HashSet<Location>),
+    ) -> (Vec<Replay>, Option<Hook>) {
         let mut replay = Vec::new();
+        let mut hook = None;
         for (parent, edge) in std::iter::successors(node.parent_edge(), |(p, _)| p.parent_edge()) {
-            match (parent.term(), edge) {
-                (Term::Region { steps, .. }, Edge::Step(_) | Edge::Tail) => {
+            match edge {
+                Edge::Step(_) | Edge::Tail => {
+                    let Term::Region { steps, .. } = parent.term() else {
+                        continue;
+                    };
                     let end = if let Edge::Step(i) = edge {
                         i
                     } else {
@@ -763,46 +799,200 @@ impl BranchReader<'_> {
                         if needed.is_empty() {
                             break;
                         }
-                        let Term::Bind { binder } = body.term(step.term) else {
-                            continue;
-                        };
-                        let Some(name) = &binder.name else { continue };
-                        if needed.remove(&Location::new(self.env.file, name.span)) {
-                            if let Some(value) = binder.default {
-                                references(value, &mut needed);
-                            }
-                            replay.push(Replay::Local(node.to(step)));
+                        if let Some(read) = self.earlier(node.to(step), &mut needed) {
+                            references(step, &mut needed);
+                            replay.push(read);
                         }
                     }
                 }
-                (_, Edge::ArmBody(index)) => {
-                    if let Some(guard) = parent.guard()
-                        && guard.operations().any(|part| written_null(&part))
-                    {
+                Edge::ArmBody(index) => {
+                    if let Some(guard) = parent.guard() {
                         references(guard.used, &mut needed);
                         replay.push(Replay::Guard(guard, index == 0));
+                    } else if let Term::Select {
+                        subject: Some(subject),
+                        ..
+                    } = parent.term()
+                    {
+                        references(*subject, &mut needed);
+                        replay.push(Replay::Case(parent, index));
                     }
                 }
-                (Term::Iterate { .. }, Edge::Body) => replay.push(Replay::Loop(parent)),
+                Edge::Body => match parent.term() {
+                    Term::Iterate {
+                        kind: IterationKind::While,
+                        ..
+                    } => {
+                        if let Some(guard) = parent.iteration_domain() {
+                            references(guard.used, &mut needed);
+                            replay.push(Replay::Guard(guard, true));
+                        }
+                    }
+                    Term::Iterate { .. } => replay.push(Replay::Loop(parent)),
+                    _ => {}
+                },
+                Edge::Input(_) => {
+                    let Term::Apply {
+                        head: Head::Primitive(Primitive::Hook(kind)),
+                        ..
+                    } = parent.term()
+                    else {
+                        continue;
+                    };
+                    hook = Some(match kind {
+                        BodyHook::Start => Hook::Start,
+                        BodyHook::When => Hook::When,
+                        BodyHook::Stop => Hook::Stop,
+                    });
+                    if let Some(guard) = parent.operand(Operand::Guard) {
+                        references(guard.used, &mut needed);
+                        replay.push(Replay::Guard(guard, true));
+                    }
+                }
                 _ => {}
             }
         }
-        for step in replay.into_iter().rev() {
-            match step {
-                Replay::Local(local) => {
-                    // FN-19: a let can alias a pack, including through another alias.
-                    typer.in_type_query(|typer| typer.append_statement(&local, &mut Vec::new()));
-                }
-                Replay::Guard(guard, holds) => {
-                    // ERR-12: the cold operand sees the facts of this arm.
-                    let condition = typer.in_type_query(|typer| typer.condition(&guard));
-                    let (yes, no) = typer.null_tests(&condition);
-                    typer.flow.prove(if holds { yes } else { no });
-                }
-                Replay::Loop(node) => enter_pass(typer, &node, pass),
-            }
+        (replay, hook)
+    }
+
+    /// ERR-12: a preceding statement can matter for its binding or for
+    /// what the paths through it prove. An unused initializer can return too.
+    fn earlier(&self, step: SourceUse, needed: &mut HashSet<Location>) -> Option<Replay> {
+        if let Term::Bind { binder } = step.term()
+            && let Some(name) = &binder.name
+            && needed.remove(&Location::new(self.env.file, name.span))
+        {
+            return Some(Replay::Local(step));
+        }
+        // An ordinary loop or another hook cannot establish a fact here.
+        match step.term() {
+            Term::Bind { .. }
+            | Term::Region { .. }
+            | Term::Select { .. }
+            | Term::Iterate {
+                kind: IterationKind::While,
+                ..
+            } => {}
+            _ => return None,
+        }
+        let body = step.body();
+        let reads_needed = walk::references(body, step.used).any(|reference| {
+            matches!(self.env.program.binding_of(step.owner, reference),
+                Some(Binding::Local { at, .. }) if needed.contains(at))
+        });
+        if reads_needed
+            && step.operations().any(|part| {
+                matches!(
+                    part.term(),
+                    Term::Select { .. }
+                        | Term::Iterate {
+                            kind: IterationKind::While,
+                            ..
+                        }
+                )
+            })
+        {
+            Some(Replay::Preceding(step))
+        } else {
+            None
         }
     }
+}
+
+/// The parts of the lexical path that supply a binding or a proof.
+enum Replay {
+    Local(SourceUse),
+    Preceding(SourceUse),
+    Guard(SourceUse, bool),
+    Case(SourceUse, usize),
+    Loop(SourceUse),
+}
+
+impl Replay {
+    fn restore(self, typer: &mut Typer<'_>, pass: &Pass) {
+        match self {
+            Self::Local(local) => {
+                // TIME-5/6: node declarations use the initializer position
+                // and do not go through ordinary statement dispatch.
+                let Term::Bind { binder } = local.term() else {
+                    return;
+                };
+                let initializer = match binder.policy {
+                    Policy::State => Some(Initializer::State),
+                    Policy::Cache => Some(Initializer::Cache),
+                    _ => None,
+                };
+                if initializer.is_some() {
+                    typer.with_position(Modes::INITIALIZER, initializer, |typer| {
+                        typer.local(&local)
+                    });
+                } else {
+                    // FN-19: a let can alias a pack through another alias.
+                    typer.in_type_query(|typer| typer.append_statement(&local, &mut Vec::new()));
+                }
+            }
+            Self::Preceding(statement) => {
+                // ERR-12, EXPR-34: let normal flow join the surviving
+                // paths. Only facts about enclosing locals escape this read.
+                let mark = typer.mark();
+                let frame = typer.flow.present().len();
+                let locals = typer.flow.locals().len();
+                typer.in_type_query(|typer| typer.statement(&statement));
+                let facts = typer.flow.proved_since(frame);
+                typer.take_back(mark, false);
+                typer.flow.prove(facts.into_iter().filter(
+                    |fact| matches!(fact, Fact::Present(id) | Fact::Struct(id, _) if *id < locals),
+                ));
+            }
+            Self::Guard(guard, holds) => {
+                let mark = typer.mark();
+                let condition = typer.in_type_query(|typer| typer.condition(&guard));
+                let (yes, no) = typer.null_tests(&condition);
+                typer.take_back(mark, false);
+                typer.flow.prove(if holds { yes } else { no });
+            }
+            Self::Case(node, index) => {
+                if let Some((guard, holds)) = case_guard(typer, &node, index) {
+                    Self::Guard(guard, holds).restore(typer, pass);
+                }
+            }
+            Self::Loop(node) => enter_pass(typer, &node, pass),
+        }
+    }
+}
+
+/// CTRL-6, ERR-3: a Boolean case proves the corresponding side of the
+/// selector. A default can prove only the one side the labels leave out.
+fn case_guard(typer: &Typer<'_>, node: &SourceUse, index: usize) -> Option<(SourceUse, bool)> {
+    let Term::Select {
+        subject: Some(subject),
+        arms,
+    } = node.term()
+    else {
+        return None;
+    };
+    let label = |used| match typer.source_constant(&node.child(used)?, Some(&BOOL)) {
+        Ok(ConstantValue::Bool(value)) => Some(value),
+        _ => None,
+    };
+    let holds = match arms.get(index)?.test {
+        Match::Label(used) => label(used)?,
+        Match::Default => {
+            let mut remaining = None;
+            for arm in arms {
+                if let Match::Label(used) = arm.test {
+                    let side = !label(used)?;
+                    if remaining.is_some_and(|prior| prior != side) {
+                        return None;
+                    }
+                    remaining = Some(side);
+                }
+            }
+            remaining?
+        }
+        _ => return None,
+    };
+    Some((node.child(*subject)?, holds))
 }
 
 /// CTRL-16, GEN-17: restore both the lexical names and the active
