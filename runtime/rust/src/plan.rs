@@ -42,8 +42,8 @@ pub struct Plan {
     /// The nodes whose value owns memory, by their place in memory. A frame
     /// that is a copy of another has these alone made anew.
     pub(crate) owners: Box<[u32]>,
-    /// The nodes with a `start`, and those that are called as the graph ends: they have a
-    /// `stop`, or may tell of wakes that were dropped. By `seq`, rising.
+    /// The nodes with a `start`, and those called as the graph ends for a
+    /// `stop`, its designation stamp or dropped wakes. By `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
     /// The nodes that are due when an instance starts, by `seq`, rising.
@@ -133,8 +133,33 @@ impl<P: Piece> Record<P> {
     }
 }
 
+/// Only a followed reference needs links to its resolver (END-6).
+pub(crate) struct Followed<P: Piece> {
+    /// The piece that requests an endpoint.
+    pub(crate) record: Record<P>,
+    /// The designation and the stamp prepared for the stop hook.
+    pub(crate) resolution: (Link<P::Out>, Link<()>),
+}
+
+impl<P: Piece> Called for Followed<P> {
+    fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
+        self.record.perform(readers, job, Some(self.resolution))
+    }
+}
+
 impl<P: Piece> Called for Record<P> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
+        self.perform(readers, job, None)
+    }
+}
+
+impl<P: Piece> Record<P> {
+    fn perform<'p>(
+        &'p self,
+        readers: &'p [u32],
+        job: Job<'_, '_>,
+        resolution: Option<(Link<P::Out>, Link<()>)>,
+    ) -> Flow<'p> {
         let Record { at, links, consts } = self;
         let (mut changed, mut phase) = (false, Phase::Run);
         let done = match job {
@@ -172,8 +197,9 @@ impl<P: Piece> Called for Record<P> {
                 done
             }
             Job::Run(frame, cx) => {
-                // All that the node reads lies below it, and only its own
-                // struct is exclusive.
+                // END-6, TIME-10. The resolver runs later. Read its previous
+                // stamp before splitting the frame for this evaluation.
+                let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
@@ -197,6 +223,9 @@ impl<P: Piece> Called for Record<P> {
                     }
                 }
                 let mut out = Out::new(out, cx.now());
+                if let Some(stamp) = resolved {
+                    out.last = stamp;
+                }
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
                 if changed {
@@ -207,6 +236,8 @@ impl<P: Piece> Called for Record<P> {
             }
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
+                // ERR-5, END-6. The resolver prepared this stamp before the hook.
+                let resolved = resolution.map(|(_, stop)| frame.read().output(stop).stamp());
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 if let Some(timer) = own.timer() {
@@ -215,6 +246,10 @@ impl<P: Piece> Called for Record<P> {
                 if let Some(activity) = own.activity() {
                     activity.stops();
                 }
+                // END-6, TIME-10. Show the final designation time to the hook.
+                // The request is exclusively borrowed until its stamp is restored,
+                // including when the hook panics.
+                let request = resolved.map(|stamp| out.replace_stamp(stamp));
                 let stopped = caught(|| {
                     if !P::STOPS {
                         return Ok(());
@@ -222,6 +257,9 @@ impl<P: Piece> Called for Record<P> {
                     let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
                     own.stop(consts, inputs, In::new(out, cx.now()), cx)
                 });
+                if let Some(stamp) = request {
+                    out.replace_stamp(stamp);
+                }
                 // Also where that failed or panicked. What the log does then does not
                 // hide it: the first failure is the one to report.
                 let drops = own.timer().and_then(Timer::drops);
@@ -286,6 +324,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
     let mut used = used(&graph, ends);
+    kinds.connect_resolvers(&graph, &used);
     let ports = outer.as_ref().map_or(&[][..], |outer| &outer.ports);
     // They have readers and nothing else.
     for port in ports {
@@ -312,6 +351,13 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         }
         if hooks.stops {
             stops.push(seq);
+            // ERR-5, TIME-10. Stops run in reverse rank order, so a live
+            // resolver can prepare the producer's final designation first.
+            if let Some(resolver) = graph.resolver(node)
+                && used[resolver as usize]
+            {
+                stops.push(seqs[resolver as usize]);
+            }
         }
     }
 

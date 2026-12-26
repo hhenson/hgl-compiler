@@ -1,0 +1,168 @@
+//! TST-16: the C++ and refusals for trace bindings, including the
+//! statements the value writer transforms before emitting them.
+
+use super::{analysed, module};
+use hgl_hgraph::{CALLABLE_LIMITS, RETURNING_PASSES, runtime, transpile_for};
+
+fn source(test: &str) -> String {
+    format!("module m\nfn pass(x: i64) -> i64 => x\n{test}\n")
+}
+
+fn written(test: &str) -> String {
+    module(&source(test))
+}
+
+/// CTRL-12, TYPE-18, TST-4, TST-16: both the replay and the expected
+/// cells, as well as the trace bindings, belong to the current field.
+#[test]
+fn field_passes_use_their_own_traces() {
+    let cpp = written(
+        "struct Pair {
+    a: i64
+    b: i64
+}
+test fields {
+    let pair = Pair(a: 1, b: 2)
+    for name, val in pair {
+        let seen = eval pass([val])
+        let copy = seen
+        assert copy == [val]
+    }
+}",
+    );
+    let (_, fields) = cpp.split_once("void fields_hgl()").unwrap();
+    let (first, second) = fields.split_once("name_hgl_l6_").unwrap();
+    for (pass, value, seen, copy) in [(first, 3, 4, 5), (second, 7, 8, 9)] {
+        assert_eq!(
+            pass.matches(&format!("{{val_hgl_l{value}_}}")).count(),
+            2,
+            "{pass}"
+        );
+        assert!(
+            pass.contains(&format!("const auto seen_hgl_l{seen}_ = ")),
+            "{pass}"
+        );
+        assert!(
+            pass.contains(&format!("copy_hgl_l{copy}_ = seen_hgl_l{seen}_;")),
+            "{pass}"
+        );
+        assert!(pass.contains(&format!(" = copy_hgl_l{copy}_;")), "{pass}");
+    }
+}
+
+/// UNIT-12, TST-3: only storage precedes the switch. Its case
+/// evaluates the trace exactly once, after the argument is bound.
+#[test]
+fn hoisted_trace_runs_only_in_its_case() {
+    let cpp = written(
+        "test switched {
+    switch true {
+        default:
+            let n = 1
+            let seen = eval pass([n])
+            let saved = seen
+    }
+    assert saved == seen
+}",
+    );
+    let (before, case) = cpp.split_once("n_hgl = 1;").unwrap();
+    assert!(
+        before.contains("Recording<::hgraph::Int> seen_hgl{};"),
+        "{before}"
+    );
+    assert!(
+        before.contains("Recording<::hgraph::Int> saved_hgl{};"),
+        "{before}"
+    );
+    assert!(case.contains("saved_hgl = seen_hgl;"), "{case}");
+    assert_eq!(cpp.matches("::testing::evaluate<").count(), 1);
+    assert!(
+        case.contains("seen_hgl = ::hglrt::testing::evaluate<"),
+        "{case}"
+    );
+    assert!(case.contains("::testing::expect_same("));
+}
+
+/// TST-14, TST-16: inspect raw diagnostics, including repeated reports
+/// of the same unsupported type at different places.
+#[track_caller]
+fn refused_once(test: &str, initializer: &str) {
+    let (sources, program, mut diagnostics) = analysed(&[("m.hgl", &source(test))]);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let mut reports = hgl_diagnostics::Diagnostics::new();
+    let output = transpile_for(&lowered, &runtime::provides, None, &mut reports);
+    let blocked = output.tests[0]
+        .blocked
+        .as_ref()
+        .expect("the test is blocked");
+    let at = blocked.primary;
+    let file = sources.file(at.file);
+    assert_eq!(file.slice(at.span), initializer, "{reports:?}");
+    // The target can also refuse the window in maker's declaration.
+    let start = file.text().find("test ").unwrap();
+    let in_test: Vec<_> = reports
+        .as_slice()
+        .iter()
+        .filter(|d| d.primary.file == at.file && d.primary.span.start as usize >= start)
+        .collect();
+    assert_eq!(in_test, [blocked], "{reports:?}");
+}
+
+const CONDITIONAL: &str = "if true { eval pass([1]) } else { eval pass([2]) }";
+
+/// UNIT-12, TST-14: neither the hoisted trace nor its alias adds a refusal.
+#[test]
+fn hoisted_traces_are_refused_once_at_the_origin() {
+    for initializer in ["eval maker([1])", CONDITIONAL] {
+        refused_once(
+            &format!(
+                "fn maker(x: i64) -> rolling_window<i64?, 3> {{ when {{ return x }} }}
+test switched {{
+    switch true {{
+        default:
+            let seen = {initializer}
+            let saved = seen
+    }}
+    assert saved == seen
+}}"
+            ),
+            initializer,
+        );
+    }
+}
+
+/// TST-14, TST-16: an inferred binding outside a switch leaves the
+/// refusal at the conditional and adds none at the local's name.
+#[test]
+fn conditional_trace_is_refused_once_at_the_origin() {
+    refused_once(
+        &format!(
+            "test plain {{
+    let seen = {CONDITIONAL}
+    assert seen == [1]
+}}"
+        ),
+        CONDITIONAL,
+    );
+}
+
+/// CTRL-10, TST-4, TST-16: a block with just a tail preserves the
+/// trace binding and the harness's first-mismatch report.
+#[test]
+fn empty_blocks_preserve_trace_bindings_and_comparisons() {
+    let cpp = written(
+        "test wrapped {
+    let seen = { eval pass([1]) }
+    let saved = { seen }
+    assert { saved } == eval pass([1])
+}",
+    );
+    assert!(cpp.contains("const auto saved_hgl = seen_hgl;"));
+    assert!(cpp.contains("::testing::expect_same("));
+}
