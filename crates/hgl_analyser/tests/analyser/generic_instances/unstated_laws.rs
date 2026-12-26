@@ -281,6 +281,14 @@ fn a_default_that_reads_an_unstated_law_settles_nothing_of_it() {
     let law = "const law: bool = associative(op)";
     let rest = "op: const fn(i64, i64) -> i64";
     for (generics, result, value, placed, names) in [
+        // GEN-8d: the place can settle m but k still needs the law (#3187).
+        (
+            format!("const m: bool, {law}, const k: bool = if m {{ law }} else {{ !law }}"),
+            "Box<m>",
+            "Box<m>(x: 1)",
+            "Box<true>(x: 1)",
+            "`law`, `k`",
+        ),
         // The place waits, and does not name the law.
         (
             format!("K, {law}, const k: bool = !law"),
@@ -332,4 +340,59 @@ fn a_default_that_reads_an_unstated_law_settles_nothing_of_it() {
             );
         }
     }
+}
+
+/// GEN-7a, GEN-18b condition 5: a later type for `wrap(x)` may give `k`,
+/// but nothing gives `other` in the uncalled body (#3187).
+#[test]
+fn a_law_cannot_wait_for_an_equality_with_an_unbound_operand() {
+    let source = format!(
+        "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const other: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>) -> bool requires law == (k && other) => k\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x))\n"
+    );
+    let checked = module(&source);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+    assert!(
+        checked.report.contains("leaves `law` unresolved"),
+        "{}",
+        checked.report
+    );
+
+    // GEN-8d: with the other operand supplied, the equality can bind the law.
+    let given = module(&source.replace("g(op,", "g{other: true}(op,"));
+    assert!(given.findings.is_empty(), "{}", given.report);
+}
+
+/// GEN-7a, GEN-8d, GEN-18b condition 5: knowing `m` cannot break a cycle
+/// between a default and the equality that would give the law (#3187).
+#[test]
+fn a_law_cannot_wait_for_its_own_dependent_default() {
+    let source = format!(
+        "{WAITING}const fn f<const m: bool, const law: bool = associative(op), \
+            const k: bool = if m {{ law }} else {{ !law }}>(\
+            op: const fn(i64, i64) -> i64, b: Box<m>) -> i64 requires law == k => 1\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> i64 \
+            requires T in {{i64, str}} => f(op, wrap(x))\n"
+    );
+    let checked = module(&source);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+    assert!(
+        checked.report.contains("leaves `law`, `k` unresolved"),
+        "{}",
+        checked.report
+    );
+
+    // GEN-8d: a default independent of the law can supply it through
+    // the same equality, both at the declaration and in an instance.
+    let independent = source.replace("if m { law } else { !law }", "if m { true } else { false }");
+    let given = module(&format!(
+        "{independent}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+         const fn from_int() -> i64 => outer(sub, 1)\n\
+         const fn from_text() -> i64 => outer(sub, \"a\")\n"
+    ));
+    assert!(given.findings.is_empty(), "{}", given.report);
 }

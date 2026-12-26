@@ -2691,6 +2691,7 @@ impl<'a> Typer<'a> {
         // What each parameter may take its value from: the other side of an
         // equality, or what its own default reads.
         let mut sources = self.equated_parameters(declaration, generics);
+        let equalities = sources.len();
         for &index in taken {
             if let Some(default) = generic_default(self.env.program, declaration, &generics[index])
             {
@@ -2702,17 +2703,30 @@ impl<'a> Typer<'a> {
         // The unknown value of a law that is now without one is no value of
         // what followed it, which would give it back to the law. One that the
         // call gives, or that a type still to be known does, stays (ERR-9).
-        let mut valueless: Vec<bool> = (0..generics.len())
-            .map(|index| unstated.contains(&index) && found[index].is_none())
-            .collect();
+        let provisional = |index: usize, value: &Option<Argument>| {
+            resolved.get(index) == Some(&true)
+                && matches!(value, Some(Argument::Constant(constant))
+                    if matches!(constant.value, ConstantValue::Unknown) && !is_unsaid(constant))
+        };
+        let mut valueless = vec![false; generics.len()];
+        for &index in unstated {
+            // An equality may already have given the law back its own
+            // unknown value through a default. Retry it below (#3187).
+            if provisional(index, &found[index]) {
+                found[index] = None;
+            }
+            valueless[index] = found[index].is_none();
+        }
         // Each pass follows one more link of a chain, `law == k && k == j`.
         for _ in 0..sources.len() {
-            for (follows, from) in &sources {
-                if resolved.get(*follows) == Some(&true)
+            for (index, (follows, from)) in sources.iter().enumerate() {
+                // GEN-8d: where k took its own default, only that default
+                // can have read the law. `law == k` may bind the law from k.
+                if index < equalities && taken.contains(follows) {
+                    continue;
+                }
+                if provisional(*follows, &found[*follows])
                     && from.iter().any(|&source| valueless[source])
-                    && matches!(&found[*follows], Some(Argument::Constant(constant))
-                        if matches!(constant.value, ConstantValue::Unknown)
-                            && !is_unsaid(constant))
                 {
                     found[*follows] = None;
                     valueless[*follows] = true;
@@ -2743,9 +2757,15 @@ impl<'a> Typer<'a> {
                         .any(|(slot, parameter)| mentions(&parameter.ty, &own) && late(slot))
             })
             .collect();
+        // GEN-8d, GEN-18b: an equality or default can settle a parameter
+        // later only if every input it still lacks can be supplied. A wait
+        // for one input cannot supply another, or break a cycle (#3187).
         for _ in 0..sources.len() {
             for (follows, from) in &sources {
-                unsettled[*follows] |= from.iter().any(|&source| unsettled[source]);
+                unsettled[*follows] |= from.iter().any(|&source| unsettled[source])
+                    && from
+                        .iter()
+                        .all(|&source| found[source].is_some() || unsettled[source]);
             }
         }
         let (left, waiting) = (0..generics.len())
