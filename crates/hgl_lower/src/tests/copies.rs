@@ -239,3 +239,113 @@ const fn read_then_grow() -> i64 {
     };
     assert_eq!(copies.places(&program, &body.locals, read), [rows]);
 }
+
+/// Compiler #151, EXPR-17, CTRL-17: both loop forms see the sequence
+/// before the first pass, even through a block's chain of aliases.
+#[test]
+fn loops_resolve_block_aliases_before_checking_for_writes() {
+    for (write, copied) in [("", false), ("xs[1] = 9", true)] {
+        let source = r#"module m
+const fn statement() -> list<i64> {
+    var xs = [1, 2]
+    var seen: list<i64> = []
+    for item in ({
+        let a = xs
+        let b = a
+        b
+    }) {
+        WRITE
+        append(seen, item)
+    }
+    return seen
+}
+const fn expression() -> list<i64> {
+    var xs = [1, 2]
+    return [for item in ({
+        let a = xs
+        let b = a
+        b
+    }): {
+        WRITE
+        item
+    }]
+}
+"#
+        .replace("WRITE", write);
+        let program = program(&[("m.hgl", &source)]);
+        let statement = body(&program, "m", "statement");
+        let [_, _, Stmt::For { sequence, .. }, _] = statement.statements.as_slice() else {
+            panic!("expected a statement loop");
+        };
+        let expression = body(&program, "m", "expression");
+        let ExprKind::ListComprehension { sequence: over, .. } = &returned(expression).kind else {
+            panic!("expected a comprehension");
+        };
+        for (form, body, sequence) in [
+            ("statement", statement, sequence),
+            ("comprehension", expression, over.as_ref()),
+        ] {
+            let copies = Copies::of(&program, body);
+            assert_eq!(
+                copies.places(&program, &body.locals, sequence),
+                [local(body, "xs")],
+                "{form} {write}"
+            );
+            assert_eq!(copies.copied(local(body, "item")), copied, "{form} {write}");
+        }
+    }
+}
+
+/// Compiler #151, UNIT-12, CTRL-6: an arm's binding lives as long as
+/// one made directly in the surrounding block.
+#[test]
+fn a_switch_binding_sees_writes_after_the_switch() {
+    for (write, copied) in [("", false), ("rows[0][0] = 9", true)] {
+        let source = r#"module m
+const fn direct() -> i64 {
+    var rows = [[1]]
+    let saved = rows[0]
+    WRITE
+    return saved[0] + saved[0]
+}
+const fn selected(key: i64) -> i64 {
+    var rows = [[1]]
+    switch key {
+        case 0: return 0
+        default: let saved = rows[0]
+    }
+    WRITE
+    return saved[0] + saved[0]
+}
+const fn nested(key: i64) -> i64 {
+    var rows = [[1]]
+    let answer = {
+        switch key {
+            case 1: switch key {
+                case 1: let saved = rows[0]
+                default: return 0
+            }
+            default: rows[0][0] = 8
+                return 0
+        }
+        WRITE
+        saved[0]
+    }
+    rows[0][0] = 7
+    return answer
+}
+"#
+        .replace("WRITE", write);
+        let program = program(&[("m.hgl", &source)]);
+        // The nested case skips the sibling arm and ends at the block.
+        for name in ["direct", "selected", "nested"] {
+            let body = body(&program, "m", name);
+            let copies = Copies::of(&program, body);
+            assert_eq!(
+                copies.copied(local(body, "saved")),
+                copied,
+                "{name} {write}"
+            );
+        }
+    }
+}

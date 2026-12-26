@@ -273,8 +273,35 @@ impl Copies {
         tail: Option<&Expr>,
         loops: &[&[Stmt]],
     ) {
+        // EXPR-3, CTRL-10: the name is in scope through the final
+        // expression. Count any change in an enclosing loop
+        // because we do not track rebinding on later passes.
+        let changes_after = |place| {
+            tail.is_some_and(|tail| changes_in(program, locals, tail, place))
+                || loops
+                    .iter()
+                    .any(|body| changes(program, locals, body, place))
+        };
+        self.statements(program, locals, statements, &changes_after, loops);
+        if let Some(tail) = tail {
+            self.nested(program, locals, tail, loops);
+        }
+    }
+
+    /// Reads a block or switch arm. The borrowed function checks for
+    /// changes after these statements while their bindings remain in scope.
+    fn statements(
+        &mut self,
+        program: &Program,
+        locals: &[Local],
+        statements: &[Stmt],
+        changes_after: &dyn Fn(usize) -> bool,
+        loops: &[&[Stmt]],
+    ) {
         for (position, statement) in statements.iter().enumerate() {
             let rest = &statements[position + 1..];
+            let changes_later =
+                |place| changes(program, locals, rest, place) || changes_after(place);
             match statement {
                 Stmt::Declare {
                     local,
@@ -291,20 +318,7 @@ impl Copies {
                         }
                         continue;
                     }
-                    // EXPR-3, CTRL-10: the name is in scope through the
-                    // final expression, and again each time an enclosing
-                    // loop comes round. A change anywhere in such a loop comes
-                    // before a later read of the name's earlier
-                    // binding only where the name is rebound first,
-                    // which this does not follow.
-                    let changed = places.iter().any(|&place| {
-                        changes(program, locals, rest, place)
-                            || tail.is_some_and(|tail| changes_in(program, locals, tail, place))
-                            || loops
-                                .iter()
-                                .any(|body| changes(program, locals, body, place))
-                    });
-                    if changed {
+                    if places.iter().copied().any(changes_later) {
                         self.copied.insert(*local);
                     } else {
                         if self.elsewhere(program, locals, value) {
@@ -372,12 +386,14 @@ impl Copies {
                     ..
                 } => {
                     self.nested(program, locals, selector, loops);
+                    // UNIT-12, CTRL-6: each arm binds in the surrounding
+                    // block and continues after the switch, skipping siblings.
                     for case in cases {
                         self.nested(program, locals, &case.label, loops);
-                        self.block(program, locals, &case.body, None, loops);
+                        self.statements(program, locals, &case.body, &changes_later, loops);
                     }
                     if let Some(default) = default {
-                        self.block(program, locals, default, None, loops);
+                        self.statements(program, locals, default, &changes_later, loops);
                     }
                 }
                 Stmt::Declare { value: None, .. } | Stmt::Unread { .. } => {}
@@ -415,33 +431,32 @@ impl Copies {
                 }
             }
         }
-        if let Some(tail) = tail {
-            self.nested(program, locals, tail, loops);
-        }
     }
 
     /// Reads the blocks inside `value`: a block's statements are a
     /// scope of their own, as an `if`'s are.
     fn nested(&mut self, program: &Program, locals: &[Local], value: &Expr, loops: &[&[Stmt]]) {
-        // EXPR-17: a list's loop form over a place, as a `for`, runs over
-        // what the place held when it began: its first name is bound to
-        // a copy where its entry changes the place (CTRL-17).
-        if let ExprKind::ListComprehension {
-            composition: false,
-            names,
-            sequence,
-            entry,
-            ..
-        } = &value.kind
-            && let Some(first) = names.first()
-            && self
-                .places(program, locals, sequence)
-                .iter()
-                .any(|&place| changes_in(program, locals, entry, place))
-        {
-            self.copied.insert(*first);
-        }
         match &value.kind {
+            ExprKind::ListComprehension {
+                composition: false,
+                names,
+                sequence,
+                entry,
+                ..
+            } => {
+                // EXPR-17, CTRL-17: resolve aliases in the sequence first.
+                // As for a statement loop, copy if a pass changes its source.
+                self.nested(program, locals, sequence, loops);
+                if let Some(first) = names.first()
+                    && self
+                        .places(program, locals, sequence)
+                        .iter()
+                        .any(|&place| changes_in(program, locals, entry, place))
+                {
+                    self.copied.insert(*first);
+                }
+                self.nested(program, locals, entry, loops);
+            }
             ExprKind::Block {
                 statements,
                 value: last,
