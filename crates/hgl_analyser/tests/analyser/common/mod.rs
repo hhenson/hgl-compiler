@@ -13,60 +13,11 @@ use std::str::FromStr;
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
-use hgl_lexer::{Token, TokenKind, lex, literal};
+use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
+use hgl_lexer::{TokenKind, lex, literal};
 use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits, parse};
-use hgl_source::{SourceFile, SourceMap, Span};
-
-/// UNIT-11: only the exact module path `core` replaces the bundled core.
-/// The source has already lost its leading BOM (LEX-16). LEX-5 allows
-/// any leading breaks, then at most one between successive path tokens.
-fn declares_core(source: &SourceFile, tokens: &[Token]) -> bool {
-    let mut tokens = tokens.iter();
-    let mut next = || {
-        let mut breaks = 0usize;
-        // Borrow the iterator so the next call resumes after this token.
-        for token in tokens.by_ref() {
-            match token.kind {
-                TokenKind::Newline => breaks += 1,
-                // LEX-21: a multiline comment contributes exactly one break.
-                TokenKind::BlockComment | TokenKind::DocComment => {
-                    if source.slice(token.span).contains(['\n', '\r']) {
-                        breaks += 1;
-                    }
-                }
-                kind if kind.is_trivia() || kind == TokenKind::Unknown => {}
-                _ => return Some((token, breaks)),
-            }
-        }
-        None
-    };
-    if next().is_none_or(|(token, _)| token.kind != TokenKind::KwModule) {
-        return false;
-    }
-
-    // UNIT-1: assembly joins only identifiers in the recovered module path.
-    // A dot permits another name but adds no segment on its own.
-    let mut saw_core = false;
-    let mut expect_name = true;
-    while let Some((token, breaks)) = next() {
-        if breaks >= 2 {
-            break;
-        }
-        match token.kind {
-            TokenKind::Dot => expect_name = true,
-            TokenKind::Ident if expect_name => {
-                if saw_core || source.slice(token.span) != Program::CORE {
-                    return false;
-                }
-                saw_core = true;
-                expect_name = false;
-            }
-            _ => break,
-        }
-    }
-    saw_core
-}
+use hgl_source::{SourceMap, Span};
 
 /// Parse one input as the driver does, leaving source attachment to the caller.
 pub fn parse_file(
@@ -75,21 +26,8 @@ pub fn parse_file(
     text: &str,
     diagnostics: &mut Diagnostics,
 ) -> ParsedFile {
-    // A temporary flag discards the header result for a standalone parse.
-    parse_input(sources, name, text, diagnostics, &mut false)
-}
-
-/// Record a core declaration from the same tokens the parser receives.
-fn parse_input(
-    sources: &mut SourceMap,
-    name: &str,
-    text: &str,
-    diagnostics: &mut Diagnostics,
-    own_core: &mut bool,
-) -> ParsedFile {
     let file = sources.add(name, text).expect("a source file");
     let tokens = lex(sources, file, diagnostics);
-    *own_core |= declares_core(sources.file(file), &tokens);
     literal::validate_literals(sources, file, &tokens, diagnostics);
     let tree = parse(
         sources,
@@ -111,7 +49,7 @@ pub fn with_core(
     text: &str,
     diagnostics: &mut Diagnostics,
 ) -> Vec<ParsedFile> {
-    let mut parsed = inputs(sources, &[("m.hgl", text)], diagnostics, &mut false);
+    let mut parsed = inputs(sources, &[("m.hgl", text)], diagnostics);
     parsed.extend(supplied_core(sources, diagnostics));
     parsed
 }
@@ -120,12 +58,11 @@ fn inputs(
     sources: &mut SourceMap,
     files: &[(&str, &str)],
     diagnostics: &mut Diagnostics,
-    own_core: &mut bool,
 ) -> Vec<ParsedFile> {
     files
         .iter()
         .map(|&(name, text)| {
-            let input = parse_input(sources, name, text, diagnostics, own_core);
+            let input = parse_file(sources, name, text, diagnostics);
             let source = sources.file(input.file).clone();
             input.with_source(source)
         })
@@ -143,8 +80,30 @@ fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<
         }
         files
     } else {
-        inputs(sources, &hgl_analyser::CORE_FILES, diagnostics, &mut false)
+        inputs(sources, &hgl_analyser::CORE_FILES, diagnostics)
     }
+}
+
+/// UNIT-11, TST-18: let the driver decide whether to supply core from
+/// the parsed module paths, including those recovered after syntax errors.
+fn check_inputs(files: &[(&str, &str)]) -> Parsed {
+    let inputs = ProgramSources {
+        files: files
+            .iter()
+            .map(|&(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+            .collect(),
+        trees: Default::default(),
+    };
+    let mut parsed = parse_sources(&inputs, Limits::default(), None, false).expect("test sources");
+    // Preserve parse_file's warning policy for explicit core fixtures.
+    for (input, (name, _)) in parsed.files.iter_mut().zip(files) {
+        input.compiler_supplied = name.starts_with("<core>/");
+    }
+    // As in supplied_core, tests control their own omissions.
+    for input in &mut parsed.files[files.len()..] {
+        input.omit.clear();
+    }
+    parsed
 }
 
 /// Parse a complete source file with runnable examples (SDOC-9).
@@ -218,8 +177,7 @@ pub struct Checked {
     pub report: String,
     /// The sources, for looking up positions.
     pub sources: SourceMap,
-    /// True when the program was given no `module core` of its own and
-    /// was analysed with the one the compiler is built with.
+    /// True when the driver supplied the bundled core (UNIT-11, TST-18).
     pub core_supplied: bool,
     /// True when the analyser reported an error. A warning does not
     /// reject the source (ERR-1).
@@ -296,13 +254,13 @@ pub fn check_broken(files: &[(&str, &str)]) -> Checked {
 /// ends with any suffix in `isolated` against surviving source (TST-13)
 /// while checking the remaining files together.
 pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Checked {
-    let mut sources = SourceMap::new();
-    let mut front_end = Diagnostics::new();
-    let mut own_core = false;
-    let mut parsed_base = inputs(&mut sources, files, &mut front_end, &mut own_core);
-    if !own_core {
-        parsed_base.extend(supplied_core(&mut sources, &mut front_end));
-    }
+    let Parsed {
+        sources,
+        files: parsed_base,
+        diagnostics: front_end,
+        supplied,
+        ..
+    } = check_inputs(files);
 
     // Collect every owner whose lines hold a `# expect-error` target.
     let mut rejection_owners: Vec<(usize, std::ops::RangeInclusive<usize>, Span)> = Vec::new();
@@ -461,7 +419,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
         front_end_errors,
         report,
         sources,
-        core_supplied: !own_core,
+        core_supplied: supplied != 0,
         rejected,
     }
 }
@@ -469,10 +427,8 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
 /// Lexes, parses and analyses a program. `omit` is asked, for each file
 /// name and text, which declarations to leave out, as byte spans.
 ///
-/// Core is the part of the language every program has (UNIT-11). A
-/// program given no `module core` of its own is analysed with the one
-/// the compiler is built with, as `hgl check` does it; its files are
-/// named `<core>/...`.
+/// As in `hgl check`, the driver supplies `<core>/...` when no explicit
+/// `module core` survives rejection cases (UNIT-11, TST-18).
 pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>) -> Checked {
     check_configured(files, omit, None)
 }
@@ -488,13 +444,13 @@ fn check_configured(
     omit: impl Fn(&str, &str) -> Vec<Span>,
     rejection_owner: Option<&str>,
 ) -> Checked {
-    let mut sources = SourceMap::new();
-    let mut diagnostics = Diagnostics::new();
-    let mut own_core = false;
-    let mut parsed = inputs(&mut sources, files, &mut diagnostics, &mut own_core);
-    if !own_core {
-        parsed.extend(supplied_core(&mut sources, &mut diagnostics));
-    }
+    let Parsed {
+        sources,
+        files: mut parsed,
+        mut diagnostics,
+        supplied,
+        ..
+    } = check_inputs(files);
     for (input, &(name, text)) in parsed
         .iter_mut()
         .zip(files.iter().chain(&hgl_analyser::CORE_FILES))
@@ -591,7 +547,7 @@ fn check_configured(
         front_end_errors,
         report,
         sources,
-        core_supplied: !own_core,
+        core_supplied: supplied != 0,
         rejected,
     }
 }

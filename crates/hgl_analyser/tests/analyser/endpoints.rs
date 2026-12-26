@@ -456,6 +456,8 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         ("module core/** first\n*/\n.sub\n", false),
         ("module core .\n", false),
         ("module core ./* first\n*/\nsub\n", false),
+        // UNIT-1: recovery keeps the module even when it comes too late.
+        ("const fn before() -> i64 => 0\nmodule core\n", false),
     ] {
         let files = [probe, ("broken.hgl", header)];
         for (path, broken) in [
@@ -464,7 +466,14 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         ] {
             assert!(broken.front_end_errors > 0, "{path} {header:?}");
             assert_eq!(broken.core_supplied, supplied, "{path} {header:?}");
-            if !supplied {
+            if supplied {
+                assert_eq!(
+                    broken.summary(),
+                    NONE,
+                    "{path} {header:?}\n{}",
+                    broken.report
+                );
+            } else {
                 // UNIT-10: Clock stays unknown without a duplicate core (UNIT-1).
                 assert_eq!(
                     broken.summary(),
