@@ -985,29 +985,45 @@ fn a_constructors_fields_decide_a_parameter_as_a_calls_arguments_do() {
         "struct Three<T> {\n    a: T\n    b: T\n    c: T\n}\n",
         "struct Listed<T> {\n    items: list<T>\n    item: T\n}\n",
     );
-    for phase in ["const fn", "fn"] {
-        for (made, result) in [
-            ("Pair(first: round, second: shape)", "Pair<Shape>"),
-            ("Pair(second: shape, first: round)", "Pair<Shape>"),
-            ("Pair(first: shape, second: round)", "Pair<Shape>"),
-            ("Three(a: round, b: round, c: shape)", "Three<Shape>"),
-            ("Pair(second: 1, first: 2.0)", "Pair<f64>"),
-            ("Pair(first: 2.0, second: 1)", "Pair<f64>"),
-            ("Pair(second: 1, first: real)", "Pair<f64>"),
-            ("Listed(item: 1, items: [2.0])", "Listed<f64>"),
+    let mut source = declarations.to_owned();
+    for (phase, prefix) in [("const fn", "value"), ("fn", "graph")] {
+        for (case, made, result) in [
+            ("widen", "Pair(first: round, second: shape)", "Pair<Shape>"),
+            (
+                "reversed",
+                "Pair(second: shape, first: round)",
+                "Pair<Shape>",
+            ),
+            (
+                "parent_first",
+                "Pair(first: shape, second: round)",
+                "Pair<Shape>",
+            ),
+            (
+                "third",
+                "Three(a: round, b: round, c: shape)",
+                "Three<Shape>",
+            ),
+            (
+                "literals_reversed",
+                "Pair(second: 1, first: 2.0)",
+                "Pair<f64>",
+            ),
+            ("literals", "Pair(first: 2.0, second: 1)", "Pair<f64>"),
+            ("variable", "Pair(second: 1, first: real)", "Pair<f64>"),
+            ("list", "Listed(item: 1, items: [2.0])", "Listed<f64>"),
         ] {
-            let checked = module(&format!(
-                "{declarations}{phase} made(round: Round, shape: Shape, real: f64) -> {result} {{\n    \
-                 let pair = {made}\n    return pair\n}}\n"
+            // Keep the row visible in diagnostics on both the binding and the return.
+            let row = format!("{prefix}_{case}");
+            source.push_str(&format!(
+                "{phase} made_{row}(round: Round, shape: Shape, real: f64) -> {result} {{\n    \
+                 let pair_{row} = {made}\n    return pair_{row}\n}}\n"
             ));
-            assert_eq!(
-                checked.summary(),
-                NONE,
-                "{phase} {made}: {}",
-                checked.report
-            );
         }
     }
+    let checked = module(&source);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
     for made in [
         "Pair(second: 2.0, first: 1)",
         "Pair(first: round, second: square)",
