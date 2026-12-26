@@ -1,0 +1,10 @@
+#!/bin/sh
+# Cargo's rustc for the crates of the workspace, with $HGL_PACK_PLACE for the checkout.
+set -eu
+# Cargo also asks for the compiler's version, with none of these set.
+if [ -n "${CARGO_MANIFEST_DIR:-}" ]; then
+  export CARGO_MANIFEST_DIR="$HGL_PACK_PLACE${CARGO_MANIFEST_DIR#"$HGL_PACK_SOURCE"}"
+fi
+if [ -n "${CARGO_TARGET_TMPDIR:-}" ]; then export CARGO_TARGET_TMPDIR="$HGL_PACK_PLACE/target/tmp"; fi
+if [ -n "${CARGO_BIN_EXE_hgl:-}" ]; then export CARGO_BIN_EXE_hgl="$HGL_PACK_PLACE/target/debug/hgl"; fi
+exec "$@"

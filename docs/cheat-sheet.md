@@ -154,6 +154,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `[for i in 0..<n: offset + i]` | In a graph, `n` a `const` parameter or a local: a `list<T>` with no size.<br>With a compile-time constant for `n`, a `list<T, N>` | [EXPR-16][expr], [EXPR-17][expr] |
 | `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
+| `map(note, prices)` | Of a function that gives no result, over a list or a dictionary: a statement, with a child for each member too | [MAP-10][map] |
 
 ## When something fails
 
@@ -327,7 +328,6 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
-| `map(counted, prices)` | Of a function that gives no result, over a dictionary or a growing list; its run is **not yet** ([3149][i3149]). Over a `list<T, N>` it runs | [MAP-10][map] |
 | `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
 | `sizes - gone` | Of sets, and `+` of two; hgraph's `sub_`, `add_`. **Not yet** ([core 751][c751]) | [COLL-8][coll], [COLL-9][coll] |
 | `sqrt(value)` | **Not yet** ([core 745][c745]) | [NUM-14][num] |
@@ -375,6 +375,5 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
-[i3149]: https://github.com/hhenson/hgl-compiler/issues/3149
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

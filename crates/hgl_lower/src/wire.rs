@@ -429,15 +429,22 @@ pub(crate) fn statement(
         Stmt::Assign { at, local, .. } if *at != site.locals[*local].at => Some(*at),
         _ => None,
     };
+    let last = match source {
+        Operand::Temp { name } => Some(&mut builder.steps[name.0 as usize]),
+        _ => None,
+    };
     // Give the last producer its destination directly. A bare local or
     // a selection with other outputs needs an alias for this use.
-    if let Operand::Temp { name } = source
-        && let Step::Wire(wire) = &mut builder.steps[name.0 as usize]
-    {
+    if let Some(Step::Wire(wire)) = last {
         wire.gives = gives;
         wire.declares = declares;
         wire.assignment = assignment;
         wire.discarded = discarded;
+    } else if let Some(Step::KeyedMap(map)) = last
+        && map.child.gives.is_empty()
+    {
+        // MAP-10: a map with no result is a statement, as such a call is.
+        map.gives = None;
     } else {
         builder.steps.push(Step::Wire(Wire {
             at,

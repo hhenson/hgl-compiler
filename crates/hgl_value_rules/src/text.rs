@@ -1,11 +1,13 @@
 //! The text of a value with no specifier (core's FMT-5 and OPS-6), and a
-//! `str` as a literal.
+//! `str`, a date and a time as a literal.
 //!
 //! Each function adds to the end of a `String`, so that a text made of parts,
 //! as `format` makes one, is built in one allocation. A `bool` needs no
 //! function: Rust writes `true` and `false` too.
 
 use std::fmt::Write;
+
+use crate::temporal::{CivilDateTime, DAY, Date, DateTime, Duration, HOUR, MINUTE, SECOND, Time};
 
 /// Adds the decimal digits of `value`, after a `-` where it is below zero
 /// (OPS-6).
@@ -108,4 +110,98 @@ pub fn quoted(out: &mut String, value: &str) {
         }
     }
     out.push('"');
+}
+
+/// Adds `value` in its ISO 8601 form, `2026-11-22` (FMT-5).
+pub fn date_text(out: &mut String, value: Date) {
+    let (year, month, day) = value.parts();
+    let _ = write!(out, "{year:04}-{month:02}-{day:02}");
+}
+
+/// Adds `value` in its ISO 8601 form, `09:30:00`, with the six digits of the
+/// fraction of its second where that is not zero (FMT-5).
+pub fn time_text(out: &mut String, value: Time) {
+    let micros = value.micros();
+    let (minutes, rest) = (micros / MINUTE, micros % MINUTE);
+    let (second, fraction) = (rest / SECOND, rest % SECOND);
+    let _ = write!(out, "{:02}:{:02}:{second:02}", minutes / 60, minutes % 60);
+    if fraction != 0 {
+        let _ = write!(out, ".{fraction:06}");
+    }
+}
+
+/// Adds `value` in its ISO 8601 form, `2026-11-22T09:30:00Z` (FMT-5).
+pub fn datetime_text(out: &mut String, value: DateTime) {
+    date_text(out, value.date());
+    out.push('T');
+    time_text(out, value.time());
+    out.push('Z');
+}
+
+/// Adds `value` as its literal is, a whole number of each unit that is not
+/// zero, the largest first, after a `-` where it is below zero: `1h30m`,
+/// `-250ms`, and `0s` for none (FMT-5).
+pub fn duration_text(out: &mut String, value: Duration) {
+    const UNITS: [(i64, &str); 6] = [
+        (DAY, "d"),
+        (HOUR, "h"),
+        (MINUTE, "m"),
+        (SECOND, "s"),
+        (1000, "ms"),
+        (1, "us"),
+    ];
+    let mut left = value.micros().unsigned_abs();
+    if left == 0 {
+        return out.push_str("0s");
+    }
+    if value.micros() < 0 {
+        out.push('-');
+    }
+    for (size, unit) in UNITS {
+        let size = size.unsigned_abs();
+        if left >= size {
+            let _ = write!(out, "{}{unit}", left / size);
+            left %= size;
+        }
+    }
+}
+
+/// Adds `value` as a program writes it, `@2026-11-22`: in what a failure says,
+/// and in an application's result. A `duration` is its own literal.
+pub fn date_literal(out: &mut String, value: Date) {
+    out.push('@');
+    date_text(out, value);
+}
+
+/// Adds `value` as a program writes it, `@09:30` or `@09:30:00.25`: with no
+/// seconds where they are zero, and no zeros at the end of their fraction.
+pub fn time_literal(out: &mut String, value: Time) {
+    out.push('@');
+    short_time(out, value);
+}
+
+/// Adds `value` as a program writes it, `@2026-11-22T09:30Z`.
+pub fn datetime_literal(out: &mut String, value: DateTime) {
+    date_literal(out, value.date());
+    out.push('T');
+    short_time(out, value.time());
+    out.push('Z');
+}
+
+/// Adds `value` as a program writes it, `@2026-11-22T09:30`.
+pub fn civil_datetime_literal(out: &mut String, value: CivilDateTime) {
+    date_literal(out, value.date());
+    out.push('T');
+    short_time(out, value.time());
+}
+
+/// Adds a time with what it can do without left out.
+fn short_time(out: &mut String, value: Time) {
+    time_text(out, value);
+    let micros = value.micros();
+    if micros % SECOND != 0 {
+        out.truncate(out.trim_end_matches('0').len());
+    } else if micros % MINUTE == 0 {
+        out.truncate(out.len() - ":00".len());
+    }
 }

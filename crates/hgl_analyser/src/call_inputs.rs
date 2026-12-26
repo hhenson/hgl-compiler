@@ -137,9 +137,12 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     })
 }
 
-/// A checked result-bearing map over split dictionaries, or over one split
-/// growing list (MAP-1, MAP-2).
+/// A checked map over split dictionaries, or over one split growing list
+/// (MAP-1, MAP-2).
 pub struct KeyedMap<'e> {
+    /// Whether the map gives a result. MAP-10: "Where `f` gives no result,
+    /// `map` gives none".
+    pub has_result: bool,
     /// Whether the children are by position over a growing list (MAP-6), not
     /// by key over dictionaries (MAP-5). A positional map has no key set.
     pub positional: bool,
@@ -200,6 +203,12 @@ fn deferred_map_splits_dictionary(
     arguments.iter().filter_map(split).reduce(|a, b| a && b) == Some(true)
 }
 
+/// MAP-2: whether a callback's parameter of `ty` takes a `given` as it is: its
+/// own type, or for a `T?` the `T` its call widens (TYPE-14).
+fn takes(ty: &Type, given: &Type) -> bool {
+    ty == given || matches!(ty.omission_removed(), Type::Nullable(payload) if **payload == *given)
+}
+
 /// Bind the checked dependent pack to the selected callback's own slots.
 /// A missing callback argument stays omitted, so it keeps its own default.
 pub fn keyed_map_call<'e>(
@@ -237,16 +246,6 @@ pub fn keyed_map_call<'e>(
         // native candidate and its dependent pack slots are recorded.
         return Some(Err(KeyedMapProblem::FunctionArgument(callback.value.at)));
     }
-    // MAP-4: the selected result carries the split dictionary's key type.
-    // MAP-1: a growing list result is by position, which has no key type.
-    let (key, result) = match &value.ty {
-        Type::Dict { key, value } => (Some(key.as_ref()), value),
-        Type::List {
-            element,
-            size: None,
-        } => (None, element),
-        _ => return None,
-    };
     let (module, declaration) = callee.declaration()?;
     if Some(module) != program.core() {
         return None;
@@ -272,9 +271,6 @@ pub fn keyed_map_call<'e>(
     };
     // MAP-1: only the keyed candidate has `keys`.
     let keys_parameter = position("keys");
-    if keys_parameter.is_some() != key.is_some() {
-        return None;
-    }
     let join_parameter = position("join")?;
     let callback_parameter = position("f")?;
     let pack_parameter = position("args")?;
@@ -326,20 +322,71 @@ pub fn keyed_map_call<'e>(
     {
         return Some(Err(KeyedMapProblem::FunctionArgument(argument.value.at)));
     }
-    let parameters = function.parameters.iter().enumerate().filter(|(_, item)| {
-        item.declared()
-            .is_none_or(|declared| !declared.configuration)
-    });
+    // Each parameter the pack can supply, with its key there.
+    let parameters: Vec<_> = function
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            item.declared()
+                .is_none_or(|declared| !declared.configuration)
+        })
+        .enumerate()
+        .map(|(ordinal, (parameter, item))| {
+            let arg_key = item.name().map_or(PackKey::Position(ordinal), |name| {
+                PackKey::Name(name.to_string())
+            });
+            (parameter, item, arg_key)
+        })
+        .collect();
+    let given = |arg_key: &PackKey| {
+        supplied
+            .iter()
+            .find(|(_, arg)| arg.pack.as_ref() == Some(arg_key))
+            .copied()
+    };
+    // MAP-4: the selected result carries the split dictionary's key type.
+    // MAP-1: a growing list result is by position, which has no key type.
+    // MAP-10: a map with no result has the key type of its first split.
+    let has_result = signature.result.is_some();
+    let (key, result) = match (&value.ty, keys_parameter) {
+        (Type::Dict { key, value }, Some(_)) if has_result => (Some(key.as_ref()), value.as_ref()),
+        (
+            Type::List {
+                element,
+                size: None,
+            },
+            None,
+        ) if has_result => (None, element.as_ref()),
+        (none, Some(_)) if !has_result => {
+            let key = parameters.iter().find_map(|(_, item, arg_key)| {
+                if item.name() == Some(key_name.as_str())
+                    || item.declared().is_some_and(|parameter| parameter.constant)
+                {
+                    return None;
+                }
+                let whole = &given(arg_key)?.1.value.ty;
+                match whole {
+                    Type::Dict { key, value }
+                        if !takes(item.ty(), whole) && takes(item.ty(), value) =>
+                    {
+                        Some(key.as_ref())
+                    }
+                    _ => None,
+                }
+            })?;
+            (Some(key), none)
+        }
+        (none, None) if !has_result => (None, none),
+        _ => return None,
+    };
     let mut inputs = Vec::new();
     let mut bound = Vec::new();
     let mut matched = 0;
     let mut splits = 0;
-    for (ordinal, (parameter, item)) in parameters.enumerate() {
+    for (parameter, item, arg_key) in parameters {
         let ty = item.ty();
         let name = item.name();
-        let arg_key = name.map_or(PackKey::Position(ordinal), |name| {
-            PackKey::Name(name.to_string())
-        });
         let mut widened = None;
         let (input, expr) = if name == Some(key_name.as_str()) {
             if item.declared().is_some_and(|parameter| parameter.constant) {
@@ -347,10 +394,7 @@ pub fn keyed_map_call<'e>(
             }
             (KeyedMapInput::Key, None)
         } else {
-            let Some(&(source, arg)) = supplied
-                .iter()
-                .find(|(_, arg)| arg.pack.as_ref() == Some(&arg_key))
-            else {
+            let Some((source, arg)) = given(&arg_key) else {
                 continue;
             };
             matched += 1;
@@ -377,18 +421,17 @@ pub fn keyed_map_call<'e>(
                 // MAP-2: "A parameter of `T?` also takes a `T` whole, and
                 // splits a `dict<K, T>`, a `list<T>`". The child reads the
                 // `T`, and its call widens it (TYPE-14).
-                let widens = |given: &Type| matches!(ty.omission_removed(), Type::Nullable(payload) if **payload == *given);
                 let whole = &arg.value.ty;
                 if whole == ty {
                     (KeyedMapInput::Whole(source), None)
                 } else if member == Some(ty) {
                     splits += 1;
                     (KeyedMapInput::Split(source), None)
-                } else if widens(whole) {
+                } else if takes(ty, whole) {
                     widened = Some(whole.clone());
                     (KeyedMapInput::Whole(source), None)
                 } else {
-                    let member = member.filter(|member| widens(member))?;
+                    let member = member.filter(|member| takes(ty, member))?;
                     widened = Some(member.clone());
                     splits += 1;
                     (KeyedMapInput::Split(source), None)
@@ -439,12 +482,13 @@ pub fn keyed_map_call<'e>(
             braced: Vec::new(),
             lifted,
         },
-        ty: result.as_ref().clone(),
+        ty: result.clone(),
         at: callback.at,
         category: ValueCategory::Connection,
         widened: false,
     };
     Some(Ok(KeyedMap {
+        has_result,
         positional: key.is_none(),
         keys,
         join,

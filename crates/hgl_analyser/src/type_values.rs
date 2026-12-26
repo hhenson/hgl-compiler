@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use crate::body::{
-    Term, TermKey, Use,
+    OwnerId, Term, TermKey, Use,
     terms::{Head, Primitive},
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
@@ -230,11 +230,19 @@ fn declaration_deltas(
     program: &Program,
     (module, declaration): (usize, usize),
 ) -> impl Iterator<Item = &crate::types::DeltaInput> {
-    let unit = &program.modules[module];
-    let declared = &unit.declarations[declaration];
-    let owner = declared.typing_owner();
-    unit.delta_inputs
-        .iter()
+    let declared = &program.modules[module].declarations[declaration];
+    owner_deltas(program, declared.typing_owner())
+}
+
+/// Raw delta applications written in `owner`.
+fn owner_deltas(
+    program: &Program,
+    owner: OwnerId,
+) -> impl Iterator<Item = &crate::types::DeltaInput> {
+    program
+        .module_of(owner)
+        .into_iter()
+        .flat_map(|unit| &unit.delta_inputs)
         .filter(move |input| input.key.owner() == owner)
 }
 
@@ -266,13 +274,28 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
 /// TYPE-16/18, Proposed: substitution cannot create a delta of a Type-containing
 /// value, even where normalization erased the Delta node at its declaration.
 /// `project` is the instance traversal's ordinary generic/pack substitution.
+/// `judged` tells the terms this instance judges here: those of a branch that
+/// a test of a type selects are [`written_deltas`]'s (GEN-7j).
 pub(crate) fn instance_deltas(
     program: &Program,
     declaration: (usize, usize),
+    judged: impl Fn(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) {
-    for input in declaration_deltas(program, declaration) {
+    let owner = program.modules[declaration.0].declarations[declaration.1].typing_owner();
+    written_deltas(program, owner, judged, project, diagnostics);
+}
+
+/// [`instance_deltas`] of the terms of `owner` that `judged` admits.
+pub(crate) fn written_deltas(
+    program: &Program,
+    owner: OwnerId,
+    judged: impl Fn(TermKey) -> bool,
+    project: impl Fn(&Type) -> Option<Type>,
+    diagnostics: &mut Diagnostics,
+) {
+    for input in owner_deltas(program, owner).filter(|input| judged(input.key)) {
         if holds_or_report(program, &input.payload, input.at, diagnostics) {
             // The declaration already reported this concrete forbidden operand.
             continue;

@@ -28,6 +28,17 @@ fn growing(items: list<i64>) -> list<i64> =>
     map(const_key, items)
 fn growing_renamed(items: list<i64>) -> list<i64> =>
     map{key: "position"}(const_position, items)
+
+fn note_const_key(member: i64, const key: i64) { when { debug_print("{} {}", key, member) } }
+fn note_const_position(const position: i64, member: i64) { when { debug_print("{} {}", position, member) } }
+fn note_connection_key(member: i64, key: i64, const offset: i64) { when { debug_print("{} {}", key + offset, member) } }
+
+fn noted(items: dict<i64, i64>) { map(note_const_key, items) }
+fn noted_renamed(items: dict<i64, i64>) { map{key: "position"}(note_const_position, items) }
+fn noted_with_constant(items: dict<i64, i64>) { map(note_connection_key, items, offset: 2) }
+fn noted_fixed(items: list<i64, 2>) { map(note_const_key, items) }
+fn noted_growing(items: list<i64>) { map(note_const_key, items) }
+fn noted_growing_renamed(items: list<i64>) { map{key: "position"}(note_const_position, items) }
 "#,
     )]);
     assert_eq!(
@@ -37,6 +48,11 @@ fn growing_renamed(items: list<i64>) -> list<i64> =>
             "m.hgl:9:26 phase/connection.as_constant MAP-9",
             "m.hgl:15:9 phase/connection.as_constant MAP-9",
             "m.hgl:17:26 phase/connection.as_constant MAP-9",
+            // MAP-10: a map with no result gives its key the same way.
+            "m.hgl:23:39 phase/connection.as_constant MAP-9",
+            "m.hgl:24:64 phase/connection.as_constant MAP-9",
+            "m.hgl:27:42 phase/connection.as_constant MAP-9",
+            "m.hgl:28:67 phase/connection.as_constant MAP-9",
         ],
         "{}",
         checked.report

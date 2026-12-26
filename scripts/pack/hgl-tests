@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Runs the packed test programs on a host with no checkout and no Cargo.
+
+hgl-tests all             every test program, as `cargo test --workspace`
+hgl-tests crate NAME      those of one crate, as `cargo test -p NAME`
+hgl-tests sdk gate|full   the SDK cases of hgl_cli: those of gate.txt, or every one
+hgl-tests run PROGRAM...  a command from the root of the sources
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+root = os.path.dirname(os.path.realpath(__file__))
+with open(f"{root}/tree/target/debug/programs.json", encoding="utf-8") as listed:
+    pack = json.load(listed)
+
+# The path compiled into the programs keeps its length, so the directory's name fills it.
+place = os.fsencode(pack["place"])
+fill = len(place) - len(os.fsencode(root)) - 1
+if not 1 <= fill <= 255:
+    sys.exit(f"hgl-tests: {root} is too long: it leaves {fill} bytes of {len(place)} for a name")
+tree = f"{root}/{'x' * fill}"
+os.rename(f"{root}/tree", tree)
+os.makedirs(f"{tree}/target/tmp")
+for binary in pack["binaries"]:
+    path = f"{tree}/{binary}"
+    with open(path, "r+b") as file:
+        code = file.read()
+        if place not in code:
+            continue
+        file.seek(0)
+        file.write(code.replace(place, os.fsencode(tree)))
+    if sys.platform == "darwin":
+        # A changed program needs a new signature.
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", path], check=True)
+
+
+def run(program, *arguments, passed=None):
+    """Runs one program from its crate, and adds the names of the tests that pass to `passed`."""
+    path = f"{tree}/{program['program']}"
+    env = dict(os.environ)
+    if program["kind"] == "doc":
+        print(f"   {program['label']}", flush=True)
+        # As rustdoc has it: each example in a process of its own.
+        env["RUSTDOC_DOCTEST_BIN_PATH"] = path
+    else:
+        print(f"     Running {program['label']} ({path})", flush=True)
+    with subprocess.Popen(
+        [path, *arguments], cwd=f"{tree}/{program['crate']}", stdout=subprocess.PIPE, env=env
+    ) as child:
+        for line in child.stdout:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+            name = re.fullmatch(rb"test (.*) \.\.\. ok\n", line)
+            if name and passed is not None:
+                passed.append(name[1].decode())
+    if child.returncode != 0:
+        print(f"error: {program['label']} of {program['crate']} failed", flush=True)
+        sys.exit(child.returncode if child.returncode > 0 else 128 - child.returncode)
+
+
+def sdk(selection):
+    """Shares the step's jobs between up to eight cases, or one job for each on macOS
+    (hgl-ai#2035)."""
+    jobs = int(os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "1"))
+    cases = jobs if sys.platform == "darwin" else min(jobs, 8)
+    os.environ["CMAKE_BUILD_PARALLEL_LEVEL"] = str(jobs // cases)
+    [program] = [p for p in pack["programs"] if p["program"].endswith("/hgl_cli-test-hgraph")]
+    arguments, passed = ["--ignored", f"--test-threads={cases}"], []
+    if selection == "full":
+        run(program, *arguments, passed=passed)
+        wanted = passed
+    else:
+        with open(f"{tree}/crates/hgl_cli/tests/hgraph/gate.txt", encoding="utf-8") as gate:
+            wanted = gate.read().split()
+        run(program, *arguments, "--exact", *wanted, passed=passed)
+    # A test program passes when a name matches no test, and when nothing ran.
+    if not passed or sorted(passed) != sorted(wanted):
+        sys.exit(f"error: SDK cases that did not pass: {sorted(set(wanted) - set(passed))}")
+
+
+# No `match`: Apple's Python is 3.9.
+command, *arguments = sys.argv[1:] or [None]
+if command == "all" and not arguments:
+    chosen = pack["programs"]
+elif command == "crate" and len(arguments) == 1:
+    chosen = [p for p in pack["programs"] if p["crate"] == f"crates/{arguments[0]}"]
+elif command == "sdk" and arguments in (["gate"], ["full"]):
+    sdk(arguments[0])
+    sys.exit()
+elif command == "run" and arguments:
+    os.chdir(tree)
+    os.execv(arguments[0], arguments)
+else:
+    sys.exit(__doc__)
+if not chosen:
+    sys.exit("error: no test program")
+for program in chosen:
+    run(program)

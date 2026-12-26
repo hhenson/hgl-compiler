@@ -443,8 +443,15 @@ analyser: partial
   `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
   selects (#2779). Where the condition names a generic parameter each
   instance selects, and what the branch does is judged there alone: its
-  calls, the `requires` of the structs its types apply, and their sizes. A
-  condition that is no constant, `T is Shape && flag`, checks both.
+  calls, and its types' sizes, keys and deltas, a `signal` or a spread pack
+  in them, and the `requires` of the structs they apply, at any depth of
+  their fields (#3057). A condition that is no constant, `T is Shape && flag`,
+  checks both.
+- Left: where such a condition also names what a loop binds,
+  `T is Shape && name == "x"`, but for a key of a pack, each instance judges the
+  keys and deltas of both branches, whatever the passes select, and the
+  `signal`s, the spread packs and the `requires` of its types' fields are not
+  judged (#3166).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).
