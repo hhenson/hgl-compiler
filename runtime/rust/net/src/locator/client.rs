@@ -1,7 +1,8 @@
 //! Process-local interests survive discovery loss, including the last route.
 use super::messages::{Check, Message, Session};
 use super::{
-    Error, Fence, Grant, Holder, Owner, Peer, ProcessId, SessionId, Settings, Time, Traffic, full,
+    Error, Fence, Grant, Holder, Owner, Peer, Position, ProcessId, SessionId, Settings, Time,
+    Traffic, full,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound::{Excluded, Included, Unbounded};
@@ -50,6 +51,7 @@ pub enum Delivery {
 struct Registration {
     epoch: Option<u32>,
     address: String,
+    route: String,
     grant: Option<Grant>,
     pending: bool,
     sent: Option<Time>,
@@ -63,16 +65,17 @@ struct Interest {
     pending: bool,
     known: Option<Owner>,
     fence: Fence,
+    position: Option<Position>,
     queue: VecDeque<Delivery>,
 }
 
 impl Interest {
     // One ordered cut. A handle already taken belongs to core.
     fn install(&mut self, owner: Option<Owner>) {
-        if self.known != owner {
+        if self.known.as_ref().map(Owner::holder) != owner.as_ref().map(Owner::holder) {
             self.queue.clear();
-            self.known = owner;
         }
+        self.known = owner;
     }
 }
 
@@ -110,14 +113,14 @@ impl Client {
         epoch: u32,
         delay: Duration,
     ) -> Result<(), Error> {
-        if self.session.is_some() || delay > self.settings.spread {
+        if self.session.is_some() || epoch < self.epoch || delay > self.settings.spread {
             return Err(Error::Unexpected("discovery reconnect"));
         }
         let peer = Peer {
             process: self.process,
             session,
         };
-        self.session = Some(Session::new(now, peer, self.settings));
+        self.session = Some(Session::new(now, peer, self.settings, epoch));
         self.epoch = epoch;
         self.resume = (!delay.is_zero()).then(|| now.after(delay));
         for interest in self.names.values_mut() {
@@ -162,7 +165,8 @@ impl Client {
         Ok(self.names.entry(name.to_owned()).or_default())
     }
 
-    /// Claim a name, waiting for discovery if necessary.
+    /// Claim a name. The address is saved for challenges and is also the
+    /// first advertised route. Only the latter may change under this grant.
     pub fn register(&mut self, _now: Time, name: &str, address: &str) -> Result<(), Error> {
         self.settings.field(address)?;
         let entry = self.interest(name)?;
@@ -176,11 +180,34 @@ impl Client {
         entry.registration = Some(Registration {
             epoch: None,
             address: address.to_owned(),
+            route: address.to_owned(),
             grant: None,
             pending: true,
             sent: None,
         });
         Ok(())
+    }
+
+    /// Report a new caller route for a running service, even across an
+    /// outage. The durable address for direct challenges stays fixed.
+    pub fn report_route(&mut self, _now: Time, name: &str, route: &str) -> Result<(), Error> {
+        self.settings.field(route)?;
+        let r = self
+            .interest_mut(name)?
+            .registration
+            .as_mut()
+            .filter(|r| r.grant.is_some())
+            .ok_or(Error::Unexpected("no running service"))?;
+        if r.route != route {
+            r.route = route.to_owned();
+            r.pending = true;
+        }
+        Ok(())
+    }
+
+    /// Latest applied snapshot or change for this name, across reconnects.
+    pub fn position(&self, name: &str) -> Option<Position> {
+        self.names.get(name)?.position
     }
 
     /// Lookup and keep watching. Watch and snapshot are one operation.
@@ -230,16 +257,54 @@ impl Client {
         self.names.get(name)?.registration.as_ref()?.grant
     }
 
-    /// Called by the serving graph on a direct check from the authority.
-    /// The graph must still be serving the checked instance.
+    /// Called by the live graph on an authenticated check from the authority.
+    /// The check can overtake the committed grant reply. The exact graph
+    /// may prove presence while it waits, without starting service.
     pub fn answer(&self, _now: Time, bytes: &[u8]) -> Result<Vec<u8>, Error> {
         let check = Check::read(bytes, false, self.settings)?;
+        self.graph_answer(check)
+    }
+
+    /// Called by the serving graph for a check on its authenticated
+    /// discovery session. A registration report itself never answers.
+    pub fn answer_on_session(
+        &mut self,
+        now: Time,
+        peer: Peer,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let check = Check::read(bytes, false, self.settings)?;
+        if check.epoch != self.epoch {
+            return Err(Error::Unexpected("challenge run"));
+        }
+        self.activity(now, peer, true)?;
+        self.graph_answer(check)
+    }
+
+    fn graph_answer(&self, check: Check) -> Result<Vec<u8>, Error> {
+        let i = self
+            .names
+            .get(&check.name)
+            .ok_or(Error::Unexpected("locator challenge"))?;
+        let matches_grant = i.registration.as_ref().is_some_and(|r| match r.grant {
+            Some(grant) => grant == check.grant,
+            None => r.epoch.is_some_and(|run| {
+                // A watch may already have observed our own grant. Check
+                // the fence without advancing it on a liveness probe.
+                run <= check.epoch
+                    && u64::from(run) == check.grant.0 >> 32
+                    && check.grant.0 as u32 != 0
+                    && i.fence.clone().accepts_holder(Holder {
+                        process: check.process,
+                        start: check.start,
+                        grant: check.grant,
+                    })
+            }),
+        });
         if check.process != self.process
-            || self.serving(&check.name) != Some(check.grant)
-            || self
-                .names
-                .get(&check.name)
-                .is_none_or(|i| i.start != check.start)
+            || check.epoch < self.epoch
+            || i.start != check.start
+            || !matches_grant
         {
             return Err(Error::Unexpected("locator challenge"));
         }
@@ -253,11 +318,24 @@ impl Client {
         peer: Peer,
         bytes: &[u8],
     ) -> Result<Option<Notice>, Error> {
-        let Some(message) = self.active(peer)?.read(now, bytes)? else {
+        let Some((message, revision)) = self.active(peer)?.read(now, bytes)? else {
             return Ok(None);
         };
+        let position = Position {
+            run: self.epoch,
+            revision,
+        };
+        let watch = message.watch_name().map(str::to_owned);
+        if let Some(name) = &watch
+            && self.position(name).is_some_and(|old| old > position)
+        {
+            return Err(Error::Unexpected("regressing watch position"));
+        }
         let result = self.apply(now, message)?;
-        self.active(peer)?.commit();
+        if let Some(name) = watch {
+            self.watched(&name)?.position = Some(position);
+        }
+        self.active(peer)?.commit(revision);
         Ok(result)
     }
 
@@ -321,7 +399,10 @@ impl Client {
                         return Err(Error::Unexpected("obsolete grant"));
                     }
                     r.grant = Some(owner.grant);
-                    if i.known.as_ref().is_some_and(|o| o != &owner) {
+                    if i.known
+                        .as_ref()
+                        .is_some_and(|o| o.holder() != owner.holder())
+                    {
                         i.install(None);
                     }
                     Notice::Granted(name, owner.grant)
@@ -336,7 +417,10 @@ impl Client {
                     i.registration = None;
                     // A saved decision may identify a holder that has yet to
                     // report after restart. Only a watch supplies a live route.
-                    if i.known.as_ref().is_some_and(|o| o != &owner) {
+                    if i.known
+                        .as_ref()
+                        .is_some_and(|o| o.holder() != owner.holder())
+                    {
                         i.install(None);
                     }
                     if serving {
@@ -364,9 +448,11 @@ impl Client {
             }
             Message::Current(name, owner) => {
                 let i = self.watched(&name)?;
-                if let Some(o) = &owner
-                    && !i.fence.accepts_holder(o.holder())
-                {
+                // A previously granted name has a durable record even if
+                // withdrawn. "Never granted" here means history regressed.
+                if owner.as_ref().map_or(i.fence.highest.is_some(), |o| {
+                    !i.fence.accepts_holder(o.holder())
+                }) {
                     i.install(None);
                     Notice::Stale(name)
                 } else {
@@ -431,6 +517,7 @@ impl Client {
                             i.start,
                             *r.epoch.get_or_insert(self.epoch),
                             r.grant,
+                            r.route.clone(),
                         ));
                         r.sent = Some(now);
                         r.pending = false;

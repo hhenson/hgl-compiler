@@ -1,7 +1,7 @@
 //! Virtual time and complete discovery messages only (hgl-compiler#3534).
 use hgl_net::locator::{
-    Action, Client, Delivery, Epoch, Fence, History, Locator, Notice, Owner, Peer, Settings,
-    Traffic,
+    Action, Client, Delivery, Epoch, Fence, History, Locator, Notice, Owner, Peer, Position,
+    Settings, Traffic,
 };
 use hgl_net::{ProcessId, SessionId, Time};
 use std::time::Duration;
@@ -385,6 +385,8 @@ fn a_watch_repairs_gaps_then_refreshes_the_exact_route() {
 enum Packet {
     Request(Peer, Vec<u8>),
     Response(Peer, Vec<u8>),
+    SessionCheck(Peer, Vec<u8>),
+    SessionAnswer(Peer, Vec<u8>),
     Check(ProcessId, Vec<u8>),
     Answer(ProcessId, Vec<u8>),
 }
@@ -459,6 +461,7 @@ impl Model {
         }
         while let Some(action) = self.w.poll() {
             self.packets.push(match action {
+                Action::SessionChallenge(p, b) => Packet::SessionCheck(p, b),
                 Action::Challenge(o, b) => Packet::Check(o.process, b),
                 Action::Session(Traffic::Send(p, b)) => Packet::Response(p, b),
                 _ => panic!("unexpected close"),
@@ -492,7 +495,7 @@ impl Model {
         let part = |b: Vec<u8>| if cut { b[..b.len() / 2].to_vec() } else { b };
         match packet {
             Packet::Request(p, b) => {
-                if p == self.peers[CALLER] && !cut && b[40] == 3 {
+                if p == self.peers[CALLER] && !cut && b[60] == 3 {
                     self.subscribed = true;
                 }
                 let result = self.w.locator.receive(now, p, &part(b), |name, o| {
@@ -563,6 +566,21 @@ impl Model {
                     self.w.clients[CALLER].known(NAME),
                     self.expected_route.as_ref()
                 );
+            }
+            Packet::SessionCheck(p, b) => {
+                if let Some(i) = self.peers.iter().position(|q| *q == p)
+                    && let Ok(reply) = self.w.clients[i].answer_on_session(now, p, &part(b))
+                {
+                    assert!(!cut);
+                    self.packets.push(Packet::SessionAnswer(p, reply));
+                }
+            }
+            Packet::SessionAnswer(p, b) => {
+                if self.w.locator.answer_on_session(now, p, &part(b)).is_ok() {
+                    assert!(!cut);
+                    assert!(self.peers.contains(&p));
+                    assert_eq!(self.w.locator.owner(NAME).unwrap().process, p.process);
+                }
             }
             Packet::Check(id, b) => {
                 if let Some(i) = self.peers.iter().position(|p| p.process == id)
@@ -836,6 +854,8 @@ fn every_message_cut_repeated_and_late() {
             let bytes = match &packet {
                 Packet::Request(_, b)
                 | Packet::Response(_, b)
+                | Packet::SessionCheck(_, b)
+                | Packet::SessionAnswer(_, b)
                 | Packet::Check(_, b)
                 | Packet::Answer(_, b) => b,
             };
@@ -849,6 +869,13 @@ fn every_message_cut_repeated_and_late() {
                     Packet::Response(p, _) => {
                         let i = m.peers.iter().position(|q| q == p).unwrap();
                         assert!(m.w.clients[i].receive(now, *p, input).is_err());
+                    }
+                    Packet::SessionCheck(p, _) => {
+                        let i = m.peers.iter().position(|q| q == p).unwrap();
+                        assert!(m.w.clients[i].answer_on_session(now, *p, input).is_err());
+                    }
+                    Packet::SessionAnswer(p, _) => {
+                        assert!(m.w.locator.answer_on_session(now, *p, input).is_err())
                     }
                     Packet::Check(id, _) => {
                         let i = m.peers.iter().position(|q| q.process == *id).unwrap();
@@ -888,7 +915,9 @@ fn lose_each_send_in_turn_and_converge() {
             while !m.packets.is_empty() {
                 let packet = m.packets.remove(0);
                 sends += 1;
-                if Some(sends) == drop_at || (silence && matches!(packet, Packet::Answer(..))) {
+                if Some(sends) == drop_at
+                    || (silence && matches!(packet, Packet::Answer(..) | Packet::SessionAnswer(..)))
+                {
                     continue;
                 }
                 m.deliver(packet, false);
@@ -925,8 +954,8 @@ fn bounds_and_overflow_are_local_to_the_offending_peer() {
     assert!(w.clients[CALLER].watch(w.now, "other").is_err());
     let watch = w.request(CALLER);
     let mut bad = watch.clone();
-    // Identity, session, cumulative ack, sequence, tag, then the name length.
-    bad[41..45].copy_from_slice(&u32::MAX.to_be_bytes());
+    // Identity, session, run, ACK and sequence with revisions, tag, name length.
+    bad[61..65].copy_from_slice(&u32::MAX.to_be_bytes());
     assert_eq!(
         w.locator.receive(w.now, peer(CALLER), &bad, |_, _| true),
         Err(Error::TooLong {
@@ -1738,7 +1767,20 @@ fn full_watch_full_withdrawn_and_waiting_survive_message_faults() {
 #[test]
 fn a_regressing_current_snapshot_exposes_no_route() {
     let mut w = World::new(settings());
-    let higher = w.grant_a();
+    w.claim(B);
+    let lower = w.locator.owner(NAME).unwrap().clone();
+    assert_eq!(w.notice(B), Some(Notice::Granted(NAME.into(), lower.grant)));
+    let old_disk = w.disk.clone();
+    w.locator.disconnect(w.now, peer(B)).unwrap();
+    w.clients[B].disconnect(w.now, peer(B)).unwrap();
+    w.claim(A);
+    w.challenge();
+    w.tick(1000);
+    let higher = w.locator.owner(NAME).unwrap().clone();
+    assert_eq!(
+        w.after_check(A),
+        Some(Notice::Granted(NAME.into(), higher.grant))
+    );
     w.clients[CALLER].watch(w.now, NAME).unwrap();
     w.deliver(CALLER);
     w.notice(CALLER);
@@ -1746,17 +1788,21 @@ fn a_regressing_current_snapshot_exposes_no_route() {
         .enqueue(w.now, NAME, &higher, Delivery::Reply(9))
         .unwrap();
     w.clients[CALLER].disconnect(w.now, peer(CALLER)).unwrap();
-    w.reserved = None;
-    w.disk = None;
-    let epoch = Epoch::reserve(w.now, 0, settings(), &mut w.reserved).unwrap();
-    w.locator = Locator::new(w.now, epoch, settings()).unwrap();
-    w.fresh_b();
-    let lower = w.locator.owner(NAME).unwrap().clone();
+    assert!(
+        w.clients[CALLER]
+            .connect(w.now, SessionId(90), 0, Duration::ZERO)
+            .is_err()
+    );
+    // Even a rising run cannot make an older grant current at the client.
+    w.disk = old_disk;
+    w.restart(2, settings());
+    let b = rejoin(&mut w, B, 0);
+    let report = w.request(B);
+    w.locator
+        .receive(w.now, b, &report, |_, o| o == &lower)
+        .unwrap();
     assert!(lower.grant < higher.grant);
-    w.notice_from(Peer {
-        process: process(B),
-        session: SessionId(11),
-    });
+    assert_eq!(w.notice_from(b), None);
     let p = rejoin(&mut w, CALLER, 0);
     let request = w.request(CALLER);
     w.locator.receive(w.now, p, &request, |_, _| false).unwrap();
@@ -2314,4 +2360,387 @@ fn disconnect_at_d_cannot_expire_another_peer_or_its_graph_answer() {
             w.locator.activity(w.now, peer(A), true).unwrap();
         }
     }
+}
+
+// Deliberately reuse the numeric session part across runs to isolate
+// the run fence from the ordinary per-session packet checks.
+fn connect_to_new_run(w: &mut World, i: usize) {
+    let p = peer(i);
+    w.clients[i].disconnect(w.now, p).unwrap();
+    w.locator.connect(w.now, p).unwrap();
+    w.clients[i]
+        .connect(w.now, p.session, w.locator.epoch(), Duration::ZERO)
+        .unwrap();
+}
+
+fn position(run: u32, revision: u64) -> Position {
+    Position { run, revision }
+}
+
+// hgl_std#134 review 14313 P1-1. Capture real run-one traffic. The old
+// ACK covers exactly sequence two, and the old change would be next in
+// sequence after run two's update. Only the run distinguishes them.
+#[test]
+fn a_new_run_restarts_watch_revisions_and_fences_old_data_and_acks() {
+    for takeover in [false, true] {
+        let mut w = World::new(settings());
+        w.clients[CALLER].watch(w.now, NAME).unwrap();
+        w.deliver(CALLER);
+        assert_eq!(w.notice(CALLER), Some(Notice::Current(NAME.into(), None)));
+        w.deliver(CALLER);
+        let first = w.grant_a();
+        assert_eq!(
+            w.notice(CALLER),
+            Some(Notice::Current(NAME.into(), Some(first.clone())))
+        );
+        assert_eq!(w.clients[CALLER].position(NAME), Some(position(1, 2)));
+        let p = peer(CALLER);
+        let old_ack = w.request(CALLER);
+        w.locator.receive(w.now, p, &old_ack, |_, _| false).unwrap();
+        let mut old_data = None;
+        let mut cached = first.clone();
+        for (revision, route) in [(3, "route-2"), (4, "route-3")] {
+            w.clients[A].report_route(w.now, NAME, route).unwrap();
+            w.deliver(A);
+            assert_eq!(w.notice(A), None);
+            let bytes = w.response(CALLER);
+            cached.address = route.into();
+            assert_eq!(
+                w.clients[CALLER].receive(w.now, p, &bytes),
+                Ok(Some(Notice::Current(NAME.into(), Some(cached.clone()))))
+            );
+            assert_eq!(
+                w.clients[CALLER].position(NAME),
+                Some(position(1, revision))
+            );
+            old_data.get_or_insert(bytes);
+            w.deliver(CALLER);
+        }
+        assert_eq!(w.disk.as_ref().unwrap().revision, 1);
+        w.clients[CALLER]
+            .enqueue(w.now, NAME, &cached, Delivery::Reply(42))
+            .unwrap();
+        w.restart(2, Settings::default());
+        w.tick(20000);
+        connect_to_new_run(&mut w, CALLER);
+        w.deliver(CALLER);
+        assert_eq!(
+            w.notice(CALLER),
+            Some(Notice::Waiting(NAME.into(), first.holder()))
+        );
+        assert_eq!(w.clients[CALLER].position(NAME), Some(position(2, 1)));
+        assert_eq!(w.clients[CALLER].known(NAME), Some(&cached));
+        w.deliver(CALLER);
+
+        if takeover {
+            connect_to_new_run(&mut w, B);
+            w.claim(B);
+            assert_eq!(w.challenge().0, first);
+            assert_eq!(w.notice(B), None);
+            w.tick(20500);
+            w.challenge();
+            w.tick(21000);
+            assert!(matches!(w.after_check(B), Some(Notice::Granted(..))));
+            w.deliver(B);
+        } else {
+            connect_to_new_run(&mut w, A);
+            w.clients[A].report_route(w.now, NAME, "route-4").unwrap();
+            w.deliver(A);
+            assert_eq!(w.notice(A), None);
+        }
+        let current = w.locator.owner(NAME).unwrap().clone();
+        assert_eq!(current.process, process(if takeover { B } else { A }));
+        assert_eq!(w.locator.position(), position(2, 2));
+        let lost = w.response(CALLER);
+        let deadline = w.locator.deadline();
+        w.locator.receive(w.now, p, &old_ack, |_, _| false).unwrap();
+        assert_eq!(w.locator.deadline(), deadline);
+        w.tick(if takeover { 21500 } else { 20500 });
+        let retry = w.response(CALLER);
+        assert_eq!(lost, retry);
+        let c = &mut w.clients[CALLER];
+        assert_eq!(
+            c.receive(w.now, p, &retry),
+            Ok(Some(Notice::Current(NAME.into(), Some(current.clone()))))
+        );
+        assert_eq!(c.position(NAME), Some(position(2, 2)));
+        assert_eq!(c.receive(w.now, p, &old_data.unwrap()), Ok(None));
+        assert_eq!(c.known(NAME), Some(&current));
+        assert_eq!(
+            c.take(w.now, NAME),
+            (!takeover).then_some(Delivery::Reply(42))
+        );
+        if takeover {
+            assert!(current.grant > first.grant);
+            assert!(
+                c.enqueue(w.now, NAME, &cached, Delivery::Update(1))
+                    .is_err()
+            );
+        } else {
+            assert_eq!(current.address, "route-4");
+            assert_eq!(current.holder(), first.holder());
+        }
+        w.deliver(CALLER);
+        assert_eq!(w.poll(), None);
+    }
+}
+
+// hgl_std#134 review 14313 P2-3. A has published another route, but
+// after recovery only the saved challenge address is available.
+#[test]
+fn a_silent_holder_gets_one_interval_on_both_challenge_paths() {
+    for (reports, answer_on) in [
+        (false, None),
+        (false, Some(A)),
+        (true, None),
+        (true, Some(A)),
+        (true, Some(B)),
+    ] {
+        let mut w = World::new(settings());
+        let first = w.grant_a();
+        w.clients[A]
+            .report_route(w.now, NAME, "caller-route")
+            .unwrap();
+        w.deliver(A);
+        assert_eq!(w.notice(A), None);
+        assert_eq!(w.locator.owner(NAME).unwrap().address, "caller-route");
+        assert_eq!(
+            w.disk.as_ref().unwrap().current[NAME].as_ref(),
+            Some(&first)
+        );
+        w.restart(2, Settings::default());
+        w.tick(19999);
+        connect_to_new_run(&mut w, B);
+        w.claim(B);
+        assert_eq!(w.notice(B), None);
+        assert_eq!(w.poll(), None);
+        w.tick(20000);
+        assert_eq!(w.locator.owner(NAME), None);
+        let (target, check) = w.challenge();
+        assert_eq!(target, first);
+        let direct = w.clients[A].answer(w.now, &check).unwrap();
+        w.tick(20500);
+        assert_eq!(w.challenge(), (first.clone(), check.clone()));
+        if reports {
+            w.tick(20750);
+            connect_to_new_run(&mut w, A);
+            w.deliver(A);
+            let Some(Action::SessionChallenge(p, repeat)) = w.poll() else {
+                panic!("missing session check")
+            };
+            assert_eq!(p, peer(A));
+            assert_eq!(repeat, check);
+            assert_eq!(w.locator.deadline(), Some(at(21000)));
+            assert_eq!(
+                w.clients[A].answer_on_session(w.now, p, &repeat),
+                Ok(direct.clone())
+            );
+            assert!(
+                w.locator
+                    .answer_on_session(w.now, peer(B), &direct)
+                    .is_err()
+            );
+            assert_eq!(w.notice(A), None);
+            assert_eq!(w.locator.owner(NAME).unwrap().address, "caller-route");
+        }
+        w.tick(20999);
+        assert_eq!(w.poll(), None);
+        match answer_on {
+            Some(A) => w.locator.answer(at(21000), process(A), &direct).unwrap(),
+            Some(B) => w
+                .locator
+                .answer_on_session(at(21000), peer(A), &direct)
+                .unwrap(),
+            _ => {}
+        }
+        w.tick(21000);
+        assert!(w.locator.answer(w.now, process(A), &direct).is_err());
+        if answer_on.is_some() {
+            assert!(matches!(w.notice(B), Some(Notice::Rejected(..))));
+            assert_eq!(
+                w.disk.as_ref().unwrap().current[NAME].as_ref(),
+                Some(&first)
+            );
+            assert_eq!(w.locator.owner(NAME).is_some(), reports);
+        } else {
+            if reports {
+                assert!(matches!(w.notice(A), Some(Notice::Retired(..))));
+            }
+            assert!(matches!(w.after_check(B), Some(Notice::Granted(..))));
+            assert_eq!(w.locator.owner(NAME).unwrap().process, process(B));
+        }
+    }
+}
+
+// #3534.1,2,6. B's committed grant is still in flight when C checks it.
+// Only B's exact graph may answer. Answering must never activate B.
+#[test]
+fn the_queued_rival_checks_a_winner_before_its_grant_reply_arrives() {
+    for delay in [0, 250] {
+        let mut w = World::new(settings());
+        w.grant_a();
+        let claims = [B, CALLER].map(|i| {
+            w.clients[i].register(w.now, NAME, "same").unwrap();
+            (peer(i), w.request(i))
+        });
+        w.tick(delay);
+        for (p, claim) in claims {
+            w.locator.receive(w.now, p, &claim, |_, _| false).unwrap();
+        }
+        let check_a = w.challenge();
+        assert_eq!(w.notice(B), None);
+        assert_eq!(w.notice(CALLER), None);
+        w.tick(delay + 500);
+        assert_eq!(w.challenge(), check_a);
+        w.tick(delay + 1000);
+        let (winner, check_b) = w.challenge();
+        assert_eq!(winner.process, process(B));
+        assert_eq!(
+            w.disk.as_ref().unwrap().current[NAME].as_ref(),
+            Some(&winner)
+        );
+        w.notice(A);
+        w.deliver(A);
+        let decision = w.response(B);
+        w.tick(1000 + 2 * delay);
+        assert!(w.clients[CALLER].answer(w.now, &check_b).is_err());
+        let reply = w.clients[B].answer(w.now, &check_b).unwrap();
+        assert_eq!(w.clients[B].serving(NAME), None);
+        assert_eq!(w.clients[B].receive(w.now, peer(B), &decision), Ok(None));
+        let recheck = w.request(B);
+        w.tick(1000 + 3 * delay);
+        let retry = (delay != 0).then(|| w.challenge().1);
+        w.locator
+            .receive(w.now, peer(B), &recheck, |_, _| false)
+            .unwrap();
+        let renewed = w.response(B);
+        w.locator.answer(w.now, process(B), &reply).unwrap();
+        assert_eq!(
+            w.notice(CALLER),
+            Some(Notice::Rejected(NAME.into(), winner.clone()))
+        );
+        w.deliver(CALLER);
+        w.tick(1000 + 4 * delay);
+        let mut notice = w.clients[B].receive(w.now, peer(B), &renewed).unwrap();
+        if let Some(retry) = retry {
+            // The shortened decision expired at equality. Retry once the
+            // answer has settled C's contest, with no challenge outstanding.
+            assert_eq!(notice, None);
+            let late = w.clients[B].answer(w.now, &retry).unwrap();
+            let request = w.request(B);
+            w.tick(2250);
+            assert!(w.locator.answer(w.now, process(B), &late).is_err());
+            w.locator
+                .receive(w.now, peer(B), &request, |_, _| false)
+                .unwrap();
+            let fresh = w.response(B);
+            w.tick(2500);
+            notice = w.clients[B].receive(w.now, peer(B), &fresh).unwrap();
+        }
+        assert_eq!(notice, Some(Notice::Granted(NAME.into(), winner.grant)));
+        w.tick(2500);
+        assert_eq!(w.locator.owner(NAME), Some(&winner));
+    }
+}
+
+#[test]
+fn a_never_granted_snapshot_after_a_grant_is_stale() {
+    let mut w = World::new(settings());
+    w.grant_a();
+    w.clients[CALLER].watch(w.now, NAME).unwrap();
+    w.deliver(CALLER);
+    w.notice(CALLER);
+    w.disk = None; // Fault injection: missing history despite a higher run.
+    w.restart(2, settings());
+    connect_to_new_run(&mut w, CALLER);
+    w.deliver(CALLER);
+    assert_eq!(w.notice(CALLER), Some(Notice::Stale(NAME.into())));
+    assert_eq!(w.clients[CALLER].known(NAME), None);
+}
+
+#[test]
+fn a_full_attempt_table_never_challenges_the_holder() {
+    for attempts in [1, 2] {
+        let mut w = World::new(Settings {
+            attempts,
+            ..settings()
+        });
+        let first = w.grant_a();
+        w.claim(B);
+        if attempts == 2 {
+            let check = w.challenge().1;
+            w.claim(CALLER);
+            let answer = w.clients[A].answer(w.now, &check).unwrap();
+            w.locator.answer(w.now, process(A), &answer).unwrap();
+            assert_eq!(
+                w.notice(B),
+                Some(Notice::Rejected(NAME.into(), first.clone()))
+            );
+        }
+        let i = if attempts == 1 { B } else { CALLER };
+        assert_eq!(w.notice(i), Some(Notice::Full(NAME.into())));
+        assert_eq!(w.locator.owner(NAME), Some(&first));
+        assert_eq!(w.poll(), None);
+    }
+}
+
+// #134 §8. Both heartbeat directions carry the watch position. A
+// stale heartbeat must not extend either peer's receive deadline.
+#[test]
+fn earlier_run_heartbeats_cannot_refresh_a_later_run() {
+    let mut w = World::new(settings());
+    for i in [A, B] {
+        w.locator.disconnect(w.now, peer(i)).unwrap();
+    }
+    w.clients[CALLER].watch(w.now, NAME).unwrap();
+    w.deliver(CALLER);
+    w.notice(CALLER);
+    w.deliver(CALLER);
+    w.tick(2000);
+    let client = w.request(CALLER);
+    let server = w.response(CALLER);
+    for (bytes, revision) in [(&client, 36), (&server, 52)] {
+        assert_eq!(bytes[24..28], 1u32.to_be_bytes());
+        assert_eq!(bytes[revision..revision + 8], 1u64.to_be_bytes());
+    }
+    w.restart(2, settings());
+    connect_to_new_run(&mut w, CALLER);
+    w.deliver(CALLER);
+    w.notice(CALLER);
+    w.deliver(CALLER);
+    let p = peer(CALLER);
+    w.locator
+        .receive(at(8250), p, &client, |_, _| false)
+        .unwrap();
+    assert_eq!(w.clients[CALLER].receive(at(8250), p, &server), Ok(None));
+    w.tick(8250);
+    assert_eq!(w.poll(), Some(Action::Session(Traffic::Close(p))));
+    assert_eq!(w.clients[CALLER].poll(w.now), Some(Traffic::Close(p)));
+}
+
+// A refused watch must not consume a registration's response sequence.
+#[test]
+fn watch_full_requires_an_actual_watch() {
+    let mut w = World::new(settings());
+    w.locator = Locator::new(
+        w.now,
+        w.reserved.unwrap(),
+        Settings {
+            names: 0,
+            ..settings()
+        },
+    )
+    .unwrap();
+    w.locator.connect(w.now, peer(A)).unwrap();
+    w.clients[A].watch(w.now, NAME).unwrap();
+    w.deliver(A);
+    let refusal = w.response(A);
+    let mut other = World::new(settings());
+    other.claim(A);
+    assert!(
+        other.clients[A]
+            .receive(other.now, peer(A), &refusal)
+            .is_err()
+    );
+    assert!(matches!(other.notice(A), Some(Notice::Granted(..))));
 }

@@ -1,8 +1,8 @@
 //! The directory, its recovery interval and one contest at a time per name.
 use super::messages::{Check, Message, Session};
 use super::{
-    Attempt, Epoch, Error, Grant, History, Owner, Peer, ProcessId, SessionId, Settings, Time,
-    Traffic, full,
+    Attempt, Epoch, Error, Grant, History, Owner, Peer, Position, ProcessId, SessionId, Settings,
+    Time, Traffic, full,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -19,6 +19,9 @@ pub enum Action {
     Session(Traffic),
     /// Ask this exact instance over its authenticated direct route.
     Challenge(Owner, Vec<u8>),
+    /// Repeat an outstanding graph check over the reporting session's
+    /// control path. Return its answer through [`Locator::answer_on_session`].
+    SessionChallenge(Peer, Vec<u8>),
 }
 
 #[derive(Debug)]
@@ -33,6 +36,8 @@ struct Contest {
     // The storage barrier may delay dispatch. An unsent check cannot expire.
     expires: Option<Time>,
     retry: Option<Time>,
+    repeat: Option<SessionId>,
+    sent_on: Option<SessionId>,
 }
 
 impl Contest {
@@ -71,6 +76,7 @@ struct Record {
     // The durable holder reserves the slot even before it reports. Only
     // advertise the address once confirmed during this run.
     reported_on: Option<SessionId>,
+    route: Option<Owner>,
     waiting: VecDeque<Claim>,
     contest: Option<Contest>,
 }
@@ -80,10 +86,11 @@ struct Record {
 fn snapshot(name: &str, history: &History, record: Option<&Record>) -> Message {
     match history.current.get(name) {
         Some(None) => Message::WatchWithdrawn(name.to_owned()),
-        Some(Some(o)) if record.and_then(|r| r.reported_on).is_none() => {
-            Message::Waiting(name.to_owned(), o.holder())
-        }
-        holder => Message::Current(name.to_owned(), holder.cloned().flatten()),
+        Some(Some(o)) => match record.and_then(|r| r.route.as_ref()) {
+            Some(route) => Message::Current(name.to_owned(), Some(route.clone())),
+            None => Message::Waiting(name.to_owned(), o.holder()),
+        },
+        None => Message::Current(name.to_owned(), None),
     }
 }
 
@@ -94,6 +101,7 @@ pub struct Locator {
     renewing: bool,
     previous_high: Option<Grant>,
     history: History,
+    watch_revision: u64,
     saved: u64,
     saving: Option<(Grant, u64)>,
     nonce: u64,
@@ -113,6 +121,7 @@ impl Locator {
             renewing: false,
             previous_high: None,
             history: History::empty(epoch, settings),
+            watch_revision: 1,
             saved: 0,
             saving: None,
             nonce: 0,
@@ -157,11 +166,18 @@ impl Locator {
         self.history.epoch.number
     }
 
+    /// Current snapshot position, independent of the storage write number.
+    pub fn position(&self) -> Position {
+        Position {
+            run: self.epoch(),
+            revision: self.watch_revision,
+        }
+    }
+
     /// Inspect the live directory, including staged changes. Publish only
     /// actions from poll, after the storage barrier.
     pub fn owner(&self, name: &str) -> Option<&Owner> {
-        self.names.get(name)?.reported_on?;
-        self.holder(name)
+        self.names.get(name)?.route.as_ref()
     }
 
     fn holder(&self, name: &str) -> Option<&Owner> {
@@ -192,7 +208,7 @@ impl Locator {
         self.connections.insert(
             peer.process,
             Connection {
-                session: Session::new(now, peer, self.settings),
+                session: Session::new(now, peer, self.settings, self.history.epoch.number),
                 watches: BTreeSet::new(),
             },
         );
@@ -245,7 +261,7 @@ impl Locator {
         verify: impl FnOnce(&str, &Owner) -> bool,
     ) -> Result<(), Error> {
         self.history.epoch.valid(now)?;
-        let Some(message) = self.connection(peer)?.session.read(now, bytes)? else {
+        let Some((message, revision)) = self.connection(peer)?.session.read(now, bytes)? else {
             return Ok(());
         };
         match message {
@@ -253,14 +269,15 @@ impl Locator {
                 let limit = self.settings.names;
                 let collecting = self.collecting.is_some();
                 let current = snapshot(&name, &self.history, self.names.get(&name));
+                let position = self.watch_revision;
                 let c = self.connection(peer)?;
                 if c.watches.len() >= limit && !c.watches.contains(&name) {
                     c.session.send(Message::WatchFull(name));
                 } else if c.watches.insert(name.clone()) && !collecting {
-                    c.session.send(current);
+                    c.session.watch(position, current);
                 }
             }
-            Message::Register(name, address, start, _, Some(grant)) => {
+            Message::Register(name, address, start, _, Some(grant), route) => {
                 let report = Owner {
                     process: peer.process,
                     start,
@@ -279,14 +296,17 @@ impl Locator {
                     return Err(Error::Unexpected("unverified grant"));
                 }
                 if self.holder(&name) == Some(&report) {
-                    self.announce(&name, peer.session);
+                    self.announce(&name, peer.session, Some(route))?;
                 } else if self.holder(&name).is_some_and(|o| grant >= o.grant) {
                     return Err(Error::Unexpected("conflicting grant"));
                 } else {
                     self.decision(now, peer.process, &name, start);
                 }
             }
-            Message::Register(name, address, start, attempt_epoch, None) => {
+            Message::Register(name, address, start, attempt_epoch, None, route) => {
+                if address != route {
+                    return Err(Error::Unexpected("initial locator route"));
+                }
                 if attempt_epoch > self.history.epoch.number {
                     return Err(Error::Unexpected("future attempt epoch"));
                 }
@@ -312,7 +332,7 @@ impl Locator {
         }
         // A capacity refusal is an ordered result, not a gap. Later reports
         // and watches on the session must be able to progress (#3534.3,5).
-        self.connection(peer)?.session.commit();
+        self.connection(peer)?.session.commit(revision);
         Ok(())
     }
 
@@ -334,13 +354,15 @@ impl Locator {
                 .holder(name)
                 .is_some_and(|o| Some(o.grant) == attempt.grant)
             {
-                self.announce(name, peer.session);
+                self.announce(name, peer.session, None)?;
             }
             // Recheck against the current winner. Never repeat a decided contest.
             self.decision(now, process, name, start);
             return Ok(());
         }
-        if !self.names.contains_key(name) && self.names.len() >= self.settings.names {
+        if self.history.attempts.len() >= self.settings.attempts
+            || (!self.names.contains_key(name) && self.names.len() >= self.settings.names)
+        {
             self.connection(peer)?
                 .session
                 .send(Message::Full(name.to_owned(), start));
@@ -385,20 +407,49 @@ impl Locator {
         }
     }
 
-    fn announce(&mut self, name: &str, session: SessionId) {
+    fn announce(
+        &mut self,
+        name: &str,
+        session: SessionId,
+        route: Option<String>,
+    ) -> Result<(), Error> {
+        let mut owner = self
+            .holder(name)
+            .cloned()
+            .ok_or(Error::Unexpected("missing locator holder"))?;
+        let report = route.is_some();
+        if let Some(address) = route {
+            owner.address = address;
+        }
         let record = self.names.entry(name.to_owned()).or_default();
-        let first = record.reported_on.replace(session).is_none();
-        if first && self.collecting.is_none() {
-            let owner = self.holder(name).cloned();
+        record.reported_on = Some(session);
+        if report
+            && let Some(c) = &mut record.contest
+            && c.sent_on != Some(session)
+        {
+            c.repeat = Some(session);
+        }
+        if record.route.as_ref() == Some(&owner) {
+            return Ok(());
+        }
+        self.watch_revision = self
+            .watch_revision
+            .checked_add(1)
+            .ok_or(Error::Unexpected("renew locator epoch"))?;
+        record.route = Some(owner.clone());
+        if self.collecting.is_none() {
             for c in self
                 .connections
                 .values_mut()
                 .filter(|c| c.watches.contains(name))
             {
-                c.session
-                    .send(Message::Current(name.to_owned(), owner.clone()));
+                c.session.watch(
+                    self.watch_revision,
+                    Message::Current(name.to_owned(), Some(owner.clone())),
+                );
             }
         }
+        Ok(())
     }
 
     fn complete(&mut self, now: Time, name: &str, win: bool) -> Result<(), Error> {
@@ -472,7 +523,7 @@ impl Locator {
                 self.decision(now, old.process, name, old.start);
             }
             if let Some(conn) = self.connections.get(&c.process) {
-                self.announce(name, conn.session.peer.session);
+                self.announce(name, conn.session.peer.session, None)?;
             }
         }
         self.decision(now, c.process, name, c.start);
@@ -499,6 +550,12 @@ impl Locator {
                 r.contest = None;
                 continue;
             }
+            // An earlier claim may have used the last outcome slot while
+            // this one waited. Refuse it before issuing another check.
+            if self.history.attempts.len() >= self.settings.attempts {
+                self.complete(now, name, false)?;
+                continue;
+            }
             if let Some(contest) = &r.contest {
                 if matches!(event, Event::Input) || contest.expires.is_none_or(|end| now < end) {
                     return Ok(());
@@ -519,6 +576,8 @@ impl Locator {
                     },
                     expires: None,
                     retry: None,
+                    repeat: None,
+                    sent_on: None,
                 });
                 return Ok(());
             }
@@ -528,6 +587,22 @@ impl Locator {
 
     /// Only the directly authenticated graph can answer the exact challenge.
     pub fn answer(&mut self, now: Time, from: ProcessId, bytes: &[u8]) -> Result<(), Error> {
+        self.accept_answer(now, from, None, bytes)
+    }
+
+    /// An answer over the reporting session must match the repeat sent
+    /// there. Either path settles the same contest at most once.
+    pub fn answer_on_session(&mut self, now: Time, peer: Peer, bytes: &[u8]) -> Result<(), Error> {
+        self.accept_answer(now, peer.process, Some(peer), bytes)
+    }
+
+    fn accept_answer(
+        &mut self,
+        now: Time,
+        from: ProcessId,
+        peer: Option<Peer>,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
         self.history.epoch.valid(now)?;
         let check = Check::read(bytes, true, self.settings)?;
         if from != check.process
@@ -535,9 +610,16 @@ impl Locator {
                 .names
                 .get(&check.name)
                 .and_then(|r| r.contest.as_ref())
-                .is_some_and(|c| c.check == check && c.expires.is_some_and(|end| now <= end))
+                .is_some_and(|c| {
+                    c.check == check
+                        && c.expires.is_some_and(|end| now <= end)
+                        && peer.is_none_or(|p| c.sent_on == Some(p.session))
+                })
         {
             return Err(Error::Unexpected("locator answer"));
+        }
+        if let Some(p) = peer {
+            self.activity(now, p, true)?;
         }
         self.complete(now, &check.name, false)?;
         self.advance(now, &check.name, Event::Input)
@@ -583,8 +665,10 @@ impl Locator {
             self.collecting = None;
             for c in self.connections.values_mut() {
                 for name in &c.watches {
-                    c.session
-                        .send(snapshot(name, &self.history, self.names.get(name)));
+                    c.session.watch(
+                        self.watch_revision,
+                        snapshot(name, &self.history, self.names.get(name)),
+                    );
                 }
             }
         }
@@ -623,6 +707,22 @@ impl Locator {
                 && c.dispatch(now, self.settings)
             {
                 return Ok(Some(Action::Challenge(o.clone(), c.check.encode(false))));
+            }
+            // This repeat bypasses the discovery message queue just like
+            // the direct retry. A report cannot restart the timer.
+            if let Some(c) = &mut r.contest
+                && c.expires.is_some_and(|end| now <= end)
+                && let Some(session) = c.repeat.take()
+                && let Some(conn) = self.connections.get_mut(&c.check.process)
+                && conn.session.peer.session == session
+                && !conn.session.expired(now)
+            {
+                c.sent_on = Some(session);
+                conn.session.activity(now, false)?;
+                return Ok(Some(Action::SessionChallenge(
+                    conn.session.peer,
+                    c.check.encode(false),
+                )));
             }
         }
         if self.saving.is_some() {

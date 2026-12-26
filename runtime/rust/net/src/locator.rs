@@ -33,8 +33,11 @@
 //! of direct checks.
 //! Use [`Fence`] at receivers. This alone cannot serialise external effects.
 //!
-//! The liveness check goes directly to the advertised serving graph, including
-//! when its discovery session is down. A heartbeat cannot answer it. Only a
+//! The liveness check goes to the durable challenge address even without a
+//! published caller route. A report during the check also triggers a repeat
+//! on that session with the same nonce and deadline. Only the exact live
+//! graph answers. It may prove presence while its committed grant is in
+//! flight, but cannot serve before activation. A heartbeat cannot answer it. Only a
 //! matched answer through expiry wins. The check starts on first dispatch.
 //! At equal times drain after each input, then tick once after all peers'
 //! progress and answers. The writer epoch has an exclusive cutoff. Once tick
@@ -51,6 +54,9 @@
 //! Keep the check interval across restarts. A running service never needs
 //! to renew this permission to continue.
 //!
+//! Authenticate each complete frame, including its [`Position`]. The durable
+//! epoch also numbers the run. Watch revisions start at one per run and
+//! advance on owner and route changes, independently of storage receipts.
 //! Discovery messages have per-session sequence numbers and cumulative
 //! acknowledgements. Retry gaps in order. A change of owner breaks the old
 //! binding and drops its pending deliveries together with the cached route.
@@ -162,6 +168,15 @@ pub struct Peer {
     pub session: SessionId,
 }
 
+/// A watch position (#3534, hgl_std#134 §8). Compare the run first.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Position {
+    /// The durably reserved locator start.
+    pub run: u32,
+    /// Directory revision within that run, starting at one.
+    pub revision: u64,
+}
+
 /// Durable identity of one service, independent of discovery of its route.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Holder {
@@ -182,7 +197,8 @@ pub struct Owner {
     pub start: u64,
     /// The locator's never-reused number.
     pub grant: Grant,
-    /// The advertised endpoint.
+    /// The advertised route in a watch. In grant records, decisions and
+    /// direct checks this is the saved challenge address, never a lookup.
     pub address: String,
 }
 

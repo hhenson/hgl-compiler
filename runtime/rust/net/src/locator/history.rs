@@ -66,7 +66,8 @@ pub struct History {
     pub revision: u64,
     /// Minimum time allowed for takeover, including across restart.
     pub check: Duration,
-    /// Last holder of each name. None records explicit withdrawal.
+    /// Last holder with its fixed challenge address. The caller route is
+    /// learned separately in each run. None records explicit withdrawal.
     pub current: BTreeMap<String, Option<Owner>>,
     /// A result per (name, process start, implementation start).
     pub attempts: BTreeMap<(String, ProcessId, u64), Attempt>,
