@@ -24,6 +24,7 @@ use walkdir::WalkDir;
 
 use super::build::{LOCK, write_if_changed};
 use super::clean::is_output;
+use super::inputs::DirectoryLinks;
 use super::prepare::DIRECTORY;
 use super::sdk;
 use super::stamp::{PreviousBuild, file_digest};
@@ -138,7 +139,12 @@ impl Files {
             scanned
                 .digests
                 .insert(root.clone(), format!("the directory {}", location(&real)));
-            read_directory(root, &mut Vec::new(), &mut scanned, &mut outputs)?;
+            read_directory(
+                root,
+                &mut DirectoryLinks::default(),
+                &mut scanned,
+                &mut outputs,
+            )?;
         }
         scanned
             .inputs
@@ -176,20 +182,10 @@ impl Files {
     }
 }
 
-/// Directories one inside the other, from the first to the second, by their
-/// own paths with no link in them.
-type Inside = (PathBuf, PathBuf);
-
-/// Scans what is under `directory`, which may be a link. `through`
-/// is how it was reached: the directories passed before each link on the way.
-///
-/// A link is followed, as the compiler follows it. That is done here and not
-/// by `walkdir`, which opens every directory above the first one to look for
-/// a loop: it fails where one of those cannot be listed, and takes a link to
-/// one for a loop, though nothing has read what is there.
+/// Scans what is under `directory`, following links via [`DirectoryLinks`].
 fn read_directory(
     directory: &Path,
-    through: &mut Vec<Inside>,
+    through: &mut DirectoryLinks,
     scanned: &mut ScannedFiles,
     outputs: &mut BuildOutputs,
 ) -> Result<(), String> {
@@ -239,15 +235,13 @@ fn read_directory(
         };
         let digest = if kind.is_dir() {
             let target = real(path)?;
-            through.push((first.clone(), real(path.parent().unwrap_or(directory))?));
-            // A directory on the way here is being read already.
-            let read = through
-                .iter()
-                .any(|(from, to)| target.starts_with(from) && to.starts_with(&target));
-            if !read {
-                read_directory(path, through, scanned, outputs)?;
-            }
-            through.pop();
+            let parent = real(path.parent().unwrap_or(directory))?;
+            // Transpose propagates a read error and leaves a skipped loop alone.
+            through
+                .follow(&first, parent, &target, |through| {
+                    read_directory(path, through, scanned, outputs)
+                })
+                .transpose()?;
             // `link/../a.hpp` is found from where the link leads, which the
             // files under it do not say.
             format!("a link to the directory {}", location(&target))

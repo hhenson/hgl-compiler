@@ -48,6 +48,7 @@ use walkdir::WalkDir;
 use super::build::{
     Interrupt, lock, native_command, native_tool_command, quoted, write_if_changed, write_text,
 };
+use super::inputs::DirectoryLinks;
 use super::stamp::file_digest;
 
 mod package;
@@ -660,16 +661,12 @@ impl Toolchain {
         ] {
             hash_file(&self.hgraph.sdk.join(file), &mut hash);
         }
-        hash_files(
-            WalkDir::new(self.hgraph.sdk.join("include")),
-            |_| true,
+        hash_headers(
+            &self.hgraph.sdk.join("include"),
+            &mut DirectoryLinks::default(),
             &mut hash,
         );
-        hash_files(
-            WalkDir::new(self.hgraph.deps.join("lib")).max_depth(1),
-            dependency_library,
-            &mut hash,
-        );
+        hash_dependency_libraries(&self.hgraph.deps.join("lib"), &mut hash);
         hgl_hgraph::runtime::FILES.hash(&mut hash);
         format!("{:016x}", hash.finish())
     }
@@ -1280,15 +1277,45 @@ fn hash_file(path: &Path, hash: &mut DefaultHasher) {
     digest.as_ref().map(blake3::Hash::as_bytes).hash(hash);
 }
 
-/// Include each selected file's name as well as its contents, in a fixed order.
-fn hash_files(files: WalkDir, keep: impl Fn(&Path) -> bool, hash: &mut DefaultHasher) {
-    for entry in files
-        .follow_links(true)
+/// Hash headers by their include paths and contents in a fixed order.
+/// Start a fresh walk at each directory link so no ancestor above the
+/// include directory needs to be listed (#2543).
+fn hash_headers(directory: &Path, through: &mut DirectoryLinks, hash: &mut DefaultHasher) {
+    let first = fs::canonicalize(directory);
+    for entry in WalkDir::new(directory)
+        .min_depth(1)
         .sort_by_file_name()
         .into_iter()
-        .filter_map(Result::ok)
+        .flatten()
     {
-        if entry.file_type().is_file() && keep(entry.path()) {
+        let path = entry.path();
+        if entry.path_is_symlink() && path.is_dir() {
+            let (Ok(first), Ok(parent), Ok(target)) = (
+                &first,
+                fs::canonicalize(path.parent().unwrap_or(directory)),
+                fs::canonicalize(path),
+            ) else {
+                continue;
+            };
+            through.follow(first, parent, &target, |through| {
+                hash_headers(path, through, hash);
+            });
+        } else if entry.file_type().is_file() || (entry.path_is_symlink() && path.is_file()) {
+            path.hash(hash);
+            hash_file(path, hash);
+        }
+    }
+}
+
+/// Only libraries directly under `lib` are inputs, including file links.
+fn hash_dependency_libraries(directory: &Path, hash: &mut DefaultHasher) {
+    for entry in WalkDir::new(directory)
+        .max_depth(1)
+        .sort_by_file_name()
+        .into_iter()
+        .flatten()
+    {
+        if dependency_library(entry.path()) && entry.path().is_file() {
             entry.path().hash(hash);
             hash_file(entry.path(), hash);
         }
@@ -2916,6 +2943,79 @@ mod tests {
 
         fs::write(&header, "#define SDK_VERSION 2").unwrap();
         assert_ne!(original, toolchain.key());
+    }
+
+    /// #2543: the compiler can reach the linked header by name without
+    /// listing any directory above the SDK.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_sdk_header_keys_the_toolchain_under_a_search_only_parent() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let bundle = release(None);
+        let libexec = bundle.path().join("libexec");
+        let toolchain = toolchain(&libexec, Build::Optimised, false);
+        let include = toolchain.hgraph.sdk.join("include");
+        fs::create_dir(&include).unwrap();
+        let headers = bundle.path().join("headers");
+        fs::create_dir(&headers).unwrap();
+        symlink(&headers, include.join("hgraph")).unwrap();
+        let header = headers.join("version.h");
+        fs::write(&header, "#define SDK_VERSION 1").unwrap();
+        let original = toolchain.key();
+
+        let permissions = fs::metadata(&libexec).unwrap().permissions();
+        fs::set_permissions(&libexec, fs::Permissions::from_mode(0o100)).unwrap();
+        let unchanged = toolchain.key();
+        fs::write(&header, "#define SDK_VERSION 2").unwrap();
+        let changed = toolchain.key();
+        fs::set_permissions(&libexec, permissions).unwrap();
+        assert_ne!(unchanged, changed);
+        assert_eq!(original, unchanged);
+        assert_eq!(changed, toolchain.key());
+    }
+
+    /// #2543: a link above include reaches a file link as well as a loop
+    /// back through include itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_sdk_header_above_include_keys_the_toolchain() {
+        let bundle = release(None);
+        let toolchain = toolchain(&bundle.path().join("libexec"), Build::Optimised, false);
+        let include = toolchain.hgraph.sdk.join("include");
+        fs::create_dir(&include).unwrap();
+        std::os::unix::fs::symlink("..", include.join("up")).unwrap();
+        let header = bundle.path().join("version.h");
+        std::os::unix::fs::symlink(&header, toolchain.hgraph.sdk.join("version.h")).unwrap();
+        fs::write(&header, "#define SDK_VERSION 1").unwrap();
+        let original = toolchain.key();
+        assert_eq!(original, toolchain.key());
+        fs::write(&header, "#define SDK_VERSION 2").unwrap();
+        assert_ne!(original, toolchain.key());
+    }
+
+    /// #2543: the dependency scan stays shallow, even for directory links.
+    /// A file link at the top level still names a library to hash.
+    #[cfg(unix)]
+    #[test]
+    fn only_direct_dependency_library_links_key_the_toolchain() {
+        use std::os::unix::fs::symlink;
+
+        let bundle = release(None);
+        let toolchain = toolchain(&bundle.path().join("libexec"), Build::Optimised, false);
+        let lib = toolchain.hgraph.deps.join("lib");
+        let other = bundle.path().join("other");
+        fs::create_dir(&other).unwrap();
+        symlink(&other, lib.join("nested")).unwrap();
+        let library = other.join("libfmt.a");
+        let original = toolchain.key();
+        fs::write(&library, "first").unwrap();
+        assert_eq!(original, toolchain.key());
+        symlink(&library, lib.join("libfmt.a")).unwrap();
+        let linked = toolchain.key();
+        assert_ne!(original, linked);
+        fs::write(&library, "second").unwrap();
+        assert_ne!(linked, toolchain.key());
     }
 
     #[test]
