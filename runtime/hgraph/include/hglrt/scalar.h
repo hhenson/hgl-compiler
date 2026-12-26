@@ -1,9 +1,9 @@
 // Core's native scalar operators of numbers and of the ordered types
 // (`hgl/native/scalar_operators.hgl`, core's numeric contract NUM-1 to
-// NUM-12 and its scalar contract OPS-2, OPS-3, OPS-5): checked `i64`
-// arithmetic, `f64` and mixed arithmetic, every division of numbers under
-// its zero policy, numeric equality with its tolerances, order and the
-// four-way comparison, and the Boolean forms. The other scalar types'
+// NUM-12, NUM-14 and its scalar contract OPS-2, OPS-3, OPS-5): checked `i64`
+// arithmetic, `f64` and mixed arithmetic, `sqrt` of `f64`, every division of
+// numbers under its zero policy, numeric equality with its tolerances, order
+// and the four-way comparison, and the Boolean forms. The other scalar types'
 // operators are in temporal.h and text.h, and the conversions in
 // conversions.h.
 //
@@ -117,7 +117,7 @@ inline i64 neg__i64(i64 value, std::source_location where = std::source_location
     return -value;
 }
 
-// ---- f64 arithmetic (NUM-1, NUM-2) ---------------------------------------
+// ---- f64 arithmetic (NUM-1, NUM-2, NUM-14) -------------------------------
 //
 // NUM-2: "Floating arithmetic rounds to binary64 and preserves IEEE special
 // values, including signed zero and overflow infinity." None fails.
@@ -134,6 +134,11 @@ inline f64 mul__f64_f64(f64 lhs, f64 rhs) noexcept { return lhs * rhs; }
 /// `neg_(value: f64) -> f64`: the IEEE negation, which keeps NaN and turns
 /// the sign of a zero (NUM-1).
 inline f64 neg__f64(f64 value) noexcept { return -value; }
+
+/// `sqrt(value: f64) -> f64`: the IEEE correctly rounded square root, which
+/// gives NaN for values below zero or NaN, preserves `-0.0` and `+inf`, and
+/// never fails (NUM-14).
+inline f64 sqrt_f64(f64 value) noexcept { return std::sqrt(value); }
 
 // ---- Mixed arithmetic (NUM-1, NUM-2) -------------------------------------
 //
@@ -273,9 +278,10 @@ detail::divided<f64, zero> div__f64_i64(f64 lhs, i64 rhs,
 /// `floordiv_<zero>(lhs: i64, rhs: i64)`: the quotient rounded toward
 /// negative infinity (NUM-1), checked (NUM-2: the least `i64` by `-1` is out
 /// of range). It admits `.fail`, the default, and `.error` (NUM-12: its
-/// result holds no infinity or NaN).
+/// result holds no infinity or NaN). `constexpr`: a struct's template works
+/// out a field's size with it (TYPE-10).
 template <ZeroPolicy zero = ZeroPolicy::fail>
-detail::divided<i64, zero> floordiv__i64_i64(i64 lhs, i64 rhs,
+constexpr detail::divided<i64, zero> floordiv__i64_i64(i64 lhs, i64 rhs,
                                              std::source_location where = std::source_location::current()) {
     static_assert(zero == ZeroPolicy::fail || zero == ZeroPolicy::error,
                   "NUM-12: an i64 floor division admits only .fail and .error");
@@ -298,9 +304,9 @@ detail::divided<i64, zero> floordiv__i64_i64(i64 lhs, i64 rhs,
 
 /// `mod_<zero>(lhs: i64, rhs: i64)`: the remainder that has the divisor's
 /// sign when it is not zero (NUM-1). It admits `.fail`, the default, and
-/// `.error` (NUM-12).
+/// `.error` (NUM-12). `constexpr`, as `floordiv__i64_i64` is.
 template <ZeroPolicy zero = ZeroPolicy::fail>
-detail::divided<i64, zero>
+constexpr detail::divided<i64, zero>
 mod__i64_i64(i64 lhs, i64 rhs,
              [[maybe_unused]] std::source_location where = std::source_location::current()) {
     static_assert(zero == ZeroPolicy::fail || zero == ZeroPolicy::error,
@@ -452,11 +458,7 @@ inline std::partial_ordering compare_exactly(f64 lhs, i64 rhs) noexcept {
 
 /// TYPE-1, OPS-2: compare each byte as an unsigned octet.
 inline std::strong_ordering compare_octets(const bytes& lhs, const bytes& rhs) {
-    return std::lexicographical_compare_three_way(
-        lhs.data.begin(), lhs.data.end(), rhs.data.begin(), rhs.data.end(),
-        [](char left, char right) {
-            return static_cast<unsigned char>(left) <=> static_cast<unsigned char>(right);
-        });
+    return lhs <=> rhs;
 }
 } // namespace detail
 

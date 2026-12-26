@@ -5,7 +5,8 @@
 //! capture's `.error` and a call that returns its failure as data
 //! publish. A contextual read in a `when` fails the node with the error it
 //! keeps (ERR-5). Part of the transpiler, the last stage; a family of the
-//! dispatch point (`forms`).
+//! dispatch point (`forms`). What core observes of a lifted call (LIFT-1 to
+//! LIFT-22) follows from the node written here, and is noted beside it.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
@@ -29,14 +30,14 @@ use super::Emitter;
 use super::equality::Written;
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
-use super::names::{self, identifier};
+use super::names;
 use super::nodes::{Context, Kind, OUT, Role};
 use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 use hgl_analyser::hir::{ErrorPart, Expr, ExprKind, Publication};
-use hgl_analyser::{DeclarationKind, Type};
+use hgl_analyser::{DeclarationKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
 use hgl_lower::references::Demand;
@@ -261,6 +262,9 @@ impl Emitter<'_> {
                     format!("({value}).{member}")
                 }
                 // NATIVE-6: the module's function of the property.
+                ReadKind::Property(_) if read.input == Type::Scalar(Scalar::Bytes) => {
+                    super::composites::contiguous(&value)
+                }
                 ReadKind::Property(member) => {
                     self.native_property_read(&read.input, member, &value, read.at)
                 }
@@ -308,13 +312,17 @@ impl Emitter<'_> {
         let mut bindings = String::new();
         let indent = INDENT.repeat(2);
         let mut unique = false;
-        for ((_, input), (local, admit)) in order
+        // UNIT-12: `eval` names and labels its parameters as the body it
+        // holds reads them, two that share a name apart (FN-14, #3053).
+        let mut lifted_scope = Scope::cold(program, body);
+        for (id, ((_, input), (local, admit))) in order
             .into_iter()
             .zip(body.locals.iter().zip(&lifted.admits))
+            .enumerate()
         {
             let at = local.at;
-            let name = identifier(&local.name);
-            let label = names::string(&local.name);
+            let name = lifted_scope.local(id);
+            let label = lifted_scope.scalar_label(id);
             let watched = watches_failure(&input.reads);
             let argument = match admit {
                 Some(admit) => {
@@ -326,7 +334,9 @@ impl Emitter<'_> {
                     match &admit.fallback {
                         // FN-11: "Every other input must satisfy ordinary
                         // `valid(input)`": hgraph evaluates the node only
-                        // once it is.
+                        // once it is (LIFT-4). An unsized list is asked no
+                        // more, of its length or its elements (LIFT-1,
+                        // LIFT-9, LIFT-10, LIFT-20, LIFT-21).
                         None => {
                             let policy = if observes_failures {
                                 // ERR-12 and ERR-15: observe failures even
@@ -358,9 +368,10 @@ impl Emitter<'_> {
                         // whose value contract admits null does not require
                         // a valid input: bind null when it is invalid ... A
                         // valid value, including a valid null, is supplied
-                        // as published." Its input is not required valid,
+                        // as published." (LIFT-2, LIFT-5 to LIFT-7, LIFT-16
+                        // to LIFT-19). Its input is not required valid,
                         // and is as active as any other: "Fallback changes
-                        // admission/binding, not activation".
+                        // admission/binding, not activation" (LIFT-8).
                         Some(fallback) => {
                             let view = names::temporary("input", self.temporary());
                             parameters.push(format!(
@@ -391,7 +402,7 @@ impl Emitter<'_> {
                             let fallback = printer.operand(self, scope, fallback)?;
                             // "one that is valid and not all valid binds no
                             // fallback, its default included, and the
-                            // helper is not invoked".
+                            // helper is not invoked" (LIFT-11, LIFT-12).
                             if whole {
                                 admission.push_str(&format!(
                                     "{indent}if ({valid}({view}) && !{admitted}({view}))\n{indent}{{\n{indent}{INDENT}return;\n{indent}}}\n"
@@ -413,7 +424,7 @@ impl Emitter<'_> {
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
                     unique |= super::nodes::opaque_float_configuration(program, ty);
-                    labels.push(Some(local.name.clone()));
+                    labels.push(Some(lifted_scope.local_names.label(&body.locals, id)));
                     super::configuration::given(
                         program,
                         ty,
@@ -436,16 +447,17 @@ impl Emitter<'_> {
             }
             None => None,
         };
-        let mut context = Context::new(Kind::Lifted, roles.len(), names::LocalNames::default());
+        let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();
-        let mut lifted_scope = Scope::cold(program, body);
         let mut statements = checks;
         statements.push_str(&admission);
         statements.push_str(&bindings);
+        self.selected = lifted.call.instance;
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut lifted_scope, &body.statements, 2, &mut statements);
         });
+        self.selected = None;
         // A node of a graph is a struct in the graph's own, named as the
         // piece's temporaries are. One of an eval is written at the scope
         // of the test's namespace, ahead of the test, where every test of
@@ -492,7 +504,9 @@ impl Emitter<'_> {
     /// `try_except_` evaluates as a child graph with canonical errors
     /// (`::hglrt::capture`). Each argument that is a connection is a port
     /// of the child graph, and each other an `hgraph::Scalar` of it, in
-    /// the order written; the child calls the callable with them.
+    /// the order written; the child calls the callable with them. What an
+    /// anonymous function captures follows them, crossing the same way
+    /// (FN-14, FN-17).
     ///
     /// ERR-7: "Capturing a node covers its evaluation; capturing a graph
     /// covers failures that leave that subgraph. Each evaluation failure
@@ -510,14 +524,18 @@ impl Emitter<'_> {
         sequenced: bool,
     ) -> Option<String> {
         let program = self.program;
-        let (module, declaration) = capture.origin;
-        let declared = &program.modules[module].declarations[declaration];
-        if matches!(
-            declared.kind,
-            DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
-        ) && self.native_wiring_name(module, declaration).is_none()
-        {
-            return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
+        // FN-17: an anonymous function has no declaration, and no name.
+        let mut callee_name = "fn";
+        if let Some((module, declaration)) = capture.origin {
+            let declared = &program.modules[module].declarations[declaration];
+            if matches!(
+                declared.kind,
+                DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
+            ) && self.native_wiring_name(module, declaration).is_none()
+            {
+                return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
+            }
+            callee_name = &declared.name;
         }
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         let mut outer = vec![WIRING.to_string()];
@@ -530,44 +548,50 @@ impl Emitter<'_> {
         let mut given = Vec::new();
         let mut references = Vec::new();
         let mut designations = Vec::new();
-        for (index, input) in capture.inputs.iter().enumerate() {
+        // UNIT-12: an anonymous function may capture two configurations of
+        // one name (FN-14, #3053), each a scalar of the child under its own.
+        let labels =
+            names::distinct_labels(capture.inputs.iter().map(|input| match &input.source {
+                wire::CaptureSource::Configuration(name) => Some(name.as_str()),
+                wire::CaptureSource::Constant | wire::CaptureSource::Connection => None,
+            }));
+        for ((index, input), label) in capture.inputs.iter().enumerate().zip(&labels) {
             let name = names::temporary("input", self.temporary());
             let ty = &input.ty;
             // The argument, how the child reads it, and the separate
             // designation of an input on both routes, where it has one.
-            let (argument, written, designation) =
-                if let wire::CaptureSource::Configuration(label) = &input.source {
-                    let cpp = self.written_type(ty, input.at)?;
-                    let label = names::string(label);
-                    let held = super::configuration::held(program, ty, &cpp);
-                    parameters.push(format!(
-                        "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
-                    ));
-                    let configured = printer.supply(self, scope, &input.from);
-                    let argument = super::configuration::given(
-                        program,
-                        ty,
-                        &cpp,
-                        &format!("static_cast<{cpp}>({configured})"),
-                    );
-                    (
-                        argument,
-                        super::configuration::read(program, ty, &name),
-                        None,
-                    )
-                } else {
-                    let port = self.capture_port(
-                        scope,
-                        printer,
-                        &routes,
-                        index,
-                        input,
-                        &name,
-                        &mut parameters,
-                        &mut references,
-                    )?;
-                    (port.argument, port.written, port.designation)
-                };
+            let (argument, written, designation) = if let Some(label) = label {
+                let cpp = self.written_type(ty, input.at)?;
+                let label = names::string(label);
+                let held = super::configuration::held(program, ty, &cpp);
+                parameters.push(format!(
+                    "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
+                ));
+                let configured = printer.supply(self, scope, &input.from);
+                let argument = super::configuration::given(
+                    program,
+                    ty,
+                    &cpp,
+                    &format!("static_cast<{cpp}>({configured})"),
+                );
+                (
+                    argument,
+                    super::configuration::read(program, ty, &name),
+                    None,
+                )
+            } else {
+                let port = self.capture_port(
+                    scope,
+                    printer,
+                    &routes,
+                    index,
+                    input,
+                    &name,
+                    &mut parameters,
+                    &mut references,
+                )?;
+                (port.argument, port.written, port.designation)
+            };
             let snapshot = sequenced && !printer.holds(&input.from);
             let argument = if snapshot {
                 Printer::hold(self, scope, "argument", "auto", argument)
@@ -606,7 +630,6 @@ impl Emitter<'_> {
             format!("{inner};")
         };
         let name = names::temporary("captured", self.temporary());
-        let callee_name = &program.modules[module].declarations[declaration].name;
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
         let text = format!(

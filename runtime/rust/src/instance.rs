@@ -1,0 +1,172 @@
+//! One live copy of a graph: its start, its cycles and its end.
+
+use std::sync::Arc;
+
+use crate::due;
+use crate::failure::{Failure, Failures};
+use crate::flow::Job;
+use crate::graph::{self, Walked};
+use crate::memory::{Frame, In, Stored, Time};
+use crate::piece::Cx;
+use crate::plan::Plan;
+use crate::sched::{FOREVER, InstanceId, Sched};
+use crate::views::NEVER;
+use crate::wakes::Found;
+use crate::wiring::NodeId;
+
+/// A live copy of a graph. A plan can have several at once, and a run too: they
+/// share its [`Sched`].
+///
+/// End it with [`end`](Self::end), also after a cycle that failed. One that is
+/// only dropped frees its memory and calls no `stop` of a node.
+#[must_use = "an instance that is dropped calls no `stop`"]
+pub struct Instance {
+    id: InstanceId,
+    plan: Arc<Plan>,
+    /// Its values, and which nodes are due.
+    frame: Frame,
+    /// The time of the last cycle, or of the start before the first.
+    now: Time,
+    /// Whether it has nodes that run in its first cycle, at the time of its start,
+    /// and has not had that cycle.
+    begins: bool,
+    ended: bool,
+}
+
+impl Instance {
+    /// Starts a graph at `now`: makes the state of every node, then calls each
+    /// `start`, by rank.
+    ///
+    /// If a `start` fails, the nodes that had started are stopped, the last
+    /// first. If the state of a node cannot be made, none had started.
+    ///
+    /// In the middle of a cycle, that is after [`Sched::begin`] with the same
+    /// time and before [`Sched::next`], a wake that a `start` asks for at `now`
+    /// belongs to that cycle: its node is due at once. The hints of the other
+    /// instances are left alone.
+    ///
+    /// Panics if `now` is no time of a run (CRUN-3).
+    pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
+        assert!(now > NEVER, "a graph starts at a time above 0");
+        assert!(now < FOREVER, "a graph starts before `forever`");
+        let made = graph::make(plan, |inits| {
+            Frame::start(&plan.layout, now, |start| inits.run(start))
+        });
+        let mut frame = made.map_err(|first| Failures::new(*first, Ok(())))?;
+        let id = sched.number();
+        let in_cycle = sched.began(now);
+        let mut cx = Cx::new(now, id, sched.queue(), in_cycle);
+        graph::start(plan, &mut frame.write(), &mut cx)?;
+        // Such a node makes that cycle (TIME-10). In the one that is under way it
+        // is due, and needs no hint.
+        let first = plan.begins.first().filter(|_| !in_cycle);
+        if let Some(first) = first {
+            cx.node = *first;
+            cx.hint(now);
+        }
+        let begins = first.is_some();
+        Ok(Instance {
+            id,
+            plan: Arc::clone(plan),
+            frame,
+            now,
+            begins,
+            ended: false,
+        })
+    }
+
+    /// Its number in the run.
+    pub fn id(&self) -> InstanceId {
+        self.id
+    }
+
+    /// Makes a node due: the next walk evaluates it. The walk does not ask
+    /// why. A node that the plan left out (FN-3) stays out, and none of an
+    /// instance that ended runs again. Panics if it is a node of another
+    /// wiring.
+    pub fn wake(&mut self, node: NodeId) {
+        if let Some(seq) = self.plan.seq(node) {
+            self.add_due(seq);
+        }
+    }
+
+    pub(crate) fn add_due(&mut self, seq: u32) {
+        if !self.ended {
+            self.plan.levels.add(self.frame.write().due(), seq);
+        }
+    }
+
+    /// Whether a node is due.
+    pub fn is_due(&self) -> bool {
+        !due::is_empty(self.frame.due())
+    }
+
+    /// Compares the hint of a node for `at` with its wake.
+    pub(crate) fn find(&mut self, at: Time, seq: u32) -> Found {
+        let mut found = Found::Nothing;
+        if self.begins && !self.ended && at == self.now {
+            return Found::Due;
+        }
+        if !self.ended {
+            let job = Job::Find(self.frame.write(), at, &mut found);
+            self.plan.records.call(seq, job);
+        }
+        found
+    }
+
+    /// Walks the graph at `now`: evaluates the nodes that are due, by rank,
+    /// and with them each node that reads a value which ticks or is lost
+    /// (TIME-2, TIME-3, END-4).
+    ///
+    /// An instance may be walked more than once at one `now`: a walk begins
+    /// with what is due and nothing else, resets nothing and clears nothing
+    /// up. Panics if `now` lies before the last walk, or is no time of a run
+    /// (CRUN-3).
+    ///
+    /// A walk may end though a node [is due](Self::is_due) still: that one
+    /// waits for another graph of the run. The caller walks the instance again
+    /// at the same `now`. No program can cause this yet (#3022).
+    ///
+    /// The first failure ends the walk. The caller then calls
+    /// [`end`](Self::end). A panic in a node is caught here, once for the
+    /// whole walk, and is a failure of that node.
+    pub fn cycle(&mut self, now: Time, sched: &mut Sched) -> Result<(), Failure> {
+        assert!(now >= self.now, "a cycle lies before the last one");
+        assert!(now < FOREVER, "a cycle lies before `forever`");
+        self.now = now;
+        self.begins = false;
+        let mut cx = Cx::new(now, self.id, sched.queue(), true);
+        match graph::walk(&self.plan, &mut self.frame.write(), &mut cx) {
+            Ok(Walked::Done | Walked::Waits) => Ok(()),
+            Err(failure) => Err(*failure),
+        }
+    }
+
+    /// The result of the run as the last cycle left it, or `None` where the
+    /// graph has none. It can be read after the end too. Panics if it is no
+    /// `T`.
+    pub fn result<T: Stored>(&self) -> Option<In<'_, T>> {
+        let link = self.plan.result()?;
+        Some(In::new(self.frame.read().output(link), self.now))
+    }
+
+    /// Ends this instance, and nothing else of its run. The end of a run calls
+    /// it, and so does whoever holds an instance that failed (ERR-8).
+    ///
+    /// - No node of it is evaluated again, in this cycle neither, and its
+    ///   pending wakes are gone. A hint that is still in the queue finds an
+    ///   instance that has ended, and makes no cycle.
+    /// - Every node that started is stopped, the last first, also the one that
+    ///   failed (CRUN-6). They read the time of the last cycle. A `stop` that
+    ///   fails or panics does not keep the others from stopping.
+    /// - The values stay as they are until the instance is dropped.
+    ///
+    /// The first failure of a `stop` is returned: it fails the run, also where
+    /// the failure before it was captured. A second call does nothing.
+    pub fn end(&mut self) -> Result<(), Failure> {
+        if std::mem::replace(&mut self.ended, true) {
+            return Ok(());
+        }
+        graph::end(&self.plan, &mut self.frame.write(), self.now, u32::MAX)
+    }
+}

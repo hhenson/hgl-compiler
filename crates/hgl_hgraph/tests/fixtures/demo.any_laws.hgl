@@ -207,3 +207,77 @@ test forwarded_law_and_type {
     assert twice_added_relay(mul_, 3) == 18
     assert twice_added_relay(add_, 1.5) == 4.5
 }
+
+# GEN-18, FN-18: an option of the operator, or of its candidate alone, is no
+# operand of the function given, so the law is that of the operands' type.
+operator picked<T>{high: bool = true}(a: T, b: T) -> T properties<i64> { associative }
+impl const fn picked{high: bool}(a: i64, b: i64) -> i64 => a + b
+operator scaled<T>(a: T, b: T) -> T properties<i64> { associative }
+impl const fn scaled{by: i64 = 1}(a: i64, b: i64) -> i64 => (a + b) * by
+const fn law_of<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> bool => law
+
+/** GEN-18, FN-18: the configuration of a function given hides no law of it. */
+test law_beside_an_option {
+    assert law_of(picked, 1) && law_of(scaled, 1)
+    assert twice(picked, 3) == 6
+}
+
+# GEN-18b, condition 5: a law the body does not state has no value there, so a
+# default that asks it leaves its parameter without one.
+operator branch<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str
+impl const fn branch<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str => "any"
+impl const fn branch<const law: bool = associative(f)>(f: const fn(i64, i64) -> i64, a: i64) -> str
+    requires law => "law"
+const fn branch_stated<T>(f: const fn(T, T) -> T, a: T) -> str requires associative(f) => branch(f, a)
+const fn branch_denied<T>(f: const fn(T, T) -> T, a: T) -> str requires !associative(f) => branch(f, a)
+const fn branch_given<T>(f: const fn(T, T) -> T, a: T) -> str => branch{law: false}(f, a)
+const fn branch_passed<T, const law: bool = associative(f)>(f: const fn(T, T) -> T, a: T) -> str
+    requires law in {true, false} => branch{law: law}(f, a)
+
+/** GEN-18b: a stated, given or passed law is the one the instance selects by. */
+test law_default_of_a_body_parameter {
+    assert branch_stated(add_, 1) == "law"
+    assert branch_denied(difference, 1) == "any"
+    assert branch_given(add_, 1) == "any"
+    assert branch_passed(add_, 1) == "law" && branch_passed(difference, 1) == "any"
+}
+
+# expect-error(operator, "operator.no_candidate")
+const fn branch_bare(f: const fn(i64, i64) -> i64, a: i64) -> str => branch(f, a)
+# expect-error(operator, "operator.no_candidate")
+const fn branch_relayed<T>(f: const fn(T, T) -> T, a: T) -> str => branch(f, a)
+# expect-error(type, "generic.unresolved")
+const fn law_of_bare<T>(f: const fn(T, T) -> T, a: T) -> bool => law_of(f, a)
+
+# GEN-18b, GEN-7b: a law the body does not state of its own function neither
+# holds nor fails there. The candidate that asks it, or its absence, is not
+# admitted, whatever function an instance is given.
+operator by_law<T>(f: const fn(T, T) -> T, a: T) -> str
+impl const fn by_law<T>(f: const fn(T, T) -> T, a: T) -> str => "any"
+impl const fn by_law(f: const fn(i64, i64) -> i64, a: i64) -> str requires associative(f) => "law"
+
+operator by_no_law<T>(f: const fn(T, T) -> T, a: T) -> str
+impl const fn by_no_law<T>(f: const fn(T, T) -> T, a: T) -> str => "any"
+impl const fn by_no_law(f: const fn(i64, i64) -> i64, a: i64) -> str requires !associative(f) => "no law"
+
+operator law_tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64
+impl const fn law_tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64 => 1
+impl const fn law_tie<B>(f: const fn(i64, i64) -> i64, a: i64, b: B) -> i64 requires associative(f) => 2
+impl const fn law_tie<A>(f: const fn(i64, i64) -> i64, a: A, b: i64) -> i64 => 3
+
+const fn gives_on<T>(f: const fn(T, T) -> T, a: T) -> str => by_law(f, a)
+const fn gives_on_twice<T>(f: const fn(T, T) -> T, a: T) -> str requires associative(f) => gives_on(f, a)
+const fn gives_on_stated<T>(f: const fn(T, T) -> T, a: T) -> str requires associative(f) => by_law(f, a)
+const fn gives_on_plain(f: const fn(i64, i64) -> i64, a: i64) -> str => by_law(f, a)
+const fn gives_on_no_law<T>(f: const fn(T, T) -> T, a: T) -> str => by_no_law(f, a)
+const fn gives_on_tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64 => law_tie(f, a, b)
+
+/** GEN-7b, GEN-18b: the function an instance is given brings no law to it. */
+test an_instance_selects_by_the_laws_its_body_states {
+    assert by_law(add_, 1) == "law" && by_no_law(difference, 1) == "no law"
+    assert gives_on(add_, 1) == "any" && gives_on_twice(add_, 1) == "any"
+    assert gives_on_stated(add_, 1) == "law"
+    assert gives_on_plain(add_, 1) == "any"
+    assert gives_on_no_law(difference, 1) == "any"
+    assert gives_on_tie(add_, 1, 1) == 3
+}

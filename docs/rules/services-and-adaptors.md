@@ -38,7 +38,7 @@ analyser: partial
 
 - Items 1, 2 and 5: identity is `(module, name)`; a call is a temporal function's, in composition only (`call.role`), with the option `path`, a compile-time constant (local `service.path`), which no interface declares; a key named `path` is given in parentheses and the option in braces (EXPR-10).
 - SVC-3a: a service fits a function type by its name or with its options, which each call of the function then has: the `path` is part of the instance of what takes it, and the `timeout` a value handed on with it; `const fn` is `type.mismatch`; a channel, and options on another function or on a function parameter, are the local `service.reference`.
-- SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`), an interface's with no generic parameter among them. A `serves` is held to what a call is of its type queries (TYPE-18), the `delta` operands (TYPE-16) and the pack members (GEN-17b) its arguments give.
+- SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`), an interface's with no generic parameter among them. What an interface's `requires` asks of an operator is left to each `bind` that writes the arguments (GEN-7r). A `serves` is held to what a call is of its type queries (TYPE-18), the `delta` operands (TYPE-16) and the pack members (GEN-17b) its arguments give.
 - SVC-3b item 8: a `bind` with generic arguments is checked where it is written, called or not (SVC-11).
 
 lowering: partial
@@ -46,6 +46,7 @@ lowering: partial
 - Left: item 2, a `path` from a constant that a call computes past `let`s and one `return` (UNIT-13). A run that reaches one is refused (local `admission.path_unread`).
 - Items 3 and 4, SVC-3b item 2: numbers each instance of the program, an interface with its generic arguments, types and values, at its path or at none (`hgl_lower::services`).
 - SVC-3b items 4 to 6: a generic binding has one graph for each set of generic arguments in use in a run, two structs of one name in two modules being two arguments. A binding written for them specialises. Two of one instance, or two generic ones at one path, fail admission (local `admission.bound_twice`).
+- Left: SVC-3b item 2, an instance whose value argument is a constant the compiler does not work out (UNIT-13). A run that has another it may be is refused (local `admission.arguments_unread`, #2949).
 
 hgraph: partial
 
@@ -139,6 +140,7 @@ analyser: done
 - Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
 - A `publish` gives SVC-52's member alone, and is owed no output (item 6).
+- Pending the pins: an option may be a `BufferPool` or a `BufferPool?` (item 1, TIME-13, #2825). The body reads neither for anything, a comparison with `null` included. An adaptor of HGL is given a `null` as it is written, and a native one the run's own pool.
 
 hgraph: done
 
@@ -167,7 +169,7 @@ lowering: partial
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
-- Left: a client in a generic graph that has no instance, as a value argument is such a constant, is not seen (#2585).
+- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the target's limits decline it (FN-17).
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
 hgraph: partial
@@ -244,11 +246,10 @@ lowering: done
 - Item 4: a `max_burst` above the `max_pending` written for its channel fails admission (local `admission.max_burst`). With none written nothing is compared.
 - Two values of which one is known only when the options are evaluated are the target's to compare (`Send::compared_at_start`).
 
-hgraph: partial
+hgraph: done
 
 - Takes one arrival, a `burst` or a `conflate` in a cycle, each published as the deltas it holds. `burst`'s list is one endpoint, `TS<list<D>>` (TYPE-9).
 - Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands.
-- Left: a native adaptor's result whose delta is a type of its own (#2483).
 
 ## SVC-17
 
@@ -381,7 +382,7 @@ hgraph: partial
 - A run gives each its connector, and converts each struct and enum where it crosses, field by field and member by member.
 - The class is given a whole value of scalars, enums, nullables, results, lists, sets, dictionaries, tuples and structs, at any depth, and offers `delta<R>` where that is a type of its own. A module that needs more than format 1 has a header of format 2.
 - The class is given and offers the id of a client and of a request, so a request's key (CSVC-6), as the library's own types. Such a module has a header of format 3 (#2832).
-- Left: a generic adaptor; a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window; and the delta of a tuple. These have no class yet (#2483).
+- Left: a generic adaptor (#3145); a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window; and the delta of a tuple. These have no class yet (#2106).
 
 ## SVC-31
 
@@ -423,7 +424,7 @@ analyser: partial
 
 lowering: done
 
-- Generic arguments that a generic binding's adaptor does not admit fail the run that uses them, with the report the `bind` would have had with them written, and the call that uses it related.
+- Generic arguments that a generic binding's adaptor does not admit fail the run that uses them, with the report the `bind` would have had with them written, what an interface it serves asks of an operator among them (GEN-7r), and the call that uses it related.
 
 ## SVC-36
 
@@ -431,10 +432,9 @@ analyser: planned
 
 - Enforces whole-value crossing on `request`, `subscribe` keys and `channel` sends; an arrival may be partial.
 
-hgraph: partial
+hgraph: done
 
 - Sends an argument that is readable whole, and nothing for a tick that leaves it otherwise. An arrival may leave parts unset.
-- Left: a native adaptor's arrival whose delta is a type of its own (#2483).
 
 ## SVC-37
 
@@ -484,7 +484,7 @@ hgraph: done
 
 analyser: done
 
-- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). Each instantiation a call, a `serves` or a `bind` gives is tested.
+- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578). A type that names type packs rejects where it is declared only when it does for every length they may have, one for each pack in the whole channel (GEN-10, GEN-30, #3055). Each instantiation a call, a `serves` or a `bind` gives is tested.
 
 ## SVC-42
 

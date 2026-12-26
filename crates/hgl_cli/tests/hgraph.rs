@@ -37,6 +37,10 @@ mod captured_functions;
 mod captured_lists;
 #[path = "hgraph/channels.rs"]
 mod channels;
+#[path = "hgraph/checked_calls.rs"]
+mod checked_calls;
+#[path = "hgraph/collection_operations.rs"]
+mod collection_operations;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
@@ -54,6 +58,8 @@ mod dictionary_selection;
 mod direct_calls;
 #[path = "hgraph/documents.rs"]
 mod documents;
+#[path = "hgraph/elements.rs"]
+mod elements;
 #[path = "hgraph/empty_tuples.rs"]
 mod empty_tuples;
 #[cfg(unix)]
@@ -83,6 +89,8 @@ mod instance_obligations;
 #[cfg(unix)]
 #[path = "hgraph/jobs.rs"]
 mod jobs;
+#[path = "hgraph/key_wakes.rs"]
+mod key_wakes;
 #[path = "hgraph/keyed_fields.rs"]
 mod keyed_fields;
 #[path = "hgraph/left_out_offsets.rs"]
@@ -99,8 +107,12 @@ mod list_indices;
 mod list_whole_selection;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
+#[path = "hgraph/lost_children.rs"]
+mod lost_children;
 #[path = "hgraph/made_of_connections.rs"]
 mod made_of_connections;
+#[path = "hgraph/member_calls.rs"]
+mod member_calls;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
 #[path = "hgraph/net_dictionary.rs"]
@@ -111,6 +123,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
+#[path = "hgraph/octets.rs"]
+mod octets;
 #[path = "hgraph/optional_children.rs"]
 mod optional_children;
 #[path = "hgraph/own_tick.rs"]
@@ -121,12 +135,16 @@ mod own_validity;
 mod parent_order;
 #[path = "hgraph/part_equality.rs"]
 mod part_equality;
+#[path = "hgraph/pools.rs"]
+mod pools;
 #[path = "hgraph/progress.rs"]
 mod progress;
 #[path = "hgraph/providers.rs"]
 mod providers;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
+#[path = "hgraph/records.rs"]
+mod records;
 #[path = "hgraph/recursive_nullable.rs"]
 mod recursive_nullable;
 #[path = "hgraph/ref_start.rs"]
@@ -145,22 +163,38 @@ mod result_only;
 mod run_entry_order;
 #[path = "hgraph/same_state.rs"]
 mod same_state;
+#[path = "hgraph/saved_entries.rs"]
+mod saved_entries;
 #[path = "hgraph/services.rs"]
 mod services;
+#[path = "hgraph/signal_inputs.rs"]
+mod signal_inputs;
+#[path = "hgraph/source_yields.rs"]
+mod source_yields;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
 mod string_append;
+#[path = "hgraph/struct_values.rs"]
+mod struct_values;
 #[path = "hgraph/supplied_configuration.rs"]
 mod supplied_configuration;
+#[path = "hgraph/temporal_forms.rs"]
+mod temporal_forms;
 #[path = "hgraph/test_candidate_options.rs"]
 mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]
 mod tuple_fields;
+#[path = "hgraph/type_tests.rs"]
+mod type_tests;
 #[path = "hgraph/type_values.rs"]
 mod type_values;
 #[path = "hgraph/unbounded_source.rs"]
 mod unbounded_source;
+#[path = "hgraph/unbundled_structs.rs"]
+mod unbundled_structs;
+#[path = "hgraph/value_code_forms.rs"]
+mod value_code_forms;
 #[path = "hgraph/var_places.rs"]
 mod var_places;
 #[path = "hgraph/wake_guard.rs"]
@@ -1349,7 +1383,7 @@ fn generic_instance_literals_run_on_the_sdk() {
 }
 
 /// GEN-2, GEN-6 and UNIT-8: concrete operator calls read literals at
-/// each candidate; generic-body calls retain main's existing behavior.
+/// each candidate, inside a generic body as outside.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn direct_operator_literal_options_run_on_the_sdk() {
@@ -1371,11 +1405,11 @@ fn direct_operator_literal_options_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("rejection cases: 17 passed, 0 failed\n"),
+        stdout.contains("rejection cases: 16 passed, 0 failed\n"),
         "{stdout}"
     );
     assert!(
-        stdout.ends_with("executable cases: 6 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -3533,7 +3567,7 @@ fn pack_entries_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with(
-            "rejection cases: 8 passed, 0 failed\nexecutable cases: 12 passed, 0 failed, 0 not run\n"
+            "rejection cases: 8 passed, 0 failed\nexecutable cases: 13 passed, 0 failed, 0 not run\n"
         ),
         "{stdout}"
     );
@@ -6871,6 +6905,30 @@ fn operator_configuration_runs_on_the_sdk() {
     );
 }
 
+/// EXPR-10, EXPR-13, GEN-5g, GEN-19d, GEN-19e and OPS-2: a configured
+/// Boolean symbol in a graph, an index read by name, a written list beside
+/// a `T?` and one beside a decided list size reach the target (#2669).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn operator_symbols_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("operator_symbols");
+    let file = write(
+        &root,
+        "demo.operator_symbols.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.operator_symbols.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// EXPR-14, FN-6 and NUM-11: the selected declaration determines
 /// which options are lifted inputs and which bind at graph construction.
 #[test]
@@ -7079,7 +7137,7 @@ fn any_and_operator_laws_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 14 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -7215,6 +7273,13 @@ fn lexical_names_can_hide_module_and_prelude_functions() {
         1,
         "{diagnostics}"
     );
+    assert_eq!(
+        diagnostics
+            .matches("warning[name.hides_declaration]")
+            .count(),
+        2,
+        "{diagnostics}"
+    );
 
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -7339,11 +7404,11 @@ fn atomic_nullable_composite_deltas_run_on_hgraph() {
             "    let p_bare = page_bare()\n",
             "    assert p_bare.lines == own_value()\n",
             "    assert p_bare.quote == delta<atomic<Quote?>>(value: Quote(bid: 7))\n",
-            "    assert tup_unchanged()[0] == null\n",
-            "    assert tup_null()[0] != null\n",
-            "    assert tup_null()[0] == own_null()\n",
-            "    assert tup_bare()[0] == delta<atomic<list<i64>?>>(value: [3, 4])\n",
-            "    assert tup_bare()[1] == \"ok\"\n",
+            "    assert tup_unchanged().updated[0] == null\n",
+            "    assert tup_null().updated[0] != null\n",
+            "    assert tup_null().updated[0] == own_null()\n",
+            "    assert tup_bare().updated[0] == delta<atomic<list<i64>?>>(value: [3, 4])\n",
+            "    assert tup_bare().updated[1] == \"ok\"\n",
             "    let pair_d: delta<atomic<tuple<i64, str>?>> = delta<atomic<tuple<i64, str>?>>(value: (5, \"hi\"))\n",
             "    assert pair_d.value == (5, \"hi\")\n",
             "    assert delta<atomic<tuple<i64, str>?>>().value == null\n",

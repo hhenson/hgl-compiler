@@ -8,12 +8,20 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace {
 
+using hglrt::ByteOrder;
 using hglrt::bytes;
 using hglrt::f64;
 using hglrt::i64;
@@ -58,6 +66,24 @@ bool no_number(const str& text) {
 /// `again(text)` of core's case: the text of the `f64` that `text` is.
 str again(const str& text) {
     return hglrt::convert_f64<str>(hglrt::convert_str<f64, InvalidPolicy::fail>(text));
+}
+
+/// `bytes` built from an explicit list of unsigned octet values.
+bytes octets_of(std::initializer_list<unsigned char> values) {
+    std::string raw;
+    raw.reserve(values.size());
+    for (const unsigned char value : values) {
+        raw.push_back(static_cast<char>(value));
+    }
+    return bytes{raw};
+}
+
+/// Checks that `made` failed with `convert.invalid` and exact message `expected`.
+template <class T>
+void check_invalid(const hglrt::result<T>& made, std::string_view expected) {
+    REQUIRE_FALSE(made.has_value());
+    CHECK(made.error().code == "convert.invalid");
+    CHECK(made.error().message == expected);
 }
 
 } // namespace
@@ -313,7 +339,7 @@ TEST_CASE("text and a bool, text and bytes, a date and a datetime (OPS-6, OPS-7)
     // UTF-8 both ways.
     const str text = "héllo";
     const bytes encoded = hglrt::convert_str<bytes>(text);
-    CHECK(encoded.data.size() == 6);
+    CHECK(encoded.text().size() == 6);
     CHECK(hglrt::convert_bytes<str, InvalidPolicy::fail>(encoded) == text);
     CHECK(hglrt::convert_bytes<str, InvalidPolicy::fail>(bytes{""}).empty());
     CHECK(hglrt::convert_bytes<str, InvalidPolicy::fail>(bytes{std::string{"a\0b", 3}}).size() == 3);
@@ -346,6 +372,326 @@ TEST_CASE("text and a bool, text and bytes, a date and a datetime (OPS-6, OPS-7)
 TEST_CASE("the members of the conversions' enums are core's, in its order (OPS-8)") {
     CHECK(static_cast<int>(Rounding::truncate) == 0);
     CHECK(static_cast<int>(Rounding::half_down) == 5);
+    CHECK(static_cast<int>(ByteOrder::big) == 0);
+    CHECK(static_cast<int>(ByteOrder::little) == 1);
     CHECK(static_cast<int>(InvalidPolicy::error) == 0);
     CHECK(static_cast<int>(InvalidPolicy::fail) == 1);
+    CHECK(hglrt::hgl_enum(ByteOrder::big).type == "core::ByteOrder");
+    CHECK(hglrt::hgl_enum(ByteOrder::big).members[0].second == "big");
+    CHECK(hglrt::hgl_enum(ByteOrder::big).members[1].second == "little");
+}
+
+TEST_CASE("i64 and bytes convert there and back for sizes 1 to 8 (OPS-6, OPS-8)") {
+    for (i64 size = 1; size <= 8; ++size) {
+        CAPTURE(size);
+        for (const ByteOrder order : {ByteOrder::big, ByteOrder::little}) {
+            CAPTURE(order);
+            // Unsigned endpoints and interior values.
+            const i64 unsigned_max = size == 8 ? most : (i64{1} << (size * 8)) - 1;
+            const std::vector<i64> unsigned_values = {0, 1, unsigned_max / 2, unsigned_max};
+            for (const i64 value : unsigned_values) {
+                CAPTURE(value);
+                const hglrt::result<bytes> encoded = hglrt::fn_bytes_of_int(value, size, order, false);
+                REQUIRE(encoded.has_value());
+                CHECK(encoded->size() == static_cast<std::size_t>(size));
+                const hglrt::result<i64> decoded = hglrt::fn_int_in_bytes(*encoded, order, false);
+                REQUIRE(decoded.has_value());
+                CHECK(*decoded == value);
+            }
+            // Signed endpoints and interior values.
+            const i64 signed_min = size == 8 ? least : -(i64{1} << (size * 8 - 1));
+            const i64 signed_max = size == 8 ? most : (i64{1} << (size * 8 - 1)) - 1;
+            const std::vector<i64> signed_values = {signed_min, -1, 0, 1, signed_max};
+            for (const i64 value : signed_values) {
+                CAPTURE(value);
+                const hglrt::result<bytes> encoded = hglrt::fn_bytes_of_int(value, size, order, true);
+                REQUIRE(encoded.has_value());
+                CHECK(encoded->size() == static_cast<std::size_t>(size));
+                const hglrt::result<i64> decoded = hglrt::fn_int_in_bytes(*encoded, order, true);
+                REQUIRE(decoded.has_value());
+                CHECK(*decoded == value);
+            }
+        }
+    }
+}
+
+TEST_CASE("i64 and bytes octet order, 258, lowest i64 and -1 (OPS-6, OPS-8)") {
+    // 258 in 4 octets is 0, 0, 1, 2 (big) and 2, 1, 0, 0 (little).
+    const hglrt::result<bytes> big_258 = hglrt::fn_bytes_of_int(258, 4, ByteOrder::big, false);
+    REQUIRE(big_258.has_value());
+    CHECK(*big_258 == octets_of({0, 0, 1, 2}));
+    CHECK(hglrt::fn_int_in_bytes(*big_258, ByteOrder::big, false) == 258);
+
+    const hglrt::result<bytes> little_258 = hglrt::fn_bytes_of_int(258, 4, ByteOrder::little, false);
+    REQUIRE(little_258.has_value());
+    CHECK(*little_258 == octets_of({2, 1, 0, 0}));
+    CHECK(hglrt::fn_int_in_bytes(*little_258, ByteOrder::little, false) == 258);
+
+    // Three octets 0, 1, 2 are 258 in big-endian, and 0 + 256 + 2*65536 in little-endian.
+    CHECK(hglrt::fn_int_in_bytes(octets_of({0, 1, 2}), ByteOrder::big, false) == 258);
+    CHECK(hglrt::fn_int_in_bytes(octets_of({0, 1, 2}), ByteOrder::little, false) == 131328);
+
+    // The lowest i64 in 8 octets, signed; the same octets unsigned fail.
+    const bytes least_big = octets_of({0x80, 0, 0, 0, 0, 0, 0, 0});
+    const bytes least_little = octets_of({0, 0, 0, 0, 0, 0, 0, 0x80});
+    CHECK(hglrt::fn_bytes_of_int(least, 8, ByteOrder::big, true) == least_big);
+    CHECK(hglrt::fn_bytes_of_int(least, 8, ByteOrder::little, true) == least_little);
+    CHECK(hglrt::fn_int_in_bytes(least_big, ByteOrder::big, true) == least);
+    CHECK(hglrt::fn_int_in_bytes(least_little, ByteOrder::little, true) == least);
+    check_invalid(hglrt::fn_int_in_bytes(least_big, ByteOrder::big, false),
+                  "the number in these 8 octets is outside `i64`");
+    check_invalid(hglrt::fn_int_in_bytes(least_little, ByteOrder::little, false),
+                  "the number in these 8 octets is outside `i64`");
+    check_invalid(
+        hglrt::fn_int_in_bytes(octets_of({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}),
+                               ByteOrder::big, false),
+        "the number in these 8 octets is outside `i64`");
+    check_invalid(
+        hglrt::fn_int_in_bytes(octets_of({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}),
+                               ByteOrder::little, false),
+        "the number in these 8 octets is outside `i64`");
+    // Same bit pattern in the opposite order has its top bit clear, so unsigned succeeds.
+    CHECK(hglrt::fn_int_in_bytes(least_little, ByteOrder::big, false) == 128);
+    CHECK(hglrt::fn_int_in_bytes(least_big, ByteOrder::little, false) == 128);
+
+    // -1 in one octet, signed, is 255 (0xFF).
+    CHECK(hglrt::fn_bytes_of_int(-1, 1, ByteOrder::big, true) == octets_of({255}));
+    CHECK(hglrt::fn_bytes_of_int(-1, 1, ByteOrder::little, true) == octets_of({255}));
+    CHECK(hglrt::fn_int_in_bytes(octets_of({255}), ByteOrder::big, true) == -1);
+    CHECK(hglrt::fn_int_in_bytes(octets_of({255}), ByteOrder::little, true) == -1);
+    CHECK(hglrt::fn_int_in_bytes(octets_of({255}), ByteOrder::big, false) == 255);
+}
+
+TEST_CASE("i64 and bytes conversion failures report convert.invalid and exact messages (OPS-7, OPS-8)") {
+    // fn_int_in_bytes: empty bytes and more than 8 octets.
+    check_invalid(hglrt::fn_int_in_bytes(bytes{}, ByteOrder::big, false),
+                  "an `i64` is read from 1 to 8 octets, and these bytes hold 0");
+    check_invalid(hglrt::fn_int_in_bytes(bytes{}, ByteOrder::little, true),
+                  "an `i64` is read from 1 to 8 octets, and these bytes hold 0");
+    check_invalid(hglrt::fn_int_in_bytes(octets_of({0, 0, 0, 0, 0, 0, 0, 0, 1}), ByteOrder::big, false),
+                  "an `i64` is read from 1 to 8 octets, and these bytes hold 9");
+    check_invalid(hglrt::fn_int_in_bytes(octets_of({1, 2, 3, 4, 5, 6, 7, 8, 9, 10}), ByteOrder::little, true),
+                  "an `i64` is read from 1 to 8 octets, and these bytes hold 10");
+
+    // fn_bytes_of_int: size outside 1 to 8 (including 0, -1, 9, INT64_MAX, INT64_MIN).
+    check_invalid(hglrt::fn_bytes_of_int(0, 0, ByteOrder::big, false),
+                  "`size` is 0, and a number is written in 1 to 8 octets");
+    check_invalid(hglrt::fn_bytes_of_int(0, -1, ByteOrder::little, true),
+                  "`size` is -1, and a number is written in 1 to 8 octets");
+    check_invalid(hglrt::fn_bytes_of_int(0, 9, ByteOrder::big, false),
+                  "`size` is 9, and a number is written in 1 to 8 octets");
+    check_invalid(hglrt::fn_bytes_of_int(0, most, ByteOrder::big, false),
+                  "`size` is 9223372036854775807, and a number is written in 1 to 8 octets");
+    check_invalid(hglrt::fn_bytes_of_int(0, least, ByteOrder::little, true),
+                  "`size` is -9223372036854775808, and a number is written in 1 to 8 octets");
+    // Size is checked before sign.
+    check_invalid(hglrt::fn_bytes_of_int(-1, 9, ByteOrder::big, false),
+                  "`size` is 9, and a number is written in 1 to 8 octets");
+
+    // fn_bytes_of_int: negative value without signed: true.
+    check_invalid(hglrt::fn_bytes_of_int(-1, 1, ByteOrder::big, false),
+                  "-1 is below zero, which takes `signed: true`");
+    check_invalid(hglrt::fn_bytes_of_int(-1, 8, ByteOrder::little, false),
+                  "-1 is below zero, which takes `signed: true`");
+    check_invalid(hglrt::fn_bytes_of_int(least, 8, ByteOrder::big, false),
+                  "-9223372036854775808 is below zero, which takes `signed: true`");
+
+    // fn_bytes_of_int: out-of-range for size, unsigned and signed, for every size 1 to 7.
+    check_invalid(hglrt::fn_bytes_of_int(256, 1, ByteOrder::big, false),
+                  "256 does not fit in a `size` of 1");
+    check_invalid(hglrt::fn_bytes_of_int(128, 1, ByteOrder::big, true),
+                  "128 does not fit in a `size` of 1, signed");
+    check_invalid(hglrt::fn_bytes_of_int(-129, 1, ByteOrder::little, true),
+                  "-129 does not fit in a `size` of 1, signed");
+    for (i64 size = 1; size <= 7; ++size) {
+        CAPTURE(size);
+        const i64 unsigned_over = i64{1} << (size * 8);
+        check_invalid(hglrt::fn_bytes_of_int(unsigned_over, size, ByteOrder::big, false),
+                      std::to_string(unsigned_over) + " does not fit in a `size` of " +
+                          std::to_string(size));
+        const i64 signed_limit = i64{1} << (size * 8 - 1);
+        check_invalid(hglrt::fn_bytes_of_int(signed_limit, size, ByteOrder::little, true),
+                      std::to_string(signed_limit) + " does not fit in a `size` of " +
+                          std::to_string(size) + ", signed");
+        check_invalid(hglrt::fn_bytes_of_int(-signed_limit - 1, size, ByteOrder::big, true),
+                      std::to_string(-signed_limit - 1) + " does not fit in a `size` of " +
+                          std::to_string(size) + ", signed");
+    }
+}
+
+TEST_CASE("fn_int_in_bytes handles multi-block bytes with a cut inside the number and empty bytes (OPS-6)") {
+    // Two 600-octet blocks joined stay separate blocks (each > short_part), with a block boundary at 600.
+    constexpr std::size_t half = 600;
+    std::string raw(half * 2, '\0');
+    const bytes empty_multi = (bytes{std::string_view{raw}.substr(0, half)} +
+                               bytes{std::string_view{raw}.substr(half)})
+                                  .slice(half, half);
+    CHECK(empty_multi.empty());
+    check_invalid(hglrt::fn_int_in_bytes(empty_multi, ByteOrder::big, false),
+                  "an `i64` is read from 1 to 8 octets, and these bytes hold 0");
+
+    // Direct call on a multi-block bytes longer than 8 octets fails without joining.
+    const bytes long_multi =
+        bytes{std::string_view{raw}.substr(0, half)} + bytes{std::string_view{raw}.substr(half)};
+    REQUIRE_FALSE(long_multi.is_contiguous());
+    check_invalid(hglrt::fn_int_in_bytes(long_multi, ByteOrder::big, false),
+                  "an `i64` is read from 1 to 8 octets, and these bytes hold 1200");
+
+    // Place a number straddling the cut at offset 600 for sizes 2..8, every cut position, both orders and
+    // both signedness settings.
+    const i64 samples[7] = {
+        0x0102,
+        -0x010203,
+        0x01020304,
+        -0x0102030405LL,
+        0x010203040506LL,
+        -0x01020304050607LL,
+        0x0102030405060708LL,
+    };
+    for (i64 size = 2; size <= 8; ++size) {
+        const i64 value = samples[size - 2];
+        const bool is_signed = value < 0;
+        for (const ByteOrder order : {ByteOrder::big, ByteOrder::little}) {
+            const hglrt::result<bytes> encoded = hglrt::fn_bytes_of_int(value, size, order, is_signed);
+            REQUIRE(encoded.has_value());
+            const std::string octets = encoded->text();
+            for (std::size_t before = 1; before < static_cast<std::size_t>(size); ++before) {
+                CAPTURE(size);
+                CAPTURE(order);
+                CAPTURE(before);
+                std::string frame(half * 2, '\x55');
+                const std::size_t start = half - before;
+                frame.replace(start, octets.size(), octets);
+                const bytes multi = bytes{std::string_view{frame}.substr(0, half)} +
+                                    bytes{std::string_view{frame}.substr(half)};
+                REQUIRE_FALSE(multi.is_contiguous());
+                const bytes part = multi.slice(start, start + octets.size());
+                CHECK(hglrt::fn_int_in_bytes(part, order, is_signed) == value);
+            }
+        }
+    }
+}
+
+TEST_CASE("production block accumulator decodes explicit multi-block splits (OPS-6, OPS-8)") {
+    // absl::Cord stores 1..8 octets inline in one block, so test the production
+    // `detail::IntFromBlocks` accumulator directly with explicit block splits.
+    const auto decode_blocks = [](const std::vector<std::string_view>& blocks, ByteOrder order,
+                                  bool is_signed) {
+        hglrt::detail::IntFromBlocks accumulator{order};
+        std::size_t non_empty = 0;
+        for (const std::string_view block : blocks) {
+            if (!block.empty()) {
+                ++non_empty;
+            }
+            accumulator.add(block);
+        }
+        return std::pair{accumulator.finish(is_signed), non_empty};
+    };
+
+    // Two explicit 1-octet blocks: catches resetting shift per block in little-endian (`02 | 01 -> 258`,
+    // not `3`) and verifies big-endian (`01 | 02 -> 258`).
+    {
+        const std::string b01{"\x01", 1};
+        const std::string b02{"\x02", 1};
+        const auto [le, le_blocks] = decode_blocks({b02, b01}, ByteOrder::little, false);
+        REQUIRE(le_blocks == 2);
+        CHECK(le == 258);
+        const auto [be, be_blocks] = decode_blocks({b01, b02}, ByteOrder::big, false);
+        REQUIRE(be_blocks == 2);
+        CHECK(be == 258);
+        const auto [le_s, le_s_blocks] = decode_blocks({b02, b01}, ByteOrder::little, true);
+        REQUIRE(le_s_blocks == 2);
+        CHECK(le_s == 258);
+        const auto [be_s, be_s_blocks] = decode_blocks({b01, b02}, ByteOrder::big, true);
+        REQUIRE(be_s_blocks == 2);
+        CHECK(be_s == 258);
+    }
+
+    // Signed negative vs unsigned across two explicit blocks, plus interspersed empty blocks.
+    {
+        const std::string bff{"\xff", 1};
+        const std::string b80{"\x80", 1};
+        const std::string b00{"\x00", 1};
+        const auto [neg1_be, n1] = decode_blocks({"", bff, "", bff, ""}, ByteOrder::big, true);
+        REQUIRE(n1 == 2);
+        CHECK(neg1_be == -1);
+        const auto [neg1_le, n2] = decode_blocks({bff, "", bff}, ByteOrder::little, true);
+        REQUIRE(n2 == 2);
+        CHECK(neg1_le == -1);
+        const auto [u65535, n3] = decode_blocks({bff, bff}, ByteOrder::little, false);
+        REQUIRE(n3 == 2);
+        CHECK(u65535 == 65535);
+        const auto [min16_be, n4] = decode_blocks({b80, b00}, ByteOrder::big, true);
+        REQUIRE(n4 == 2);
+        CHECK(min16_be == -32768);
+        const auto [min16_le, n5] = decode_blocks({b00, b80}, ByteOrder::little, true);
+        REQUIRE(n5 == 2);
+        CHECK(min16_le == -32768);
+    }
+
+    // Sizes 2..8 at every 2-block cut (and 1-octet-per-block), both orders, signed and unsigned,
+    // including 8-byte splits of INT64_MIN (signed ok, unsigned fails) and INT64_MAX.
+    const std::vector<std::tuple<i64, i64, bool>> cases = {
+        {2, 258, false},
+        {2, -258, true},
+        {3, 0x010203, false},
+        {4, -0x01020304, true},
+        {5, 0x0102030405LL, false},
+        {6, -0x010203040506LL, true},
+        {7, 0x01020304050607LL, false},
+        {8, 0x0102030405060708LL, false},
+        {8, most, false},
+        {8, most, true},
+        {8, least, true},
+        {8, -1, true},
+    };
+    for (const auto& [size, value, is_signed] : cases) {
+        for (const ByteOrder order : {ByteOrder::big, ByteOrder::little}) {
+            const hglrt::result<bytes> encoded = hglrt::fn_bytes_of_int(value, size, order, is_signed);
+            REQUIRE(encoded.has_value());
+            const std::string octets = encoded->text();
+            for (std::size_t cut = 1; cut < octets.size(); ++cut) {
+                CAPTURE(size);
+                CAPTURE(order);
+                CAPTURE(cut);
+                const std::string_view first{octets.data(), cut};
+                const std::string_view second{octets.data() + cut, octets.size() - cut};
+                const auto [got, count] = decode_blocks({first, second}, order, is_signed);
+                REQUIRE(count == 2);
+                CHECK(got == value);
+            }
+            // One octet per block.
+            std::vector<std::string_view> singles;
+            for (std::size_t at = 0; at < octets.size(); ++at) {
+                singles.emplace_back(octets.data() + at, 1);
+            }
+            const auto [got, count] = decode_blocks(singles, order, is_signed);
+            REQUIRE(count == octets.size());
+            CHECK(got == value);
+        }
+    }
+
+    // 8-byte unsigned with top bit set split across two blocks fails with the exact message.
+    for (const ByteOrder order : {ByteOrder::big, ByteOrder::little}) {
+        const std::string octets = hglrt::fn_bytes_of_int(least, 8, order, true)->text();
+        for (std::size_t cut = 1; cut < 8; ++cut) {
+            CAPTURE(order);
+            CAPTURE(cut);
+            const std::string_view first{octets.data(), cut};
+            const std::string_view second{octets.data() + cut, 8 - cut};
+            const auto [got, count] = decode_blocks({first, second}, order, false);
+            REQUIRE(count == 2);
+            check_invalid(got, "the number in these 8 octets is outside `i64`");
+        }
+    }
+
+    // Empty and >8-octet multi-block feeds fail with the exact message without UB.
+    {
+        const auto [empty_res, empty_count] = decode_blocks({"", ""}, ByteOrder::little, false);
+        REQUIRE(empty_count == 0);
+        check_invalid(empty_res, "an `i64` is read from 1 to 8 octets, and these bytes hold 0");
+        const auto [over_res, over_count] = decode_blocks({"1234", "56789"}, ByteOrder::little, false);
+        REQUIRE(over_count == 2);
+        check_invalid(over_res, "an `i64` is read from 1 to 8 octets, and these bytes hold 9");
+    }
 }

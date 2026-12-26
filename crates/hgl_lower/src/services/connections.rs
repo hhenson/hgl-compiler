@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use petgraph::algo::{astar, tarjan_scc};
 use petgraph::graph::{DiGraph, NodeIndex};
 
+use hgl_analyser::hir::Stmt;
 use hgl_analyser::{InterfaceKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
@@ -144,13 +145,36 @@ impl Connections<'_, '_> {
         serves.find(|served| served.interface == interface && !served.displaced)
     }
 
-    /// Where the graph at `graph` assigns the output of `interface`.
+    /// Where the graph at `graph` assigns the output of `interface`. For an
+    /// unmade HGL adaptor, falls back to the declared body's output statement
+    /// (SVC-38, SVC-39).
     fn assigned(&self, graph: Option<usize>, interface: Id) -> Option<Location> {
-        let sites = self.sites.get(&self.plan.graphs[graph?].body?)?;
-        let mut outputs = sites.outputs.iter();
-        let output = outputs
-            .find(|output| output.interface == interface && output.kind != OutputKind::Status)?;
-        Some(output.at)
+        let graph = &self.plan.graphs[graph?];
+        if let Some(body) = graph.body
+            && let Some(sites) = self.sites.get(&body)
+        {
+            let mut outputs = sites.outputs.iter();
+            let output = outputs.find(|output| {
+                output.interface == interface && output.kind != OutputKind::Status
+            })?;
+            return Some(output.at);
+        }
+        let binding = self.plan.bindings[graph.binding];
+        if binding.native {
+            return None;
+        }
+        let (module, declaration) = binding.adaptor;
+        let body = self.program.modules[module].bodies[declaration].as_ref()?;
+        body.statements
+            .iter()
+            .find_map(|statement| match statement {
+                Stmt::Output {
+                    interface: assigned,
+                    at,
+                    ..
+                } if *assigned == interface => Some(*at),
+                _ => None,
+            })
     }
 
     /// The instance that `call` of the graph at `graph` names. A channel's

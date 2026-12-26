@@ -179,9 +179,10 @@ hgraph: done
 
 ## NUM-14
 
-hgraph: planned
+hgraph: partial
 
-- The runtime function for core's native `sqrt` (#2500). Core declares none yet (hgl_core#745).
+- Supplies `hglrt::sqrt_f64` (`runtime/hgraph/include/hglrt/scalar.h`, tested in `scalar_tests.cpp`) for core's native `sqrt(value: f64) -> f64`.
+- Left: end-to-end execution once core declares `sqrt` (hgl_core#745).
 
 ## OPS-1
 
@@ -207,7 +208,7 @@ analyser: partial
 - An operand that is a generic parameter is compared as its declaration's requirements state (GEN-7)
 - Direct tuple equality under a finite membership checks the position types for each member. A query in a struct argument can yield a different type in each instance (GEN-7, TYPE-18, #1836).
 - Two zoned datetimes, in a value function, a hook and a graph: `==` and `!=` select core's candidates for them. The ordinary `utc` parameter can be a lifted input (EXPR-14). A zoned type has no ordering.
-- A tuple written out beside a `T?` operand of `==` or `!=` is read as its `T`, so its entries are fitted to `T`'s positions, a `null` among them; a sequence written out there stays #1756 (TYPE-14, EXPR-5, #1742)
+- A tuple written out beside a `T?` operand of `==` or `!=` is read as its `T`, so its entries are fitted to `T`'s positions, a `null` among them, and so is a list, a set or a dictionary written out there, `[]` among them (TYPE-14, EXPR-5, EXPR-9, #1742, #1756)
 - `==` or `!=` with a nullable operand, where a program declares a candidate of the operator, `eq_` or `compare_`, is first selected as any call is, tentatively; a selection that reaches a declared candidate taking a `T?` as a `T?`, or a result whole, stands with what its call reports (GEN-16), as does a tie (`operator.ambiguous`, GEN-6), with contextual operands read as its parameters (OPS-12, GEN-5, ERR-15). Otherwise it is recorded as written, with its test candidates (TST-1). Judged with a result operand's payload read (ERR-15), a pair that is no values of one type (an unrelated type, a tuple of another length, or one written out whose entries do not read as the other's positions, a nullable of another payload, two numbers of different types, a nested result) is selected as any call is, its operands as written: with no candidate it is `operator.no_candidate` (#1749). A test against `null` stays one.
 - Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a result's value and error, a list's element, a dictionary's value and a concrete struct's fields, at every depth, per test-candidate view (`Program::equality`, #1748). A part whose `==` selects no one candidate is `operator.no_candidate` at the comparison, `!=` included through core's `ne_<T>`, and at a call whose requirement a structural `==` answers, at any depth of a declared candidate's answers, where the call settles late too, and at a callback specialized where its types are known: a generic function whose requirement a structural `==` answers, or a bare `eq_` or `ne_`, given for a function parameter (GEN-16, #1773): only for one that fits its template and whose `requires` holds, each failed part once per call however many requirements or compared types reach it, and once at its site however many readings reach it, each distinct type reported, a same-named one of another module included, the report naming the declaration of each named type in the part and, where two of them are shown alike, noting the part's type with their modules, three parts shown alike told apart (UNIT-4), as a field loop's for fields of one or two types, one reading's rejection by its own `requires` or by its call's packs, at the callback, at another input or at the call's close, leaving another's checked (CTRL-12, GEN-3, GEN-10, GEN-17, #1786, #1789), not while an enclosing call's candidates are ranked, a lambda's body included, but on the selected candidate's callback, and in the body of a lambda kept against a reflected template once that holds, a direct anonymous call's body in it included, each typed reading of it, as a field loop's (FN-10, FN-17, CTRL-12), and a `type(...)` query's operand, which its type replaces (TYPE-18), a Type-valued generic argument's included (#1787), a folded `if` guard's included (CTRL-16), all kept within the lambda wherever their own site went, but none an enclosing call's discarded candidate made (GEN-5), a kept reflected one included (GEN-5, FN-17), after its `requires` is tested where its open result left it untested (GEN-3), after the call's shared packs settle and its inputs take their places for one read against a reflected template, unless an input naming its pack, or the call, is rejected (GEN-17), and once its own reflected pack holds and a candidate is selected for one read against a reflected public template, a fitting sibling still checked beside another callback's pack fault unless an input whose type names its bound pack, `Ps[key]` included, does not fit it in context, names a member that pack has not (each such pack, the known members still fitted), or, as an entry of a value pack of it, does not fit its own entry type, or where that value pack's entries, none included, are not as many as its types (GEN-10, GEN-17, EXPR-5), and for a scalar requirement beside a type pack, one that spells the pack, `eq_(tuple<Ps>, tuple<Ps>)`, read with its types, and one the `requires` states of every member, `each T in types(Ps) { eq_(T, T) -> bool }`, over `arg_keys(Ps)` or in a nested `each` too, not one under a `!`, an `||` or an `any` (GEN-15, GEN-17), at a callback, at a direct call, once a graph settles the call, a type pack a tuple parameter captures included, `tuple<...Ps>`, when a member or the whole tuple settles late. The part check waits for tuple splits (including those inside contextual arguments), the typing of nested constructors, literals, value pack entries and anonymous callbacks, equalities and defaults that use the fitted generic values, and requirements on the settled pack (GEN-2b, GEN-2d, GEN-3c, GEN-10b, GEN-13, FN-17, #1909). The check also applies for an operator candidate, its callback and a candidate answering a requirement at any depth, a declared equality reached as a part included, only where the call's `requires` holds with its packs settled and nothing else was reported of it, no part its answers reach reported beside a rejection (GEN-3, GEN-10, GEN-13, ERR-9, #1779). A direct call or comparison read in a lambda while an enclosing call's candidates are ranked is checked on the selected reading, a kept lambda's included, and does not drop a candidate (GEN-5, FN-17). A field loop's folded `if` guard holding a `type(...)` query is checked before it folds, its operand typed and not evaluated, so a bare `eq_` or `ne_` callback in it is checked with no enclosing callback (CTRL-16, TYPE-18, #1788). A part naming a generic parameter is judged where its instance is read (GEN-7, GEN-16): a generic body where a structural `==` answers a requirement or callback over such a part, `tuple<T, i64>`, is read again in each instance, which records and checks the parts it then has, and does not report again a part the declaration reported (#1783). Each type is judged once however many parts hold it. A declared equality whose requirements reach a new type at each step, `Box<T>` requiring a comparison of a `Box<list<T>>`, is followed no more than the requirement bound deep and then reported once at the comparison, `generic.instance_limit` (GEN-13d). Monomorphisation makes the instance of each part's declared candidate in the comparison's view; a test against `null` asks for none.
 - A part whose type depends on a generic value argument, such as `Tag<N>` or `Tag<N + 1>` in a tuple, has its equality selected in each instance. A direct call and a callback both use the concrete candidate or report `operator.no_candidate` once when candidates tie (GEN-7 I1, GEN-13, #1795).
@@ -244,13 +245,13 @@ analyser: partial
 
 - Resolves declared conversions in value functions, node hooks and graph composition. A list of concrete structs converts to a list of their abstract parent (OPS-6).
 - Selects the enum candidates for a written enum destination or an enum operand. Other pairings are rejected at the operator.
-- Resolves both service ID conversions to `str` (CSVC-23). Nonempty tuple delta text awaits TYPE-16.
+- Resolves both service ID conversions to `str` (CSVC-23).
 
 hgraph: partial
 
 - Emits the selected core conversion with its result type and native template arguments.
   An admitted integer literal can be written directly as an f64.
-- Left: nonempty tuple delta text (FMT-5).
+- Left: struct text candidates (#751).
 
 ## OPS-5
 
@@ -584,7 +585,7 @@ analyser: partial
 - A direct input's delta read needs its validity admission (TIME-1, TIME-4), as a child's does. This reads no whole collection payload, so it does not require every child to be valid.
 - An admitted result or nullable form needs no static proof of a tick; it handles a cycle with no delta (ERR-14, ERR-15).
 - A node's read of its own result's delta is `out.tick_read` (TIME-9).
-- Left: check struct and tuple removals (TYPE-16i).
+- A struct's delta has `removed`, a `set<str>` of its fields' names, and a tuple's `removed`, a `set<i64>` of its positions (TYPE-16i).
 
 hgraph: partial
 
@@ -592,17 +593,19 @@ hgraph: partial
   and nullable forms where selected.
 - A mapped window sampled on entry ticks without an arrival. Its key is
   absent from `delta_value(d).updated` even on a coincident arrival (#2035).
-- Left: Reports delta reads outside supported endpoint forms. The temporal
+- A struct's and a tuple's delta names in `removed` each scalar child that lost its value in the cycle.
+- Left: a lost child that is no scalar is not named, and a scalar child with no value that is written and
+  cleared in one evaluation can be named (#2026). Reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
 ## END-4
 
 analyser: partial
 
-- `invalidate` takes only the node's own `out`; a direct value or reference input is `endpoint.argument`.
+- `invalidate` takes the node's own `out` or a part of it (END-11); a direct value or reference input is `endpoint.argument`.
 - A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
-- Left: `invalidate` of a part of `out` (#2024).
+- The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
 
 hgraph: partial
 
@@ -716,6 +719,10 @@ hgraph: partial
 - A reader observes the designated input, fixed-list or growing-list child, tuple or struct
   field, or dictionary entry, of an input that is a `ref` parameter or not, through the
   reference port, including changes caused by rebinding or removing the target.
+- An entry or a position that leaves its collection is cleared first, with all it holds, by the writer of
+  the dictionary, growing list or map result (`detail::withdraw_leaving`). An active ordinary reader of a saved reference
+  is woken once and sees no value or time; the reference is not written, so a `ref` follower stays quiet
+  (END-4, TIME-10, hgl_core#690, #2342). Left: a collection that a node of hgraph's own writes.
 - A keyed map's `ref` reader observes a change of the selected entry's designation.
   Writing a value to the same entry leaves that reader quiet (MAP-2, #2061).
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes
@@ -724,9 +731,18 @@ hgraph: partial
 
 ## END-11
 
-analyser: planned
+analyser: partial
 
-- Accept `invalidate` on a writable child endpoint of `out`. The analyser currently rejects `invalidate(out.b)` and `invalidate(out[1])` with `phase/endpoint.argument` ([#2024](https://github.com/hhenson/hgl-compiler/issues/2024)).
+- `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
+- A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
+- Left: a place in an input is `endpoint.argument`, as an input itself is under END-4, where the text has `binding.immutable`.
+
+hgraph: partial
+
+- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
+- A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
+- A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
+- Left: a dictionary's entry.
 
 ## ASG-1
 
@@ -1178,6 +1194,7 @@ lowering: partial
 
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
+- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`: the child reads the `T`, and its call widens it (TYPE-14, #1562).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1226,6 +1243,7 @@ lowering: partial
 hgraph: partial
 
 - Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
+- The result over positions is a copy that HGL's own node writes (`published_map_positions`), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
 - Left: the join of lengths for several growing lists (#370).
 
 ## MAP-7
@@ -1243,6 +1261,7 @@ hgraph: partial
 hgraph: partial
 
 - A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry. A `ref` reader also sees an invalid input until the entry appears (FN-16, END-10, #2061).
+- A lifted child takes null for a missing entry at a parameter of `T?` (FN-11, #1562).
 - Left: missing entries under joins of growing lists (#370).
 
 ## MAP-9
@@ -1269,7 +1288,8 @@ hgraph: partial
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds an entry for each live child. The entry has no value until the child first publishes, and that publication fills the entry a reader may already follow (TIME-10, END-9, hgl_core#640, #2043). `all_valid` counts it unless it is optional (END-7), and a whole read leaves it out.
 - The result is valid while it is empty or a child has a value (TIME-9). A start or stop of a child without a value does not tick a valid result (TIME-7). A result whose last value leaves while a child stays becomes invalid, which wakes its readers without a tick (TIME-3). When the last child stops it publishes the valid empty dictionary.
-- The entries without a value pass through nested maps, a second map, a `ref` reader and a switch. A branch of a switch starts without the keys of the branch before it (CTRL-2).
+- A key without a value that comes or goes in a row, or in a dictionary inside a child's list, struct or tuple, reaches each copy of it in that cycle, also where a map splits what a switch or a `ref` result gives (#2507). It ticks no reader of the rows (END-5).
+- The entries without a value pass through nested maps, a second map, a `ref` reader and a switch. A branch of a switch starts without the keys of the branch before it, in a struct, a tuple or a list too, and where it gives a part of a node's output (CTRL-2, CTRL-3).
 - A child failure propagates.
 - A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
 - A child that clears its value keeps its key and its entry, which is invalid until the child publishes again. The dictionary's delta names the key in `removed` while another entry has a value (TIME-7). With none left the result is invalid (TIME-9). A second map, a join and a `ref` reader over the key keep their children, and a held window reader sees the next arrival (TIME-10, hgl_core#678, #2192). Under explicit keys, a pass-through child whose split entry leaves clears in the same way (MAP-8).
@@ -1284,7 +1304,7 @@ hgraph: partial
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
-- Left: other native result shapes (#370). A later change of keys in a dictionary without a value inside a child's struct or list result is not passed on. Where a map splits a dictionary of dictionaries that a switch or a `ref` result gives, a key without a value that comes or goes in a row reaches it only as it next runs (#2497).
+- Left: other native result shapes (#370).
 
 ## MAP-11
 
@@ -1362,7 +1382,7 @@ hgraph: planned
 
 hgraph: partial
 
-- The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
+- The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update. Of a dictionary that can be given for another it is a set of its own, so a change to one with the same keys is silent too (TIME-7, TIME-10, #2060). A reader that is given another set is sampled.
 - The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
@@ -1403,7 +1423,7 @@ analyser: partial
 - Direct native calls take a constant `str` pattern followed by positional and named packs. A generic value pattern and dependent argument types are checked together at their concrete call.
 - An enclosing function can pass or capture an ordinary `const` parameter as the pattern. A generic value body carries the demand through deferred operator selection to the concrete call (FN-1, #695, #704).
 - A `const` parameter given beside forwarded packs, `format(fmt_str, ...args, ...kwargs)`, through forwarding calls, generic relays given a pack entry, and candidates an instance selects, is an input of each instance whose body reads it at compile time, and is read there with the entries (FN-19, #706). So is one an enclosing value function, node, graph, option or operator candidate gives with its own `const`.
-- Left: the graph and diagnostic candidates (#368, #434). The hgraph target declines a graph that gives its own `const` parameter to a value call as the pattern (#745). A pattern in a `let`-bound anonymous function is not checked, forwarded or not (#750).
+- Left: the graph and diagnostic candidates (#368, #434). A pattern in a `let`-bound anonymous function is not checked, forwarded or not (#750).
 
 ## FMT-2
 
@@ -1447,7 +1467,7 @@ analyser: partial
 - Core declares a native value candidate for `convert<str>(Type)`.
 
 - A user type uses its selected `convert<str>` and rejects if there is no candidate.
-- Core HGL candidates admit growing/fixed list, set, dictionary and tuple text, and list, set and dictionary delta text, when each written member has its FMT-5 text. A member without an infallible text conversion rejects at the call, including inside a nested tuple. Formatting and named requirements retain a selected tuple conversion's type pack.
+- Core HGL candidates admit growing/fixed list, set, dictionary and tuple text, and list, set, dictionary and tuple delta text, when each written member has its FMT-5 text. A member without an infallible text conversion rejects at the call, including inside a nested tuple. Formatting and named requirements retain a selected tuple conversion's type pack.
 - The formatter rechecks a selected unsized list converter using the ordinary fixed-list argument fit (TYPE-10), including for a fixed list nested in another list or held in a nullable.
 - A nullable field checks the text conversion of its payload type. The target writes that text when present and `null` when absent.
 - Left: struct text candidates (#751).
@@ -1459,7 +1479,7 @@ hgraph: partial
 - Value defaults are written in Core's scalar forms. Ordinary Core HGL candidates assemble growing lists, fixed lists, sets, dictionaries and tuples in traversal order, select each member's conversion, quote and escape strings and render absent members as `null`. Tuple text preserves the singleton comma (EXPR-8).
 - The empty tuple's text is `()`, from Core's zero-member candidate (hgl_core#235).
 - The runtime's value text for a duration (`hglrt::text_of`) uses the shared default formatter, so a compound value writes every unit it needs, largest first (`1m30s`, `1s500ms`), zero is `0s`, and a negative value has one leading minus (`-1h30m5s`) (#1725).
-- Collection delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
+- Collection and tuple delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
 
 ## FMT-6
@@ -1493,6 +1513,7 @@ hgraph: partial
 analyser: partial
 
 - Value calls admit `{wall_time}` and reject `{engine_time}` with `format.argument`. A marked place accepts `Marked<T>`.
+- An argument a call of core's public `format` names `engine_time` or `wall_time` is `format.unused`, at the key, in a value and in a graph call.
 - A native call from a graph admits `{engine_time}` as a reserved datetime place; it consumes no supplied argument and uses datetime's checked specifiers.
 - Trace cells and const arguments supplied to an eval remain value code and reject `{engine_time}` (TST-3).
 - Core's private `_format` takes the graph node's injected `Clock`. The private `_format_value` checks forwarded packs like the public value candidate, including in `debug_print` (DBG-3).
@@ -1513,15 +1534,20 @@ hgraph: partial
 
 hgraph: partial
 
-- Core's value candidate writes and flushes one line to the program's standard output
-  where it is executed. Its output stays separate from publications and test outcomes.
-- Left: the HGL graph candidate (#434).
+- Core's candidates write and flush one line to the program's standard output where the
+  call is executed. The line stays separate from publications and test outcomes. The
+  bytes are checked against Core's record of each case (`hgl_cli`'s `hgraph/formatting.rs`).
+- Left: a graph call that lifts the value candidate (#1570, DBG-2).
 
 ## DBG-2
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- Writes Core's graph and start candidates as it does any node: a line in each cycle an
+  argument ticks, and with no arguments and an option given, one line at each start of
+  the graph or child. With neither, the value candidate writes while the graph is wired.
+- Left: an argument that is no `i64`, `f64`, `bool` or `str` selects the value candidate,
+  lifted, which is not written (#1570).
 
 ## DBG-3
 
@@ -1536,40 +1562,42 @@ hgraph: done
 
 ## DBG-4
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- `sample` writes the nth line, the 2nth and so on; one below 1 fails as the graph starts, with `numeric.out_of_range`, and no line is written. At a start it counts that start alone.
+- Left: `print_delta`, which Core does not declare yet (hgl_core#423).
 
 ## DBG-5
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- An argument with no value is written `<not valid>`; with `require_valid: true` no line is written until every argument is valid.
 
 ## DBG-6
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- A marked place writes `*` before its value where its argument ticked in the cycle.
 
 ## DBG-7
 
-hgraph: planned
+hgraph: done
 
-- #434.
+- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them.
 
 ## DBG-8
 
-hgraph: planned
+hgraph: partial
 
-- #434.
+- Writes Core's trigger candidate: a line in each cycle the trigger ticks and in no other, with or without arguments.
+- Left: arguments of other types than `i64`, `f64`, `bool` and `str` (hgl_core#423).
 
 ## DBG-9
 
 hgraph: partial
 
-- The bundled HGL value candidate calls `format` and `write` with flushing.
-- Left: the HGL graph candidate and its options (#434).
+- Writes Core's HGL candidates on `format` and `write`; `require_valid` is false unless given. The sentence that begins "Proposed:" is implemented as written, in Core: the graph and trigger candidates call what `format`'s call, so a program's candidate of `format` changes no line.
+- Left: `print_delta` (DBG-4).
 
 ## COLL-1
 
@@ -1641,165 +1669,165 @@ hgraph: planned
 
 ## LIFT-1
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An unsized list's node asks for ordinary validity alone, of the list and not of its elements.
 
 ## LIFT-2
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A valid input is read at its held value each time another input wakes the node, and a repeated publication wakes it again.
 
 ## LIFT-3
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The whole list is read as one value, for one call of the helper.
 
 ## LIFT-4
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An input with no default that admits no null is one hgraph asks to be valid before it evaluates the node.
 
 ## LIFT-5
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node binds null where such an input is not valid.
 
 ## LIFT-6
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node binds the declared default where the input is not valid.
 
 ## LIFT-7
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A valid null is read as any published value: only an input that is not valid takes the default.
 
 ## LIFT-8
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A default changes admission alone. The node has no start hook, so only a notification of an input evaluates it.
 
 ## LIFT-9
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The list is read at its present length.
 
 ## LIFT-10
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An empty list that is valid is given as it is.
 
 ## LIFT-11
 
-lowering: partial
+lowering: done
 
-- Says which inputs an `expect` line reads with their children (`hgl_lower::types::read_with_children`).
-- Left: the forms the `hgraph` entry lists.
+- Says which inputs an `expect` line reads with their children (`hgl_lower::types::read_with_children`), and which can hold a lifted call back (`may_hold_back`).
 
-hgraph: partial
+hgraph: done
 
-- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A node's `expect` line asks it (FN-20), tested in `hgl_cli`'s `hgraph/expect_guards.rs`.
-- Left: a lifted call still asks `fn_all_valid` one level deep: lowering gives the flag (`hgl_lower::wire::lifting`), and the emitter chooses the helper (`emit/lifting.rs`, #1409).
+- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A lifted call asks it of every input before it binds a value (`hgl_cli`'s `hgraph/lifted_admission.rs`), and so does a node's `expect` line (FN-20, `hgraph/expect_guards.rs`).
 
 ## LIFT-12
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The node returns before it binds the default where the input is valid and not admitted (LIFT-11).
 
 ## LIFT-13
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- An optional field that never published does not hold the helper back, and is read as null.
 
 ## LIFT-14
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The helper is given a value of its own, read whole, and its result is published as one. A later change of the input reaches neither.
 
 ## LIFT-15
 
-hgraph: planned
+analyser: done
 
-- Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
+- An endpoint operation or a native `endpoint<T>` parameter takes an input of the function, a child of one, or `out`: a local holds a payload and a literal none, so neither is one (`endpoint.argument`). What a provider does with a view inside the call is the provider's.
 
 ## LIFT-16
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- Each publication of the trigger calls the helper with what `value` then holds: the default, a present null or the value.
 
 ## LIFT-17
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- With no default the node binds null for an input that is not valid.
 
 ## LIFT-18
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A published null ticks and is held, as any value is.
 
 ## LIFT-19
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- The helper's own test of null decides what it gives; the node adds none.
 
 ## LIFT-20
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A null member is a value of the list, and nothing is asked of a list's members.
 
 ## LIFT-21
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A missing element does not hold the helper back, and one read of the whole list gives its length. Reading the missing payload fails with `value.unset_read`.
 
 ## LIFT-22
 
-hgraph: planned
+hgraph: done
 
-- Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
+- A retained result is a value of its own (LIFT-14).
 
 ## LIFT-23
 
-hgraph: planned
+analyser: done
 
-- Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
+- `endpoint<T>` is the type of a native value function's parameter and of nothing else (`endpoint.position`): no field, result or HGL body keeps a borrow past its call.
 
 ## TADD-1
 
-hgraph: planned
+analyser: done
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- The option selects core's temporal candidate; without it the value candidate is selected and lifted (OPS-9).
 
 ## TADD-2
 
-hgraph: planned
+analyser: partial
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- The candidate is admitted where the value operations it requires exist for the operands' one type, asked of T for a `T?` (GEN-16). It converts nothing.
+- Left to core: a struct and a tuple part by part (hgl_core#747).
 
 ## TADD-3
 
-hgraph: planned
+hgraph: partial
 
-- OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
+- Writes core's node: both operands, the left alone, the right alone, and otherwise a null or an invalidated output, in that order.
+- Left to core: a struct and a tuple part by part (hgl_core#747).
 
 ## CSVC-1
 
@@ -1826,7 +1854,7 @@ hgraph: partial
 - The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms, a delta of any result type as that change.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
-- Left: a call of a native adaptor with a delta that is not its value (#2483).
+- Left: item 3, under `conflate`, of the results that CSVC-11 names (#2026, #2586).
 
 ## CSVC-4
 
@@ -1884,7 +1912,7 @@ hgraph: partial
 - `hgl prepare` writes the provider's header, and `emit/channels.rs` what serves an instance with it. A value of a struct or an enum is made anew where it crosses.
 - An offer is a delta of the result type, made the program's before it is queued. A closed channel makes nothing of one.
 - Item 9: an offer may come with a token (`connector.h`), let go with no lock held once the cycle that took the arrival has ended for every instance, as the call returns where the offer is no arrival, and by the run's stop at the latest. Those let go together go in the order of their offers, which core does not say (#2831).
-- Left: a generic native adaptor, and a call of a channel whose result has a delta of its own: a run that has one is reported at the `bind` (#2483).
+- Left: item 7 for a generic native adaptor (#3145).
 
 ## CSVC-10
 
@@ -1899,10 +1927,10 @@ hgraph: done
 hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
-- The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f). A nullable's delta that sets no part of it changes nothing, so a null offered before it stands (TIME-7).
-- `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
+- The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f). So is a delta that removes a part of a nullable struct or tuple not known to be null, which fails where that has a value (TYPE-16i), and the removal of a field or a position holding a list that grows, where the offers do not show that the list had a value (TYPE-16h). A nullable's delta that sets no part of it changes nothing, so a null offered before it stands (TIME-7).
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
-- Left: a call of a native adaptor with another delta (#2483), and a field that a struct's delta removes (#2024).
+- Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026, #2586).
 
 ## CSVC-12
 
@@ -1962,14 +1990,13 @@ hgraph: partial
 
 ## CSVC-20
 
-hgraph: partial
+hgraph: done
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
 - The whole-value test of a send.
 - The runtime library's queue (`arrivals.h`): an accepted delta of a dictionary, a struct, a set or a list joins the last pending arrival where they name no part in common and no cycle under way fixes it, an offer that waited for room as it is let in. At the bound none is accepted.
-- `emit/channels.rs` writes what uses it for a native adaptor whose delta is its value.
+- `emit/channels.rs` writes what uses it for a native adaptor, and gives the queue the form of the result, by which it joins.
 - Of a channel that an HGL adaptor serves: an arrival is the delta of its tick, and is joined with no other. An argument is sent where it is readable whole.
-- Left: a call of a native adaptor with a delta that is not its value (#2483), and a field that a struct's delta removes (#2024).
 
 ## CSVC-21
 
@@ -2169,14 +2196,15 @@ hgraph: done
 hgraph: partial
 
 - `not_null` of a scalar `T?` and of a `Quote?` passes on each value.
-- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605, #2024), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
 
 ## FILT-6
 
 analyser: partial
 
 - `ok_value` of a plain T rejects (`type.mismatch`).
-- Left: `not_null` of a `rolling_window` or of an `atomic<T>` that holds no null is accepted (#2599), and of a `signal` (#1276).
+- `not_null` of a `signal` rejects at the call, as it has no delta (`delta.unsupported_shape`, GEN-7).
+- Left: `not_null` of a `rolling_window` or of an `atomic<T>` that holds no null is accepted (#2599).
 
 hgraph: partial
 

@@ -39,32 +39,64 @@ mod atomic_arguments;
 mod atomic_constants;
 #[path = "emit/atomic_fields.rs"]
 mod atomic_fields;
+#[path = "emit/callback_lines.rs"]
+mod callback_lines;
+#[path = "emit/captured_names.rs"]
+mod captured_names;
+#[path = "emit/checked_calls.rs"]
+mod checked_calls;
+#[path = "emit/collection_operations.rs"]
+mod collection_operations;
 #[path = "emit/composite_entries.rs"]
 mod composite_entries;
 #[path = "emit/core_filters.rs"]
 mod core_filters;
+#[path = "emit/elements.rs"]
+mod elements;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
 #[path = "emit/keyed_fields.rs"]
 mod keyed_fields;
+#[path = "emit/left_out_inputs.rs"]
+mod left_out_inputs;
+#[path = "emit/lifted_observations.rs"]
+mod lifted_observations;
 #[path = "emit/loop_captures.rs"]
 mod loop_captures;
+#[path = "emit/losses.rs"]
+mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/negative_indices.rs"]
+mod negative_indices;
+#[path = "emit/omitted_defaults.rs"]
+mod omitted_defaults;
+#[path = "emit/out_places.rs"]
+mod out_places;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]
 mod private_natives;
 #[path = "emit/providers.rs"]
 mod providers;
+#[path = "emit/recursive_construction.rs"]
+mod recursive_construction;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
+#[path = "emit/returning_values.rs"]
+mod returning_values;
 #[path = "emit/same_state.rs"]
 mod same_state;
 #[path = "emit/services.rs"]
 mod services;
+#[path = "emit/sources.rs"]
+mod sources;
+#[path = "emit/struct_names.rs"]
+mod struct_names;
+#[path = "emit/struct_templates.rs"]
+mod struct_templates;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]
@@ -161,7 +193,7 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagno
     (sources, program, diagnostics)
 }
 
-/// Read a complete program, including the supplied Core declarations.
+/// Read a complete program with the supplied Core, marked as the driver marks it.
 fn read_program<'a>(
     files: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
@@ -181,6 +213,7 @@ fn read_program<'a>(
             &mut diagnostics,
         );
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+        parsed.last_mut().unwrap().compiler_supplied = name.starts_with("<core>/");
     }
     let program = analyse(&parsed, &mut diagnostics);
     (sources, program, diagnostics)
@@ -1848,8 +1881,7 @@ fn list_and_tuple_traces_keep_the_window_arrival_delta() {
     let fixed = format!("::std::array<{samples}, 2>");
     let grown = format!("::hglrt::list<{samples}>");
     let paired = format!("::std::tuple<{samples}, ::hgraph::Int>");
-    let pair_change =
-        "::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>";
+    let pair_change = format!("::hglrt::tuple_delta<{paired}, ::hgraph::Int, ::hgraph::Int>");
     for (held, change) in [
         (
             fixed.clone(),
@@ -1859,7 +1891,7 @@ fn list_and_tuple_traces_keep_the_window_arrival_delta() {
             grown.clone(),
             format!("::hglrt::list_delta<{grown}, ::hgraph::Int>"),
         ),
-        (paired.clone(), pair_change.to_string()),
+        (paired.clone(), pair_change.clone()),
     ] {
         let items = format!("::hglrt::list<::std::tuple<::hgraph::DateTime, {change}>>");
         assert!(
@@ -3067,11 +3099,9 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
             concat!(
                 "application m.app\n",
                 "\n",
-                "fn first(values: list<i64>) -> list<i64> {\n",
-                "    when { return values }\n",
-                "}\n",
+                "fn held(pair: tuple<i64, i64>) -> tuple<i64, i64>? => pair\n",
                 "\n",
-                "fn listed() -> list<i64> => first([1, 2])\n",
+                "fn listed() -> tuple<i64, i64>? => held((1, 2))\n",
                 "\n",
                 "eval listed()\n",
             ),
@@ -3084,7 +3114,7 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
     // its result.
     assert_eq!(
         blocked.message,
-        "the hgraph target does not write a constant connection of `list<i64>` yet"
+        "the hgraph target does not write a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected yet"
     );
     assert_eq!(application.source, None);
     assert!(
@@ -3097,11 +3127,11 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
 }
 
 /// CRUN-8, CEVAL-4, hgl-compiler#1429: an application whose result is a
-/// dictionary of atomic structs is blocked at its run statement, as a
-/// test's eval of one is: its output is core's recording of the result, a
-/// trace of it, which takes the struct's own delta for an entry's.
+/// dictionary of atomic structs is written: its output is core's recording of
+/// the result, a trace of it, whose entry's delta is the whole struct
+/// (TYPE-16).
 #[test]
-fn an_application_of_a_dictionary_of_atomic_structs_is_blocked() {
+fn an_application_of_a_dictionary_of_atomic_structs_is_written() {
     for word in ["eval", "run"] {
         let emitted = emit_with(
             &[(
@@ -3123,13 +3153,8 @@ fn an_application_of_a_dictionary_of_atomic_structs_is_blocked() {
             &hgl_hgraph::runtime::provides,
         );
         let application = &emitted.output.applications[0];
-        let blocked = application.blocked.as_ref().expect("it is blocked");
-        assert_eq!(
-            blocked.message,
-            "the hgraph target does not write a trace of `dict<str, atomic<Fill>>` yet",
-            "{word}"
-        );
-        assert_eq!(application.source, None, "{word}");
+        assert_eq!(application.blocked, None, "{word}");
+        assert!(application.source.is_some(), "{word}");
     }
 }
 
@@ -3758,11 +3783,11 @@ export fn grow(step: i64) -> set<i64> {{
 }
 
 /// TST-5, hgl-compiler#1429: a trace of a dictionary of atomic structs, an
-/// eval's recording of one, one written out and one replayed, is reported:
-/// a trace is of the C++ type, whose library delta is the struct's own,
-/// where an entry's is the whole struct (TYPE-16).
+/// eval's recording of one, one written out and one replayed, is written: a
+/// trace names its held type and its delta, and an entry's delta is the whole
+/// struct (TYPE-16).
 #[test]
-fn a_trace_of_a_dictionary_of_atomic_structs_is_reported() {
+fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -3792,19 +3817,10 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_reported() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    let declined = "the hgraph target does not write a trace of `dict<str, atomic<Fill>>` yet";
-    assert_eq!(
-        emitted.blocked("recorded"),
-        Some(format!("m.hgl:12:12 {declined}"))
-    );
-    assert_eq!(
-        emitted.blocked("written"),
-        Some(format!("m.hgl:15:12 {declined}"))
-    );
-    assert_eq!(
-        emitted.blocked("replayed"),
-        Some(format!("m.hgl:20:30 {declined}"))
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in ["recorded", "written", "replayed"] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
 }
 
 /// The temporal forms of a list and of a tuple (`lists`): published whole
@@ -4340,12 +4356,45 @@ fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
     }
 }
 
+/// TYPE-9, GEN-10 (#1173): a struct with no field applied to an atomic is
+/// hgraph's held bundle with its name alone, no part after its parents.
+#[test]
+fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Quote {\n",
+                "    bid: i64\n",
+                "}\n",
+                "struct Tag<...Ts> {}\n",
+                "fn tag(t: Tag<atomic<Quote>>) -> Tag<atomic<Quote>> {\n",
+                "    when all_valid(t) { return t }\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    assert!(written.contains("::hgraph::HeldNominalBundle<"));
+    assert!(
+        written.contains(", ::hgraph::BundleParents<>>>"),
+        "{written}"
+    );
+    assert!(!written.contains("BundleParents<>, >"), "{written}");
+}
+
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, one of an empty tuple (#1173),
-/// one with a struct position that has no bundle, an atomic position or a
-/// `timezone?` or `zoned_time?` position, a
-/// connection of a tuple given where its `T?` is expected (hgraph widens a
-/// `TS` alone), and a delta of a nullable tuple a declaration publishes,
+/// whose delta the held value cannot take, `tuple<>?`, one with an atomic position or a
+/// `timezone?` or `zoned_time?` position, a connection of a tuple given where
+/// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
@@ -4362,8 +4411,8 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
                 "    a: i64\n",
                 "}\n",
                 "fn listed(x: tuple<list<i64>, i64>?) -> bool => x != null\n",
-                "fn empty(x: tuple<>?) -> bool => x != null\n",
-                "fn unbundled(x: tuple<Empty, i64>?) -> bool => x != null\n",
+                "fn no_position(x: tuple<>?) -> bool => x != null\n",
+                "fn no_field(x: tuple<Empty, i64>?) -> bool => x != null\n",
                 "fn wrapped(x: tuple<atomic<Plain>, i64>?) -> bool => x != null\n",
                 "fn widen(x: tuple<i64, i64>) -> tuple<i64, i64>? => x\n",
                 "fn present(x: tuple<i64, i64>?) -> bool => x != null\n",
@@ -4412,8 +4461,7 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
-            "m.hgl:7:10 the hgraph target does not write a temporal value of `tuple<>?` yet",
-            "m.hgl:8:14 the hgraph target does not write a temporal value of `tuple<Empty, i64>?` yet",
+            "m.hgl:7:16 the hgraph target does not write a temporal value of `tuple<>?` yet",
             "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
         ]
     );
@@ -4832,7 +4880,10 @@ fn a_sources_unbounded_while_is_written() {
         unit.contains(concat!(
             "        while (true)\n",
             "        {\n",
-            "            co_yield yielded_type_{every_hgl, 1};\n",
+            "            {\n",
+            "                yielded_type_ yielded_{every_hgl, 1};\n",
+            "                co_yield ::std::move(yielded_);\n",
+            "            }\n",
             "        }\n",
         )),
         "{unit}"
@@ -4964,318 +5015,6 @@ fn a_trace_held_in_a_let_is_replayed_by_an_eval() {
     assert!(
         unit.contains("::hglrt::testing::replay_items(seen_hgl, start_)"),
         "{unit}"
-    );
-}
-
-/// A temporal call that leaves out `const` parameters (UNIT-8): where
-/// more than one default may fail, each is held in the order of the
-/// parameters (EXPR-2). Defaults may use their own statement blocks, and
-/// lifting binds defaults as configuration where the graph is built (FN-6).
-#[test]
-fn a_temporal_calls_defaults_are_held_in_order() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "const fn one() -> i64 => 1\n",
-                "\n",
-                "fn scaled(value: i64, const by: i64 = one(), const plus: i64 = one()) -> i64 {\n",
-                "    when { return value * by + plus }\n",
-                "}\n",
-                "\n",
-                "fn twice(value: i64) -> i64 => scaled(value)\n",
-                "\n",
-                "fn blocky(value: i64, const by: i64 = {\n",
-                "    let b = 2\n",
-                "    b + 1\n",
-                "}) -> i64 {\n",
-                "    when { return value * by }\n",
-                "}\n",
-                "\n",
-                "fn with_block(value: i64) -> i64 => blocky(value)\n",
-                "\n",
-                "const fn add(a: i64, b: i64 = 1) -> i64 => a + b\n",
-                "\n",
-                "fn lifted_default(value: i64) -> i64 => add(value)\n",
-                "\n",
-                "test ordered {\n",
-                "    assert eval twice(value: [1]) == [2]\n",
-                "}\n",
-                "\n",
-                "test block {\n",
-                "    assert eval with_block(value: [1]) == [3]\n",
-                "}\n",
-                "\n",
-                "test lifted {\n",
-                "    assert eval lifted_default(value: [1]) == [2]\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.blocked("ordered"), None);
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    // Both defaults call `one`, and each may fail: each is held, `by`
-    // before `plus`, before the wiring function is called.
-    let twice = unit
-        .split("namespace n_::twice_hgl")
-        .nth(1)
-        .expect("the graph `twice`");
-    assert!(
-        twice.contains(
-            "const auto argument_00_ = value_hgl;\n        const ::hgraph::Int argument_01_ = ::hgl::m_hgl::m_::one_hgl();\n        const ::hgraph::Int argument_02_ = ::hgl::m_hgl::m_::one_hgl();\n        return ::hgl::m_hgl::m_::w_::scaled_hgl(wiring_, argument_00_, argument_01_, argument_02_);"
-        ),
-        "{twice}"
-    );
-    assert_eq!(emitted.blocked("block"), None);
-    // The lifting family's (`a_lifted_calls_omitted_defaults_are_configuration`).
-    assert_eq!(emitted.blocked("lifted"), None);
-    assert!(
-        unit.contains("::hgraph::Scalar<\"b\", ::hgraph::Int> b_hgl"),
-        "{unit}"
-    );
-}
-
-/// FN-6: "scalar arguments and omitted defaults bind as configuration": a
-/// lifted call that leaves out a parameter gives the node its default as
-/// an `hgraph::Scalar`, evaluated where the graph is built (EXPR-14), after the
-/// arguments written and in the order of the parameters, each held first
-/// where more than one may fail (EXPR-2); one written `T?` with none is
-/// null in the node's call (UNIT-8). A statement block runs when its
-/// default is evaluated. An eval of a value function binds
-/// what it leaves out so too, and holds it before its run's
-/// configuration.
-#[test]
-fn a_lifted_calls_omitted_defaults_are_configuration() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "const fn one() -> i64 => 1\n",
-                "\n",
-                "const fn summed(a: i64, b: i64 = one(), c: i64 = one(), d: i64? = null, e: i64? = 4) -> i64 {\n",
-                "    if d != null || e == null { return a }\n",
-                "    return a + b + c + e\n",
-                "}\n",
-                "\n",
-                "fn lifted_twice(value: i64) -> i64 => summed(value)\n",
-                "\n",
-                "const fn blocky(a: i64, b: i64 = {\n",
-                "    let x = 2\n",
-                "    x + 1\n",
-                "}) -> i64 => a + b\n",
-                "\n",
-                "fn lifted_block(value: i64) -> i64 => blocky(value)\n",
-                "\n",
-                "test twice {\n",
-                "    assert eval lifted_twice(value: [1]) == [7]\n",
-                "}\n",
-                "\n",
-                "test block {\n",
-                "    assert eval lifted_block(value: [1]) == [4]\n",
-                "}\n",
-                "\n",
-                "test evaluated {\n",
-                "    assert eval{length: 5us} summed(a: [1, 2]) == [7, 8]\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.blocked("twice"), None);
-    assert_eq!(emitted.blocked("evaluated"), None);
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    let twice = unit
-        .split("namespace n_::lifted_twice_hgl")
-        .nth(1)
-        .expect("the graph `lifted_twice`");
-    // The node takes `b`, `c` and `e` as configuration, and the call in it
-    // gives `d` its null: hgraph holds no `std::optional` as configuration,
-    // and a null is the same wherever it is evaluated.
-    assert!(
-        twice.contains("::hgraph::Scalar<\"b\", ::hgraph::Int> b_hgl, [[maybe_unused]] ::hgraph::Scalar<\"c\", ::hgraph::Int> c_hgl, [[maybe_unused]] ::hgraph::Scalar<\"e\", ::hgraph::Int> e_hgl"),
-        "{twice}"
-    );
-    assert!(
-        twice.contains("::hgl::m_hgl::m_::summed_hgl(::hglrt::checked_value(a_hgl), b_hgl.value(), c_hgl.value(), ::std::nullopt, e_hgl.value())"),
-        "{twice}"
-    );
-    // Each default may fail: each is held, `b` before `c`, after the
-    // argument written, before the node is wired.
-    assert!(
-        twice.contains(
-            "const auto argument_00_ = value_hgl;\n        const auto argument_01_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_03_ = static_cast<::hgraph::Int>(4);\n        return ::hgraph::wire<lifted_04_>(wiring_, argument_00_, argument_01_, argument_02_, argument_03_);"
-        ),
-        "{twice}"
-    );
-    assert_eq!(emitted.blocked("block"), None);
-    // The eval holds the run's configuration, written before the call
-    // (RUN-6), and then the defaults, `b` before `c`, and gives them to
-    // the node.
-    let tests = unit
-        .split("void evaluated_hgl()")
-        .nth(1)
-        .expect("the test `evaluated`");
-    let b = tests
-        .find("= ::hgl::m_hgl::m_::one_hgl();")
-        .expect("`b` held");
-    let bounds = tests.find("const auto bounds_").expect("the bounds held");
-    assert!(bounds < b, "{tests}");
-}
-
-/// FN-6: "scalar arguments and omitted defaults bind as configuration": a
-/// lifted call that leaves out a `T?` whose default may fail, a result
-/// read as its `T?`, an ordinary nullable-returning value function, or a
-/// statement block whose value is nullable, evaluates the default where
-/// the graph is built (EXPR-14) and holds the nullable it gives as the
-/// node's configuration, an `hgraph::Scalar` of the `std::optional`
-/// (FN-1, ERR-6), which the call in the node reads; a failure's null is
-/// the held value. An eval of a value function (TST-8) holds the default
-/// in its run, as the graph is built, and gives it to the node. A `T?` with
-/// no default is still null in the node's call (UNIT-8).
-#[test]
-fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "const fn attempt() -> result<i64, error> => ok(7)\n",
-                "\n",
-                "const fn pick(x: i64, y: i64? = attempt()) -> i64 {\n",
-                "    if y == null { return x } else { return y }\n",
-                "}\n",
-                "\n",
-                "fn lifted(value: i64) -> i64 => pick(value)\n",
-                "\n",
-                "const fn maybe_seven() -> i64? => 7\n",
-                "\n",
-                "const fn chosen(x: i64, y: i64? = maybe_seven()) -> i64 {\n",
-                "    if y == null { return x } else { return y }\n",
-                "}\n",
-                "\n",
-                "fn lifted_nullable(value: i64) -> i64 => chosen(value)\n",
-                "\n",
-                "const fn blocky(a: i64, b: i64? = {\n",
-                "    let z: i64? = 7\n",
-                "    z\n",
-                "}) -> i64 {\n",
-                "    if b == null { return a } else { return b }\n",
-                "}\n",
-                "\n",
-                "fn lifted_block(value: i64) -> i64 => blocky(value)\n",
-                "\n",
-                "test lifted {\n",
-                "    assert eval lifted(value: [3]) == [7]\n",
-                "}\n",
-                "\n",
-                "test lifted_nullable {\n",
-                "    assert eval lifted_nullable(value: [3]) == [7]\n",
-                "}\n",
-                "\n",
-                "test lifted_block {\n",
-                "    assert eval lifted_block(value: [3]) == [7]\n",
-                "}\n",
-                "\n",
-                "test evaluated {\n",
-                "    assert eval{length: 5us} pick(x: [3, 4]) == [7, 7]\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.blocked("lifted"), None);
-    assert_eq!(emitted.blocked("lifted_nullable"), None);
-    assert_eq!(emitted.blocked("lifted_block"), None);
-    assert_eq!(emitted.blocked("evaluated"), None);
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    // The node takes the omitted `y` as configuration, held as the
-    // `std::optional` the default gives, and the call in it reads its
-    // value.
-    assert!(
-        unit.contains("::hgraph::Scalar<\"y\", ::std::optional<::hgraph::Int>> y_hgl"),
-        "{unit}"
-    );
-    assert!(
-        unit.contains("::hgl::m_hgl::m_::pick_hgl(::hglrt::checked_value(x_hgl), y_hgl.value())"),
-        "{unit}"
-    );
-    assert!(
-        unit.contains("::hgl::m_hgl::m_::chosen_hgl(::hglrt::checked_value(x_hgl), y_hgl.value())"),
-        "{unit}"
-    );
-    assert!(
-        unit.contains("::hgl::m_hgl::m_::blocky_hgl(::hglrt::checked_value(a_hgl), b_hgl.value())"),
-        "{unit}"
-    );
-    // The default is evaluated where the graph is built: a result read as
-    // its `T?` (`result_or_null`), and an ordinary nullable helper called,
-    // each given as the node's configuration.
-    assert!(
-        unit.contains(
-            "::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hglrt::result_or_null(::hgl::m_hgl::m_::attempt_hgl())))"
-        ),
-        "{unit}"
-    );
-    assert!(
-        unit.contains(
-            "::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hgl::m_hgl::m_::maybe_seven_hgl()))"
-        ),
-        "{unit}"
-    );
-    assert!(
-        unit.contains(
-            "static_cast<::std::optional<::hgraph::Int>>([&]() -> ::std::optional<::hgraph::Int> {"
-        ),
-        "{unit}"
-    );
-    // The eval holds the default in its run, as the graph is built (RUN-4,
-    // #2078), and the node ahead of the test is given it.
-    let tests = unit
-        .split("void evaluated_hgl()")
-        .nth(1)
-        .expect("the test `evaluated`");
-    let held = tests
-        .find("const ::std::optional<::hgraph::Int> argument_03_ = ::hglrt::result_or_null(::hgl::m_hgl::m_::attempt_hgl());")
-        .expect("the default held");
-    let evaluate = tests
-        .find("::hglrt::testing::evaluate<::hgraph::Int>")
-        .expect("the run");
-    assert!(evaluate < held, "{tests}");
-    assert!(
-        held < tests
-            .find("::hgraph::wire<lifted_00_")
-            .expect("the node wired"),
-        "{tests}"
-    );
-    assert!(
-        tests.contains("::hgraph::wire<lifted_00_")
-            && tests
-                .contains("input_02_, static_cast<::std::optional<::hgraph::Int>>(argument_03_)"),
-        "{tests}"
     );
 }
 
@@ -6059,109 +5798,6 @@ test applied_bundle_schemas {
     assert!(types.contains(
         "::hglrt::nominal_struct_name<\"InferredRow\", ::hglrt::type_arg_slot, ::hglrt::value_arg<N_p_>>"
     ));
-}
-
-/// GEN-10, TYPE-3: a struct whose last generic parameter is a type pack is a
-/// C++ class template over a parameter pack, which a tuple field expands, and
-/// its concrete application names the pack's types in order (#1689). A pack
-/// that is not last, a second one, one a parent or a layout query goes with,
-/// or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
-/// and none is held as a temporal bundle.
-#[test]
-fn a_struct_with_a_type_pack_is_written() {
-    let emitted = emit_with(
-        &[(
-            "demo.pack-struct.hgl",
-            r#"module demo.pack_struct
-
-struct Row<...Ts> { cells: tuple<str, ...Ts> }
-
-struct Mixed<T, ...Ts> {
-    head: T
-    cells: tuple<T, ...Ts>
-}
-
-test concrete {
-    let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
-    assert row.cells[2] == 250
-    let mixed = Mixed<str, i64>(head: "h", cells: ("x", 1))
-    assert mixed.cells[1] == 1
-}
-"#,
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    for test in &emitted.output.tests {
-        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
-    }
-    let text_of = |path: &str| {
-        &emitted
-            .output
-            .files
-            .iter()
-            .find(|file| file.path == path)
-            .expect("generated file")
-            .text
-    };
-    let types = text_of("modules/type-demo-pack_struct.h");
-    assert!(
-        types.contains("template <class... Ts_p_>\nstruct Row_hgl\n{"),
-        "{types}"
-    );
-    assert!(types.contains("::std::tuple<::hgraph::Str, Ts_p_...> cells_hgl;"));
-    assert!(types.contains("template <class T_p_, class... Ts_p_>\nstruct Mixed_hgl\n{"));
-    // The delta's property holds each position's delta, as the pack does.
-    assert!(types.contains("::std::optional<::hglrt::delta_t<Ts_p_>>...>"));
-    let module = text_of("modules/mod-demo-pack_struct.cpp");
-    assert!(
-        module.contains("Row_hgl<::hgraph::Str, ::hgraph::Int>"),
-        "{module}"
-    );
-    assert!(module.contains("Mixed_hgl<::hgraph::Str, ::hgraph::Int>"));
-
-    let refused = emit(&[(
-        "m.hgl",
-        concat!(
-            "module m\n",
-            "struct Front<...Ts, T> { cells: tuple<T, ...Ts> }\n",
-            "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
-            "abstract struct Base { id: i64 }\n",
-            "struct Child<...Ts> : Base { cells: tuple<...Ts> }\n",
-            "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
-            "struct Token<const K: Type> { n: i64 }\n",
-            "const fn empty<T>() -> list<T> => []\n",
-            "struct Queried<T, ...Ts> {\n",
-            "    element: T\n",
-            "    token: Token<type(empty<T>())>\n",
-            "    cells: tuple<...Ts>\n",
-            "}\n",
-            "abstract struct Open<...Ts> { cells: tuple<...Ts> }\n",
-            "struct Sub : Open<i64> { extra: i64 }\n",
-            "struct Forwarding<...Ts> : Open<...Ts> { extra: i64 }\n",
-            "struct Box<T> { value: T }\n",
-            "struct Wrapped<...Ts> { inner: Box<tuple<...Ts>> }\n",
-            "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
-            "fn tagged(value: Tagged<i64>) -> i64 {\n",
-            "    when { return 1 }\n",
-            "}\n",
-        ),
-    )]);
-    let kind = "the hgraph target does not write a generic parameter of this kind of a struct yet";
-    assert_eq!(
-        refused.reported,
-        [
-            format!("m.hgl:2:8 {kind}"),
-            format!("m.hgl:3:8 {kind}"),
-            format!("m.hgl:5:8 {kind}"),
-            format!("m.hgl:6:8 {kind}"),
-            format!("m.hgl:9:8 {kind}"),
-            format!("m.hgl:14:17 {kind}"),
-            "m.hgl:14:31 the hgraph target does not write the type `_` yet".to_string(),
-            format!("m.hgl:16:8 {kind}"),
-            format!("m.hgl:18:8 {kind}"),
-        ]
-    );
 }
 
 /// Structs, sets, dictionaries and deltas as values (TYPE-3 to TYPE-6,
@@ -7055,23 +6691,6 @@ export fn descriptors(value: list<Type>) -> list<Type> => value
     );
 }
 
-/// TYPE-18: primitive type-call operands whose old stubs have no type
-/// remain a clean target decline until #874 settles those spellings.
-#[test]
-fn type_queries_of_untyped_primitive_calls_decline_cleanly() {
-    for operand in ["str(1)", r#"bytes("a")"#, "any(1)"] {
-        let source = format!("module m\ntest query {{ assert type({operand}) == type(1) }}\n");
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        let blocked = emitted
-            .blocked("query")
-            .expect("the unresolved operand is declined");
-        assert!(
-            blocked.contains("a type value that is not resolved"),
-            "{operand}: {blocked}"
-        );
-    }
-}
-
 /// FN-8, FN-19, TIME-9: each native pack entry receives its own
 /// endpoint view, in binding order, even when the node admits invalid inputs.
 #[test]
@@ -7369,8 +6988,7 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
         .text;
     let list = "::hglrt::list<::hgraph::Int>";
     let entry = format!("::std::tuple<::std::optional<{list}>, ::hgraph::Int>");
-    let entry_delta =
-        format!("::std::tuple<::std::optional<{list_opt}>, ::std::optional<::hgraph::Int>>");
+    let entry_delta = format!("::hglrt::tuple_delta<{entry}, {list_opt}, ::hgraph::Int>");
     for written in [
         format!("::hglrt::list_delta<::hglrt::list<::std::optional<{list}>>, {list_opt}>"),
         format!("::hglrt::dict_delta<::hgraph::Str, ::std::optional<{list}>, {list_opt}>"),

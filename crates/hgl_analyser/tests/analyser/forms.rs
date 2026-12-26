@@ -1439,3 +1439,119 @@ fn an_options_name_is_one_kind_across_an_operators_candidates() {
          `scaled`: an option is one kind in every candidate"
     );
 }
+
+/// CTRL-9, ERR-9: a header the parser rejects for its brace is reported by
+/// the parser alone: what it made of the rest of the line is judged by no
+/// later stage (#1586).
+#[test]
+fn a_misread_header_has_the_parsers_report_alone() {
+    for text in [
+        "fn f(ready: bool) -> i64 {\n    when { ready } { return 1 }\n}\n",
+        "const fn shifted{by: i64}(value: i64) -> i64 => value + by\n\
+         const fn f(value: i64) -> i64 {\n    if shifted{by: 1}(value) == 2 { return 1 }\n    return 0\n}\n",
+        // TYPE-11: the malformed maximum is not the type, and `0s` stays
+        // the minimum.
+        "fn f(w: rolling_window<1 ..< 2, 0s>) {}\n",
+    ] {
+        let checked = check_broken(&[("m.hgl", &format!("module m\n{text}"))]);
+        assert!(!checked.front_end_findings.is_empty(), "{}", checked.report);
+        assert!(
+            checked
+                .front_end_findings
+                .iter()
+                .all(|finding| finding.code == "parse/syntax.expected_token"),
+            "{}",
+            checked.report
+        );
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
+/// FN-7, EXPR-10: the value of an `if` is no function, and a call of one
+/// with a configuration says so.
+#[test]
+fn a_configured_call_of_an_if_is_judged() {
+    let checked = module(
+        "const fn f(c: bool) -> i64 {\n    let x = if c { 1 } else { 2 }{k: 1}(3)\n    return 0\n}\n",
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-35: a slice parses and has no type yet (#2936). Each is reported
+/// once, wherever it stands, and what it holds is still resolved.
+#[test]
+fn a_slice_is_reported_as_unsupported() {
+    let checked = module(concat!(
+        "const fn head(text: str, n: i64 = [1, 2][1:][0]) -> str => text[:n]\n",
+        "const fn turned(xs: list<i64>) -> list<i64> => xs[::-1][1:3]\n",
+        "const fn every(xs: list<i64>, a: i64) -> list<i64> {\n",
+        "    let some = xs[a::lost]\n",
+        "    return some\n",
+        "}\n",
+        "fn last(xs: list<i64, 3>) -> list<i64, 2> => xs[-2:]\n",
+        "test slices {\n",
+        "    assert [1, 2, 3][1:3] == [2, 3]\n",
+        "}\n",
+    ));
+    let slice = |at: &str| format!("m.hgl:{at} local:type/slice.unsupported EXPR-35");
+    assert_eq!(
+        checked.summary(),
+        [
+            slice("2:35"),
+            slice("2:60"),
+            slice("3:48"),
+            slice("3:48"),
+            slice("5:16"),
+            "m.hgl:5:22 name/name.unknown UNIT-10".to_string(),
+            slice("8:46"),
+            slice("10:12"),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-35, condition 7: an assignment to a slice is the parser's to
+/// report, and nothing is said of it a second time.
+#[test]
+fn an_assignment_to_a_slice_is_reported_once() {
+    let text = concat!(
+        "module m\n",
+        "const fn f(var xs: list<i64>, ys: list<i64>) -> list<i64> {\n",
+        "    xs[1:3] = ys\n",
+        "    return xs\n",
+        "}\n",
+    );
+    let checked = check_broken(&[("m.hgl", text)]);
+    // The parser's one finding, and none of the analyser's.
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    assert_eq!(checked.front_end_findings[0].at, "m.hgl:3:9");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-14, EXPR-35: a slice of a run that reads two ways is one slice.
+/// The body tree has one reading left by then, and it can be the
+/// comparison, as in `compared`.
+#[test]
+fn a_slice_of_an_undecided_run_is_reported_once() {
+    let checked = module(concat!(
+        "struct Box<T> { rows: list<T> }\n",
+        "const fn built(c: list<i64>) -> bool => Box<Box>(c)[1:3] == c\n",
+        "const fn compared(a: i64, b: i64, c: list<i64>) -> bool => a<b>(c)[1:3]\n",
+        "const fn split(a: i64, b: i64, c: list<i64>) -> bool => a<c[1:3]>(b)\n",
+        "const fn unbound(b: i64, c: list<i64>) -> bool => nothing<b>(c)[1:3]\n",
+    ));
+    let slices: Vec<String> = checked
+        .summary()
+        .into_iter()
+        .filter(|finding| finding.contains("slice.unsupported"))
+        .collect();
+    assert_eq!(slices.len(), 4, "{}", checked.report);
+}

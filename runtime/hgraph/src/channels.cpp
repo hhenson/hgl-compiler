@@ -489,14 +489,6 @@ hgraph::Port<hgraph::TS<error>> status_error(hgraph::Wiring& wiring,
     return hgraph::wire<StatusError>(wiring, wake, Handle<Instance>{&instance});
 }
 
-void no_field_removed(const set<str>& removed, std::string_view name) {
-    if (!removed.empty()) {
-        throw std::invalid_argument(std::format("hglrt: an offer that removes the field `{}` of {}, which is not "
-                                                "written yet (hgl-compiler#2024)",
-                                                *std::ranges::min_element(removed), name));
-    }
-}
-
 // ---- The instances of a run, by name ---------------------------------------------
 
 namespace detail {
@@ -521,12 +513,6 @@ services::detail::ChannelSite& site_of(std::string_view name) {
 bool served_in_hgl(std::string_view name) {
     const auto set = services::detail::composing();
     return set && !set->channels.contains(name) && set->instances.contains(name);
-}
-
-void no_delta(std::string_view name) {
-    fail_uncoded(std::format("the channel {} has a native adaptor, and a result whose delta is no value of it, which "
-                             "is not written yet (hgl-compiler#2483)",
-                             name));
 }
 
 void opened(std::string_view name, std::type_index types, void* end, Instance& instance) {

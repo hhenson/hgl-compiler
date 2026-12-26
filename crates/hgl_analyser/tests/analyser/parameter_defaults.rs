@@ -414,9 +414,9 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
 fn an_omitted_default_rereads_a_pack_key_loop() {
     let checked = module(concat!(
         "const fn count<...Ps>{value: i64 = {\n",
-        "    var count = 0\n",
-        "    for key in arg_keys(Ps) { count += 1 }\n",
-        "    count\n",
+        "    var passes = 0\n",
+        "    for key in arg_keys(Ps) { passes += 1 }\n",
+        "    passes\n",
         "}}(items: ...Ps) -> i64 => value\n",
         "const fn zero() -> i64 => count()\n",
         "const fn two() -> i64 => count(10, 20)\n",
@@ -1221,7 +1221,7 @@ fn a_candidate_whose_default_fails_is_no_callback_or_witness() {
         "const fn good() -> i64 => apply(fine) + asks_fine(1)\n",
     ));
     assert_eq!(
-        checked.summary(),
+        checked.judged(),
         [
             "m.hgl:9:31 type/generic.argument_constant GEN-8",
             "m.hgl:10:25 constraint/requires.unmet GEN-3",
@@ -1401,5 +1401,290 @@ fn a_failing_default_no_admitted_candidate_takes_is_not_judged() {
         Vec::<String>::new(),
         "{}",
         checked.report
+    );
+}
+
+/// Find the sole candidate call in `caller`'s body and return its callee.
+fn sole_candidate_call(checked: &common::Checked, caller: &str) -> Callee {
+    let mut called = None;
+    walk_statements(&common::body(checked, caller).statements, &mut |value| {
+        if let ExprKind::Call {
+            callee: callee @ Callee::Candidate { .. },
+            ..
+        } = &value.kind
+        {
+            assert!(
+                called.is_none(),
+                "{caller} made more than one candidate call"
+            );
+            called = Some(callee.clone());
+        }
+    });
+    called.unwrap_or_else(|| panic!("{caller} did not call an operator candidate"))
+}
+
+/// GEN-6g, UNIT-8, EXPR-5: an inherited operator aggregate-literal default is
+/// reread against the selected candidate's concrete parameter type, even when
+/// the operator has an unbound type parameter in the omitted slot or no
+/// generic parameters at all. A nullable candidate that genuinely does not
+/// admit the default still falls back to `null`, and an incompatible
+/// non-nullable candidate stays unadmitted (#3058).
+#[test]
+fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter() {
+    let checked = module(concat!(
+        "operator pick_list<T, C>(value: T, by: C? = [1]) -> i64\n",
+        "impl const fn pick_list(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
+        "impl const fn pick_list(value: str, by: str?) -> i64 => if by == null { -1 } else { 10 }\n",
+        "operator empty_list<T, C>(value: T, by: C? = []) -> i64\n",
+        "impl const fn empty_list(value: i64, by: list<i64>?) -> i64 => if by == null { -1 } else { 10 }\n",
+        "impl const fn empty_list(value: str, by: str?) -> i64 => if by == null { -1 } else { 10 }\n",
+        "operator pick_required<T, C>(value: T, by: C = [1]) -> i64\n",
+        "impl const fn pick_required(value: i64, by: list<f64>) -> i64 => 10\n",
+        "impl const fn pick_required(value: str, by: str) -> i64 => 10\n",
+        // Known validation limit (#812, GEN-6b.2): `main` currently accepts
+        // narrowing `any?` to `list<f64>?`; this checks default specialization
+        // for that non-generic operator path rather than GEN-6b.2 conformance.
+        "operator pick_any(value: i64, by: any? = [1]) -> i64\n",
+        "impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
+        "const fn generic_float_list() -> i64 => pick_list(7)\n",
+        "const fn generic_empty_list() -> i64 => empty_list(7)\n",
+        "const fn non_nullable_float_list() -> i64 => pick_required(7)\n",
+        "const fn non_generic_float_list() -> i64 => pick_any(7)\n",
+        "const fn nullable_rejects_list() -> i64 => pick_list(\"hi\")\n",
+        "const fn nullable_rejects_empty() -> i64 => empty_list(\"hi\")\n",
+        "const fn non_nullable_rejects_list() -> i64 => pick_required(\"hi\")\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let parameter_of = |callee: &Callee| {
+        let (module, declaration) = callee.declaration().unwrap();
+        let hgl_analyser::Detail::Callable(signature) =
+            &checked.program.modules[module].details[declaration]
+        else {
+            unreachable!()
+        };
+        signature.parameters[1].clone()
+    };
+
+    let list_of = |scalar| hgl_analyser::Type::List {
+        element: Box::new(hgl_analyser::Type::Scalar(scalar)),
+        size: None,
+    };
+    let f64_list = list_of(hgl_analyser::Scalar::F64);
+    let i64_list = list_of(hgl_analyser::Scalar::I64);
+
+    for (caller, expected_ty, expected_widened, expect_widen_entry) in [
+        ("generic_float_list", &f64_list, true, true),
+        ("generic_empty_list", &i64_list, true, false),
+        ("non_nullable_float_list", &f64_list, false, true),
+        ("non_generic_float_list", &f64_list, true, true),
+    ] {
+        let callee = sole_candidate_call(&checked, caller);
+        let parameter = parameter_of(&callee);
+        assert!(
+            checked
+                .program
+                .inherited_default(&callee, 1, &parameter)
+                .is_some(),
+            "{caller}: expected inherited default to be admitted"
+        );
+        let Some(LeftOut::Default(DefaultValue::Specialized(default))) =
+            left_out(&checked.program, &callee, 1, &parameter)
+        else {
+            panic!("{caller}: expected specialized inherited default, not null/none");
+        };
+        assert_eq!(default.value.ty, *expected_ty, "{caller}: {default:?}");
+        assert_eq!(
+            default.value.widened, expected_widened,
+            "{caller}: {default:?}"
+        );
+        let ExprKind::Sequence(entries) = &default.value.kind else {
+            panic!(
+                "{caller}: expected sequence literal, got {:?}",
+                default.value
+            );
+        };
+        if expect_widen_entry {
+            assert_eq!(entries.len(), 1, "{caller}: {entries:?}");
+            assert!(
+                matches!(entries[0].kind, ExprKind::Widen(_))
+                    && entries[0].ty == hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64),
+                "{caller}: expected widened f64 element, got {:?}",
+                entries[0]
+            );
+        } else {
+            assert!(entries.is_empty(), "{caller}: {entries:?}");
+        }
+    }
+
+    for caller in ["nullable_rejects_list", "nullable_rejects_empty"] {
+        let callee = sole_candidate_call(&checked, caller);
+        let parameter = parameter_of(&callee);
+        assert!(
+            checked
+                .program
+                .inherited_default(&callee, 1, &parameter)
+                .is_none(),
+            "{caller}: incompatible default must fall back to null"
+        );
+        assert!(
+            matches!(
+                left_out(&checked.program, &callee, 1, &parameter),
+                Some(LeftOut::Null)
+            ),
+            "{caller}: expected LeftOut::Null"
+        );
+    }
+
+    // Known validation limit (#2243): candidate selection on `main` still
+    // selects this incompatible non-nullable candidate; here we check only
+    // that `left_out` refuses to admit the default.
+    let rejected_callee = sole_candidate_call(&checked, "non_nullable_rejects_list");
+    let rejected_parameter = parameter_of(&rejected_callee);
+    assert!(
+        left_out(&checked.program, &rejected_callee, 1, &rejected_parameter).is_none(),
+        "non-nullable candidate must not admit incompatible aggregate default"
+    );
+}
+
+/// GEN-6b.4, TYPE-8, EXPR-5: a candidate that widens a concrete operator
+/// aggregate parameter to `any` or `any?` keeps the operator's concrete
+/// aggregate context when specializing an inherited default, rather than
+/// rereading under `any` (which would erase `[]` to `Unknown` or re-infer
+/// `[1]` as `list<i64>`) (#3058).
+#[test]
+fn boxing_candidate_keeps_concrete_operator_aggregate_default() {
+    let checked = module(concat!(
+        "operator box_empty(value: i64, by: list<i64> = []) -> i64\n",
+        "impl const fn box_empty(value: i64, by: any) -> i64 => value\n",
+        "operator box_empty_opt(value: i64, by: list<i64> = []) -> i64\n",
+        "impl const fn box_empty_opt(value: i64, by: any?) -> i64 => value\n",
+        "operator box_floats(value: i64, by: list<f64> = [1]) -> i64\n",
+        "impl const fn box_floats(value: i64, by: any) -> i64 => value\n",
+        "operator box_floats_opt(value: i64, by: list<f64>? = [1]) -> i64\n",
+        "impl const fn box_floats_opt(value: i64, by: any?) -> i64 => value\n",
+        "operator box_gen_empty<T>(value: T, by: list<T> = []) -> i64\n",
+        "impl const fn box_gen_empty(value: i64, by: any) -> i64 => value\n",
+        "operator box_gen_floats<T>(value: T, by: list<T> = [1]) -> i64\n",
+        "impl const fn box_gen_floats(value: f64, by: any?) -> i64 => 10\n",
+        "const fn c_empty() -> i64 => box_empty(7)\n",
+        "const fn c_empty_opt() -> i64 => box_empty_opt(7)\n",
+        "const fn c_floats() -> i64 => box_floats(7)\n",
+        "const fn c_floats_opt() -> i64 => box_floats_opt(7)\n",
+        "const fn c_gen_empty() -> i64 => box_gen_empty(7)\n",
+        "const fn c_gen_floats() -> i64 => box_gen_floats(1.5)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let list_of = |scalar| hgl_analyser::Type::List {
+        element: Box::new(hgl_analyser::Type::Scalar(scalar)),
+        size: None,
+    };
+    let i64_list = list_of(hgl_analyser::Scalar::I64);
+    let f64_list = list_of(hgl_analyser::Scalar::F64);
+
+    for (caller, expected_ty, expect_widen_entry) in [
+        ("c_empty", &i64_list, false),
+        ("c_empty_opt", &i64_list, false),
+        ("c_floats", &f64_list, true),
+        ("c_floats_opt", &f64_list, true),
+        ("c_gen_empty", &i64_list, false),
+        ("c_gen_floats", &f64_list, true),
+    ] {
+        let callee = sole_candidate_call(&checked, caller);
+        let (module, declaration) = callee.declaration().unwrap();
+        let hgl_analyser::Detail::Callable(signature) =
+            &checked.program.modules[module].details[declaration]
+        else {
+            unreachable!()
+        };
+        let parameter = &signature.parameters[1];
+        assert!(
+            checked
+                .program
+                .inherited_default(&callee, 1, parameter)
+                .is_some(),
+            "{caller}: expected boxing candidate to admit operator default"
+        );
+        let Some(LeftOut::Default(DefaultValue::Specialized(default))) =
+            left_out(&checked.program, &callee, 1, parameter)
+        else {
+            panic!("{caller}: expected specialized inherited default, not null/none");
+        };
+        assert_eq!(default.value.ty, *expected_ty, "{caller}: {default:?}");
+        let ExprKind::Sequence(entries) = &default.value.kind else {
+            panic!(
+                "{caller}: expected sequence literal, got {:?}",
+                default.value
+            );
+        };
+        if expect_widen_entry {
+            assert_eq!(entries.len(), 1, "{caller}: {entries:?}");
+            assert!(
+                matches!(entries[0].kind, ExprKind::Widen(_))
+                    && entries[0].ty == hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64),
+                "{caller}: expected widened f64 element, got {:?}",
+                entries[0]
+            );
+        } else {
+            assert!(entries.is_empty(), "{caller}: {entries:?}");
+        }
+    }
+}
+
+/// GEN-6g, UNIT-8, EXPR-5: monomorphisation substitutes a generic candidate's
+/// parameter type before specializing an inherited operator default, so nested
+/// generic calls inside the specialized default are instantiated at the
+/// candidate's concrete type and rejected defaults are not instantiated (#3058).
+#[test]
+fn monomorphise_substitutes_generic_candidate_parameter_for_inherited_default() {
+    let checked = module(concat!(
+        "const fn wrap<W>(x: W) -> W => x\n",
+        "const fn tag<W>(x: W) -> W => x\n",
+        "operator pick_generic<T, C>(value: T, by: C? = [wrap(1)]) -> i64\n",
+        "impl const fn pick_generic<U>(value: U, by: list<U>?) -> i64 => if by == null { -1 } else { 10 }\n",
+        "operator reject_generic<T, C>(value: T, by: C? = [wrap(1)]) -> i64\n",
+        "impl const fn reject_generic<U>(value: U, by: U?) -> i64 => if by == null { -1 } else { 10 }\n",
+        // Known validation limit (#812, GEN-6b.2): `main` currently accepts
+        // narrowing `any?` to `list<f64>?`; this exercises monomorphisation of
+        // a non-generic operator's specialized default rather than GEN-6b.2.
+        "operator pick_any(value: i64, by: any? = [tag(1)]) -> i64\n",
+        "impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
+        "const fn picks() -> i64 => pick_generic(1.5) + pick_any(7)\n",
+        "const fn falls_back() -> i64 => reject_generic(\"hi\")\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let mut emitted = hgl_diagnostics::Diagnostics::new();
+    let made = hgl_analyser::monomorphise(
+        &checked.program,
+        hgl_analyser::CallableLimits::default(),
+        &mut emitted,
+    );
+    assert!(!emitted.has_errors(), "{:?}", emitted.as_slice());
+
+    let instances_of = |name: &str| -> Vec<&hgl_analyser::Type> {
+        made.instances()
+            .iter()
+            .filter_map(|instance| {
+                let (module, declaration) = instance.key.declaration;
+                (checked.program.modules[module].declarations[declaration].name == name)
+                    .then(|| &instance.signature.parameters[0].ty)
+            })
+            .collect()
+    };
+    let wrap_instances = instances_of("wrap");
+    assert!(
+        wrap_instances.contains(&&hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64)),
+        "expected wrap<f64> from pick_generic(1.5), got {wrap_instances:?}"
+    );
+    assert!(
+        !wrap_instances.contains(&&hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Str)),
+        "rejected default must not instantiate wrap<str>, got {wrap_instances:?}"
+    );
+    let tag_instances = instances_of("tag");
+    assert!(
+        tag_instances.contains(&&hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64)),
+        "expected tag<f64> from non-generic pick_any(7), got {tag_instances:?}"
     );
 }

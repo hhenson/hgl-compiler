@@ -3,6 +3,7 @@
 #include "nested.h"
 
 #include <hglrt/control.h>
+#include <hglrt/run_pools.h>
 #include <hglrt/testing.h>
 #include <hglrt/value_text.h>
 
@@ -419,6 +420,24 @@ hgraph::GlobalStateView Run::store() const {
 }
 
 Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
+    detail::RunRecord record(mode == Mode::simulation);
+    try {
+        Run ran = detail::run_into(record, entry, bounds, mode);
+        record.ended();
+        return ran;
+    } catch (...) {
+        record.broke(std::current_exception());
+        throw;
+    }
+}
+
+Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds, Mode mode,
+                     const std::function<void(const Run&)>& partial) {
+    // TIME-13, condition 3: a run has its own pools. Where an option of a `bind` is one, they are open already.
+    std::optional<run_pools> pools;
+    if (run_pools::current() == nullptr) {
+        pools.emplace();
+    }
     const auto [start, given_end] = resolved(bounds, mode);
     // CRUN-3: "`forever` ... after every [evaluation time]: no cycle runs at
     // either": a run with no end ends at the latest end, which hgraph's own
@@ -450,6 +469,7 @@ Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
             rethrow_as_construction(std::current_exception(), "graph", start, true);
         }
     }();
+    record.begin();
     try {
         ConstructionClock construction_clock(clock);
         const ObserverGuard observing(executor.view(),
@@ -476,6 +496,14 @@ Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
         // child construction failure when none was already attached, keeping
         // any original context and the separate construction report intact.
         const std::exception_ptr failure = std::current_exception();
+        if (record.on() && partial) {
+            // What cannot be read of a failed run is left out of its record,
+            // and hides no failure.
+            try {
+                partial(Run(start, std::move(executor)));
+            } catch (...) {
+            }
+        }
         try {
             std::rethrow_exception(failure);
         } catch (const std::exception& escaped) {

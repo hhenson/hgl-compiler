@@ -199,6 +199,105 @@ fn a_part_not_known_yet_is_held_as_it_is() {
     );
 }
 
+/// EXPR-7, UNIT-13: a character of a `str` that a struct or a dictionary
+/// holds is its value in a constant expression, and an index outside that
+/// `str` fails where the constant is required (ERR-9).
+#[test]
+fn a_character_of_a_part_is_its_value() {
+    let shared = "struct Named {\n    name: str\n    other: str = \"xé\"\n}\n\
+                  const ACUTE: str = \"é\"\n\
+                  const S: Named = Named(name: \"né\")\n\
+                  const D: dict<str, str> = {\"a\": \"né\", \"b\": \"n\" + ACUTE}\n\
+                  const B: Box<str> = Box<str>(value: \"né\")\n\
+                  const R: list<Named> = [S, Named(name: ACUTE)]\n\
+                  const fn only<const L: str>() -> str requires L == \"é\" => L\n";
+    // Each read is of the last of two characters, and then of the first.
+    for text in [
+        "S.name",
+        "S.other",
+        "D[\"a\"]",
+        "D[\"b\"]",
+        "B.value",
+        "R[0].name",
+    ] {
+        assert_eq!(
+            found(&format!(
+                "{shared}const fn last() -> str => only<{text}[-1]>()\n\
+                 const fn by_place() -> str => only<{text}[1]>()\n\
+                 const fn again() -> str => only<{text}[-1][0]>()\n\
+                 const LAST: str = {text}[-1]\n\
+                 const fn named_last() -> str => only<LAST>()\n\
+                 const fn first() -> str => only<{text}[0]>()\n\
+                 const ABOVE: str = {text}[2]\n\
+                 const BELOW: str = {text}[-3]\n\
+                 const TWICE: str = {text}[-1][1]\n"
+            )),
+            [
+                "39 constraint/requires.unmet",
+                "40 type/constant.failure",
+                "41 type/constant.failure",
+                "42 type/constant.failure",
+            ],
+            "{text}"
+        );
+    }
+}
+
+/// EXPR-7, GEN-8: a constant `str` read at a generic value parameter is
+/// held as the read it is, worked out in each instance, and fails in the
+/// one whose index is outside it.
+#[test]
+fn a_character_at_a_parameter_is_held_as_it_is() {
+    let shared = "const NAME: str = \"né\"\n\
+                  const fn at<const I: i64>() -> str => named<NAME[I]>()\n\
+                  const fn acute<const I: i64>() -> str requires NAME[I] == \"é\" => \"\"\n\
+                  const fn through<const I: i64>() -> str => at<I>()\n";
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn uses() -> str => at<1>() + at<-2>() + acute<-1>() + through<1>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn unmet() -> str => acute<0>()\n\
+             const fn above() -> str => at<2>()\n\
+             const fn below() -> str => through<-3>()\n"
+        )),
+        [
+            "28 constraint/requires.unmet",
+            "29 type/generic.argument_constant",
+            "30 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// GEN-8: the text may be given before the index. The read stays held
+/// while the index is not known, and its failure is found when it is.
+#[test]
+fn a_character_is_held_until_its_text_and_its_index_are_given() {
+    let shared = "const NAME: str = \"né\"\n\
+                  const fn both<const S: str, const I: i64>() -> str => named<S[I]>()\n\
+                  const fn half<const I: i64>() -> str => both<NAME, I>()\n\
+                  const fn acute<const S: str, const I: i64>() -> str requires S[I] == \"é\" => S\n";
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn uses() -> str => half<1>() + half<-2>() + acute<NAME, -1>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn above() -> str => half<2>()\n\
+             const fn unmet() -> str => acute<NAME, 0>()\n"
+        )),
+        [
+            "28 type/generic.argument_constant",
+            "29 constraint/requires.unmet"
+        ]
+    );
+}
+
 /// What reads a parameter or a local stays no constant, a name the
 /// struct does not have is no field, and an index outside the constant
 /// or a key it lacks fails (EXPR-7). ERR-9: the failure is the call's

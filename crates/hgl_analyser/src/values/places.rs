@@ -6,7 +6,7 @@
 use super::Typer;
 use crate::codes;
 use crate::hir::{ErrorPart, Expr, ExprKind};
-use crate::types::{NamedKind, Type};
+use crate::types::{NamedKind, Scalar, Type};
 
 impl Typer<'_> {
     /// What a place reaches into that takes no assignment, and the rule
@@ -38,11 +38,26 @@ impl Typer<'_> {
                     };
                 }
                 ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => {
+                    // GEN-20b: an element of a `str` or a `bytes`, and in
+                    // composition one of a window, is read-only. A hook has
+                    // a window as the list it holds (TYPE-11).
+                    if matches!(at.kind, ExprKind::Index { .. })
+                        && matches!(
+                            base.ty,
+                            Type::Scalar(Scalar::Str | Scalar::Bytes) | Type::RollingWindow { .. }
+                        )
+                    {
+                        let what = format!("`{}`, whose elements are read-only", base.ty);
+                        return Some((what, "GEN-20"));
+                    }
                     match &base.ty {
                         Type::Named {
                             kind: NamedKind::Native,
                             ..
                         } => return Some((format!("`{}`, a native type", base.ty), "NATIVE-6")),
+                        Type::Scalar(Scalar::Bytes) => {
+                            return Some(("a `bytes`".to_string(), "TYPE-24"));
+                        }
                         Type::Delta(_) => {
                             return Some((format!("`{}`, a delta", base.ty), "TYPE-16"));
                         }
@@ -50,8 +65,11 @@ impl Typer<'_> {
                     }
                     at = base;
                 }
-                // The implicit read of a nullable base is no new place.
-                ExprKind::NullRead { value, .. } => at = value,
+                // The implicit read of a nullable or a result base is no
+                // new place (ERR-12, ERR-15).
+                ExprKind::NullRead { .. } | ExprKind::Raised { .. } | ExprKind::OrNull { .. } => {
+                    at = Self::place_base(at)?
+                }
                 _ => return None,
             }
         }
@@ -94,8 +112,9 @@ impl Typer<'_> {
     /// `binding.immutable`, and the guard's report
     /// (`result.required_variant`) for each such payload along the place
     /// is taken back. A read in an index expression of the place is not
-    /// along it and keeps its report.
-    pub(super) fn retract_unproven_reads(&mut self, place: &Expr) {
+    /// along it and keeps its report. The place was read after the first
+    /// `from` diagnostics, and none of those is looked at.
+    pub(super) fn retract_unproven_reads(&mut self, from: usize, place: &Expr) {
         let mut payloads = Vec::new();
         let mut along = place;
         loop {
@@ -112,7 +131,7 @@ impl Typer<'_> {
         }
         // Each report of an unproven payload that ends where one of
         // `payloads` does.
-        self.results.retract_diagnostics(0, |report, _| {
+        self.results.retract_diagnostics(from, |report, _| {
             report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
                 && payloads.iter().any(|payload| {
                     report.primary.file == payload.file

@@ -105,9 +105,9 @@ impl Comparisons {
         while let Some(parent) = slot.parent() {
             let left = parent.kind() != K::UnaryExpr && parent.first_child()? == slot;
             let tier = match parent.kind() {
-                K::BinaryExpr => precedence(&parent)?,
+                K::BinaryExpr | K::IsExpr => precedence(&parent)?,
                 K::UnaryExpr => u8::MAX,
-                K::CallExpr | K::MemberExpr | K::IndexExpr if left => u8::MAX,
+                K::CallExpr | K::MemberExpr | K::IndexExpr | K::SliceExpr if left => u8::MAX,
                 _ => break,
             };
             // A suffix continues the last operand. A prefix or pending
@@ -210,8 +210,8 @@ fn in_comma_list(run: &SyntaxNode) -> bool {
     let mut slot = run.clone();
     while let Some(parent) = slot.parent() {
         match parent.kind() {
-            K::BinaryExpr | K::UnaryExpr | K::ArrowBody | K::FnExpr => {}
-            K::CallExpr | K::IndexExpr | K::MemberExpr => {
+            K::BinaryExpr | K::IsExpr | K::UnaryExpr | K::ArrowBody | K::FnExpr => {}
+            K::CallExpr | K::IndexExpr | K::SliceExpr | K::MemberExpr => {
                 if parent.first_child().as_ref() != Some(&slot) {
                     return false;
                 }
@@ -252,7 +252,7 @@ fn replace(node: &SyntaxNode, replacement: GreenNode) -> Option<GreenNode> {
 }
 
 fn precedence(node: &SyntaxNode) -> Option<u8> {
-    if node.kind() != K::BinaryExpr {
+    if !matches!(node.kind(), K::BinaryExpr | K::IsExpr) {
         return None;
     }
     node.children_with_tokens()

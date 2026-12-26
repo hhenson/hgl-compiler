@@ -11,7 +11,7 @@ use crate::Result;
 /// Longest non-test Rust source file under `crates/` when the limit was last set
 /// (hgl-compiler#1658). It holds itself down: the workspace test fails when the limit
 /// is more than `SLACK_LINES` (100) above the longest file, and names the number to write.
-pub(crate) const MAX_SOURCE_LINES: usize = 5727;
+pub(crate) const MAX_SOURCE_LINES: usize = 5577;
 
 /// Longest Rust test file (a path under a `tests` directory) under `crates/` when the
 /// limit was last set (hgl-compiler#1658). It holds itself down like [`MAX_SOURCE_LINES`].
@@ -120,8 +120,8 @@ impl ScanReport {
     }
 }
 
-/// The `[workspace]` table of the `Cargo.toml` in `dir`, if it has one (a `workspace` key
-/// that is a string names a package's workspace root and does not count).
+/// The top-level `[workspace]` table of the `Cargo.toml` in `dir`, if it has one. A
+/// top-level `workspace` of any other type is no workspace and does not count.
 fn workspace_table(dir: &Path) -> Option<toml::Table> {
     let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
     match text.parse::<toml::Table>().ok()?.remove("workspace")? {

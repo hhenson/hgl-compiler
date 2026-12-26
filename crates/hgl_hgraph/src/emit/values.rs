@@ -26,6 +26,7 @@
 use hgl_analyser::hir::{Body, Expectations, ExprKind, Raise, walk_statements};
 use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::optimise::constant_with_bytes;
 
 use super::Emitter;
 use super::expectations::{Guard, Raising};
@@ -311,6 +312,7 @@ impl Emitter<'_> {
             return;
         };
         let (namespace, name) = names::placed(program, self.module, index, None);
+        let source = &value.value;
         let body = value.clone().into_body();
         // UNIT-13, EXPR-5: the checked initializer has its own cold
         // locals. The ordinary block writer encloses their statements
@@ -326,11 +328,32 @@ impl Emitter<'_> {
         }
         let place = self.place_of(index);
         let comment = format!("// const {}: {ty} (UNIT-13), {place}\n", declaration.name);
+        // TIME-13, condition 3: "A constant that is a pool is one pool in each
+        // run", and a program may have several runs, so no `static` holds it.
+        let pool = super::endpoints::pool(program, ty);
+        let value = if !pool && constant_with_bytes(program, source) {
+            in_one_block(&written, &value)
+        } else {
+            value
+        };
         // The HGL file and line of the value, which a failure of it names.
-        let init = format!("{INDENT}static const {written} value_ = {value};\n");
+        let init = if pool {
+            format!(
+                "{INDENT}static const char which_{{}};\n\
+                 {INDENT}return ::{}::run_pools::constant(&which_, [&]() -> {written} {{ return {value}; }});\n",
+                runtime::NAMESPACE
+            )
+        } else {
+            format!("{INDENT}static const {written} value_ = {value};\n")
+        };
         let init = match self.line_directive(at) {
             Some(directive) => super::stamped(&directive, &init),
             None => init,
+        };
+        let returned = if pool {
+            String::new()
+        } else {
+            format!("{INDENT}return value_;\n")
         };
         self.piece.declaration = within(
             namespace.as_deref(),
@@ -338,9 +361,19 @@ impl Emitter<'_> {
         );
         self.piece.text = within(
             namespace.as_deref(),
-            &format!("{comment}const {written}& {name}()\n{{\n{init}{INDENT}return value_;\n}}\n"),
+            &format!("{comment}const {written}& {name}()\n{{\n{init}{returned}}}\n"),
         );
     }
+}
+
+/// The constant expression `value`, of the C++ type `ty`, evaluated with each
+/// `bytes` in one block, and those it gives put into one (TYPE-24, conditions
+/// 3 and 5).
+pub(super) fn in_one_block(ty: &str, value: &str) -> String {
+    format!(
+        "::{}::constant_value<{ty}>([&]() -> {ty} {{ return {value}; }})",
+        runtime::NAMESPACE
+    )
 }
 
 /// How a parameter of type `ty`, written `written`, is taken: as it is

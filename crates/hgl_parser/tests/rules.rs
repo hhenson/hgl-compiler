@@ -634,13 +634,11 @@ fn a_reserved_word_names_a_member_and_labels_an_argument() {
          StructMember[\"result\" \":\" ScalarType[\"i64\"] \"=\" Literal[\"0\"]] \
          StructMember[\"str\" \"=\" Literal[\"\\\"x\\\"\"]] \"}\"]"
     );
-    // The label of an operator's configuration is a member name too, and
-    // a conversion is still a conversion where no `:` follows.
+    // The label of an operator's configuration is a member name too.
     statements("a /{list: b} c");
     assert_eq!(
-        statements("f(str(value), str: value)"),
-        "ExprStmt[CallExpr[NameExpr[\"f\"] ArgList[\"(\" \
-         Arg[TypeCall[\"str\" ArgList[\"(\" Arg[NameExpr[\"value\"]] \")\"]]] \",\" \
+        statements("f(value, str: value)"),
+        "ExprStmt[CallExpr[NameExpr[\"f\"] ArgList[\"(\" Arg[NameExpr[\"value\"]] \",\" \
          Arg[\"str\" \":\" NameExpr[\"value\"]] \")\"]]]"
     );
     // And every other reserved word.
@@ -853,25 +851,126 @@ fn the_name_of_a_built_in_type_is_reserved() {
 }
 
 #[test]
-fn str_of_a_value_is_a_conversion() {
-    // LEX-10: "`str(value)` is a conversion expression despite `str`
-    // being reserved in ordinary name positions."
+fn a_scalar_type_called_directly_is_no_expression() {
+    // LEX-10: "`str(value)`, `bytes(value)`, and `any(value)` are no
+    // expressions, and each rejects as a token that begins none does
+    // (`syntax.expected_token`)". Each is reported once, and what its
+    // parentheses hold is still read.
+    for (text, reports) in [
+        (
+            "str(value)",
+            &["LEX-10 1:1: expected an expression, found `str`"][..],
+        ),
+        (
+            "bytes(value)",
+            &["LEX-10 1:1: expected an expression, found `bytes`"],
+        ),
+        (
+            "any(value)",
+            &["LEX-10 1:1: expected an expression, found `any`"],
+        ),
+        (
+            "str()",
+            &["LEX-10 1:1: expected an expression, found `str`"],
+        ),
+        // Apart from its `(` it is no more an expression (LEX-27).
+        (
+            "let s = str (x)",
+            &["LEX-10 1:9: expected an expression, found `str`"],
+        ),
+        (
+            "str(Side.sell) == \"sell\"",
+            &["LEX-10 1:1: expected an expression, found `str`"],
+        ),
+        (
+            "let s = \"n \" + str(n)",
+            &["LEX-10 1:16: expected an expression, found `str`"],
+        ),
+        (
+            "f(str(value), str: value)",
+            &["LEX-10 1:3: expected an expression, found `str`"],
+        ),
+        (
+            "let a = [str(x), any(y)]",
+            &[
+                "LEX-10 1:10: expected an expression, found `str`",
+                "LEX-10 1:18: expected an expression, found `any`",
+            ],
+        ),
+        (
+            "if str(x) == y { f() }",
+            &["LEX-10 1:4: expected an expression, found `str`"],
+        ),
+        (
+            "let a = f(x)\nstr(a)",
+            &["LEX-10 2:1: expected an expression, found `str`"],
+        ),
+        // On a continuation line (LEX-5) the report is on the name, not
+        // at the end of the line before it.
+        (
+            "let s =\n    str(x)",
+            &["LEX-10 2:5: expected an expression, found `str`"],
+        ),
+        (
+            "let s = \"n \" +\n    bytes(n)",
+            &["LEX-10 2:5: expected an expression, found `bytes`"],
+        ),
+        (
+            "let s = str",
+            &["- 1:9: expected an expression, found `str`"],
+        ),
+    ] {
+        assert_eq!(rejected(Entry::Statements, text), reports, "{text}");
+        for finding in run(Entry::Statements, text).findings {
+            assert_eq!(finding.code, "syntax.expected_token", "{text}");
+        }
+    }
     assert_eq!(
-        statements("str(Side.sell) == \"sell\""),
-        "ExprStmt[BinaryExpr[TypeCall[\"str\" ArgList[\"(\" \
-         Arg[MemberExpr[NameExpr[\"Side\"] \".\" \"sell\"]] \")\"]] \"==\" Literal[\"\\\"sell\\\"\"]]]"
+        rejected(
+            Entry::Declarations,
+            "const fn f(x: i64) -> any =>\n    any(x)"
+        ),
+        ["LEX-10 2:5: expected an expression, found `any`"]
     );
-    assert_eq!(
-        statements("bytes(value)"),
-        "ExprStmt[TypeCall[\"bytes\" ArgList[\"(\" Arg[NameExpr[\"value\"]] \")\"]]]"
-    );
-    assert_eq!(
-        statements("any(value)"),
-        "ExprStmt[TypeCall[\"any\" ArgList[\"(\" Arg[NameExpr[\"value\"]] \")\"]]]"
-    );
-    assert_eq!(
-        rejected(Entry::Statements, "let s = str"),
-        ["- 1:9: expected an expression, found `str`"]
+    // The form to write is an ordinary generic call (GEN-8).
+    statements("convert<str>(Side.sell) == \"sell\"");
+    statements("convert<bytes>(value)");
+}
+
+#[test]
+fn a_scalar_type_called_directly_is_told_its_conversion() {
+    // LEX-10: "a conversion is written `convert<str>(value)`". The rule names
+    // no other form for `any(value)`, so its report has no such note.
+    for (text, note) in [
+        (
+            "str(x)",
+            Some("a conversion is written `convert<str>(value)`"),
+        ),
+        (
+            "bytes(x)",
+            Some("a conversion is written `convert<bytes>(value)`"),
+        ),
+        ("any(x)", None),
+    ] {
+        let report = run(Entry::Statements, text).report;
+        match note {
+            Some(note) => assert!(report.contains(note), "{report}"),
+            None => assert!(!report.contains("convert<"), "{report}"),
+        }
+    }
+}
+
+#[test]
+fn a_statement_after_a_scalar_type_called_directly_is_still_read() {
+    // LEX-10, LEX-5: the rejected call ends with its `)`, and the next
+    // line is a statement of its own.
+    let outcome = run(Entry::Statements, "str(a)\nlet b = 1");
+    assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
+    assert_eq!(outcome.findings[0].at, "1:1");
+    let outline = outcome.outline();
+    assert!(
+        outline.ends_with("LocalDecl[\"let\" \"b\" \"=\" Literal[\"1\"]]]"),
+        "{outline}"
     );
 }
 
@@ -1029,7 +1128,7 @@ fn a_call_and_an_index_touch_what_they_apply_to() {
 fn a_call_or_an_index_that_stands_apart_is_rejected() {
     // LEX-27: "`f (x)` and `x [i]` on one line are rejected". "A call
     // here is a call suffix, the arguments of a typed or delta
-    // constructor, a conversion such as `str(value)`, `raises(...)`, a
+    // constructor, `raises(...)`, a
     // constraint call, and a warning or a timeout annotation."
     let call = "a call's `(` directly follows what it calls";
     let index = "an index's `[` directly follows what it indexes";
@@ -1038,7 +1137,12 @@ fn a_call_or_an_index_that_stands_apart_is_rejected() {
         (Entry::Statements, "x [i]", "1:3", index),
         (Entry::Statements, "let a = g(f (x))", "1:13", call),
         (Entry::Statements, "a.b (c)", "1:5", call),
-        (Entry::Statements, "let s = str (x)", "1:13", call),
+        (
+            Entry::Statements,
+            "let e = error (message: x)",
+            "1:15",
+            call,
+        ),
         (Entry::Statements, "let e = eval f (x: [1])", "1:16", call),
         (
             Entry::Statements,
@@ -1801,6 +1905,72 @@ fn the_full_comparison_sits_with_the_comparisons() {
     );
 }
 
+// ---- EXPR-34 ----
+
+#[test]
+fn a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type() {
+    // EXPR-34: "It stands at the tier of a comparison (EXPR-1). S is a type
+    // written with its generic arguments".
+    assert_eq!(
+        statements("a is Round && b"),
+        "ExprStmt[BinaryExpr[IsExpr[NameExpr[\"a\"] \"is\" NamedType[\"Round\"]] \"&&\" \
+         NameExpr[\"b\"]]]"
+    );
+    assert_eq!(
+        statements("a + 1 is Round == c"),
+        "ExprStmt[BinaryExpr[IsExpr[BinaryExpr[NameExpr[\"a\"] \"+\" Literal[\"1\"]] \"is\" \
+         NamedType[\"Round\"]] \"==\" NameExpr[\"c\"]]]"
+    );
+    assert_eq!(
+        statements("a[0].b is m::Base<i64, 2>?"),
+        "ExprStmt[IsExpr[MemberExpr[IndexExpr[NameExpr[\"a\"] \"[\" Literal[\"0\"] \"]\"] \".\" \"b\"] \
+         \"is\" NullableType[NamedType[QualifiedName[\"m\" \"::\" \"Base\"] GenericArgs[\"<\" \
+         ScalarType[\"i64\"] \",\" Literal[\"2\"] \">\"]] \"?\"]]]"
+    );
+    // A type stands on the left too: a struct with its arguments, and a
+    // pack's member.
+    assert_eq!(
+        statements("Base<i64> is Shape"),
+        "ExprStmt[IsExpr[FunctionReference[\"Base\" GenericArgs[\"<\" ScalarType[\"i64\"] \">\"]] \
+         \"is\" NamedType[\"Shape\"]]]"
+    );
+    assert_eq!(
+        statements("Ps[k] is Ps[j]"),
+        "ExprStmt[IsExpr[IndexExpr[NameExpr[\"Ps\"] \"[\" NameExpr[\"k\"] \"]\"] \"is\" \
+         PackMemberType[\"Ps\" \"[\" \"j\" \"]\"]]]"
+    );
+    // The braces that follow open a body, and `is` first on its line goes
+    // on with the line before (LEX-5): it begins no statement.
+    assert!(statements("if a is Round { b }").contains("NamedType[\"Round\"]] Block["));
+    assert!(statements("a\nis Round").starts_with("ExprStmt[IsExpr["));
+    // Another comparison may follow the type, and arithmetic a test in
+    // parentheses.
+    assert!(statements("a is Round <= b").starts_with("ExprStmt[BinaryExpr[IsExpr["));
+    assert!(statements("(a is Round) + 1").starts_with("ExprStmt[BinaryExpr[ParenExpr["));
+}
+
+#[test]
+fn a_test_for_a_struct_takes_no_option_no_negated_form_and_no_value() {
+    for text in [
+        "a is {exact: true} Round",
+        "a is !Round",
+        "a is 1",
+        "a is",
+        "a !is Round",
+        // The grammar of a comparison has no arithmetic after the type.
+        "a is Round + 1",
+        "a == b is Round * 2",
+        "a && b is Round - 1",
+    ] {
+        let run = run(Entry::Statements, text);
+        assert!(
+            run.report.contains("syntax.expected_token"),
+            "{text}: {}",
+            run.report
+        );
+    }
+}
+
 // ---- EXPR-9 ----
 
 #[test]
@@ -2540,6 +2710,63 @@ fn a_constraint_call_has_one_form_with_an_optional_result() {
 }
 
 #[test]
+fn a_constraint_call_names_its_options_in_braces() {
+    // GEN-16h: written as in a call's braces, before the types. An option
+    // is given a constant or a type.
+    assert_eq!(
+        declarations("fn f() requires add_{invalid: .identity, abs: f64,}(T, T) -> T {}"),
+        "FnDecl[\"fn\" \"f\" ParamList[\"(\" \")\"] RequiresClause[\"requires\" \
+         ConstraintCall[\"add_\" OperatorConfig[\"{\" ConfigArg[\"invalid\" \":\" \
+         ImpliedMember[\".\" \"identity\"]] \",\" ConfigArg[\"abs\" \":\" ScalarType[\"f64\"]] \",\" \"}\"] \
+         \"(\" NamedType[\"T\"] \",\" NamedType[\"T\"] \")\" ReturnType[\"->\" NamedType[\"T\"]]]] \
+         Block[\"{\" \"}\"]]"
+    );
+    // A qualified name, a parameter and an expression as the constant.
+    let tree = declarations("fn f() requires !m::paced{mode: M, steps: N + 1}(T) {}");
+    assert!(
+        tree.contains(
+            "ConstraintCall[QualifiedName[\"m\" \"::\" \"paced\"] OperatorConfig[\"{\" \
+             ConfigArg[\"mode\" \":\" NamedType[\"M\"]]"
+        ),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("BinaryExpr[NameExpr[\"N\"] \"+\" Literal[\"1\"]]"),
+        "{tree}"
+    );
+}
+
+#[test]
+fn a_brace_after_a_requires_opens_options_only_before_a_call() {
+    // The grammar's note: a `{` opens `constraint_options` only where a
+    // `(` directly follows its `}`. Any other opens the body.
+    for body in [
+        "{ return 1 }",
+        "{\n    let x = {a: 1}\n    return g{b: 2}(x)\n}",
+    ] {
+        let tree = declarations(&format!("fn f() requires stable {body}\n"));
+        assert!(
+            tree.contains("RequiresClause[\"requires\" ConstraintValue[\"stable\"]] Block["),
+            "{tree}"
+        );
+    }
+    let tree = declarations("struct S requires stable { a: i64 }\nfn g(x: i64) {}\n");
+    assert!(tree.contains("ConstraintValue[\"stable\"]"), "{tree}");
+    // Options are named, there is at least one, and none is a set.
+    for source in [
+        "fn f() requires add_{}(T, T) {}",
+        "fn f() requires add_{f64}(T, T) {}",
+        "fn f() requires add_{abs: {f64}}(T, T) {}",
+        "fn f() requires add_{abs: }(T, T) {}",
+    ] {
+        assert!(
+            !rejected(Entry::Declarations, source).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn a_constraint_relation_has_an_operand_on_each_side() {
     // The grammar: `constraint_relation = constraint_operand,
     // ( "==" | "in" | "is" ), constraint_operand ;`. A missing operand is
@@ -2833,6 +3060,67 @@ fn a_brace_before_the_body_of_if_for_or_switch_is_parenthesized() {
     // The note says what to write.
     let outcome = run(Entry::Statements, "if { ready } { step() }");
     assert!(outcome.report.contains(message), "{}", outcome.report);
+}
+
+#[test]
+fn a_misread_header_leaves_no_statement() {
+    // CTRL-9: "the first `{` outside parentheses, brackets, and operator
+    // configuration (EXPR-10) opens the body". Where the line goes on after
+    // that block, neither the header nor the body is what was meant: each is
+    // an `Error` node, and one syntax error is reported.
+    for text in [
+        "when { ready } { return 1 }",
+        "while { ready } { step() }",
+        "if f{by: 1}(value) == 2 { return 1 }",
+        "for item in f{by: 1}(value) { step() }",
+        "switch f{by: 1}(value) { }",
+    ] {
+        let outcome = run(Entry::Statements, &format!("{text}\nstep()"));
+        assert_eq!(outcome.findings.len(), 1, "{text}: {}", outcome.report);
+        let outline = outcome.outline();
+        for kind in [
+            "WhenStmt",
+            "WhileStmt",
+            "IfExpr",
+            "ForStmt",
+            "SwitchStmt",
+            "ReturnStmt",
+        ] {
+            assert!(!outline.contains(kind), "{text}: {outline}");
+        }
+        // The next line is a statement as before.
+        assert!(
+            outline.ends_with("ExprStmt[CallExpr[NameExpr[\"step\"] ArgList[\"(\" \")\"]]]]"),
+            "{text}: {outline}"
+        );
+    }
+    // An error in a header itself, the first or an `else if`'s, drops
+    // nothing.
+    for text in [
+        "let x = if type(delta<A>) == b { 1 } else { 2 } + 1",
+        "let x = if a { 1 } else if type(delta<A>) == b { 2 } else { 3 } + 1",
+    ] {
+        let outcome = run(Entry::Statements, text);
+        assert!(outcome.outline().contains("IfExpr"), "{}", outcome.report);
+    }
+    // EXPR-10: a `{` after an `if` in an expression can be the configuration
+    // of a call, and nothing is misread.
+    for text in [
+        "let x = if c { 1 } else { 2 }{k: 1}(3)",
+        "let x = if c { 1 }{k: 1}(3)",
+        "return if a { f } else if b { g } else { h }{k: 1}(3)",
+    ] {
+        let outcome = run(Entry::Statements, text);
+        assert!(outcome.findings.is_empty(), "{text}: {}", outcome.report);
+        assert!(!outcome.has_error_node(), "{text}: {}", outcome.outline());
+        assert!(outcome.outline().contains("IfExpr"), "{text}");
+    }
+    // A statement whose body goes on over lines keeps what was read.
+    let outcome = run(
+        Entry::Statements,
+        "when ready {\n    let = 1\n    step()\n} other",
+    );
+    assert!(outcome.outline().contains("WhenStmt"), "{}", outcome.report);
 }
 
 // ---- NATIVE-1 ----
@@ -3279,7 +3567,7 @@ fn error_is_reserved_and_still_constructs_and_names_a_member() {
         "LocalDecl[\"let\" \"x\" \":\" ErrorType[\"error\"] \"=\" NameExpr[\"failed\"]]"
     );
     // LEX-10: "`error(message: text)` a constructor despite `error`
-    // being so", as `str(value)` is a conversion (ERR-4).
+    // being so" (ERR-4).
     assert_eq!(
         statements("error(message: \"bad\", code: \"x.y\")"),
         "ExprStmt[TypeCall[\"error\" ArgList[\"(\" Arg[\"message\" \":\" Literal[\"\\\"bad\\\"\"]] \",\" \

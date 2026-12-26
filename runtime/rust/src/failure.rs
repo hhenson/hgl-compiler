@@ -1,0 +1,164 @@
+//! What is reported when a node fails, and how a panic becomes a report.
+
+use std::any::Any;
+use std::error::Error;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crate::piece::{Fault, NodeDesc, Place};
+
+// The walk of a graph ends a run that panics in an orderly way, so the panic
+// must come back to it.
+#[cfg(panic = "abort")]
+compile_error!("the engine needs `panic = \"unwind\"`: it stops every node after a panic");
+
+/// What a node was doing when it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Making its state.
+    Init,
+    /// Its `start`.
+    Start,
+    /// An evaluation.
+    Run,
+    /// Its `stop`.
+    Stop,
+}
+
+/// Which instance of a graph a node is in, from the root of the run. It is
+/// empty for a node of the root itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Path {
+    /// The way there, the outermost graph first.
+    pub steps: Vec<Step>,
+}
+
+/// One graph in another: the node that holds it, and which of its graphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// The node: a `map`.
+    pub node: &'static NodeDesc,
+    /// The key of the member.
+    pub key: i64,
+}
+
+impl fmt::Display for Path {
+    /// As `` `outer`[1] `inner`[20] ``.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (nth, Step { node, key }) in self.steps.iter().enumerate() {
+            let space = if nth > 0 { " " } else { "" };
+            write!(f, "{space}`{}`[{key}]", node.name)?;
+        }
+        Ok(())
+    }
+}
+
+/// The failure of a node (ERR-4, ERR-17).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// The execution code, or [`PANIC`](Self::PANIC).
+    pub code: &'static str,
+    /// The operation that failed. After a panic it is the node's own place.
+    pub at: Place,
+    /// The node.
+    pub node: &'static NodeDesc,
+    /// What it was doing.
+    pub phase: Phase,
+    /// The instance that the node is in.
+    pub path: Path,
+    /// What a panic said.
+    pub panic: Option<String>,
+}
+
+impl Failure {
+    /// The code of a panic, which is a fault of the engine or of native code. It
+    /// is no failure of HGL, so no `capture` takes it. The code is the engine's
+    /// own.
+    pub const PANIC: &'static str = "engine.panic";
+
+    pub(crate) fn new(fault: Fault, node: &'static NodeDesc, phase: Phase) -> Self {
+        let Fault { code, at } = fault;
+        Failure {
+            code,
+            at,
+            node,
+            phase,
+            path: Path::default(),
+            panic: None,
+        }
+    }
+
+    /// The report of a panic, from what it was thrown with.
+    pub(crate) fn panicked(
+        said: Box<dyn Any + Send>,
+        node: &'static NodeDesc,
+        phase: Phase,
+    ) -> Self {
+        let said = match said.downcast::<String>() {
+            Ok(said) => *said,
+            Err(said) => (*said.downcast::<&str>().unwrap_or_default()).to_owned(),
+        };
+        Failure {
+            panic: Some(said),
+            ..Failure::new(Fault::new(Self::PANIC, node.at), node, phase)
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let phase = match self.phase {
+            Phase::Init => "init",
+            Phase::Start => "start",
+            Phase::Run => "run",
+            Phase::Stop => "stop",
+        };
+        let Place { file, line } = self.at;
+        write!(
+            f,
+            "{file}:{line}: {}, in {phase} of `{}`",
+            self.code, self.node.name
+        )?;
+        if !self.path.steps.is_empty() {
+            write!(f, " in {}", self.path)?;
+        }
+        self.panic.iter().try_for_each(|said| write!(f, ": {said}"))
+    }
+}
+
+impl Error for Failure {}
+
+/// Why a graph ended early.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failures {
+    /// The first failure: the one to report (ERR-17).
+    pub first: Failure,
+    /// The first failure of a `stop` after it. It replaces nothing.
+    pub stop: Option<Box<Failure>>,
+}
+
+impl Failures {
+    /// `first`, and what the end of the instance after it gave.
+    pub(crate) fn new(first: Failure, end: Result<(), Failure>) -> Self {
+        let stop = end.err().map(Box::new);
+        Failures { first, stop }
+    }
+}
+
+impl fmt::Display for Failures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.first.fmt(f)?;
+        self.stop.iter().try_for_each(|stop| write!(f, "\n{stop}"))
+    }
+}
+
+impl Error for Failures {}
+
+/// Runs `body`, and gives what a panic in it was thrown with.
+///
+/// What the body borrowed may be left in the middle of a step. That is safe:
+/// generated code is safe Rust, so each value is still a whole one, and after
+/// a panic an instance only stops.
+pub(crate) fn caught<R>(body: impl FnOnce() -> R) -> Result<R, Box<dyn Any + Send>> {
+    catch_unwind(AssertUnwindSafe(body))
+}

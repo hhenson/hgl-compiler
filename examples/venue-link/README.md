@@ -18,6 +18,7 @@ thread, the queue or the socket.
 - A native adaptor, declared in HGL and written in C++
   ([SVC-30][services], [NATIVE-7][natives]), with options and a bound on
   what waits, `max_pending` ([SVC-20][services]).
+- A result of which the C++ sends only what changed ([SVC-16][services]).
 - The state of the link, `venue.status` ([SVC-17][services]).
 - A run in real time, in a test ([TST-17][tests]) and in an application
   ([UNIT-14][units]).
@@ -48,7 +49,9 @@ Each quote comes with a token, an object that the connector lets go when the
 cycle that took the quote has ended. Its end makes room for another, so the
 thread stays at most `max_ahead` quotes ahead of the program, two where the
 `bind` does not say. A socket's reader would stop reading so. The run fails as
-it starts where `max_ahead` is not more than zero.
+it starts with `numeric.out_of_range` where `max_ahead` is not between 1 and
+`std::counting_semaphore<>::max() - 1` (one slot is kept for `stop()`'s
+wake-up).
 
 An adaptor of HGL is the one caller of the channel. To every other graph
 its prices are a `feed`:
@@ -72,6 +75,18 @@ bind venue::quoted{symbols: {"VOD.L",}}
 bind{max_pending: 100} venue::simulated_venue{first: 100.0, quotes: 5}
 ```
 
+A second venue, in [`venue_book.hgl`](venue_book.hgl), gives a price for each
+symbol:
+
+```hgl
+channel book(symbols: atomic<set<str>>) -> dict<str, f64>
+```
+
+Its [source](native/hgraph/examples/venue_book.cpp) offers changes, a
+`::hglrt::dict_delta`: the prices set and the symbols withdrawn. Changes that
+wait and name different symbols arrive in one cycle. A second price of one
+symbol waits for a later cycle, so none is missed.
+
 ## Run it
 
 Run these from the example directory, with no source directory given: a
@@ -80,11 +95,15 @@ only ([SVC-28][services]), so its tests are integration tests.
 
 ```console
 $ hgl test --integration-only --target hgraph
+passed   executable  examples.venue_book::changes_of_different_symbols_arrive_together
 passed   executable  examples.venue_link::each_quote_arrives_in_a_cycle_of_its_own
 passed   executable  examples.venue_link::a_venue_may_be_held_to_one_quote_at_a_time
 passed   executable  examples.venue_link::the_link_says_how_it_is
+passed   executable  examples.venue_link::max_ahead_of_zero_fails_at_start
+passed   executable  examples.venue_link::negative_max_ahead_fails_at_start
+passed   executable  examples.venue_link::max_ahead_past_the_limit_fails_at_start
 rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 The application prints each midpoint with the instant it was published,

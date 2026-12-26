@@ -118,7 +118,7 @@ impl<'a> Typer<'a> {
             // list extents are exact until R6.
             ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_) => Some(
                 matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
-                    || nullable_delta(expected),
+                    || wider_delta(expected),
             ),
             // CTRL-10: an `if` has the one type of its branches' values,
             // and a null among them makes it a `T?`.
@@ -151,7 +151,7 @@ impl<'a> Typer<'a> {
     /// Whether a value of type `actual` is widened as `expected`, by one
     /// of the five widenings of GEN-5d; `literal` for an integer literal
     /// that may be an `f64`. Nullable widening includes `delta<V>` to
-    /// `delta<V?>` (TYPE-16).
+    /// `delta<V?>` (TYPE-16), and here that of a tuple to its delta.
     fn type_widening(&self, actual: &Type, expected: &Type, literal: bool) -> Option<bool> {
         let floated = Type::Scalar(Scalar::F64);
         let actual = if literal && accepts_float(expected) {
@@ -169,7 +169,7 @@ impl<'a> Typer<'a> {
             return Some(false);
         }
         (matches!(expected, Type::Scalar(Scalar::Any))
-            || (matches!(expected, Type::Nullable(_)) || nullable_delta(expected))
+            || (matches!(expected, Type::Nullable(_)) || wider_delta(expected))
                 && self.admits(expected, actual)
             || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
@@ -177,10 +177,12 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// TYPE-16: a `delta<V?>`, or its atomic twin `delta<atomic<W?>>`.
-fn nullable_delta(ty: &Type) -> bool {
+/// TYPE-16: a delta that takes a value of another type: a `delta<V?>`, its
+/// atomic twin `delta<atomic<W?>>`, or a tuple's, which a tuple of its
+/// positions' deltas widens to (GEN-5d).
+fn wider_delta(ty: &Type) -> bool {
     matches!(ty, Type::Delta(of) if match of.as_ref() {
-        Type::Nullable(_) => true,
+        Type::Nullable(_) | Type::Tuple(_) => true,
         Type::Atomic(inner) => matches!(inner.as_ref(), Type::Nullable(_)),
         _ => false,
     })

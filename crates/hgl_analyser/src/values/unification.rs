@@ -448,7 +448,7 @@ pub(super) fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<
 }
 
 /// True for [`unsaid`]. No constant a source writes is `_`.
-fn is_unsaid(constant: &Constant) -> bool {
+pub(super) fn is_unsaid(constant: &Constant) -> bool {
     constant.text == "_" && matches!(constant.value, ConstantValue::Unknown)
 }
 
@@ -484,7 +484,7 @@ pub(super) fn tuple_pack_cardinality(
                     .find(|generic| generic.at == *at)
                     .and_then(|generic| match generic.kind {
                         GenericKind::Pack { minimum, maximum } => {
-                            crate::pack_types::type_pack_bounds(program, generic.at)
+                            super::pack_lengths::pack_lengths(program, generic.at)
                                 .or(Some((minimum, maximum)))
                         }
                         _ => None,

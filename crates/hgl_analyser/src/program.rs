@@ -9,13 +9,13 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
-use crate::RUN_CONFIG;
 use crate::body::{OwnerId, Site, TermKey, Use, walk};
 use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
     Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
+use crate::{BUFFER_POOL, MAKE_BUFFER_POOL, RUN_CONFIG};
 
 /// FMT-3, CTRL-16: unrolling can give a single pattern term several
 /// calls with different selected arguments. HIR keeps their locations.
@@ -169,6 +169,15 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
     pub(crate) deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
+    /// What the reading of each body says of the requirements its
+    /// declaration states (GEN-16i).
+    pub(crate) requirement_uses:
+        std::cell::RefCell<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
+    /// The operands of `type(...)` that name a buffer pool, by where each
+    /// is written, one for each reading that differs: `pools` asks TIME-13
+    /// of them, and takes them.
+    pub(crate) cold_pool_reads:
+        std::cell::RefCell<HashMap<Location, Vec<crate::program_tables::Cold>>>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub(crate) body_tree: Arc<crate::body::BodyStore>,
     /// The calls and struct applications whose `requires` the typer found
@@ -194,6 +203,29 @@ pub struct Program {
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
     pub(crate) reported_parts: std::cell::RefCell<ReportedParts>,
+    /// How the types of each test `x is S` name a generic parameter where it
+    /// is declared, for its instances, which read both types with their own
+    /// arguments (EXPR-34, conditions 3 and 5).
+    pub(crate) declared_tests: std::cell::RefCell<HashMap<Location, Naming>>,
+    /// The branches of an `if` on a test of a type that the declaration
+    /// itself reads: its condition names no generic parameter and selects
+    /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
+    /// The types written there are judged as the rest of the body's are.
+    pub(crate) judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
+}
+
+/// How the types of a test `x is S` name a generic parameter where it is
+/// declared (EXPR-34, conditions 3 and 5), in the order of what is left to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Naming {
+    /// Neither names one, and an instance judges the test: the declaration
+    /// has left the branch that holds it to its instances (GEN-7j).
+    Nothing,
+    /// One of them does, or the declaration has judged the test: no instance
+    /// rejects it.
+    Within,
+    /// The value's type is a type parameter: the test proves nothing either.
+    Itself,
 }
 
 /// How `==` compares two values of a part's type (OPS-2), as
@@ -298,6 +330,20 @@ impl Program {
 
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
+
+    /// Records how the test at `at` names a generic parameter where it is
+    /// declared ([`Program::declared_tests`]): of two readings, the one that
+    /// says less of the test.
+    pub(crate) fn declare_test(&self, at: Location, naming: Naming) {
+        let mut tests = self.declared_tests.borrow_mut();
+        let declared = tests.entry(at).or_insert(naming);
+        *declared = naming.max(*declared);
+    }
+
+    /// What [`Program::declare_test`] recorded of the test at `at`.
+    pub(crate) fn declared_test(&self, at: Location) -> Option<Naming> {
+        self.declared_tests.borrow().get(&at).copied()
+    }
 
     /// Records `part` as reported ([`Program::reported_parts`]), once.
     pub(crate) fn record_reported_part(&self, part: ReportedPart) {
@@ -435,6 +481,18 @@ impl Program {
                 .any(|(_, name)| *name == declaration.name)
     }
 
+    /// The type of a buffer pool, core's `BufferPool` (TIME-13). `None`
+    /// where core is not supplied or declares none.
+    pub fn buffer_pool_type(&self) -> Option<Type> {
+        self.capability_type(BUFFER_POOL)
+    }
+
+    /// True where `declaration` is core's `make_buffer_pool` (TIME-13).
+    pub(crate) fn makes_buffer_pool(&self, (module, declaration): (usize, usize)) -> bool {
+        Some(module) == self.core()
+            && self.modules[module].declarations[declaration].name == MAKE_BUFFER_POOL
+    }
+
     /// The module with this path, written with dots: `pricing.curves`.
     pub fn module(&self, path: &str) -> Option<&Module> {
         self.module_index(path).map(|index| &self.modules[index])
@@ -541,6 +599,9 @@ pub struct Module {
     pub(crate) hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
     /// Binder site for each resolved reference to a local that hides a callable (UNIT-12).
     pub(crate) hidden_callable_sites: HashMap<TermKey, Site>,
+    /// Each `let`, `var`, `state`, `cache` and `inject` that hides a name
+    /// from outside its body, in the order resolution met them (UNIT-12).
+    pub(crate) hidden_declarations: Vec<HiddenDeclaration>,
     /// What each `name<...>(...)` the parser left undecided was decided
     /// to be (GEN-14).
     pub decisions: Vec<Decision>,
@@ -676,6 +737,10 @@ pub struct Module {
     /// (FN-20): the calls of its conditions that a membership authorises,
     /// whose candidate each instance selects as it places its lines.
     pub(crate) expect_selecting: Vec<Vec<crate::program_tables::Selecting>>,
+    /// [`Module::selecting`] for each callable's defaults (UNIT-8), whose
+    /// calls select where a call that leaves a default out places it
+    /// ([`Program::specialize_parameter_default`]).
+    pub(crate) default_selecting: Vec<Vec<crate::program_tables::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).
@@ -747,9 +812,12 @@ impl Module {
     /// Where the path of an application is written, in the line that
     /// heads its file (UNIT-14). `None` for a module.
     pub fn application_at(&self) -> Option<Location> {
-        if !self.application {
-            return None;
-        }
+        self.path_at().filter(|_| self.application)
+    }
+
+    /// Where the module's or application's path is written, in the line that
+    /// heads its first file (UNIT-1, UNIT-14).
+    pub fn path_at(&self) -> Option<Location> {
         Some(self.files.first()?.path_at)
     }
 }
@@ -787,6 +855,23 @@ pub struct Import {
     /// The position of that module in [`Program::modules`]; `None` when
     /// no file names it.
     pub module: Option<usize>,
+}
+
+/// A local that takes the name of a module declaration, of a `use` of its
+/// file or of a prelude declaration, as resolution bound it (UNIT-12).
+#[derive(Debug, Clone)]
+pub(crate) struct HiddenDeclaration {
+    /// The function, test or statement the local is bound in.
+    pub(crate) owner: OwnerId,
+    /// The name both have.
+    pub(crate) name: Box<str>,
+    /// Where the local is bound.
+    pub(crate) at: Location,
+    /// Where the other is declared, or the `use` that binds it.
+    pub(crate) hidden: Location,
+    /// True where the other is a function or an operator. A local of a
+    /// function type then has `name.hides_function` as its one warning.
+    pub(crate) callable: bool,
 }
 
 /// The two forms of `use` (UNIT-2).
@@ -1042,14 +1127,15 @@ impl DeclarationKind {
 
 /// Each capability that has a type, with the type's name (TIME-8):
 /// "`Logger`, `Clock`, `Scheduler`, `Alarm`, `GlobalState`,
-/// `RunConfig`". `out` is the node's result, and has none.
-pub const CAPABILITY_TYPES: [(&str, &str); 6] = [
+/// `RunConfig`, `BufferPool`". `out` is the node's result, and has none.
+pub const CAPABILITY_TYPES: [(&str, &str); 7] = [
     ("logger", "Logger"),
     ("clock", "Clock"),
     ("scheduler", "Scheduler"),
     ("alarm", "Alarm"),
     ("global_state", "GlobalState"),
     (RUN_CONFIG, "RunConfig"),
+    (BUFFER_POOL, "BufferPool"),
 ];
 
 /// Where an operator is declared.
@@ -1295,8 +1381,8 @@ pub enum Binding {
 }
 
 /// What an `inject` binds (TIME-8): "The injectables are `out`,
-/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`, and
-/// `run_config`; `inject` names no other." The analyser reads the name
+/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
+/// `run_config`, and `buffer_pool`; `inject` names no other." The analyser reads the name
 /// once, where it binds it ([`Injectable::of`]); a stage after it reads
 /// this kind, and not the name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1315,6 +1401,8 @@ pub enum Injectable {
     GlobalState,
     /// `run_config` (RUN-6).
     RunConfig,
+    /// `buffer_pool`, the run's own (TIME-13).
+    BufferPool,
     /// A name `inject` may not name. It is reported where it is bound
     /// (TIME-8) and bound all the same, so that its uses find it.
     Unknown,
@@ -1331,6 +1419,7 @@ impl Injectable {
             "alarm" => Injectable::Alarm,
             "global_state" => Injectable::GlobalState,
             RUN_CONFIG => Injectable::RunConfig,
+            BUFFER_POOL => Injectable::BufferPool,
             _ => Injectable::Unknown,
         }
     }

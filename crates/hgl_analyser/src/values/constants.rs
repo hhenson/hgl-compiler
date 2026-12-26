@@ -15,11 +15,12 @@ use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use super::fit::{not_null, open, whole};
+use super::forms::atomic_payload;
 use super::operands::{Read, SourceUse, written_generic_default};
+use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use crate::constant::{Constants, Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
-use crate::pack_types::tuple_element;
 use crate::program::{Binding, Declaration, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
@@ -645,13 +646,18 @@ impl<'a> Typer<'a> {
         written: Option<Written<'_>>,
         report: bool,
     ) -> Type {
-        let Type::Tuple(elements) = base else {
+        let Type::Tuple(elements) = atomic_payload(base) else {
             return Type::Unknown;
         };
         match self.constant_index(index, written) {
             Ok(ConstantValue::Int(position)) => {
                 if let Some(ty) = tuple_element(self.env.program, elements, position) {
-                    index.kind = ExprKind::Literal(Value::Int(position));
+                    // EXPR-7: normalize negative indices to their non-negative
+                    // position when the tuple's length is fixed so downstream
+                    // stages see only `0..len`.
+                    let resolved = resolved_tuple_position(self.env.program, elements, position)
+                        .unwrap_or(position);
+                    index.kind = ExprKind::Literal(Value::Int(resolved));
                     index.ty = INTEGER.clone();
                     return ty;
                 }
@@ -702,18 +708,15 @@ impl<'a> Typer<'a> {
                 Category::Type,
                 codes::TUPLE_INDEX,
                 index.at,
-                if elements.iter().any(|ty| matches!(ty, Type::Parameter { at, .. }
-                    if crate::pack_types::type_pack_bounds(self.env.program, *at).is_some())) {
-                    "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string()
-                } else if elements.is_empty() {
+                match exact_tuple_length(self.env.program, elements) {
+                    None => "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string(),
                     // EXPR-8: no index selects an element of the empty
                     // tuple; the range `0 to 0` would misdescribe it.
-                    "the empty tuple has no elements; no index selects one".to_string()
-                } else {
-                    format!(
-                        "a tuple's index is a constant, here one of 0 to {}: it selects the element's type",
-                        elements.len() - 1
-                    )
+                    Some(0) => "the empty tuple has no elements; no index selects one".to_string(),
+                    Some(len) => format!(
+                        "a tuple's index is a constant, here one of -{len} to {}: it selects the element's type",
+                        len - 1
+                    ),
                 },
                 "EXPR-7",
             ));
@@ -969,14 +972,28 @@ impl<'a> Typer<'a> {
             .iter()
             .find(|generic| generic.at == *at)?;
         let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
-        // A set can name another ordinary type parameter. Its alternatives
-        // are supplied by that parameter's own finite domain (GEN-3, GEN-7).
+        // A set can name other ordinary parameters, alone or in a type
+        // written with them, `list<U>`. Its alternatives are supplied by
+        // those parameters' own finite domains (GEN-3, GEN-7).
+        let packs: Vec<_> = (self.env.signature.generics.iter())
+            .filter(|parameter| matches!(parameter.kind, GenericKind::Pack { .. }))
+            .map(|parameter| parameter.at)
+            .collect();
+        let of_a_pack = |ty: &Type| {
+            mentions(ty, &packs)
+                || ty.any_part(
+                    &|part| match part {
+                        Type::PackMember { .. } | Type::Expansion { .. } => true,
+                        // GEN-17: no part of `const fn(...{Ps})` is Ps.
+                        Type::Function(function) => function.named_pack.is_some(),
+                        _ => false,
+                    },
+                    &|_| false,
+                )
+        };
         let type_at = |node: &SourceUse| -> Option<Type> {
             let ty = self.env.written_of(node.owner, node.used)?;
-            let ordinary = dependent_types
-                && within
-                && matches!(ty, Type::Parameter { at, .. }
-                if self.env.signature.generics.iter().any(|p| p.at == *at && matches!(p.kind, GenericKind::Type | GenericKind::Plain)));
+            let ordinary = dependent_types && within && !of_a_pack(ty);
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
         let equal = relation.predicate() == Some(Predicate::Equal);

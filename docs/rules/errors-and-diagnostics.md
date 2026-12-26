@@ -140,6 +140,10 @@ hgraph: partial
   HGL operator candidate, a temporal native candidate whose wiring the runtime
   provides, or a lifted helper and exposes its value and error connections. The
   function given for a captured function parameter is one of these (FN-17, #2391).
+- An anonymous function given for a captured function parameter is called inside the
+  boundary, and what it captures crosses as further inputs (FN-14, FN-17, #2461).
+  Two captures of one name, one of them that of a function it calls, stay apart in
+  the boundary and in a lifted call, inside it or not (FN-6, UNIT-12, #3053).
 - hgraph forwards a dictionary's key-set projection through the boundary for
   direct `capture(keys, rows)` and an HGL graph returning `keys(rows)` (SET-1, #897).
 - Captures calls with fixed packs or inferred heterogeneous packs, and emits
@@ -153,7 +157,7 @@ hgraph: partial
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).
 - Left: Capturing an unsupported target or unemitted callable instance (for
-  example, an anonymous function given for a captured function parameter, direct capture of temporal `reduce` or `map`, a native temporal
+  example, direct capture of temporal `reduce` or `map`, a native temporal
   function, or a native candidate with no provided wiring) is declined with
   `target.unsupported`. A key set nested in a captured composite output is not
   owned. Temporal schemas follow TYPE-9.
@@ -194,13 +198,14 @@ parser: done
 
 - `@suppress_warning("...")` before a named function
 
-analyser: partial
+analyser: done
 
 - `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit. It shows a typed binding for each and can be acknowledged on the declaration.
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
 - `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
-- Left: An unknown suppression string and a dropped expression with no call,
-  assignment or return both pass without a diagnostic (#898).
+- A string that is no code of the warning table is `warning.unknown`, at the string (`warnings.rs`)
+- An expression statement that holds no call, assignment or `return` is `statement.no_effect`, at the outermost such expression, in functions and tests. A block's result is no dropped value (FN-7), nor is the last expression of an `assert raises` block, which is evaluated for its error (TST-10). An expression an error is reported in has no warning (ERR-9)
+- `@suppress_warning("statement.no_effect")` and `@suppress_warning("name.hides_declaration")` before a function acknowledge those warnings in it
 
 ## ERR-11
 
@@ -216,6 +221,15 @@ analyser: done
 - In a value function, a hook and a graph a direct test against null refines an immutable nullable parameter, `let` or loop binding to its payload's type: in the branch the test holds for, across `!` and the Boolean connectives, and after a branch that returns
 - The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
 - A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
+- A test of a value, `shape is Round` (#2779), proves an immutable binding
+  not null where it holds, and an S where the type tested for is its own or
+  inherits from it: across `!` and the connectives, after a block, a `while`
+  or a branch that returns, and where the paths of an `if` or a `switch`
+  meet, as the struct that each has proved. What a null test proves follows
+  the same paths. A field, a `var`, a binding of a type parameter, a
+  connection and an endpoint of a struct are tested and not proved. A test
+  that can never hold is `type.mismatch`, and in an instance is false where
+  either type names a generic parameter.
 - A scalar Boolean category probe retains its value category after an unrefined constrained call fails, including under negation, so an outer short-circuit guard can reread it with the binding’s presence fact. The failed probe grants no fact to a separate temporal operand (EXPR-6, FN-6).
 - A nullable read in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
 
@@ -223,9 +237,11 @@ lowering: done
 
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
 
-hgraph: done
+hgraph: partial
 
 - C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null publication on a required connection fails its consumer that cycle, before handler or lifted-call admission. This includes an input bound through a pack.
+- Left: a test of a value, `shape is Round`, and a read of the struct it
+  proves (#2779).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
 
 ## ERR-13

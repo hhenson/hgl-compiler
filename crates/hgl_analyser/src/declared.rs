@@ -39,8 +39,8 @@ use crate::{codes, error};
 pub(crate) use crate::substitution::MENTION_SCANS;
 pub(crate) use crate::substitution::{
     WEIGHT, argument_weight, bind_result, expand_pattern, placed, size_failures, spreads,
-    substitute_storage, substitute_with_members, substitute_with_packs, substitute_within, weight,
-    with_inner_expansions,
+    substitute_storage, substitute_storage_members, substitute_with_members, substitute_with_packs,
+    substitute_within, weight, with_inner_expansions,
 };
 pub(crate) use crate::type_facts::{mentions, names_one_of, names_parameter};
 
@@ -317,11 +317,6 @@ struct Parent {
     id: Id,
     /// The generic arguments it is given.
     arguments: Vec<Argument>,
-    /// True when one of those arguments passes on a type pack of the
-    /// struct that names the parent. How many arguments it stands for,
-    /// and so which parameter each of the others is given to, is then
-    /// not worked out.
-    forwards_pack: bool,
     /// Where it is written, after the `:`.
     at: Location,
 }
@@ -473,6 +468,35 @@ struct MemberBinding<'a> {
     pack: Option<PackBinding>,
 }
 
+/// True where a type pack passed on among `arguments`, `...Us` or
+/// `...list<Us>`, can give an argument to a parameter of `read` that is no
+/// pack: how many it stands for, and so which argument that parameter
+/// takes, is not known. One that falls wholly inside the pack of `read` is
+/// part of what that pack takes (GEN-10, GEN-30). `is_pack` says whether
+/// the parameter declared at a place is a type pack.
+pub(crate) fn splits_pack(
+    read: &StructType,
+    arguments: &[Argument],
+    is_pack: &dyn Fn(Location) -> bool,
+) -> bool {
+    let pack = read
+        .generics
+        .iter()
+        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+    arguments.iter().enumerate().any(|(position, argument)| {
+        let outside = pack.is_none_or(|pack| {
+            let after = read.generics.len() - pack - 1;
+            position < pack || position + after >= arguments.len()
+        });
+        outside
+            && match argument {
+                Argument::Type(Type::Expansion { .. }) => true,
+                Argument::Type(Type::Parameter { at, .. }) => is_pack(*at),
+                _ => false,
+            }
+    })
+}
+
 /// What a struct's type pack takes.
 struct PackBinding {
     /// Where the pack parameter is declared.
@@ -601,10 +625,31 @@ impl Program {
         Some(self.specialize_member(&binding, &read.members.get(index)?.ty))
     }
 
-    /// `ty`, a member's type, with `binding`'s arguments in place.
+    /// `ty`, a member's type or a parent, with `binding`'s arguments in
+    /// place.
     fn specialize_member(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
+        self.resolve_instance_type(self.placed(binding, ty))
+    }
+
+    /// `ty`, written in the struct `read` as a member's type or a parent,
+    /// with the struct's generic `arguments` in place and its queries
+    /// (TYPE-18) as they are. `None` as [`Program::specialized_member`], and
+    /// where a type pack among the arguments is not placed ([`splits_pack`]).
+    pub(crate) fn placed_in(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+        ty: &Type,
+    ) -> Option<Type> {
+        let binding = MemberBinding::of(read, arguments)?;
+        (!splits_pack(read, arguments, &|at| self.is_type_pack(at)))
+            .then(|| self.placed(&binding, ty))
+    }
+
+    /// `ty` with `binding`'s arguments in place, its queries as they are.
+    fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
         let Some(pack) = &binding.pack else {
-            return self.specialize_type(ty, &binding.map);
+            return substitute_within(ty, &binding.map);
         };
         if !pack.settled {
             // The pack's arity is not known: a member that names it has
@@ -620,7 +665,7 @@ impl Program {
             return if names_pack {
                 Type::Unknown
             } else {
-                self.specialize_type(ty, &binding.map)
+                substitute_within(ty, &binding.map)
             };
         }
         // `Ts[key]` (GEN-17): the member at the key the struct's
@@ -644,13 +689,13 @@ impl Program {
         } else {
             pack.heaviest
         };
-        self.resolve_instance_type(substitute_with_packs(
+        substitute_with_packs(
             ty,
             &binding.map,
             &indexed,
             &|parameter| (parameter == pack.at).then(|| self.passed_on(&pack.types)),
             bound,
-        ))
+        )
     }
 
     /// GEN-30 (proposed): the types a struct's pack takes, where a pack of
@@ -837,17 +882,9 @@ impl Structs<'_> {
                                     Some((first.at, "first listed here")),
                                 ));
                             } else {
-                                let forwards_pack = arguments.iter().any(|argument| {
-                                    matches!(argument, Argument::Type(Type::Parameter { at, .. })
-                                    if read.generics.iter().any(|generic| {
-                                        generic.at == *at
-                                            && matches!(generic.kind, GenericKind::Pack { .. })
-                                    }))
-                                });
                                 parents.push(Parent {
                                     id: parent,
                                     arguments: arguments.clone(),
-                                    forwards_pack,
                                     at,
                                 });
                             }
@@ -1012,14 +1049,7 @@ impl Structs<'_> {
             // wrong count, which has been reported, leaves the rest as
             // they are.
             for field in &fields.all {
-                // With a pack passed on among the arguments, which one
-                // a parameter is given is not known: a field's type
-                // that names a parameter is not known either.
-                let ty = if parent.forwards_pack && names_parameter(&field.ty) {
-                    Type::Unknown
-                } else {
-                    self.in_place(&field.ty, parent.id, &parent.arguments)
-                };
+                let ty = self.in_place(&field.ty, parent.id, &parent.arguments);
                 let field = Introduced {
                     ty,
                     via,
@@ -1092,25 +1122,22 @@ impl Structs<'_> {
     /// A field's type `ty`, of the generic struct `id`, with `arguments`
     /// in place of that struct's parameters.
     ///
-    /// A pack takes a sequence of the arguments (GEN-2), which this pass
-    /// does not put in place: a type that names the pack is not known.
-    /// A wrong count of arguments has been reported, and leaves the
-    /// parameters past it as they are.
+    /// The parameters take the arguments as those of any application of
+    /// the struct do ([`MemberBinding::of`]). Where they cannot be bound,
+    /// as with too few beside a type pack, which has been reported, or
+    /// with a pack passed on past the struct's own ([`splits_pack`]),
+    /// a type that names a parameter is not known.
     fn in_place(&self, ty: &Type, id: Id, arguments: &[Argument]) -> Type {
         let Some(read) = self.struct_type(id) else {
             return ty.clone();
         };
-        let map = read.single_arguments(arguments);
-        let packs: Vec<Location> = read
-            .generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|generic| generic.at)
-            .collect();
-        if names_one_of(ty, &packs) {
-            return Type::Unknown;
+        let binding = MemberBinding::of(read, arguments)
+            .filter(|_| !splits_pack(read, arguments, &|at| self.packs.contains_key(&at)));
+        match binding {
+            Some(binding) => self.program.specialize_member(&binding, ty),
+            None if names_parameter(ty) => Type::Unknown,
+            None => ty.clone(),
         }
-        self.program.specialize_type(ty, &map)
     }
 
     /// Every field the struct `id` has, its parents' first. A field
@@ -2253,6 +2280,63 @@ pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
     }
 }
 
+/// The type a generic value parameter may have that no value given to it
+/// lets stand at `expected`: EXPR-5 and GEN-13a hold a parameter passed
+/// on to the slot that receives it. `declared` is the type of its mark,
+/// `stated` those its declaration's `requires` lists for one with none
+/// (GEN-13b); each of these has to fit (GEN-7 D1). `own` are the generic
+/// parameters of that declaration.
+pub(crate) fn unforwarded<'a>(
+    declared: Option<&'a Type>,
+    stated: &'a [Type],
+    expected: &Type,
+    own: &[Location],
+) -> Option<&'a Type> {
+    match declared.filter(|ty| !crate::constant::unknown(ty)) {
+        Some(ty) => (!forwards(ty, expected, own)).then_some(ty),
+        None => stated.iter().find(|ty| !forwards(ty, expected, own)),
+    }
+}
+
+/// False where a value of type `ty` is known not to be one of `expected`
+/// for every value it may have. A list of an open size is no list of a
+/// fixed one (TYPE-10), be that a number or a parameter of `own`; a size
+/// the callee has still to infer is that of the list. Within a set, a
+/// dictionary, a result or a struct's arguments nothing widens.
+pub(crate) fn forwards(ty: &Type, expected: &Type, own: &[Location]) -> bool {
+    match (ty, expected) {
+        _ if crate::constant::unknown(ty) || crate::constant::unknown(expected) => true,
+        (Type::Nullable(left), Type::Nullable(right)) => forwards(left, right, own),
+        (_, Type::Nullable(inner)) => forwards(ty, inner, own),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: other,
+                size: other_size,
+            },
+        ) => {
+            let sizes = match (size, other_size) {
+                (_, None) => true,
+                (Some(size), Some(other)) => size.value.same(&other.value) != Some(false),
+                (None, Some(other)) => match &other.value {
+                    ConstantValue::Int(_) => false,
+                    ConstantValue::Parameter { at, .. } => !own.contains(at),
+                    _ => true,
+                },
+            };
+            sizes && forwards(element, other, own)
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| forwards(left, right, own))
+        }
+        _ => same_type(ty, expected) != Some(false),
+    }
+}
+
 /// GEN-6: a declared result contradicts its operator if a known part
 /// differs. An expected list extent that depends on an unresolved value
 /// leaves that extent open, even when the candidate writes no extent.
@@ -2303,7 +2387,7 @@ fn opened(ty: &Type) -> Type {
     if map.is_empty() {
         return ty.clone();
     }
-    substitute(ty, &map, &|_, _, _| None, &|_| None, None, None)
+    substitute(ty, &map, &|_, _, _, _| None, &|_| None, None, None)
 }
 
 #[derive(Clone, Copy)]

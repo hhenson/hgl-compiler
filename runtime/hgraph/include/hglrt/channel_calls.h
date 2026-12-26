@@ -133,15 +133,26 @@ template <class To, class L, class D, class F>
     }
     return made;
 }
+/// A tuple's: `convert` makes the `updated` of the offered one's (TYPE-16c).
+template <class To, class T, class... D, class F>
+[[nodiscard]] To change(const tuple_delta<T, D...>& offered, F convert) {
+    return To{convert(offered.updated), offered.removed};
+}
 template <class To, class T, class D, class F>
 [[nodiscard]] To change(const nullable_delta<T, D>& offered, F convert) {
     return offered.value.has_value() ? To(convert(*offered.value)) : To(std::nullopt);
 }
 
-/// Refuses an offer that says a field of the struct `name` lost its value:
-/// `removed` are the names of those that did. The program's delta of a struct
-/// cannot say so yet (TYPE-16i, #2024).
-void no_field_removed(const set<str>& removed, std::string_view name);
+/// The fields that an offer of the struct whose delta `D` is says lost their
+/// value (TYPE-16i). A name that is no field fails here, before the offer joins
+/// another that is pending.
+template <struct_change D>
+[[nodiscard]] set<str> lost_fields(set<str> removed) {
+    D offered{};
+    offered.removed_ = std::move(removed);
+    hglrt::detail::check_removed(offered, std::source_location::current());
+    return std::move(offered.removed_);
+}
 
 namespace detail {
 template <class Schema>
@@ -297,9 +308,6 @@ namespace detail {
 /// Whether an adaptor of HGL serves the instance `name` of the run being
 /// composed, and no native one (SVC-32).
 [[nodiscard]] bool served_in_hgl(std::string_view name);
-
-/// Fails for a call of `name` that no provider can serve yet.
-[[noreturn]] void no_delta(std::string_view name);
 } // namespace detail
 
 /// Says how the call of the channel `name` in the graph being composed
@@ -396,11 +404,7 @@ struct Call {
                 return call(wiring);
             }
         }
-        if constexpr (!detail::delta_is_value<R>) {
-            detail::no_delta(name);
-        } else {
-            return native(wiring, given, name, wake, site);
-        }
+        return native(wiring, given, name, wake, site);
     }
 
   private:

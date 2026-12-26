@@ -90,7 +90,11 @@ impl Copies {
                 }
             }
             // NATIVE-6: a property is what a function gives, no part of its value.
-            ExprKind::Field { .. } if crate::wire::property(value).is_some() => Vec::new(),
+            ExprKind::Field { .. } | ExprKind::Index { .. }
+                if crate::wire::property(value).is_some() =>
+            {
+                Vec::new()
+            }
             ExprKind::Field { base: inner, .. }
             | ExprKind::Index { base: inner, .. }
             | ExprKind::Widen(inner)
@@ -194,7 +198,11 @@ impl Copies {
                 }
             }
             ExprKind::Literal(_) | ExprKind::EnumMember { .. } => false,
-            ExprKind::Field { .. } if crate::wire::property(value).is_some() => false,
+            ExprKind::Field { .. } | ExprKind::Index { .. }
+                if crate::wire::property(value).is_some() =>
+            {
+                false
+            }
             ExprKind::Field { base: inner, .. }
             | ExprKind::Index { base: inner, .. }
             | ExprKind::Widen(inner)
@@ -203,6 +211,7 @@ impl Copies {
             | ExprKind::Raised { result: inner, .. }
             | ExprKind::OrNull { result: inner, .. }
             | ExprKind::NullRead { value: inner, .. }
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner) => self.elsewhere(program, locals, inner),
             ExprKind::Block { value, .. } => value
                 .as_ref()
@@ -644,11 +653,13 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::DeferredMember { base: inner, .. }
         | ExprKind::Tagged { payload: inner, .. }
         | ExprKind::TagTest { value: inner, .. }
+        | ExprKind::StructTest { value: inner, .. }
         | ExprKind::Payload { result: inner, .. }
         | ExprKind::ErrorPart { base: inner, .. }
         | ExprKind::Raised { result: inner, .. }
         | ExprKind::OrNull { result: inner, .. }
         | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner)
         | ExprKind::Capture(inner)
         | ExprKind::Captured { capture: inner, .. }

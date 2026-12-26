@@ -1,0 +1,145 @@
+# `x[i]` of a `str`, of a `bytes` and of a window in a graph, on the SDK (EXPR-7, GEN-19d, GEN-19e, GEN-21a; #2935).
+# eval-run: compiler, 6 tests: the lifted nodes and the runtime library that read an element, until the pins have hgl_spec#634
+module demo.elements
+
+struct Line {
+    text: str
+    data: bytes
+}
+
+const NAME: str = "né"
+const DATA: bytes = convert<bytes>("PING")
+const LAST: str = NAME[-1]
+const OCTET: i64 = DATA[-1]
+
+const fn first(text: str) -> str => text[0]
+const fn last(text: str) -> str => text[-1]
+const fn last_octet(data: bytes) -> i64 => data[-1]
+const fn at(text: str, i: i64) -> str => text[i]
+const fn octet(data: bytes, i: i64) -> i64 => data[i]
+const fn maybe_first(maybe: str?) -> str => maybe[0]
+const fn maybe_octet(maybe: bytes?) -> i64 => getitem_(maybe, 0)
+const fn parsed(text: str) -> result<str, error> {
+    if text == "" { return err(error(message: "empty")) }
+    return ok(text)
+}
+const fn parsed_first(text: str) -> str => parsed(text)[0]
+const fn failing(text: str, i: i64) -> i64 => convert<i64>(at(text, i))
+const fn of_line(line: Line) -> str => line.text[line.data[0] - 80]
+const fn kept_of(texts: list<str>, by_name: dict<str, str>) -> str {
+    let one = texts[0][-1]
+    var sum = one
+    sum += by_name["a"][1]
+    return sum
+}
+
+fn letter(word: str, i: i64) -> str => word[i]
+fn fixed(word: str) -> str => word[-1]
+fn code(data: bytes, i: i64) -> i64 => data[i]
+fn of_a_constant(i: i64) -> str => "abc"[i]
+fn of_a_named(i: i64) -> str => NAME[i]
+fn of_a_field(line: Line) -> str => line.text[-1]
+fn of_an_entry(words: dict<str, str>) -> str => words["a"][0]
+fn configured(i: i64, const word: str) -> str => word[i]
+fn nested(word: str, i: i64) -> str => word[i][0] + word[-1]
+fn by_name(word: str) -> str => getitem_(word, 1)
+
+fn in_a_hook(word: str, data: bytes) -> str {
+    state seen: str = "seen"
+    when {
+        let now = word[-1] + seen[0]
+        seen = word
+        return now + word[data[0] - 80]
+    }
+}
+fn of_children(words: dict<str, str>, rows: list<str>, line: Line) -> str {
+    when all_valid(words) && all_valid(rows) && all_valid(line) {
+        return words["a"][0] + rows[0][-1] + line.text[1]
+    }
+}
+fn of_out(word: str) -> str {
+    inject out
+    when {
+        if valid(out) { return word + out[0] }
+        return word
+    }
+}
+
+fn kept(price: f64) -> rolling_window<f64, 3, 2> {
+    when { return price }
+}
+fn lasting(price: f64) -> rolling_window<f64, 2s, 0s> {
+    when { return price }
+}
+fn newest(price: f64) -> f64 => kept(price)[-1]
+fn oldest(price: f64) -> f64 => kept(price)[0]
+fn held(price: f64, i: i64) -> f64 {
+    let window = kept(price)
+    return window[i]
+}
+fn newest_at(price: f64, i: i64) -> f64 => kept(price)[i]
+fn passing(price: f64) -> f64 => lasting(price)[-1]
+
+test elements {
+    assert "né"[-1] == "é"
+    assert convert<bytes>("PING")[0] == 80
+    assert raises("value.index_out_of_range") { let lost = ""[-1] }
+    assert first("né") == "n"
+    assert last("né") == "é"
+    assert last_octet(convert<bytes>("PING")) == 71
+    assert raises("value.index_out_of_range") { let lost = last("") }
+    assert raises("value.index_out_of_range") { let lost = "abc"[3] }
+    assert raises("value.index_out_of_range") { let lost = at("abc", -4) }
+    assert raises("value.index_out_of_range") { let lost = octet(convert<bytes>(""), 0) }
+    assert raises("value.index_out_of_range") { let lost = octet(convert<bytes>("a"), -2) }
+    assert LAST == "é" && OCTET == 71
+    assert [at("aé€😀", 0), at("aé€😀", 1), at("aé€😀", 2), at("aé€😀", 3)] == ["a", "é", "€", "😀"]
+    assert [at("aé€😀", -4), at("aé€😀", -3), at("aé€😀", -2), at("aé€😀", -1)] == ["a", "é", "€", "😀"]
+    assert octet(convert<bytes>("é"), 0) == 195 && octet(convert<bytes>("é"), 1) == 169
+    assert of_line(Line(text: "xy", data: convert<bytes>("Q"))) == "y"
+    assert kept_of(["ab"], {"a": "né"}) == "bé"
+}
+
+test through_a_nullable {
+    assert maybe_first("ab") == "a"
+    assert maybe_octet(convert<bytes>("a")) == 97
+    assert raises("value.null") { let lost = maybe_first(null) }
+    assert raises("value.null") { let lost = maybe_octet(null) }
+    assert parsed_first("ab") == "a"
+    assert failing("a7", 1) == 7
+}
+
+test connections {
+    assert eval letter(word: ["ab", "cb", _], i: [-1, _, 0]) == ["b", "b", "c"]
+    assert eval letter(word: ["ab", _, _], i: [-1, 1, 1]) == ["b", "b", "b"]
+    assert eval fixed(["né", "é", _]) == ["é", "é", _]
+    assert eval code(data: [convert<bytes>("PING"), _], i: [0, -1]) == [80, 71]
+    assert eval of_a_constant([0, -1]) == ["a", "c"]
+    assert eval of_a_named([0, -1]) == ["n", "é"]
+    assert eval of_a_field([Line(text: "xy", data: convert<bytes>(""))]) == ["y"]
+    assert eval of_an_entry([{"a": "xy"}, {"a": "zy"}]) == ["x", "z"]
+    assert eval configured(i: [0, 1], word: "ab") == ["a", "b"]
+    assert eval nested(word: ["ab"], i: [0]) == ["ab"]
+    assert eval by_name(["né"]) == ["é"]
+}
+
+test hooks {
+    assert eval in_a_hook(word: ["ab", "cd"], data: [convert<bytes>("P"), _]) == ["bsa", "dac"]
+    assert eval of_children(words: [{"a": "xy"}], rows: [["pq"]], line: [Line(text: "né", data: convert<bytes>(""))]) == ["xqé"]
+    assert eval of_out(["ab", "cd"]) == ["ab", "cda"]
+}
+
+test windows {
+    assert eval newest(price: [1.0, 2.0, 2.0]) == [_, 2.0, 2.0]
+    assert eval oldest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 1.0, 1.0, 2.0]
+    assert eval held(price: [1.0, 2.0, _], i: [0, _, -1]) == [_, 1.0, 2.0]
+    # TYPE-11: a value that leaves the window is a tick of it. The last to leave, at 3s1us, leaves it empty: its
+    # minimum, 0s, is met, and an empty window has no element to give.
+    assert eval passing(price: [0s: 1.0, 1s: 2.0, 9s: 3.0]) == [0s: 1.0, 1s: 2.0, 2s1us: 2.0, 9s: 3.0]
+}
+
+test a_read_outside_fails_its_node {
+    assert raises("value.index_out_of_range") { let lost = eval letter(word: ["ab"], i: [2]) }
+    assert raises("value.index_out_of_range") { let lost = eval code(data: [convert<bytes>("")], i: [0]) }
+    assert raises("value.index_out_of_range") { let lost = eval newest_at(price: [1.0, 2.0], i: [5]) }
+}

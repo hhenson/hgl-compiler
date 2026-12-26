@@ -12,7 +12,8 @@
 //! parameter, and a `ref` result is a connection of T to whoever reads
 //! it", so either is held to its type as any connection is.
 
-use crate::types::Type;
+use crate::hir::TypePackArgument;
+use crate::types::{Argument, Type};
 
 /// True when a connection of `given` is taken by a temporal place of
 /// `expected` because it is a `signal`, or because a `?` that marks an
@@ -63,4 +64,16 @@ impl Type {
 /// decides no field's type parameter (TYPE-5, EXPR-8, EXPR-9).
 pub(crate) fn is_signal(ty: &Type) -> bool {
     matches!(ty.omission_removed(), Type::Signal)
+}
+
+/// True when an instance with these generic arguments and type packs binds
+/// a type parameter, or an entry of a pack, to `signal` or `signal?`
+/// (GEN-7 I11, GEN-10).
+pub(crate) fn binds_signal(generics: &[Argument], type_packs: &[TypePackArgument]) -> bool {
+    generics
+        .iter()
+        .any(|argument| matches!(argument, Argument::Type(ty) if is_signal(ty)))
+        || type_packs
+            .iter()
+            .any(|pack| pack.types.iter().any(is_signal))
 }

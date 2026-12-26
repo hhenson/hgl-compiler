@@ -30,6 +30,8 @@ use hgl_diagnostics::Location;
 use crate::calls::{keyed_map_call, ordered_list_reduction};
 use crate::graphs::{argument_arms, may_return, nested_return, returning_temporal_if};
 
+use super::unmade::{Unmade, Use};
+
 /// A declaration: its module and its place there.
 pub type Id = (usize, usize);
 
@@ -417,8 +419,12 @@ pub struct Sites {
     /// instance, as the compiler does not work the constant out. A run
     /// that reaches one is not admitted.
     pub unread: Vec<Location>,
-    /// True where one of [`Sites::unread`] stands in it at any depth.
-    pub(super) reaches_unread: bool,
+    /// Its calls of a graph that has no instance and may call a service. A
+    /// run that reaches one is not admitted.
+    pub unmade: Vec<Unmade>,
+    /// True where one of [`Sites::unread`] or [`Sites::unmade`] stands in it
+    /// at any depth.
+    pub(super) reaches_unknown: bool,
     /// The channel calls of an adaptor's body.
     pub channels: Vec<ChannelCall>,
     /// The members an adaptor's body reads.
@@ -430,7 +436,13 @@ pub struct Sites {
 impl Sites {
     /// True where no call of an interface stands in it at any depth.
     pub(super) fn reaches_nothing(&self) -> bool {
-        self.reaches.is_empty() && !self.reaches_unread
+        self.reaches.is_empty() && !self.reaches_unknown
+    }
+
+    /// True where a call written in it may name an instance that is not
+    /// known.
+    fn calls_unknown(&self) -> bool {
+        !self.unread.is_empty() || !self.unmade.is_empty()
     }
 
     /// True where an adaptor's body reads `member` of `interface`.
@@ -470,7 +482,7 @@ pub(super) struct Bodies<'a> {
 
 impl<'a> Bodies<'a> {
     /// The body that a call of `callee` composes. `None` where it is no
-    /// graph, or the target's limits declined its instance (FN-17).
+    /// graph, or has no instance ([`Bodies::unmade`]).
     pub(super) fn called(self, callee: &Callee, arguments: &[Argument]) -> Option<BodyId> {
         let (module, declaration) = callee.declaration()?;
         let unit = &self.program.modules[module];
@@ -562,7 +574,7 @@ impl<'a> Bodies<'a> {
         let mut sites = walk.sites;
         reach(&mut sites, |body| {
             let sites = bodies.get(&body)?;
-            Some((sites.reaches.clone(), sites.reaches_unread))
+            Some((sites.reaches.clone(), sites.reaches_unknown))
         });
         sites
     }
@@ -570,21 +582,21 @@ impl<'a> Bodies<'a> {
 
 /// Adds to `sites` what it reaches itself and through the graphs it
 /// composes, each as `of` has it so far: its [`Sites::reaches`] and its
-/// [`Sites::reaches_unread`]. True where that is news.
+/// [`Sites::reaches_unknown`]. True where that is news.
 fn reach(sites: &mut Sites, of: impl Fn(BodyId) -> Option<(BTreeSet<usize>, bool)>) -> bool {
     let mut added: Vec<(Option<usize>, BTreeSet<usize>)> = Vec::new();
     for client in &sites.clients {
         added.push((client.child, BTreeSet::from([client.instance])));
     }
-    let mut unread = !sites.unread.is_empty();
+    let mut unknown = sites.calls_unknown();
     for call in &sites.calls {
         if let Some((reached, below)) = of(call.body) {
             added.push((call.child, reached));
-            unread |= below;
+            unknown |= below;
         }
     }
-    let mut news = unread && !sites.reaches_unread;
-    sites.reaches_unread |= unread;
+    let mut news = unknown && !sites.reaches_unknown;
+    sites.reaches_unknown |= unknown;
     for (mut child, reached) in added {
         while let Some(index) = child {
             sites.children[index].reaches.extend(&reached);
@@ -615,7 +627,7 @@ fn settle(bodies: &mut BTreeMap<BodyId, Sites>, settled: &BTreeMap<BodyId, Sites
                     .is_some_and(|sites| !sites.reaches_nothing())
             };
             !sites.clients.is_empty()
-                || !sites.unread.is_empty()
+                || sites.calls_unknown()
                 || sites.calls.iter().any(|call| reaches(&call.body))
         })
         .map(|(&body, _)| body)
@@ -625,13 +637,13 @@ fn settle(bodies: &mut BTreeMap<BodyId, Sites>, settled: &BTreeMap<BodyId, Sites
         let Some(mut sites) = bodies.remove(&body) else {
             continue;
         };
-        let own = (sites.reaches.clone(), sites.reaches_unread);
+        let own = (sites.reaches.clone(), sites.reaches_unknown);
         let news = reach(&mut sites, |called| {
             if called == body {
                 return Some(own.clone());
             }
             let known = bodies.get(&called).or_else(|| settled.get(&called));
-            known.map(|sites| (sites.reaches.clone(), sites.reaches_unread))
+            known.map(|sites| (sites.reaches.clone(), sites.reaches_unknown))
         });
         bodies.insert(body, sites);
         if news {
@@ -652,6 +664,9 @@ struct Walk<'a, 't> {
     /// The outermost child, of the statement being walked, that may
     /// return: what follows the statement is composed in it.
     returning: Option<usize>,
+    /// Of a function given to a graph that has no instance, the call of that
+    /// graph.
+    given_to: Option<Unmade>,
 }
 
 impl<'a, 't> Walk<'a, 't> {
@@ -663,6 +678,7 @@ impl<'a, 't> Walk<'a, 't> {
             child: None,
             counted: false,
             returning: None,
+            given_to: None,
         }
     }
 
@@ -873,7 +889,7 @@ impl<'a, 't> Walk<'a, 't> {
     /// Reads the call `value` itself, its arguments read before it.
     fn call(&mut self, value: &Expr, callee: &Callee, arguments: &[Argument]) {
         let program = self.bodies.program;
-        if self.composes(callee, arguments, value.at) {
+        if self.composes(callee, Use::Call(arguments), value.at) {
             return;
         }
         // No body of HGL makes the calls of a native `map` or `reduce`:
@@ -895,19 +911,29 @@ impl<'a, 't> Walk<'a, 't> {
                 }
                 _ => ChildKind::Map,
             };
+            let unmade = self
+                .bodies
+                .unmade(callee, Use::Call(arguments), value.at)
+                .or(self.given_to);
+            let around = std::mem::replace(&mut self.given_to, unmade);
             for argument in arguments {
                 if let ExprKind::StaticCallable(given) = &argument.value.kind {
                     self.in_child(kind, argument.value.at, |walk| {
-                        walk.composes(given, &[], argument.value.at);
+                        walk.composes(given, Use::Given, argument.value.at);
                     });
                 }
             }
+            self.given_to = around;
         }
     }
 
-    /// Records what a call of `callee` at `at` composes: a client, a
+    /// Records what `callee`, called or given at `at`, composes: a client, a
     /// channel call, or a graph. False where that is nothing.
-    fn composes(&mut self, callee: &Callee, arguments: &[Argument], at: Location) -> bool {
+    fn composes(&mut self, callee: &Callee, used: Use<'_>, at: Location) -> bool {
+        let arguments = match used {
+            Use::Call(arguments) => arguments,
+            Use::Given => &[],
+        };
         if let Callee::Anonymous(function) = callee {
             // Its `return` is its own, and leaves nothing of what follows.
             let around = self.returning.take();
@@ -919,6 +945,13 @@ impl<'a, 't> Walk<'a, 't> {
             return true;
         }
         let Some(body) = self.bodies.called(callee, arguments) else {
+            let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
+            if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
+                && !self.sites.unmade.contains(&unmade)
+                && self.bodies.may_call_a_service(declaration)
+            {
+                self.sites.unmade.push(unmade);
+            }
             return false;
         };
         let call = GraphCall {

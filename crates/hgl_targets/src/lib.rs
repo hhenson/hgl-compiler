@@ -4,6 +4,7 @@
 use clap::ValueEnum;
 use hgl_driver::target::TargetDriver;
 use hgl_hgraph_driver::Hgraph;
+use hgl_rust_driver::HglRust;
 
 /// The compiler version displayed with the default target's SDK pin.
 pub const COMPILER_VERSION: &str = hgl_hgraph_driver::COMPILER_VERSION_WITH_SDK;
@@ -16,6 +17,11 @@ pub enum Target {
     /// the bundle provides or `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
     #[default]
     Hgraph,
+    /// Rust against the engine that the compiler carries, built with Cargo.
+    /// It is accepted and not named to a user, as it writes no program yet
+    /// (hgl-compiler#2929).
+    #[value(hide = true)]
+    HglRust,
 }
 
 impl Target {
@@ -23,6 +29,26 @@ impl Target {
     pub fn driver(self) -> &'static dyn TargetDriver {
         match self {
             Self::Hgraph => &Hgraph,
+            Self::HglRust => &HglRust,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `hgl check` applies the default target's limits, so a program it accepts
+    /// is accepted by `hgl test` on each target only if all have the same.
+    #[test]
+    fn every_target_has_the_same_limits() {
+        for target in Target::value_variants() {
+            let (driver, default) = (target.driver(), Target::default().driver());
+            let (limits, expected) = (driver.callable_limits(), default.callable_limits());
+            assert_eq!(limits.size, expected.size);
+            assert_eq!(limits.depth, expected.depth);
+            assert_eq!(limits.growth, expected.growth);
+            assert_eq!(driver.returning_passes(), default.returning_passes());
         }
     }
 }

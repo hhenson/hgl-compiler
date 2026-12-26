@@ -1,7 +1,8 @@
 //! Writes constructors, field and delta properties, and access to their places.
 
 use hgl_analyser::hir::{Argument, Expr, ExprKind, Value};
-use hgl_analyser::{Detail, NamedKind, Type};
+use hgl_analyser::{Detail, NamedKind, Program, Scalar, Type};
+use hgl_diagnostics::Location;
 use hgl_lower::calls::{DefaultValue, applied_field_default, field_default};
 use hgl_lower::types::inherited;
 
@@ -14,7 +15,25 @@ use crate::emit::statements::Scope;
 use crate::runtime;
 
 use super::collection_of;
-use super::layouts::property_type;
+use super::layouts::{REMOVED_FIELDS, property_type};
+
+/// Unwraps outer `atomic<...>` layers: as a value, a struct field of
+/// `atomic<T>` has the same C++ type as `T` (TYPE-9).
+fn value_type(ty: &Type) -> &Type {
+    match ty {
+        Type::Atomic(inner) => value_type(inner),
+        other => other,
+    }
+}
+
+/// Returns the payload HGL type `P` when `field_type` is represented in C++
+/// as `::hglrt::recursive<P>` (TYPE-6).
+fn recursive_payload<'a>(program: &Program, field_type: &'a Type) -> Option<&'a Type> {
+    let Type::Nullable(payload) = value_type(field_type) else {
+        return None;
+    };
+    super::indirect_payload(program, payload).then_some(payload.as_ref())
+}
 
 /// One value a constructor of a struct or a delta is given, in the
 /// order HGL evaluates it (TYPE-5, EXPR-2).
@@ -75,9 +94,24 @@ impl Emitter<'_> {
             if !self.check_any_conversion(&field_types[slot], &argument.value) {
                 return "0".to_string();
             }
-            let Some(written) = self.given(scope, slot, &argument.value) else {
+            let Some(mut written) = self.given(scope, slot, &argument.value) else {
                 return "0".to_string();
             };
+            let is_null = matches!(argument.value.kind, ExprKind::Literal(Value::Null));
+            let Some((text, wrapped_ty)) = self.adapt_recursive_field(
+                &field_types[slot],
+                &argument.value.ty,
+                is_null,
+                argument.value.at,
+                written.text,
+            ) else {
+                return "0".to_string();
+            };
+            written.text = text;
+            if let Some(ty) = wrapped_ty {
+                written.ty = ty;
+                written.refers = false;
+            }
             given.push(written);
         }
         // Each field left out, in the order of the fields: its default, or
@@ -177,7 +211,79 @@ impl Emitter<'_> {
         if matches!(value.kind, ExprKind::Literal(Value::Null)) {
             return Some("::std::nullopt".to_string());
         }
-        self.write_default(value)
+        let written = self.write_default(value)?;
+        let (written, _) =
+            self.adapt_recursive_field(field_type, &value.ty, false, value.at, written)?;
+        Some(written)
+    }
+
+    /// Adapts a C++ expression `text` of HGL type `arg_ty` for a struct field
+    /// of HGL type `field_type`.
+    ///
+    /// TYPE-6, TYPE-4, TYPE-3: a nullable field whose payload holds itself is
+    /// written as `::hglrt::recursive<P>`. Constructing it explicitly:
+    /// - keeps a one-field self-holding aggregate (`Link{Link{...}}` or
+    ///   `Link{inner}`) from invoking C++'s copy/move constructor instead of
+    ///   aggregate-initialising its field (#2974);
+    /// - avoids chained implicit C++ user-defined conversions when a concrete
+    ///   or sub-abstract struct `S` is given for a self-holding abstract
+    ///   parent field `P?` (`S -> P -> recursive<P>`, #3013);
+    /// - converts a nullable subtype `S?` (`recursive<S>` or `std::optional<S>`)
+    ///   to `recursive<P>`, evaluating `text` once (EXPR-2).
+    ///
+    /// Returns `(text, Some(cpp_ty))` when wrapped so [`Emitter::made_in_order`]
+    /// holds the temporary by value as `cpp_ty`.
+    fn adapt_recursive_field(
+        &mut self,
+        field_type: &Type,
+        arg_ty: &Type,
+        is_null_literal: bool,
+        at: Location,
+        text: String,
+    ) -> Option<(String, Option<String>)> {
+        let Some(payload_ty) = recursive_payload(self.program, field_type) else {
+            return Some((text, None));
+        };
+        // `null` is `::std::nullopt`, which calls `recursive(std::nullopt_t)`
+        // directly and cannot be mistaken for the struct's own type.
+        if is_null_literal {
+            return Some((text, None));
+        }
+        let arg_value_ty = value_type(arg_ty);
+        if *arg_value_ty == Type::Unknown {
+            return Some((text, None));
+        }
+        let field_cpp = self.written_type(field_type, at)?;
+        match arg_value_ty {
+            // Already `::hglrt::recursive<P>`: needs neither widening nor
+            // disambiguation from the struct's copy constructor.
+            Type::Nullable(arg_payload) if **arg_payload == *payload_ty => Some((text, None)),
+            // Nullable subtype `S?` (`recursive<S>` or `std::optional<S>`):
+            // convert through `P` when present, keeping null as `::std::nullopt`
+            // and evaluating `text` once (EXPR-2).
+            Type::Nullable(_) => {
+                let payload_cpp = self.written_type(payload_ty, at)?;
+                let wrapped = format!(
+                    "[](const auto& value_) -> {field_cpp} {{ return value_.has_value() ? {field_cpp}{{{payload_cpp}(*value_)}} : {field_cpp}{{::std::nullopt}}; }}({text})"
+                );
+                Some((wrapped, Some(field_cpp)))
+            }
+            // Exact payload `P`: construct `::hglrt::recursive<P>{text}`
+            // explicitly so a one-field struct cannot call its copy constructor.
+            other if *other == *payload_ty => {
+                Some((format!("{field_cpp}{{{text}}}"), Some(field_cpp)))
+            }
+            // Subtype `S` of abstract `P`: widen explicitly to `P` then wrap
+            // in `::hglrt::recursive<P>{P(text)}` so C++ needs no chained
+            // user-defined conversions.
+            _ => {
+                let payload_cpp = self.written_type(payload_ty, at)?;
+                Some((
+                    format!("{field_cpp}{{{payload_cpp}({text})}}"),
+                    Some(field_cpp),
+                ))
+            }
+        }
     }
 
     /// A value of the C++ type `ty`, made by `made` (the type itself for
@@ -229,7 +335,7 @@ impl Emitter<'_> {
     /// `added` and `removed`, a dictionary's `updated` and `removed`, a
     /// list's `updated`, `removed` and `size_modified`, a nullable's
     /// `value`, which is the optional itself, and a struct's of the
-    /// field's name.
+    /// field's name, and after its fields' `removed` (TYPE-16i).
     pub(in crate::emit) fn field(
         &mut self,
         scope: &mut Scope,
@@ -272,7 +378,7 @@ impl Emitter<'_> {
                         ..
                     } => match hgl_lower::types::field_of(program, of, member) {
                         Some(field) => Some(identifier(&field.name)),
-                        None => return self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
+                        None => Some(REMOVED_FIELDS.to_string()),
                     },
                     _ => None,
                 };
@@ -280,12 +386,14 @@ impl Emitter<'_> {
                 match (&**of, member) {
                     (Type::Set(_), 0) => format!("({written}).added"),
                     (Type::Set(_) | Type::Dict { .. }, 1) => format!("({written}).removed"),
-                    (Type::Dict { .. }, 0) => format!("({written}).updated"),
+                    (Type::Dict { .. } | Type::Tuple(_), 0) => format!("({written}).updated"),
                     // A list's delta keeps its changes in order of their
                     // positions; HGL's `updated` and `removed` are a
                     // dictionary and a set, made where they are read.
                     (Type::List { .. }, 0) => format!("::{ns}::updated_of({written})"),
-                    (Type::List { .. }, 1) => format!("::{ns}::removed_of({written})"),
+                    (Type::List { .. } | Type::Tuple(_), 1) => {
+                        format!("::{ns}::removed_of({written})")
+                    }
                     (Type::List { .. }, 2) => format!("({written}).size_modified"),
                     // "the property `value`, a `delta<V>?`" (or a `W?` for
                     // `atomic<W?>`): the optional the delta holds.
@@ -298,6 +406,11 @@ impl Emitter<'_> {
                         None => self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
                     },
                 }
+            }
+            // TYPE-24: `is_contiguous`, the one member of a `bytes`.
+            Type::Scalar(Scalar::Bytes) => {
+                let base = self.expression(scope, base);
+                super::contiguous(&base)
             }
             _ => self.missing_reason(value.at, &reasons::VALUE_PROPERTY),
         }
@@ -380,6 +493,23 @@ impl Emitter<'_> {
                     vec![updated_ty, removed_ty, Type::Nullable(position)],
                 )
             }
+            Type::Tuple(positions) => {
+                let updated_ty = Type::updated_positions(positions);
+                let removed_ty = Type::Set(Box::new(Type::Scalar(hgl_analyser::Scalar::I64)));
+                let (Some(updated), Some(removed)) = (
+                    self.written_type(&updated_ty, value.at),
+                    self.written_type(&removed_ty, value.at),
+                ) else {
+                    return "0".to_string();
+                };
+                (
+                    vec![
+                        (updated.clone(), format!("{updated}{{}}")),
+                        (removed.clone(), format!("{removed}{{}}")),
+                    ],
+                    vec![updated_ty, removed_ty],
+                )
+            }
             Type::Nullable(inner) => (
                 vec![(ty.clone(), String::new())],
                 vec![property_type(inner)],
@@ -404,6 +534,12 @@ impl Emitter<'_> {
                     properties.push((property, "::std::nullopt".to_string()));
                     types.push(prop_ty);
                 }
+                let names = Type::Set(Box::new(Type::Scalar(hgl_analyser::Scalar::Str)));
+                let Some(removed) = self.written_type(&names, value.at) else {
+                    return "0".to_string();
+                };
+                properties.push((removed, "{}".to_string()));
+                types.push(names);
                 (properties, types)
             }
             _ => return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION),
@@ -506,11 +642,16 @@ impl Emitter<'_> {
                 // it: an atomic element's (TYPE-16).
                 let (Some(list), Some(member)) = (
                     self.written_type(of, value.at),
-                    super::member_delta(program, element, None),
+                    super::member_delta(program, element, None, &mut super::Keeps::default()),
                 ) else {
                     return "0".to_string();
                 };
                 let made = format!("::{}::list_delta_of<{list}{member}>", runtime::NAMESPACE);
+                let slots = empty.len();
+                self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
+            }
+            Type::Tuple(_) => {
+                let made = format!("::{}::tuple_delta_of<{ty}>", runtime::NAMESPACE);
                 let slots = empty.len();
                 self.made_in_order(scope, (&ty, &made), slots, given, ("(", ")"))
             }

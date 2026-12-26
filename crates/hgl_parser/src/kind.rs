@@ -337,7 +337,7 @@ define_syntax_kinds! {
         FunctionReference,
         /// `delta<list<f64>>(added: values)`
         DeltaConstructor,
-        /// `str(value)`, `bytes(value)` or `any(value)`
+        /// `error(message: text)` (ERR-4)
         TypeCall,
         /// `type(expression)`: its statically known type (TYPE-18).
         TypeOfExpr,
@@ -359,12 +359,17 @@ define_syntax_kinds! {
         CallExpr,
         /// `items[0]`
         IndexExpr,
+        /// `items[a:b:c]`: what is sliced, then a begin, an end and a step
+        /// about the colons, each of which may be left out (EXPR-35)
+        SliceExpr,
         /// `quote.bid`
         MemberExpr,
         /// `-a` or `!a`
         UnaryExpr,
         /// `a + b`: left operand, operator, any configuration, right operand
         BinaryExpr,
+        /// `x is Round`: left operand, `is`, a type (EXPR-34)
+        IsExpr,
         /// `{zero: .error}` directly after an operator, and a run's
         /// configuration, `{length: 4s}` after `eval` or `run` and after
         /// `run_config` in an `inject` (RUN-6)

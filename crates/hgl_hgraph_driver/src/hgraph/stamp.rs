@@ -6,11 +6,12 @@ use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path};
 
+use hgl_driver::cases::{Action, TestCase};
 use hgl_runner::CaseKind;
 use serde::{Deserialize, Serialize};
 
 use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
-use super::plan::{Action, Program, TestCase};
+use super::plan::Program;
 use super::providers::{Files, Root};
 use crate::LimitArgs;
 use crate::replace::Replacements;
@@ -63,8 +64,15 @@ pub(super) struct PreviousBuild {
 impl PreviousBuild {
     /// Finds the current stamp, or the previous one after a failed build.
     pub(super) fn read(workspace: &Workspace) -> Option<Self> {
-        let earlier = Stamp::read(workspace, PREVIOUS);
-        if let Some(stamp) = Stamp::read(workspace, FILE) {
+        Self::read_dir(&workspace.directory)
+    }
+
+    /// Reads the stamps of `directory` directly, without holding its lock
+    /// handle (used by `providers` when walking a workspace reached through a
+    /// symlink).
+    pub(super) fn read_dir(directory: &Path) -> Option<Self> {
+        let earlier = Stamp::read_dir(directory, PREVIOUS);
+        if let Some(stamp) = Stamp::read_dir(directory, FILE) {
             return Some(Self {
                 stamp,
                 earlier,
@@ -204,7 +212,11 @@ impl Artifact {
 
 impl Stamp {
     fn read(workspace: &Workspace, name: &str) -> Option<Self> {
-        let path = workspace.directory.join(name);
+        Self::read_dir(&workspace.directory, name)
+    }
+
+    fn read_dir(directory: &Path, name: &str) -> Option<Self> {
+        let path = directory.join(name);
         if !fs::symlink_metadata(&path).ok()?.is_file() {
             return None;
         }

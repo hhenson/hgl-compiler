@@ -233,13 +233,12 @@ test a_float_seed_does_not_override_integer_items_with_an_option {
     let observed = n2([1, 2], 0.5)
 }
 
-# This fully concrete call lexically inside a generic body is outside
-# the generic-dependent literal change. Its existing request is retained.
-test a_concrete_call_in_a_generic_body_keeps_its_rejection {
-    const fn stays<V>(unused: V) {
-        # expect-error(operator, "operator.no_candidate")
-        let picked = n2([1.5, 2.0], 1)
-    }
+# GEN-6: a fully concrete call inside a generic body reads its literals as
+# one outside does.
+const fn stays<V>(unused: V) -> f64 => n2([1.5, 2.0], 1)
+test a_concrete_call_in_a_generic_body_reads_its_literals_alike {
+    assert stays(true) == 1.5
+    assert stays(3) == 1.5
 }
 
 # GEN-2, GEN-5: keep the typed input's result request beside each flag

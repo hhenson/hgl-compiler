@@ -3,14 +3,14 @@
 use super::modes::Modes;
 use crate::body::TokenSite;
 use crate::values::SourceUse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Location};
 
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::candidates::Given;
 use super::inference::pack_bounds;
-use super::slots::{Assigned, Slot, Takes};
+use super::slots::{Assigned, Slot, Takes, must_be_given};
 use super::unification::type_pack;
 use super::{Candidate, Typer};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
@@ -288,16 +288,24 @@ pub(super) fn reflected_bounds(
     generic: &GenericParameter,
 ) -> (u64, Option<u64>) {
     let (minimum, maximum) = reflects.bounds;
+    let (lower, upper) = declared_bounds(generic);
+    (minimum.max(lower), maximum.into_iter().chain(upper).min())
+}
+
+/// The bounds a generic pack is declared with (GEN-10c).
+fn declared_bounds(generic: &GenericParameter) -> (u64, Option<u64>) {
     match generic.kind {
-        crate::GenericKind::Pack {
-            minimum: lower,
-            maximum: upper,
-        } => (minimum.max(lower), maximum.into_iter().chain(upper).min()),
-        _ => reflects.bounds,
+        crate::GenericKind::Pack { minimum, maximum } => (minimum, maximum),
+        _ => (0, None),
     }
 }
 
-impl Typer<'_> {
+/// Whether a pack within `bounds` can hold `count` entries (GEN-10c).
+fn admits((low, high): (u64, Option<u64>), count: u64) -> bool {
+    count >= low && high.is_none_or(|high| count <= high)
+}
+
+impl<'a> Typer<'a> {
     /// Read callback identity and dependent keys before fitting arguments
     /// whose written types themselves use a pack member (GEN-17). The
     /// flag is true when the arguments of a pack declared for the
@@ -330,6 +338,8 @@ impl Typer<'_> {
         let evidence = dependent
             .map(|_| CallbackEvidence::from_callables(program, [(callable, map, defaulted)]));
         let mut packs = Vec::new();
+        // The packs whose own declared bound a callback has reported.
+        let mut bound_reported = HashSet::new();
         let mut rejected = false;
         for (index, parameter) in signature.parameters.iter().enumerate() {
             let Type::Function(template) = &parameter.ty else {
@@ -445,17 +455,28 @@ impl Typer<'_> {
                 match bind(program, &template, &callback, &arguments, &excluded) {
                     Ok(bound) => {
                         reflected = bound.reflected;
+                        let mut captured = bound.captured;
+                        let own_named = bound.own_named;
+                        // FN-8d, ERR-9: an exclusion that read as unknown
+                        // leaves the keys unknown, and so what they reach.
+                        rejected |= !unknown
+                            && !self.read_plain_functions(
+                                &callback,
+                                &supplied,
+                                &mut captured,
+                                assigned,
+                                values,
+                            );
                         if let Some(slot) =
                             type_pack(&signature.parameters[slot], &signature.generics)
                         {
-                            packs.push(TypePackArgument::keyed(slot, bound.captured.clone()));
+                            packs.push(TypePackArgument::keyed(slot, captured.clone()));
                         }
-                        for ((offset, _), (key, _)) in supplied.iter().zip(bound.captured) {
+                        for ((offset, _), (key, _)) in supplied.iter().zip(captured) {
                             if let Some((_, recorded)) = &mut assigned[*offset].pack {
                                 *recorded = key;
                             }
                         }
-                        let own_named = bound.own_named;
                         specialize_named_pack(&mut callback, own_named);
                     }
                     Err(Fault::Deferred) => {}
@@ -489,7 +510,8 @@ impl Typer<'_> {
                     .iter()
                     .position(|generic| generic.at == reflects.at)
             {
-                let bounds = reflected_bounds(reflects, &signature.generics[slot]);
+                let generic = &signature.generics[slot];
+                let bounds = reflected_bounds(reflects, generic);
                 let mut reflected = reflected_argument(slot, &template, &callback, reflected);
                 if let Type::Function(actual) = &callback.ty {
                     reflected.forwarded_from = actual.named_pack.as_ref().map(|pack| pack.at);
@@ -501,15 +523,27 @@ impl Typer<'_> {
                 // and reflects nothing; its read reported the failure (#1762).
                 let read = !matches!(callback.ty, Type::Unknown);
                 if reflected.forwarded_from.is_none() && !unknown && read {
+                    let count = reflected.types.len() as u64;
                     let counted = self.results.diagnostics.len();
+                    // GEN-10, ERR-9: the pack's own bound is one fact,
+                    // reported at the first callback that breaks it; the
+                    // bound a function type writes is that callback's.
+                    let held = if bound_reported.contains(&slot) {
+                        reflects.bounds
+                    } else {
+                        bounds
+                    };
                     self.check_pack_count(
                         list,
                         &reflects.name,
-                        bounds,
+                        held,
                         &vec![callback.at; reflected.types.len()],
                     );
                     let reported = self.results.diagnostics.len();
-                    defer &= reported == counted;
+                    if reported != counted && !admits(declared_bounds(generic), count) {
+                        bound_reported.insert(slot);
+                    }
+                    defer &= admits(bounds, count);
                     owned.extend(counted..reported);
                 }
                 packs.push(reflected);
@@ -528,6 +562,88 @@ impl Typer<'_> {
         }
         packs.sort_by_key(|pack| pack.parameter);
         (packs, rejected, (deferred, owned))
+    }
+
+    /// The names of the parameters that a call giving on a pack leaves with
+    /// nothing whatever the pack holds. FN-18: once the parentheses give the
+    /// function, all that follows, the pack's entries among them, is the
+    /// function's own, so what must be given and is not by then never is.
+    /// None where the call does not write the function: the pack may hold it.
+    pub(super) fn unreached_parameters(
+        &self,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+    ) -> Vec<&'a str> {
+        let program = self.env.program;
+        let unit = &program.modules[module];
+        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
+            return Vec::new();
+        };
+        let Some((_, Some(function))) = pack_and_callback(unit, signature) else {
+            return Vec::new();
+        };
+        let parameters = &signature.parameters;
+        let mut filled = vec![false; parameters.len()];
+        for (brace, written, _) in self.call_entries(list) {
+            let slot = match &written {
+                Some(written) => parameters.iter().position(|parameter| {
+                    parameter.pack.is_none()
+                        && (brace || !parameter.configuration)
+                        && parameter.name == written.text.as_ref()
+                }),
+                None => signature
+                    .positional_parameters()
+                    .map(|(index, _)| index)
+                    .find(|&index| !filled[index]),
+            };
+            let Some(slot) = slot else { continue };
+            filled[slot] = true;
+            if !brace && slot == function {
+                return signature
+                    .positional_parameters()
+                    .filter(|&(index, parameter)| !filled[index] && must_be_given(parameter))
+                    .map(|(_, parameter)| parameter.name.as_str())
+                    .collect();
+            }
+        }
+        Vec::new()
+    }
+
+    /// FN-17e condition 2: as [`Self::read_forwarded_functions`], for the
+    /// call of a plain function. `supplied` are the pack's arguments by
+    /// their written position and `captured` their entries, whose types the
+    /// functions read here complete. False when an entry was rejected.
+    fn read_plain_functions(
+        &mut self,
+        callback: &Expr,
+        supplied: &[(usize, Expr)],
+        captured: &mut [(PackKey, Type)],
+        assigned: &[Assigned],
+        values: &mut [Option<Expr>],
+    ) -> bool {
+        let Type::Function(actual) = &callback.ty else {
+            return true;
+        };
+        let reported = self.results.diagnostics.len();
+        for ((offset, _), (key, ty)) in supplied.iter().zip(captured.iter_mut()) {
+            let entry = &assigned[*offset];
+            if entry.forwarded.is_some() || !self.deferred_function(&entry.value) {
+                continue;
+            }
+            if let Some(value) = self.pack_function(&entry.value, actual, key) {
+                *ty = value.ty.clone();
+                values[*offset] = Some(value);
+            }
+        }
+        if self.results.diagnostics.len() == reported {
+            let entries: Vec<_> = supplied
+                .iter()
+                .zip(captured.iter())
+                .map(|((offset, value), (key, _))| (values[*offset].as_ref().unwrap_or(value), key))
+                .collect();
+            self.forwarded_function_laws_met(callback, &entries);
+        }
+        self.results.diagnostics.len() == reported
     }
 
     /// FN-8 and FN-17: read each function named in a pack declared for a
@@ -577,31 +693,12 @@ impl Typer<'_> {
             let Some(node) = given[index].node.clone() else {
                 continue;
             };
-            let reached = pack.keys.get(entry).and_then(|key| {
-                actual.parameters.iter().find(|input| {
-                    let packed = input.declared().and_then(|parameter| parameter.pack);
-                    match key {
-                        PackKey::Name(name) => {
-                            input.name() == Some(name.as_str()) && packed.is_none()
-                        }
-                        PackKey::Position(_) => packed == Some(Pack::Positional),
-                    }
-                })
-            });
-            let Some(reached) = reached else { continue };
-            if let Type::Function(template) = reached.ty() {
-                let mut value = self.function_argument(&node, template);
-                // FN-17: the function given has the function type's
-                // parameter and result types, so its entry is of that type.
-                if matches!(value.ty, Type::Function(_)) {
-                    value.ty = reached.ty().clone();
-                }
+            let Some(key) = pack.keys.get(entry) else {
+                continue;
+            };
+            if let Some(value) = self.pack_function(&node, &actual, key) {
                 pack.types[entry] = value.ty.clone();
                 given[index].value = value;
-            } else {
-                // FN-17: the parameter it reaches takes no function, and
-                // the entry is read there as a value is.
-                self.read_source(&node, Some(&Type::Unknown));
             }
         }
         if self.results.diagnostics.len() == reported {
@@ -615,6 +712,38 @@ impl Typer<'_> {
             self.forwarded_function_laws_met(&given[callback].value, &entries);
         }
         self.results.diagnostics.len() == reported
+    }
+
+    /// FN-17e condition 2: the function named at `node`, read against the
+    /// parameter of the callback `actual` that its pack key reaches. None
+    /// where that parameter takes no function, which is reported here, or
+    /// where a pack of the callback's own takes the entry by name.
+    fn pack_function(
+        &mut self,
+        node: &SourceUse,
+        actual: &FunctionType,
+        key: &PackKey,
+    ) -> Option<Expr> {
+        let reached = actual.parameters.iter().find(|input| {
+            let packed = input.declared().and_then(|parameter| parameter.pack);
+            match key {
+                PackKey::Name(name) => input.name() == Some(name.as_str()) && packed.is_none(),
+                PackKey::Position(_) => packed == Some(Pack::Positional),
+            }
+        })?;
+        let Type::Function(template) = reached.ty() else {
+            // FN-17: the parameter it reaches takes no function, and
+            // the entry is read there as a value is.
+            self.read_source(node, Some(&Type::Unknown));
+            return None;
+        };
+        let mut value = self.function_argument(node, template);
+        // FN-17: the function given has the function type's
+        // parameter and result types, so its entry is of that type.
+        if matches!(value.ty, Type::Function(_)) {
+            value.ty = reached.ty().clone();
+        }
+        Some(value)
     }
 
     /// GEN-18 condition 2, FN-17e condition 2: the `requires` of the
@@ -947,6 +1076,27 @@ struct Ordinary<'a> {
     required: bool,
     configuration: bool,
     filled: bool,
+}
+
+/// GEN-17a: the first of `inputs`, the types of a declaration's parameters,
+/// whose function type reads the type pack at `pack`: the function given
+/// there names the entries of the pack.
+pub(super) fn names_pack<'t>(
+    mut inputs: impl Iterator<Item = &'t Type>,
+    pack: Location,
+) -> Option<usize> {
+    inputs.position(|ty| reads_names(ty, pack))
+}
+
+/// Whether a function type in `ty` reads the type pack at `pack` (GEN-17).
+pub(super) fn reads_names(ty: &Type, pack: Location) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(part, Type::Function(function)
+                if function.named_pack.as_ref().is_some_and(|named| named.at == pack))
+        },
+        &|_| false,
+    )
 }
 
 /// Reflect the ordinary suffix of an unapplied callback (GEN-17). Its

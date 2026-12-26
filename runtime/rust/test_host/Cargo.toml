@@ -1,0 +1,16 @@
+[package]
+name = "hgl_test_host"
+description = "The host of a generated Rust program's tests: runs those named on its command line and writes what became of each."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# It is carried by `hgl` and built with no network: the engine and nothing
+# else (hgl-compiler#3048). A test of crates/hgl_rust holds it to that.
+[dependencies]
+hgl_engine = { path = ".." }
+
+[lints]
+workspace = true

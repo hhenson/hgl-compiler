@@ -1,0 +1,69 @@
+/** Timers and failures: the programs of hgl-compiler#3026. */
+module bench.timed
+
+use bench.common::{ticks}
+
+/** Set again at each value, so it fires once, 30 s after the last. */
+fn idle(x: i64) -> i64 {
+    inject scheduler
+    when modified(x) { schedule(scheduler, 30s, tag: "idle") }
+    when scheduled() { return 1 }
+}
+export fn idle_after(const n: i64) -> i64 => idle(ticks(n))
+
+/** 1, 2, ... n, one each 10 ms. */
+export fn slow_ticks(const n: i64) -> i64 {
+    state at: i64 = 0
+    while at < n {
+        at += 1
+        yield 10ms: at
+    }
+}
+
+/** An input goes before an alarm of the same cycle. */
+export fn alarmed(x: i64) -> i64 {
+    inject alarm
+    when modified(x) {
+        schedule(alarm, 2us)
+        return x
+    }
+    when scheduled() { return -1 }
+}
+
+/** A wake asked for in `start` is the first evaluation. */
+export fn at_start(x: i64) -> i64 {
+    inject scheduler
+    start { schedule(scheduler, 0s) }
+    when scheduled() { return 5 }
+}
+
+export fn divides(x: i64) -> i64 { when { return 12 // x } }
+
+fn pass(x: i64) -> i64 { when { return x } }
+
+/** Gives its input, but overflows for 0. */
+fn over(x: i64) -> i64 {
+    when {
+        let more = if x == 0 { 9223372036854775807 } else { 0 }
+        return x + 1 + more - 1
+    }
+}
+
+/** For 0 both fail in one cycle: the division has the lower rank. */
+export fn two_failures(x: i64, y: i64) -> i64 => over(pass(pass(x))) + divides(y)
+
+/** `start` fails where `by` is 0. The nodes that started before it are stopped. */
+fn hooked(x: i64, const by: i64) -> i64 {
+    start { write(format("started {}\n", 12 // by), flush: true) }
+    when { return x }
+    stop { write("stopped\n", flush: true) }
+}
+export fn started(x: i64) -> i64 => hooked(hooked(x, 1), 0)
+
+test idle_1000 { eval idle_after(n: 1000) }
+test slow_3 { eval slow_ticks(n: 3) }
+test alarm_and_input { eval alarmed(x: [1, _, 2, _, _, 3]) }
+test wake_at_start { eval at_start(x: [_, 1]) }
+test division_by_zero { assert raises("numeric.division_by_zero") { eval divides(x: [1, 0]) } }
+test failure_of_lower_rank { assert raises("numeric.division_by_zero") { eval two_failures(x: [1, 0], y: [1, 0]) } }
+test failing_start { assert raises("numeric.division_by_zero") { eval started(x: [_, 1]) } }

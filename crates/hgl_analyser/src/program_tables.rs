@@ -13,10 +13,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use hgl_diagnostics::Location;
 
-use crate::body::{BodyStore, OwnerId, Site, TokenSite, Use};
+use crate::body::{BodyStore, OwnerId, Site, TokenSite, Use, walk};
 use crate::hir::{self, Callee, Expr, Form, PackInput};
-use crate::program::OperatorRef;
-use crate::types::{Argument, FunctionType, Type};
+use crate::program::{Binding, OperatorRef};
+use crate::types::{Argument, Detail, FunctionType, Type};
 
 // Const inputs (FN-1, TIME-12 proposed): filled by `const_inputs`.
 
@@ -116,6 +116,9 @@ pub enum Entry {
     /// I8: a rule that rejects for the value of a constant, where a
     /// generic argument decides it (UNIT-13).
     ValueCheck,
+    /// I11, and I9 of a read: what the body does with a type parameter
+    /// bound to `signal` (TYPE-12, TYPE-16).
+    Signal,
 }
 
 impl Entry {
@@ -129,6 +132,7 @@ impl Entry {
             Entry::ConstantIndex => "I5",
             Entry::Pass => "I6",
             Entry::ValueCheck => "I8",
+            Entry::Signal => "I11",
         }
     }
 }
@@ -144,6 +148,9 @@ pub enum Need {
     Functions,
     /// An instance whose generic arguments bind a type parameter to none.
     NoResult,
+    /// An instance whose generic arguments bind a type parameter to
+    /// `signal` (TYPE-12).
+    Signal,
     /// An instance given the entries its forwarded packs hold (FN-19).
     PackEntries,
     /// An instance given the const inputs a check reads (FN-1).
@@ -173,6 +180,23 @@ pub struct Obligation {
     pub at: Location,
     /// Which instances must read it.
     pub need: Need,
+}
+
+/// GEN-16i: what the reading of a body where it is declared says of the
+/// named operator requirements its declaration states.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RequirementUses {
+    /// The requirements that state a use, whatever options either names, by
+    /// their positions among those of the declaration.
+    pub(crate) stated: std::collections::HashSet<usize>,
+    /// The uses of an operator of which it is known which requirements state
+    /// them, or that none does: by the operator and where the first operand
+    /// is written, or the operator's name where it is given as a function.
+    pub(crate) judged: std::collections::HashSet<((usize, usize), Location)>,
+    /// The requirement that states the call of another operator, by the
+    /// position of the one that call's candidate asks for (GEN-7b,
+    /// condition 6). The first such call stands.
+    pub(crate) asked: std::collections::HashMap<usize, String>,
 }
 
 /// The uses each declaration's admission deferred to its instances, by
@@ -287,6 +311,93 @@ impl crate::Program {
     /// recorded.
     pub(crate) fn keep_obligations(&self, declaration: OwnerId, read: Arc<Vec<Obligation>>) {
         self.deferred_uses.borrow_mut().keep_read(declaration, read);
+    }
+}
+
+// Buffer pools (TIME-13): filled by `values/type_queries`, taken by `pools`.
+
+/// The operand of a `type(...)`, which is typed and then dropped, since
+/// nothing of it is evaluated (TYPE-18).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Cold {
+    /// The operand, as one reading of the query has it: an instance of a
+    /// generic declaration reads its own branches of it (GEN-7, CTRL-16).
+    pub(crate) value: Expr,
+    /// The locals its reads name, those declared inside it among them.
+    pub(crate) locals: Vec<hir::Local>,
+    /// The owner that writes the query, and the query there.
+    pub(crate) query: (OwnerId, Use),
+}
+
+impl Program {
+    /// True where the reference `used` names a constant that is written
+    /// with the type `pool`, or core's `make_buffer_pool`.
+    pub(crate) fn names_pool(&self, owner: OwnerId, used: Use, pool: &Type) -> bool {
+        let Some(Binding::Declarations {
+            module,
+            declarations,
+        }) = self.binding_of(owner, used)
+        else {
+            return false;
+        };
+        declarations.iter().any(|&declaration| {
+            matches!(
+                self.modules[*module].details.get(declaration),
+                Some(Detail::Constant(ty)) if ty == pool
+            ) || self.makes_buffer_pool((*module, declaration))
+        })
+    }
+
+    /// Keeps the operand `value` of the `type(...)` at `at`, where it names
+    /// a buffer pool or one of `locals` is one. A place is read once for each
+    /// instance of what it is in, and each reading that differs is kept.
+    /// `arguments` are those of the instance read, and `generics` where its
+    /// declaration writes the parameters they are of.
+    pub(crate) fn keep_cold_pools(
+        &self,
+        at: Location,
+        query: (OwnerId, Use),
+        value: &Expr,
+        locals: &[hir::Local],
+        (arguments, generics): (&[(Location, Argument)], &[Location]),
+    ) {
+        let Some(pool) = self.buffer_pool_type() else {
+            return;
+        };
+        // One made with a pool for a type is left out, as `pools` leaves out
+        // its body: the call that gives it one is what is reported (ERR-9).
+        let given = |argument: &Argument| match argument {
+            Argument::Type(ty) => ty.any_part(&|part| *part == pool, &|_| false),
+            _ => false,
+        };
+        let mut arguments = arguments.iter();
+        if arguments.any(|(at, argument)| generics.contains(at) && given(argument)) {
+            return;
+        }
+        let (owner, used) = query;
+        let named = locals.iter().any(|local| local.ty.is_or_admits(&pool))
+            || walk::references(self.body_tree.owner(owner), used)
+                .any(|used| self.names_pool(owner, used, &pool));
+        if named {
+            let cold = Cold {
+                value: value.clone(),
+                locals: locals.to_vec(),
+                query,
+            };
+            let mut reads = self.cold_pool_reads.borrow_mut();
+            let kept = reads.entry(at).or_default();
+            if !kept.contains(&cold) {
+                kept.push(cold);
+            }
+        }
+    }
+
+    /// Takes the operands kept, in the order written, and those of one place
+    /// in the order read.
+    pub(crate) fn take_cold_pools(&self) -> Vec<Cold> {
+        let mut kept: Vec<_> = self.cold_pool_reads.take().into_iter().collect();
+        kept.sort_by_key(|(at, _)| (at.file.index(), at.span.start));
+        kept.into_iter().flat_map(|(_, reads)| reads).collect()
     }
 }
 
@@ -545,6 +656,9 @@ pub(crate) struct Given {
     pub(crate) key: Key,
     /// GEN-6: a synthetic tie witness has no written argument.
     pub(crate) node: Option<SourceUse>,
+    /// GEN-16h: the constant a requirement gives this option, read already
+    /// where the requirement is written.
+    pub(crate) constant: Option<Box<crate::types::Constant>>,
     /// True when it is read as the type of the parameter it is given
     /// to: see `values::candidates::typed_by_place`.
     pub(crate) by_place: bool,
@@ -558,6 +672,10 @@ pub(crate) struct Given {
     pub(crate) dependent_callback: Option<Box<DependentCallback>>,
     /// Its value, read with nothing expected of it.
     pub(crate) value: Expr,
+    /// GEN-18b: the function parameter of the enclosing body that this
+    /// argument gives on, where `value` is the function an instance has in
+    /// its place. Its laws are still those the body states.
+    pub(crate) gives_on: Option<usize>,
     /// An explicitly typed packed input or a known public collection
     /// pattern that constrains the reading of a contextual operand.
     pub(crate) explicit: Option<Type>,
@@ -635,15 +753,10 @@ pub(crate) struct SourceUse {
     pub(crate) used: Use,
 }
 
-/// A graph that may need a continuation check after selection, from
-/// the declaration's FN-7 and CTRL-14 return flow.
+/// A graph whose tail returns if all these switches cover their enums
+/// or both values of a `bool`, which an instance settles (FN-7, CTRL-6).
 #[derive(Debug, Clone)]
-pub(crate) enum GraphReturnCheck {
-    /// A path reaches the end of the body.
-    Fallthrough,
-    /// The tail returns if all these switches cover their enums.
-    TailSwitches(Vec<Location>),
-}
+pub(crate) struct GraphReturnCheck(pub(crate) Vec<Location>);
 
 /// Why a call's compile-time inputs could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

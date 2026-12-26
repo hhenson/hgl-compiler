@@ -1,11 +1,10 @@
 //! The metadata a built program needs to run. It contains source locations
 //! and checked rejection outcomes so reuse needs no parsed program.
 
-use std::time::Duration;
-
 use hgl_diagnostics::Category;
+use hgl_driver::cases::{Action, NativeTest, TestCase};
 use hgl_hgraph::Output;
-use hgl_runner::{Case, CaseKind, CaseSelection, Report, Selection};
+use hgl_runner::{Case, CaseKind, Report};
 use hgl_source::SourceMap;
 use serde::{Deserialize, Serialize};
 
@@ -29,37 +28,6 @@ pub(super) struct Application {
     /// the target does not write yet.
     #[serde(default)]
     pub(super) rejected: bool,
-}
-
-/// A checked rejection, a blocked test, or an executable case (TST-15).
-#[derive(Deserialize, Serialize)]
-pub(super) struct TestCase {
-    pub(super) identity: String,
-    /// The written source name, separate from the identity printed to users.
-    /// Older stamps can still supply their artifact inventory.
-    #[serde(default)]
-    pub(super) file: String,
-    pub(super) kind: CaseKind,
-    pub(super) selection: CaseSelection,
-    pub(super) action: Action,
-}
-
-#[derive(Deserialize, Serialize)]
-pub(super) enum Action {
-    Checked(CaseOutcome),
-    Run(NativeTest),
-}
-
-/// The host entry, its per-test timeout and its generated source map.
-#[derive(Deserialize, Serialize)]
-pub(super) struct NativeTest {
-    /// The containing module, also the executable's module. A stamp
-    /// without this field can still provide old artifact digests.
-    #[serde(default)]
-    pub(super) module: String,
-    pub(super) stem: String,
-    pub(super) timeout: Option<Duration>,
-    pub(super) statements: Vec<(usize, String)>,
 }
 
 impl Program {
@@ -100,15 +68,14 @@ impl Program {
                 report
                     .cases
                     .iter()
-                    .map(|case| TestCase::new(case, output, sources))
+                    .map(|case| Self::case(case, output, sources))
                     .collect()
             }),
         }
     }
-}
 
-impl TestCase {
-    fn new(case: &Case, output: &Output, sources: &SourceMap) -> Self {
+    /// What a build and a run need to know of `case`.
+    fn case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
         let action = match case.kind {
             CaseKind::Rejection => {
                 Action::Checked(CaseOutcome::from_runner(&case.outcome, sources))
@@ -147,16 +114,12 @@ impl TestCase {
                 )),
             },
         };
-        Self {
+        TestCase {
             identity: case.identity.clone(),
             file: sources.file(case.file).name().to_string(),
             kind: case.kind,
             selection: case.selection,
             action,
         }
-    }
-
-    pub(super) fn selected(&self, selection: &Selection) -> bool {
-        selection.selects_case(&self.identity, self.kind, self.selection, &self.file)
     }
 }

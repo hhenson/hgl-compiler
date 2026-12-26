@@ -188,4 +188,10 @@ mod tests {
         assert!(found.contains(&"eq__i64_i64_f64_f64".to_string()));
         assert!(!found.iter().any(|name| name == "not_called" || name == "x"));
     }
+
+    /// NUM-14: `sqrt_f64` is declared in `scalar.h` and discovered by `provides`.
+    #[test]
+    fn sqrt_f64_is_provided_by_the_runtime_library() {
+        assert!(super::provides("sqrt_f64"));
+    }
 }

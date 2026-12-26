@@ -3,7 +3,7 @@
 //
 // The library holds what the generated code calls and hgraph does not have:
 // core's native declarations written in C++ (scalar.h, temporal.h, text.h,
-// conversions.h, tenors.h, lists.h, endpoints.h, capabilities.h, output.h), HGL's failures
+// conversions.h, tenors.h, lists.h, collection_operations.h, endpoints.h, capabilities.h, output.h), HGL's failures
 // (failure.h), the bound on graph calls wired one inside another
 // (composing.h), a child graph given a connection assembled from others
 // (boundary.h), a capture and the temporal values of errors and results
@@ -19,7 +19,7 @@
 // (admitted.h), what a `ref` parameter designates (references.h), the
 // branches control flow over a connection wires where the language gives
 // none (control.h), the test host (testing.h), the run of an application
-// (application.h), and core's `channel_status` (connector.h), an enum that a
+// (application.h), the buffer pools of a run (run_pools.h, buffer_pool.h), and core's `channel_status` (connector.h), an enum that a
 // module may name though it has no channel. It is built on hgraph's runtime and
 // wiring libraries alone: nothing of hgraph's standard library is used
 // (docs/hgraph-target.md).
@@ -29,9 +29,11 @@
 #include <hglrt/any.h>
 #include <hglrt/application.h>
 #include <hglrt/boundary.h>
+#include <hglrt/buffer_pool.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/capture.h>
 #include <hglrt/checked.h>
+#include <hglrt/collection_operations.h>
 #include <hglrt/collections.h>
 #include <hglrt/composing.h>
 #include <hglrt/connector.h>
@@ -41,6 +43,7 @@
 #include <hglrt/failure.h>
 #include <hglrt/generator.h>
 #include <hglrt/keyed.h>
+#include <hglrt/key_forwards.h>
 #include <hglrt/key_sets.h>
 #include <hglrt/key_ticks.h>
 #include <hglrt/list_endpoints.h>
@@ -51,6 +54,7 @@
 #include <hglrt/output.h>
 #include <hglrt/parent_order.h>
 #include <hglrt/references.h>
+#include <hglrt/run_pools.h>
 #include <hglrt/scalar.h>
 #include <hglrt/service_ids.h>
 #include <hglrt/sources.h>

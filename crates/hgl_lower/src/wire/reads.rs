@@ -4,7 +4,7 @@
 use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner};
 use crate::selection::{Output, Step, bind_expression};
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
-use hgl_analyser::{Detail, NamedKind, Phase, TestCandidateScope, Type};
+use hgl_analyser::{Detail, NamedKind, Phase, Scalar, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
 
 /// The operation on a payload, without the connection it comes from.
@@ -20,7 +20,8 @@ pub enum ReadKind {
     Tagged,
     /// ERR-4: project an error or context member.
     Part(ErrorPart),
-    /// NATIVE-6: read the property of a native value at this position.
+    /// NATIVE-6: read the property of a native value at this position, or
+    /// the one of a `bytes` (TYPE-24).
     Property(usize),
     /// ERR-12: a guard proved this local present.
     Present,
@@ -246,16 +247,23 @@ impl Builder<'_, '_> {
     }
 }
 
-/// The native value whose property `value` reads (NATIVE-6), where it does.
-pub(crate) fn property(value: &Expr) -> Option<&Expr> {
+/// The value that `value` reads a part of which is no child of it, where it
+/// does: a property of a native value (NATIVE-6) or of a `bytes` (TYPE-24), and
+/// an element of a `str` or a `bytes` (EXPR-7).
+pub fn property(value: &Expr) -> Option<&Expr> {
     match &value.kind {
+        ExprKind::Index { base, .. }
+            if matches!(base.ty, Type::Scalar(Scalar::Str | Scalar::Bytes)) =>
+        {
+            Some(base)
+        }
         ExprKind::Field { base, .. }
             if matches!(
                 base.ty,
                 Type::Named {
                     kind: NamedKind::Native,
                     ..
-                }
+                } | Type::Scalar(Scalar::Bytes)
             ) =>
         {
             Some(base)

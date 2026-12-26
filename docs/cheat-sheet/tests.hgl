@@ -4,6 +4,9 @@ fn doubled(value: i64) -> i64 => value * 2
 fn positive(value: i64) -> i64 {
     when value > 0 { return value }
 }
+fn pulse(beat: signal) -> i64 {
+    when { return 1 }
+}
 export fn beats() -> i64 {
     yield 1s: 1
     yield 1s: 2
@@ -20,6 +23,7 @@ test traces {
     assert eval doubled(value: [7, _, 9]) == [14, _, 18]
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
     assert eval positive(value: [1, 0, 2, _]) == [1, _, 2]
+    assert eval pulse(beat: [true, _, true]) == [1, _, 1]
     let seen = eval doubled(value: [7, _, 9])
     assert ticks(seen) == 2
     assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]

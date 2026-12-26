@@ -10,6 +10,14 @@ use crate::parser::{Bracket, Choice, Context, Mark, Parser, Verdict};
 const BRACE_BEFORE_BODY: &str =
     "an expression with a brace in it is parenthesized before the `{` of a body";
 
+/// The notes on `str(value)` and `bytes(value)`, which are no expressions
+/// (LEX-10). `any(value)` has none: the rule names no other form for it.
+const STR_CONVERSION: &str = "a conversion is written `convert<str>(value)`";
+const BYTES_CONVERSION: &str = "a conversion is written `convert<bytes>(value)`";
+
+/// The note on a third colon in a slice's brackets (EXPR-35).
+const SLICE_PARTS: &str = "a slice is `x[a:b:c]`: a begin, an end and a step";
+
 /// The precedence tier of `+` and `-`: where the grammar's `additive_expr`
 /// starts. A list size and a constraint operand are `additive_expr`.
 pub(crate) const ADDITIVE: u8 = 5;
@@ -20,13 +28,14 @@ const COMPARISON: u8 = 4;
 /// a token that is not one.
 ///
 /// EXPR-1 gives the order: `||`, `&&`, equality, comparison, additive,
-/// multiplicative. EXPR-11 puts `<=>` with the comparisons.
+/// multiplicative. EXPR-11 puts `<=>` with the comparisons, and EXPR-34
+/// `is`, whose right side is a type.
 pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     Some(match kind {
         PipePipe => 1,
         AmpAmp => 2,
         EqEq | BangEq => 3,
-        Lt | LtEq | Gt | GtEq | Spaceship => COMPARISON,
+        Lt | LtEq | Gt | GtEq | Spaceship | KwIs => COMPARISON,
         Plus | Minus => ADDITIVE,
         Star | Slash | SlashSlash | Percent => 6,
         _ => return None,
@@ -82,6 +91,10 @@ impl Parser<'_> {
     /// ```text
     /// or_expr = and_expr, { "||", [ operator_configuration ], and_expr } ;
     /// ...
+    /// comparison_expr = additive_expr,
+    ///     { ( "<" | "<=" | ">" | ">=" | "<=>" ), [ operator_configuration ], additive_expr
+    ///     | "is", type } ;
+    /// ...
     /// multiplicative_expr = unary_expr,
     ///     { ( "*" | "/" | "//" | "%" ), [ operator_configuration ], unary_expr } ;
     /// ```
@@ -120,7 +133,10 @@ impl Parser<'_> {
             };
             // GEN-14: inside generic arguments `>` closes the list.
             // GEN-17 membership is a comparison expression of its own.
+            // EXPR-34: `x is Round + 1` is no sum. The grammar has only
+            // another comparison, or a looser operator, after the type.
             if tier < lowest
+                || tier > COMPARISON && self.type_test_end == Some(self.position)
                 || membership && tier >= COMPARISON
                 || (operator == Gt && self.context.no_gt)
             {
@@ -138,6 +154,14 @@ impl Parser<'_> {
                 bare_fn = false;
             }
             self.bump();
+            // EXPR-34: `"is", type`. "The test is the language's own": it
+            // takes no option.
+            if operator == KwIs {
+                self.type_();
+                self.type_test_end = Some(self.position);
+                self.wrap(mark, IsExpr);
+                continue;
+            }
             self.operator_config();
             let operand = self.position;
             if self.binary_expr(tier + 1) {
@@ -296,7 +320,7 @@ impl Parser<'_> {
     /// ```text
     /// postfix_expr = primary_expr, { call_suffix | index_suffix | member_suffix | "?" } ;
     /// call_suffix = [ operator_configuration ], "(", [ arguments ], ")" ;
-    /// index_suffix = "[", expression, "]" ;
+    /// index_suffix = "[", ( expression | slice ), "]" ;
     /// member_suffix = ".", member_name ;
     /// ```
     ///
@@ -367,7 +391,7 @@ impl Parser<'_> {
             return false;
         }
         while self.comparison_end != Some(self.position) {
-            let kind = match self.current() {
+            let mut kind = match self.current() {
                 // LEX-27: a call's `(` and an index's `[` touch what they
                 // apply to. On a later line they begin a statement of
                 // their own (LEX-5); apart on the same line they are
@@ -393,7 +417,9 @@ impl Parser<'_> {
                 CallExpr => self.call_suffix(),
                 IndexExpr => {
                     self.attached(Bracket::Index);
-                    self.index_suffix();
+                    if self.index_suffix().is_some() {
+                        kind = SliceExpr;
+                    }
                 }
                 _ => self.member_suffix(),
             }
@@ -402,13 +428,45 @@ impl Parser<'_> {
         bare_fn
     }
 
-    /// `index_suffix = "[", expression, "]" ;` with the cursor on the `[`.
-    pub(crate) fn index_suffix(&mut self) {
+    /// ```text
+    /// index_suffix = "[", ( expression | slice ), "]" ;
+    /// slice = [ expression ], ":", [ expression ], [ ":", [ expression ] ]
+    ///       | [ expression ], "::", [ expression ] ;
+    /// ```
+    ///
+    /// The cursor is on the `[`. Of a slice (EXPR-35) this gives the
+    /// position of its first colon, for a report where one has no place.
+    pub(crate) fn index_suffix(&mut self) -> Option<usize> {
         self.bump();
-        self.nested(Context::PLAIN, |parser| {
-            parser.expression();
+        self.nested(Context::INDEX, |parser| {
+            if !matches!(parser.current(), Colon | ColonColon) {
+                parser.expression();
+            }
+            let mut slice = None;
+            if matches!(parser.current(), Colon | ColonColon) {
+                slice = Some(parser.position);
+                // LEX-17: `::` is one token, and leaves the end out.
+                let end = parser.at(Colon);
+                parser.bump();
+                parser.slice_part();
+                if end && parser.eat(Colon) {
+                    parser.slice_part();
+                }
+                if matches!(parser.current(), Colon | ColonColon) {
+                    parser.expected_with("`]`", Some("EXPR-35"), Some(SLICE_PARTS));
+                }
+            }
             parser.close(RBracket);
-        });
+            slice
+        })
+    }
+
+    /// The end or the step of a slice, which may be left out (EXPR-35,
+    /// condition 1).
+    fn slice_part(&mut self) {
+        if !matches!(self.current(), Colon | ColonColon | RBracket) {
+            self.expression();
+        }
     }
 
     /// `member_suffix = ".", member_name ;` with the cursor on the `.`.
@@ -421,7 +479,7 @@ impl Parser<'_> {
     /// ```text
     /// primary_expr = literal | IDENTIFIER | qualified_name | "(", expression, ")"
     ///              | tuple_literal | sequence_literal | typed_constructor
-    ///              | delta_constructor | type_call | type_of | pack_loop | function_expr
+    ///              | delta_constructor | error_constructor | type_of | pack_loop | function_expr
     ///              | if_expression | eval_expression | run_expression | block ;
     /// literal = INTEGER_LITERAL | FLOAT_LITERAL | STRING_LITERAL | TEMPORAL_LITERAL
     ///         | "true" | "false" | "null" ;
@@ -459,15 +517,18 @@ impl Parser<'_> {
                 self.expect_member_name();
                 self.finish();
             }
-            // LEX-10: `str(value)` is a conversion, though `str` is
-            // reserved where a name is expected, and `error(...)` a
-            // constructor. Each is a call, so its `(` touches it (LEX-27).
-            KwStr | KwBytes | KwAny | KwError if self.nth(1) == LParen && self.suffix_at(1) => {
+            // LEX-10: `error(...)` is a constructor, though `error` is
+            // reserved where a name is expected. It is a call, so its `(`
+            // touches it (LEX-27).
+            KwError if self.nth(1) == LParen && self.suffix_at(1) => {
                 self.start(TypeCall);
                 self.bump();
                 self.attached(Bracket::Call);
                 self.arg_list(ArgMode::Call);
                 self.finish();
+            }
+            KwStr | KwBytes | KwAny if self.nth(1) == LParen && self.suffix_at(1) => {
+                self.scalar_type_call();
             }
             LParen => self.paren_expr(),
             LBracket => self.sequence_expr(),
@@ -510,6 +571,26 @@ impl Parser<'_> {
             _ => self.expected("an expression"),
         }
         false
+    }
+
+    /// LEX-10: "`str(value)`, `bytes(value)`, and `any(value)` are no
+    /// expressions, and each rejects as a token that begins none does".
+    /// The cursor is on the type's name, with a `(` after it. The call is
+    /// kept in one `Error` node, so it is reported once. The report is on
+    /// the name, also where a line break stands before it (LEX-5): the
+    /// expression is not missing there, it is written wrong.
+    fn scalar_type_call(&mut self) {
+        let note = match self.current() {
+            KwStr => Some(STR_CONVERSION),
+            KwBytes => Some(BYTES_CONVERSION),
+            _ => None,
+        };
+        let message = format!("expected an expression, found `{}`", self.text(0));
+        self.error(&message, "LEX-10", note);
+        self.start(Error);
+        self.bump();
+        self.arg_list(ArgMode::Call);
+        self.finish();
     }
 
     /// EXPR-9, CTRL-10: only a delimiter after the first complete
@@ -664,9 +745,16 @@ impl Parser<'_> {
             self.expected("a call");
             return;
         }
+        // The name goes on to the `(` of its call, so no `::` before that
+        // is a slice's.
+        self.nested(self.context.within_slice_part(), Self::run_call);
+    }
+
+    /// The call that is the target of a run, with the cursor on its name.
+    fn run_call(&mut self) {
         let mark = self.mark();
         // Where the name ends: after one token, or three when qualified.
-        let qualified = self.nth(1) == ColonColon && self.nth(2) == Ident && !self.nl_at(1);
+        let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
         // GEN-14: after the name of the function a target calls, `<`
         // opens its generic arguments: a target is a call, never a
@@ -690,9 +778,10 @@ impl Parser<'_> {
     /// `qualified_name = IDENTIFIER, "::", import_name ;`
     ///
     /// The cursor is on the identifier. A plain name is left as a bare
-    /// token; a qualified one gets a node.
+    /// token; a qualified one gets a node. Of `a::b` that is a slice in
+    /// brackets (EXPR-35) the name is `a` alone.
     pub(crate) fn name(&mut self) {
-        if self.nth(1) == ColonColon && !self.nl_at(1) {
+        if self.nth(1) == ColonColon && !self.nl_at(1) && !self.slice_after_name() {
             self.start(QualifiedName);
             self.bump();
             self.bump();
@@ -711,7 +800,7 @@ impl Parser<'_> {
     /// ```
     fn name_expr(&mut self) {
         // Where the name ends: after one token, or three when qualified.
-        let qualified = self.nth(1) == ColonColon && self.nth(2) == Ident && !self.nl_at(1);
+        let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
         if self.nth(after) == Lt && !self.nl_at(after) && self.no_generic_at != Some(self.position)
         {
@@ -765,6 +854,18 @@ impl Parser<'_> {
         Verdict::Yes
     }
 
+    /// As [`Parser::name`], for the name of a type. A type is no value, so
+    /// no slice begins at one: `xs[x is a::T]` has a qualified name whatever
+    /// `a` is. `xs[x is T::2]` is a slice still, with no name after its
+    /// `::` (EXPR-35, condition 9).
+    pub(crate) fn type_name(&mut self) {
+        if self.nth(2) == Ident {
+            self.nested(self.context.within_slice_part(), Self::name);
+        } else {
+            self.name();
+        }
+    }
+
     /// Answers whether `name<...>(...)` starts at the cursor, and whether
     /// the same tokens also read as comparisons.
     ///
@@ -781,6 +882,8 @@ impl Parser<'_> {
     ///   analyser selects one of the two trees.
     /// * `a < b > (c)`: the `(` stands apart from the `>`, so it is no
     ///   call's (LEX-27), and only the comparison reads. `No`.
+    /// * `xs[a<b::c>(d)]`, with `b` no import alias: the `::` is a
+    ///   slice's (EXPR-35), and `a` begins a comparison. `No`.
     fn probe_constructor(&mut self) -> Verdict {
         let start = self.position;
         let snapshot = self.snapshot();
@@ -838,6 +941,17 @@ impl Parser<'_> {
             self.bump();
         }
         self.expression();
+        if self.position < end && self.at(ColonColon) && self.context.slice {
+            // EXPR-35, condition 9: the constructor took `b::c` for a name
+            // and this reading did not. `xs[a<b::c>(d)]` is the slice from
+            // `a<b` on, every `c>(d)`-th, where that reads.
+            self.bump();
+            self.expression();
+            if self.position == end && !self.errors_between(first_report, end) {
+                return Verdict::No;
+            }
+            return Verdict::Yes;
+        }
         // Errors past `end` are in what follows, under either reading.
         let comparisons = self.position == end && !self.errors_between(first_report, end);
         match (attached, comparisons) {
@@ -908,7 +1022,7 @@ impl Parser<'_> {
         if !self.at(Ident) {
             return false;
         }
-        let qualified = self.nth(1) == ColonColon && self.nth(2) == Ident && !self.nl_at(1);
+        let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
         if self.nth(after) != Lt || !self.adjacent_at(after) {
             return false;
@@ -1168,6 +1282,7 @@ impl Parser<'_> {
         if self.context.no_brace {
             self.braces_in_condition();
         }
+        let mut start = self.header_start();
         // The braces of an `if` are its own, whatever encloses it.
         let context = Context {
             no_brace: false,
@@ -1187,14 +1302,18 @@ impl Parser<'_> {
                     // CTRL-9: the first `{` opens the body.
                     parser.subject();
                 }
+                parser.header_read(&mut start);
                 parser.body_block();
+                parser.block_read(&mut start);
                 // LEX-5: the matching `else` may start a line.
                 if !parser.at(KwElse) || parser.nl() {
                     break;
                 }
                 parser.bump();
                 if !(parser.at(KwIf) && !parser.cut()) {
+                    parser.header_read(&mut start);
                     parser.body_block();
+                    parser.block_read(&mut start);
                     break;
                 }
             }
@@ -1202,6 +1321,7 @@ impl Parser<'_> {
                 parser.finish();
             }
         });
+        self.drop_misread_header(&start, false);
     }
 
     /// CTRL-9: "An expression there that contains any other brace is

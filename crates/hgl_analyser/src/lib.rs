@@ -108,10 +108,12 @@ mod laws;
 mod lookup;
 pub mod monomorphise;
 pub mod obligations;
+mod ordinary;
 pub mod pack_slots;
 mod pack_types;
 mod phases;
 mod pipeline;
+mod pools;
 mod program;
 mod program_tables;
 mod read;
@@ -143,6 +145,7 @@ pub use pipeline::{
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
+mod warnings;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
@@ -259,6 +262,13 @@ pub mod codes {
     pub const NAME_RESERVED: &str = "name.reserved";
     /// A function-typed binding hides a function or operator (UNIT-12).
     pub const NAME_HIDES_FUNCTION: &str = "name.hides_function";
+    /// A local hides a module, imported or prelude name (UNIT-12).
+    pub const NAME_HIDES_DECLARATION: &str = "name.hides_declaration";
+    /// `@suppress_warning` names no warning of the catalogue (ERR-10).
+    pub const WARNING_UNKNOWN: &str = "warning.unknown";
+    /// An expression statement without a call, an assignment or a `return`
+    /// (ERR-10).
+    pub const STATEMENT_NO_EFFECT: &str = "statement.no_effect";
     /// A generic type's name stands before a `<` that does not open its
     /// arguments (GEN-14).
     pub const GENERIC_INVALID_APPLICATION: &str = "generic.invalid_application";
@@ -318,7 +328,8 @@ pub mod codes {
     /// the execution code `schedule.non_positive_duration`.
     pub const SCHEDULE_DURATION_BOUNDS: &str = "schedule.duration_bounds";
     /// `endpoint<T>` other than as the whole type of a native value
-    /// function's parameter (TYPE-12).
+    /// function's parameter (TYPE-12), so that source has no place to keep a
+    /// borrow past its call (core's LIFT-23).
     pub const ENDPOINT_POSITION: &str = "endpoint.position";
     /// A node's construct inside a block of a temporal function
     /// (TIME-3, TIME-5).
@@ -427,7 +438,8 @@ pub mod codes {
     /// The catalogue row is proposed.
     pub const CONSTANT_FAILURE: &str = "constant.failure";
     /// An endpoint operation given what is no temporal input of its
-    /// function and not `out` (TIME-9).
+    /// function and not `out` (TIME-9; core's LIFT-15: a value held is no
+    /// endpoint to borrow).
     pub const ENDPOINT_ARGUMENT: &str = "endpoint.argument";
     /// A payload read under manual admission that no guard dominates
     /// (TIME-4).
@@ -556,6 +568,14 @@ pub mod codes {
     /// A function is called, or a struct applied, with generic
     /// arguments its `requires` does not hold for (GEN-3, GEN-16).
     pub const REQUIRES_UNMET: &str = "requires.unmet";
+    /// A type or a value that a membership lists and every call rejects
+    /// (GEN-16i).
+    pub const REQUIRES_EXCLUDED: &str = "requires.excluded";
+    /// A use whose options the requirement that states it does not name
+    /// (GEN-16i).
+    pub const REQUIRES_INCOMPLETE: &str = "requires.incomplete";
+    /// A requirement that states no use in the body (GEN-16i).
+    pub const REQUIRES_UNUSED: &str = "requires.unused";
     /// A test of a requirement that comes, with a negation on the way,
     /// to a candidate whose `requires` it is already testing with the
     /// same types (GEN-16). The catalogue's row is proposed.
@@ -645,6 +665,12 @@ pub mod codes {
     /// "tied most-specific candidates are ambiguous").
     pub const OPERATOR_AMBIGUOUS: &str = "operator.ambiguous";
 
+    /// GEN-37 (proposed): a candidate of `getattr_` or `setattr_` for a type
+    /// whose members are the language's own.
+    pub const IMPL_MEMBER: &str = "impl.member";
+    /// GEN-38 (proposed): a candidate of `getitem_` or `setitem_` for a type
+    /// whose brackets are the language's own.
+    pub const IMPL_INDEX: &str = "impl.index";
     /// GEN-6: a call can match two declared candidates equally.
     pub const OPERATOR_CANDIDATES_TIE: &str = "operator.candidates_tie";
     /// A sequence literal admits list and set readings at an operator call (GEN-5).
@@ -805,8 +831,12 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
+        /// A slice, `x[a:b:c]`, which this compiler parses and does not
+        /// type yet (EXPR-35, #2936).
+        pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 24] = [
+        pub const ALL: [&str; 25] = [
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
@@ -831,6 +861,7 @@ pub mod codes {
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,
+            SLICE_UNSUPPORTED,
         ];
     }
 }
@@ -986,9 +1017,9 @@ pub const RESULT_FORMS: [&str; 5] = ["ok", "err", "is_ok", "is_err", "capture"];
 pub(crate) const FIELD_TYPES: &str = "field_types";
 
 /// The names `inject` may name (TIME-8): "The injectables are `out`,
-/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`, and
-/// `run_config`; `inject` names no other."
-pub const INJECTABLES: [&str; 7] = [
+/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
+/// `run_config`, and `buffer_pool`; `inject` names no other."
+pub const INJECTABLES: [&str; 8] = [
     "out",
     "logger",
     "clock",
@@ -996,7 +1027,15 @@ pub const INJECTABLES: [&str; 7] = [
     "alarm",
     "global_state",
     RUN_CONFIG,
+    BUFFER_POOL,
 ];
+
+/// The capability that is a run's own buffer pool (TIME-13).
+pub const BUFFER_POOL: &str = "buffer_pool";
+
+/// Core's function that makes a buffer pool, the one that gives a
+/// `BufferPool` (TIME-13).
+pub const MAKE_BUFFER_POOL: &str = "make_buffer_pool";
 
 /// The capability that is a run's configuration (RUN-6): an
 /// application's and an integration test's, and no function's, and the

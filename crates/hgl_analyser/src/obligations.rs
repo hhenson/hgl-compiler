@@ -30,7 +30,8 @@
 //!   off the typed declaration ([`Program::obligations`]): what a test's
 //!   candidates select (I1), what a callback asks (I2), the shape a node
 //!   reads (I3), a body bound to no result (I4), a constant index (I5),
-//!   a pass (I6), and a constant a check reads (I8).
+//!   a pass (I6), a constant a check reads (I8), and what it does with a
+//!   type parameter bound to `signal` (I9, I11).
 
 use std::sync::Arc;
 
@@ -70,6 +71,7 @@ impl Obligation {
             Need::TestScope => given.inputs.test_candidates.is_some(),
             Need::Functions => given.functions,
             Need::NoResult => given.generics.contains(&Argument::NoResult),
+            Need::Signal => crate::signals::binds_signal(given.generics, given.inputs.type_packs),
             Need::PackEntries => given.pack_entries,
             Need::Constants => !given.inputs.constants.is_empty(),
             Need::Generics => !given.generics.is_empty(),
@@ -162,6 +164,8 @@ impl Program {
         );
         // GEN-1: a type parameter bound to none.
         fact(true, Entry::NoResult, Need::NoResult);
+        // TYPE-12, TYPE-16: a type parameter bound to `signal`.
+        fact(generic, Entry::Signal, Need::Signal);
         // GEN-21: a constant index a generic value parameter decides.
         fact(
             generic && crate::values::has_dependent_index(self, key, body),

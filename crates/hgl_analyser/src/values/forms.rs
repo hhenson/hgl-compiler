@@ -26,7 +26,7 @@ use crate::hir::{
 };
 use crate::program::Role;
 use crate::program_tables::InstanceResultRead;
-use crate::types::Type;
+use crate::types::{Scalar, Type};
 use crate::{codes, error};
 
 /// The type after the same result and nullable reads as `Typer::received`.
@@ -378,10 +378,23 @@ pub(super) fn iterates(ty: &Type) -> bool {
     matches!(ty, Type::List { .. } | Type::Set(_) | Type::Dict { .. })
 }
 
-/// EXPR-7: the collection kinds read by brackets, including through a `T?`.
+/// GEN-19, condition 7: the types whose brackets are the language's own,
+/// including through a `T?` (EXPR-7).
 pub(super) fn index_collection(ty: &Type) -> bool {
-    matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
+    matches!(
+        ty,
+        Type::List { .. }
+            | Type::Tuple(_)
+            | Type::Dict { .. }
+            | Type::RollingWindow { .. }
+            | Type::Scalar(Scalar::Str | Scalar::Bytes)
+    )
 }
+
+/// EXPR-7: an element of a `str` is a `str` of one character.
+const CHARACTER: &Type = &Type::Scalar(Scalar::Str);
+/// EXPR-7: an element of a `bytes` is its octet, an `i64` from 0 to 255.
+const OCTET: &Type = &Type::Scalar(Scalar::I64);
 
 /// ERR-12 and ERR-15: the type an index sees after the same implicit
 /// reads as `Typer::received`. Settlement uses it before inserting reads.
@@ -389,12 +402,28 @@ pub(super) fn indexed_payload(ty: &Type) -> &Type {
     received_type(ty, index_collection)
 }
 
+/// TYPE-9: the collection that an `atomic` of one holds whole, whose index and
+/// elements are those a bracket read of the atomic has, and any other type
+/// itself.
+pub(super) fn atomic_payload(ty: &Type) -> &Type {
+    match ty {
+        Type::Atomic(payload) if index_collection(payload) => payload,
+        _ => ty,
+    }
+}
+
 /// EXPR-7: the result of indexing an already selected collection type.
 pub(super) fn index_result(ty: &Type, position: Option<i64>) -> Option<&Type> {
-    match ty {
+    match atomic_payload(ty) {
         Type::List { element, .. } => Some(element),
         Type::Dict { value, .. } => Some(value),
-        Type::Tuple(elements) => elements.get(usize::try_from(position?).ok()?),
+        // TYPE-11: a window's elements are those of its list.
+        Type::RollingWindow { value, .. } => Some(value),
+        Type::Scalar(Scalar::Str) => Some(CHARACTER),
+        Type::Scalar(Scalar::Bytes) => Some(OCTET),
+        Type::Tuple(elements) => {
+            elements.get(crate::hir::resolve_index(position?, elements.len())?)
+        }
         _ => None,
     }
 }

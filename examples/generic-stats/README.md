@@ -32,7 +32,8 @@ function compares two values of any struct field by field.
   connection ([TYPE-9][types]), keeping nullable `state`
   ([FN-2][functions], [TYPE-14][types], [ERR-12][errors],
   [TIME-3][temporal], [TIME-5][temporal], [TIME-6][temporal]), and
-  requiring both `add_` and `lt_` ([GEN-16][generics]).
+  requiring the `add_` its body uses ([GEN-16][generics]), and leaving
+  the `lt_` that `larger` requires to each call ([GEN-7][generics]).
 - A `const` generic size parameter, `mean<const N: i64>(values: list<f64, N>)`,
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
@@ -52,7 +53,8 @@ function compares two values of any struct field by field.
   [TYPE-18][types], [FMT-5][core-formatting]).
 - A generic function over every struct that inherits from an abstract one,
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
-  [GEN-7][generics]).
+  [GEN-7][generics]), and one with a branch for one kind,
+  `if T is ForwardTrade` ([CTRL-16][control]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
@@ -123,14 +125,14 @@ export struct Summary<T> {
 
 `summary` remembers what it has seen, so it is a node with `state` and
 `when` ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
-[TIME-6][temporal]). Its `requires` asks for both `add_(T, T) -> T` and
-`lt_(T, T) -> bool` ([GEN-3][generics], [GEN-16][generics]), authorizing
-`+` and the call to `larger`:
+[TIME-6][temporal]). Its `requires` asks for the `add_(T, T) -> T` that its
+own `+` uses ([GEN-3][generics], [GEN-16][generics]). It says nothing of the
+`<` in `larger`, which states that itself: each instance of `summary` is
+held to it ([GEN-7][generics]), and a `requires` that repeated it would be
+warned of (`requires.unused`, [GEN-16][generics]):
 
 ```hgl
-export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
-    requires add_(T, T) -> T && lt_(T, T) -> bool
-{
+export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T) -> T {
     state seen: Summary<T>? = null
     when {
         let before = seen
@@ -483,8 +485,8 @@ fractional quantity. The compiler checks the comparison for both
 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 
 /** Whether two lots match: an equal quote and the same quantity. */
-const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool
-    requires eq_(T, T) -> bool => same((a, held), (b, wanted))
+const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
+    same((a, held), (b, wanted))
 
 /** Compare fills in whole or fractional units. */
 const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
@@ -527,10 +529,11 @@ test tagged_values_keep_their_exact_type_and_absence {
 ```
 
 `Trade` is an abstract struct that each kind of trade inherits from
-([TYPE-3][types]). `larger_trade` takes any type that is a `Trade`,
-`requires T is Trade` ([GEN-3][generics]). Its body gives a `T` to
-`size_of`, which takes a `Trade` ([GEN-7][generics]). Its result is still
-a `T`, so the larger spot trade has its `price`:
+([TYPE-3][types]). `size_of` and `larger_trade` take any type that is a
+`Trade`, `requires T is Trade` ([GEN-3][generics]). `size_of` reads
+`trade.quantity` directly through the type parameter `T`
+([GEN-7][generics]), and `larger_trade`'s result is still a `T`, so the
+larger spot trade has its `price`:
 
 ```hgl
 /** What every trade has, whatever was traded. */
@@ -550,7 +553,8 @@ export struct ForwardTrade : Trade {
 }
 
 /** The size of a trade of any kind. */
-const fn size_of(trade: Trade) -> i64 => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+const fn size_of<T>(trade: T) -> i64 requires T is Trade =>
+    if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
 
 /** The larger of two trades of one kind, as that kind. */
 export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>
@@ -568,13 +572,34 @@ test the_larger_trade_keeps_its_own_type {
 }
 ```
 
+`months_to_settle` tests the type itself, `if T is ForwardTrade`. Each
+type it is given has one branch, and only that branch is checked
+([CTRL-16][control]): a `SpotTrade` has no `months`, and its instance
+reads none:
+
+```hgl
+/** The months until a trade of any kind settles. */
+export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
+    if T is ForwardTrade { return trade.months }
+    return 0
+}
+```
+
+```hgl
+test a_forward_trade_alone_has_months {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    assert months_to_settle(spot) == 0
+    assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:207 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:205 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -589,8 +614,9 @@ passed   executable  examples.generic_stats::quotes_compare_by_their_own_equalit
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
+passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 rejection cases: 1 passed, 0 failed
-executable cases: 14 passed, 0 failed, 0 not run
+executable cases: 15 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

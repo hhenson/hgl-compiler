@@ -1,0 +1,23 @@
+[package]
+name = "hgl_rust"
+description = "The hgl-rust target: an analysed program to Rust against the engine of runtime/rust."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+hgl_analyser.workspace = true
+hgl_diagnostics.workspace = true
+hgl_lower.workspace = true
+
+[dev-dependencies]
+hgl_lexer.workspace = true
+hgl_parser.workspace = true
+hgl_source.workspace = true
+proc-macro2.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

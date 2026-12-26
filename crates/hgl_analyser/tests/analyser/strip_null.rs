@@ -300,7 +300,7 @@ fn a_bare_operator_resolves_through_the_alternatives_that_remain() {
 #[test]
 fn an_unresolved_strip_null_nested_in_an_alternative_leaves_the_rest() {
     let checked = module(concat!(
-        "const fn unit(x: i64) { 1 }\n",
+        "const fn unit(x: i64) { }\n",
         "native const fn keyed<T, R, ...Ps, ...As>(\n",
         "    f: fn(...{Ps}) -> R,\n",
         "    args: ...{As for f},\n",
@@ -359,4 +359,70 @@ fn an_atomic_of_a_strip_null_is_evidence_for_mixed_operands() {
         "const fn both() -> bool => same(true, false) && same_rev(true, false)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3d, GEN-7, TYPE-9: each spelling of a type that a `requires` states
+/// is that type to a candidate's own `requires`, on either side of `!=` or
+/// `==`, in either order of the operands (hgl-compiler#3063).
+#[test]
+fn a_candidate_requires_reads_a_stated_strip_null_on_either_side() {
+    let mut candidates = String::new();
+    let asked = [
+        ("L == R", true),
+        ("R == L", true),
+        ("L != R", false),
+        ("!(R == L)", false),
+    ];
+    for (index, (asked, _)) in asked.iter().enumerate() {
+        candidates += &format!(
+            "operator pair{index}<L, R>(left: L, right: R) -> bool\n\
+             impl const fn pair{index}<L, R>(left: L, right: R) -> bool requires {asked} => true\n"
+        );
+    }
+    let (mut met, mut unmet, mut refused) = (candidates.clone(), candidates, 0);
+    for (case, (stated, plain)) in [
+        ("T == atomic<strip_null(bool?)>", "bool"),
+        ("T == strip_null(bool?)", "bool"),
+        ("T in {atomic<strip_null(bool?)>}", "bool"),
+        ("T == list<strip_null(i64?)>", "list<i64>"),
+        ("T == list<atomic<strip_null(i64?)>>", "list<i64>"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (order, (left, right)) in [("value", "other"), ("other", "value")]
+            .into_iter()
+            .enumerate()
+        {
+            let body = |name: &str, result: &str| {
+                format!(
+                    "const fn {name}_{case}_{order}<T>(value: T, other: {plain}) -> bool \
+                     requires {stated} => {result}\n"
+                )
+            };
+            // Core's candidates of two types ask `L != R` (OPS-12).
+            met += &body("equal", &format!("{left} == {right}"));
+            met += &body("unequal", &format!("{left} != {right}"));
+            for (index, (_, held)) in asked.iter().enumerate() {
+                let call = body(
+                    &format!("own{index}"),
+                    &format!("pair{index}({left}, {right})"),
+                );
+                if *held {
+                    met += &call;
+                } else {
+                    unmet += &call;
+                    refused += 1;
+                }
+            }
+        }
+    }
+    let met = module(&met);
+    assert_eq!(met.summary(), NONE, "{}", met.report);
+    let unmet = module(&unmet);
+    assert_eq!(unmet.findings.len(), refused, "{}", unmet.report);
+    for finding in &unmet.findings {
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.rule, "GEN-5");
+    }
 }

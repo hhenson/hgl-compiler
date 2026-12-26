@@ -1,0 +1,74 @@
+target hgraph
+test bench.traces::a
+eval 9
+cell 0 1
+cell 2 2
+ended
+passed
+test bench.traces::timed
+eval 10
+cell 2 5
+cell 7 6
+ended
+passed
+test bench.traces::flags
+eval 11
+cell 0 true
+cell 2 false
+ended
+passed
+test bench.traces::two_runs
+eval 13
+cell 0 true
+ended
+eval 14
+cell 0 5
+ended
+passed
+test bench.traces::nothing
+eval 16
+ended
+passed
+test bench.traces::only_silent
+eval 17
+ended
+passed
+test bench.traces::late
+eval 18
+cell 2 3
+ended
+passed
+test bench.traces::repeated
+eval 19
+cell 0 7
+cell 1 7
+cell 3 7
+ended
+passed
+test bench.traces::extremes
+eval 20
+cell 0 -1
+cell 1 9223372036854775807
+cell 2 -9223372036854775808
+cell 3 0
+ended
+passed
+test bench.traces::at_the_start
+eval 21
+cell 0 1
+cell 1000 2
+cell 3600000000 3
+ended
+passed
+test bench.traces::two_traces
+eval 22
+cell 0 1
+cell 2 3
+ended
+passed
+test bench.traces::negative_twice
+eval 23
+cell 0 -2
+cell 2 -3
+ended
+passed

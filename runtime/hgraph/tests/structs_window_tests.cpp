@@ -23,6 +23,7 @@ namespace d_ {
 /// `delta<WindowBox>`: a window field's HGL delta is its arrival `i64`.
 struct WindowBox {
     std::optional<i64> price{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const WindowBox&, const WindowBox&) = default;
 };
@@ -43,6 +44,7 @@ namespace d_ {
 struct WindowAndList {
     std::optional<hglrt::list_delta<hglrt::list<i64>>> items{};
     std::optional<i64> price{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const WindowAndList&, const WindowAndList&) = default;
 };
@@ -61,6 +63,7 @@ namespace d_ {
 /// `delta<NestedWindow>`.
 struct NestedWindow {
     std::optional<d_::WindowAndList> inner{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const NestedWindow&, const NestedWindow&) = default;
 };
@@ -81,6 +84,7 @@ namespace d_ {
 struct WindowDictAndList {
     std::optional<hglrt::dict_delta<i64, hglrt::list<i64>, i64>> windows{};
     std::optional<hglrt::list_delta<hglrt::list<i64>>> items{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const WindowDictAndList&, const WindowDictAndList&) = default;
 };
@@ -102,6 +106,7 @@ namespace d_ {
 struct WindowRows {
     std::optional<hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>> xs{};
     std::optional<i64> tag{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const WindowRows&, const WindowRows&) = default;
 };
@@ -119,8 +124,10 @@ namespace d_ {
 
 /// `delta<WindowPair>`.
 struct WindowPair {
-    std::optional<std::tuple<std::optional<hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>>, std::optional<i64>>>
+    std::optional<hglrt::tuple_delta<std::tuple<hglrt::list<hglrt::list<i64>>, i64>,
+                                     hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>, i64>>
         pair{};
+    hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const WindowPair&, const WindowPair&) = default;
 };
@@ -138,6 +145,7 @@ namespace d_ {
 /// `delta<AnyWindow>`.
 struct AnyWindow {
     std::optional<hglrt::any> samples{};
+    hglrt::set<hglrt::str> removed_{};
 };
 
 } // namespace d_
@@ -166,6 +174,12 @@ struct hglrt::fields<t::d_::WindowRows> {
     static constexpr auto members = std::tuple{&t::d_::WindowRows::xs, &t::d_::WindowRows::tag};
 };
 template <>
+struct hglrt::type_named<t::d_::WindowRows> {
+    static constexpr std::string_view name = "delta<test::WindowRows>";
+    static constexpr std::array<std::string_view, 2> fields{"xs", "tag"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hgraph::native_bundle<t::WindowRows> {
     using schema = NominalBundle<"test.structs", "WindowRows", false, BundleParents<>, BundleArguments<>,
                                  Field<"xs", hglrt::list_value<hglrt::list_value<Int, 3>>>, Field<"tag", Int>>;
@@ -184,6 +198,12 @@ struct hglrt::fields<t::d_::WindowPair> {
     static constexpr auto members = std::tuple{&t::d_::WindowPair::pair};
 };
 template <>
+struct hglrt::type_named<t::d_::WindowPair> {
+    static constexpr std::string_view name = "delta<test::WindowPair>";
+    static constexpr std::array<std::string_view, 1> fields{"pair"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hgraph::native_bundle<t::WindowPair> {
     using schema = NominalBundle<"test.structs", "WindowPair", false, BundleParents<>, BundleArguments<>,
                                  Field<"pair", hglrt::tuple_value<hglrt::list_value<hglrt::list_value<Int, 3>>, Int>>>;
@@ -200,6 +220,12 @@ struct hglrt::fields<t::AnyWindow> {
 template <>
 struct hglrt::fields<t::d_::AnyWindow> {
     static constexpr auto members = std::tuple{&t::d_::AnyWindow::samples};
+};
+template <>
+struct hglrt::type_named<t::d_::AnyWindow> {
+    static constexpr std::string_view name = "delta<test::AnyWindow>";
+    static constexpr std::array<std::string_view, 1> fields{"samples"};
+    static constexpr bool delta = true;
 };
 // Only what the trace's writer reads: the emitter declines a window of
 // `any` (TYPE-11), so no bundle schema is written for one.
@@ -224,6 +250,12 @@ struct hglrt::fields<t::d_::WindowBox> {
     static constexpr auto members = std::tuple{&t::d_::WindowBox::price};
 };
 template <>
+struct hglrt::type_named<t::d_::WindowBox> {
+    static constexpr std::string_view name = "delta<test::WindowBox>";
+    static constexpr std::array<std::string_view, 1> fields{"price"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hgraph::native_bundle<t::WindowBox> {
     using schema = NominalBundle<"test.structs", "WindowBox", false, BundleParents<>, BundleArguments<>,
                                  Field<"price", hglrt::list_value<Int>>>;
@@ -240,6 +272,12 @@ struct hglrt::fields<t::WindowAndList> {
 template <>
 struct hglrt::fields<t::d_::WindowAndList> {
     static constexpr auto members = std::tuple{&t::d_::WindowAndList::items, &t::d_::WindowAndList::price};
+};
+template <>
+struct hglrt::type_named<t::d_::WindowAndList> {
+    static constexpr std::string_view name = "delta<test::WindowAndList>";
+    static constexpr std::array<std::string_view, 2> fields{"items", "price"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hgraph::native_bundle<t::WindowAndList> {
@@ -261,6 +299,12 @@ struct hglrt::fields<t::d_::NestedWindow> {
     static constexpr auto members = std::tuple{&t::d_::NestedWindow::inner};
 };
 template <>
+struct hglrt::type_named<t::d_::NestedWindow> {
+    static constexpr std::string_view name = "delta<test::NestedWindow>";
+    static constexpr std::array<std::string_view, 1> fields{"inner"};
+    static constexpr bool delta = true;
+};
+template <>
 struct hgraph::native_bundle<t::NestedWindow> {
     using schema = NominalBundle<"test.structs", "NestedWindow", false, BundleParents<>, BundleArguments<>,
                                  Field<"inner", native_bundle<t::WindowAndList>::schema>>;
@@ -278,6 +322,12 @@ template <>
 struct hglrt::fields<t::d_::WindowDictAndList> {
     static constexpr auto members =
         std::tuple{&t::d_::WindowDictAndList::windows, &t::d_::WindowDictAndList::items};
+};
+template <>
+struct hglrt::type_named<t::d_::WindowDictAndList> {
+    static constexpr std::string_view name = "delta<test::WindowDictAndList>";
+    static constexpr std::array<std::string_view, 2> fields{"windows", "items"};
+    static constexpr bool delta = true;
 };
 template <>
 struct hgraph::native_bundle<t::WindowDictAndList> {
@@ -392,13 +442,13 @@ TEST_CASE("a whole struct cell keeps each window field's state from earlier cell
 
     // A tuple field: its list of windows `[]` beside a value.
     using P = t::d_::WindowPair;
-    using PairDelta = std::tuple<std::optional<Rows>, std::optional<i64>>;
-    const P pair_arrived{PairDelta{Rows{.updated = {{0, 7}}, .size_modified = 1}, std::nullopt}};
+    using PairDelta = hglrt::tuple_delta<std::tuple<hglrt::list<hglrt::list<i64>>, i64>, Rows, i64>;
+    const P pair_arrived{PairDelta{{Rows{.updated = {{0, 7}}, .size_modified = 1}, std::nullopt}}};
     CHECK(hglrt::testing::replay_items(
               Dense<t::WindowPair>{Cell<t::WindowPair>{pair_arrived},
                                    Cell<t::WindowPair>{Whole<t::WindowPair>{t::WindowPair{std::tuple{hglrt::list<hglrt::list<i64>>{}, i64{3}}}}}},
               start) == Recorded<P>{{start, pair_arrived},
-                                    {start + 1us, P{PairDelta{Rows{.removed = {0}, .size_modified = 0}, 3}}}});
+                                    {start + 1us, P{PairDelta{{Rows{.removed = {0}, .size_modified = 0}, 3}}}}});
 
     // A dictionary field of windows written `{:}` removes each key held.
     using W = t::d_::WindowDictAndList;
@@ -423,10 +473,10 @@ TEST_CASE("a whole struct cell keeps each window field's state from earlier cell
                                               {start + 1us, ListedDelta{.updated = {{0, emptied}}}}});
     using Paired = std::tuple<t::WindowRows, i64>;
     using PairedDelta = hglrt::delta_t<Paired>;
-    CHECK(hglrt::testing::replay_items(Dense<Paired>{Cell<Paired>{PairedDelta{arrived, std::nullopt}},
+    CHECK(hglrt::testing::replay_items(Dense<Paired>{Cell<Paired>{PairedDelta{{arrived, std::nullopt}}},
                                                      Cell<Paired>{Whole<Paired>{Paired{t::WindowRows{{}, 3}, 5}}}},
                                        start) ==
-          Recorded<PairedDelta>{{start, PairedDelta{arrived, std::nullopt}}, {start + 1us, PairedDelta{emptied, 5}}});
+          Recorded<PairedDelta>{{start, PairedDelta{{arrived, std::nullopt}}}, {start + 1us, PairedDelta{{emptied, 5}}}});
     using ByKey = hglrt::dict<i64, t::WindowRows>;
     using ByKeyDelta = hglrt::delta_t<ByKey>;
     ByKey by_key;
@@ -473,13 +523,13 @@ TEST_CASE("a recursive nullable written whole beside a window collection is no w
     // constructible into, and which is no window's arrival.
     using Rows = hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>;
     using Held = std::tuple<hglrt::recursive<t::Chain>, hglrt::list<hglrt::list<i64>>>;
-    using Change = std::tuple<std::optional<hglrt::nullable_delta<t::Chain, t::Chain>>, std::optional<Rows>>;
+    using Change = hglrt::tuple_delta<Held, hglrt::nullable_delta<t::Chain, t::Chain>, Rows>;
     static_assert(!std::is_same_v<Change, hglrt::delta_t<Held>>);
     const t::Chain two{1, t::Chain{2, std::nullopt}};
     CHECK(hglrt::testing::replay_items(
               Dense<Held, Change>{Whole<Held>{Held{two, {}}}, Whole<Held>{Held{std::nullopt, {}}}}, start) ==
-          Recorded<Change>{{start, Change{hglrt::nullable_delta<t::Chain, t::Chain>{two}, Rows{}}},
-                           {start + 1us, Change{hglrt::nullable_delta<t::Chain, t::Chain>{}, Rows{}}}});
+          Recorded<Change>{{start, Change{{hglrt::nullable_delta<t::Chain, t::Chain>{two}, Rows{}}}},
+                           {start + 1us, Change{{hglrt::nullable_delta<t::Chain, t::Chain>{}, Rows{}}}}});
 }
 
 } // namespace

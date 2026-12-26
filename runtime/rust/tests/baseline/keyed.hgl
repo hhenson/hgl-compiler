@@ -1,0 +1,114 @@
+/** Lists and dictionaries, `map` and `reduce`. */
+module bench.keyed
+
+use bench.common::{ticks, one_key, every_key, check, check_dict}
+
+export fn control(const n: i64, const keys: i64) -> i64 => check_dict(one_key(n, keys), ticks(n), n)
+export fn control_dense(const n: i64, const keys: i64) -> i64 => check_dict(every_key(n, keys), ticks(n), n)
+
+/** Writes on what changed. `out[key] = item` is not written on hgraph yet (5be5a379), so one delta. */
+fn scaled(book: dict<i64, i64>) -> dict<i64, i64> {
+    when {
+        var changed: dict<i64, i64> = {:}
+        for key, item in delta_value(book).updated { changed[key] = item * 3 }
+        return delta<dict<i64, i64>>(updated: changed)
+    }
+}
+/** One key changing in a dictionary of `keys`. */
+export fn book(const n: i64, const keys: i64) -> i64 => check_dict(scaled(one_key(n, keys)), ticks(n), n)
+export fn book_out(const n: i64, const keys: i64) -> dict<i64, i64> {
+    let made = scaled(one_key(n, keys))
+    return made
+}
+
+const fn step(value: i64, by: i64) -> i64 => (value + by) % 1000003
+fn counted(value: i64) -> i64 {
+    state seen: i64 = 0
+    when {
+        seen += 1
+        return seen
+    }
+}
+/** Three nodes, one with state. */
+fn child(value: i64) -> i64 => step(step(value, 1), counted(value))
+
+/** `map` of the child over `keys` keys, one changing. */
+export fn mapped(const n: i64, const keys: i64) -> i64 => check_dict(map(child, one_key(n, keys)), ticks(n), n)
+export fn mapped_out(const n: i64, const keys: i64) -> dict<i64, i64> {
+    let made = map(child, one_key(n, keys))
+    return made
+}
+/** The same with every key changing. */
+export fn mapped_dense(const n: i64, const keys: i64) -> i64 =>
+    check_dict(map(child, every_key(n, keys)), ticks(n), n)
+
+/** One position of a growing list changes a cycle. */
+fn levels(tick: i64, const size: i64) -> list<i64> {
+    when tick == 1 { return [for k in 0..<size: k] }
+    when tick > 1 { return delta<list<i64>>(updated: [(tick * 7919) % size: tick]) }
+}
+fn raised(items: list<i64>) -> list<i64> {
+    when {
+        var changed: dict<i64, i64> = {:}
+        for at, item in delta_value(items).updated { changed[at] = item + 1 }
+        return delta<list<i64>>(updated: changed)
+    }
+}
+fn check_list(value: list<i64>, tick: i64, const n: i64) -> i64 {
+    state sum: i64 = 7
+    when valid(tick) {
+        if valid(value) && modified(value) {
+            for at, item in delta_value(value).updated { sum = (sum + at * 31 + item) % 1000000007 }
+        }
+        if tick == n { return sum }
+    }
+}
+export fn control_list(const n: i64, const size: i64) -> i64 {
+    let tick = ticks(n)
+    return check_list(levels(tick, size), tick, n)
+}
+export fn listed(const n: i64, const size: i64) -> i64 {
+    let tick = ticks(n)
+    return check_list(raised(levels(tick, size)), tick, n)
+}
+export fn listed_out(const n: i64, const size: i64) -> list<i64> {
+    let made = raised(levels(ticks(n), size))
+    return made
+}
+
+/** Eight, or 64, positions of which one changes a cycle. */
+fn eight(tick: i64) -> list<i64, 8> {
+    when tick == 1 { return [for k in 0..<8: k] }
+    when tick > 1 { return delta<list<i64, 8>>(updated: [tick % 8: tick]) }
+}
+fn sixty_four(tick: i64) -> list<i64, 64> {
+    when tick == 1 { return [for k in 0..<64: k] }
+    when tick > 1 { return delta<list<i64, 64>>(updated: [tick % 64: tick]) }
+}
+export fn reduced_8(const n: i64) -> i64 {
+    let tick = ticks(n)
+    return check(reduce(add_, eight(tick)), tick, n)
+}
+export fn reduced_64(const n: i64) -> i64 {
+    let tick = ticks(n)
+    return check(reduce(add_, sixty_four(tick)), tick, n)
+}
+export fn reduced_out(const n: i64) -> i64 {
+    let made = reduce(add_, sixty_four(ticks(n)))
+    return made
+}
+
+const fn plus(total: i64, item: i64) -> i64 => total + item
+/** The ordered fold of a growing list of which one position changes. */
+export fn folded(const n: i64, const size: i64) -> i64 {
+    let tick = ticks(n)
+    return check(reduce(plus, levels(tick, size), 0), tick, n)
+}
+
+test control_100 { eval control(n: 1000, keys: 100) }
+test control_dense_100 { eval control_dense(n: 1000, keys: 100) }
+test mapped_1 { eval mapped(n: 1000, keys: 1) }
+test mapped_100 { eval mapped(n: 1000, keys: 100) }
+test mapped_5000 { eval mapped(n: 1000, keys: 5000) }
+test mapped_dense_100 { eval mapped_dense(n: 1000, keys: 100) }
+test mapped_out_3 { eval mapped_out(n: 5, keys: 3) }

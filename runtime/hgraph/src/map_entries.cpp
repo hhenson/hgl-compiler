@@ -81,7 +81,10 @@ void drop_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& k
         return;
     }
     const auto now = dictionary.evaluation_time();
-    if (entries.at(key).valid()) {
+    const auto entry = entries.at(key);
+    const bool valued = entry.valid();
+    detail::withdraw_leaving(entry);
+    if (valued) {
         static_cast<void>(entries.begin_mutation(now).erase(key));
     } else {
         const auto data = storage_of(dictionary);
@@ -145,8 +148,10 @@ void hold_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& so
         for (const auto& [key, child] : input.items()) {
             hold_keys(hold_key(target, key), child);
         }
-    } else if (source.schema()->kind == hgraph::TSTypeKind::TSB) {
-        const auto size = source.data_view().indexed_child_count();
+    } else if (holds_dictionary(*source.schema())) {
+        // A growing list with no value may be shorter here.
+        const auto size =
+            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
         for (std::size_t i = 0; i < size; ++i) {
             hold_keys(target.indexed_child_at(i), source.indexed_child_at(i));
         }
@@ -196,7 +201,13 @@ void drop_absent(const hgraph::TSOutputView& target, const hgraph::TSDInputView&
 void silence(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     if (!is_dictionary(source.schema())) {
         withdraw_entry(target);
-        hold_keys(target, source);
+        if (holds_dictionary(*source.schema())) {
+            const auto size =
+                std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+            for (std::size_t i = 0; i < size; ++i) {
+                silence(target.indexed_child_at(i), source.indexed_child_at(i));
+            }
+        }
         return;
     }
     const auto input = source.as_dict();
@@ -359,7 +370,7 @@ void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputVie
                     const hgraph::TSSInputView& keys) {
     // A value to take back has to be looked for, and so has a row that
     // changed: neither is among the changes of the keys.
-    if (target.valid() || is_dictionary(source.schema()->element_ts())) {
+    if (target.valid() || holds_dictionary(*source.schema()->element_ts())) {
         silence(target, source);
         return;
     }
@@ -381,7 +392,8 @@ void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputVie
 
 /// END-5, CTRL-2: take the value of each part of `target`, at any depth, that
 /// `source` has with none. hgraph's sample leaves a position its value, and
-/// does not tell that a key which stays lost one.
+/// does not tell that a key which stays lost one. What `source` does not have,
+/// the sample drops, and it is cleared first (END-10).
 void withdraw_missing(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     const auto take = [](const hgraph::TSOutputView& held, const hgraph::TSInputView& child) {
         if (!held.valid()) {
@@ -397,6 +409,11 @@ void withdraw_missing(const hgraph::TSOutputView& target, const hgraph::TSInputV
     if (kind == hgraph::TSTypeKind::TSD) {
         const auto held = target.as_dict();
         const auto input = source.as_dict();
+        for (const auto key : held.keys()) {
+            if (!input.contains(key)) {
+                detail::withdraw_leaving(held.at(key));
+            }
+        }
         for (const auto& [key, child] : input.items()) {
             if (held.contains(key)) {
                 take(held.at(key), child);
@@ -407,6 +424,9 @@ void withdraw_missing(const hgraph::TSOutputView& target, const hgraph::TSInputV
             std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
         for (std::size_t i = 0; i < size; ++i) {
             take(target.indexed_child_at(i), source.indexed_child_at(i));
+        }
+        if (source.schema()->is_unbounded_tsl()) {
+            detail::withdraw_tail(target, source.data_view().indexed_child_count());
         }
     }
 }
@@ -500,6 +520,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
             // Bundles and both list forms have indexed children.
             const auto size = source.data_view().indexed_child_count();
             if (schema->is_unbounded_tsl()) {
+                detail::withdraw_tail(target, size);
                 target.as_list().resize(size);
             }
             for (std::size_t i = 0; i < size; ++i) {
@@ -548,6 +569,7 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
                !(target.valid() && a_part_moved(source))) {
         // hgraph's delta of a dictionary does not tell of a key that stays and
         // loses its value (END-5), so a type with one in it goes by its parts.
+        detail::withdraw_lost(target, source);
         hgraph::forward_delta(target, source);
     } else if (is_dictionary(target.schema()) && !source.delta_is_sampled_rebind() &&
                (target.valid() || !target.as_dict().empty())) {
@@ -578,6 +600,7 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         // withdraw in place while its siblings continue to take arrivals.
         const auto size = source.data_view().indexed_child_count();
         if (target.schema()->is_unbounded_tsl() && size != target.data_view().indexed_child_count()) {
+            detail::withdraw_tail(target, size);
             target.as_list().resize(size);
         }
         for (std::size_t i = 0; i < size; ++i) {
@@ -601,6 +624,24 @@ void drop_left_keys(const hgraph::TSOutputView& target) {
     for (const auto& key : left) {
         drop_key(target, key.view());
     }
+}
+
+void drop_left_parts(const hgraph::TSOutputView& target) {
+    if (is_dictionary(target.schema())) {
+        drop_left_keys(target);
+    } else if (holds_dictionary(*target.schema())) {
+        const auto size = target.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            drop_left_parts(target.indexed_child_at(i));
+        }
+    }
+}
+
+void forward_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool whole) {
+    // CTRL-2: the times of another connection's keys tell nothing here.
+    whole = whole || source.delta_is_sampled_rebind() || a_part_moved(source);
+    forward_map_entry(target, source);
+    forward_keys_within(target, source, whole ? Keys::All : Keys::Changed);
 }
 
 void pass_keys_on(const hgraph::TSOutputView& target) {
@@ -634,6 +675,14 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
         lost = true;
         forward_map_entry(result.at(key), child);
     };
+    // SET-1: a child's struct, tuple or list can have a dictionary in it whose
+    // keys changed with no tick. Its writer told the map of that.
+    const bool part_keys = !is_dictionary(target.schema()->element_ts()) && holds_dictionary(*target.schema()->element_ts());
+    const auto forward_part_keys = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
+        if (part_keys && result.contains(key)) {
+            forward_silent_keys(result.at(key), child);
+        }
+    };
     if (data.structural_delta_current(now)) {
         lost = lost || data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
         // MAP-7, SET-1: a key enters as its child starts and leaves as it stops.
@@ -662,6 +711,7 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
             const auto source = input.at_slot(slot);
             if (!source.valid()) {
                 withdraw(key, source);
+                forward_part_keys(key, source);
                 continue;
             }
             if (source.schema()->kind == hgraph::TSTypeKind::TS) {
@@ -676,6 +726,7 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
             } else {
                 publish_map_entry(entry, source);
             }
+            forward_part_keys(key, source);
         }
     }
     // Look for rows without a value only while there may be one.

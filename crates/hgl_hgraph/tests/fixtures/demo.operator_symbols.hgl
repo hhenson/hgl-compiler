@@ -1,0 +1,111 @@
+module demo.operator_symbols
+# eval-run: compiler, 7 tests: a configured Boolean symbol and an index read by name reach the target
+
+# EXPR-10, EXPR-13: a graph's configured `&&` and `!` are the named calls.
+impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => false
+impl const fn not_{strict: bool}(value: bool) -> bool => value
+
+fn pair(a: bool, b: bool) -> bool => a &&{strict: true} b
+fn named(a: bool, b: bool) -> bool => and_{strict: true}(a, b)
+fn kept(a: bool) -> bool => !{strict: true} a
+fn chain(a: bool, b: bool, c: bool) -> bool => a &&{strict: true} b && c
+
+test configured_symbols {
+    assert eval pair(a: [true], b: [true]) == [false]
+    assert eval named(a: [true], b: [true]) == [false]
+    assert eval kept(a: [true, false]) == [true, false]
+    assert eval chain(a: [true], b: [true], c: [true]) == [false]
+}
+
+# GEN-19d, GEN-19e: `getitem_(x, k)` is `x[k]` whatever is declared.
+struct Track { points: list<f64> }
+impl const fn getitem_(container: Track, key: i64) -> f64 => container.points[key]
+impl const fn getitem_<C>(container: C, key: i64) -> i64 => 0
+
+const fn parsed(text: str) -> result<list<i64>, error> {
+    if text == "" { return err(error(message: "empty")) }
+    return ok([4, 5])
+}
+const fn first(text: str) -> i64 => getitem_(parsed(text), 0)
+const fn second(pair: tuple<i64, str>?) -> str => getitem_(pair, 1)
+const fn entry(book: dict<str, i64>?) -> i64 => getitem_(book, "a")
+fn wired(xs: list<i64, 2>) -> i64 => getitem_(xs, 1)
+
+test an_index_read_by_name {
+    let rows: list<i64>? = [7, 8]
+    assert getitem_(rows, 0) == 7
+    assert first("x") == 4
+    assert second((1, "b")) == "b"
+    assert entry(["a": 3]) == 3
+    assert getitem_(Track(points: [2.5]), 0) == 2.5
+    assert eval wired(xs: [[1, 2]]) == [2]
+}
+
+test an_index_read_by_name_of_no_list {
+    let rows: list<i64>? = null
+    assert raises("value.null") { getitem_(rows, 0) }
+}
+
+# OPS-2, EXPR-9: a written collection beside a `T?` is read as its T.
+test a_nullable_beside_a_written_collection {
+    let xs: list<i64>? = []
+    assert xs == []
+    assert [] == xs
+    assert !(xs != [])
+    assert !([] != xs)
+    let ys: list<f64>? = [1.0]
+    assert ys == [1]
+    let none: list<i64>? = null
+    assert none != []
+    let book: dict<str, i64>? = ["a": 1]
+    assert book == ["a": 1]
+    assert book != ["b": 1]
+}
+
+# GEN-5g condition 9: the list a literal's entries make is preferred to
+# the fixed-size list another argument decided.
+operator same<L, R>(lhs: L, rhs: R) -> i64
+impl const fn same<T>(lhs: T, rhs: T) -> i64 => 1
+impl const fn same<L, R>(lhs: L, rhs: R) -> i64 requires L != R => 2
+
+test a_decided_list_size {
+    let short: list<i64, 1> = [1]
+    let unsized: list<i64> = [1]
+    assert same(short, short) == 1
+    assert same(short, unsized) == 2
+    assert same(unsized, short) == 2
+    assert same(short, [9]) == 2
+    assert same([9], short) == 2
+    assert same(unsized, [9]) == 1
+}
+
+# EXPR-6, ERR-12: a link with a connection evaluates both operands, so the
+# null test on its left guards no read on its right, as in the named call.
+fn unguarded(c: bool, const x: i64?) -> bool => x != null &&{strict: true} (c && x > 0)
+fn unguarded_or(c: bool, const x: i64?) -> bool => x == null ||{strict: true} (c && x > 0)
+fn unguarded_named(c: bool, const x: i64?) -> bool => and_{strict: true}(x != null, c && x > 0)
+impl const fn or_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs || rhs
+
+test a_configured_link_guards_no_read {
+    assert eval unguarded(c: [true], x: 1) == [false]
+    assert raises("value.null") { let r = eval unguarded(c: [true], x: null) }
+    assert raises("value.null") { let r = eval unguarded_or(c: [true], x: null) }
+    assert raises("value.null") { let r = eval unguarded_named(c: [true], x: null) }
+}
+
+# GEN-7, GEN-19d: the container's type settles in the instance, and gives
+# the key `.buy` its own.
+enum Side { buy, sell }
+operator chosen<T>(input: T) -> bool
+impl const fn chosen<T>(input: T) -> bool => true
+impl fn chosen(input: i64) -> bool { when { return input > 0 } }
+
+fn settled<T>(const input: T, const book: dict<Side, i64>) -> i64 {
+    let one = if chosen(input) { book }
+    return getitem_(one, .buy)
+}
+fn settled_key() -> i64 => settled(1, [Side.buy: 3])
+
+test a_key_read_once_its_container_settles {
+    assert eval settled_key() == [3]
+}

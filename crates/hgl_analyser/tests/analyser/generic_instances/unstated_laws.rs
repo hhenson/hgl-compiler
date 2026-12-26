@@ -1,0 +1,335 @@
+//! The law of a body's own function parameter, in the body's instances
+//! (GEN-18b, GEN-7b).
+
+use super::{
+    Argument, Body, Callee, Checked, ConstantValue, Expr, ExprKind, body, called,
+    instance_called_by, module, walk_statements,
+};
+
+/// GEN-18b: a law the body does not state of its own function parameter
+/// neither holds nor fails there, so a candidate that asks it, or its
+/// absence, is not admitted, in the body and in each instance whatever
+/// function it is given (#2365, #2274). A stated law admits it, and so
+/// does a condition that another term settles.
+#[test]
+fn an_instance_selects_by_the_laws_its_body_states() {
+    let checked = module(concat!(
+        "operator red<T>(f: const fn(T, T) -> T, a: T) -> str\n",
+        "impl const fn red<T>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n",
+        "impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str requires associative(f) => \"law\"\n",
+        "operator tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64\n",
+        "impl const fn tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64 => 1\n",
+        "impl const fn tie<B>(f: const fn(i64, i64) -> i64, a: i64, b: B) -> i64 requires !associative(f) => 2\n",
+        "impl const fn tie<A>(f: const fn(i64, i64) -> i64, a: A, b: i64) -> i64 => 3\n",
+        "operator turn<U>(f: const fn(i64, i64) -> i64, a: U) -> i64\n",
+        "impl const fn turn<U>(f: const fn(i64, i64) -> i64, a: U) -> i64 => 1\n",
+        "impl const fn turn<U>(f: const fn(i64, i64) -> i64, a: list<U>) -> i64 requires associative(f) || !commutative(f) || U == i64 => 2\n",
+        "operator each_of<...Ts>(f: const fn(i64, i64) -> i64, xs: ...Ts) -> i64\n",
+        "impl const fn each_of<...Ts>(f: const fn(i64, i64) -> i64, xs: ...Ts) -> i64 => 1\n",
+        "impl const fn each_of<...Us>(f: const fn(i64, i64) -> i64, xs: ...Us) -> i64 requires associative(f) && each U in types(Us) { U == i64 } => 2\n",
+        "const fn sub(a: i64, b: i64) -> i64 => a - b\n",
+        "const fn turned<U>(f: const fn(i64, i64) -> i64, a: list<U>) -> i64 => turn(f, a)\n",
+        "const fn quantified<T>(f: const fn(i64, i64) -> i64, a: T) -> i64 => each_of(f, a, 2)\n",
+        "const fn from_turned() -> i64 => turned(add_, [1])\n",
+        "const fn from_other() -> i64 => turned(add_, [\"a\"])\n",
+        "const fn from_quantified() -> i64 => quantified(add_, 1)\n",
+        "const fn generic<T>(f: const fn(T, T) -> T, a: T) -> str => red(f, a)\n",
+        "const fn stated<T>(f: const fn(T, T) -> T, a: T) -> str requires associative(f) => red(f, a)\n",
+        "const fn plain(f: const fn(i64, i64) -> i64, a: i64) -> str => red(f, a)\n",
+        "const fn tied<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64 => tie(f, a, b)\n",
+        "const fn from_generic() -> str => generic(add_, 1)\n",
+        "const fn from_stated() -> str => stated(add_, 1)\n",
+        "const fn from_tied() -> i64 => tied(sub, 1, 1)\n",
+    ));
+    let rejected: Vec<_> = checked
+        .summary()
+        .into_iter()
+        .filter(|finding| !finding.contains("candidates_tie"))
+        .collect();
+    assert_eq!(rejected, [""; 0], "{}", checked.report);
+    for (caller, selected) in [
+        ("from_generic", "red(const fn(T, T) -> T, T) <i64>"),
+        ("from_stated", "red(const fn(i64, i64) -> i64, i64)"),
+        ("from_tied", "tie(const fn(i64, i64) -> i64, A, i64) <i64>"),
+        (
+            "from_turned",
+            "turn(const fn(i64, i64) -> i64, list<U>) <i64>",
+        ),
+        (
+            "from_other",
+            "turn(const fn(i64, i64) -> i64, U) <list<str>>",
+        ),
+        (
+            "from_quantified",
+            "each_of(const fn(i64, i64) -> i64, Ts) <_>",
+        ),
+    ] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        assert_eq!(called(&checked, &instance), [selected], "{caller}");
+    }
+    assert_eq!(
+        called(&checked, body(&checked, "plain")),
+        ["red(const fn(T, T) -> T, T) <i64>"]
+    );
+}
+
+/// GEN-8, GEN-18b condition 5: an unstated law gives no value to a
+/// parameter that the `requires` equates with it, and takes none back from
+/// it. The call rejects for both, with the ways out of the law, whether its
+/// place is known, waits or a spread is still computed (#3051).
+#[test]
+fn an_unstated_law_equated_with_an_unresolved_parameter_leaves_both() {
+    let plain = "op: const fn(i64, i64) -> i64, a: i64";
+    let pack = "<T, ...Ts>(op: const fn(T, T) -> T, a: T, xs: ...{Ts})";
+    let spread = "f(op, a, ...{for key in arg_keys(Ts): xs[key]})";
+    for condition in ["law == k", "k == law"] {
+        let declared = format!(
+            "const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+             const fn f<T, const k: bool, const law: bool = associative(op), ...Ts>(op: const fn(T, T) -> T, a: T, xs: ...{{Ts}}) -> T requires {condition} => a\n"
+        );
+        for (head, result, call) in [
+            (format!("({plain})"), "i64", "f(op, a)"),
+            (format!("({plain})"), "i64", "tell(f(op, a), 1)"),
+            (pack.to_string(), "T", spread),
+        ] {
+            let source = format!("{declared}const fn outer{head} -> {result} => {call}\n");
+            let checked = module(&source);
+            let codes: Vec<_> = checked
+                .findings
+                .iter()
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(
+                codes,
+                ["type/generic.unresolved"],
+                "{source}: {}",
+                checked.report
+            );
+            for part in [
+                "leaves `k`, `law` unresolved",
+                "`law` is left to its default, `associative(op)`",
+            ] {
+                assert!(
+                    checked.report.contains(part),
+                    "{source}: {}",
+                    checked.report
+                );
+            }
+            // What gives either of the two a value settles both.
+            let mut source = declared.clone();
+            for (index, (written, requires)) in [
+                ("f{k: true}(", ""),
+                ("f{law: false}(", ""),
+                ("f(", " requires associative(op)"),
+                ("f(", " requires !associative(op)"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let call = call.replacen("f(", written, 1);
+                source += &format!("const fn outer{index}{head} -> {result}{requires} => {call}\n");
+            }
+            let checked = module(&source);
+            assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-3, GEN-8, GEN-18b condition 5: the same through a chain, a negation
+/// or another default. What the place may still settle is waited for, with
+/// what follows it, and is not rejected (#3051).
+#[test]
+fn what_follows_an_unstated_law_waits_only_where_the_law_does() {
+    let declared = "struct Box<const b: bool> { x: i64 }\n\
+        const fn tell<U>(a: U, b: U) -> i64 => 1\n";
+    let law = "const law: bool = associative(op)";
+    let rest = "op: const fn(i64, i64) -> i64";
+    let outer = |generics: &str, requires: &str, (result, value, placed): (&str, &str, &str)| {
+        format!(
+            "{declared}const fn f<{generics}>({rest}) -> {result}{requires} => {value}\n\
+             const fn outer({rest}) -> i64 => tell(f(op), {placed})\n"
+        )
+    };
+    let chain = format!("const k: bool, const j: bool, {law}");
+    let negated = format!("const k: bool, {law}");
+    let default = format!("{law}, const k: bool = law");
+    let chained = " requires law == j && j == k";
+    for (generics, requires, names) in [
+        (&chain, chained, "`k`, `j`, `law`"),
+        (&negated, " requires k == !law", "`k`, `law`"),
+        (&default, "", "`law`, `k`"),
+        (&default, " requires law == k", "`law`, `k`"),
+    ] {
+        let source = outer(generics, requires, ("i64", "1", "1"));
+        let checked = module(&source);
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{source}: {}",
+            checked.report
+        );
+        assert!(
+            checked
+                .report
+                .contains(&format!("leaves {names} unresolved")),
+            "{source}: {}",
+            checked.report
+        );
+    }
+    let placed = ("Box<law>", "Box<law>(x: 1)", "Box<true>(x: 1)");
+    for (generics, requires) in [(&chain, chained), (&negated, " requires k == !law")] {
+        let source = outer(generics, requires, placed);
+        let checked = module(&source);
+        assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    }
+}
+
+/// The head of the programs of the tests below. `wrap(x)` has a type in each
+/// instance alone.
+const WAITING: &str = "struct Box<const b: bool> { x: i64 }\n\
+    const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+    operator wrap<T, R>(x: T) -> R\n\
+    impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 1)\n\
+    impl const fn wrap(x: str) -> Box<false> => Box<false>(x: 2)\n";
+
+/// GEN-2d, GEN-8d, GEN-18b condition 5: a default is last of all, so one that
+/// reads an unstated law waits with the law for what may still settle it: the
+/// place, or an argument that an instance types (#3126).
+#[test]
+fn a_default_that_reads_an_unstated_law_waits_with_it() {
+    let law = "const law: bool = associative(op)";
+    let rest = "op: const fn(i64, i64) -> i64";
+    let mut source = WAITING.to_string();
+    for (index, (generics, requires)) in [
+        (format!("{law}, const k: bool = law"), ""),
+        (format!("const k: bool = law, {law}"), ""),
+        (format!("{law}, const k: bool = law"), " requires law == k"),
+        (format!("{law}, const k: bool = !law"), ""),
+        (
+            format!("{law}, const k: bool = law, const j: bool = !k"),
+            "",
+        ),
+        (
+            format!("{law}, const k: bool = law, const j: bool"),
+            " requires j == k",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source += &format!(
+            "const fn f{index}<{generics}>({rest}) -> Box<law>{requires} => Box<law>(x: 1)\n\
+             const fn placed{index}({rest}) -> i64 => tell(f{index}(op), Box<true>(x: 1))\n\
+             const fn g{index}<{generics}>({rest}, b: Box<law>) -> bool{requires} => k\n\
+             const fn given{index}<T>({rest}, x: T) -> bool requires T in {{i64, str}} => g{index}(op, wrap(x))\n"
+        );
+    }
+    source += "const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+        const fn from_int() -> bool => given3(sub, 1)\n\
+        const fn from_text() -> bool => given3(sub, \"a\")\n";
+    let checked = module(&source);
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    // The default takes the value that the place or the instance gives the law.
+    for (index, expected) in [[true, true], [true, true], [true, true], [true, false]]
+        .iter()
+        .enumerate()
+    {
+        let placed = body(&checked, &format!("placed{index}"));
+        assert_eq!(flags(&checked, placed, &format!("f{index}")), expected);
+    }
+    for (caller, expected) in [("from_int", [true, false]), ("from_text", [false, true])] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        assert_eq!(flags(&checked, &instance, "g3"), expected, "{caller}");
+    }
+}
+
+/// The values of the generic parameters, each a `bool`, that the call of the
+/// function `name` in `body` has.
+fn flags(checked: &Checked, body: &Body, name: &str) -> Vec<bool> {
+    let mut found = Vec::new();
+    walk_statements(&body.statements, &mut |value: &Expr| {
+        if let ExprKind::Call { callee, .. } = &value.kind
+            && let Callee::Function {
+                module,
+                declaration,
+                generics,
+                ..
+            } = callee
+            && checked.program.modules[*module].declarations[*declaration].name == name
+        {
+            found.extend(generics.iter().map(|argument| match argument {
+                Argument::Constant(constant) => match constant.value {
+                    ConstantValue::Bool(value) => value,
+                    ref other => panic!("`{name}` has {other:?}"),
+                },
+                other => panic!("`{name}` has {other:?}"),
+            }));
+        }
+    });
+    found
+}
+
+/// GEN-8, GEN-18b condition 5: nothing still to be known names the law in
+/// these, so it is left to its default, and the call rejects (#3126).
+#[test]
+fn a_default_that_reads_an_unstated_law_settles_nothing_of_it() {
+    let law = "const law: bool = associative(op)";
+    let rest = "op: const fn(i64, i64) -> i64";
+    for (generics, result, value, placed, names) in [
+        // The place waits, and does not name the law.
+        (
+            format!("K, {law}, const k: bool = !law"),
+            "list<K>",
+            "[]",
+            "[1]",
+            "`law`, `k`",
+        ),
+        (
+            format!("{law}, const k: bool = law, const j: bool = k"),
+            "i64",
+            "1",
+            "1",
+            "`law`, `k`, `j`",
+        ),
+        // It settles what reads the law, which says nothing of the law.
+        (
+            format!("{law}, const k: bool = law"),
+            "Box<k>",
+            "Box<k>(x: 1)",
+            "Box<true>(x: 1)",
+            "`law`",
+        ),
+    ] {
+        let source = format!(
+            "{WAITING}const fn f<{generics}>({rest}) -> {result} => {value}\n\
+             const fn outer({rest}) -> i64 => tell(f(op), {placed})\n"
+        );
+        let checked = module(&source);
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{source}: {}",
+            checked.report
+        );
+        for part in [
+            &format!("leaves {names} unresolved"),
+            "`law` is left to its default, `associative(op)`",
+        ] {
+            assert!(
+                checked.report.contains(part),
+                "{source}: {}",
+                checked.report
+            );
+        }
+    }
+}

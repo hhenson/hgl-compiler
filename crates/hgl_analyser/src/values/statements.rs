@@ -16,7 +16,7 @@ use super::control::{Outcome, ValueUse};
 use super::fit::widen_tail;
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
-use super::held::ordinary_place;
+use super::held::{ordinary_place, struct_with_a_window};
 use super::lifting::{captured_binding, captured_output};
 use super::modes::{CapturePlace, Modes};
 use crate::hir::{
@@ -24,6 +24,7 @@ use crate::hir::{
     walk_statement_nodes, walk_statement_nodes_mut,
 };
 use crate::program::{DeclarationKind, Injectable, LocalKind};
+use crate::program_tables::Entry;
 use crate::types::Type;
 use crate::{codes, error};
 
@@ -158,22 +159,18 @@ impl<'a> Typer<'a> {
                 super::record(program, body, composition);
             });
         }
-        // CTRL-14: retain the source flow result for a graph where the
-        // continuation would be needed if a return becomes temporal.
+        // CTRL-6: a tail that returns if its switches cover their enums
+        // or both values of a `bool` is judged where an instance settles
+        // their selectors.
         let check_return = body
             .as_ref()
             .filter(|_| {
                 self.env.signature.result.as_ref().is_some_and(required)
                     && !self.flow.returned()
                     && !self.flow.unsure()
-                    && !self.flow.must_return()
             })
-            .map(|body| {
-                self.returning_statement(body.statements.last())
-                    .map_or(GraphReturnCheck::Fallthrough, |switches| {
-                        GraphReturnCheck::TailSwitches(switches.to_vec())
-                    })
-            });
+            .and_then(|body| self.returning_statement(body.statements.last()))
+            .map(|switches| GraphReturnCheck(switches.to_vec()));
         (body, check_return)
     }
 
@@ -189,6 +186,9 @@ impl<'a> Typer<'a> {
         let result = self.env.signature.result.clone();
         let at = self.env.declaration.at;
         let name = format!("`{}`", self.env.declaration.name);
+        self.name_pack_tests(&body, |typer, body| {
+            typer.check_body(body, result.as_ref(), at, &name);
+        });
         let (statements, _) = self.check_body(&body, result.as_ref(), at, &name)?;
         Some(Body {
             locals: self.flow.take_locals(),
@@ -221,19 +221,25 @@ impl<'a> Typer<'a> {
             null_end = null;
         }
         // FN-7: "A `const fn` that declares a result ends every path in
-        // `return value` or in its body's value". CTRL-14: a graph that
-        // returns a value in a branch selected at runtime does too:
-        // "the continuation returns a value too, and one that can reach
-        // its end with none rejects."
+        // `return value` or in its body's value". A graph's body does
+        // too, in a branch selected at runtime (CTRL-14) or not
+        // (hgl_spec#61: "a path that ends with no value is
+        // `return.missing`"). A tail that waits for a switch's selector
+        // is judged in the instance: a graph's by its own check
+        // (`Typer::graph`), any other as the instance reads its body
+        // again (GEN-7, I3).
         if let Some(result) = result
             && required(result)
             && !self.flow.returned()
             && !self.flow.unsure()
-            && (self.env.anonymous.is_some() || !self.modes.graph() || self.flow.must_return())
         {
-            self.results
-                .diagnostics
-                .emit(missing_return(at, name, result));
+            if self.returning_statement(statements.last()).is_none() {
+                self.results
+                    .diagnostics
+                    .emit(missing_return(at, name, result));
+            } else if self.env.anonymous.is_some() || !self.modes.graph() {
+                self.defer_use(body, Entry::ResultUse, body.at());
+            }
         }
         let result = match result {
             Some(result) if self.env.anonymous.is_some() && !whole(result) => {
@@ -252,10 +258,12 @@ impl<'a> Typer<'a> {
     /// CTRL-10: a null among them "makes it `T?`", and takes no part in
     /// what T is; nulls alone have no type (TYPE-14).
     ///
-    /// FN-7: a body that gives a value on one path gives one on every
-    /// path: a `return` with none and an end it can reach reject. An end
-    /// that is null (`null_end`) is a value where the result is a `T?`, as
-    /// where that is written.
+    /// FN-7, FN-17c: a body that gives a value on one path gives one on
+    /// every path: an end it can reach rejects, and in value code a
+    /// `return` with none rejects too; in a graph a bare `return` is
+    /// accepted and publishes nothing while selected (CTRL-14). An end
+    /// that is null (`null_end`) is a value where the result is a `T?`,
+    /// as where that is written.
     fn given_result(
         &mut self,
         body: &mut [Stmt],
@@ -319,8 +327,10 @@ impl<'a> Typer<'a> {
         }
         // A result known in part was checked as the body was read.
         if open(result) && required(&given.ty) {
-            for at in bare {
-                self.results.diagnostics.emit(bare_return(at, &given.ty));
+            if !self.modes.graph() {
+                for at in bare {
+                    self.results.diagnostics.emit(bare_return(at, &given.ty));
+                }
             }
             if !self.flow.returned() && !self.flow.unsure() {
                 self.results
@@ -540,9 +550,12 @@ impl<'a> Typer<'a> {
                 // FN-7: "A value return yields an ordinary value." One
                 // with nothing written yields none.
                 // In a temporal function a `return` with no value "ends
-                // the evaluation and publishes nothing itself".
+                // the evaluation and publishes nothing itself". A graph's
+                // result is never valid while a path that ends in one is
+                // selected (CTRL-14, hgl-compiler#2378).
                 if let (None, Some(result)) = (&value, self.result_type())
                     && !open(result)
+                    && !self.modes.graph()
                     && (self.env.anonymous.is_some() || self.modes.hook().is_none())
                 {
                     let report = bare_return(at, result);
@@ -576,12 +589,6 @@ impl<'a> Typer<'a> {
                             hook.as_str()
                         ),
                     );
-                }
-                // CTRL-14: "A `return value` in a branch of a temporal
-                // `if` makes the graph's result that value while the
-                // branch is selected and the continuation's otherwise".
-                if value.is_some() && self.flow.temporal().is_some() {
-                    self.flow.record_runtime_return();
                 }
                 // CTRL-5: "Return targets the enclosing HGL function."
                 self.flow.record_return();
@@ -658,6 +665,43 @@ impl<'a> Typer<'a> {
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
         })
+    }
+
+    /// The type of a local that holds a value, written or read at `at`.
+    /// TYPE-12: a struct with a window in a field is no ordinary value, and
+    /// "a place that requires its value rejects what it is given
+    /// (`type.not_ordinary`): `var held = recent` in a hook". Reported once:
+    /// the local's type is then not known. A `state` and a `cache` stand
+    /// outside the hooks, and hold values too (TIME-5, TIME-6).
+    fn ordinary_local(&mut self, ty: Type, kind: LocalKind, at: Location) -> Type {
+        let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
+        if !kept && self.modes.hook().is_none() {
+            return ty;
+        }
+        let Some(structure) = struct_with_a_window(self.env.program, &ty) else {
+            return ty;
+        };
+        let what = if structure == ty {
+            format!("`{ty}` has")
+        } else {
+            format!("`{ty}` holds `{structure}`, which has")
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TYPE_NOT_ORDINARY,
+                at,
+                format!(
+                    "{what} a window in a field, so it is not an ordinary value type, and \
+                     this local holds a value"
+                ),
+                "TYPE-12",
+            )
+            .with_note(
+                "read a field by its own type, or pass the input on with `return` or `out =`",
+            ),
+        );
+        Type::Unknown
     }
 
     /// EXPR-3: "Initialization fixes a binding's value/connection
@@ -741,10 +785,23 @@ impl<'a> Typer<'a> {
             (None, Some(value)) => value.ty.clone(),
             (None, None) => Type::Unknown,
         };
-        let at = Location::new(self.env.file, name.span);
         // CTRL-11: "A `var` whose type is written `T?` is null where it
-        // is declared with no value ... it is assigned from there".
+        // is declared with no value ... it is assigned from there". Asked of
+        // the type written, whether or not a local may have it.
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
+        // An untyped `let` can hold the endpoint, which is passed on (ERR-14).
+        let holds_value = annotation.is_some() || kind != LocalKind::Let;
+        let ty = if holds_value {
+            let written = binder
+                .annotation
+                .and_then(|written| node.child(written))
+                .map(|written| written.at());
+            let at = written.or_else(|| value.as_ref().map(|value| value.at));
+            self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
+        } else {
+            ty
+        };
+        let at = Location::new(self.env.file, name.span);
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
         if annotation.is_none()
             && !self.env.signature.generics.is_empty()
@@ -1059,8 +1116,9 @@ impl<'a> Typer<'a> {
             // are read-only all the way down"; UNIT-13: so is a module
             // constant, which is no `var` either.
             if let Some((declaration, _)) = self.module_constant(&root) {
+                let reported = self.results.diagnostics.len();
                 let target = self.expression(place, None);
-                self.retract_unproven_reads(&target);
+                self.retract_unproven_reads(reported, &target);
                 self.results.diagnostics.emit(
                     error(
                         Category::Name,
@@ -1136,6 +1194,7 @@ impl<'a> Typer<'a> {
             );
         // TIME-7, TYPE-11: a window that is a part of `out` is named here,
         // and not read as the list it holds. A compound assignment reads it.
+        let reported = self.results.diagnostics.len();
         let mut target = if is_out && operator.is_none() {
             self.with_position(Modes::NAMING, Some(place.at()), |typer| {
                 typer.expression(place, None)
@@ -1184,7 +1243,7 @@ impl<'a> Typer<'a> {
         // read-only wherever the value is reached from:
         // `items[0].size`.
         if let Some((what, rule)) = Self::read_only_inside(&target) {
-            self.retract_unproven_reads(&target);
+            self.retract_unproven_reads(reported, &target);
             self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::BINDING_IMMUTABLE,
@@ -1230,6 +1289,13 @@ impl<'a> Typer<'a> {
             // TIME-7: such a window takes what a window result takes.
             None if is_out && matches!(target.ty, Type::RollingWindow { .. }) => {
                 self.published(value, &target.ty, "the place").0
+            }
+            // TIME-7: a place in `out` passes on an input of its type.
+            None if is_out => {
+                let value = self.expression(value, Some(&target.ty));
+                let whole = ordinary_place(self.env.program, &target.ty);
+                let value = self.relayed(value, &whole);
+                self.fit(value, &target.ty, "the type of the place")
             }
             None => {
                 let value = self.expression(value, Some(&target.ty));

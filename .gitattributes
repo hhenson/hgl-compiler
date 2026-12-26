@@ -4,6 +4,7 @@
 crates/*/tests/fixtures/** -text
 crates/*/tests/goldens/** -text
 crates/*/src/**/goldens/** -text
+runtime/rust/tests/baseline/** -text
 
 # HGL source is compared by byte offset in tests and examples.
 *.hgl -text

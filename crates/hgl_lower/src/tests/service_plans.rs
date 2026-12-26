@@ -312,6 +312,352 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
     assert!(unread("    bind fix", "quotes(s)").is_empty());
 }
 
+/// A module whose `N` and `M` are constants that lowering does not work out.
+/// A graph or an adaptor called with `N` has an instance, which reads it, and
+/// one called with `N + 1` has none (GEN-2, UNIT-13).
+const UNMADE: &str = r#"module m
+const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+const M: i64 = two(false)
+subscribe quotes(symbol: str) -> f64
+subscribe lots<const K: i64>(symbol: str) -> f64
+subscribe second<const K: i64>(symbol: str) -> f64
+channel wire(send: i64) -> i64
+operator score<T>(value: T, s: str) -> f64
+impl fn score(value: i64, s: str) -> f64 => quotes(s)
+fn all(keys: set<str>) -> dict<str, f64> { when { } }
+operator opened<A, R>(value: A) -> R
+impl const fn opened(value: i64) -> i64 => value
+fn summed<T, const K: i64>(value: T) -> f64 requires opened(T) {
+    let sum = opened(value) + opened(value)
+    1.0 * K
+}
+fn negated<T, const K: i64>(value: T) -> f64 requires opened(T) {
+    let less = -opened(value)
+    1.0 * K
+}
+fn send<T>(event: T) { audit(1.0) }
+fn sum<T>(a: T, b: T) -> T {
+    audit(1.0)
+    return a
+}
+fn times<const K: i64>(s: str) -> f64 => quotes(s) * K
+fn outer<const K: i64>(s: str) -> f64 => times<K>(s)
+fn plain<const K: i64>(s: str) -> f64 => 1.0 * K
+fn lot<const K: i64>(s: str) -> f64 => lots<K>(s)
+impl fn score<T>(value: T, s: str) -> f64 => 1.0
+struct Lot { size: f64 }
+publish audit(event: f64)
+impl fn add_(lhs: Lot, rhs: Lot) -> f64 => quotes("a")
+impl fn neg_(value: Lot) -> f64 => quotes("a")
+operator pick<A, R>(value: A) -> R
+impl fn pick(value: i64) -> i64 => value
+impl fn pick<T>(value: T) -> str => "a"
+fn scored<const K: i64>(s: str) -> f64 => score(7, s) * K
+fn chosen<T, const K: i64>(value: T, s: str) -> f64 => score(pick(value), s) * K
+fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
+fn often<const K: i64>(f: fn(str) -> f64, s: str) -> f64 => f(s) * K
+fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)
+fn picked(on: bool, s: str) -> f64 => if on { times<N + 1>(s) } else { 0.0 }
+adaptor fix serves quotes { quotes = all(quotes.keys) }
+adaptor log serves audit { }
+adaptor fix_lots<const K: i64> serves lots<K> { lots = all(lots.keys) }
+adaptor pair<const K: i64> serves lots<K>, second<K> {
+    lots = all(lots.keys)
+    second = all(second.keys)
+}
+adaptor pair_client<const K: i64> serves lots<K>, second<K> {
+    let got = quotes("a")
+    lots = all(lots.keys)
+    second = all(second.keys)
+}
+adaptor fix_second<const K: i64> serves second<K> { second = all(second.keys) }
+adaptor client<const K: i64> serves lots<K> {
+    let got = quotes("a")
+    lots = all(lots.keys)
+}
+adaptor sent<const K: i64> serves lots<K> {
+    let got = wire(7)
+    lots = all(lots.keys)
+}
+"#;
+
+/// The failures of `UNMADE` with `entry` run in a test of `binds`, under
+/// `limits`: the code and the place of each.
+fn unmade_under(limits: CallableLimits, binds: &str, entry: &str) -> Vec<String> {
+    let text = format!(
+        "{UNMADE}fn entry(s: str) -> f64 => {entry}\n\
+         test t {{\n{binds}\n    let seen = eval entry([\"x\"])\n}}\n"
+    );
+    let failed = reported(&[("m.hgl", &text)], |program, diagnostics| {
+        crate::admit(program, limits, diagnostics);
+    });
+    let place = |line: &String| match line.split_once("`: ") {
+        Some((place, _)) => format!("{place}`"),
+        None => line.clone(),
+    };
+    failed.iter().map(place).collect()
+}
+
+fn unmade(binds: &str, entry: &str) -> Vec<String> {
+    unmade_under(LIMITS, binds, entry)
+}
+
+/// GEN-2, UNIT-13, SVC-11 item 7: a constant is a generic value argument
+/// though the compiler does not work it out, so the graph has an instance and
+/// the run is held to what that calls.
+#[test]
+fn a_graph_for_a_constant_not_worked_out_says_what_it_calls() {
+    let not_bound = |at: &str| format!("admission.not_bound SVC-11 `{at}`");
+    for (entry, at) in [
+        ("times<N>(s)", "quotes(s)"),
+        ("outer<N>(s)", "quotes(s)"),
+        ("once(times<N>, s)", "quotes(s)"),
+        ("lot<N>(s)", "lots<K>(s)"),
+    ] {
+        assert_eq!(unmade("", entry), [not_bound(at)], "{entry}");
+    }
+    assert!(unmade("    bind fix", "outer<N>(s)").is_empty());
+    assert!(unmade("    bind fix_lots", "lot<N>(s)").is_empty());
+    assert_eq!(
+        unmade("    bind client<N>", "lot<N>(s)"),
+        [not_bound("quotes(\"a\")")]
+    );
+    assert!(unmade("    bind fix\n    bind client<N>", "lot<N>(s)").is_empty());
+}
+
+/// SVC-3b items 2, 5 and 6, SVC-11 item 8, UNIT-13: an instance is told from
+/// another by the value of its arguments. Where one is a constant that is not
+/// worked out, the two may be one, and the run fails: it does not take the
+/// generic binding where the one written for the value serves, nor two
+/// bindings of one instance.
+#[test]
+fn an_instance_that_may_be_another_fails() {
+    for (binds, entry, at) in [
+        ("bind fix_lots<2>", "lots<N>(s)", "lots<N>(s)"),
+        (
+            "bind fix_lots\n    bind fix_lots<2>",
+            "lots<N>(s)",
+            "lots<N>(s)",
+        ),
+        (
+            "bind fix_lots\n    bind fix_lots<2>",
+            "lot<N>(s)",
+            "lots<K>(s)",
+        ),
+        ("bind fix_lots", "lots<2>(s) + lots<N>(s)", "lots<N>(s)"),
+        ("bind fix_lots", "lots<N>(s) + lots<2>(s)", "lots<2>(s)"),
+        ("bind fix_lots<N>", "lots<M>(s)", "lots<M>(s)"),
+        (
+            "bind fix_lots<2>\n    bind fix_lots<N>",
+            "plain<2>(s)",
+            "bind fix_lots<N>",
+        ),
+        ("bind fix_lots<2>", "lots<N + 1>(s)", "lots<N + 1>(s)"),
+    ] {
+        let told = format!("admission.arguments_unread SVC-3b `{at}`");
+        assert_eq!(unmade(binds, entry), [told], "{binds}, {entry}");
+    }
+    // The same constant is the same as itself, and another path is another
+    // instance.
+    for (binds, entry) in [
+        ("bind fix_lots<N>", "lots<N>(s) + lot<N>(s)"),
+        ("bind fix_lots\n    bind fix_lots<N>", "lot<N>(s)"),
+        ("bind fix_lots\n    bind fix_lots<2> at \"a\"", "lot<N>(s)"),
+        ("bind fix_lots\n    bind fix_lots<2>", "lots<3>(s)"),
+    ] {
+        assert!(unmade(binds, entry).is_empty(), "{binds}, {entry}");
+    }
+}
+
+/// SVC-3b items 2 and 6, UNIT-13: a generic binding made for one interface
+/// that its adaptor serves is held to what serves the others too, in whatever
+/// order the run calls them.
+#[test]
+fn every_instance_a_generic_binding_makes_is_held_to_the_others() {
+    for pair in ["pair", "pair_client"] {
+        for (written, one, other) in [("2", "2", "N"), ("N", "N", "2"), ("N", "N", "M")] {
+            let binds = format!("bind fix\n    bind {pair}\n    bind fix_second<{written}>");
+            let told = format!("admission.arguments_unread SVC-3b `bind {pair}`");
+            for entry in [
+                format!("second<{one}>(s) + lots<{other}>(s)"),
+                format!("lots<{other}>(s) + second<{one}>(s)"),
+                format!("lots<{other}>(s)"),
+            ] {
+                assert_eq!(unmade(&binds, &entry), [&*told], "{binds}, {entry}");
+            }
+        }
+    }
+}
+
+/// SVC-3b item 6: a binding written for the arguments specialises, and the
+/// generic one leaves it the instance, also where the two are written with one
+/// constant that is not worked out.
+#[test]
+fn a_generic_binding_leaves_the_instance_written_for_its_arguments() {
+    for (size, entry) in [
+        ("2", "lots<2>(s)"),
+        ("2", "second<2>(s) + lots<2>(s)"),
+        ("N", "lots<N>(s)"),
+        ("N", "lots<N>(s) + second<N>(s)"),
+    ] {
+        let text = format!(
+            "{UNMADE}fn entry(s: str) -> f64 => {entry}\n\
+             test t {{\n    bind pair\n    bind fix_second<{size}>\n    \
+             let seen = eval entry([\"x\"])\n}}\n"
+        );
+        planned(&[("m.hgl", &text)], |lowered| {
+            let plan = only(lowered);
+            let names = instances(lowered);
+            let serves: Vec<(&str, bool, bool)> = plan
+                .graphs
+                .iter()
+                .flat_map(|graph| {
+                    let generic = plan.bindings[graph.binding].generic;
+                    let served = graph.serves.iter();
+                    served.map(move |one| (one.instance, generic, one.displaced))
+                })
+                .map(|(instance, generic, displaced)| (&*names[instance], generic, displaced))
+                .collect();
+            let (lots, second) = (format!("lots<{size}>"), format!("second<{size}>"));
+            assert_eq!(
+                serves,
+                [
+                    (&*second, false, false),
+                    (&*lots, true, false),
+                    (&*second, true, true),
+                ],
+                "{entry}"
+            );
+        });
+    }
+}
+
+/// SVC-11 item 7, GEN-2, UNIT-13: a client in a graph that has no instance,
+/// as a value argument is a sum that is not worked out, is not left out. The run fails,
+/// with a `bind` or with none, wherever the call stands.
+#[test]
+fn a_client_in_a_graph_with_no_instance_fails() {
+    for (entry, at) in [
+        ("times<N + 1>(s)", "times<N + 1>(s)"),
+        ("outer<N + 1>(s)", "outer<N + 1>(s)"),
+        ("once(times<N + 1>, s)", "times<N + 1>"),
+        ("picked(true, s)", "times<N + 1>(s)"),
+        ("scored<N + 1>(s)", "scored<N + 1>(s)"),
+        ("chosen<i64, N + 1>(1, s)", "chosen<i64, N + 1>(1, s)"),
+    ] {
+        let told = format!("admission.graph_unmade SVC-11 `{at}`");
+        assert_eq!(unmade("", entry), [told], "{entry}");
+    }
+    let told = "admission.graph_unmade SVC-11 `times<N + 1>(s)`";
+    assert_eq!(unmade("    bind fix", "times<N + 1>(s)"), [told]);
+    assert_eq!(
+        unmade("", "times<2>(s)"),
+        ["admission.not_bound SVC-11 `quotes(s)`"],
+        "one that is made says what it calls"
+    );
+}
+
+/// A graph with no instance that calls no service leaves nothing unknown,
+/// and a service that it is given is a client of the body that gives it.
+#[test]
+fn a_graph_with_no_instance_and_no_client_is_admitted() {
+    assert!(unmade("", "plain<N + 1>(s)").is_empty());
+    assert!(unmade("    bind fix", "often<N + 1>(quotes, s)").is_empty());
+    assert_eq!(
+        unmade("", "often<N + 1>(quotes, s)"),
+        ["admission.not_bound SVC-11 `quotes`"]
+    );
+}
+
+/// SVC-11 items 7 and 10, SVC-3b item 5: the clients and the channel calls of
+/// a bound adaptor that has no instance, with its arguments written or taken
+/// from the call that uses it. One that calls nothing is admitted.
+#[test]
+fn a_bound_adaptor_with_no_instance_fails() {
+    for (bind, entry) in [
+        ("bind client<N + 1>", "lots<N + 1>(s)"),
+        ("bind client<N + 1>", "plain<2>(s)"),
+        ("bind client", "lots<N + 1>(s)"),
+        ("bind sent<N + 1>", "lots<N + 1>(s)"),
+        ("bind sent", "lots<N + 1>(s)"),
+    ] {
+        let told = format!("admission.graph_unmade SVC-11 `{bind}`");
+        assert_eq!(unmade(bind, entry), [told], "{bind}, {entry}");
+    }
+    assert!(unmade("bind fix_lots<N + 1>", "lots<N + 1>(s)").is_empty());
+    assert!(unmade("bind fix_lots", "lots<N + 1>(s)").is_empty());
+}
+
+/// GEN-7: a symbol that a declared body leaves to its instances is taken to be
+/// of each graph that implements its operator.
+#[test]
+fn a_symbol_in_a_graph_with_no_instance_may_call_a_service() {
+    for entry in ["summed<i64, N + 1>(1)", "negated<i64, N + 1>(1)"] {
+        let told = format!("admission.graph_unmade SVC-11 `{entry}`");
+        assert_eq!(unmade("", entry), [told]);
+    }
+}
+
+/// FN-17: a function given to a graph with no instance has none itself, so
+/// its client is lost with the graph's body, and the graph is reported.
+#[test]
+fn a_function_given_to_a_graph_with_no_instance_fails() {
+    for given in ["times<2>", "fn(k: str) => times<2>(k)"] {
+        let entry = format!("often<N + 1>({given}, s)");
+        let told = format!("admission.graph_unmade SVC-11 `{entry}`");
+        assert_eq!(unmade("", &entry), [told]);
+    }
+    assert!(unmade("", "often<N + 1>(plain<2>, s)").is_empty());
+}
+
+/// CTRL-7: the pass asks for no instance of the child of a native `map` or
+/// `reduce` that it does not read. That is not one it could not make.
+#[test]
+fn a_child_that_is_not_asked_for_is_admitted() {
+    let run = |body: &str, input: &str, given: &str| {
+        let text = format!(
+            "{UNMADE}fn entry(xs: {input}) -> f64 {{\n    {body}\n}}\n\
+             test t {{\n    bind log\n    let seen = eval entry([{given}])\n}}\n"
+        );
+        failures(&[("m.hgl", &text)])
+    };
+    let dict = ("dict<str, f64>", "[\"a\": 1.0]");
+    let row = ("list<f64, 2>", "[1.0, 2.0]");
+    for (body, (input, given)) in [
+        ("map(send<f64>, xs)\n    1.0", row),
+        (
+            "reduce{associative: true, commutative: true}(sum<f64>, xs, 0.0)",
+            dict,
+        ),
+        (
+            "reduce{associative: true, commutative: true}(fn(a: f64, b: f64) => sum<f64>(a, b), xs, 0.0)",
+            dict,
+        ),
+    ] {
+        let failed = run(body, input, given);
+        assert!(failed.is_empty(), "{body}, {input}: {failed:#?}");
+    }
+}
+
+/// FN-17: an instance that the target's limits decline is held to the same.
+#[test]
+fn a_client_in_a_graph_past_the_limits_fails() {
+    let small = CallableLimits { size: 1, ..LIMITS };
+    let entry = "beside(plain<2>, s)";
+    assert_eq!(
+        unmade_under(small, "", entry),
+        ["admission.graph_unmade SVC-11 `beside(plain<2>, s)`"]
+    );
+    assert_eq!(
+        unmade("", entry),
+        ["admission.not_bound SVC-11 `quotes(s)`"]
+    );
+}
+
 /// SVC-11 item 8: "Admission fails where two bound adaptors serve one
 /// instance".
 #[test]
@@ -570,6 +916,35 @@ fn arguments_that_a_generic_binding_does_not_admit_fail() {
     );
 }
 
+/// SVC-35: "a run under `bind both` that calls `first<bool>()` alone fails
+/// admission: a `bool` has no `+`, which `sums` asks for".
+#[test]
+fn what_a_served_interface_asks_of_an_operator_is_met_by_the_instance() {
+    let run = |ty: &str| {
+        let text = format!(
+            "module m
+feed first<T>() -> T
+feed sums<T>() -> T requires add_(T, T) -> T
+fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+adaptor both<T> serves first<T>, sums<T> {{
+    first = quiet(1)
+    sums = quiet(1)
+}}
+fn read() -> {ty} => first<{ty}>()
+test t {{
+    bind both
+    let seen = eval read()
+}}
+"
+        );
+        failures(&[("m.hgl", &text)])
+    };
+    assert!(run("i64").is_empty());
+    let failed = run("bool");
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(failed[0].starts_with("requires.unmet"), "{failed:#?}");
+}
+
 /// GEN-13: a generic binding whose graph uses it again, for arguments that
 /// grow each time, ends in a report at the `bind`.
 #[test]
@@ -811,6 +1186,106 @@ test relayed {
         let (near, far) = (Some("wire"), Some("wire at far"));
         assert_eq!(found, [(None, near), (near, far), (far, None)]);
     });
+}
+
+/// SVC-35, GEN-7, SVC-13: an unmade bound adaptor that calls no service still
+/// checks `GEN-7` body obligations and channel call sites (hgl-compiler#3054).
+#[test]
+fn an_unmade_bound_adaptor_checks_gen7_body_and_channel_sites() {
+    let gen7 = |header: &str, ty: &str, arg: &str, body_call: &str, footer: &str| {
+        format!(
+            r#"{header}
+const fn two(on: bool) -> i64 {{
+    if on {{ return 2 }}
+    return 3
+}}
+const N: i64 = two(true)
+feed numbers<T, const K: i64>() -> T
+fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn mid<V>() -> i64 => need_add<V>()
+adaptor bad<T, const K: i64> serves numbers<T, K> {{
+    let checked = {body_call}
+    numbers = quiet(checked + K)
+}}
+fn entry() -> {ty} => numbers<{ty}, {arg}>()
+{footer}
+"#
+        )
+    };
+    let in_test = (
+        "module m",
+        "test t {\n    bind bad\n    let seen = eval entry()\n}",
+    );
+    let in_app = ("application m", "bind bad\neval entry()");
+
+    // Rejected `GEN-7` body in an unmade bound adaptor (direct and indirect,
+    // test and application), plus made generic binding in an application.
+    for (arg, call, (header, footer)) in [
+        ("N + 1", "need_add<T>()", in_test),
+        ("N + 1", "mid<T>()", in_test),
+        ("N + 1", "need_add<T>()", in_app),
+        ("2", "need_add<T>()", in_app),
+    ] {
+        let text = gen7(header, "bool", arg, call, footer);
+        let failed = failures(&[("m.hgl", &text)]);
+        assert_eq!(failed.len(), 1, "{header} {arg} {call}: {failed:#?}");
+        assert!(
+            failed[0].starts_with("requires.unmet"),
+            "{header} {arg} {call}: {failed:#?}"
+        );
+    }
+
+    // Valid generic arguments pass `hgl check` even when the adaptor is unmade.
+    for (header, footer) in [in_test, in_app] {
+        let text = gen7(header, "i64", "N + 1", "need_add<T>()", footer);
+        let failed = failures(&[("m.hgl", &text)]);
+        assert!(failed.is_empty(), "{header}: {failed:#?}");
+    }
+
+    // SVC-13 item 2: channel call sites are checked on unmade and explicit
+    // generic adaptor bindings alike.
+    let channels = |bind: &str, arg: &str| {
+        format!(
+            r#"module m
+const fn two(on: bool) -> i64 {{
+    if on {{ return 2 }}
+    return 3
+}}
+const N: i64 = two(true)
+feed heard<const K: i64, const M: i64>() -> i64
+channel wire(send: i64) -> i64
+adaptor repeated<const K: i64, const M: i64> serves heard<K, M> {{
+    for i in 0..<K {{ let got = wire(i) }}
+    heard = M
+}}
+adaptor echo serves wire {{ wire = wire.send }}
+test t {{
+    bind {bind}
+    bind echo
+    let seen = eval heard<{arg}>()
+}}
+"#
+        )
+    };
+    for (bind, arg) in [
+        ("repeated", "2, N + 1"),
+        ("repeated<2, N + 1>", "2, N + 1"),
+        ("repeated<2, 1>", "2, 1"),
+    ] {
+        let failed = failures(&[("m.hgl", &channels(bind, arg))]);
+        assert_eq!(failed.len(), 1, "{bind} <{arg}>: {failed:#?}");
+        assert!(
+            failed[0].starts_with("channel.call SVC-13 `wire(i)`"),
+            "{bind} <{arg}>: {failed:#?}"
+        );
+    }
+    let unmade_channel = failures(&[("m.hgl", &channels("repeated", "1, N + 1"))]);
+    assert_eq!(unmade_channel.len(), 1, "{unmade_channel:#?}");
+    assert!(
+        unmade_channel[0].starts_with("admission.graph_unmade SVC-11 `bind repeated`"),
+        "{unmade_channel:#?}"
+    );
 }
 
 /// A program with no service has no plan, and is lowered as before.

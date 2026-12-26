@@ -8,7 +8,10 @@
 use crate::common;
 
 use common::{Checked, body, check};
-use hgl_analyser::hir::{Callee, EndpointOperation, Expr, ExprKind, Stmt, walk_statements};
+use hgl_analyser::hir::{
+    AnonymousFunction, BinaryOperator, Body, Callee, EndpointOperation, Expr, ExprKind, Stmt,
+    walk_statements,
+};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -37,7 +40,32 @@ fn module(text: &str) -> Checked {
 
 /// The value the first `return` of `name`'s first hook gives.
 fn returned<'a>(checked: &'a Checked, name: &str) -> &'a Expr {
-    let Some(Stmt::Hook { body, .. }) = body(checked, name)
+    hook_returned(body(checked, name), name)
+}
+
+/// [`returned`], of the one instance the program makes of `name`.
+fn instance_returned(checked: &Checked, name: &str) -> Expr {
+    common::monomorphise(&checked.program);
+    let program = &checked.program;
+    let module = program.module_index("m").expect("module m exists");
+    let declaration = program.modules[module]
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == name)
+        .expect("the declaration exists");
+    let made = program
+        .instances()
+        .of_declaration((module, declaration))
+        .to_vec();
+    let [made] = made[..] else {
+        panic!("`{name}` has one instance");
+    };
+    hook_returned(program.instance(made).body(), name).clone()
+}
+
+/// The value the first `return` of the first hook of `body` gives, `name`'s.
+fn hook_returned<'a>(body: &'a Body, name: &str) -> &'a Expr {
+    let Some(Stmt::Hook { body, .. }) = body
         .statements
         .iter()
         .find(|statement| matches!(statement, Stmt::Hook { .. }))
@@ -333,6 +361,76 @@ fn a_whole_read_checked_in_a_helper_captures_the_endpoint() {
     assert_eq!(captured("plain"), "list<i64>");
 }
 
+/// FN-14, TIME-9 (#3078): a function that asks about a child of an input, or
+/// about an entry of a pack, captures the endpoint it asks. TIME-3: `valid` of
+/// several holds where each one is valid, `modified` where one is modified.
+#[test]
+fn an_operation_on_a_child_or_an_entry_in_a_helper_captures_the_endpoint() {
+    let checked = module(concat!(
+        "fn child(q: list<i64, 2>) -> bool {\n",
+        "    when valid([]) { return (fn() -> bool => valid(q[0]))() }\n",
+        "}\n",
+        "fn nested(q: list<i64, 2>) -> bool {\n",
+        "    when valid([]) { return (fn() -> bool => (fn() -> bool => valid(q[0]))())() }\n",
+        "}\n",
+        "fn every(a: i64, xs: ...i64) -> bool {\n",
+        "    when valid([]) { return (fn() -> bool => valid(a, xs[0]))() }\n",
+        "}\n",
+        "fn some(a: i64, xs: ...i64) -> bool {\n",
+        "    when valid([]) { return (fn() -> bool => modified(xs[0], a))() }\n",
+        "}\n",
+        "fn wired(a: i64, b: i64) -> bool {\n",
+        "    let first = every(a, b)\n",
+        "    return some(a, b)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let function = |value: &Expr| match &value.kind {
+        ExprKind::Call {
+            callee: Callee::Anonymous(function),
+            ..
+        } => function.clone(),
+        other => panic!("a direct call, not {other:?}"),
+    };
+    let captured = |function: &AnonymousFunction| {
+        (0..function.captures.len())
+            .map(|index| function.capture_type(index).to_string())
+            .collect::<Vec<_>>()
+    };
+    for name in ["child", "nested"] {
+        let called = function(returned(&checked, name));
+        assert_eq!(captured(&called), ["endpoint<list<i64, 2>>"], "{name}");
+    }
+    for (name, joined) in [("every", BinaryOperator::And), ("some", BinaryOperator::Or)] {
+        let called = function(&instance_returned(&checked, name));
+        assert_eq!(captured(&called), ["endpoint<i64>"; 2], "{name}");
+        let [
+            Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = called.body.statements.as_slice()
+        else {
+            panic!("`{name}` returns one value: {:?}", called.body.statements);
+        };
+        let ExprKind::Binary {
+            operator,
+            left,
+            right,
+            ..
+        } = &value.kind
+        else {
+            panic!("`{name}` asks each endpoint: {value:?}");
+        };
+        assert_eq!(*operator, joined, "{name}");
+        for asked in [left, right] {
+            let ExprKind::ChildEndpoint { child, .. } = &asked.kind else {
+                panic!("`{name}` asks an endpoint: {asked:?}");
+            };
+            assert!(matches!(child.kind, ExprKind::BoundChild(_)), "{child:?}");
+        }
+    }
+}
+
 /// ERR-14: an inferred `let` takes the endpoint and its uses are read
 /// separately. The index in the initializer is evaluated once. Even
 /// when it is reassigned, every use names the local's selected child.
@@ -409,19 +507,17 @@ fn an_inferred_let_holds_a_child_until_its_use() {
     }
 }
 
-/// FN-19, TIME-1, ERR-14: the bare positional argument currently hides
-/// the pack operation from the checked whole read (#1617).
+/// FN-19, TIME-1, ERR-14: a pack entry written as a bare positional
+/// argument is the checked whole read that the same entry in parentheses is
+/// (#1617).
 #[test]
 fn packed_whole_read_keeps_the_argument_site() {
-    for (entry, expected) in [
-        ("parts[0]", vec!["m.hgl:4:47 type/type.mismatch EXPR-5"]),
-        ("(parts[0])", vec![]),
-    ] {
+    for entry in ["parts[0]", "(parts[0])"] {
         let checked = module(&format!(
             "const fn examine(x: result<list<i64>, error>) -> i64 => 0\n\
              fn guarded(parts: ...list<i64>) -> i64 {{\n    when all_valid(parts[0]) {{ return examine({entry}) }}\n}}\n"
         ));
-        assert_eq!(checked.summary(), expected, "{}", checked.report);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
     }
 }
 
@@ -1137,4 +1233,45 @@ fn a_branch_and_a_converted_literal_are_recorded_widened() {
     assert_eq!(depth("nested"), [true, true, true]);
     assert_eq!(depth("nested_else"), [true, true, true]);
     assert_eq!(marks("literal"), [("widen".to_string(), true)]);
+}
+
+/// FN-19, TIME-1, ERR-14: the same at each slot, and of each child read
+/// whole, for a place that takes `result<T, error>`, T or `T?` (#1617).
+#[test]
+fn a_bare_pack_entry_reads_as_the_place_takes_it() {
+    for (entry, read) in [
+        ("list<i64>", "list<i64>"),
+        ("rolling_window<i64, 2, 1>", "list<i64>"),
+        ("dict<str, i64>", "dict<str, i64>"),
+    ] {
+        let given = "all_valid(parts[0])";
+        for place in [
+            format!("result<{read}, error>"),
+            read.to_string(),
+            format!("{read}?"),
+        ] {
+            let checked = module(&format!(
+                "const fn first(x: {place}) -> i64 => 0\n\
+                 const fn second(n: i64, x: {place}) -> i64 => 0\n\
+                 fn f(parts: ...{entry}) -> i64 {{\n    when {given} {{ return first(parts[0]) }}\n}}\n\
+                 fn g(parts: ...{entry}) -> i64 {{\n    when {given} {{ return second(1, parts[0]) }}\n}}\n"
+            ));
+            assert_eq!(checked.summary(), NONE, "{place}: {}", checked.report);
+        }
+    }
+}
+
+/// TIME-1, GEN-10: an expansion reads each entry of the pack, so the one
+/// that may not be valid is the one named, at the expansion (#783).
+#[test]
+fn an_expansion_names_the_entry_that_may_not_be_valid() {
+    let checked = module(
+        "const fn add2(a: i64, b: i64) -> i64 => a + b\n\
+         fn f(tick: i64, items: ...i64) -> i64 {\n    when valid(items[0]) { return add2(...items) }\n}\n\
+         fn g(tick: i64, a: i64, b: i64) -> i64 => f(tick, a, b)\n",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let found = &checked.findings[0];
+    assert_eq!(found.code, "phase/payload.unguarded");
+    assert!(found.message.contains("`items[1]`"), "{}", found.message);
 }

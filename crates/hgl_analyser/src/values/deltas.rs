@@ -1,5 +1,5 @@
-//! The delta of a collection, of a nullable or of a struct as a type of
-//! its own: its properties, and a delta constructed from them, held to the
+//! The delta of a collection, of a nullable, of a tuple or of a struct as a
+//! type of its own: its properties, and a delta constructed from them, held to the
 //! bounds of its type and to naming no entry twice (TYPE-16). Part of the
 //! typing pass ([`super`]).
 
@@ -10,7 +10,7 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use super::fit::{nullable, placed};
 use super::list_extent::ListConstant;
-use crate::hir::{Expr, ExprKind};
+use crate::hir::{Argument, Expr, ExprKind, Value};
 use crate::program::Program;
 
 use crate::types::{ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type};
@@ -28,7 +28,10 @@ impl Program {
     /// property `value`, a `delta<V>?`: null for a published null"; "A
     /// struct: ... a property for each field `name: F`, of the same
     /// name and of type `delta<F>?`: null where the field did not
-    /// change".
+    /// change", and `removed`, a `set<str>`, but where a field has that
+    /// name (TYPE-16i); and of a tuple with positions `updated`, a tuple of
+    /// each position's delta, null where it has no update, and `removed`, a
+    /// `set<i64>` of the positions that lost their value (TYPE-16c).
     pub(super) fn delta_properties(&self, of: &Type) -> Option<Vec<(String, Type)>> {
         // A wholly unknown payload does not yet say what shape its
         // delta has. A written generic parameter still has a symbolic delta.
@@ -65,6 +68,13 @@ impl Program {
                     ),
                 ])
             }
+            Type::Tuple(positions) => Some(vec![
+                ("updated".to_string(), Type::updated_positions(positions)),
+                (
+                    "removed".to_string(),
+                    Type::Set(Box::new(Type::Scalar(Scalar::I64))),
+                ),
+            ]),
             Type::Dict { key, value } => Some(vec![
                 (
                     "updated".to_string(),
@@ -102,23 +112,27 @@ impl Program {
                 let types = self
                     .specialized_members(read, arguments)
                     .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]);
-                Some(
-                    read.members
-                        .iter()
-                        .zip(types)
-                        .map(|(member, ty)| {
-                            let ty = placed(ty, &own);
-                            // A field whose type is not known has a
-                            // delta that is not known either.
-                            let delta = if ty == Type::Unknown {
-                                ty
-                            } else {
-                                nullable(Type::delta(ty))
-                            };
-                            (member.name.clone(), delta)
-                        })
-                        .collect(),
-                )
+                let mut properties: Vec<_> = read
+                    .members
+                    .iter()
+                    .zip(types)
+                    .map(|(member, ty)| {
+                        let ty = placed(ty, &own);
+                        // A field whose type is not known has a
+                        // delta that is not known either.
+                        let delta = if ty == Type::Unknown {
+                            ty
+                        } else {
+                            nullable(Type::delta(ty))
+                        };
+                        (member.name.clone(), delta)
+                    })
+                    .collect();
+                if properties.iter().all(|(name, _)| name != "removed") {
+                    let names = Type::Set(Box::new(Type::Scalar(Scalar::Str)));
+                    properties.push(("removed".to_string(), names));
+                }
+                Some(properties)
             }
             _ => None,
         }
@@ -276,16 +290,7 @@ impl<'a> Typer<'a> {
         let Type::List { size, .. } = &**of else {
             return;
         };
-        // The declaration's generic value parameters: a constant that
-        // names one is decided in the instance.
-        let own: Vec<Location> = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
-            .map(|generic| generic.at)
-            .collect();
+        let own = self.value_parameters();
         let mut symbolic = None;
         let mut note_symbolic = |value: &ConstantValue, at: Location| {
             if symbolic.is_none() && value.names_one_of(&own) {
@@ -384,13 +389,32 @@ impl<'a> Typer<'a> {
         // each reads this body again with the parameter's argument in
         // place. One that already rejects lexically needs no reading.
         if !rejected && let Some(at) = symbolic {
-            self.env.program.defer_to_instances(
-                self.env.declaration.typing_owner(),
-                (node.owner, node.used),
-                crate::obligations::Entry::ValueCheck,
-                at,
-            );
+            self.leave_to_instances(node, at);
         }
+    }
+
+    /// The declaration's generic value parameters: a constant that names one
+    /// is decided in the instance (GEN-7).
+    fn value_parameters(&self) -> Vec<Location> {
+        self.env
+            .signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+            .map(|generic| generic.at)
+            .collect()
+    }
+
+    /// Leaves a check of the delta at `node`, for what is written at `at`, to
+    /// each instance of the declaration, which reads this body again with the
+    /// arguments of its parameters in place (GEN-7).
+    fn leave_to_instances(&self, node: Written<'_>, at: Location) {
+        self.env.program.defer_to_instances(
+            self.env.declaration.typing_owner(),
+            (node.owner, node.used),
+            crate::obligations::Entry::ValueCheck,
+            at,
+        );
     }
 
     /// TYPE-16: "A delta that names one member, key or position both as
@@ -421,24 +445,186 @@ impl<'a> Typer<'a> {
                 .map(|(gone, _)| gone.at());
             let changed = changed.at();
             if let Some(gone) = clash {
-                let later = if gone.span.start > changed.span.start {
-                    gone
-                } else {
-                    changed
-                };
-                self.results.diagnostics.emit(
-                    error(
-                        Category::Type,
-                        codes::DELTA_OVERLAP,
-                        later,
-                        format!("`{of}`'s delta names this both as changed and as removed"),
-                        "TYPE-16",
-                    )
-                    .with_note("a delta that names one entry both ways is malformed"),
-                );
+                self.names_both_ways(of, changed, gone);
             }
         }
     }
+}
+
+impl Typer<'_> {
+    /// TYPE-16i.4: a constant name in the `removed` of a struct's delta `ty`
+    /// that is no field of the struct rejects (`member.unknown`). TYPE-16h.2:
+    /// so does one of a field that the delta gives a value that cannot be
+    /// null (`delta.overlap`), the later of the two reported. `written` are
+    /// the properties as they are written, and `arguments` as they are typed.
+    ///
+    /// GEN-7: a name that a generic value parameter gives is judged in each
+    /// instance.
+    pub(super) fn delta_lost_fields(
+        &mut self,
+        node: Written<'_>,
+        ty: &Type,
+        written: &[(usize, Written<'_>, Type)],
+        arguments: &[Argument],
+    ) {
+        let Type::Delta(of) = ty else {
+            return;
+        };
+        let Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } = &**of
+        else {
+            return;
+        };
+        let properties = self.env.program.delta_properties(of).unwrap_or_default();
+        // The struct's own `removed`, where it has one, is a field.
+        let Some((removed, fields)) = properties
+            .split_last()
+            .filter(|((name, ty), _)| name == "removed" && matches!(ty, Type::Set(_)))
+            .map(|(_, fields)| (fields.len(), fields))
+        else {
+            return;
+        };
+        let own = self.value_parameters();
+        let mut symbolic = None;
+        for (entry, name) in self.delta_entries(written, removed) {
+            let gone = entry.at();
+            let ConstantValue::Str(name) = name else {
+                if name.names_one_of(&own) {
+                    symbolic.get_or_insert(gone);
+                }
+                continue;
+            };
+            let Some(field) = fields.iter().position(|(field, _)| *field == name) else {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    gone,
+                    format!("`{of}` has no field `{name}`"),
+                    "TYPE-16",
+                ));
+                continue;
+            };
+            let given = arguments
+                .iter()
+                .find(|argument| argument.parameter == Some(field))
+                .filter(|argument| has_a_value(&argument.value));
+            let place = written.iter().find(|(position, _, _)| *position == field);
+            if let (Some(_), Some((_, place, _))) = (given, place) {
+                self.names_both_ways(of, place.at(), gone);
+            }
+        }
+        if let Some(at) = symbolic {
+            self.leave_to_instances(node, at);
+        }
+    }
+
+    /// TYPE-16i.4: a constant position in the `removed` of a tuple's delta
+    /// `ty` that the tuple does not have rejects (`delta.index_bounds`).
+    /// TYPE-16h.2: so does one of a position that `updated`, written out,
+    /// gives a value that cannot be null (`delta.overlap`). `written` are
+    /// the properties as they are written, and `arguments` as they are typed.
+    ///
+    /// GEN-7, GEN-10: how many positions a tuple that holds a pack has is
+    /// decided in each instance, which reads this body again with its types.
+    /// So is a position that a generic value parameter gives.
+    pub(super) fn delta_lost_positions(
+        &mut self,
+        node: Written<'_>,
+        ty: &Type,
+        written: &[(usize, Written<'_>, Type)],
+        arguments: &[Argument],
+    ) {
+        let Type::Delta(of) = ty else {
+            return;
+        };
+        let Type::Tuple(positions) = &**of else {
+            return;
+        };
+        let removed = self.delta_entries(written, 1);
+        let packed = positions.iter().any(|position| {
+            matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
+        });
+        if packed {
+            if let Some((entry, _)) = removed.first() {
+                self.leave_to_instances(node, entry.at());
+            }
+            return;
+        }
+        let updated = arguments
+            .iter()
+            .find(|argument| argument.parameter == Some(0))
+            .and_then(|argument| match &argument.value.kind {
+                ExprKind::Tuple(entries) => Some(entries),
+                _ => None,
+            });
+        let count = i64::try_from(positions.len()).unwrap_or(i64::MAX);
+        let own = self.value_parameters();
+        let mut symbolic = None;
+        for (entry, position) in removed {
+            let gone = entry.at();
+            let ConstantValue::Int(position) = position else {
+                if position.names_one_of(&own) {
+                    symbolic.get_or_insert(gone);
+                }
+                continue;
+            };
+            if !(0..count).contains(&position) {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::DELTA_INDEX_BOUNDS,
+                    gone,
+                    format!(
+                        "`{of}` has no position {position}: {}",
+                        fixed_bounds(Some(count))
+                    ),
+                    "TYPE-16",
+                ));
+                continue;
+            }
+            let given = usize::try_from(position)
+                .ok()
+                .and_then(|position| updated?.get(position))
+                .filter(|value| has_a_value(value));
+            if let Some(given) = given {
+                self.names_both_ways(of, given.at, gone);
+            }
+        }
+        if let Some(at) = symbolic {
+            self.leave_to_instances(node, at);
+        }
+    }
+
+    /// Reports `delta.overlap` for the delta of `of`, at the later of
+    /// `changed` and `gone`, which name one entry.
+    fn names_both_ways(&mut self, of: &Type, changed: Location, gone: Location) {
+        let later = if gone.span.start > changed.span.start {
+            gone
+        } else {
+            changed
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::DELTA_OVERLAP,
+                later,
+                format!("`{of}`'s delta names this both as changed and as removed"),
+                "TYPE-16",
+            )
+            .with_note("a delta that names one entry both ways is malformed"),
+        );
+    }
+}
+
+/// Whether `value`, given to a field or a position of a delta, is known to be
+/// no null (TYPE-16g, TYPE-16h.2). One of a generic parameter's type may be.
+fn has_a_value(value: &Expr) -> bool {
+    !matches!(value.kind, ExprKind::Literal(Value::Null))
+        && !matches!(
+            value.ty,
+            Type::Nullable(_) | Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+        )
 }
 
 /// Why a constant position of a list's delta is outside the list

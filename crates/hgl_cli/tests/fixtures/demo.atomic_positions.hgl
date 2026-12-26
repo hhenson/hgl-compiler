@@ -1,0 +1,50 @@
+module demo.atomic_positions
+# eval-run: compiler, 4 tests: The hgraph nodes that publish a position of an atomic tuple's or list's one endpoint (#1404)
+
+# TYPE-9, EXPR-7: a graph reads a position of an atomic tuple or list of the
+# whole value, and publishes it at each whole publication (#1404, #2067).
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+fn first(pair: atomic<tuple<i64, str>>) -> i64 => pair[0]
+fn second(pair: atomic<tuple<i64, str>>) -> str => pair[0 + 1]
+
+test tuple_positions_tick_with_the_whole {
+    assert eval first(pair: [(1, "a"), (1, "b"), (3, "b"), _, (3, "b")]) == [1, 1, 3, _, 3]
+    assert eval second(pair: [(1, "a"), (1, "b"), (3, "b"), _, (3, "b")]) == ["a", "b", "b", _, "b"]
+}
+
+fn inner(pair: atomic<tuple<i64, tuple<str, f64>>>) -> tuple<str, f64> => pair[1]
+fn deeper(pair: atomic<tuple<i64, tuple<str, f64>>>) -> f64 => pair[1][1]
+fn asked(pair: atomic<tuple<Quote, i64>>) -> f64 => pair[0].ask
+fn both(pair: atomic<tuple<i64, i64>>) -> i64 => 10 * pair[0] + pair[1]
+
+test positions_with_parts {
+    assert eval inner(pair: [(1, ("a", 2.0)), (2, ("a", 2.0))]) == [("a", 2.0), ("a", 2.0)]
+    assert eval deeper(pair: [(1, ("a", 2.0))]) == [2.0]
+    assert eval asked(pair: [(Quote(bid: 1.0, ask: 2.0), 3)]) == [2.0]
+    assert eval both(pair: [(1, 2), (1, 3)]) == [12, 13]
+}
+
+fn at_one(items: atomic<list<i64, 2>>) -> i64 => items[1]
+fn last(items: atomic<list<i64, 2>>) -> i64 => items[-1]
+fn at(items: atomic<list<i64, 2>>, const index: i64) -> i64 => items[index]
+fn growing(items: atomic<list<i64>>) -> i64 => items[0]
+fn flags(items: atomic<list<bool>>) -> bool => items[0]
+
+test list_positions {
+    assert eval at_one(items: [[1, 7], [2, 7], [2, 5], _, [2, 5]]) == [7, 7, 5, _, 5]
+    assert eval last(items: [[1, 7]]) == [7]
+    assert eval at(items: [[1, 7]], index: 0) == [1]
+    assert eval growing(items: [[4, 5], [6]]) == [4, 6]
+    assert eval flags(items: [[true, false]]) == [true]
+}
+
+# EXPR-3, EXPR-7: a position the list does not have fails the read.
+test a_position_outside_the_list {
+    assert raises("value.index_out_of_range") { eval growing(items: [[]]) }
+    assert raises("value.index_out_of_range") { eval at(items: [[1, 7]], index: 2) }
+}

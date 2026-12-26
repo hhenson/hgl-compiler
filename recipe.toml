@@ -1,6 +1,7 @@
 # How the unit `repository` of hgl-compiler, the whole repository, is built on hgl-ai v3
 # (file.builder.recipe.v1). It builds, checks the source and packs, and runs no program that
-# it built; tests.toml runs what is packed here, on a host with no checkout. v2 does not read this file: its recipe is
+# it built, but for `hgl-rust-cargo`, whose tests need Cargo; tests.toml runs what is packed
+# here, on a host with no checkout. v2 does not read this file: its recipe is
 # recipes/hgl-compiler.toml of hgl-ai. Written from that recipe's active revision 804362.
 # Until v3 replaces v2, a change there comes here too.
 #
@@ -74,6 +75,32 @@ memcap_gb = 8
 time = "40m"
 parser = "cargo"
 
+# --- The hgl-rust target's tests that build with Cargo ---
+# The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
+# They start Cargo themselves, one at a time by RUST_TEST_THREADS, each with the step's
+# CARGO_BUILD_JOBS. CARGO_BUILD_BUILD_DIR is unset: the workspaces they build have crates of
+# the same names, and would take each other's from the one directory that it names. `paths`
+# has every crate of the workspace that hgl_rust_driver is built from or carries.
+[[step]]
+name = "hgl-rust-cargo"
+paths = [
+    "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**", "runtime/rust/**",
+    "crates/hgl_rust*/**", "crates/hgl_driver/**", "crates/hgl_runner/**",
+    "crates/hgl_lower/**", "crates/hgl_analyser/**", "crates/hgl_parser/**",
+    "crates/hgl_lexer/**", "crates/hgl_diagnostics/**", "crates/hgl_source/**",
+    "crates/hgl_value_rules/**",
+]
+env = { RUST_TEST_THREADS = "1" }
+run = "env -u CARGO_BUILD_BUILD_DIR cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
+cargo_group = "hgl-rust-cargo"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 4
+time = "20m"
+parser = "cargo"
+needs = ["tool:cargo"]
+
 # --- The base's table for check-analyser-layers ---
 # Only the builder has the base. The step has the `on` and `paths` of that test.
 [[step]]
@@ -126,9 +153,12 @@ SH
 cat > "$HGL_AI_BUILD_DIR/keep-doc-test" <<'SH'
 #!/bin/sh
 # The runner that rustdoc starts a compiled documentation test with, from its crate. It
-# keeps the program for the tester and does not run it.
+# keeps the program for the tester and does not run it. Its name has the crate's directory,
+# with `@` for each `/`.
 set -eu
-cp "$1" "$HGL_PACK_DOC_TESTS/$(basename "$PWD")-doc-$$"
+crate=$(pwd -P)
+crate=$(printf %s "${crate#"$HGL_PACK_SOURCE/"}" | tr / @)
+cp "$1" "$HGL_PACK_DOC_TESTS/$crate-doc-$$"
 SH
 
 cat > "$HGL_AI_BUILD_DIR/pack-tests" <<'PY'
@@ -196,11 +226,10 @@ subprocess.run(
     check=True,
 )
 for kept in sorted(os.listdir(doc_tests)):
-    crate, packed = kept.split("-")[0], f"target/debug/tests/{kept}"
+    crate, packed = kept.rsplit("-doc-", 1)[0].replace("@", "/"), f"target/debug/tests/{kept}"
     files[packed] = f"{doc_tests}/{kept}"
-    programs.append(
-        {"crate": f"crates/{crate}", "kind": "doc", "label": f"Doc-tests {crate}", "program": packed}
-    )
+    label = f"Doc-tests {os.path.basename(crate)}"
+    programs.append({"crate": crate, "kind": "doc", "label": label, "program": packed})
 
 # In Cargo's order: by crate, the crate's own unit tests before tests/, the examples last.
 programs.sort(key=lambda p: (p["kind"] == "doc", p["crate"], p["kind"] == "test", p["label"]))
@@ -475,7 +504,7 @@ name = "runtime-sanitize"
 cxx_cache = { source = "ccache-linux", mode = "sanitize" }
 on = ["pull-request", "nightly", "release"]
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
     "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
     "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
     "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
@@ -535,7 +564,7 @@ name = "macos-runtime-sanitize"
 cxx_cache = { source = "ccache-macos", mode = "sanitize" }
 on = ["pull-request", "nightly", "release"]
 paths = [
-    "runtime/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
     "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
     "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
     "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",

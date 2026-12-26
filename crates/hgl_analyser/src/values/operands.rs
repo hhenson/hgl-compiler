@@ -11,11 +11,13 @@ use hgl_source::Span;
 
 use super::{Typer, Written};
 use crate::body::terms::{
-    Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
+    Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
 };
 use crate::body::{BodyStore, OwnerBody, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 pub(super) use crate::program_tables::{Read, ReadSources};
+use crate::signals::is_signal;
+use crate::types::Type;
 
 impl<'a> Typer<'a> {
     /// Retain the occurrence as the typed operand is made.
@@ -44,11 +46,14 @@ impl<'a> Typer<'a> {
             .records
             .as_ref()
             .and_then(|records| records.get(&(root.owner, role.stored(), at)).copied());
+        // ERR-7, ERR-14, TIME-1: a pack read or a capture is the operation
+        // that was retained, and not a statement or an argument that has
+        // the same span and no operation of its own.
+        if matches!(role, Read::Pack | Read::Capture) {
+            return self.operation(site?);
+        }
         let site = self.carried_site(site)?;
         match role {
-            // ERR-7, TIME-1: an equal-span argument or statement has no
-            // operation of its own. Preserve that distinction until #1617.
-            Read::Pack | Read::Capture => self.operation(site),
             // EXPR-6: Boolean settlement keeps its operation-only lookup.
             Read::Logic => self.operation(site),
             // EXPR-2: the list leads back to the application it belongs to.
@@ -434,6 +439,19 @@ impl SourceUse {
         Some((self.to(used), edge))
     }
 
+    /// The name this operand is given under, `name` of `f(name: value)`
+    /// (EXPR-2).
+    pub(super) fn label(&self) -> Option<TokenSite> {
+        let (parent, edge) = self.parent_edge()?;
+        let (Term::Apply { inputs, .. }, walk::Edge::Input(index)) = (parent.term(), edge) else {
+            return None;
+        };
+        match &inputs.get(index)?.role {
+            Role::Labelled(label) => Some(label.clone()),
+            _ => None,
+        }
+    }
+
     /// The enclosing operation through parentheses and recovery.
     pub(super) fn parent(&self) -> Option<Self> {
         self.parent_edge().map(|(parent, _)| parent)
@@ -624,6 +642,16 @@ pub(super) fn written_null(node: &SourceUse) -> bool {
     node.view().null()
 }
 
+/// What the place of an argument given to a parameter of type `ty` says of
+/// it. TYPE-12: any connection supplies a `signal`, which "is a complete
+/// temporal input constraint with no readable payload". So that place says
+/// nothing, and an operator, a list or an `if` given to it is judged as
+/// where nothing is expected of it. A `null` alone is read against it, as it
+/// is no value of a `signal` (TYPE-14).
+pub(super) fn argument_place<'t>(ty: &'t Type, node: &SourceUse) -> Option<&'t Type> {
+    (!is_signal(ty) || written_null(node)).then_some(ty)
+}
+
 /// CTRL-10: a block with state to replay.
 pub(super) fn has_ordered_block(node: &SourceUse) -> bool {
     node.ordered_block()
@@ -751,6 +779,34 @@ impl SourceUse {
             _ => None,
         }
     }
+
+    /// The value of an integer literal as it is written, with no sign.
+    pub(super) fn whole_number(&self) -> Option<u64> {
+        match self.term() {
+            Term::Atom(Literal::Integer(text)) => text.replace('_', "").parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// GEN-10: a universal or existential test, distinct from a pack loop.
+    pub(super) fn quantifier(&self) -> Option<CollectionMode> {
+        match self.term() {
+            Term::Iterate {
+                collect: mode @ (CollectionMode::All | CollectionMode::Any),
+                ..
+            } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    /// GEN-10: the name bound on each pass of a quantifier.
+    pub(super) fn quantifier_name(&self) -> Option<&TokenSite> {
+        let Term::Iterate { binders, .. } = self.term() else {
+            return None;
+        };
+        binders.first()?.name.as_ref()
+    }
+
     /// GEN-3: a named predicate.
     pub(super) fn constraint_call(&self) -> bool {
         self.predicate() == Some(crate::body::terms::Predicate::Call)
@@ -876,4 +932,33 @@ impl SourceUse {
     pub(super) fn constraint_set(&self) -> bool {
         self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
     }
+}
+
+/// The view name and pack name in a `types(Ts)` or `arg_keys(Ps)` form.
+pub(super) fn pack_view(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
+    let (view, pack) = view_operands(source)?;
+    (matches!(view.bare_name(), Some("types" | "arg_keys")) && !pack.qualified())
+        .then_some((view, pack))
+}
+
+/// GEN-10: a single named operand of a pack or field view.
+pub(super) fn view_operands(source: SourceUse) -> Option<(SourceUse, SourceUse)> {
+    let source = source.ungrouped();
+    let view = source.callee()?;
+    // A recovery gap in either list can have a positional role. Count
+    // only inputs in the argument list's written preorder range.
+    let list = source.store.origin(source.list_site()?);
+    let range = list.source_order..list.source_order.saturating_add(list.written_node_count);
+    let arity = source
+        .view()
+        .inputs()
+        .iter()
+        .filter(|input| range.contains(&source.body().origin(input.at).source_order))
+        .take(2)
+        .count();
+    if !view.is_name() || view.qualified() || arity != 1 {
+        return None;
+    }
+    let subject = source.view().arguments().next()?.1.ungrouped().retain();
+    subject.is_name().then_some((view, subject))
 }

@@ -30,6 +30,7 @@ use hgl_lower::types::fixed_list_size;
 
 use super::names::{identifier, provider_namespace};
 use super::reasons;
+use super::types::BYTES;
 
 /// The number of the latest format of a header, which its first line gives.
 /// What is written for an unchanged declaration changes only with a new
@@ -41,7 +42,27 @@ use super::reasons;
 /// or gives a struct, or with an adaptor whose channel carries an id of a
 /// client or of a request. Each release that wrote an earlier format left
 /// such a declaration out of the header.
-pub const FORMAT: u32 = 3;
+///
+/// Format 4 is of a module that names `bytes`, which the earlier formats wrote
+/// as hgraph's `Bytes`. A header of theirs is still written so, to the byte.
+/// Generated code no longer has that type, so what names it there is refused
+/// where it is used.
+///
+/// Format 5 is of a module with a native adaptor that has a buffer pool for an
+/// option (TIME-13), which no release before it had a type for.
+pub const FORMAT: u32 = 5;
+
+/// The format that has an adaptor's option that is a buffer pool.
+const BUFFER_POOLS: u32 = 5;
+
+/// The format that has `bytes` as the library's own type.
+const LIBRARY_BYTES: u32 = 4;
+
+/// The library's header of `bytes`, and the C++ type and its header that the
+/// formats before [`LIBRARY_BYTES`] have for it.
+const BYTES_HEADER: &str = "hglrt/bytes.h";
+const EARLIER_BYTES: &str = "::hgraph::Bytes";
+const EARLIER_BYTES_HEADER: &str = "hgraph/types/primitive_types.h";
 
 /// The format that has native types, structs in a value function, and the ids of
 /// a client and of a request in a channel.
@@ -154,10 +175,31 @@ struct Written {
     declared: Vec<String>,
     /// The headers its types need.
     needed: BTreeSet<&'static str>,
-    /// The first format that has it.
+    /// The first format that has it, whatever that one has for `bytes`.
     format: u32,
+    /// The native types of its module that it names, by position.
+    natives: BTreeSet<usize>,
     /// The structs that the header has to declare with their deltas for it.
     deltas: BTreeSet<(usize, usize)>,
+}
+
+impl Written {
+    /// Whether what is declared for it names `bytes`, wherever it stands.
+    fn names_bytes(&self) -> bool {
+        self.declared.iter().any(|part| part.contains(BYTES))
+    }
+
+    /// The same as the formats before [`LIBRARY_BYTES`] have it.
+    fn with_earlier_bytes(mut self) -> Self {
+        let prototypes = self.defined.iter_mut().map(|it| &mut it.prototype);
+        for text in self.declared.iter_mut().chain(prototypes) {
+            *text = text.replace(BYTES, EARLIER_BYTES);
+        }
+        if self.needed.remove(BYTES_HEADER) {
+            self.needed.insert(EARLIER_BYTES_HEADER);
+        }
+        self
+    }
 }
 
 /// One function of a [`Written`].
@@ -214,6 +256,10 @@ struct Found {
     /// Each declaration by its position: whether the provider declares it,
     /// or why it does not.
     declared: Vec<(usize, Result<(), String>)>,
+    /// The declarations, by position, that the provider declares with hgraph's
+    /// `Bytes`, in a format before [`LIBRARY_BYTES`], or that name a native type
+    /// it declares so.
+    earlier_bytes: BTreeSet<usize>,
 }
 
 /// The native declarations of each module but core, whose natives are the
@@ -221,8 +267,9 @@ struct Found {
 ///
 /// A committed header of an earlier format is held to that format: a library
 /// released with one is not its user's to repair. What only a later format
-/// declares is then refused where it is used. So it is where there is no header,
-/// and format 1 would have none for the module.
+/// declares is then refused where it is used, and so is what it declares with
+/// hgraph's `Bytes`. So it is where there is no header, and format 1 would have
+/// none for the module.
 fn find(program: &Program, files: ProviderFiles) -> Vec<Found> {
     let core = program.core();
     let modules = (0..program.modules.len()).filter(|index| Some(*index) != core);
@@ -251,14 +298,21 @@ fn find(program: &Program, files: ProviderFiles) -> Vec<Found> {
                 ),
             };
             let declared = first.declared.into_iter().zip(&latest.declared);
-            let declared = declared.map(|((position, first), (_, latest))| {
-                let later = first.is_err() && latest.is_ok();
-                (position, if later { Err(why.clone()) } else { first })
+            let declared = declared.map(|((position, declared), (_, latest))| {
+                let declared = if declared.is_err() && latest.is_ok() {
+                    Err(why.clone())
+                } else if first.earlier_bytes.contains(&position) {
+                    Err(format!(
+                        "its header has format {held}, whose `bytes` is hgraph's: `hgl prepare` \
+                         writes it again, and its C++ then has `{BYTES}`"
+                    ))
+                } else {
+                    declared
+                };
+                (position, declared)
             });
-            Some(Found {
-                declared: declared.collect(),
-                ..first
-            })
+            let declared = declared.collect();
+            Some(Found { declared, ..first })
         })
         .collect()
 }
@@ -276,7 +330,9 @@ fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Op
         .filter(|(_, (declaration, _))| declaration.kind == DeclarationKind::NativeType)
         .filter_map(|(position, (declaration, detail))| {
             let shared = Shared::default();
-            written(program, (index, position), declaration, detail, &shared).ok()?;
+            let written = written(program, (index, position), declaration, detail, &shared).ok()?;
+            // Nothing in a header names a type that its format leaves out.
+            (written.format <= format).then_some(())?;
             Some((position, root(declaration.at).ok()?))
         })
         .collect();
@@ -304,6 +360,9 @@ fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Op
     let mut declared = Vec::new();
     let mut kept: Option<String> = None;
     let mut needed = FIRST_FORMAT;
+    // Those written with hgraph's `Bytes`, and the native types each one names.
+    let mut earlier_bytes = BTreeSet::new();
+    let mut natives = Vec::new();
     for (position, (declaration, detail)) in
         module.declarations.iter().zip(&module.details).enumerate()
     {
@@ -324,6 +383,16 @@ fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Op
                 return Err("declared in another tree than the module's first one".into());
             }
             needed = needed.max(written.format);
+            natives.push((position, written.natives.clone()));
+            let written = if !written.names_bytes() {
+                written
+            } else if format < LIBRARY_BYTES {
+                earlier_bytes.insert(position);
+                written.with_earlier_bytes()
+            } else {
+                needed = needed.max(LIBRARY_BYTES);
+                written
+            };
             includes.extend(written.needed);
             let identifier = identifier(&declaration.name);
             let defined = written.defined.into_iter().map(|function| {
@@ -348,6 +417,13 @@ fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Op
         });
         declared.push((position, written));
     }
+    // Generated code reads each property of a native type, `bytes` or not.
+    let of_a_type = natives
+        .into_iter()
+        .filter(|(_, named)| !named.is_disjoint(&earlier_bytes))
+        .map(|(position, _)| position)
+        .collect::<Vec<_>>();
+    earlier_bytes.extend(of_a_type);
     (!declared.is_empty()).then(|| Found {
         module: index,
         root: kept.unwrap_or_default(),
@@ -355,6 +431,7 @@ fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Op
             .then(|| provider(&module.path, needed, &includes, functions)),
         format: needed,
         declared,
+        earlier_bytes,
     })
 }
 
@@ -541,9 +618,8 @@ fn headers(ty: &Type) -> Option<Vec<&'static str>> {
         return None;
     };
     let declared = match scalar {
-        Scalar::I64 | Scalar::F64 | Scalar::Bool | Scalar::Str | Scalar::Bytes => {
-            "hgraph/types/primitive_types.h"
-        }
+        Scalar::I64 | Scalar::F64 | Scalar::Bool | Scalar::Str => "hgraph/types/primitive_types.h",
+        Scalar::Bytes => BYTES_HEADER,
         Scalar::Date | Scalar::Time | Scalar::Datetime | Scalar::Duration => {
             "hgraph/util/date_time.h"
         }

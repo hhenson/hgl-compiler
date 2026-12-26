@@ -52,6 +52,9 @@ pub(crate) struct Context {
     /// A comma here separates entries, so `a<b, c>(d)` could be two
     /// comparisons (GEN-14).
     pub(crate) comma_list: bool,
+    /// A `:` or a `::` here can be a slice's, so `a::b` is a qualified
+    /// name only where `a` is an import alias (EXPR-35).
+    pub(crate) slice: bool,
 }
 
 impl Context {
@@ -61,6 +64,7 @@ impl Context {
         no_brace: false,
         no_gt: false,
         comma_list: false,
+        slice: false,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
     /// ordinary call arguments.
@@ -69,14 +73,23 @@ impl Context {
         no_brace: false,
         no_gt: false,
         comma_list: true,
+        slice: false,
     };
-    /// Delimiters whose commas, if any, do not separate expressions: index
-    /// brackets, import sets, constraint sets, property lists, pack types.
+    /// Delimiters whose commas, if any, do not separate expressions:
+    /// import sets, constraint sets, property lists, pack types.
     pub(crate) const PLAIN: Context = Context {
         newlines: false,
         no_brace: false,
         no_gt: false,
         comma_list: false,
+        slice: false,
+    };
+    /// The brackets of an index or a slice. Any delimiter inside them
+    /// replaces this context, so what it says of `a::b` holds only
+    /// "outside any parentheses, brackets or braces within them" (EXPR-35).
+    pub(crate) const INDEX: Context = Context {
+        slice: true,
+        ..Context::PLAIN
     };
     /// Generic parameters or arguments.
     pub(crate) const ANGLE: Context = Context {
@@ -84,14 +97,26 @@ impl Context {
         no_brace: false,
         no_gt: true,
         comma_list: false,
+        slice: false,
     };
 
-    /// The four answers packed into one number, for use in a lookup key.
+    /// This context where what is read must end before the brackets of a
+    /// slice can go on, as the condition of an `if` must at its `{`: no
+    /// `::` there is the slice's (EXPR-35).
+    pub(crate) fn within_slice_part(self) -> Context {
+        Context {
+            slice: false,
+            ..self
+        }
+    }
+
+    /// The five answers packed into one number, for use in a lookup key.
     fn bits(self) -> u8 {
         u8::from(self.newlines)
             | u8::from(self.no_brace) << 1
             | u8::from(self.no_gt) << 2
             | u8::from(self.comma_list) << 3
+            | u8::from(self.slice) << 4
     }
 }
 
@@ -140,7 +165,7 @@ pub(crate) enum Choice {
 /// The opening brackets that directly follow what they apply to (LEX-27).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bracket {
-    /// The `(` of a call: `f(x)`, `Box<i64>(x)`, `str(x)`, `eval f(x)`.
+    /// The `(` of a call: `f(x)`, `Box<i64>(x)`, `eval f(x)`.
     Call,
     /// The `[` of an index: `rows[i]`.
     Index,
@@ -163,6 +188,19 @@ pub(crate) struct Report {
     pub(crate) at: usize,
     /// The error.
     pub(crate) diagnostic: Diagnostic,
+}
+
+/// Where a statement whose header ends at a `{` began: see
+/// [`Parser::drop_misread_header`].
+pub(crate) struct HeaderStart {
+    position: usize,
+    events: usize,
+    runs: usize,
+    errors: usize,
+    /// The errors reported before the block being read.
+    before_block: usize,
+    /// True once a block of the statement held an error.
+    misread: bool,
 }
 
 /// Everything a probe may change, saved so it can be put back.
@@ -227,6 +265,9 @@ pub(crate) struct Parser<'a> {
     /// GEN-14: resume both readings at this token, with the surrounding
     /// operators and suffixes still pending.
     pub(crate) comparison_end: Option<usize>,
+    /// Where the type of an `x is S` ends (EXPR-34): no operator that binds
+    /// tighter than a comparison goes on from there.
+    pub(crate) type_test_end: Option<usize>,
     /// The expression nodes and commas of successful comparison trials.
     comparisons: crate::angles::Trials,
     /// Answers already worked out, so that probes nested in probes do not
@@ -246,12 +287,21 @@ pub(crate) struct Parser<'a> {
     /// The depth past which nesting is reported, not read:
     /// [`crate::Limits::nesting`].
     max_depth: usize,
+    /// The import aliases read so far. Imports precede every declaration
+    /// of their file (UNIT-2), so within one these are all of them.
+    aliases: HashSet<String>,
 }
 
 impl<'a> Parser<'a> {
     /// A parser at the start of `input` that reads nesting up to
-    /// `max_depth` levels deep.
-    pub(crate) fn new(input: &'a Input<'a>, file: FileId, max_depth: usize) -> Parser<'a> {
+    /// `max_depth` levels deep. `aliases` are import aliases declared
+    /// outside `input`: those of the file a documentation example is in.
+    pub(crate) fn new(
+        input: &'a Input<'a>,
+        file: FileId,
+        max_depth: usize,
+        aliases: HashSet<String>,
+    ) -> Parser<'a> {
         Parser {
             input,
             file,
@@ -267,11 +317,13 @@ impl<'a> Parser<'a> {
             no_generic_at: None,
             decisions: HashMap::new(),
             comparison_end: None,
+            type_test_end: None,
             comparisons: Default::default(),
             probing: 0,
             unclosed_from: HashSet::new(),
             depth: 0,
             max_depth,
+            aliases,
         }
     }
 
@@ -609,6 +661,31 @@ impl<'a> Parser<'a> {
         false
     }
 
+    /// Remembers the name under the cursor as an import alias (UNIT-2).
+    pub(crate) fn declare_alias(&mut self) {
+        self.aliases.insert(self.text(0).to_string());
+    }
+
+    /// True at `name::` where the `::` is a slice's and qualifies nothing.
+    ///
+    /// EXPR-35, condition 9: directly in brackets, `a::b` is a qualified
+    /// name where `a` is an import alias and a name stands on each side,
+    /// and otherwise the slice from `a` on, every `b`-th. An alias that a
+    /// parameter or a local hides is still read as the alias.
+    pub(crate) fn slice_after_name(&self) -> bool {
+        self.context.slice
+            && self.nth(1) == SyntaxKind::ColonColon
+            && !(self.nth(2) == SyntaxKind::Ident && self.aliases.contains(self.text(0)))
+    }
+
+    /// True at `name::name`, a `qualified_name`.
+    pub(crate) fn qualified_ahead(&self) -> bool {
+        self.nth(1) == SyntaxKind::ColonColon
+            && self.nth(2) == SyntaxKind::Ident
+            && !self.nl_at(1)
+            && !self.slice_after_name()
+    }
+
     // ---- Nodes ----
 
     /// Opens a node of `kind` at the cursor.
@@ -784,6 +861,22 @@ impl<'a> Parser<'a> {
         self.push_report(span, at, code, message.to_string(), Some(rule), None);
     }
 
+    /// Reports that `what` was expected where the token at position `at`
+    /// stands, which the cursor has already passed. Always recorded.
+    pub(crate) fn expected_behind(
+        &mut self,
+        at: usize,
+        what: &str,
+        rule: &'static str,
+        note: &str,
+    ) {
+        self.errors += 1;
+        let span = self.input.span(at);
+        let message = format!("expected {what}, found `{}`", self.input.text(at));
+        let code = Code::Catalogued(codes::SYNTAX_EXPECTED_TOKEN);
+        self.push_report(span, at, code, message, Some(rule), Some(note));
+    }
+
     /// Number of errors recorded so far. With [`Parser::errors_between`].
     pub(crate) fn report_count(&self) -> usize {
         self.reports.len()
@@ -850,6 +943,7 @@ impl<'a> Parser<'a> {
         let snapshot = self.snapshot();
         let no_generic_at = self.no_generic_at;
         let comparison_end = self.comparison_end;
+        let type_test_end = self.type_test_end;
         // Inside the probe every error counts, including one at a token
         // that already has a report.
         self.last_error_at = None;
@@ -859,6 +953,7 @@ impl<'a> Parser<'a> {
         self.rollback(&snapshot);
         self.no_generic_at = no_generic_at;
         self.comparison_end = comparison_end;
+        self.type_test_end = type_test_end;
         if shared {
             self.decisions.insert(key, verdict);
         }
@@ -1146,6 +1241,12 @@ impl<'a> Parser<'a> {
                 || stop(self))
             {
                 self.expected_rule("a line break", rule);
+                // CTRL-9: a `{` here follows a body the brace before it
+                // opened, `when { ready } { step() }`. It begins no entry
+                // of its own, and what it holds is not read as one.
+                if self.at(SyntaxKind::LBrace) {
+                    self.skip_line(false);
+                }
             }
         }
     }
@@ -1198,6 +1299,69 @@ impl<'a> Parser<'a> {
         if open {
             self.finish();
         }
+    }
+
+    /// The cursor's place before a statement whose header ends at a `{`,
+    /// for [`Parser::drop_misread_header`].
+    pub(crate) fn header_start(&self) -> HeaderStart {
+        HeaderStart {
+            position: self.position,
+            events: self.events.len(),
+            runs: self.runs.len(),
+            errors: self.errors,
+            before_block: self.errors,
+            misread: false,
+        }
+    }
+
+    /// A header of the statement that began at `start` is read, up to its
+    /// `{`. An error in it is of the header itself, and does not say that
+    /// the `{` was misread.
+    pub(crate) fn header_read(&self, start: &mut HeaderStart) {
+        start.before_block = self.errors;
+    }
+
+    /// The block after the last [`Parser::header_read`] is read.
+    pub(crate) fn block_read(&self, start: &mut HeaderStart) {
+        start.misread |= self.errors != start.before_block;
+    }
+
+    /// CTRL-9: "the first `{` outside parentheses, brackets, and operator
+    /// configuration (EXPR-10) opens the body". In `if f{by: 1}(x) { ... }`
+    /// that is the brace of `f{by: 1}`, so the block does not parse and the
+    /// header goes on after it. In `when { ready } { step() }` the block
+    /// parses, and the body the reader meant follows it. The syntax error
+    /// stands. What was read since `start` is not the header and body meant,
+    /// and becomes one `Error` node, so that no later stage judges it. A
+    /// statement of several lines keeps what was read.
+    ///
+    /// Nothing is dropped with no error reported (ERR-9): a `{` after a
+    /// statement is one, which [`Parser::lines`] reports, and `statement`
+    /// says that this is one. After an `if` in an expression it can be the
+    /// configuration of a call, `if c { f } else { g }{k: 1}(3)` (EXPR-10).
+    pub(crate) fn drop_misread_header(&mut self, start: &HeaderStart, statement: bool) {
+        let goes_on = !self.at_line_start()
+            && !matches!(
+                self.current(),
+                SyntaxKind::Eof | SyntaxKind::Comma | SyntaxKind::Semicolon
+            )
+            && !is_closer(self.current());
+        let one_line =
+            || (start.position + 1..=self.position).all(|at| !self.input.line_break_before(at));
+        let reported = statement || self.errors != start.errors;
+        let misread = start.misread || reported && self.at(SyntaxKind::LBrace);
+        if self.probing > 0 || !misread || !goes_on || !one_line() {
+            return;
+        }
+        let end = self.position;
+        self.events.truncate(start.events);
+        self.runs.truncate(start.runs);
+        self.position = start.position;
+        self.start(SyntaxKind::Error);
+        while self.position < end {
+            self.bump();
+        }
+        self.finish();
     }
 
     /// Steps over the rest of the line, into one `Error` node.
@@ -1309,7 +1473,7 @@ fn angle_list_keeps_entry_runs_local() {
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
     let input = Input::new(sources.file(file), &tokens);
-    let mut parser = Parser::new(&input, file, crate::Limits::DEFAULT.nesting);
+    let mut parser = Parser::new(&input, file, crate::Limits::DEFAULT.nesting, HashSet::new());
     // Exercise the delimiter boundary independently of the grammar's
     // verdict on a bare greater-than at this nesting level (GEN-14c).
     let shape = parser.angle_list("an argument", true, true, |entry| {
@@ -1338,7 +1502,7 @@ mod tests {
         let mut diagnostics = Diagnostics::new();
         let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
         let input = Input::new(sources.file(file), &tokens);
-        let mut parser = Parser::new(&input, file, 8);
+        let mut parser = Parser::new(&input, file, 8, HashSet::new());
         parser
             .decisions
             .insert((Choice::Constructor, 1, 0), Verdict::No);

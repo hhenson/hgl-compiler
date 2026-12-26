@@ -2,16 +2,43 @@
 //! `hgl build`, `hgl test`, and `hgl run` with `--target hgraph`.
 
 mod common;
+#[cfg(unix)]
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 
 use std::fs;
+use std::path::Path;
 
 use common::{HGRAPH_COMMIT, HGRAPH_TAG, argument, hgl_in, scratch, text, write};
+
+/// Writes a stub executable in `root` that exits 0 and prints nothing, so
+/// probing it as `CXX` finds neither GCC nor Apple clang on every host.
+#[cfg(unix)]
+fn stub_compiler(root: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = root.join("not-a-compiler");
+    executable::publish_executable(
+        &path,
+        b"#!/bin/sh\nexit 0\n".as_slice(),
+        fs::Permissions::from_mode(0o700),
+    );
+    argument(&path)
+}
+
+/// Writes a stub batch script in `root` that exits 0 and prints nothing,
+/// so probing it as `CXX` finds neither GCC nor Apple clang on Windows.
+#[cfg(windows)]
+fn stub_compiler(root: &Path) -> String {
+    let path = root.join("not-a-compiler.cmd");
+    fs::write(&path, "@exit /b 0\r\n").expect("the scratch directory is writable");
+    argument(&path)
+}
 
 /// A compiler is known by the macros it defines, not by its name, and
 /// must be of the platform's family: one that is not says what was
 /// found and what is needed, GCC on Linux and Apple clang on macOS. The
 /// SDK named is only what the driver looks for before the compiler.
-#[cfg(unix)]
 #[test]
 fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
     let root = scratch("compiler");
@@ -39,13 +66,14 @@ fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
         fs::create_dir_all(root.join("deps").join(part))
             .expect("the scratch directory is writable");
     }
-    // `true` runs, and defines nothing.
+    // The stub compiler runs and defines nothing.
+    let cxx = stub_compiler(&root);
     let output = hgl_in(
         &["test", &file, "--target", "hgraph", "--test", "holds"],
         &[
             ("HGL_HGRAPH_SDK", &argument(&sdk)),
             ("HGL_HGRAPH_DEPS", &argument(&root.join("deps"))),
-            ("CXX", "true"),
+            ("CXX", &cxx),
         ],
         &[],
     );
@@ -194,6 +222,7 @@ fn an_sdk_tag_mismatch_stops_until_overridden() {
         fs::create_dir_all(deps.join(part)).unwrap();
     }
     let deps_arg = argument(&deps);
+    let cxx = stub_compiler(&root);
 
     let overridden_exec = hgl_in(
         &["test", &test_file, "--target", "hgraph"],
@@ -201,7 +230,7 @@ fn an_sdk_tag_mismatch_stops_until_overridden() {
             ("HGL_HGRAPH_SDK", &stub_arg),
             ("HGL_HGRAPH_DEPS", &deps_arg),
             ("HGL_HGRAPH_ALLOW_TAG_MISMATCH", "1"),
-            ("CXX", "true"),
+            ("CXX", &cxx),
         ],
         &[],
     );
@@ -222,7 +251,7 @@ fn an_sdk_tag_mismatch_stops_until_overridden() {
             ("HGL_HGRAPH_SDK", &stub_arg),
             ("HGL_HGRAPH_DEPS", &deps_arg),
             ("HGL_HGRAPH_ALLOW_TAG_MISMATCH", "1"),
-            ("CXX", "true"),
+            ("CXX", &cxx),
         ],
         &[],
     );
@@ -252,7 +281,7 @@ fn an_sdk_tag_mismatch_stops_until_overridden() {
         &[
             ("HGL_HGRAPH_SDK", &stub_arg),
             ("HGL_HGRAPH_DEPS", &deps_arg),
-            ("CXX", "true"),
+            ("CXX", &cxx),
         ],
         &["HGL_HGRAPH_ALLOW_TAG_MISMATCH"],
     );
@@ -273,7 +302,7 @@ fn an_sdk_tag_mismatch_stops_until_overridden() {
         &[
             ("HGL_HGRAPH_SDK", &stub_arg),
             ("HGL_HGRAPH_DEPS", &deps_arg),
-            ("CXX", "true"),
+            ("CXX", &cxx),
         ],
         &["HGL_HGRAPH_ALLOW_TAG_MISMATCH"],
     );

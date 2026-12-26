@@ -221,7 +221,9 @@ impl Emitter<'_> {
         self.piece.natives.insert(module);
         if !std::mem::replace(&mut run.adaptors, true) {
             let declared = format!("{LIBRARY}::Adaptors adaptors_;");
-            run.options.insert(0, (bind.at, declared));
+            // The run's pools outlive what holds one.
+            run.options
+                .insert(usize::from(run.pools), (bind.at, declared));
         }
         // SVC-20, SVC-44: the bounds, and then the adaptor's own options.
         let mut bounds = vec![
@@ -240,26 +242,11 @@ impl Emitter<'_> {
             run.options.push((bind.at, lines.join("\n")));
             settings.insert(name, format!(", .{name} = {held}"));
         }
-        let options = self.bind_options(bind, None, written_in, &mut run.options)?;
+        let options = self.bind_options(bind, None, written_in, run)?;
 
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];
         let ends = Ends::of(&signature_of(program, instance)?);
-        // No call takes a delta of its own type yet (SVC-16, #2483). An
-        // instance that nothing calls drops its offers.
-        if let Some(ty) = ends.result.as_ref().filter(|ty| own_delta(ty))
-            && plan
-                .sends
-                .iter()
-                .any(|send| send.instance == served.instance)
-        {
-            let channel = &program.modules[instance.interface.0].declarations[instance.interface.1];
-            self.refuse(
-                bind.at,
-                reasons::with(&reasons::NATIVE_ARRIVAL, &[&channel.name, adaptor, &ty]),
-            );
-            return None;
-        }
         let types = self.channel_types(&ends, bind.at)?;
         let mut made = Converters::new(module, bind.at);
         let received = match &ends.result {
@@ -474,6 +461,28 @@ impl Emitter<'_> {
                 let key = self.crossed(made, key, depth + 1, Way::In)?;
                 both(key, self.changed(made, held, depth + 1)?)
             }
+            // TYPE-16c: `updated` alone holds what differs.
+            Type::Tuple(positions) => {
+                let updated = names::temporary("value", depth + 1);
+                let mut same = true;
+                let mut parts = Vec::new();
+                for (position, ty) in positions.iter().enumerate() {
+                    let part = format!("::std::get<{position}>({updated})");
+                    parts.push(match self.changed(made, ty, depth + 2)? {
+                        Some(changed) => {
+                            same = false;
+                            format!("{LIBRARY}::within({part}, {changed})")
+                        }
+                        None => part,
+                    });
+                }
+                (!same).then(|| {
+                    convert(
+                        depth + 1,
+                        &format!("::std::make_tuple({})", parts.join(", ")),
+                    )
+                })
+            }
             Type::Named {
                 module: owner,
                 declaration,
@@ -519,15 +528,12 @@ impl Emitter<'_> {
                 None => field,
             });
         }
-        Some(format!(
-            "({LIBRARY}::no_field_removed({}, {}), {delta}{{{}}})",
-            format_args!("{}.removed", names::temporary("value", 0)),
-            names::string(&format!(
-                "{}::{}",
-                declared.path, declared.declarations[of.1].name
-            )),
-            fields.join(", ")
-        ))
+        // TYPE-16i: the delta's last member names what lost its value.
+        fields.push(format!(
+            "{LIBRARY}::lost_fields<{delta}>({}.removed)",
+            names::temporary("value", 0)
+        ));
+        Some(format!("{delta}{{{}}}", fields.join(", ")))
     }
 
     /// Declares the function that gives `body` of `value_00_` for `of`, and
@@ -577,17 +583,6 @@ impl Converters {
             named: BTreeMap::new(),
             declared: Vec::new(),
         }
-    }
-}
-
-/// Whether the delta of the result type `ty` is a type of its own, and no value
-/// of `ty` (TYPE-16).
-fn own_delta(ty: &Type) -> bool {
-    match ty {
-        Type::Atomic(value) => matches!(**value, Type::Nullable(_)),
-        Type::Named { kind, .. } => *kind == NamedKind::Struct,
-        Type::Scalar(_) | Type::Result { .. } => false,
-        _ => true,
     }
 }
 

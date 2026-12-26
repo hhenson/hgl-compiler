@@ -1,7 +1,7 @@
 //! `base.member`, `.member` and `base[index]`: a member of an enum, a
 //! field of a struct, a part of a value, and an element of a list, a
-//! tuple or a dictionary (TYPE-7, EXPR-7, ERR-6, ERR-12). Part of the
-//! typing pass ([`super`]).
+//! tuple, a `str`, a `bytes`, a window or a dictionary (TYPE-7, EXPR-7,
+//! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
 use std::collections::HashSet;
 
@@ -19,19 +19,20 @@ use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
-use super::forms::{index_collection, index_result, received_type};
+use super::forms::{atomic_payload, index_collection, index_result, received_type};
 use super::held::held_type;
 use super::read_state::BoundPack;
 use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
-use super::results::proof_binding;
-use super::{Fact, Read, Typer};
+use super::null_tests::proof_binding;
+use super::read_state::EntryKey;
+use super::{Read, Typer};
 use crate::constant::Fault;
-use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, ValueCategory};
+use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program};
 
-use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Pack, Scalar, Type};
 use crate::{codes, error};
 
 enum PackEntryKey {
@@ -71,6 +72,12 @@ pub(crate) fn has_dependent_index(
             } = shape
             {
                 dependent = size.value.names_one_of(&own) || index_uses_generic_value(index);
+            } else if matches!(shape, Type::Tuple(_)) {
+                // EXPR-7: a negative index on a tuple with a variable-length
+                // pack cannot fold to its concrete non-negative position until
+                // the instance supplies the pack's length.
+                dependent =
+                    matches!(index.kind, ExprKind::Literal(Value::Int(position)) if position < 0);
             } else {
                 dependent = matches!(shape, Type::Parameter { .. } | Type::PackMember { .. });
             }
@@ -318,6 +325,20 @@ fn index_base_shape(mut ty: &Type) -> &Type {
     ty
 }
 
+/// Unwraps transparent value wrappers (TYPE-9, TYPE-16, ERR-12, ERR-15)
+/// to the underlying payload type that decides whether a member read is
+/// valid.
+fn member_base_shape(mut ty: &Type) -> &Type {
+    while let Type::Atomic(payload)
+    | Type::Nullable(payload)
+    | Type::Result { value: payload, .. }
+    | Type::Delta(payload) = ty
+    {
+        ty = payload;
+    }
+    ty
+}
+
 impl Typer<'_> {
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
@@ -378,13 +399,19 @@ impl<'a> Typer<'a> {
             return self.captured(base, name, output);
         }
         let at = Location::new(self.env.file, name.span);
-        self.member_of(base, name.text.as_ref(), at)
+        self.member_of(base, name.text.as_ref(), at, Some((node.owner, node.used)))
     }
 
     /// `base.name` with `base` already read: the projection, or one left
     /// for the instance or the graph that settles its base. GEN-19: a
     /// `getattr_` call with a constant name reads through here as well.
-    pub(super) fn member_of(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
+    pub(super) fn member_of(
+        &mut self,
+        base: Expr,
+        name: &str,
+        at: Location,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+    ) -> (ExprKind, Type) {
         let variant_proven = self.payload_proven(&base, name);
         let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
@@ -422,7 +449,7 @@ impl<'a> Typer<'a> {
                 Type::Unknown,
             );
         }
-        self.member_value(base, name, at, variant_proven)
+        self.member_value(base, name, at, variant_proven, origin)
     }
 
     /// Replay a projection when its input becomes concrete. A saved
@@ -452,7 +479,58 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        Some(self.member_value(base.clone(), name, at, variant_proven))
+        Some(self.member_value(base.clone(), name, at, variant_proven, None))
+    }
+
+    /// GEN-7: a member read through a type parameter or pack member
+    /// resolves in each instance, where the concrete base supplies the
+    /// field and its type. Returns true when `ty` depends on a generic
+    /// parameter or pack member.
+    fn defer_dependent_member(
+        &self,
+        ty: &Type,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        at: Location,
+    ) -> bool {
+        if !matches!(
+            member_base_shape(ty),
+            Type::Parameter { .. } | Type::PackMember { .. }
+        ) {
+            return false;
+        }
+        if self.env.signature.generics.is_empty()
+            || !self.env.instance().is_empty()
+            || self.modes.reading_default()
+            || self.modes.type_query()
+        {
+            return true;
+        }
+        let declaration = self.env.declaration.typing_owner();
+        if self.modes.expecting() {
+            if let Some(origin) = origin {
+                self.env.program.defer_line_to_instances(
+                    declaration,
+                    origin,
+                    crate::obligations::Entry::ResultUse,
+                    at,
+                );
+            }
+            return true;
+        }
+        match origin {
+            Some(origin) => self.env.program.defer_to_instances(
+                declaration,
+                origin,
+                crate::obligations::Entry::ResultUse,
+                at,
+            ),
+            None => self.env.program.defer_body_to_instances(
+                declaration,
+                crate::obligations::Entry::ResultUse,
+                at,
+            ),
+        }
+        true
     }
 
     /// Resolve a member against a known value, retaining its implicit reads.
@@ -462,6 +540,7 @@ impl<'a> Typer<'a> {
         name: &str,
         at: Location,
         variant_proven: bool,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
     ) -> (ExprKind, Type) {
         let program = self.env.program;
         // What the member is read from, in the form that place takes it:
@@ -498,13 +577,23 @@ impl<'a> Typer<'a> {
                     base = self.received(base, has_members);
                 }
                 // TYPE-16: a set's delta has "the properties `added` and
-                // `removed`, each a `set<K>`".
+                // `removed`, each a `set<K>`". Known layouts (`delta<T?>`,
+                // `delta<atomic<T?>>`, collections, structs) check here;
+                // unresolved layouts defer to each instance.
+                Type::Delta(of) if self.env.program.delta_properties(of).is_none() => {
+                    self.defer_dependent_member(of, origin, at);
+                    return (ExprKind::Unread, Type::Unknown);
+                }
                 Type::Delta(of) => {
                     let of = of.clone();
                     return self.delta_property(base, name, at, &of);
                 }
                 _ => break,
             }
+        }
+        // TYPE-24: `is_contiguous` is the one member of a `bytes`.
+        if base.ty == Type::Scalar(Scalar::Bytes) {
+            return self.bytes_member(base, name, at);
         }
         // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary
         // V": an `atomic<Quote>` holds whole quotes, and its field is
@@ -522,6 +611,7 @@ impl<'a> Typer<'a> {
             ..
         } = whole
         else {
+            self.defer_dependent_member(whole, origin, at);
             return (ExprKind::Unread, Type::Unknown);
         };
         if atomic && *kind != NamedKind::Struct {
@@ -529,26 +619,7 @@ impl<'a> Typer<'a> {
         }
         // NATIVE-6: "`value.property` reads one as an ordinary value."
         if let Some(Detail::Native(native)) = program.modules[*module].details.get(*declaration) {
-            let Some(member) = native
-                .properties
-                .iter()
-                .position(|property| property.name == name)
-            else {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    at,
-                    format!("`{}` has no property `{name}`", base.ty),
-                    "NATIVE-6",
-                ));
-                return (ExprKind::Unread, Type::Unknown);
-            };
-            let ty = native.properties[member].ty.clone();
-            let kind = ExprKind::Field {
-                base: Box::new(base),
-                member,
-            };
-            return (kind, ty);
+            return self.native_property(base, native, name, at);
         }
         let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
             return (ExprKind::Unread, Type::Unknown);
@@ -596,6 +667,56 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
+    /// NATIVE-6: a property of a native type, read as an ordinary value.
+    fn native_property(
+        &mut self,
+        base: Expr,
+        native: &crate::types::NativeType,
+        name: &str,
+        at: Location,
+    ) -> (ExprKind, Type) {
+        let Some(member) = native
+            .properties
+            .iter()
+            .position(|property| property.name == name)
+        else {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                format!("`{}` has no property `{name}`", base.ty),
+                "NATIVE-6",
+            ));
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        let ty = native.properties[member].ty.clone();
+        let kind = ExprKind::Field {
+            base: Box::new(base),
+            member,
+        };
+        (kind, ty)
+    }
+
+    /// TYPE-24, condition 2: the member `name` of `base`, a `bytes`, which has
+    /// `is_contiguous` and no other.
+    fn bytes_member(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
+        if name != crate::hir::IS_CONTIGUOUS {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                format!("`bytes` has no property `{name}`"),
+                "TYPE-24",
+            ));
+            return (ExprKind::Unread, Type::Unknown);
+        }
+        let kind = ExprKind::Field {
+            base: Box::new(base),
+            member: 0,
+        };
+        (kind, Type::Scalar(Scalar::Bool))
+    }
+
     /// True when reading a field of `base` reads an ordinary struct value
     /// rather than a temporal connection or a hook's input/`out` endpoint.
     fn ordinary_field_read(&self, base: &Expr) -> bool {
@@ -639,8 +760,8 @@ impl<'a> Typer<'a> {
         is_atomic_field(&placed_ty) || placed_ty == Type::Unknown
     }
 
-    /// `base[index]`: an element of a list or a tuple, or the value a
-    /// dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
+    /// `base[index]`: an element of a list, a tuple, a `str`, a `bytes` or
+    /// a window, or the value a dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
     /// dictionary brackets ... are strict point-in-time reads"), or a
     /// pack entry under a constant key (FN-19).
     pub(super) fn index(&mut self, node: Written<'_>) -> (ExprKind, Type) {
@@ -658,7 +779,8 @@ impl<'a> Typer<'a> {
             let (kind, ty) = self.pack_entry(pack, named, index);
             let at = node.at();
             let input = self.is_temporal_input(pack);
-            let child = self.reads_children() && self.continues_chain(node, &ty);
+            let child = self.reads_children()
+                && (self.continues_chain(node, &ty) || self.names_fields(node, &ty));
             if !matches!(kind, ExprKind::Unread)
                 && input
                 && !child
@@ -667,22 +789,18 @@ impl<'a> Typer<'a> {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
                 // TIME-4, TIME-5) as a non-packed input.
+                // Before fitting, a position from the pack's end stays so.
                 let key = match &kind {
-                    ExprKind::PackEntry { key, .. } => Some(key.clone()),
-                    _ => self.endpoint_key(node),
+                    ExprKind::PackEntry { key, .. } => Some(EntryKey::Key(key.clone())),
+                    _ => self.entry_key(pack, node),
                 };
                 // Check entry admission even when the shape is unfitted. A
-                // dominating child guard on that entry leaves the projection's
-                // admission to the instance, which can see the actual child.
+                // guard on a child of that entry decides the projection's
+                // here or leaves it to the instance, which sees the child.
                 let guarded_projection = matches!(kind, ExprKind::DeferredPackRead)
                     && ty == Type::Unknown
                     && self.env.inputs.pack_inputs.is_none()
-                    && self.reads_children()
-                    && super::children::following_projection(node).is_some()
-                    && self.flow.present().iter().any(|fact| {
-                        matches!(fact, Fact::DeferredChildGuard { pack: guarded, key: entry }
-                            if *guarded == pack && key.as_ref() == Some(entry))
-                    });
+                    && self.deferred_child_read(node, pack, key.as_ref());
                 // An unresolved key or shape can affect what admits the
                 // read. Its instance decides it where both are known.
                 if !guarded_projection
@@ -708,21 +826,38 @@ impl<'a> Typer<'a> {
             return (kind, ty);
         }
         let base = self.projection_base(base);
+        self.index_of(base, index, None)
+    }
+
+    /// `base[index]` with `base` already read. GEN-19d: a call of
+    /// `getitem_` by name reads through here as well, with the index read
+    /// too, as `read`, where the call's arguments settled in a graph's
+    /// instance (GEN-7).
+    pub(super) fn index_of(
+        &mut self,
+        base: Expr,
+        index: Written<'_>,
+        read: Option<Expr>,
+    ) -> (ExprKind, Type) {
         // ERR-15, ERR-12: what an index is read from expects the T: a
-        // result's, and a nullable list's, tuple's or dictionary's.
+        // result's, and a nullable's of a type that brackets read.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
+        self.check_element_read(&base);
         let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
-        let (mut value, source) = self.expression_with_fit(
-            &index.retain(),
-            Some(expected),
-            ValueUse::Required,
-            ExpressionFit::Value,
-        );
+        let (mut value, source) = match read {
+            Some(value) => (value, index.used),
+            None => self.expression_with_fit(
+                &index.retain(),
+                Some(expected),
+                ValueUse::Required,
+                ExpressionFit::Value,
+            ),
+        };
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
         value = self.fit_index_operand(value, &base.ty);
-        let ty = if matches!(base.ty, Type::Tuple(_)) {
+        let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
             self.check_list_index(&base.ty, &value, Some(index));
@@ -751,7 +886,7 @@ impl<'a> Typer<'a> {
             return value;
         };
         let received = received_type(&value.ty, |_| false);
-        if matches!(collection, Type::Dict { .. })
+        if matches!(atomic_payload(collection), Type::Dict { .. })
             && self.modes.graph()
             && self.modes.hook().is_none()
             && matches!(received.omission_removed(), Type::Atomic(payload)
@@ -765,6 +900,11 @@ impl<'a> Typer<'a> {
     /// FN-19 and GEN-17: read an entry under a compile-time key. A
     /// specialization supplies the pack's actual keys and fitted types.
     fn pack_entry(&mut self, pack: usize, named: usize, index: Written<'_>) -> (ExprKind, Type) {
+        // EXPR-34, condition 5: whatever its key, the entry's type is a
+        // member of the pack where the declaration names its tests.
+        if self.modes.naming_tests() {
+            return self.pack_member(pack, index);
+        }
         let (wanted, key) = match self.pack_entry_key(index) {
             PackEntryKey::Known(wanted, key) => (wanted, key),
             PackEntryKey::Deferred => return self.deferred_pack_entry(pack),
@@ -773,6 +913,26 @@ impl<'a> Typer<'a> {
         let unread = (ExprKind::Unread, Type::Unknown);
         let Some(inputs) = &self.env.inputs.pack_inputs else {
             return self.deferred_pack_entry(pack);
+        };
+        // GEN-17a, condition 5, FN-19, condition 1: in a pack declared by
+        // position (`...T` or `...Ts`), a position below zero counts from the
+        // end; in a pack declared with braces (`...{...}`), a key stays a key.
+        let positional = self
+            .env
+            .signature
+            .parameters
+            .get(pack)
+            .is_some_and(|parameter| parameter.pack == Some(Pack::Positional));
+        let wanted = match (&wanted, &key.value) {
+            (None, ConstantValue::Int(position)) if positional && *position < 0 => {
+                let count = inputs
+                    .values
+                    .iter()
+                    .filter(|input| input.parameter == pack)
+                    .count();
+                crate::hir::resolve_index(*position, count).map(PackKey::Position)
+            }
+            _ => wanted,
         };
         let entry = wanted.as_ref().and_then(|key| {
             inputs
@@ -923,6 +1083,25 @@ impl<'a> Typer<'a> {
             && self.is_fixed(&value, self.flow.unrolled_range_bindings())
     }
 
+    /// The entry `index` of `pack`, of the type that the declaration gives it.
+    fn pack_member(&self, pack: usize, index: Written<'_>) -> (ExprKind, Type) {
+        let signature = self.env.signature;
+        let of = &signature.parameters[pack];
+        let Some(place) = type_pack(of, &signature.generics) else {
+            return self.deferred_pack_entry(pack);
+        };
+        let member = Type::PackMember {
+            pack: signature.generics[place].at,
+            name: signature.generics[place].name.clone(),
+            key: Constant {
+                text: index.text().trim().to_owned(),
+                value: ConstantValue::Unknown,
+            },
+            by_position: false,
+        };
+        (ExprKind::DeferredPackRead, member)
+    }
+
     /// The entry awaits either its concrete pack or its constant key.
     fn deferred_pack_entry(&self, pack: usize) -> (ExprKind, Type) {
         let parameter = &self.env.signature.parameters[pack];
@@ -934,8 +1113,8 @@ impl<'a> Typer<'a> {
         (ExprKind::DeferredPackRead, ty)
     }
 
-    /// EXPR-7: brackets read a list, tuple or dictionary. A base whose
-    /// payload shape is known must be one of those collections.
+    /// EXPR-7: brackets read a type whose elements stand in an order, or a
+    /// dictionary. A base whose payload shape is known must be one of them.
     pub(super) fn check_index_base(&mut self, ty: &Type, at: Location) {
         let shape = index_base_shape(ty);
         if open(shape)
@@ -946,11 +1125,11 @@ impl<'a> Typer<'a> {
         }
         let message = if matches!(shape, Type::Set(_)) {
             format!(
-                "this is `{shape}`, and a set has no element at an index: brackets read a \
-                 list, a tuple, or a dictionary"
+                "this is `{shape}`, and a set has no element at an index: brackets read \
+                 {BRACKETS_READ}"
             )
         } else {
-            format!("this is `{shape}`. Brackets read a list, a tuple, or a dictionary")
+            format!("this is `{shape}`. Brackets read {BRACKETS_READ}")
         };
         self.results.diagnostics.emit(error(
             Category::Type,
@@ -958,6 +1137,45 @@ impl<'a> Typer<'a> {
             at,
             message,
             "EXPR-7",
+        ));
+    }
+
+    /// GEN-19e, condition 3: "In composition, a read ... of an element of a
+    /// `str`, a `bytes` or a window, from a connection of the `T?` or the
+    /// `result<T, error>` of one of these types rejects (`type.mismatch`,
+    /// ERR-15), but where a null test has proved the binding a T (ERR-12)."
+    /// None of the three has a child for the graph to select instead. A
+    /// proved binding is a T already, so `base` holds no such read of it.
+    pub(super) fn check_element_read(&mut self, base: &Expr) {
+        let given = match &base.kind {
+            ExprKind::NullRead { value, .. } => value,
+            ExprKind::Raised { result, .. } => result,
+            _ => return,
+        };
+        // A nullable success is read in two steps, the result's first.
+        let given = match &given.kind {
+            ExprKind::Raised { result, .. } => result,
+            _ => given,
+        };
+        let element_of_a_value = matches!(
+            atomic_payload(&base.ty),
+            Type::Scalar(Scalar::Str | Scalar::Bytes) | Type::RollingWindow { .. }
+        );
+        // ERR-5: a result of another E has its own report.
+        let reported = matches!(&given.ty, Type::Result { error, .. } if **error != Type::Error);
+        if !element_of_a_value || reported || !self.composes(base) {
+            return;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            base.at,
+            format!(
+                "this is a connection of `{}`, and an element is read from a `{}`: \
+                 read it in a node, which says what a null or a failure does",
+                given.ty, base.ty
+            ),
+            "GEN-19",
         ));
     }
 
@@ -1001,12 +1219,18 @@ fn named_key(value: &ConstantValue) -> bool {
     }
 }
 
+/// GEN-19, condition 7: the types that brackets read, for a report.
+const BRACKETS_READ: &str = "a list, a tuple, a `str`, a `bytes`, a window, or a dictionary";
+
 /// EXPR-7: what type a bracket index must have for each collection.
 pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
-    match ty {
+    match atomic_payload(ty) {
         Type::List { .. } => Some((INTEGER, "the index of a list")),
         Type::Tuple(_) => Some((INTEGER, "the index of a tuple")),
         Type::Dict { key, .. } => Some((key, "the key of the dictionary")),
+        Type::RollingWindow { .. } => Some((INTEGER, "the index of a window")),
+        Type::Scalar(Scalar::Str) => Some((INTEGER, "the index of a `str`")),
+        Type::Scalar(Scalar::Bytes) => Some((INTEGER, "the index of a `bytes`")),
         _ => None,
     }
 }
@@ -1022,7 +1246,8 @@ pub(super) fn has_members(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Struct | NamedKind::Native,
             ..
-        } | Type::Result { .. }
+        } | Type::Scalar(Scalar::Bytes)
+            | Type::Result { .. }
             | Type::Error
             | Type::ErrorContext
             | Type::Delta(_)

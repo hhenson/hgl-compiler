@@ -30,6 +30,7 @@ catalogue! {
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     WHOLE_WINDOW = "a window given whole in a `{}` (give what changed instead, with `delta_value`)", Some("TIME-7"), Some(2417);
     NULLABLE_TUPLE_DELTA = "a delta published to `{}`", Some("TYPE-16"), None;
+    NULLABLE_FIELD_LOSS = "a delta that removes a field, inside `{}`", Some("TYPE-16"), None;
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
@@ -43,7 +44,7 @@ catalogue! {
     CONSTANT_VALUE = "a constant with no value", Some("UNIT-13"), None;
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
-    ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), Some(1296);
+    ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), Some(3050);
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
     NATIVE_TYPE = "the native type `{}`{}", Some("NATIVE-7"), Some(519);
@@ -59,6 +60,7 @@ catalogue! {
     ELEMENT_READ = "this read of an element", Some("EXPR-7"), None;
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;
     ERROR_PART = "this part of an error", None, None;
+    STRUCT_TEST = "a test of the struct that a value holds", Some("EXPR-34"), None;
     TRACE_COMPARISON = "a comparison of traces", Some("TST-4"), None;
     TRACE_VALUE = "a trace", None, None;
     VALUE_BLOCK_STATEMENTS = "a block or an `if` with statements, as a value", Some("EXPR-5"), None;
@@ -94,7 +96,6 @@ catalogue! {
     RECURSIVE_DEFAULT = "a default that leaves itself out", None, None;
     MISSING_CALL_ARGUMENT = "a call that leaves out `{}`", Some("UNIT-8"), None;
     NATIVE_PROVIDER = "a provider of the native {} `{}`{}", Some("NATIVE-7"), Some(2106);
-    NATIVE_ARRIVAL = "a call of the channel `{}`, which the native adaptor `{}` serves with a result of `{}`, whose delta is a type of its own", Some("SVC-16"), Some(2483);
     NATIVE_CANDIDATE = "the candidate `{}`", Some("NATIVE-7"), None;
     NO_RESULT_TEMPLATE_ARGUMENT = "a generic argument with no result", Some("GEN-2"), None;
     CONSTANT_TEMPLATE_ARGUMENT = "the generic argument `{}`", Some("GEN-13"), None;
@@ -188,6 +189,7 @@ mod tests {
             include_str!("reduction.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
+            include_str!("losses.rs"),
             include_str!("expressions.rs"),
             include_str!("statements.rs"),
             include_str!("calls.rs"),

@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 
-use hgl_analyser::hir::{Cell, ConfigEntry, Expr, ExprKind, LocalId, walk_statements};
+use hgl_analyser::hir::{Cell, ConfigEntry, Expr, ExprKind, LocalId, Stmt, walk_statements};
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, Injectable, LocalKind, Program, Role,
     Type,
@@ -33,7 +33,7 @@ use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::instances::{Instances, core_function, run_result, run_wiring};
 use crate::reasons::{self, Reason};
 use crate::selection::Site;
-use crate::statement::Ordinary;
+use crate::statement::{Ordinary, statement_at};
 use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Readers};
 
 /// The plan of one eval, by the place of its `eval` expression.
@@ -149,6 +149,45 @@ impl Runs {
             .iter()
             .find(|(written, _)| *written == at)
             .map(|(_, plan)| plan)
+    }
+
+    /// The plans of test `test` of module `module` of `program`, in the
+    /// order the test runs them, where each of its statements is an `eval`
+    /// and nothing else (TST-3, TST-8). The error is where its first other
+    /// statement is. A `bind` is one: it is in no body, comes before the
+    /// rest, and has each run build and start an adaptor (SVC-11).
+    ///
+    /// It is for the hgl-rust target, which reads no statement of the typed
+    /// tree. Slice N5 of `docs/design/hgl-rust/PLAN.md` puts every statement
+    /// of a test in the run plan and takes this away.
+    pub fn bare(
+        &self,
+        program: &Program,
+        module: usize,
+        test: usize,
+    ) -> Result<Vec<&Planned>, Location> {
+        let unit = &program.modules[module];
+        let body = unit.test_bodies[test].as_ref();
+        let body = body.ok_or(unit.tests[test].at)?;
+        if let Some(bind) = unit.binds.iter().find(|bind| bind.test == Some(test)) {
+            return Err(bind.at);
+        }
+        let planned = self
+            .evals
+            .get(&(module, test))
+            .map_or(&[][..], Vec::as_slice);
+        body.statements
+            .iter()
+            .map(|statement| {
+                let alone = match statement {
+                    Stmt::Expr(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
+                        planned.iter().find(|(at, _)| *at == value.at)
+                    }
+                    _ => None,
+                };
+                alone.ok_or_else(|| statement_at(statement, &body.locals))
+            })
+            .collect()
     }
 
     /// Each test with evals, by module and test, and its plans in the
@@ -575,6 +614,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 given: &positions,
                 defaults: &defaults,
                 raw: &[],
+                widened: &[],
             },
         )
     } else {

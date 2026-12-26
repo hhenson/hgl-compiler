@@ -19,15 +19,47 @@ use crate::types::{ConstantValue, NamedKind, Type};
 use crate::values::list_extent::{Extent, ListConstant, Step};
 use crate::{codes, error};
 
+/// A place that an `invalidate` took the value of: the steps to it from
+/// `out`, each known, and none for `out` itself.
+#[derive(Clone)]
+struct Mark {
+    place: Vec<Step>,
+    /// Where the `invalidate` is written.
+    at: Location,
+}
+
+impl Mark {
+    /// The steps from the place `steps` lead to down to this one; none where
+    /// this is no part of it, or the program does not show that it is.
+    fn below(&self, steps: &[Step]) -> Option<&[Step]> {
+        leads(steps, &self.place).then(|| &self.place[steps.len()..])
+    }
+
+    /// Whether the place that `steps` lead to is this one or a part of it.
+    /// Any place is a part of `out`, known or not.
+    fn holds(&self, steps: Option<&[Step]>) -> bool {
+        self.place.is_empty() || steps.is_some_and(|steps| leads(&self.place, steps))
+    }
+}
+
+/// Whether the steps `first` are the first ones of `steps`, all known.
+fn leads(first: &[Step], steps: &[Step]) -> bool {
+    first.len() <= steps.len()
+        && first
+            .iter()
+            .zip(steps)
+            .all(|(one, other)| one.part.is_some() && one.part == other.part)
+}
+
 /// Where a reading of a handler stands: whether a path reaches it, and the
-/// `invalidate(out)` that every path to it has passed, where there is one.
+/// places in `out` that every path to it has invalidated.
 #[derive(Clone)]
 struct Path {
     live: bool,
-    invalidated: Option<Location>,
+    invalidated: Vec<Mark>,
     /// The positions that the writes since then have left in each list of
-    /// `out` (TYPE-16e): a list with positions and no value in them is not
-    /// valid, and one with no position is.
+    /// an invalidated place (TYPE-16e): a list with positions and no value in
+    /// them is not valid, and one with no position is.
     lists: Extent,
 }
 
@@ -38,11 +70,37 @@ impl Path {
         match (self.live, other.live) {
             (false, _) => other,
             (_, false) => self,
-            _ => Path {
-                live: true,
-                invalidated: self.invalidated.filter(|_| other.invalidated.is_some()),
-                lists: self.lists.join(&other.lists),
-            },
+            _ => {
+                let mut met = Path {
+                    live: true,
+                    invalidated: Vec::new(),
+                    lists: self.lists.join(&other.lists),
+                };
+                // A place that one path took is taken on both where the other
+                // took it too, or a place that holds it.
+                for (marks, others) in [
+                    (&self.invalidated, &other.invalidated),
+                    (&other.invalidated, &self.invalidated),
+                ] {
+                    for mark in marks {
+                        if others.iter().any(|other| other.holds(Some(&mark.place))) {
+                            met.mark(mark.clone());
+                        }
+                    }
+                }
+                met
+            }
+        }
+    }
+
+    /// Records `mark`, but where the place is taken already.
+    fn mark(&mut self, mark: Mark) {
+        if !self
+            .invalidated
+            .iter()
+            .any(|taken| taken.holds(Some(&mark.place)))
+        {
+            self.invalidated.push(mark);
         }
     }
 }
@@ -51,6 +109,8 @@ impl Path {
 struct Rejected {
     at: Location,
     invalidated: Location,
+    /// Whether that was `invalidate(out)`, and not of a place in it.
+    whole: bool,
 }
 
 /// The reading of one handler.
@@ -91,24 +151,28 @@ pub(super) struct Node<'t> {
     /// The position that an index into a value of a type names, where it is
     /// a constant (EXPR-7).
     pub(super) position: &'t dyn Fn(&Type, &Expr) -> Option<i64>,
+    /// The exact element count of a tuple whose packs all have fixed length;
+    /// `None` when a variable-length pack leaves the tail's slot unresolved
+    /// until the concrete instance (GEN-10, TIME-7).
+    pub(super) tuple_length: &'t dyn Fn(&[Type]) -> Option<i64>,
 }
 
-/// Reports each write to `out` in the hooks `statements` that an
-/// `invalidate(out)` precedes on every path to it in its handler
-/// (`out.write_after_invalidate`).
+/// Reports each write in the hooks `statements` that gives `out`, or a place
+/// in it, a value where an `invalidate` of that place precedes it on every path
+/// to it in its handler (`out.write_after_invalidate`).
 pub(super) fn writes_after_invalidate(node: Node<'_>, statements: &[Stmt]) -> Vec<Diagnostic> {
     // Most nodes invalidate nothing.
     let mut invalidates = false;
     walk_statements(statements, &mut |value| {
-        invalidates |= clears(value, node.out);
+        invalidates |= clears(value, node.out).is_some();
     });
     if !invalidates {
         return Vec::new();
     }
     let start = Path {
         live: true,
-        invalidated: None,
-        lists: Extent::empty(),
+        invalidated: Vec::new(),
+        lists: Extent::unknown(),
     };
     let mut handler = Handler {
         node: &node,
@@ -139,33 +203,61 @@ pub(super) fn writes_after_invalidate(node: Node<'_>, statements: &[Stmt]) -> Ve
     handler
         .rejected
         .into_iter()
-        .map(|Rejected { at, invalidated }| {
-            error(
-                Category::Phase,
-                codes::OUT_WRITE_AFTER_INVALIDATE,
-                at,
-                "this gives `out` a value after `invalidate(out)` in the same evaluation"
-                    .to_string(),
-                "TIME-7",
-            )
-            .with_related(invalidated, "invalidated here")
-            .with_note(
-                "one cycle is one change of the result: write the new value alone, which \
-                 replaces what `out` held",
-            )
-        })
+        .map(
+            |Rejected {
+                 at,
+                 invalidated,
+                 whole,
+             }| {
+                let (message, note) = if whole {
+                    (
+                        "this gives `out` a value after `invalidate(out)` in the same evaluation",
+                        "one cycle is one change of the result: write the new value alone, which \
+                         replaces what `out` held",
+                    )
+                } else {
+                    (
+                        "this gives a part of `out` a value after `invalidate` took it in the \
+                         same evaluation",
+                        "one cycle is one change of each part: write the new value alone, which \
+                         replaces what the part held",
+                    )
+                };
+                error(
+                    Category::Phase,
+                    codes::OUT_WRITE_AFTER_INVALIDATE,
+                    at,
+                    message.to_string(),
+                    "TIME-7",
+                )
+                .with_related(invalidated, "invalidated here")
+                .with_note(note)
+            },
+        )
         .collect()
 }
 
-/// Whether `value` is `invalidate(out)`.
-fn clears(value: &Expr, out: LocalId) -> bool {
-    matches!(
-        &value.kind,
+/// What an `invalidate` takes the value of.
+enum Cleared<'e> {
+    Out,
+    /// A place in `out` (END-11).
+    Part(&'e Expr),
+}
+
+/// What `value` invalidates, where it is an `invalidate` of `out` or of a
+/// place in it.
+fn clears(value: &Expr, out: LocalId) -> Option<Cleared<'_>> {
+    match &value.kind {
         ExprKind::Endpoint {
             operation: EndpointOperation::Invalidate,
             inputs: Some(inputs),
-        } if inputs.contains(&out)
-    )
+        } if inputs.contains(&out) => Some(Cleared::Out),
+        ExprKind::ChildEndpoint {
+            operation: EndpointOperation::Invalidate,
+            child,
+        } if child.place_root().local_read() == Some(out) => Some(Cleared::Part(child)),
+        _ => None,
+    }
 }
 
 impl Handler<'_> {
@@ -200,8 +292,8 @@ impl Handler<'_> {
                     self.write(operator.is_some(), value, result, Some(&[]), *at);
                 }
             }
-            // A place in `out` is a part of what `invalidate(out)` cleared,
-            // whatever its indices are.
+            // A place in `out` is a part of what an `invalidate` of `out`, or
+            // of a place that holds it, cleared.
             Stmt::AssignPlace {
                 place,
                 operator,
@@ -372,9 +464,21 @@ impl Handler<'_> {
                     });
                 }
                 _ => {
-                    if clears(part, self.node.out) {
-                        self.path.invalidated = Some(part.at);
-                        self.path.lists = Extent::empty();
+                    if let Some(cleared) = clears(part, self.node.out) {
+                        let place = match cleared {
+                            Cleared::Out => Some(Vec::new()),
+                            Cleared::Part(child) => self.steps(child),
+                        };
+                        match &place {
+                            Some(place) => self.path.lists.clear(place),
+                            None => self.path.lists = Extent::unknown(),
+                        }
+                        // One that only the run tells is left to the run.
+                        if let Some(place) = place.filter(|place| {
+                            place.iter().all(|step| step.part.is_some_and(|at| at >= 0))
+                        }) {
+                            self.path.mark(Mark { place, at: part.at });
+                        }
                     }
                     // FN-15: a native given a part of `out` may write it.
                     match &part.kind {
@@ -446,10 +550,7 @@ impl Handler<'_> {
             }
             ExprKind::Index { base, index } => {
                 let of = self.place(base)?;
-                let part = match &index.kind {
-                    ExprKind::Literal(Value::Int(position)) => Some(*position),
-                    _ => (self.node.position)(&of, index),
-                };
+                let part = self.position(&of, index);
                 let grows = match of {
                     Type::List { size, .. } => size.is_none(),
                     Type::Tuple(_) => false,
@@ -460,6 +561,7 @@ impl Handler<'_> {
             }
             ExprKind::CheckedChild { read, .. } => return self.steps(read),
             ExprKind::PresentChild(inner)
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::CheckedWhole(inner)
             | ExprKind::CheckedWindow(inner)
             | ExprKind::ChildEndpointOf(inner) => return self.steps(inner),
@@ -468,6 +570,30 @@ impl Handler<'_> {
         let mut steps = self.steps(base)?;
         steps.push(step);
         Some(steps)
+    }
+
+    /// The position that `index`, a constant, names in a value of the type
+    /// `of`: one below zero counts from a list's end (EXPR-7), and stays below
+    /// zero where the type does not say how many positions there are.
+    fn position(&self, of: &Type, index: &Expr) -> Option<i64> {
+        let at = match &index.kind {
+            ExprKind::Literal(Value::Int(position)) => *position,
+            _ => (self.node.position)(of, index)?,
+        };
+        let count = match of {
+            Type::List {
+                size: Some(size), ..
+            } => match size.value {
+                ConstantValue::Int(size) if size >= 0 => Some(size),
+                _ => None,
+            },
+            Type::Tuple(elements) => (self.node.tuple_length)(elements),
+            _ => None,
+        };
+        Some(match count {
+            Some(count) if at < 0 => at.checked_add(count).filter(|&pos| pos >= 0).unwrap_or(at),
+            _ => at,
+        })
     }
 
     /// The place at `steps` in `out` is left with `lists`; any place is
@@ -489,9 +615,9 @@ impl Handler<'_> {
         steps: Option<&[Step]>,
         at: Location,
     ) {
-        let Some(invalidated) = self.path.invalidated.filter(|_| self.path.live) else {
+        if !self.path.live || self.path.invalidated.is_empty() {
             return;
-        };
+        }
         // What is not read, or has an error of its own, is not judged as
         // well (ERR-9).
         if matches!(value.kind, ExprKind::Unread) || (value.ty == Type::Unknown && !null(value)) {
@@ -501,9 +627,26 @@ impl Handler<'_> {
             Some(steps) => self.path.lists.at(steps),
             None => Extent::unknown(),
         };
-        // EXPR-18: a compound assignment writes its place and nothing else.
-        if self.node.reference || compound || self.gives(value, place, &held) {
-            self.rejected.push(Rejected { at, invalidated });
+        let broken = self.path.invalidated.iter().find(|mark| {
+            if mark.holds(steps) {
+                // EXPR-18: a compound assignment writes its place and nothing
+                // else.
+                self.node.reference || compound || self.gives(value, place, &held)
+            } else {
+                // END-4: "a write to an enclosing whole where it supplies
+                // that value".
+                !compound
+                    && steps
+                        .and_then(|steps| mark.below(steps))
+                        .is_some_and(|below| self.supplies(value, place, &held, below, false))
+            }
+        });
+        if let Some(mark) = broken {
+            self.rejected.push(Rejected {
+                at,
+                invalidated: mark.at,
+                whole: mark.place.is_empty(),
+            });
         }
         let left = self.left(value, place, held);
         self.leave(steps, left);
@@ -535,13 +678,100 @@ impl Handler<'_> {
             }
             // A held delta: only the run says what it names.
             (_, Type::Delta(_)) => false,
-            // TYPE-16d: `(1.0, null)` for a `tuple<f64, i64>` is that
-            // delta's `updated`, written out or held.
-            (kind, Type::Tuple(given)) if is_tuple_delta(given, place) => {
-                matches!(kind, ExprKind::Tuple(entries)
-                    if self.a_position_gives(entries, not_null(place), held))
-            }
             _ => arm || !self.passes_on(value, place),
+        }
+    }
+
+    /// Whether `value`, written to a place declared as `place`, gives the
+    /// place that `below` leads to from there a value whatever the program
+    /// decides as it runs. `held` is what the written place's lists hold, and
+    /// `arm` as in [`Handler::comes_to_value`].
+    fn supplies(
+        &self,
+        value: &Expr,
+        place: &Type,
+        held: &Extent,
+        below: &[Step],
+        arm: bool,
+    ) -> bool {
+        let Some((step, rest)) = below.split_first() else {
+            return self.comes_to_value(value, place, held, arm);
+        };
+        if let Some(arms) = value.kind.branch_values() {
+            let mut writing = arms.into_iter().filter(|arm| !leaves(arm)).peekable();
+            return writing.peek().is_some()
+                && writing.all(|value| self.supplies(value, place, held, below, true));
+        }
+        let Some(at) = step.part else {
+            return false;
+        };
+        match (&value.kind, not_null(&value.ty)) {
+            (ExprKind::Delta { arguments }, Type::Delta(of)) => self
+                .entry_at(arguments, of, held, at)
+                .is_some_and(|(entry, part)| {
+                    !null_or_nullable(entry)
+                        && self.supplies(entry, &part, &held.part(Some(at)), rest, false)
+                }),
+            // A held delta: only the run says what it names.
+            (_, Type::Delta(_)) => false,
+            // A complete value gives one to each part that its type always
+            // has. A list that grows may leave any position out, so one written
+            // out is left to the run too.
+            _ => below.iter().all(|step| !step.grows) && (arm || !self.passes_on(value, place)),
+        }
+    }
+
+    /// What the delta of a `T`, `of`, written with `arguments`, gives the part
+    /// at `at`, with the part's declared type; none where it names no entry for
+    /// it, or the program does not show which.
+    fn entry_at<'e>(
+        &self,
+        arguments: &'e [Argument],
+        of: &Type,
+        held: &Extent,
+        at: i64,
+    ) -> Option<(&'e Expr, Type)> {
+        match of {
+            Type::Tuple(positions) => {
+                let ExprKind::Tuple(entries) = &property(arguments, 0)?.kind else {
+                    return None;
+                };
+                let at = usize::try_from(at).ok()?;
+                Some((entries.get(at)?, positions.get(at)?.clone()))
+            }
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let field = usize::try_from(at).ok()?;
+                let value = arguments
+                    .iter()
+                    .find(|argument| argument.parameter == Some(field))
+                    .map(|argument| &argument.value)?;
+                Some((value, (self.node.fields)(of)?.get(field)?.clone()))
+            }
+            Type::List { element, size } => {
+                let entries = self.property(arguments, 0)?;
+                let left = match size {
+                    Some(size) => match size.value {
+                        ConstantValue::Int(size) => Some(size),
+                        _ => None,
+                    },
+                    None => self.resized(arguments, held.clone()).size(),
+                };
+                if !self.entries_fit(arguments, entries, left) {
+                    return None;
+                }
+                // EXPR-9: the last entry of a key is the one that counts, and
+                // one whose key only the run says may be that.
+                for (key, value) in pairs(entries)?.iter().rev() {
+                    if self.constant(key)? == at {
+                        return Some((value, element.as_ref().clone()));
+                    }
+                }
+                None
+            }
+            _ => None,
         }
     }
 
@@ -702,9 +932,6 @@ impl Handler<'_> {
             (ExprKind::Delta { arguments }, Type::Delta(of)) => {
                 self.delta_leaves(arguments, of, held)
             }
-            (ExprKind::Tuple(entries), Type::Tuple(given)) if is_tuple_delta(given, place) => {
-                self.positions_leave(entries, not_null(place), held)
-            }
             _ => Extent::unknown(),
         }
     }
@@ -846,14 +1073,12 @@ impl Handler<'_> {
             },
             ExprKind::Index { base, index } => match self.declared(base, root)? {
                 Type::List { element: child, .. } | Type::Dict { value: child, .. } => Some(*child),
-                Type::Tuple(positions) => {
-                    let position = match index.kind {
-                        ExprKind::Literal(Value::Int(position)) => usize::try_from(position).ok(),
-                        _ => None,
-                    };
+                ref of @ Type::Tuple(ref positions) => {
+                    let position = self.position(of, index);
                     Some(
                         position
-                            .and_then(|position| positions.get(position).cloned())
+                            .and_then(|position| positions.get(usize::try_from(position).ok()?))
+                            .cloned()
                             .unwrap_or(Type::Unknown),
                     )
                 }
@@ -861,6 +1086,7 @@ impl Handler<'_> {
             },
             ExprKind::CheckedChild { read, .. } => self.declared(read, root),
             ExprKind::PresentChild(inner)
+            | ExprKind::ProvedStruct(inner)
             | ExprKind::CheckedWhole(inner)
             | ExprKind::CheckedWindow(inner)
             | ExprKind::ChildEndpointOf(inner) => self.declared(inner, root),
@@ -972,26 +1198,6 @@ fn not_null(ty: &Type) -> &Type {
         Type::Nullable(payload) => payload,
         other => other,
     }
-}
-
-/// Whether a tuple whose positions are `given` is no value of the tuple
-/// `place` but its delta's `updated`, as a `tuple<f64?, i64?>` is for a
-/// `tuple<f64, i64>` (TYPE-16d).
-fn is_tuple_delta(given: &[Type], place: &Type) -> bool {
-    let Type::Tuple(positions) = not_null(place) else {
-        return false;
-    };
-    given
-        .iter()
-        .zip(positions)
-        .any(|(given, position)| match (given, position) {
-            (Type::Nullable(_), position) if !matches!(position, Type::Nullable(_)) => true,
-            (given, position) => match not_null(given) {
-                Type::Delta(_) => !matches!(not_null(position), Type::Delta(_)),
-                Type::Tuple(given) => is_tuple_delta(given, position),
-                _ => false,
-            },
-        })
 }
 
 /// Whether `value` is a `null` written.

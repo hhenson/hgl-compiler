@@ -206,8 +206,7 @@ impl Typer<'_> {
         for &index in defaulted {
             bound[index] = None;
         }
-        let mut provisional = vec![false; generics.len()];
-        self.generic_value_equalities(declaration, generics, &mut bound, &mut provisional);
+        self.generic_value_equalities(declaration, generics, &mut bound);
         bound.swap_remove(index)
     }
 

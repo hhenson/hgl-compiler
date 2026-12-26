@@ -13,6 +13,14 @@ struct Inner {
 }
 struct Deep { cells: tuple<Inner, tuple<i64, bool>, f64?> }
 struct Tagged<...Ts> { value: i64 }
+struct Labelled<A, ...Ts, U> {
+    cells: tuple<A, ...Ts>
+    mark: U
+}
+struct Sized<...Ts, const n: i64> {
+    cells: tuple<...Ts>
+    sizes: list<i64, n>
+}
 struct Nested<...Ts> { cells: tuple<str, tuple<i64?, ...Ts>> }
 struct Book<...Ts> { cells: tuple<...Ts, rolling_window<i64, 3>> }
 struct GenericBook<T> { cells: tuple<T, rolling_window<i64, 3>> }
@@ -51,6 +59,16 @@ fn deep(size: i64) -> Deep {
 fn tagged(size: i64) -> Tagged<str, i64> {
     when { return Tagged<str, i64>(value: size) }
 }
+
+fn marked(size: i64) -> Labelled<str, i64, bool, f64> {
+    when { return Labelled<str, i64, bool, f64>(cells: ("AAPL", size, true), mark: 0.5) }
+}
+
+fn mark_of(value: Labelled<str, i64, bool, f64>) -> f64 {
+    when valid(value.mark) { return value.mark }
+}
+
+const fn last_size<...Ts, const n: i64>(value: Sized<...Ts, n>) -> i64 => value.sizes[n - 1]
 
 fn untagged(size: i64) -> Tagged {
     when { return Tagged(value: size) }
@@ -159,6 +177,20 @@ test a_pack_struct_whose_fields_hold_no_pack_is_published {
     assert eval tagged(size: [3]) == [Tagged<str, i64>(value: 3)]
 }
 
+test a_parameter_after_the_pack_is_published {
+    let one = Labelled<str, i64, bool, f64>(cells: ("AAPL", 3, true), mark: 0.5)
+    assert eval marked(size: [3]) == [one]
+    assert eval mark_of(value: [one]) == [0.5]
+    let bare = Labelled<str, f64>(cells: ("AAPL",), mark: 0.5)
+    assert bare.mark == one.mark
+}
+
+test a_value_parameter_after_the_pack {
+    let sized = Sized<str, bool, 2>(cells: ("a", true), sizes: [4, 5])
+    assert sized.cells == ("a", true)
+    assert last_size(sized) == 5
+}
+
 test an_empty_pack_struct_is_published {
     assert eval untagged(size: [4]) == [Tagged(value: 4)]
 }
@@ -204,4 +236,4 @@ test ordinary_values_are_unchanged {
     let t = Tick<f64, i64>(cells: ("C", 1.0, 7))
     assert t.cells == ("C", 1.0, 7)
 }
-# eval-run: compiler, 12 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815)
+# eval-run: compiler, 14 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815)

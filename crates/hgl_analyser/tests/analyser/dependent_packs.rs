@@ -577,3 +577,288 @@ fn a_position_after_the_function_is_the_functions_own() {
         assert_eq!(found.code, "type/argument.missing", "{call}");
     }
 }
+
+/// FN-18, FN-19b: a call that gives a pack on after the function leaves a
+/// parameter with nothing whatever the pack holds, so it is rejected where
+/// it is written, once, with an instance (#2782) or without.
+#[test]
+fn a_forwarding_call_reports_what_no_entry_can_reach() {
+    let declared = concat!(
+        "const fn leaf(n: i64, g: i64) -> i64 => n - g\n",
+        "const fn need<R, ...Ps, ...As>(\n",
+        "    f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},\n",
+        ") -> R => f(...args)\n",
+        "const fn may<R, ...Ps, ...As>(\n",
+        "    f: const fn(...{Ps}) -> R, t: i64?, args: ...{As for f},\n",
+        ") -> R => f(...args)\n",
+    );
+    let relay = |role: &str, call: &str| {
+        format!(
+            "{declared}{role} relay<R, ...Ps, ...As>(\n    \
+             f: const fn(...{{Ps}}) -> R, args: ...{{As for f}},\n\
+             ) -> R =>\n    {call}\n"
+        )
+    };
+    let used = "const fn used() -> i64 => relay(leaf, 5, 2)\n";
+    for call in [
+        "need(f, 1, ...args)",
+        "need(f, t: 1, ...args)",
+        "need(f, ...args)",
+        "need(f: f, ...args)",
+        "need(f, 1, ...{for k in arg_keys(As): args[k]})",
+    ] {
+        for (role, rest) in [("const fn", ""), ("const fn", used), ("fn", "")] {
+            let checked = module(&format!("{}{rest}", relay(role, call)));
+            let [found] = checked.findings.as_slice() else {
+                panic!("{call}: {}", checked.report);
+            };
+            assert_eq!(found.at, "m.hgl:12:5", "{call}");
+            assert_eq!(found.code, "type/argument.missing", "{call}");
+            assert_eq!(found.rule, "EXPR-2", "{call}");
+        }
+    }
+    // Given before the function or in the braces it is not missing, nor is
+    // one that may be omitted.
+    for call in [
+        "need(t: 1, f: f, ...args)",
+        "need{t: 1}(f, ...args)",
+        "may(f, ...args)",
+    ] {
+        let checked = module(&format!("{}{used}", relay("const fn", call)));
+        assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
+    }
+    // A pack that may itself hold the function is judged in the instance.
+    let open = module(&format!(
+        "{declared}const fn open<...Ts>(xs: ...Ts) -> i64 => need{{t: 1}}(...xs)\n\
+         const fn late<...Ts>(xs: ...Ts) -> i64 => need(...xs)\n"
+    ));
+    assert!(open.findings.is_empty(), "{}", open.report);
+}
+
+/// EXPR-10, FN-18: the braces give a parameter the declaration writes
+/// after the function. No position in the parentheses is kept for it, as
+/// those after the function are the function's own.
+#[test]
+fn the_braces_give_a_parameter_after_the_function() {
+    let declared = concat!(
+        "const fn leaf(n: i64, g: i64) -> i64 => n - g\n",
+        "const fn need<R, ...Ps, ...As>(\n",
+        "    f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},\n",
+        ") -> i64 => f(...args) * 10 + t\n",
+        "const fn lead<R, ...Ps, ...As>(\n",
+        "    n: i64, f: const fn(...{Ps}) -> R, args: ...{As for f},\n",
+        ") -> R => f(...args)\n",
+    );
+    let accepted = module(&format!(
+        "{declared}{}",
+        concat!(
+            "test own {\n",
+            "    assert need{t: 1}(leaf, 5, 2) == 31\n",
+            "    assert need{t: 1}(leaf, 5, g: 2) == 31\n",
+            "    assert need{t: 1}(leaf, n: 5, g: 2) == 31\n",
+            "}\n",
+        )
+    ));
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    // EXPR-2: a position up to the function is still the declaration's.
+    for (call, code) in [
+        ("lead{n: 1}(2, leaf, 5, 2)", "name/argument.duplicate"),
+        ("need{t: 1, t: 2}(leaf, 5, 2)", "name/argument.duplicate"),
+    ] {
+        let checked = module(&format!("{declared}const fn c() -> i64 => {call}\n"));
+        assert!(
+            checked.findings.iter().any(|found| found.code == code),
+            "{call}: {}",
+            checked.report
+        );
+    }
+}
+
+/// FN-4, FN-18: a pack that a graph gives on may decide which definition of
+/// a pair the call takes, so what one definition alone lacks is judged in
+/// the instance, and what both lack where the call is written.
+#[test]
+fn a_forwarding_call_of_a_pair_waits_for_its_definition() {
+    let pair = |value: &str, temporal: &str| {
+        format!(
+            "const fn zero() -> i64 => 42\n\
+             const fn leaf(n: i64) -> i64 => n\n\
+             const fn both<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R,{value} args: ...{{As for f}}) -> R => f(...args)\n\
+             fn both<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R,{temporal} args: ...{{As for f}}) -> R => f(...args)\n"
+        )
+    };
+    let unlike = pair("", " t: i64,");
+    for rest in [
+        "fn relay<...Ts>(xs: ...Ts) -> i64 => both(zero, ...xs)\n\
+         fn used(x: i64) -> i64 => x + relay()\n",
+        "fn relay<...Ts>(xs: ...Ts) -> i64 => both(leaf, ...{for k in arg_keys(Ts): 1})\n\
+         fn used(x: i64) -> i64 => x + relay(5)\n",
+        "fn relay<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => both(f, ...args)\n\
+         fn used(x: i64) -> i64 => x + relay(zero)\n",
+    ] {
+        let checked = module(&format!("{unlike}{rest}"));
+        assert!(checked.findings.is_empty(), "{rest}: {}", checked.report);
+    }
+    // An entry that is a connection takes the temporal definition, which is
+    // given no `t`: the call that makes the instance is rejected.
+    let checked = module(&format!(
+        "{unlike}fn relay<...Ts>(xs: ...Ts) -> i64 => both(leaf, ...xs)\n\
+         fn used(x: i64) -> i64 =>\n    relay(x)\n"
+    ));
+    let [found] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(found.at, "m.hgl:8:5");
+    assert_eq!(found.code, "type/argument.missing");
+    // Neither definition is given `t`, and in value code only the value
+    // definition can be called.
+    for (declared, role) in [
+        (pair(" t: i64,", " t: i64,"), "fn"),
+        (pair(" t: i64,", ""), "const fn"),
+    ] {
+        let checked = module(&format!(
+            "{declared}{role} relay<...Ts>(xs: ...Ts) -> i64 =>\n    both(leaf, ...xs)\n"
+        ));
+        let [found] = checked.findings.as_slice() else {
+            panic!("{role}: {}", checked.report);
+        };
+        assert_eq!(found.at, "m.hgl:7:5", "{role}");
+        assert_eq!(found.code, "type/argument.missing", "{role}");
+    }
+}
+
+/// GEN-7, FN-19 (#686): an entry of the enclosing declaration's pack has its
+/// type in the instance, so the pack it is given on to is resolved there.
+#[test]
+fn a_pack_entry_given_to_another_pack_waits_for_the_instance() {
+    let declared = r#"const fn named<...Bs>(b: ...{Bs}) -> i64 => b["n"]
+const fn first<...Bs>(b: ...Bs) -> i64 => b[0]
+const fn whole<...As>(args: ...{As}) -> i64 => named(n: args["n"])
+const fn less<...As>(args: ...{As}) -> i64 => named(n: args["n"] - 1)
+const fn placed<...As>(args: ...{As}) -> i64 => first(args["n"])
+const fn bound<...As>(args: ...{As}) -> i64 {
+    let x = args["n"]
+    return first(x)
+}
+fn wired<...Bs>(b: ...{Bs}) -> i64 => b["n"]
+fn composed<...As>(args: ...{As}) -> i64 => wired(n: args["n"])
+"#;
+    let calls = r#"fn used(x: i64) -> i64 => composed(n: x)
+test entries {
+    assert whole(n: 3) == 3
+    assert less(n: 3) == 2
+    assert placed(n: 3) == 3
+    assert bound(n: 3) == 3
+}
+"#;
+    for source in [declared.to_string(), format!("{declared}{calls}")] {
+        let checked = module(&source);
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+    // What the instance's body does with the entry is checked there.
+    let checked = module(
+        r#"const fn missing<...Bs>(b: ...{Bs}) -> i64 => b["m"]
+const fn given<...As>(args: ...{As}) -> i64 => missing(n: args["n"])
+const fn called() -> i64 => given(n: 1)"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:29 type/pack.name GEN-17"],
+        "{}",
+        checked.report
+    );
+    // GEN-8: an argument that reads no entry must resolve its own type.
+    let checked = module(
+        r#"const fn first<...Bs>(b: ...Bs) -> i64 => 1
+const fn given<...As>(args: ...{As}) -> i64 => first(null)"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:48 type/generic.unresolved GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-17e condition 2 (#1624): a plain generic function reads a function in
+/// its pack against the callback parameter the entry reaches, as an
+/// operator's candidate does.
+#[test]
+fn a_plain_functions_pack_reads_a_function_entry() {
+    let declared = r#"const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn compose(f: const fn(i64) -> i64, h: const fn(i64) -> i64, value: i64) -> i64 => h(f(value))
+const fn folded(f: const fn(i64, i64) -> i64, x: i64) -> i64 requires associative(f) => f(x, x)
+const fn add_one(x: i64) -> i64 => x + 1
+const fn halved(x: f64) -> f64 => x / 2.0
+const fn less(a: i64, b: i64) -> i64 => a - b
+const fn same<T>(x: T) -> T => x
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R {
+    let given = {for arg in arg_keys(Ps): args[arg]}
+    return g(...given)
+}
+const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => picked(g, ...args)
+"#;
+    let accepted = module(&format!(
+        "{declared}{}",
+        r#"test entries {
+    assert picked(apply, add_one, 2) == 3
+    assert picked(apply, (add_one), 2) == 3
+    assert picked(apply, value: 2, f: add_one) == 3
+    assert picked(apply, same, 2) == 2
+    assert picked(compose, add_one, same, 2) == 3
+    assert outer(apply, add_one, 2) == 3
+}"#
+    ));
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    for (call, expected) in [
+        (
+            "picked(apply, halved, 2)",
+            "m.hgl:14:43 type/type.mismatch FN-17",
+        ),
+        (
+            "picked(apply, 1, add_one)",
+            "m.hgl:14:46 type/function.value FN-17",
+        ),
+        (
+            "picked(folded, less, 2)",
+            "m.hgl:14:36 constraint/requires.unmet GEN-3",
+        ),
+    ] {
+        let checked = module(&format!("{declared}const fn called() -> i64 => {call}"));
+        assert_eq!(checked.summary(), [expected], "{call}: {}", checked.report);
+    }
+}
+
+/// FN-8d, ERR-9 (#1624): a mistyped exclusion leaves the pack's keys
+/// unknown, so a function entry is not read against what they reach.
+#[test]
+fn a_mistyped_exclusion_leaves_a_function_entry_unread() {
+    for call in [
+        "picked{key: 1}(apply, add_one, 2)",
+        "picked<1>(apply, add_one, 2)",
+    ] {
+        let checked = module(&format!(
+            r#"const fn apply(skip: i64, f: const fn(i64) -> i64, value: i64 = 0) -> i64 => f(value)
+const fn add_one(x: i64) -> i64 => x + 1
+const fn picked<const key: str, R, ...Ps, ...As>(
+    g: const fn(...{{Ps}}) -> R,
+    args: ...{{As for g without key}},
+) -> i64 => 1
+const fn called() -> i64 => {call}"#
+        ));
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|found| found.code.as_str())
+            .collect();
+        assert!(codes.contains(&"type/type.mismatch"), "{}", checked.report);
+        assert!(
+            !codes.contains(&"type/function.value"),
+            "{}",
+            checked.report
+        );
+        if call.contains('{') {
+            assert_eq!(codes.len(), 1, "{}", checked.report);
+        }
+    }
+}

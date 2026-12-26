@@ -7,8 +7,8 @@ use crate::values::SourceUse;
 
 use crate::FIELD_TYPES;
 use crate::hir;
-use crate::program::{Binding, Program};
-use crate::types::{Argument, Detail, GenericParameter, NamedKind, Type};
+use crate::program::{Binding, DeclarationKind, Program};
+use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, Type};
 
 /// The view name and the type's name in a `field_types(S)` form, the
 /// iterable of an `each` or an `any`.
@@ -48,6 +48,53 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
         }
         _ => Some(None),
     }
+}
+
+/// GEN-10: the type `name` declares, as the subject of a view: the `Row` of
+/// `field_types(Row)`. A struct, or an enum or a native type, over which
+/// neither quantifier holds. A struct that takes generic arguments names no
+/// one type.
+pub(in crate::values) fn named_subject(program: &Program, name: &SourceUse) -> Option<Type> {
+    let Binding::Declarations {
+        module,
+        declarations,
+    } = program.binding_of(name.owner, name.used)?
+    else {
+        return None;
+    };
+    declarations.iter().find_map(|&declaration| {
+        let declared = &program.modules[*module].declarations[declaration];
+        let kind = match declared.kind {
+            DeclarationKind::Struct => {
+                match program.modules[*module].details.get(declaration) {
+                    // GEN-10: "one whose only parameter is a pack that
+                    // admits none may be named bare", with the empty pack.
+                    Some(Detail::Struct(read))
+                        if matches!(
+                            read.generics.as_slice(),
+                            [] | [GenericParameter {
+                                kind: GenericKind::Pack { minimum: 0, .. },
+                                ..
+                            }]
+                        ) =>
+                    {
+                        NamedKind::Struct
+                    }
+                    _ => return None,
+                }
+            }
+            DeclarationKind::Enum => NamedKind::Enum,
+            DeclarationKind::NativeType => NamedKind::Native,
+            _ => return None,
+        };
+        Some(Type::Named {
+            name: declared.name.clone(),
+            module: *module,
+            declaration,
+            arguments: Vec::new(),
+            kind,
+        })
+    })
 }
 
 /// GEN-10a, GEN-10f: whether `quantifier`, written in the `requires` of a
@@ -95,7 +142,7 @@ pub(in crate::values) fn tests_its_body(
         let Some(source) = pack.element_source(ty).0 else {
             return Some(true);
         };
-        match super::type_pack_bounds(program, source) {
+        match super::pack_lengths(program, source) {
             Some((minimum, _)) if minimum > 0 => return Some(true),
             Some((_, Some(0))) => {}
             _ => possible = true,

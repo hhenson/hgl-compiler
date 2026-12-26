@@ -7,6 +7,8 @@
 //!                                    channel it serves
 //! interface + its generic arguments --[adaptor_arguments]--> the
 //!                                    adaptor's own
+//! two sets of generic arguments   --[arguments_may_be_one]--> whether
+//!                                    they may be one instance
 //! ```
 //!
 //! Admission, which `hgl_lower` does for each run, asks both: the first of
@@ -14,15 +16,15 @@
 //! them to each use. The analyser settles what a `serves` writes; this
 //! module only reads it.
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostics, Location, Severity};
 
 use crate::declared::placed;
-use crate::hir::{Bind, Stmt, TypePackArgument};
-use crate::instance_set::bounded_instance_key;
+use crate::hir::{Bind, Callee, Expr, ExprKind, Stmt, TypePackArgument};
+use crate::instance_set::{InstanceInputs, InstanceState, bounded_instance_key};
 use crate::program::{DeclarationKind, InterfaceKind, Program};
 use crate::services::{kind_of, lone_parameter, sent, signature_of};
 use crate::types::{Argument, Type};
-use crate::values::{ServedArguments, applied_bind, interface_signature};
+use crate::values::{ServedArguments, applied_bind, interface_signature, types_may_meet};
 
 /// An interface with its generic arguments, as an adaptor serves it.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +79,35 @@ pub fn adaptor_channel(
 }
 
 impl Program {
+    /// True where two sets of generic arguments of one interface that are
+    /// not written alike may still be one (SVC-3b item 2): a constant whose
+    /// value the compiler does not work out (UNIT-13), `N` of `const N: i64 =
+    /// two(true)`, may be the `2` beside it, or another such constant.
+    pub fn arguments_may_be_one(
+        &self,
+        (left, left_packs): (&[Argument], &[TypePackArgument]),
+        (right, right_packs): (&[Argument], &[TypePackArgument]),
+    ) -> bool {
+        let meet =
+            |left: &Type, right: &Type| types_may_meet(left, right, &|at| self.is_type_pack(at));
+        let one = |(left, right): (&Argument, &Argument)| match (left, right) {
+            (Argument::Type(left), Argument::Type(right)) => meet(left, right),
+            (Argument::Constant(left), Argument::Constant(right)) => {
+                left.value.same(&right.value) != Some(false)
+            }
+            (Argument::NoResult, Argument::NoResult) => true,
+            _ => false,
+        };
+        let packs = |(left, right): (&TypePackArgument, &TypePackArgument)| {
+            left.types.len() == right.types.len()
+                && left.types.iter().zip(&right.types).all(|(l, r)| meet(l, r))
+        };
+        left.len() == right.len()
+            && left.iter().zip(right).all(one)
+            && left_packs.len() == right_packs.len()
+            && left_packs.iter().zip(right_packs).all(packs)
+    }
+
     /// Each interface `adaptor` serves, in the order its `serves` names
     /// them, where `generics` are the adaptor's own generic arguments.
     pub fn served_instances(
@@ -176,5 +207,71 @@ impl Program {
                 Stmt::Bind(bind) => Some(*bind),
                 _ => None,
             })
+    }
+
+    /// Checks `GEN-7` body obligations for a batch of applied adaptor calls
+    /// (SVC-35, GEN-7).
+    pub fn check_adaptor_instances(&self, calls: &[&Expr], diagnostics: &mut Diagnostics) {
+        crate::values::check_bind_instances(self, calls, diagnostics);
+    }
+
+    /// Checks the body of an adaptor instantiation that `bind` makes
+    /// (SVC-35, GEN-7, SVC-13): `GEN-7` body rejection when `check_gen7` is
+    /// true, and channel call sites on the placed body.
+    pub fn check_adaptor_instance(
+        &self,
+        bind: &Bind,
+        check_gen7: bool,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let before = diagnostics.len();
+        if check_gen7 {
+            crate::values::check_bind_instances(self, &[&bind.call], diagnostics);
+        }
+        if diagnostics.len() != before {
+            return;
+        }
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &bind.call.kind
+        else {
+            return;
+        };
+        if callee.declaration() != Some(bind.adaptor) {
+            return;
+        }
+        let requirements = match callee {
+            Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+                requirements.as_slice()
+            }
+            _ => &[],
+        };
+        let constants = self
+            .call_const_inputs(callee, arguments)
+            .unwrap_or_default();
+        let inputs = InstanceInputs {
+            type_packs: callee.type_packs(),
+            constants: &constants,
+            test_candidates: callee.test_candidates(),
+            ..InstanceInputs::default()
+        };
+        let Some(id) = self.make_instance(bind.adaptor, callee.generics(), requirements, inputs)
+        else {
+            return;
+        };
+        let instance = self.instance(id);
+        if check_gen7 && instance.state() == InstanceState::Rejected {
+            for report in instance.reports() {
+                if report.severity == Severity::Error {
+                    let mut here = report
+                        .clone()
+                        .with_related(report.primary, "the instance's body rejects here");
+                    here.primary = bind.call.at;
+                    diagnostics.emit(here);
+                }
+            }
+            return;
+        }
+        self.check_channel_sites(bind.adaptor, instance.body(), diagnostics);
     }
 }

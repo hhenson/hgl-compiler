@@ -72,7 +72,7 @@ analyser: partial
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
 - What a header admits is its record's (`hir::Header`), which the target reads, and by which the header's and the body's reads are judged: core's `valid` named through an alias, `c::valid(a)`, is the selector; under a configured `&&{...}`, the call of a candidate its configuration selects, nothing is a top-level conjunct and the default stands, which TIME-3 does not say in words
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
-- `modified(a, b)` names the inputs it subscribes to, each by its name, and `modified([])` none: where the node injects neither `scheduler` nor `alarm`, or its `start` does not use the one it injects, the selector is warned of (`node.no_activation`) and the source accepted; any use in `start` counts, and `@suppress_warning("node.no_activation")` before the function acknowledges it
+- `modified(a, b)` names the inputs it subscribes to, each by its name, and `modified([])` none: where the node injects neither `scheduler` nor `alarm`, or uses the one it injects neither in `start` nor in a handler that subscribes to an input and has no `scheduled()` alone or as a top-level conjunct of its header, the selector is warned of (`node.no_activation`) and the source accepted; any use in either place counts, what it does is not followed, and `@suppress_warning("node.no_activation")` before the function acknowledges it
 - `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
 - A sequence that names inputs is no selector's form (`endpoint.argument`)
 
@@ -105,10 +105,10 @@ hgraph: partial
 analyser: partial
 
 - In a `when`, a payload read of an input its header does not admit needs a `valid(input)` that holds where it stands: in the branch it holds for, in the right operand of the `&&` it guards, after a branch that returns (`payload.unguarded`)
-- A child's guard is `all_valid` of the type with children or `valid` of the child as the read names it, in a body or as a header's test; a child's `valid` in a header names no input, and the default admission stands with it
+- A child's guard is `all_valid` of the type with children or `valid` of the child as the read names it, in a body or as a header's test; for a tuple or a fixed-length list `list<T, N>`, a negative constant position counts from the end so `xs[2]` and `xs[-1]` of length 3 share one guard key, while an unsized list keeps the written index (#2934); a child's `valid` in a header names no input, and the default admission stands with it
 - A direct pack entry has its own guards, such as `valid(items[0])` and `all_valid(items["prior"])` (FN-19). Its validity does not admit another entry.
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
-- A guard on a child of a heterogeneous pack entry, such as `valid(items[0][0])`, checks the child against the fitted shape and admits that child only (FN-19, GEN-7, TIME-1).
+- A guard on a child of a heterogeneous pack entry, such as `valid(items[0][0])`, checks the child against the fitted shape and admits that child only (FN-19, GEN-7, TIME-1). Where the entry has no shape yet, a read that begins with the guarded child's written path is left to the instance, and one of another named child rejects where it is declared (`payload.unguarded`, #806).
 - An endpoint argument is read through its grouping (EXPR-1) by every check: `valid((quote.bid))` is `valid(quote.bid)`
 - The guard of a whole read of a struct, a tuple or a fixed list, a child among them, is `all_valid` of what it reads (TIME-1)
 - A test of `modified(input)` guards what `valid(input)` does, in a header's top-level conjunct, `when modified(a) && valid([])`, and in a body, in `stop` too, and `modified` of a child as the read names it guards that child: "An input is not modified without being valid"; `modified(a, b)` and `modified()` guard none, nor does a saved bool
@@ -147,8 +147,8 @@ hgraph: partial
 - Every input is passive in `stop`: `is_active` there is `false`, for an input
   active by its handler, one activated in evaluation and one passivated, on the
   SDK (#1794).
-- Left: an endpoint query on a captured input in an anonymous function written
-  in `stop`, `is_active` among them, is reported as not written (#397).
+- An endpoint query on a captured input in an anonymous function written in
+  `stop` is written; `is_active` is `false` there too (#397).
 
 ## TIME-6
 
@@ -163,8 +163,7 @@ hgraph: partial
 
 analyser: partial
 
-- Left: `invalidate` of a part of `out`, and `removed` in a struct's or a tuple's delta (#2024).
-- A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run
+- A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run. After `invalidate(out.b)` the same holds of `b` alone, in a write of it, of a part of it or of what holds it. A whole list that grows, `out = [7]` after `invalidate(out[0])`, is left to the run, as its type does not always have the position
 - `inject out` needs a result, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
@@ -177,10 +176,14 @@ hgraph: partial
 
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
 - Left: compute one net change for every output shape (END-5, #2026), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
-- A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written.
+- A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
 - A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
+- Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
+  EXPR-3). An index or a key is evaluated before the value. A new key is added.
+  A position at or past the end of a list that grows extends it, as a delta that
+  sets the position does (TYPE-16). Left: a compound assignment to a part of `out`.
   A removal-only delta on a never-published or wholly invalidated dictionary
   establishes a valid empty value; later ignored removals are silent (TYPE-16).
   Whole-output invalidation notifies readers of supported collections. A source
@@ -223,8 +226,7 @@ hgraph: partial
   also ticked on set cancellation (hgraph#2188), and an atomic struct
   dictionary on a cancelled whole write (hgraph#2199) or publish and
   invalidate (hgraph#2198); 0.9.39 agrees with staging there. An atomic entry
-  publishes the whole struct (TYPE-16). CLI traces of these dictionaries
-  remain unsupported (#1429).
+  publishes the whole struct (TYPE-16).
   Staged cancellation leaves an already valid result silent, including
   when the change cancels inside a nested keyed entry. Deltas visit only the keys they name.
   A whole assignment replaces earlier writes and commits its net change against the previously
@@ -252,6 +254,7 @@ analyser: partial
 - A capability alias assigned by a discarded reading is restored through `Mark`, including where the assigned `var` predates that reading; a clean by-place reading keeps the alias with its other flow (EXPR-3, GEN-5).
 - A capture by an anonymous function is reported: of the injected name by the resolver (`name.captured`, FN-14), and of a `let` it is bound to or a parameter of its type here
 - A wake asked of the scheduler or the alarm, a call of core's `schedule`, with a duration the compiler sees, a literal, a constant or a constant expression of them, that is not more than zero rejects (`schedule.duration_bounds`): in `start` a negative one, and in a `when` or `stop` zero too; in a value function given the capability a negative one, and a zero is left to the target, since the rule does not say whether a call there is in `start`
+- Pending the pins: a buffer pool (TIME-13), which takes `buffer_pool` into the list above. A constant or an adaptor's option of the type `BufferPool`, or an option of the type `BufferPool?`, is given a call of core's `make_buffer_pool`, the name of a constant that is a pool, or a `null`. A node reads a pool in its hooks: for a property, for a `let`, or for a parameter of its type. Every other use of a pool, its type or `make_buffer_pool` rejects with `capability.as_value` (`pools`): a pool given to a place of the type `any`, `make_buffer_pool` given as a function, a pool in the size of a type or in a `requires`, and in the operand of a `type(...)` what would reject around it. A call whose known settings core's CAP-9 fails is `constant.failure` (UNIT-13). Core declares no `BufferPool` yet (hgl_core#825), so a program has none, and `inject buffer_pool` rejects as an unknown capability; the tests read core with it put in (#2825).
 
 hgraph: partial
 
@@ -263,6 +266,10 @@ hgraph: partial
   number of further drops.
 - Selected branches and live mapping children compose on the run store
   when activated (FN-9, MAP-7, CRUN-7).
+- Pending the pins: a pool is each run's own (TIME-13). A constant that is one is
+  made at its first read in a run, and no `static` holds it. A `bind` gives a native
+  adaptor the pool itself, or the run's own for a `null`. The blocks of `+=` come from
+  the run's own pool; a short value has memory of its own (TYPE-24, core's CAP-9, #2825).
 
 ## TIME-9
 
@@ -334,6 +341,8 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
+- A dictionary entry or list position that is removed is not valid in that cycle for an ordinary reader
+  that a saved reference gave it to, and the reader is woken (END-10, #2342).
 - A struct, tuple or fixed list made of separate connections (EXPR-9, EXPR-15) is a designation from the first
   cycle, as one with a single source is: given to a `ref` parameter, followed by a `ref` result, or taken as a
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to

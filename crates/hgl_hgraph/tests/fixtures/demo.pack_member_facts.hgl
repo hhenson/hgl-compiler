@@ -1,0 +1,69 @@
+module demo.pack_member_facts
+
+# GEN-7 and GEN-10: what a `requires` states of a pack holds in the body, and
+# each instance selects its own candidate (#2665).
+
+struct Label { text: str }
+
+operator describe<T>(value: T) -> str
+impl const fn describe(value: i64) -> str => "i64"
+impl const fn describe(value: str) -> str => "str"
+
+operator described<T>(value: T) -> str
+impl const fn described<T>(value: T) -> str requires describe(T) -> str => describe(value)
+
+const fn has_one<...Ts>(value: tuple<i64, ...Ts>) -> bool
+    requires any T in types(Ts) { T in struct } {
+    let selected = value[1]
+    return true
+}
+
+const fn first<...Us{1:*}>(value: tuple<...Us>) -> str
+    requires each U in types(Us) { U in {i64, str} } => describe(value[0])
+
+# The candidate of `described` asks for it, not the body (GEN-7b, condition 6).
+@suppress_warning("requires.unused")
+const fn second<...Us{2:*}>(value: tuple<...Us>) -> str
+    requires each U in types(Us) { describe(U) -> str } => described(value[1])
+
+operator shown<T>(value: T) -> str
+impl const fn shown<...Ts{2:*}>(value: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T == bool || describe(T) -> str } => "tuple"
+
+const fn pick<...Us{2:*}>(value: tuple<...Us>) -> str
+    requires each U in types(Us) { U == bool || describe(U) -> str } => shown(value)
+
+const fn only<...Ts>(value: tuple<...Ts>) -> i64 requires each k in arg_keys(Ts) { k == 0 } => 1
+const fn passed<...Us>(value: tuple<...Us>) -> i64
+    requires each k in arg_keys(Us) { k == 0 } => only(value)
+
+const fn listed<T>(value: T) -> str requires T in {list<i64>, list<str>, f64} => "listed"
+const fn bounded<T, U>(value: T, one: U) -> str
+    requires T in {list<U>, f64} && U in {i64, str} => listed(value)
+
+const fn named<...Ps>(args: ...{Ps}) -> i64 requires each k in arg_keys(Ps) { k in {"a", "b"} } => 1
+
+test a_stated_any_gives_a_member {
+    assert has_one((1, Label(text: "a")))
+    assert has_one((1, 2, Label(text: "b")))
+}
+
+test each_instance_selects_for_its_member {
+    assert first(("x", 1)) == "str"
+    assert first((1, "x")) == "i64"
+    assert second((1, "x")) == "str"
+    assert second(("x", 1, 2)) == "i64"
+}
+
+test a_whole_pack_is_passed_on {
+    assert pick((4, true)) == "tuple"
+    assert passed((true,)) == 1
+}
+
+test a_list_of_a_bounded_parameter {
+    assert bounded([1], 2) == "listed"
+    assert bounded(["a"], "b") == "listed"
+    assert bounded(1.5, 2) == "listed"
+}
+
+test a_key_in_a_set { assert named(a: 1, b: "x") == 1 }

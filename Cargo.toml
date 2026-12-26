@@ -1,9 +1,11 @@
-# The workspace: one crate per compiler stage, plus shared support crates.
+# The workspace: one crate per compiler stage, plus shared support crates,
+# and the engine and test host that generated Rust programs run on
+# (runtime/rust).
 # docs/architecture.md describes how they fit together.
 
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "runtime/rust", "runtime/rust/test_host"]
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]
@@ -28,6 +30,7 @@ hgl_source = { path = "crates/hgl_source" }
 hgl_diagnostics = { path = "crates/hgl_diagnostics" }
 hgl_lexer = { path = "crates/hgl_lexer" }
 hgl_parser = { path = "crates/hgl_parser" }
+hgl_value_rules = { path = "crates/hgl_value_rules" }
 hgl_analyser = { path = "crates/hgl_analyser" }
 hgl_doc = { path = "crates/hgl_doc" }
 hgl_lower = { path = "crates/hgl_lower" }
@@ -35,6 +38,8 @@ hgl_runner = { path = "crates/hgl_runner" }
 hgl_driver = { path = "crates/hgl_driver" }
 hgl_hgraph = { path = "crates/hgl_hgraph" }
 hgl_hgraph_driver = { path = "crates/hgl_hgraph_driver" }
+hgl_rust = { path = "crates/hgl_rust" }
+hgl_rust_driver = { path = "crates/hgl_rust_driver" }
 hgl_targets = { path = "crates/hgl_targets" }
 hgl_manifest = { path = "crates/hgl_manifest" }
 hgl_fetch = { path = "crates/hgl_fetch" }

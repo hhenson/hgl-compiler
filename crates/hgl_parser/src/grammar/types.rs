@@ -138,7 +138,7 @@ impl Parser<'_> {
     /// The cursor is on the identifier.
     pub(crate) fn named_type(&mut self) {
         self.start(NamedType);
-        self.name();
+        self.type_name();
         // GEN-14: in a type position, `<` after a name always opens
         // generic arguments.
         if self.at(Lt) && !self.nl() {

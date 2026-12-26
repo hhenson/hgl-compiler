@@ -72,12 +72,12 @@ value-code plans wait: the owner deferred them on #1942 (2026-12-19).
 | --- | --- |
 | Module | A declaration header, a types header where needed, and translation units grouped by source file. Generic instances go with their declarations. A mixed application and test build puts test definitions in separate `test-mod-` units |
 | Value function, each concrete instance | A function. `var` parameters are references; a `let` or a parameter is a `const` reference; a copy is made where the copy rule says and nowhere else |
-| Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Bytes`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `ZoneId`, `ZonedTime` and `Tenor`. Tenor literals keep their calendar or business-day form |
+| Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `ZoneId`, `ZonedTime` and `Tenor`, and `hglrt::bytes`. Tenor literals keep their calendar or business-day form. A `bytes` is one block of memory or several, which its copies share, and is known by its octets alone (TYPE-1) |
 | Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct. A struct that holds itself through a nullable field with a null default (TYPE-6) holds the field's payload indirectly, `hglrt::recursive<T>`, which names the struct without needing it complete, and has no delta or temporal bundle of its own |
 | Enum, tuple, optional, list, fixed list, result | `enum class`, `std::tuple`, `std::optional` (`hglrt::recursive` for a recursive struct's payload), `std::vector`, `std::array`, `std::expected` |
 | Set, dictionary | `hglrt::set`, `hglrt::dict`: hash containers, as no order of iteration is promised (CTRL-12), equal whatever the order (OPS-2). A key is told apart by `==` of its type. As a temporal value, hgraph's `TSS` and `TSD`, published through hgraph's own whole write and delta write, with TIME-7's ticks and hgraph's ordering |
 | Abstract struct | A class that holds any struct that inherits from it, read through a function of each field's name |
-| `delta<T>` | As a value: `hglrt::nullable_delta`, a type of its own and no optional, `hglrt::list_delta`, `set_delta`, `dict_delta`, a struct's own delta struct (none for a struct that holds itself, and a struct that holds one is reported at the field as `delta<S>`), a tuple. Converting to and from hgraph's delta value is each temporal form's: a struct's and a tuple's are read from and published to hgraph's bundle field by field (`hglrt/structs.h`), a set's and a dictionary's are in `hglrt/keyed.h`, a list's in `hglrt/list_endpoints.h` |
+| `delta<T>` | As a value: `hglrt::nullable_delta`, a type of its own and no optional, `hglrt::list_delta`, `set_delta`, `dict_delta`, a struct's own delta struct (none for a struct that holds itself, and a struct that holds one is reported at the field as `delta<S>`), a tuple's `hglrt::tuple_delta`. Converting to and from hgraph's delta value is each temporal form's: a struct's and a tuple's are read from and published to hgraph's bundle field by field (`hglrt/structs.h`), a set's and a dictionary's are in `hglrt/keyed.h`, a list's in `hglrt/list_endpoints.h`. A struct's and a tuple's `removed` is read from hgraph, which tells of a scalar child alone that it lost its value in the cycle. So two gaps stay until #2026: a lost child that is no scalar is not named, and a scalar child with no value that is written and cleared in one evaluation can be named (TYPE-16i, END-3) |
 | Temporal struct, tuple, nullable | A struct is hgraph's `NativeTSB<S>` (an `hgraph::native_bundle<S>` written beside the aggregate) where every field's form is the one hgraph's own mapping of the aggregate gives it: a `TS` of the field's C++ type, or a nested struct's `NativeTSB`. Otherwise it is the explicit `NominalTSB` of each field's own form: where a field is optional, atomic (its `TS<S>` written explicitly), a list, a tuple, a window, a set or a dictionary, or a nested struct that is itself a `NominalTSB`, which so propagates to every struct that holds it (`structs.rs`, `Structs::schema`). A generic struct applied to an atomic struct, and a struct that holds one, is the `NominalTSB` of a `HeldNominalBundle` of its aggregate, since hgraph takes one set of field forms for a bundle's own name. A tuple is an `UnNamedTSB` of its positions, `atomic<S>` is a `TS<S>`, and a nullable is a `TS<Optional<T>>`. A structural field is a child endpoint (EXPR-7). A whole struct can carry lists as `list_value`, tuples as `tuple_value` (hgraph's structural bundle of the positions) and set and dictionary fields as hgraph's `Set` and `Map` value schemas (TYPE-9, `hglrt/structs.h`). |
 | Temporal list, fixed list | hgraph's `TSL<S>` and `TSL<S, N>`, including `TSL<S, 0>`. The fixed-zero publisher marks an empty delta on the first write and after invalidation (`hglrt/list_endpoints.h`, TIME-7) |
 | Node | A struct with `eval`, `start` and `stop`, in its module's unit, and a wiring function, in its header, that wires it: other units call the wiring function and instantiate none of hgraph's templates of the node. A handler header is the input's declared activity and validity; handlers are tested in source order. State and cache are one generated struct for each node |
@@ -365,8 +365,8 @@ struct Output_hgl
   An empty optional is no change of that field. A null published for a field is
   `::hglrt::nullable_delta<T>{}`.
 - `removed` has the HGL names of the fields that lost their value, with no
-  `_hgl`. It cannot be applied yet (#2024): an offer that fills it, at any
-  depth, throws `std::invalid_argument`.
+  `_hgl` (TYPE-16i). A name that is no field of the struct fails the offer with
+  `value.no_field`.
 - An offer is made the program's type before it is queued, on the thread that
   offers. So what has no such value, as an enum's that is none of its members,
   throws there too. A closed channel does nothing with an offer, whatever is in
@@ -378,18 +378,32 @@ release and on every platform. A change to what is written for an unchanged
 declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers they include,
-`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`,
-`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h` and
-`hglrt/service_ids.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
+`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/bytes.h`, `hglrt/values.h`,
+`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h`, `hglrt/service_ids.h` and
+`hglrt/buffer_pool.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
 rejects a module that declares one, and a module with none keeps its bytes.
 
 A header has the first format that writes all its module declares. Format 2 is
 that of a module with a native adaptor of the types marked 2 below, and format 3
 that of one with a native type, with a value function that takes or gives a
-struct, or with an adaptor of the types marked 3. A committed header of an earlier
+struct, or with an adaptor of the types marked 3. Format 4 is that of a module that
+names `bytes`, `::hglrt::bytes` in C++, and format 5 that of one with a native
+adaptor that has a buffer pool for an option. A committed header of an earlier
 format that leaves a declaration out is accepted, as is no header where format 1
 would have none for the module: the declaration is then reported where the program
 uses it, until `hgl prepare` writes the header again.
+
+Formats 1 to 3 wrote `bytes` as `::hgraph::Bytes`, which generated code no longer has
+(#2823). A committed header of one is accepted as it was written, and its provider is
+built. What names `bytes` in it, or a native type with a property that does, is
+reported where the program uses it. Such a library runs `hgl prepare`, and its C++
+then writes `::hglrt::bytes` for `::hgraph::Bytes`:
+
+| Before | Now |
+| --- | --- |
+| `::hgraph::Bytes{text}` | `::hglrt::bytes{text}`, which keeps the memory of a long `std::string` given away |
+| `value.data`, to read | `value.each_block(read)`, which gives `read` each block as a `std::string_view`, or `value.text()`, a copy |
+| `value.data += more` | `value.append(more)`, of a `bytes`: a long `more` shares its blocks, and a short one is copied into the last block |
 
 Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
@@ -408,6 +422,7 @@ those above:
 | Place | Format | Types |
 | --- | --- | --- |
 | An option | 1 | A scalar or a nullable of one |
+| | 5 | A `BufferPool` or a `BufferPool?` ("Memory for what an adaptor offers", below) |
 | The parameter | 1 | A scalar, an enum, a nullable of either, a `list` of either with no fixed size, a struct of those, and an `atomic` of any |
 | | 2 | Those, a `list` with or without a size, a `set`, a `dict`, a tuple, a `result<T, error>`, a struct, and a nullable or an `atomic` of any, at any depth |
 | The result | 1 | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter of format 1 may be, V not nullable |
@@ -416,11 +431,30 @@ those above:
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
 as a key, the delta of a tuple, a native type that a module declares, `any` and a
-window are reported (#2483).
+window are reported (#2106).
 
-A run that calls a channel whose result has a delta of its own is reported at
-the `bind` yet (#2483). One that binds it and calls nothing of it drops what is
+A run that binds an adaptor and calls nothing of its channel drops what is
 offered.
+
+**Memory for what an adaptor offers** (TIME-13, core's CAP-9). A `bytes` can be
+made in a buffer of a pool, and is then offered with no copy. An option of the
+type `BufferPool` or `BufferPool?` is a `::hglrt::BufferPool`: the pool that the
+`bind` gives, or the run's own for a `null`. An adaptor with no such option has
+the run's own as `out.buffer_pool()`:
+
+```cpp
+::hglrt::open_buffer open = pool.take();                            // on any thread, and never waits
+const ::std::size_t size = receive(open.data(), open.capacity());   // the author's own
+(void)out.try_send(::std::move(open).close(size));                  // the `bytes` of the first `size` octets
+```
+
+- A buffer that is not closed goes back to its pool. So does a closed one, when the
+  last value that reads it is gone, on whatever thread that is. One closed with little
+  in it, an eighth or less, is copied and goes back at once.
+- A copy of a `BufferPool` is the same pool, which lives until its last buffer is
+  back, also where the run has ended.
+- A pool never refuses memory. A throw of `std::bad_alloc` says that the system has none.
+- Until core declares `BufferPool` (hgl_core#825), no program has such an option.
 
 **In a build** (LIB-15). A call of a native function is a call of its provider's, as a
 value or lifted onto a connection (FN-6). The provider of every module the

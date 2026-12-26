@@ -43,11 +43,13 @@ use crate::body::{
 };
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
 use crate::program::{
-    Binding, Decision, DeclarationKind, ImportKind, Injectable, InterfaceKind, LocalKind, Module,
-    NameUse, PreludeName, Program,
+    Binding, Decision, DeclarationKind, HiddenDeclaration, ImportKind, Injectable, InterfaceKind,
+    LocalKind, Module, NameUse, PreludeName, Program,
 };
 use crate::struct_lines::{StructId, StructLines, Written};
-use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
+use crate::{
+    BUFFER_POOL, Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning,
+};
 
 /// Resolves the names of every module, filling in [`Module::uses`],
 /// [`Module::decisions`] and their forms by term, and adding to
@@ -87,6 +89,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             default_type_reports: HashMap::new(),
             hidden_callables: Vec::new(),
             hidden_callable_sites: HashMap::new(),
+            hidden_declarations: Vec::new(),
             prelude: Vec::new(),
             decisions: Vec::new(),
         };
@@ -100,6 +103,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             decided,
             hidden_callables,
             hidden_callable_sites,
+            hidden_declarations,
             contextual_type_reports,
             default_type_reports,
             ..
@@ -123,6 +127,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
         module.decided = decided;
         module.hidden_callables = crate::lookup::index_hidden_callables(hidden_callables);
         module.hidden_callable_sites = hidden_callable_sites;
+        module.hidden_declarations = hidden_declarations;
         module.contextual_type_reports = contextual_type_reports;
         module.default_type_reports = default_type_reports;
         for name in prelude {
@@ -164,6 +169,12 @@ impl Program {
 /// Whether an owner acknowledges a warning by its code (ERR-10): one of
 /// its `@suppress_warning("code")` annotations names it.
 pub(crate) fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
+    warning_strings(body).any(|(_, value)| value == code)
+}
+
+/// The string of each `@suppress_warning("...")` of an owner, with what it
+/// decodes to (ERR-10). One that decodes to nothing is the lexer's report.
+pub(crate) fn warning_strings(body: &OwnerBody) -> impl Iterator<Item = (&TokenSite, String)> {
     body.declaration
         .annotations
         .iter()
@@ -176,12 +187,14 @@ pub(crate) fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {
                 .map(|(_, token)| token)
                 .find(|token| token.is_string())
         })
-        .any(|string| {
-            hgl_lexer::literal::decode_string(&string.text).is_ok_and(|value| value == code)
+        .filter_map(|string| {
+            let value = hgl_lexer::literal::decode_string(&string.text).ok()?;
+            Some((string, value))
         })
 }
 
-/// Warn once at each function-typed binding that hides a callable (UNIT-12).
+/// Warn once at each function-typed binding that hides a callable, and at
+/// each other local that hides a name from outside its body (UNIT-12).
 pub(crate) fn warn_hidden_callables(
     program: &Program,
     store: &BodyStore,
@@ -189,14 +202,20 @@ pub(crate) fn warn_hidden_callables(
 ) {
     let code = codes::NAME_HIDES_FUNCTION;
     for (module_index, module) in program.modules.iter().enumerate() {
-        let Some(mut remaining) = program.hidden_callables_for(module_index) else {
+        let mut remaining = program.hidden_callables_for(module_index);
+        if remaining.is_none() && module.hidden_declarations.is_empty() {
             continue;
-        };
+        }
+        // Whether each local read is of a function type, by where it is
+        // bound. One body can read a local more than once.
+        let mut typed: HashMap<Location, bool> = HashMap::new();
         let mut report =
             |owner: Option<OwnerId>, name: &str, at: Location, ty: &Type, suppressed: bool| {
-                if !matches!(ty, Type::Function(_)) || suppressed {
+                let function = matches!(ty, Type::Function(_));
+                *typed.entry(at).or_default() |= function;
+                let Some(remaining) = remaining.as_mut().filter(|_| function && !suppressed) else {
                     return;
-                }
+                };
                 let hidden = match owner {
                     Some(owner) => remaining.take(owner, name, at.span),
                     None => remaining.take_store(name, at),
@@ -237,6 +256,9 @@ pub(crate) fn warn_hidden_callables(
             };
             if let Some(Some(body)) = module.bodies.get(index) {
                 visit_body_bindings(body, &mut local);
+            }
+            if let Some(expected) = module.expectations.get(index) {
+                visit_body_bindings(&expected.as_body(), &mut local);
             }
             let defaults = module.defaults.get(index).into_iter().flatten().flatten();
             for written in defaults.chain(module.constants.get(index).and_then(Option::as_ref)) {
@@ -286,7 +308,149 @@ pub(crate) fn warn_hidden_callables(
             run.call
                 .walk(&mut |expr| visit_anonymous_bindings(expr, &mut local));
         }
+        hidden_declarations(program, store, module, &typed, diagnostics);
     }
+}
+
+/// UNIT-12: "A local that so hides a name, whichever statement declares it,
+/// `let`, `var`, `state`, `cache` or `inject`, is a warning
+/// (`name.hides_declaration`), whichever of the three it hides". `typed`
+/// says of each local read, by where it is bound, whether it is of a
+/// function type: a call of one that hides a function calls the local, which
+/// is "a warning (`name.hides_function`), the one warning it then has". Of a
+/// local that was not read, one in a branch no instance selects (CTRL-16) or
+/// in a generic declaration nothing instantiates, its text says it
+/// ([`written_as_function`]).
+fn hidden_declarations(
+    program: &Program,
+    store: &BodyStore,
+    module: &Module,
+    typed: &HashMap<Location, bool>,
+    diagnostics: &mut Diagnostics,
+) {
+    for found in &module.hidden_declarations {
+        if suppresses_warning(store.owner(found.owner), codes::NAME_HIDES_DECLARATION) {
+            continue;
+        }
+        if found.callable {
+            let function = match typed.get(&found.at) {
+                Some(&function) => function,
+                None => {
+                    written_as_function(program, store, found.owner, found.at, typed)
+                        || rejected_binding(store.owner(found.owner), found.at, diagnostics)
+                }
+            };
+            if function {
+                continue;
+            }
+        }
+        diagnostics.emit(
+            warning(
+                Category::Name,
+                codes::NAME_HIDES_DECLARATION,
+                found.at,
+                format!(
+                    "`{name}` hides the `{name}` declared outside this body: a use before it, \
+                     or in its own initializer, reads that one",
+                    name = found.name
+                ),
+                "UNIT-12",
+            )
+            .with_related(found.hidden, "the hidden name is bound here")
+            .with_note(
+                "another name ends the warning; so does \
+                 `@suppress_warning(\"name.hides_declaration\")` before the function",
+            ),
+        );
+    }
+}
+
+/// Whether a declaration of `kind` is one a call names: a function, an
+/// operator or a service.
+fn names_callable(kind: DeclarationKind) -> bool {
+    kind == DeclarationKind::Operator || kind.binding_role().is_some()
+}
+
+/// The binder of the local of an owner whose name is written at `at`.
+fn local_at(body: &OwnerBody, at: Location) -> Option<&Binder> {
+    body.terms.iter().find_map(|term| match term {
+        Term::Bind { binder } => binder
+            .name
+            .as_ref()
+            .is_some_and(|name| name.span == at.span)
+            .then_some(&**binder),
+        _ => None,
+    })
+}
+
+/// Whether the local at `at`, which no typed body holds, is written as one of
+/// a function type (FN-17): its initializer is an anonymous function, a
+/// declared function or operator, or another binding that is one. No other
+/// initializer gives a function, which is no value, and no local is written
+/// with a function's type. `typed` holds every parameter of a declaration.
+fn written_as_function(
+    program: &Program,
+    store: &BodyStore,
+    owner: OwnerId,
+    mut at: Location,
+    typed: &HashMap<Location, bool>,
+) -> bool {
+    let body = store.owner(owner);
+    // An initializer reads only what is bound before it (UNIT-10), so each
+    // binding followed stands above the last. The bound is for a program that
+    // breaks that rule.
+    for _ in 0..=body.terms.len() {
+        if let Some(&function) = typed.get(&at) {
+            return function;
+        }
+        let Some(initializer) = local_at(body, at)
+            .filter(|binder| binder.annotation.is_none())
+            .and_then(|binder| binder.default)
+        else {
+            return false;
+        };
+        let initializer = walk::ungrouped(body, initializer);
+        match body.term(initializer.term) {
+            Term::Lambda { .. } => return true,
+            // A name, or `helper<i64>`, a function with its generic arguments.
+            Term::Ref(_)
+            | Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                ..
+            } => {}
+            _ => return false,
+        }
+        match program.binding_of(owner, initializer) {
+            Some(Binding::Local { at: bound, .. }) => at = *bound,
+            Some(Binding::Declarations {
+                module,
+                declarations,
+            }) => {
+                let declared = &program.modules[*module].declarations;
+                return declarations
+                    .iter()
+                    .any(|&index| names_callable(declared[index].kind));
+            }
+            None => return false,
+        }
+    }
+    false
+}
+
+/// ERR-9: whether an error is reported in the statement that binds the local
+/// at `at`, or in the lines the parser could not read whole. What such a
+/// local is says nothing sure.
+fn rejected_binding(body: &OwnerBody, at: Location, diagnostics: &Diagnostics) -> bool {
+    let Some(binder) = local_at(body, at) else {
+        return true;
+    };
+    let statement = body.origin(binder.at).span;
+    diagnostics.as_slice().iter().any(|report| {
+        report.severity == hgl_diagnostics::Severity::Error
+            && report.primary.file == at.file
+            && report.primary.span.start < statement.end
+            && statement.start < report.primary.span.end
+    })
 }
 
 fn visit_body_bindings(body: &hir::Body, visit: &mut dyn FnMut(&hir::Local)) {
@@ -379,6 +543,7 @@ struct Resolver<'a> {
     default_type_reports: HashMap<TermKey, Vec<hgl_diagnostics::Diagnostic>>,
     hidden_callables: Vec<(Site, Box<str>, Span, Location)>,
     hidden_callable_sites: HashMap<TermKey, Site>,
+    hidden_declarations: Vec<HiddenDeclaration>,
     prelude: Vec<PreludeName>,
     decisions: Vec<Decision>,
 }
@@ -1638,7 +1803,7 @@ impl<'a> Resolver<'a> {
                     WrittenForm::BindTarget => {
                         self.own_name(*callee, Named::Reference, parent, within)
                     }
-                    // `delta<T>(…)`, `error(…)`, `str(v)` and the `arg_keys`
+                    // `delta<T>(…)`, `error(…)` and the `arg_keys`
                     // of a pack-key membership name a form, and nothing
                     // the scope binds.
                     _ => {}
@@ -1906,6 +2071,22 @@ impl<'a> Resolver<'a> {
                         "`inject` names one of `{}`",
                         INJECTABLES.join("`, `")
                     )),
+                );
+            } else if &*name.text == BUFFER_POOL
+                && self.program.core().is_some()
+                && self.program.buffer_pool_type().is_none()
+            {
+                // TIME-13 is later than the pin of core. A capability with
+                // no type would be of any (hgl_core#825).
+                self.diagnostics.emit(
+                    error(
+                        Category::Injectable,
+                        codes::INJECT_UNKNOWN_CAPABILITY,
+                        self.at(name),
+                        format!("`{BUFFER_POOL}` is not a capability yet"),
+                        "TIME-8",
+                    )
+                    .with_note("core declares no `BufferPool`"),
                 );
             }
             // It is bound all the same, so that its uses find it.
@@ -2716,11 +2897,69 @@ impl<'a> Resolver<'a> {
             self.hidden_callables
                 .push((site, name.into(), token.span, hidden));
         }
+        self.note_hidden_declaration(name, at, kind, hidden_site.is_some());
         if let Some(frame) = self.frames.last_mut() {
             frame
                 .bound
                 .insert(name.to_string(), (at, hidden_site, kind));
         }
+    }
+
+    /// Keeps a local that hides a declaration, for its warning (UNIT-12). A
+    /// use can stand before a local, and not before a binding of the whole
+    /// body. A name the test itself declares is a duplicate.
+    fn note_hidden_declaration(
+        &mut self,
+        name: &str,
+        at: Location,
+        kind: LocalKind,
+        callable: bool,
+    ) {
+        if matches!(
+            kind,
+            LocalKind::Let
+                | LocalKind::Var
+                | LocalKind::State
+                | LocalKind::Cache
+                | LocalKind::Inject(_)
+        ) && self.test_declarations(name).is_none()
+            && let Some(hidden) = self.hidden_declaration(name)
+        {
+            self.hidden_declarations.push(HiddenDeclaration {
+                owner: self.owner(),
+                name: name.into(),
+                at,
+                hidden,
+                callable,
+            });
+        }
+    }
+
+    /// The module, import or prelude name that a local hides, by where it is
+    /// bound (UNIT-12).
+    fn hidden_declaration(&self, name: &str) -> Option<Location> {
+        let import = self.module.files[self.file]
+            .imports
+            .iter()
+            .find(|import| import.name == name);
+        match import {
+            Some(import) => Some(import.at),
+            None => self.module_or_prelude(name).map(|declared| declared.at),
+        }
+    }
+
+    /// The declaration of the module, or else of the prelude, that `name`
+    /// is where nothing nearer binds it (UNIT-10, UNIT-11).
+    fn module_or_prelude(&self, name: &str) -> Option<&crate::Declaration> {
+        self.module
+            .lookup(name)
+            .find(|declared| self.in_test || !declared.test_only)
+            .or_else(|| {
+                let core = self.program.core().filter(|core| *core != self.index)?;
+                self.program.modules[core]
+                    .lookup(name)
+                    .find(|declared| declared.is_public())
+            })
     }
 
     /// A module, import or prelude callable that an ordinary binding hides.
@@ -2737,18 +2976,9 @@ impl<'a> Resolver<'a> {
                 .lookup(name)
                 .find(|declared| declared.is_public())
         } else {
-            self.module
-                .lookup(name)
-                .find(|declared| self.in_test || !declared.test_only)
-                .or_else(|| {
-                    let core = self.program.core().filter(|core| *core != self.index)?;
-                    self.program.modules[core]
-                        .lookup(name)
-                        .find(|declared| declared.is_public())
-                })
+            self.module_or_prelude(name)
         }?;
-        (declaration.kind == DeclarationKind::Operator || declaration.kind.binding_role().is_some())
-            .then_some(declaration.at)
+        names_callable(declaration.kind).then_some(declaration.at)
     }
 
     // ---- Looking up ----

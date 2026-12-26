@@ -96,6 +96,8 @@ impl Lower<'_> {
             K::RunExpr => self.run_form(node, Primitive::Run),
             K::CallExpr => self.call(node),
             K::IndexExpr => self.index(node),
+            // EXPR-35: no term yet; `forms::check` reports it (#2936).
+            K::SliceExpr => self.gap(node),
             K::MemberExpr => self.projection_member(node),
             K::UnaryExpr => self.unary(node),
             K::BinaryExpr => self.binary(node),
@@ -124,6 +126,7 @@ impl Lower<'_> {
             K::ConstraintBinary
             | K::ConstraintNot
             | K::ConstraintRelation
+            | K::IsExpr
             | K::ConstraintCall
             | K::ConstraintEach
             | K::ConstraintAny
@@ -455,8 +458,8 @@ impl Lower<'_> {
 
     /// The callee of a construction written as a name token or a
     /// qualified name, with no expression node of its own: a reference
-    /// made at the construction. A type keyword (`delta`, `error`,
-    /// `str`) is a builtin reference (LEX-10).
+    /// made at the construction. A type keyword (`delta`, `error`) is a
+    /// builtin reference (LEX-10).
     fn written_callee(&mut self, node: &SyntaxNode, kids: &mut Kids) -> Use {
         let site = self.origin(node);
         if let Some(qualified) = kids.kind(SyntaxKind::QualifiedName) {

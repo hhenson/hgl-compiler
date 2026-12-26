@@ -497,17 +497,285 @@ fn a_temporal_return_of_any_needs_its_continuation() {
         checked.summary(),
         [
             "m.hgl:2:4 type/return.missing FN-7",
-            "m.hgl:11:29 type/return.missing FN-7",
+            "m.hgl:8:4 type/return.missing FN-7",
         ],
         "{}",
         checked.report
     );
 }
 
-/// GEN-7 and CTRL-14: a newly temporal return needs a value on its
-/// continuation, using the same completeness check as a direct graph.
+/// FN-7: a graph that declares a result ends every path with a value,
+/// as a value function does, also where the path is chosen while the
+/// graph is built. Owner on hgl_spec#61, 2026-11-16: "a path that ends
+/// with no value is `return.missing`" (hgl-compiler#2311).
 #[test]
-fn an_instance_checks_its_temporal_return_continuation() {
+fn a_graph_that_can_end_with_no_value_rejects() {
+    let checked = module(concat!(
+        "fn branch(x: i64, const wide: bool) -> i64 {\n",
+        "    if wide { return x * 2 }\n",
+        "}\n",
+        "fn empty(x: i64) -> i64 {}\n",
+        "fn local(x: i64) -> i64 { let y = x }\n",
+        "fn each(x: i64, const xs: list<i64>) -> i64 {\n",
+        "    for e in xs { return x + e }\n",
+        "}\n",
+        "fn cases(x: i64, const mode: i64) -> i64 {\n",
+        "    switch mode { case 1: return x }\n",
+        "}\n",
+        "fn unused<T>(x: T, const wide: bool) -> T {\n",
+        "    if wide { return x }\n",
+        "}\n",
+        // Every path has a value, or there is no result to give.
+        "fn both(x: i64, const wide: bool) -> i64 {\n",
+        "    if wide { return x * 2 } else { return x }\n",
+        "}\n",
+        "fn after(x: i64, const wide: bool) -> i64 {\n",
+        "    if wide { return x * 2 }\n",
+        "    x\n",
+        "}\n",
+        "fn covered(x: i64, const mode: bool) -> i64 {\n",
+        "    switch mode {\n",
+        "        case true: return x\n",
+        "        case false: return x + 1\n",
+        "    }\n",
+        "}\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "fn settled<T>(const input: T) -> i64 {\n",
+        "    let side = if predicate(input) { true }\n",
+        "    switch side {\n",
+        "        case true: return 1\n",
+        "        case false: return 2\n",
+        "    }\n",
+        "}\n",
+        "fn live_settled() -> i64 => settled(1)\n",
+        "fn silent(x: i64) { let y = x }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:4 type/return.missing FN-7",
+            "m.hgl:5:4 type/return.missing FN-7",
+            "m.hgl:6:4 type/return.missing FN-7",
+            "m.hgl:7:4 type/return.missing FN-7",
+            "m.hgl:10:4 type/return.missing FN-7",
+            "m.hgl:13:4 type/return.missing FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-14: a `return` with no value ends a graph's path: the result is
+/// never valid while that path is selected (HPH, 2026-12-01: "an empty
+/// return implies invalid return output", hgl-compiler#2378). A value
+/// function always gives a value (FN-7), one written for a parameter of
+/// a value function's type included.
+#[test]
+fn a_graph_may_return_with_no_value() {
+    let checked = module(concat!(
+        "fn gate(open: bool, x: i64) -> i64 {\n",
+        "    if open { return }\n",
+        "    return x\n",
+        "}\n",
+        "fn both(open: bool, x: i64) -> i64 {\n",
+        "    if open { return } else { return x }\n",
+        "}\n",
+        "fn cases(k: i64, x: i64) -> i64 {\n",
+        "    switch k {\n",
+        "        case 1: return x\n",
+        "        default: return\n",
+        "    }\n",
+        "}\n",
+        "fn built(const wide: bool, x: i64) -> i64? {\n",
+        "    if wide { return }\n",
+        "    return x\n",
+        "}\n",
+        "fn generic<T>(open: bool, x: T) -> T {\n",
+        "    if open { return }\n",
+        "    return x\n",
+        "}\n",
+        "fn called(open: bool, x: i64) -> i64 => generic(open, x)\n",
+        "fn given(x: i64) -> i64 => (fn(v: i64) -> i64 {\n",
+        "    if v > 1 { return }\n",
+        "    return v\n",
+        "})(x)\n",
+        "fn apply_live<T>(f: fn(v: i64) -> T, x: i64) -> T => f(x)\n",
+        "fn applied_live(x: i64) -> i64 => apply_live(fn(v) {\n",
+        "    if v > 1 { return }\n",
+        "    return v\n",
+        "}, x)\n",
+        "fn sink(open: bool) { if open { return } }\n",
+        // The end is still reached with no value (hgl-compiler#2311).
+        "fn ends(open: bool) -> i64 {\n",
+        "    if open { return }\n",
+        "}\n",
+        "const fn value(open: bool, x: i64) -> i64 {\n",
+        "    if open { return }\n",
+        "    return x\n",
+        "}\n",
+        "const fn apply(f: const fn(v: i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "fn applied(const x: i64) -> i64 => apply(fn(v) {\n",
+        "    if v > 1 { return }\n",
+        "    return v\n",
+        "}, x)\n",
+        "const fn apply_inferred<T>(f: const fn(v: i64) -> T, x: i64) -> T => f(x)\n",
+        "fn applied_inferred(const x: i64) -> i64 => apply_inferred(fn(v) {\n",
+        "    if v > 1 { return }\n",
+        "    return v\n",
+        "}, x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:34:4 type/return.missing FN-7",
+            "m.hgl:38:15 type/type.mismatch FN-7",
+            "m.hgl:43:16 type/type.mismatch FN-7",
+            "m.hgl:48:16 type/type.mismatch FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-6, CTRL-11: a `switch` on a `bool` with both labels leaves no
+/// value out, as one that names every member of an enum does, whether
+/// its cases return or assign (hgl-compiler#2389).
+#[test]
+fn a_switch_on_both_values_of_a_bool_is_complete() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "const fn returned(b: bool) -> i64 {\n",
+        "    switch b {\n        case true: return 1\n        case false: return 2\n    }\n",
+        "}\n",
+        "const fn assigned(b: bool) -> i64 {\n",
+        "    var x: i64\n",
+        "    switch b {\n        case true: x = 1\n        case !true: x = 2\n    }\n",
+        "    return x\n",
+        "}\n",
+        "fn returned_live(b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case true: return x\n        case false: return -x\n    }\n",
+        "}\n",
+        "fn assigned_live(b: bool, x: i64) -> i64 {\n",
+        "    var y: i64\n",
+        "    switch b {\n        case true: y = x\n        case false: y = -x\n    }\n",
+        "    return y\n",
+        "}\n",
+        "fn node(b: bool, x: i64) -> i64 {\n",
+        "    when {\n",
+        "        var y: i64\n",
+        "        switch b {\n            case !false: y = x\n            case false: y = -x\n        }\n",
+        "        return y\n",
+        "    }\n",
+        "}\n",
+        // Controls: enum covering every member, and bool with default.
+        "const fn enum_all(s: Side) -> i64 {\n",
+        "    switch s {\n        case .buy: return 1\n        case .sell: return 2\n    }\n",
+        "}\n",
+        "const fn with_default(b: bool) -> i64 {\n",
+        "    switch b {\n        case true: return 1\n        default: return 2\n    }\n",
+        "}\n",
+        // One label leaves the other value out.
+        "const fn half(b: bool) -> i64 {\n",
+        "    switch b { case true: return 1 }\n",
+        "}\n",
+        "const fn half_assigned(b: bool) -> i64 {\n",
+        "    var x: i64\n",
+        "    switch b { case true: x = 1 }\n",
+        "    return x\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:53:10 type/return.missing FN-7",
+            "m.hgl:59:12 name/binding.unassigned EXPR-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-6, GEN-7: a `switch` on a `bool` or enum whose labels name a
+/// generic value parameter is judged after placement in each instance, a
+/// repeat reported at the call that makes it (GEN-7p, #1355), while a `switch` with too few cases rejects at its declaration.
+#[test]
+fn a_generic_switch_with_value_parameter_labels_is_judged_after_placement() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "fn pick<const Key: bool>(const b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case Key: return x\n        case !Key: return -x\n    }\n",
+        "}\n",
+        "fn use_pick_true(x: i64) -> i64 => pick<true>(false, x)\n",
+        "fn use_pick_false(x: i64) -> i64 => pick<false>(false, x)\n",
+        "fn pick_live<const Key: bool>(b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case Key: return x\n        case !Key: return -x\n    }\n",
+        "}\n",
+        "fn use_live_true(b: bool, x: i64) -> i64 => pick_live<true>(b, x)\n",
+        "fn use_live_false(b: bool, x: i64) -> i64 => pick_live<false>(b, x)\n",
+        "fn pair_keys<const A: bool, const B: bool>(const b: bool, x: i64) -> i64 {\n",
+        "    switch b {\n        case A: return x\n        case B: return -x\n    }\n",
+        "}\n",
+        "fn ok_pair(x: i64) -> i64 => pair_keys<true, false>(false, x)\n",
+        "fn bad_pair(x: i64) -> i64 => pair_keys<true, true>(false, x)\n",
+        "fn single_key<const Key: bool>(const b: bool, x: i64) -> i64 {\n",
+        "    switch b { case Key: return x }\n",
+        "}\n",
+        "fn pick_side<const A: Side, const B: Side>(const s: Side, x: i64) -> i64 {\n",
+        "    switch s {\n        case A: return x\n        case B: return -x\n    }\n",
+        "}\n",
+        "fn ok_side(x: i64) -> i64 => pick_side<Side.buy, Side.sell>(Side.buy, x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:26:31 type/switch.duplicate_label CTRL-6",
+            "m.hgl:27:4 type/return.missing FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-7, CTRL-14: a non-generic graph, or a `switch` on `any` or with
+/// non-coverable labels, has no instance that can prove coverage and
+/// reports `return.missing` at its declaration.
+#[test]
+fn a_non_generic_or_any_switch_does_not_defer_missing_return() {
+    let checked = module(concat!(
+        "fn partial(ready: bool, const k: any) -> i64 {\n",
+        "    if ready { return 1 }\n",
+        "    switch k { case 1: return 2 }\n",
+        "}\n",
+        "fn partial_gen<T>(x: T, ready: bool, const k: any) -> i64 {\n",
+        "    if ready { return 1 }\n",
+        "    switch k { case 1: return 2 }\n",
+        "}\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "fn partial_int<T>(const input: T) -> i64 {\n",
+        "    let k = if predicate(input) { 1 }\n",
+        "    switch k { case 1: return 2 }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:4 type/return.missing FN-7",
+            "m.hgl:6:4 type/return.missing FN-7",
+            "m.hgl:13:4 type/return.missing FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7 and CTRL-14: a graph whose condition an instance settles needs
+/// a value on its continuation where it is declared, called or not.
+#[test]
+fn a_generic_graph_needs_its_continuation_where_it_is_declared() {
     let checked = module(concat!(
         "operator predicate<T>(input: T) -> bool\n",
         "impl const fn predicate<T>(input: T) -> bool => true\n",
@@ -541,8 +809,9 @@ fn an_instance_checks_its_temporal_return_continuation() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:5:4 type/return.missing FN-7",
             "m.hgl:15:4 type/return.missing FN-7",
-            "m.hgl:22:29 type/return.missing FN-7",
+            "m.hgl:27:4 type/return.missing FN-7",
         ],
         "{}",
         checked.report
@@ -550,7 +819,9 @@ fn an_instance_checks_its_temporal_return_continuation() {
 }
 
 /// CTRL-6 and CTRL-14: a returning final switch can complete a graph
-/// when its selector settles to an enum whose members it covers.
+/// when its selector settles to an enum whose members it covers. Labels
+/// that name too few of them do so in no instance, and the graph rejects
+/// where it is declared (GEN-7a).
 #[test]
 fn an_instance_can_complete_its_return_in_a_final_switch() {
     let checked = module(concat!(
@@ -586,8 +857,8 @@ fn an_instance_can_complete_its_return_in_a_final_switch() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:28:31 type/return.missing FN-7",
-            "m.hgl:29:35 type/return.missing FN-7",
+            "m.hgl:14:4 type/return.missing FN-7",
+            "m.hgl:19:4 type/return.missing FN-7",
         ],
         "{}",
         checked.report
@@ -628,7 +899,7 @@ fn an_instance_can_complete_its_return_in_both_tail_branches() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:27:35 type/return.missing FN-7"],
+        ["m.hgl:16:4 type/return.missing FN-7"],
         "{}",
         checked.report
     );

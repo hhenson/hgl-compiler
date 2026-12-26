@@ -1,0 +1,271 @@
+//! The hgl-rust target's driver: `hgl test` and `hgl emit` with
+//! `--target hgl-rust`.
+//!
+//! It hands the program to the transpiler (`hgl_rust`), writes what comes back
+//! as a Cargo workspace (`workspace`, `manifests`), has Cargo build that with
+//! no network (`cargo`), and has the shared runner launch the tests
+//! (`hgl_driver::launch`). The other commands are not there yet, and say so.
+//!
+//! The transpiler writes no node yet, so a test that reaches one is reported as
+//! not run, and Cargo is not started where no other is selected. What follows it
+//! is tested on a program whose nodes are written by hand too (`tests`).
+
+#![forbid(unsafe_code)]
+
+mod cargo;
+mod manifests;
+#[cfg(test)]
+mod tests;
+mod workspace;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::ExitCode;
+
+use hgl_analyser::Program;
+use hgl_diagnostics::Diagnostics;
+use hgl_driver::EXIT_FAILED;
+use hgl_driver::case_outcome::{CaseOutcome, place};
+use hgl_driver::cases::{Action, NativeTest, TestCase};
+use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
+use hgl_driver::progress::{self, Phase};
+use hgl_driver::record::RecordFile;
+use hgl_driver::report::{
+    count, print_empty_test_selection, print_problems, print_report, report as print_diagnostics,
+};
+use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
+use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
+use hgl_driver::tree::{SourcePath, SourceTrees};
+use hgl_runner::{Case, CaseKind, Report, Selection};
+use hgl_rust::{CALLABLE_LIMITS, Output, RETURNING_PASSES, TARGET};
+use hgl_source::SourceMap;
+
+use workspace::Workspace;
+
+/// Connects the CLI's target interface to the Rust emitter and Cargo.
+pub struct HglRust;
+
+impl TargetDriver for HglRust {
+    fn callable_limits(&self) -> hgl_analyser::CallableLimits {
+        CALLABLE_LIMITS
+    }
+
+    fn returning_passes(&self) -> usize {
+        RETURNING_PASSES
+    }
+
+    fn emit(
+        &self,
+        program: &Program,
+        sources: &SourceMap,
+        _: &SourceTrees,
+        mut diagnostics: Diagnostics,
+        out: &Path,
+    ) -> ExitCode {
+        let output = transpiled(program, &mut diagnostics);
+        progress::end();
+        if diagnostics.has_errors() {
+            println!("nothing written: the {TARGET} target does not write all of the program yet");
+        } else {
+            match workspace::write(&output, out) {
+                Ok(files) => println!(
+                    "wrote {} for {TARGET} to {}",
+                    count(files, "file"),
+                    out.display()
+                ),
+                Err(error) => {
+                    eprintln!("hgl: cannot write to {}: {error}", out.display());
+                    return ExitCode::from(EXIT_FAILED);
+                }
+            }
+        }
+        print_diagnostics(sources, diagnostics)
+    }
+
+    fn prepare(
+        &self,
+        _: &Program,
+        _: &SourceMap,
+        _: &SourceTrees,
+        _: &PrepareArgs,
+        _: Diagnostics,
+    ) -> ExitCode {
+        declined("hgl prepare")
+    }
+
+    fn build(&self, _: &BuildArgs) -> ExitCode {
+        declined("hgl build")
+    }
+
+    fn clean(&self, _: &BuildArgs) -> ExitCode {
+        declined("hgl build --clean")
+    }
+
+    fn run(&self, _: &RunArgs) -> ExitCode {
+        declined("hgl run")
+    }
+
+    fn test(
+        &self,
+        arguments: &TestArgs,
+        selection: &Selection,
+        paths: Option<&[SourcePath]>,
+    ) -> ExitCode {
+        if arguments.debug_build.is_some() {
+            return declined("hgl test --debug-build");
+        }
+        let record = arguments.record.as_deref();
+        match record.map(|path| RecordFile::create(path, TARGET)) {
+            Some(Err(reason)) => {
+                eprintln!("hgl: {reason}");
+                ExitCode::from(EXIT_FAILED)
+            }
+            record => test(arguments, selection, paths, record.and_then(Result::ok))
+                .unwrap_or_else(|status| status),
+        }
+    }
+
+    /// Only the hgraph target's builds start such a child.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn native_build_child(&self, _: u32, _: &Path, _: &[OsString]) -> ExitCode {
+        ExitCode::from(EXIT_FAILED)
+    }
+}
+
+/// Says that the target has no `command` yet. Nothing is written.
+fn declined(command: &str) -> ExitCode {
+    progress::end();
+    eprintln!("hgl: the {TARGET} target does not write what `{command}` makes yet");
+    ExitCode::from(EXIT_FAILED)
+}
+
+/// What the target writes for `program`.
+fn transpiled(program: &Program, diagnostics: &mut Diagnostics) -> Output {
+    progress::begin(Phase::Lowering);
+    let lowered = hgl_lower::lower(program, CALLABLE_LIMITS, RETURNING_PASSES, diagnostics);
+    hgl_rust::transpile(&lowered, diagnostics)
+}
+
+/// Checks the program's cases and runs its tests. The status is an error where
+/// no case could be checked.
+fn test(
+    arguments: &TestArgs,
+    selection: &Selection,
+    paths: Option<&[SourcePath]>,
+    record: Option<RecordFile>,
+) -> Result<ExitCode, ExitCode> {
+    let inputs = match paths {
+        Some(paths) => ProgramSources::read_paths(paths),
+        None => ProgramSources::read(&arguments.roots),
+    }?;
+    let Parsed {
+        sources,
+        files,
+        diagnostics,
+        ..
+    } = parse_sources(&inputs, arguments.limits.limits(), None, true)?;
+    let prepared = hgl_runner::prepare_all(&sources, &files, &diagnostics, selection);
+    let Some(program) = prepared.program else {
+        return Err(print_report(&sources, &prepared.report));
+    };
+    // What is not written blocks tests, and is reported with each of them.
+    let output = transpiled(&program, &mut Diagnostics::new());
+    Ok(run_tests(
+        &output,
+        &prepared.report,
+        &sources,
+        arguments,
+        selection,
+        record,
+    ))
+}
+
+/// Builds the program that `output` is and runs the selected cases of `report`
+/// on it. Cargo is not started where none of them can run.
+fn run_tests(
+    output: &Output,
+    report: &Report,
+    sources: &SourceMap,
+    arguments: &TestArgs,
+    selection: &Selection,
+    record: Option<RecordFile>,
+) -> ExitCode {
+    let cases = report.cases.iter();
+    let cases: Vec<_> = cases.map(|case| test_case(case, output, sources)).collect();
+    let chosen = match select_tests(&cases, selection) {
+        Ok(chosen) => chosen,
+        Err(problems) => return print_problems(sources, &problems),
+    };
+    if chosen.is_empty() {
+        let shown = print_empty_test_selection(selection.source_files.is_some());
+        return write_record(record, &[], shown);
+    }
+    let runs = |case: &&TestCase| matches!(case.action, Action::Run(_));
+    if !chosen.iter().any(runs) {
+        return print_cases(&chosen, Err("the target gave it no outcome"), record);
+    }
+    // The workspace's lock is held until the last test has ended.
+    let built = Workspace::open(arguments.keep.as_deref(), &arguments.roots)
+        .and_then(|workspace| Ok((workspace.build(output, arguments.jobs)?, workspace)));
+    match built {
+        Ok((built, workspace)) => {
+            let jobs = arguments.jobs.map(|jobs| jobs.to_string());
+            let host = Host {
+                directory: &workspace.directory,
+                // One executable has the tests of every module.
+                executable: &|_| built.executable.clone(),
+                libraries: None,
+                jobs: jobs.as_deref(),
+                written: &|_| {},
+            };
+            print_cases(&chosen, Ok(&host), record)
+        }
+        Err(reason) => print_cases(&chosen, Err(&reason), record),
+    }
+}
+
+/// What a run needs to know of `case`.
+fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
+    let not_run = |reason: String| Action::Checked(CaseOutcome::NotRun(reason));
+    let test = || {
+        let mut tests = output.tests.iter();
+        tests.find(|test| test.identity() == case.identity)
+    };
+    let action = match case.kind {
+        CaseKind::Rejection => Action::Checked(CaseOutcome::from_runner(&case.outcome, sources)),
+        CaseKind::Executable => match test() {
+            None => not_run("the target wrote no such test".to_string()),
+            Some(test) => match &test.blocked {
+                Some(blocked) => not_run(format!(
+                    "{}: {}",
+                    place(sources, blocked.primary),
+                    blocked.message
+                )),
+                None => Action::Run(NativeTest {
+                    module: test.module.clone(),
+                    // A module's tests are launched together. The path names
+                    // their results files, which are numbered.
+                    stem: test.module.clone(),
+                    timeout: test.limit(),
+                    // The host gives lines of the HGL source.
+                    statements: test
+                        .statements
+                        .iter()
+                        .map(|at| {
+                            let start = sources.file(at.file).line_col(at.span.start);
+                            (start.line as usize, place(sources, *at))
+                        })
+                        .collect(),
+                }),
+            },
+        },
+    };
+    TestCase {
+        identity: case.identity.clone(),
+        file: sources.file(case.file).name().to_string(),
+        kind: case.kind,
+        selection: case.selection,
+        action,
+    }
+}

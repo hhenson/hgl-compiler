@@ -1,0 +1,580 @@
+//! The wiring of a graph: which nodes there are, and what each one reads.
+//!
+//! Generated code calls [`Wiring::node`] once for each node, sources first,
+//! and [`Wiring::plan`] at the end. Until then nothing is placed: what the
+//! graph uses, its order and its layout are known only when it is complete.
+//!
+//! The nodes of one type lie together, in an array of their own (`KindOf`).
+//! What the plan needs without knowing types lies beside them, as numbers. So
+//! no node costs an allocation.
+//!
+//! A `map` has a graph of its own, which is wired by a [`Wiring`] inside this
+//! one (`map`). References and what they may name are wired in `refs`.
+
+use std::any::{Any, TypeId};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::marker::PhantomData;
+use std::slice;
+
+use crate::memory::{Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
+use crate::piece::{Inputs, Piece};
+use crate::plan::{self, Plan, Record};
+
+mod map;
+mod refs;
+
+use map::Outer;
+pub use map::Splits;
+use refs::{Candidate, References};
+
+/// The result of a node of a [`Wiring`], to be given to other nodes.
+///
+/// It says nothing of where the value will lie: that may be the reader's own
+/// graph or another one.
+pub struct Wire<T> {
+    pub(crate) node: NodeId,
+    of: PhantomData<fn(T) -> T>,
+}
+
+// By hand: `derive` would ask that `T` has them.
+impl<T> Clone for Wire<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Wire<T> {}
+
+impl<T> Wire<T> {
+    /// The node that gives it, to wake that node by
+    /// ([`Instance::wake`](crate::Instance::wake)).
+    pub fn node(self) -> NodeId {
+        self.node
+    }
+}
+
+/// A node of one [`Wiring`], by its number in the order of the wiring.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct NodeId {
+    /// The number of the wiring's layout, which no other wiring has.
+    pub(crate) wiring: LayoutId,
+    pub(crate) index: u32,
+}
+
+impl NodeId {
+    /// Its index, for the wiring of that number. Panics if it is of another.
+    fn of(self, wiring: LayoutId) -> u32 {
+        assert!(
+            self.wiring == wiring,
+            "a wire of one wiring used in another"
+        );
+        self.index
+    }
+}
+
+/// In which order the nodes lie in memory. No value, time or failure depends
+/// on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Storage {
+    /// Each node after the last of its inputs, depth first: the nodes that one
+    /// event reaches are neighbours.
+    #[default]
+    DepthFirst,
+    /// In the order of the wiring, to compare with.
+    Wired,
+}
+
+/// One connection, as the node at one end sees the other: that node's index,
+/// and how the input hears of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Edge(u32);
+
+impl Edge {
+    /// The input is passive by declaration.
+    pub(crate) const PASSIVE: u32 = 1 << 31;
+    /// It hears also of keys that come or go without a value: a `map` splits
+    /// the dictionary (MAP-10), or a reference names an entry of it.
+    pub(crate) const KEYS: u32 = 1 << 30;
+    /// It reads what a reference names, and not the value of that.
+    pub(crate) const NAMES: u32 = 1 << 29;
+    /// It hears of single keys of a dictionary around the graph, from the host.
+    /// Such an input is passive too.
+    pub(crate) const BY_KEY: u32 = 1 << 28;
+    const MARKS: u32 = Self::PASSIVE | Self::KEYS | Self::NAMES | Self::BY_KEY;
+
+    /// The connection to `node`, with some of the marks above.
+    pub(crate) fn new(node: u32, marks: u32) -> Self {
+        // A frame of 4 GiB has no room for more: a node takes 16 bytes.
+        assert!(node < Self::BY_KEY, "a graph has fewer than 2^28 nodes");
+        Edge(node | marks)
+    }
+
+    pub(crate) fn node(self) -> u32 {
+        self.0 & !Self::MARKS
+    }
+
+    /// The marks alone.
+    pub(crate) fn marks(self) -> u32 {
+        self.0 & Self::MARKS
+    }
+
+    pub(crate) fn keys(self) -> bool {
+        self.0 & Self::KEYS != 0
+    }
+
+    pub(crate) fn names(self) -> bool {
+        self.0 & Self::NAMES != 0
+    }
+
+    pub(crate) fn by_key(self) -> bool {
+        self.0 & Self::BY_KEY != 0
+    }
+
+    pub(crate) fn passive(self) -> bool {
+        self.0 & Self::PASSIVE != 0
+    }
+}
+
+/// A wired node, without its type.
+pub(crate) struct Wired {
+    /// Its type, as an index into [`Kinds`], and its index among those.
+    kind: u32,
+    of_kind: u32,
+    /// One more than the highest rank it reads, and 0 for a source (TIME-2).
+    pub(crate) rank: u32,
+    /// Where its inputs begin in [`Graph::edges`]. They end where those of the
+    /// next node begin.
+    edges: u32,
+}
+
+/// The nodes and connections, without their types.
+#[derive(Default)]
+pub(crate) struct Graph {
+    pub(crate) nodes: Vec<Wired>,
+    edges: Vec<Edge>,
+    refs: References,
+}
+
+impl Graph {
+    /// What a node reads, in the order of its inputs. All of it was wired
+    /// before the node.
+    pub(crate) fn inputs(&self, node: u32) -> &[Edge] {
+        let node = node as usize;
+        let begin = self.nodes[node].edges as usize;
+        let end = self.nodes.get(node + 1).map(|next| next.edges as usize);
+        &self.edges[begin..end.unwrap_or(self.edges.len())]
+    }
+}
+
+/// Takes the inputs of one node, as [`Inputs::wire`] tells them.
+///
+/// It is `pub` only because [`Inputs`] names it, as is [`Sources`].
+pub struct Edges<'w> {
+    wiring: LayoutId,
+    graph: &'w mut Graph,
+    /// The bits of `Piece::PASSIVE` from this input on.
+    passive: u64,
+    rank: u32,
+    /// What a reference that the node gives may name.
+    candidates: Vec<Option<Candidate>>,
+    /// Whether the node runs in the first cycle, whatever ticks.
+    begins: bool,
+}
+
+impl Edges<'_> {
+    pub(crate) fn add<T>(&mut self, wire: Wire<T>) {
+        self.add_marked(wire.node.of(self.wiring), 0);
+    }
+
+    /// Adds the connection of the input at hand.
+    fn add_marked(&mut self, node: u32, marks: u32) {
+        let passive = self.passive & 1 != 0;
+        let passive = if passive { Edge::PASSIVE } else { 0 };
+        self.add_edge(Edge::new(node, marks | passive));
+    }
+
+    fn add_edge(&mut self, edge: Edge) {
+        let rank = self.graph.nodes[edge.node() as usize].rank + 1;
+        self.rank = self.rank.max(rank);
+        self.graph.edges.push(edge);
+    }
+
+    pub(crate) fn next_input(&mut self) {
+        self.passive >>= 1;
+    }
+}
+
+/// The nodes of each type.
+#[derive(Default)]
+pub(crate) struct Kinds {
+    all: Vec<Box<dyn Kind>>,
+    by_type: HashMap<TypeId, u32, BuildHasherDefault<TypeHasher>>,
+}
+
+/// Hashes a [`TypeId`], which is a hash itself, by taking a part of it. Every
+/// node looks its type up, and the standard hash takes a third of the time of
+/// the wiring.
+#[derive(Default)]
+struct TypeHasher(u64);
+
+impl Hasher for TypeHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        // Not what a `TypeId` calls today, and right if it ever does.
+        for byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*byte);
+        }
+    }
+
+    fn write_u64(&mut self, part: u64) {
+        self.0 ^= part;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Kinds {
+    /// The nodes of kind `K`, and its number.
+    fn of<K: Kind + Default>(&mut self) -> (u32, &mut K) {
+        let Kinds { all, by_type } = self;
+        let kind = *by_type.entry(TypeId::of::<K>()).or_insert_with(|| {
+            all.push(Box::new(K::default()));
+            u32::try_from(all.len() - 1).expect("a program has fewer than 2^32 types")
+        });
+        let nodes: &mut dyn Any = &mut *all[kind as usize];
+        (
+            kind,
+            nodes.downcast_mut().expect("the kind is of this type"),
+        )
+    }
+
+    /// Gives `node` its place in the frame, and counts its record.
+    pub(crate) fn place(
+        &mut self,
+        node: &Wired,
+        readers: usize,
+        layout: &mut Layout,
+        room: &mut Room,
+    ) -> Hooks {
+        self.all[node.kind as usize].place(node.of_kind, readers, layout, room)
+    }
+
+    /// Where the output of a placed node lies. Panics if it is no `T`.
+    fn link<T: Stored>(&self, node: &Wired) -> Link<T> {
+        let mut found: Option<Link<T>> = None;
+        self.all[node.kind as usize].link(node.of_kind, &mut found);
+        found.expect("a wire has the type of its node's output")
+    }
+
+    /// Makes the record of a node. All that it reads was placed.
+    pub(crate) fn record(&self, graph: &Graph, node: u32, readers: Heard<'_>, to: &mut Records) {
+        let Wired { kind, of_kind, .. } = graph.nodes[node as usize];
+        let edges = graph.inputs(node).iter();
+        let mut from = Sources {
+            kinds: self,
+            graph,
+            node,
+            edges,
+            candidates: 0,
+        };
+        self.all[kind as usize].record(of_kind, &mut from, readers, to);
+    }
+}
+
+/// The nodes that hear of an output, by `seq`. Those that hear of the same lie
+/// together.
+#[derive(Clone, Copy)]
+pub(crate) struct Heard<'a> {
+    pub(crate) all: &'a [u32],
+    /// How many, the first ones, hear also of keys that come or go without a
+    /// value.
+    pub(crate) splitters: usize,
+    /// How many, the first ones, hear of the value.
+    pub(crate) values: usize,
+    /// Where those begin that hear of what a reference names. They are the last
+    /// ones, and the first of them may hear of the value too.
+    pub(crate) names: usize,
+}
+
+/// Finds the places of one node's inputs, one after the other.
+pub struct Sources<'w> {
+    kinds: &'w Kinds,
+    graph: &'w Graph,
+    /// The node itself.
+    node: u32,
+    edges: slice::Iter<'w, Edge>,
+    /// How many candidates the inputs so far have.
+    candidates: u32,
+}
+
+impl Sources<'_> {
+    pub(crate) fn next<T: Stored>(&mut self) -> Link<T> {
+        let node = self.next_edge().node();
+        self.link(node)
+    }
+
+    fn next_edge(&mut self) -> Edge {
+        *self.edges.next().expect("a node has all its inputs")
+    }
+
+    fn link<T: Stored>(&self, node: u32) -> Link<T> {
+        self.kinds.link(&self.graph.nodes[node as usize])
+    }
+}
+
+/// Which hooks a node has.
+#[derive(Clone, Copy)]
+pub(crate) struct Hooks {
+    pub(crate) starts: bool,
+    pub(crate) stops: bool,
+}
+
+/// The nodes of one type, for code that does not know the type.
+trait Kind: Any {
+    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks;
+    /// Sets `into`, if it is an `Option<Link<T>>` for the `T` that they give.
+    fn link(&self, node: u32, into: &mut dyn Any);
+    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
+}
+
+/// The nodes of type `P`.
+struct KindOf<P: Piece>(Vec<Typed<P>>);
+
+// By hand: `derive` would ask that `P` has it.
+impl<P: Piece> Default for KindOf<P> {
+    fn default() -> Self {
+        KindOf(Vec::new())
+    }
+}
+
+/// What only code that knows its type can hold of a node.
+struct Typed<P: Piece> {
+    /// Taken when the record is made. A `Cell`, as the kinds are shared then:
+    /// a node may read one of its own type.
+    consts: Cell<Option<P::Consts>>,
+    /// Its place, once it has one.
+    at: Option<Off<Node<P::Out, P>>>,
+}
+
+impl<P: Piece> Kind for KindOf<P> {
+    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
+        self.0[node as usize].at = Some(layout.place());
+        room.add::<Record<P>>(readers);
+        Hooks {
+            starts: P::STARTS,
+            stops: P::STOPS,
+        }
+    }
+
+    fn link(&self, node: u32, into: &mut dyn Any) {
+        if let Some(into) = into.downcast_mut::<Option<Link<P::Out>>>() {
+            *into = self.0[node as usize].at.map(Off::link);
+        }
+    }
+
+    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
+        let node = &self.0[node as usize];
+        let at = node.at.expect("every node was placed");
+        let consts = node.consts.take().expect("a node has one record");
+        let links = P::In::link(from);
+        to.push(Record::<P>::new(at, links, consts), readers.all);
+    }
+}
+
+/// Where the result of the run lies, as an `Any` that holds a `Link<T>`.
+pub(crate) type AnyLink = Box<dyn Any + Send + Sync>;
+
+/// The output that is the result of the run: its node, and what finds its
+/// place.
+pub(crate) struct RunResult {
+    pub(crate) node: u32,
+    pub(crate) link: fn(&Kinds, &Wired) -> AnyLink,
+}
+
+/// A graph being wired.
+///
+/// ```no_run,standalone_crate
+/// #![forbid(unsafe_code)]
+/// use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Place, Wiring, stored};
+///
+/// stored! {
+///     /// Counts how often its input ticks.
+///     struct Count { seen: i64 }
+/// }
+///
+/// impl Piece for Count {
+///     const DESC: &'static NodeDesc = &NodeDesc {
+///         name: "count",
+///         at: Place { file: "count.hgl", line: 1 },
+///     };
+///     type Consts = ();
+///     type In = (f64,);
+///     type Out = i64;
+///
+///     fn init(_: &()) -> Result<Self, Fault> {
+///         Ok(Count { seen: 0 })
+///     }
+///
+///     fn run(
+///         &mut self,
+///         _: &(),
+///         (value,): (In<'_, f64>,),
+///         out: &mut Out<'_, i64>,
+///         _: &mut Cx<'_>,
+///     ) -> Result<(), Fault> {
+///         if value.modified() {
+///             self.seen += 1;
+///             out.write(self.seen);
+///         }
+///         Ok(())
+///     }
+/// }
+///
+/// fn wire<P: Piece<Consts = (), In = (), Out = f64>>() {
+///     let mut wiring = Wiring::new();
+///     let price = wiring.node::<P>((), ());
+///     let seen = wiring.node::<Count>((), (price,));
+///     wiring.result(seen);
+///     let _plan = wiring.plan();
+/// }
+/// ```
+pub struct Wiring {
+    /// The layout of the graph's frames. It is empty until the plan is made.
+    pub(crate) layout: Layout,
+    pub(crate) graph: Graph,
+    pub(crate) kinds: Kinds,
+    /// The nodes that stay though nothing reads them.
+    pub(crate) sinks: Vec<u32>,
+    pub(crate) result: Option<RunResult>,
+    pub(crate) storage: Storage,
+    /// The nodes with a `stop`. A `map` whose members use one of them has a `stop`
+    /// too.
+    stops: Vec<u32>,
+    /// The nodes that run in the first cycle, whatever ticks.
+    pub(crate) begins: Vec<u32>,
+    /// What it has of the wiring around, if it is that of a `map`'s members.
+    pub(crate) outer: Option<Outer>,
+}
+
+impl Default for Wiring {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Wiring {
+    /// A graph with no node.
+    pub fn new() -> Self {
+        Wiring {
+            layout: Layout::new(),
+            graph: Graph::default(),
+            kinds: Kinds::default(),
+            sinks: Vec::new(),
+            result: None,
+            storage: Storage::default(),
+            stops: Vec::new(),
+            begins: Vec::new(),
+            outer: None,
+        }
+    }
+
+    /// Adds a node with its `const` arguments and what it reads. Panics if a
+    /// wire is of another `Wiring`.
+    pub fn node<P: Piece>(
+        &mut self,
+        consts: P::Consts,
+        inputs: <P::In as Inputs>::Wires,
+    ) -> Wire<P::Out> {
+        let (kind, KindOf(nodes)) = self.kinds.of::<KindOf<P>>();
+        let of_kind = nodes.len() as u32;
+        nodes.push(Typed {
+            consts: Cell::new(Some(consts)),
+            at: None,
+        });
+        let wire = self.add(kind, of_kind, P::PASSIVE, |edges| {
+            P::In::wire(inputs, edges);
+        });
+        if P::SINK {
+            self.sinks.push(wire.node.index);
+        }
+        if P::STOPS {
+            self.stops.push(wire.node.index);
+        }
+        wire
+    }
+
+    /// Adds a node of a kind, which has it as `of_kind`. `wire` tells what it
+    /// reads.
+    fn add<T>(
+        &mut self,
+        kind: u32,
+        of_kind: u32,
+        passive: u64,
+        wire: impl FnOnce(&mut Edges<'_>),
+    ) -> Wire<T> {
+        let first = u32::try_from(self.graph.edges.len()).expect("fewer than 2^32 connections");
+        let mut edges = Edges {
+            wiring: self.layout.id(),
+            graph: &mut self.graph,
+            passive,
+            rank: 0,
+            candidates: Vec::new(),
+            begins: false,
+        };
+        wire(&mut edges);
+        let Edges {
+            rank,
+            candidates,
+            begins,
+            ..
+        } = edges;
+        // A number that is too high fails when the node is read or planned.
+        let index = self.graph.nodes.len() as u32;
+        if begins {
+            self.begins.push(index);
+        }
+        self.graph.refs.may_name(index, candidates);
+        self.graph.nodes.push(Wired {
+            kind,
+            of_kind,
+            rank,
+            edges: first,
+        });
+        self.wire(index)
+    }
+
+    /// The wire of one of its nodes, which gives a `T`.
+    fn wire<T>(&self, index: u32) -> Wire<T> {
+        let wiring = self.layout.id();
+        Wire {
+            node: NodeId { wiring, index },
+            of: PhantomData,
+        }
+    }
+
+    /// Makes `wire` the result of the run. Panics if there is one, or if the
+    /// wire is of another `Wiring`.
+    pub fn result<T: Stored>(&mut self, wire: Wire<T>) {
+        let node = wire.node.of(self.layout.id());
+        assert!(self.result.is_none(), "a run has one result");
+        self.result = Some(RunResult {
+            node,
+            link: |kinds, node| Box::new(kinds.link::<T>(node)),
+        });
+    }
+
+    /// Sets the order of the nodes in memory. It is for a comparison: nothing
+    /// that a program can see depends on it. The `map`s that are wired after
+    /// this have the same for their members.
+    pub fn store(&mut self, storage: Storage) {
+        self.storage = storage;
+    }
+
+    /// Ends the wiring. A node whose output reaches no sink and not the
+    /// result is left out (FN-3): it has no record, no memory and no hook.
+    pub fn plan(self) -> Plan {
+        plan::assemble(self)
+    }
+}

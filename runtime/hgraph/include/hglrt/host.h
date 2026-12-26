@@ -8,9 +8,9 @@
 // the runner gives it, `module.path::name` (TST-15), and its `main` calls
 // `hglrt::testing::main`, which runs the ones named on the command line and
 // records what becomes of each in a results file, in the form the build
-// driver reads (`crates/hgl_hgraph_driver/src/hgraph/results.rs`):
+// driver reads (`crates/hgl_driver/src/results.rs`):
 //
-//     EXECUTABLE RESULTS TEST...
+//     EXECUTABLE [--record] RESULTS TEST...
 //
 //     start N            the test is about to run
 //     passed N           it ran to its end
@@ -23,7 +23,10 @@
 // `\\`, `\n` and `\r` for a backslash, a line feed and a carriage return,
 // and every other character as it is, a NUL among them.
 // Each line is written as it happens, so that a test that stops the process
-// shows a `start` and nothing after it. The results are a file, and not what
+// shows a `start` and nothing after it. With `--record`, the lines of the
+// test's runs, `eval`, `cell`, `ended` and `broke`, are written between its
+// `start` and its outcome (record.h; docs/architecture/runner.md, "The
+// record of a run"). The results are a file, and not what
 // the process prints, so that nothing a program or hgraph prints can be
 // taken for an outcome.
 //
@@ -55,8 +58,8 @@ class Registration {
     Registration(std::string_view name, Body body);
 };
 
-/// The `main` of an executable of tests: `argv` is the executable, the
-/// results file, and each test to run, in the order to run them. Gives 0
+/// The `main` of an executable of tests: `argv` is the executable,
+/// `--record` where the runs are recorded, the results file, and each test to run, in the order to run them. Gives 0
 /// once the results are written, and 2 where the command line is not that
 /// or the results file cannot be written.
 int main(int argc, char** argv);

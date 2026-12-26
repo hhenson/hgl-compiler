@@ -54,6 +54,7 @@ use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
 pub(super) use hgl_lower::calls::{changes, may_fail};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
+use hgl_lower::optimise::{constant_with_bytes, reads_no_parameter};
 use hgl_lower::types::{fixed_list_size, inherited, unwidened};
 
 use super::Emitter;
@@ -64,6 +65,7 @@ use super::names;
 use super::reasons;
 use super::statements::Scope;
 use super::types::enum_member;
+use super::values::in_one_block;
 
 /// The concrete signature and C++ name at a value call site.
 struct ValueTarget<'a> {
@@ -138,6 +140,9 @@ impl Emitter<'_> {
         whole: &Expr,
     ) -> String {
         let at = whole.at;
+        // The first call a lifted helper writes is the one it lifts: those
+        // among its defaults look their instances up.
+        let selected = self.selected.take();
         // True for the call that is the whole of a statement.
         let statement = std::mem::take(&mut scope.statement_call);
         let text = match &whole.kind {
@@ -237,7 +242,8 @@ impl Emitter<'_> {
                         )
                     } else {
                         let instances = self.instances;
-                        let Some(instance) = instances.find_call(program, callee, arguments) else {
+                        let Some(instance) = instances.called(program, callee, arguments, selected)
+                        else {
                             return self.callable_refusal(at, callee, arguments).unwrap_or_else(
                                 || self.missing_reason(at, &reasons::VALUE_CALL_INSTANCE),
                             );
@@ -579,6 +585,8 @@ impl Emitter<'_> {
                         .missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[&parameter.ty]));
                 };
                 (format!("{ty}({value})"), Held::Value(ty))
+            } else if parameter.constant && constant_argument(program, &argument.value) {
+                (in_one_block(&ty, &value), Held::Value(ty))
             } else if self.refers(&argument.value) {
                 (value, Held::Reference(ty))
             } else {
@@ -648,6 +656,11 @@ impl Emitter<'_> {
                             default.at,
                             reasons::with(&reasons::VALUE_TYPE, &[&ty]),
                         );
+                    };
+                    let value = if parameter.constant && constant_argument(program, &default) {
+                        in_one_block(&ty, &value)
+                    } else {
+                        value
                     };
                     defaulted.push((index, value, may_fail(&default), Held::Value(ty)));
                 }
@@ -954,6 +967,12 @@ enum Held {
     Last(String),
     /// Any other value: a value of its own.
     Value(String),
+}
+
+/// Whether `value`, given to a `const` parameter, is evaluated as a constant
+/// is, with each `bytes` in one block (TYPE-24, condition 5; FN-1).
+fn constant_argument(program: &Program, value: &Expr) -> bool {
+    constant_with_bytes(program, value) && reads_no_parameter(value)
 }
 
 /// True where `expr` names an element of an unsized `list<bool>`
