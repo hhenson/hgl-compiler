@@ -1,7 +1,7 @@
 //! Validates `hgl test` path selectors against the supplied source roots.
 //! Returns source names as the runner and native build inventory see them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -32,6 +32,7 @@ pub(super) fn sources(
         .iter()
         .filter_map(|root| Place::new(&root.path).ok())
         .collect();
+    let mut canonical_directories = HashMap::new();
     let selected = selectors
         .iter()
         .map(|path| {
@@ -40,10 +41,13 @@ pub(super) fn sources(
             if !selected.file && !selected.directory {
                 return Err(failure(path, "expected a file or directory"));
             }
-            if !source_roots
-                .iter()
-                .any(|root| root.includes(Some(&selected.absolute), &selected.canonical))
-            {
+            if !source_roots.iter().any(|root| {
+                root.includes(
+                    Some(&selected.absolute),
+                    &selected.canonical,
+                    &mut canonical_directories,
+                )
+            }) {
                 return Err(failure(path, "the path is outside the source roots"));
             }
             Ok(selected)
@@ -54,7 +58,7 @@ pub(super) fn sources(
         let absolute = std::path::absolute(written).ok();
         if selected
             .iter()
-            .any(|path| path.includes(absolute.as_deref(), canonical))
+            .any(|path| path.includes(absolute.as_deref(), canonical, &mut canonical_directories))
         {
             names.insert(source_name.display().to_string());
         }
@@ -87,19 +91,43 @@ impl Place {
         })
     }
 
-    fn includes(&self, absolute: Option<&Path>, canonical: &Path) -> bool {
-        if self.directory {
-            // Source discovery follows links under a directory. The
-            // written path also locates a linked file or subtree there.
-            canonical.starts_with(&self.canonical)
-                || absolute.is_some_and(|path| {
-                    path.strip_prefix(&self.absolute).is_ok_and(|tail| {
-                        tail.components()
-                            .all(|part| matches!(part, Component::Normal(_)))
-                    })
-                })
-        } else {
-            self.file && self.canonical == canonical
+    fn includes(
+        &self,
+        absolute: Option<&Path>,
+        canonical: &Path,
+        canonical_directories: &mut HashMap<PathBuf, Option<PathBuf>>,
+    ) -> bool {
+        if !self.directory {
+            return self.file && self.canonical == canonical;
         }
+        canonical.starts_with(&self.canonical)
+            || absolute.is_some_and(|path| {
+                path.strip_prefix(&self.absolute).is_ok_and(|tail| {
+                    tail.components()
+                        .all(|part| matches!(part, Component::Normal(_)))
+                }) || self.includes_ancestor(path, canonical_directories)
+            })
+    }
+
+    fn includes_ancestor(
+        &self,
+        path: &Path,
+        canonical_directories: &mut HashMap<PathBuf, Option<PathBuf>>,
+    ) -> bool {
+        // A linked file or subtree can leave the physical directory, but
+        // the written route still passes through it (#578, #3394). Pair
+        // each ancestor with the component removed to reach it, so `..`
+        // cannot count as a descent from an ancestor.
+        path.ancestors()
+            .skip(1)
+            .zip(path.components().rev())
+            .take_while(|(_, removed)| matches!(removed, Component::Normal(_)))
+            .any(|(ancestor, _)| {
+                canonical_directories
+                    .entry(ancestor.to_owned())
+                    .or_insert_with(|| ancestor.canonicalize().ok())
+                    .as_ref()
+                    .is_some_and(|directory| directory.starts_with(&self.canonical))
+            })
     }
 }
