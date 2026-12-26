@@ -4635,19 +4635,29 @@ fn late(rest: &str) -> common::Checked {
 
 /// Check a call whose argument comes from a generic graph (GEN-7).
 fn late_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
-    late_graph_body(declaration, chosen, "bool", &format!("return {call}"))
+    module(&late_pack_source(declaration, chosen, call))
+}
+
+/// The graph reading, also used beside a direct call in pack replay tests.
+fn late_pack_source(declaration: &str, chosen: &str, call: &str) -> String {
+    late_graph_source(declaration, chosen, "bool", &format!("return {call}"))
+}
+
+/// GEN-7: check a graph with arbitrary statements and result type.
+fn late_graph_body(declaration: &str, chosen: &str, result: &str, statements: &str) -> Checked {
+    module(&late_graph_source(declaration, chosen, result, statements))
 }
 
 /// GEN-7, CTRL-13: select the temporal condition in wrapper<i64>.
-fn late_graph_body(declaration: &str, chosen: &str, result: &str, statements: &str) -> Checked {
-    late(&format!(
-        "{declaration}\n\
+fn late_graph_source(declaration: &str, chosen: &str, result: &str, statements: &str) -> String {
+    format!(
+        "{LATE_PREAMBLE}{declaration}\n\
          fn wrapper<T>(const input: T) -> {result} {{\n\
              let chosen = if predicate(input) {{ {chosen} }}\n\
              {statements}\n\
          }}\n\
          fn run_it() -> {result} => wrapper(1)\n"
-    ))
+    )
 }
 
 /// GEN-13: the tuple pack is already known when a contextual null

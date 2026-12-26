@@ -265,6 +265,43 @@ b = { path = "../b" }
 }
 
 #[test]
+fn a_literal_dot_in_a_warning_is_distinct_from_a_table_separator() {
+    // LIB-6: the root key "library.name" is ignored, the nested name is used.
+    let file = Path::new("/p/hgl.toml");
+    let parsed = Manifest::parse_project(
+        file,
+        r#"
+"library.name" = "ignored"
+"library.extra" = 1
+[library]
+name = "pricing"
+extra = 2
+[dependencies]
+"a.b" = { path = "../lib", "x.y" = true }
+"#,
+    )
+    .expect("reads");
+    assert_eq!(parsed.manifest.library.unwrap().name, "pricing");
+    let keys: Vec<_> = parsed
+        .warnings
+        .iter()
+        .map(|warning| {
+            assert_eq!(warning.file, file);
+            warning.key.as_str()
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            r#"dependencies."a.b"."x.y""#,
+            "library.extra",
+            r#""library.extra""#,
+            r#""library.name""#,
+        ]
+    );
+}
+
+#[test]
 fn an_unknown_key_in_an_entry_is_used_with_a_warning() {
     // LIB-7
     let parsed =
@@ -391,6 +428,25 @@ fn the_search_from_a_relative_start_reaches_the_directories_above_the_working_on
         crate::manifest::find_manifest_from(&top, &working).expect("resolves"),
         wanted
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_link_with_a_missing_target_stops_the_search() {
+    // LIB-12: the link exists even when its target does not.
+    let (_keep, top) = real_temp();
+    let inner = top.join("inner");
+    let link = inner.join("hgl.toml");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::write(top.join("hgl.toml"), "").unwrap();
+    std::os::unix::fs::symlink("project.toml", &link).unwrap();
+
+    let error = find_manifest(&inner).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains(&link.display().to_string()));
+
+    std::fs::write(inner.join("project.toml"), "").unwrap();
+    assert_eq!(find_manifest(&inner).unwrap(), Some(link));
 }
 
 #[cfg(unix)]

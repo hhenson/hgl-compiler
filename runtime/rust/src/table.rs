@@ -11,6 +11,7 @@
 
 mod blocks;
 mod index;
+pub mod set;
 #[cfg(test)]
 mod tests;
 
@@ -290,6 +291,14 @@ impl<K: Eq + Hash + Default> Table<K> {
         self.locate(key, hash(key)).filter(|&at| self.held(at))
     }
 
+    /// TIME-7. A removed key is still indexed until the cycle drains.
+    /// At a later time with no writer yet, the held bit is the baseline.
+    fn held_before(&self, key: &K, now: Time) -> bool {
+        let mark = if self.open == now { WAS_HELD } else { HELD };
+        self.locate(key, hash(key))
+            .is_some_and(|at| self.words[at].state & mark != 0)
+    }
+
     fn allocate(&mut self, key: K, hash: u32) -> u32 {
         let at = if self.free != NONE {
             let at = self.free;
@@ -368,6 +377,14 @@ impl<K: Eq + Hash + Default> Table<K> {
         } else {
             Ok(())
         }
+    }
+
+    /// TYPE-16h, END-3. Even a delta with no effective edits gives the
+    /// set a value, so check and record it before touching any slot.
+    fn write_keys(&mut self) -> Result<(), &'static str> {
+        self.check_write()?;
+        self.wrote = true;
+        Ok(())
     }
 
     fn remove_all(&mut self) {
