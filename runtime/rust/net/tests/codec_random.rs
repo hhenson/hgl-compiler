@@ -241,16 +241,51 @@ fn descriptions() {
     fields(&[("ask", CHOICE), ("bid", CHOICE)], ["$.bid", "$.ask"]);
     fields(&[("bid", I64), ("ask", CHOICE)], ["$.bid"; 2]);
     fields(&[("bid", Optional(&CHOICE)), ("ask", CHOICE)], ["$.bid"; 2]);
-    fields(
-        &[
-            ("bid", CHOICE),
-            ("ask", CHOICE),
-            ("last", Optional(&CHOICE)),
-        ],
-        ["$.last"; 2],
-    );
+    let [added, removed] = ask_differences();
+    assert_eq!(added.path, "$.ask");
+    assert_eq!(removed.path, "$.ask");
+    assert_eq!(added.local, "<missing>");
+    assert_eq!(removed.remote, added.local);
+    assert_eq!(removed.local, added.remote);
+    assert!(added.remote.contains("optional") || added.remote.contains('?'));
     compare(quote, &Tagged("shop.alt", 1), ["$.bid"; 2]);
     compare(quote, &Tagged("shop.tag", 2), ["$.bid"; 2]);
+}
+
+// hgl_std#134 §5, hgl_std#127 (190475, 190556). Keep the qualified
+// identities fixed. Only the second Quote has an optional ask.
+fn ask_differences() -> [Difference; 2] {
+    use Type::*;
+    const PRICE: Type<'static> = QualifiedStruct {
+        module: "shop.fx",
+        name: "Price",
+        fields: &[("ticks", I64)],
+    };
+    let fields = [("bid", PRICE), ("ask", Optional(&PRICE))];
+    let quote = |n| {
+        let ty = QualifiedStruct {
+            module: "shop",
+            name: "Quote",
+            fields: &fields[..n],
+        };
+        Schema::new(ty, &[], Settings::default()).unwrap()
+    };
+    let short = quote(1);
+    let full = quote(2);
+    [(&short, &full), (&full, &short)].map(|(local, peer)| {
+        let descriptor = peer.descriptor(local.fingerprint()).unwrap();
+        local.compare(descriptor).unwrap().unwrap()
+    })
+}
+
+#[test]
+#[ignore = "#3634: Schema::compare stops at the optional row"]
+fn optional_ask_reports_its_qualified_price_type() {
+    let [added, removed] = ask_differences();
+    assert!(
+        added.remote.contains("shop.fx.Price") && removed.local.contains("shop.fx.Price"),
+        "{added:?} {removed:?}"
+    );
 }
 
 // Wall time is used only to report throughput in this manual measurement.
