@@ -1,12 +1,16 @@
 # Lexer
 
-Context-free, lossless and total: the same text always gives the same
-tokens; the tokens cover the file exactly, comments and whitespace included;
-lexing never stops early. A token is cut by its form alone: the longest
-symbol is taken whatever surrounds it (LEX-17), and a literal that runs into
-a letter, digit or `_` is one malformed token, never a literal and a name
-(LEX-18). Five lexical rules need context and are left to the stage that has
-it:
+The lexer is context-free, lossless and total. The same text always gives
+the same tokens. They cover the file exactly, comments and whitespace
+included, and lexing never stops early.
+
+The lexer takes the longest symbol whatever surrounds it (LEX-17).
+When a numeric or temporal literal runs into an ASCII letter, digit or
+`_`, the lexer reports the whole run as one malformed token (LEX-18).
+A string ends at its closing quote, so `"x"next` gives a `Str` followed
+by an `Ident`.
+
+Five lexical rules need context and are left to the stage that has it.
 
 | Rule | Left to | What the lexer keeps |
 | --- | --- | --- |
