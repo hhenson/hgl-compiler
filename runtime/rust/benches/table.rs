@@ -1,6 +1,8 @@
 //! Allocation gates and times for a single change per evaluation, without
 //! the graph loop. Run with cargo bench -p hgl_engine --bench table.
 //! Add -- --large to exercise the old 24-bit slot boundary.
+//! Add --features table-reads to count accesses separately from timings.
+//! See table/README.md for before and after measurements.
 //! Table counts entry writes but keeps no payload. Both dictionaries and
 //! HashMap store i64 values. Report times, never gate on the wall clock.
 
@@ -16,6 +18,8 @@ use hgl_engine::table::{Table, dict_step};
 /// Count allocations without adding a dependency to the engine.
 #[path = "../alloc_count/src/lib.rs"]
 mod counting;
+#[path = "table/updates.rs"]
+mod updates;
 
 fn no_allocations<T>(run: impl FnOnce() -> T) -> T {
     let (value, asked) = counting::allocations(run);
@@ -155,6 +159,10 @@ fn main() {
          (memory-types §3 estimated 32 B, Option tag and padding add {tag} B)."
     );
     if std::env::args().any(|arg| arg == "--bench") {
+        updates::report();
+        if cfg!(feature = "table-reads") {
+            return;
+        }
         println!("members   Table / stand-in / Dict / HashMap, ns (update, change keys)");
         for size in [16, 1000, 100_000, 1_000_000] {
             times(size);
