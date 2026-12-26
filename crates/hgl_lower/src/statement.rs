@@ -110,25 +110,36 @@ pub(crate) fn lower_with_rest(
     in_value: bool,
 ) -> Statement {
     let reads = selection::case_binding_reads(rest, None);
-    let follows = |local| reads(0, local);
-    let case_reads = (!rest.is_empty()).then_some(&follows as &dyn Fn(LocalId) -> bool);
-    lower(site, statement, rest, case_reads, in_value)
+    lower(
+        site,
+        statement,
+        rest,
+        &|local| reads(0, local),
+        None,
+        in_value,
+    )
 }
 
-/// Lowers `statement`, which `rest` follows in its run, with later uses
-/// visible to ordinary cases in the same lexical scope (UNIT-12). `in_value`
-/// is true inside an ordinary expression, whose `return` gives its value.
+/// Lowers `statement`, which `rest` follows in its run. Reads in `rest` and
+/// `outer_reads` beyond this list are visible to ordinary cases (UNIT-12).
+/// `in_value` is true inside an ordinary expression, whose `return` gives its value.
 pub(crate) fn lower(
     site: &Site,
     statement: &Stmt,
     rest: &[Stmt],
-    case_reads: Option<&dyn Fn(LocalId) -> bool>,
+    reads_rest: &dyn Fn(LocalId) -> bool,
+    outer_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> Statement {
+    let follows = |local| reads_rest(local) || outer_reads.is_some_and(|outer| outer(local));
+    let case_reads =
+        (!rest.is_empty() || outer_reads.is_some()).then_some(&follows as &dyn Fn(LocalId) -> bool);
     let (steps, ends) = match selection::statement(site, statement, rest, case_reads, in_value) {
         Some(Selected::Steps(steps, ends)) => (steps, ends),
+        // CTRL-5: `Again` has copied `rest`. Its statements now account for
+        // those uses at their new positions; only the outer reads carry over.
         Some(Selected::Again(statement)) => (
-            lower(site, &statement, &[], case_reads, in_value).steps,
+            lower(site, &statement, &[], &|_| false, outer_reads, in_value).steps,
             true,
         ),
         None => {
@@ -206,11 +217,14 @@ pub(crate) fn run_with_case_reads(
             ..*site
         };
         let first = index + 1;
-        let rest = &statements[first..];
-        let follows = |local| reads(first, local) || outer_reads.is_some_and(|outer| outer(local));
-        let case_reads = (!rest.is_empty() || outer_reads.is_some())
-            .then_some(&follows as &dyn Fn(LocalId) -> bool);
-        let next = lower(&here, statement, rest, case_reads, in_value);
+        let next = lower(
+            &here,
+            statement,
+            &statements[first..],
+            &|local| reads(first, local),
+            outer_reads,
+            in_value,
+        );
         let ends = next.ends;
         lowered.push(next);
         if ends {
