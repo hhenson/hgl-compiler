@@ -3,7 +3,8 @@
 
 use super::counted;
 use crate::common::branches::{
-    IF, SWITCH, StoppingCounter, Toggle, Total, desc, map_counts, map_in_branch,
+    EarlierAlarm, IF, SWITCH, StoppingCounter, TogetherAlarm, Toggle, Total, desc, map_counts,
+    map_in_branch,
 };
 use crate::common::keyed::Counted;
 use crate::common::members::{
@@ -264,16 +265,25 @@ const STAGGERED: [hgl_engine::Time; 5] = [1, 6, 11, 16, 21];
 /// CTRL-2, TIME-11. All five members ask for the same time on re-entry.
 #[test]
 fn member_alarms_on_return() {
+    check_member_alarms::<PastAlarm>();
+}
+
+/// CTRL-2, TIME-11. Five starts ask for 32, then five runs ask for 31.
+/// The stale hints must fit too, and must cause no cycle at 32.
+#[test]
+fn earlier_alarms_on_return() {
+    check_member_alarms::<EarlierAlarm>();
+}
+
+fn check_member_alarms<P: Piece<Consts = (), In = (i64,), Out = i64>>() {
     let mut w = Wiring::new();
     let side = w.replay(vec![(0, false), (1, true), (26, false), (27, true)]);
     let inputs = (1..=5)
         .zip(STAGGERED)
         .map(|(key, at)| (at, vec![Set(key, 1)]));
     let d = dict(&mut w, inputs.collect());
-    let result = map_counts(&mut w, side, d, Some(99), |m, _, x| {
-        m.node::<PastAlarm>((), (x,))
-    });
-    check_alarms(w, result);
+    let result = map_counts(&mut w, side, d, Some(99), |m, _, x| m.node::<P>((), (x,)));
+    check_alarms(w, result, (25, -5));
 }
 
 /// CTRL-2, TIME-11. The branch's own queue receives five hints too.
@@ -298,16 +308,61 @@ fn flat_alarms_on_return() {
         },
         |b| b.outer(other),
     );
-    check_alarms(w, result);
+    check_alarms(w, result, (25, -5));
 }
 
-fn check_alarms(w: Wiring, result: Wire<i64>) {
-    count_flips(
+/// CTRL-2. No hint until both held inputs look new on return.
+#[test]
+fn first_alarms_on_return() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (26, false), (27, true)]);
+    let other = w.replay(vec![(0, 99)]);
+    let x = w.replay(vec![(1, 1)]);
+    let y = w.replay(vec![(6, 1)]);
+    let result = w.if_else(
+        IF,
+        side,
+        |a| {
+            let inputs = (a.outer(x), a.outer(y));
+            a.node::<TogetherAlarm>((), inputs)
+        },
+        |b| b.outer(other),
+    );
+    check_alarms(w, result, (6, 0));
+}
+
+/// CTRL-2, MAP-5. Neither the branch nor its map has queued a hint
+/// when the two split entries first arrive on separate walks.
+#[test]
+fn first_member_alarms_on_return() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, false), (1, true), (26, false), (27, true)]);
+    let other = w.replay(vec![(0, 99)]);
+    let x = dict(&mut w, vec![(1, vec![Set(1, 1)])]);
+    let y = dict(&mut w, vec![(6, vec![Set(1, 1)])]);
+    let result = w.if_else(
+        IF,
+        side,
+        |a| {
+            let splits = (a.outer(x), a.outer(y));
+            let alarms = a.map(MAP, Join::Outer, splits, |m, inputs| {
+                m.node::<TogetherAlarm>((), inputs)
+            });
+            a.node::<Total>((), (alarms,))
+        },
+        |b| b.outer(other),
+    );
+    check_alarms(w, result, (6, 0));
+}
+
+fn check_alarms(w: Wiring, result: Wire<i64>, before: (hgl_engine::Time, i64)) {
+    let last = count_flips(
         w,
         result,
-        (25, -5),
+        before,
         &[(26, Some(99)), (27, Some(5)), (31, Some(-5))],
     );
+    assert_eq!(last, 31, "a superseded hint must not wake the graph");
 }
 
 /// CTRL-2, TIME-11. Two timers per member. One wakes after four
@@ -404,8 +459,9 @@ fn count_flips(
     result: Wire<i64>,
     before_flip: (hgl_engine::Time, i64),
     flips: &[(hgl_engine::Time, Option<i64>)],
-) {
+) -> hgl_engine::Time {
     w.result(result);
+    let mut last = 0;
     let before = Cell::new(super::counts());
     let mut measured = Vec::with_capacity(flips.len());
     drive(
@@ -413,6 +469,7 @@ fn count_flips(
         |_| before.set(super::counts()),
         |time, result: In<'_, i64>| {
             let made = super::counts() - before.get();
+            last = time;
             if time == before_flip.0 {
                 assert_eq!(result.value(), Some(&before_flip.1));
             }
@@ -430,4 +487,5 @@ fn count_flips(
         measured.iter().all(|(_, made)| made.allocations == 0),
         "{measured:?}"
     );
+    last
 }

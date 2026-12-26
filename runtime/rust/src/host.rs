@@ -775,6 +775,12 @@ impl Template {
         let number = number(slot, member.generation);
         #[cfg(test)]
         crate::trial::starts(number);
+        // CTRL-2. Size through the highest started slot. Unmatched keys
+        // of a sparse join need no timer storage of their own.
+        if !self.sources.is_empty() {
+            own.hints
+                .reserve_for_flip(plan.nodes(), plan.starts.len(), slot as usize + 1);
+        }
         let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
         cx.walk = turn.walk;
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
@@ -940,7 +946,6 @@ impl Template {
             look.reserve(members.len());
             turn.keys.reserve_for_flip();
             wants.reserve_for_flip();
-            hints.reserve_for_flip(self.plan.nodes() * members.len());
         }
         let first = hints.first_wake(|at, hint| find(&self.plan, slab, members, at, hint));
         wakes.pending = first.unwrap_or(NEVER);

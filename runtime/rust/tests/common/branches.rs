@@ -2,7 +2,8 @@
 //! independent model of selector changes, input losses and fresh state.
 
 use hgl_engine::{
-    Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Place, Time, Wire, Wiring, stored,
+    Alarm, Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Place, Time, Timer, Wire, Wiring,
+    stored,
 };
 
 use super::START;
@@ -27,6 +28,38 @@ pub const fn desc(name: &'static str, line: u32) -> NodeDesc {
 pub const SWITCH: &NodeDesc = &desc("switch", 10);
 /// An if host.
 pub const IF: &NodeDesc = &desc("if", 4);
+
+timed! {
+    /// TIME-11. The first evaluation brings the wake set by start forward.
+    EarlierAlarm, 101, Alarm {}, (x: i64) -> i64,
+    start |timer, cx| { timer.after(5, cx, Self::DESC.at)?; },
+    |own, out, cx| {
+        if x.modified() {
+            own.timer.after(4, cx, Self::DESC.at)?;
+            out.write(*x.value().unwrap());
+        } else if own.timer.is_due() {
+            out.write(-1);
+        }
+    }
+}
+
+node! {
+    /// CTRL-2, TIME-11. Only a joint publication arms this timer.
+    TogetherAlarm, 102, { alarm: Alarm = Alarm::new() }, (x: i64, y: i64) -> i64,
+    |own, out, cx| {
+        if x.modified() && y.modified() {
+            own.alarm.after(4, cx, Self::DESC.at)?;
+            out.write(5);
+        } else if own.alarm.is_due() {
+            out.write(-5);
+        } else {
+            out.write(0);
+        }
+    }
+    fn timer(&mut self) -> Option<Timer<'_>> {
+        Some(Timer::Alarm(&mut self.alarm))
+    }
+}
 
 /// CTRL-13. Both cases give a pre-existing connection.
 pub fn shared(w: &mut Wiring, repeat: bool) -> Wire<i64> {
