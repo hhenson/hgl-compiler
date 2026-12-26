@@ -1215,11 +1215,18 @@ impl<'a> Typer<'a> {
         names
     }
 
-    /// CTRL-16: a constant branch in a struct pass is checked only where
-    /// selected. An ordinary runtime condition keeps its usual typing.
+    /// CTRL-16, GEN-7j: a field pass checks only the selected arm of a
+    /// constant guard, including one that reads the instance's pack keys.
     fn active_field_condition(&self, condition: &SourceUse) -> Option<bool> {
         if self.flow.field_passes().is_empty() {
             return None;
+        }
+        if condition
+            .operations()
+            .any(|part| part.predicate() == Some(Predicate::Membership))
+            && let Ok(selected) = self.read_pack_condition(condition, None)
+        {
+            return Some(selected);
         }
         match self.source_constant(condition, Some(&BOOL)) {
             Ok(ConstantValue::Bool(value)) => Some(value),

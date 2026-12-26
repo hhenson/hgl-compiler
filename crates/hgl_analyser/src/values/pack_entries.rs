@@ -200,7 +200,7 @@ impl<'a> Typer<'a> {
         self.read_pack_condition(condition, Some(key))
     }
 
-    /// The value of a comprehension's condition in one pass of its pack (FN-19).
+    /// The value of a guard that can read pack keys (CTRL-16, FN-19).
     pub(super) fn read_pack_condition(
         &self,
         condition: &SourceUse,
@@ -213,8 +213,9 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// A constant read in one pass over a pack, with the key the pass binds
-    /// (FN-19).
+    /// A constant read with concrete packs and the active loop bindings
+    /// (CTRL-16, GEN-7j). A comprehension can also supply the key of its
+    /// next pass (FN-19).
     pub(super) fn pack_pass_constant(
         &self,
         node: &SourceUse,
@@ -227,6 +228,7 @@ impl<'a> Typer<'a> {
             .instance()
             .iter()
             .chain(self.flow.bound())
+            .chain(self.flow.field_passes())
             .map(|(at, value)| (*at, value))
             .chain(key)
             .collect();

@@ -1,0 +1,35 @@
+module field_pack_guards
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+const POINT: Point = Point(x: 1, y: 2)
+const KEY: str = "a"
+
+const fn negated<T, ...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) { if T is Shape { let s: i64 = true } }
+    }
+    return 0
+}
+
+const fn compound<T, const Field: str, ...Ps>(args: ...{Ps}) -> i64 {
+    for name, value in POINT {
+        if !(KEY in arg_keys(Ps)) && name == Field { if T is Shape { let s: i64 = true } }
+    }
+    return 0
+}
+
+const NEGATED_PRESENT: i64 = negated<Round>(a: 1)
+# expect-error(type, "type.mismatch")
+const NEGATED_ABSENT: i64 = negated<Round>(b: 1)
+
+const COMPOUND_PRESENT: i64 = compound<Round, "x">(a: 1)
+const COMPOUND_NO_FIELD: i64 = compound<Round, "z">(b: 1)
+# expect-error(type, "type.mismatch")
+const COMPOUND_ABSENT: i64 = compound<Round, "x">(b: 1)

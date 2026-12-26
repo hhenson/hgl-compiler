@@ -437,7 +437,9 @@ analyser: partial
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
-  bindings (TYPE-18). A switch label can read the constant field name.
+  bindings (TYPE-18). The body reader uses the current field name and the
+  instance's pack keys in negated and compound membership guards (GEN-7j,
+  GEN-17, #3458). A switch label can read the constant field name.
 - In a generic body, an `if` whose condition reads only the names of field
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested
@@ -455,6 +457,8 @@ analyser: partial
   keys and deltas of both branches, whatever the passes select, and the
   `signal`s, the spread packs and the `requires` of its types' fields are not
   judged (#3166).
+- Left: the separate instance walk can still check a nested type-test arm
+  that an enclosing guard skips (#3356).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).
