@@ -1174,6 +1174,7 @@ impl<'a> Typer<'a> {
             // admission checks": a generic argument worked out from the
             // body's parameters that fails for what the body admits.
             let made = Made {
+                rejected: false,
                 callee,
                 generics: generics.to_vec(),
                 type_packs: type_packs.to_vec(),
