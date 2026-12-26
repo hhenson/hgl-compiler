@@ -1,6 +1,6 @@
 === fixture nodes/m.hgl
 === instances 9
---- core instance 0 `lt_` @4:158512..158515 line 4157
+--- core instance 0 `lt_` @s3:158512..158515 line 4157
   suffix:
     "i64"
   key:
@@ -28,7 +28,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @4:158519..158522,
+          at: @s3:158519..158522,
           configuration: false,
           constant: false,
           var: false,
@@ -40,7 +40,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @4:158527..158530,
+          at: @s3:158527..158530,
           configuration: false,
           constant: false,
           var: false,
@@ -56,7 +56,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `gt_` @4:159412..159415 line 4175
+--- core instance 1 `gt_` @s3:159412..159415 line 4175
   suffix:
     "i64"
   key:
@@ -84,7 +84,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @4:159419..159422,
+          at: @s3:159419..159422,
           configuration: false,
           constant: false,
           var: false,
@@ -96,7 +96,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @4:159427..159430,
+          at: @s3:159427..159430,
           configuration: false,
           constant: false,
           var: false,
@@ -112,7 +112,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 2 `join` @4:174902..174906 line 4523
+--- core instance 2 `join` @s3:174902..174906 line 4523
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -133,7 +133,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @4:174907..174916,
+          at: @s3:174907..174916,
           configuration: true,
           constant: false,
           var: false,
@@ -145,7 +145,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @4:174929..174935,
+          at: @s3:174929..174935,
           configuration: false,
           constant: false,
           var: false,
@@ -161,7 +161,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 3 `on_or_after` @1:9230..9241 line 274
+--- core instance 3 `on_or_after` @s0:9230..9241 line 274
   suffix:
     "core__Weekdays"
   key:
@@ -184,7 +184,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @1:9245..9248,
+          at: @s0:9245..9248,
           configuration: false,
           constant: false,
           var: false,
@@ -196,7 +196,7 @@
         },
         Parameter {
           name: "calendar",
-          at: @1:9256..9264,
+          at: @s0:9256..9264,
           configuration: false,
           constant: false,
           var: false,
@@ -212,7 +212,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 4 `on_or_before` @1:9497..9509 line 284
+--- core instance 4 `on_or_before` @s0:9497..9509 line 284
   suffix:
     "core__Weekdays"
   key:
@@ -235,7 +235,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @1:9513..9516,
+          at: @s0:9513..9516,
           configuration: false,
           constant: false,
           var: false,
@@ -247,7 +247,7 @@
         },
         Parameter {
           name: "calendar",
-          at: @1:9524..9532,
+          at: @s0:9524..9532,
           configuration: false,
           constant: false,
           var: false,
@@ -263,7 +263,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 5 `business_days_on` @1:11623..11639 line 339
+--- core instance 5 `business_days_on` @s0:11623..11639 line 339
   suffix:
     "core__Weekdays"
   key:
@@ -286,7 +286,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @1:11643..11646,
+          at: @s0:11643..11646,
           configuration: false,
           constant: false,
           var: false,
@@ -298,7 +298,7 @@
         },
         Parameter {
           name: "count",
-          at: @1:11654..11659,
+          at: @s0:11654..11659,
           configuration: false,
           constant: false,
           var: false,
@@ -310,7 +310,7 @@
         },
         Parameter {
           name: "calendar",
-          at: @1:11666..11674,
+          at: @s0:11666..11674,
           configuration: false,
           constant: false,
           var: false,
@@ -326,7 +326,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 6 `business_days_back` @1:12063..12081 line 352
+--- core instance 6 `business_days_back` @s0:12063..12081 line 352
   suffix:
     "core__Weekdays"
   key:
@@ -349,7 +349,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @1:12085..12088,
+          at: @s0:12085..12088,
           configuration: false,
           constant: false,
           var: false,
@@ -361,7 +361,7 @@
         },
         Parameter {
           name: "count",
-          at: @1:12096..12101,
+          at: @s0:12096..12101,
           configuration: false,
           constant: false,
           var: false,
@@ -373,7 +373,7 @@
         },
         Parameter {
           name: "calendar",
-          at: @1:12108..12116,
+          at: @s0:12108..12116,
           configuration: false,
           constant: false,
           var: false,
@@ -389,7 +389,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 7 `moved_on` @1:12416..12424 line 364
+--- core instance 7 `moved_on` @s0:12416..12424 line 364
   suffix:
     "core__Weekdays"
   key:
@@ -410,7 +410,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @1:12428..12431,
+          at: @s0:12428..12431,
           configuration: false,
           constant: false,
           var: false,
@@ -422,7 +422,7 @@
         },
         Parameter {
           name: "by",
-          at: @1:12439..12441,
+          at: @s0:12439..12441,
           configuration: false,
           constant: false,
           var: false,
@@ -434,7 +434,7 @@
         },
         Parameter {
           name: "calendar",
-          at: @1:12450..12458,
+          at: @s0:12450..12458,
           configuration: false,
           constant: false,
           var: false,
@@ -450,7 +450,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 8 `moved_back` @1:12738..12748 line 374
+--- core instance 8 `moved_back` @s0:12738..12748 line 374
   suffix:
     "core__Weekdays"
   key:
@@ -471,7 +471,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @1:12752..12755,
+          at: @s0:12752..12755,
           configuration: false,
           constant: false,
           var: false,
@@ -483,7 +483,7 @@
         },
         Parameter {
           name: "by",
-          at: @1:12763..12765,
+          at: @s0:12763..12765,
           configuration: false,
           constant: false,
           var: false,
@@ -495,7 +495,7 @@
         },
         Parameter {
           name: "calendar",
-          at: @1:12774..12782,
+          at: @s0:12774..12782,
           configuration: false,
           constant: false,
           var: false,
