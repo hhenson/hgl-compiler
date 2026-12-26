@@ -49,6 +49,9 @@ struct Load {
     idle: Time,
     end: Time,
     capacity: Capacity,
+    // A first nonfinal Put proved a larger key existed. Keep this
+    // lower bound over resets until an actual larger key accounts for it.
+    suffix_after: Option<Rc<[u8]>>,
 }
 
 // #3533.2. A Put proves that its key occupied one slot at that instant.
@@ -459,6 +462,7 @@ impl Reader {
                 end: now.after(self.settings.load_time()?),
                 resets: 0,
                 capacity: Capacity::default(),
+                suffix_after: None,
             }
         };
         let mut previous = self.cache.begin(now, stale)?;
@@ -472,10 +476,15 @@ impl Reader {
     }
 
     fn check_cut(&self, revision: u64) -> Result<(), Error> {
-        // Each old key still unseen at End needs a removal too.
-        if revision < self.minimum_revision
-            || revision - self.minimum_revision < self.unseen.len() as u64
-        {
+        // Each old key still unseen at End needs a removal. A suffix
+        // with no known or subsequently observed member also needed
+        // both an insertion and a removal before this cut.
+        let suffix = self
+            .load
+            .as_ref()
+            .is_some_and(|load| load.suffix_after.is_some());
+        let missing = self.unseen.len() as u64 + if suffix { 2 } else { 0 };
+        if revision < self.minimum_revision || revision - self.minimum_revision < missing {
             return Err(Error::Unexpected("image end"));
         }
         Ok(())
@@ -516,6 +525,14 @@ impl Reader {
         let key: Rc<[u8]> = key.into();
         let cost = match (&mut self.load, value) {
             (Some(load), Some(value)) => {
+                if load.suffix_after.as_ref().is_some_and(|prior| key > *prior) {
+                    load.suffix_after = None;
+                }
+                // No corrections can precede the first walk entry. If
+                // it is not final, there must be another key above it.
+                if load.pieces == 0 && end.is_none() && self.unseen.is_empty() {
+                    load.suffix_after.get_or_insert_with(|| key.clone());
+                }
                 load.capacity
                     .put(key.clone(), old.as_deref(), value, self.settings.keys)
             }

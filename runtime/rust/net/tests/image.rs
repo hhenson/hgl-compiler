@@ -356,7 +356,7 @@ fn limits_apply_before_allocation_and_removals_make_space() {
 }
 
 // #3533.1–2. Each poll is a possible pause. Compare against an independent
-// three-slot book at the revision named by End and after quiescence.
+// three-slot book at End and at each subsequent live revision.
 fn history(order: &[u8]) -> Vec<Vec<u8>> {
     let (mut source, mut reader) = pair(Settings::default());
     let mut model = [Some(10), None, Some(30)];
@@ -373,7 +373,10 @@ fn history(order: &[u8]) -> Vec<Vec<u8>> {
         if let Event::End(last) = event {
             assert!(!reader.initialising());
             assert!(last.is_some() || reader.value().is_empty());
-            let revision = reader.end_revision().unwrap() as usize;
+            assert_eq!(reader.end_revision(), reader.revision());
+        }
+        if let Some(revision) = reader.revision() {
+            let revision = revision as usize;
             check(&reader, &entries(&states[revision - 2]));
         }
         true
@@ -425,11 +428,23 @@ fn entries(model: &[Option<u8>]) -> Vec<(u8, u8)> {
         .collect()
 }
 
+// Only a numbered delta with zero edits can consume a new record silently.
+fn replay_next(reader: &mut Reader, bytes: &[u8]) {
+    let event = reader.receive(NOW, bytes).unwrap();
+    if bytes[16] == 13 && bytes[33..37] == [0; 4] {
+        assert_eq!(event, None);
+        let target = u64::from_be_bytes(bytes[25..33].try_into().unwrap());
+        assert_eq!(reader.revision(), Some(target));
+    } else {
+        assert!(event.is_some());
+    }
+}
+
 fn replay(records: &[Vec<u8>]) -> Reader {
     let mut reader = Reader::new(Settings::default());
     reader.connect(NOW, 1).unwrap();
     for bytes in records {
-        assert!(reader.receive(NOW, bytes).unwrap().is_some());
+        replay_next(&mut reader, bytes);
     }
     reader
 }
@@ -451,11 +466,12 @@ fn faults(records: &[Vec<u8>]) {
         let mut repeated = replay(&records[..=i]);
         assert_eq!(repeated.receive(NOW, record), Ok(None));
         for bytes in &records[i + 1..] {
-            assert!(repeated.receive(NOW, bytes).unwrap().is_some());
+            replay_next(&mut repeated, bytes);
         }
         assert_eq!(repeated.receive(NOW, record), Ok(None));
         assert_eq!(repeated.value(), expected.value());
         assert_eq!(repeated.end_revision(), expected.end_revision());
+        assert_eq!(repeated.revision(), expected.revision());
         assert_eq!(repeated.stale(), expected.stale());
         assert_eq!(repeated.initialising(), expected.initialising());
 
@@ -1869,7 +1885,7 @@ fn relay_writes_the_offered_turn_before_the_freshness_boundary() {
 // A both return at their old values after the interruption.
 #[test]
 fn a_reset_preserves_absence_before_the_first_walked_key() {
-    for revision in [6_u64, 2] {
+    for revision in [6_u64, 2, 3, 4, 5] {
         let (mut source, mut reader) = pair(Settings {
             keys: 2,
             ..Settings::default()
@@ -1921,22 +1937,20 @@ fn a_stalled_live_book_never_exposes_a_mixed_revision() {
 // #3533, hgl_std#134 §7. Only a whole record advances the idle deadline.
 #[test]
 fn admission_refuses_a_piece_that_cannot_beat_idle() {
-    let settings = Settings {
-        entry_bytes: 768 << 10,
-        bytes_per_second: 128 << 10,
-        ..Settings::default()
-    };
-    let mut source = Publisher::new(settings);
-    source
-        .change(NOW, b"k", Some(&vec![1; (768 << 10) - 1]))
-        .unwrap();
-    assert!(source.subscribe(NOW, 1).is_err());
+    for (entry_bytes, rate, size) in [(8192, 1024, 6144), (768 << 10, 128 << 10, 768 << 10)] {
+        let settings = Settings {
+            entry_bytes,
+            bytes_per_second: rate,
+            ..Settings::default()
+        };
+        let mut source = Publisher::new(settings);
+        source.change(NOW, b"k", Some(&vec![1; size - 1])).unwrap();
+        assert!(source.subscribe(NOW, 1).is_err());
+    }
 }
 
-// #3533/189495. The grant takes 80 to 81. A new key at 82 overflows.
-// Rewriting A at 83 cannot cross that cut, even though A alone fits.
-#[test]
-fn overflow_at_82_keeps_the_whole_offer_at_81() {
+// #3533/189495. Both overflow schedules start with a grant for 80 to 81.
+fn offer_at_81() -> (Publisher, Reader, hgl_net::image::Offer) {
     let (mut source, mut reader) = pair(Settings {
         offer_spare: 1,
         ..Settings::default()
@@ -1949,6 +1963,13 @@ fn overflow_at_82_keeps_the_whole_offer_at_81() {
     set(&mut source, 1, 1);
     let offer = source.offer(1).unwrap().unwrap();
     assert_eq!((offer.encoded, offer.decoded), (49, 3));
+    (source, reader, offer)
+}
+
+// A new key at 82 overflows. Rewriting A at 83 cannot cross that cut.
+#[test]
+fn overflow_at_82_keeps_the_whole_offer_at_81() {
+    let (mut source, mut reader, offer) = offer_at_81();
     set(&mut source, 2, 1);
     set(&mut source, 1, 2);
     assert_eq!(source.offer(1), Ok(Some(offer)));
@@ -2139,4 +2160,108 @@ fn a_piece_just_under_idle_succeeds_and_later_growth_seals_first() {
     let live = source.poll(1).unwrap().unwrap();
     assert_eq!(reader.receive(at(11), &live), Ok(Some(put(b'k'))));
     assert_eq!(reader.value()[b"k".as_slice()].len(), exact.len());
+}
+
+// #3533.1 and comment 189495. A grant emptied by compaction still
+// bridges the preceding change and the next change in the same stream.
+#[test]
+fn numbered_empty_delta_cut_lost_repeated_or_late() {
+    let (mut source, _) = pair(Settings::default());
+    let mut records = Vec::new();
+    while let Some(record) = source.poll(1).unwrap() {
+        records.push(record);
+    }
+    set(&mut source, 1, 10);
+    records.push(source.poll(1).unwrap().unwrap());
+    set(&mut source, 2, 20);
+    let offer = source.offer(1).unwrap().unwrap();
+    remove(&mut source, 2);
+    let empty = source.poll(1).unwrap().unwrap();
+    assert!(empty.len() <= offer.encoded as usize);
+    let mut reader = replay(&records);
+    assert_eq!(reader.revision(), Some(1));
+    assert_eq!(reader.receive(NOW, &empty), Ok(None));
+    assert_eq!(reader.revision(), Some(3));
+    check(&reader, &[(1, 10)]);
+    set(&mut source, 1, 11);
+    let next = source.poll(1).unwrap().unwrap();
+    let mut lost = replay(&records);
+    assert_eq!(
+        lost.receive(NOW, &next),
+        Err(Error::Unexpected("image gap"))
+    );
+    check(&lost, &[(1, 10)]);
+    records.extend([empty, next]);
+    faults(&records);
+    let complete = replay(&records);
+    assert_eq!(complete.revision(), Some(4));
+    check(&complete, &[(1, 11)]);
+}
+
+// #3533.2. A later visit to C accounts for the suffix implied by B.
+// The interruption itself does not cost a revision.
+#[test]
+fn a_returning_suffix_is_counted_only_once() {
+    let (mut source, mut reader) = pair(Settings {
+        keys: 2,
+        ..Settings::default()
+    });
+    set(&mut source, 1, 1);
+    set(&mut source, 2, 2);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    remove(&mut source, 1);
+    set(&mut source, 3, 3);
+    for _ in 0..2 {
+        source.reload(NOW);
+        assert_eq!(step(&mut source, &mut reader), Event::Begin);
+        assert_eq!(step(&mut source, &mut reader), put(2));
+    }
+    assert_eq!(step(&mut source, &mut reader), final_put(3));
+    assert_eq!(reader.revision(), Some(4));
+    check(&reader, &[(2, 2), (3, 3)]);
+}
+
+// #3533/189495. A growing value closes the offer even when its
+// successor shrinks to the original size before the first grant.
+#[test]
+fn shrink_at_83_cannot_reopen_an_offer_closed_at_81() {
+    let (mut source, mut reader, offer) = offer_at_81();
+    source.change(NOW, &[1], Some(b"big")).unwrap();
+    set(&mut source, 1, 3);
+    assert_eq!(source.offer(1), Ok(Some(offer)));
+    for (revision, value) in [(81, 1), (83, 3)] {
+        assert_eq!(step(&mut source, &mut reader), put(1));
+        assert_eq!(reader.revision(), Some(revision));
+        check(&reader, &[(1, value)]);
+    }
+    assert_eq!(source.poll(1), Ok(None));
+}
+
+// #3533/189495. Cancelling an addition frees its header. The remaining
+// edit would fit the encoded limit (52 of 60) but needs six raw bytes.
+#[test]
+fn decoded_overflow_alone_closes_a_whole_cycle() {
+    let (mut source, mut reader) = pair(Settings {
+        offer_spare: 1,
+        ..Settings::default()
+    });
+    set(&mut source, 1, 0);
+    drain(|| source.poll(1).unwrap(), &mut reader);
+    set(&mut source, 1, 1);
+    set(&mut source, 2, 2);
+    let offer = source.offer(1).unwrap().unwrap();
+    assert_eq!((offer.encoded, offer.decoded), (60, 5));
+    source
+        .cycle(
+            NOW,
+            [(&[2][..], None), (&[1][..], Some(b"large".as_slice()))],
+        )
+        .unwrap();
+    assert_eq!(step(&mut source, &mut reader), delta(&[put(1), put(2)]));
+    assert_eq!(reader.revision(), Some(3));
+    check(&reader, &[(1, 1), (2, 2)]);
+    assert_eq!(step(&mut source, &mut reader), delta(&[put(1), removed(2)]));
+    assert_eq!(reader.revision(), Some(5));
+    assert_eq!(reader.value().len(), 1);
+    assert_eq!(&*reader.value()[&[1][..]], b"large");
 }

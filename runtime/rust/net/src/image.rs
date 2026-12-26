@@ -49,7 +49,9 @@
 //! the reader will accept at the next End. Across Begin, keep only private
 //! evidence of previously observed entries. Each changed or missing key
 //! costs a revision. A forward visit proves any skipped earlier key absent,
-//! including across resets. An unchanged reload may repeat the same revision.
+//! including across resets. The first nonfinal Put also proves a larger
+//! key existed. If no known or later key accounts for that suffix, count
+//! its insertion and removal. An unchanged reload may repeat a revision.
 //! At each Put only `keys - 1` other keys could have remained present.
 //! Across resets count forced removals for returning keys and forced
 //! reinsertions for unchanged returns. A changed return already costs
