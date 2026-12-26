@@ -11,6 +11,9 @@
 //! above a missing owner's number. During collection we reconcile verified
 //! reports first and hold fresh claims and watch snapshots. A partitioned
 //! owner can still serve old callers until they learn of a higher grant.
+//! A watch that sees only an older report returns [`Notice::Stale`] until
+//! the directory catches up. The engine owns authentication, durable epoch
+//! reservation, prior-grant verification and transport of direct checks.
 //! Use [`Fence`] at receivers. This alone cannot serialise external effects.
 //!
 //! The liveness check goes directly to the advertised serving graph, including
@@ -62,10 +65,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             names: 256,
-            peers: 64,
+            peers: 32,
             window: 512,
             text: 512,
-            collect: Duration::from_secs(5),
+            collect: Duration::from_secs(20),
             spread: Duration::from_secs(2),
             heartbeat: Duration::from_secs(2),
             dead: Duration::from_millis(6250),

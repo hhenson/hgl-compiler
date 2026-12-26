@@ -17,6 +17,8 @@ pub enum Notice {
     Retired(String, Owner),
     /// Initial lookup, refreshed snapshot or change of owner.
     Current(String, Option<Owner>),
+    /// Only an older grant has reported since restart. Keep watching.
+    Stale(String),
 }
 
 #[derive(Debug)]
@@ -166,6 +168,10 @@ impl Client {
             return Ok(None);
         };
         let notice = match message {
+            Message::Cancelled(_) => {
+                self.active(peer)?.commit();
+                return Ok(None);
+            }
             Message::Decision(name, owner) => {
                 let interest = self
                     .names
@@ -189,8 +195,18 @@ impl Client {
                         return Err(Error::Unexpected("retirement"));
                     }
                     let serving = r.grant.is_some();
+                    if !interest.fence.accept(owner.process, owner.grant) {
+                        if serving {
+                            return Err(Error::Unexpected("obsolete retirement"));
+                        }
+                        interest.registration = None;
+                        self.active(peer)?.commit();
+                        return Ok(Some(Notice::Stale(name)));
+                    }
                     interest.registration = None;
-                    interest.fence.accept(owner.process, owner.grant);
+                    if interest.watch {
+                        interest.known = Some(owner.clone());
+                    }
                     if serving {
                         Notice::Retired(name, owner)
                     } else {
@@ -208,11 +224,12 @@ impl Client {
                     && !interest.fence.accept(o.process, o.grant)
                 {
                     // A recovering directory may not yet have heard our last owner.
-                    self.active(peer)?.commit();
-                    return Ok(None);
+                    interest.known = None;
+                    Notice::Stale(name)
+                } else {
+                    interest.known.clone_from(&owner);
+                    Notice::Current(name, owner)
                 }
-                interest.known.clone_from(&owner);
-                Notice::Current(name, owner)
             }
             _ => return Err(Error::Unexpected("locator reply")),
         };

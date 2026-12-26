@@ -1,6 +1,6 @@
 //! The directory, its recovery interval and one contest at a time per name.
 use super::messages::{Check, Message, Session};
-use super::{Error, Grant, Owner, Peer, ProcessId, Settings, Time, Traffic, full};
+use super::{Error, Grant, Owner, Peer, ProcessId, SessionId, Settings, Time, Traffic, full};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The locator's next action.
@@ -29,6 +29,9 @@ struct Contest {
 #[derive(Clone, Debug, Default)]
 struct Record {
     owner: Option<Owner>,
+    // A returning owner learns of retirement from its report. Sending an
+    // unsolicited decision before that report would retire it twice.
+    reported_on: Option<SessionId>,
     waiting: VecDeque<(ProcessId, String)>,
     contest: Option<Contest>,
 }
@@ -151,6 +154,8 @@ impl Locator {
                     };
                     if current.as_ref() == Some(&report) {
                         // A renewal never answers an outstanding challenge.
+                        self.names.entry(name.clone()).or_default().reported_on =
+                            Some(peer.session);
                     } else if current.as_ref().is_some_and(|o| o.grant > grant) {
                         self.decision(process, &name);
                     } else if grant.0 >> 32 >= u64::from(self.epoch)
@@ -162,6 +167,7 @@ impl Locator {
                         self.install(&name, report);
                     }
                 } else if current.is_some_and(|o| o.process == process) {
+                    self.names.entry(name.clone()).or_default().reported_on = Some(peer.session);
                     self.decision(process, &name);
                 } else {
                     let record = self.names.entry(name.clone()).or_default();
@@ -192,8 +198,16 @@ impl Locator {
         let record = self.names.entry(name.to_owned()).or_default();
         record.contest = None;
         record.waiting.retain(|(p, _)| *p != owner.process);
-        if let Some(old) = record.owner.replace(owner.clone()) {
-            self.decision(old.process, name);
+        let previous = record.reported_on;
+        record.reported_on = self
+            .connections
+            .get(&owner.process)
+            .map(|c| c.session.peer.session);
+        if let Some(old) = record.owner.replace(owner.clone())
+            && let Some(c) = self.connections.get_mut(&old.process)
+            && Some(c.session.peer.session) == previous
+        {
+            c.session.retire(name, &old, &owner);
         }
         if self.collecting.is_none() {
             for c in self

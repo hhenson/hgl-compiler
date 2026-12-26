@@ -9,6 +9,7 @@ pub(super) enum Message {
     Watch(String),
     Decision(String, Owner),
     Current(String, Option<Owner>),
+    Cancelled(String),
 }
 
 fn text(r: &mut Reader<'_>, s: Settings) -> Result<String, Error> {
@@ -38,6 +39,7 @@ impl Message {
             Self::Decision(n, _) => (4, n),
             Self::Current(n, Some(_)) => (5, n),
             Self::Current(n, None) => (6, n),
+            Self::Cancelled(n) => (9, n),
         };
         w.u8(tag);
         w.bytes(name.as_bytes());
@@ -67,6 +69,7 @@ impl Message {
             4 => Self::Decision(name, owner(r, s)?),
             5 => Self::Current(name, Some(owner(r, s)?)),
             6 => Self::Current(name, None),
+            9 => Self::Cancelled(name),
             _ => return Err(Error::Malformed("locator message")),
         })
     }
@@ -166,6 +169,19 @@ impl Session {
         self.queue.len() < self.settings.window && !self.closing
     }
 
+    // If the grant reply was lost, fill its slot without activating the
+    // retired owner. If just its ack was lost, the receiver already skipped
+    // past this slot. Either way the new decision must follow in order.
+    pub fn retire(&mut self, name: &str, old: &Owner, next: &Owner) {
+        for pending in &mut self.queue {
+            if matches!(&pending.message,Message::Decision(n,o) if n == name && o == old) {
+                pending.message = Message::Cancelled(name.to_owned());
+                pending.retry = pending.retry.map(|_| Time::default());
+            }
+        }
+        self.send(Message::Decision(name.to_owned(), next.clone()));
+    }
+
     pub fn send(&mut self, message: Message) {
         let Some(seq) = self.sent.checked_add(1).filter(|_| self.room()) else {
             self.closing = true;
@@ -190,23 +206,24 @@ impl Session {
         if self.expired(now) {
             return Some(Traffic::Close(self.peer));
         }
+        let next = self
+            .queue
+            .iter_mut()
+            .find(|p| p.retry.is_none_or(|due| now >= due));
+        if next.is_none() && !self.ack && now < self.beat {
+            return None;
+        }
         let mut w = Writer::new();
         w.u128(self.peer.process.0);
         w.u64(self.peer.session.0);
         w.u64(self.received);
-        if let Some(p) = self
-            .queue
-            .iter_mut()
-            .find(|p| p.retry.is_none_or(|due| now >= due))
-        {
+        if let Some(p) = next {
             w.u64(p.seq);
             p.message.write(&mut w);
             p.retry = Some(now.after(self.settings.retry));
-        } else if self.ack || now >= self.beat {
+        } else {
             w.u64(0);
             w.u8(u8::from(self.ack));
-        } else {
-            return None;
         }
         self.ack = false;
         self.beat = now.after(self.settings.heartbeat);
