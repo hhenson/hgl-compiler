@@ -883,20 +883,123 @@ fn late_graph_uncalled_callback() {
             &NONE,
         ),
     ] {
-        let checked = late(&format!(
-            "{extra}{declaration}\n\
+        check_uncalled(extra, declaration, chosen, call, expected);
+    }
+}
+
+/// GEN-7a D1: check the declaration without instantiating the wrapper.
+fn check_uncalled(extra: &str, declaration: &str, chosen: &str, call: &str, expected: &[&str]) {
+    let checked = late(&format!(
+        "{extra}{declaration}\n\
              fn wrapper<T>(const input: T) -> i64 {{\n\
                  let chosen = if predicate(input) {{ {chosen} }}\n\
                  {call}\n\
              }}\n"
-        ));
-        assert_eq!(
-            checked.summary(),
-            expected,
-            "{extra} {call}: {}",
-            checked.report
-        );
+    ));
+    assert_eq!(
+        checked.summary(),
+        expected,
+        "{extra} {call}: {}",
+        checked.report
+    );
+}
+
+/// FN-17b/d, GEN-7a D1: every fixed position constrains the callback,
+/// including partial tuples and the required entries of a value pack.
+#[test]
+fn late_graph_uncalled_callback_constraints() {
+    let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    let two = "const fn ap<P>(f: const fn(P, i64) -> i64, x: P) -> i64 => f(x, 1)";
+    let pair = "const fn gid<U>(a: U, b: U) -> i64 => 1\n";
+    let member =
+        "native const fn gid<const K: i64 = 0, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n";
+    let tag = "const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1";
+    let bare = "return ap(gid, chosen)";
+    let tuple = "const fn ap<P>(f: const fn(P) -> tuple<i64>, x: P) -> i64 => 1";
+    for (extra, declaration, call, expected) in [
+        // GEN-10c: the fixed result alone supplies the pack's width.
+        (
+            "const fn gid<...Ts{2}>(x: tuple<...Ts>) -> tuple<...Ts> => x\n",
+            tuple,
+            bare,
+            &["m.hgl:9:11 type/pack.cardinality GEN-10"][..],
+        ),
+        (
+            "const fn gid<...Ts{1}>(x: tuple<...Ts>) -> tuple<...Ts> => x\n",
+            tuple,
+            bare,
+            &NONE,
+        ),
+        (
+            "const fn gid<U>(x: U, rest: ...str{1}) -> U => x\n",
+            two,
+            bare,
+            &mismatch,
+        ),
+        (
+            "const fn gid<U>(x: U, rest: ...str) -> U => x\n",
+            two,
+            bare,
+            &mismatch,
+        ),
+        (
+            "const fn gid<U>(x: U, y: i64) -> U => x\n",
+            two,
+            bare,
+            &NONE,
+        ),
+        (
+            pair,
+            "const fn ap<P>(f: const fn(tuple<P, i64>, tuple<P, str>) -> i64, x: P) -> i64 => 1",
+            bare,
+            &mismatch,
+        ),
+        (
+            pair,
+            "const fn ap<P>(f: const fn(tuple<P, i64>, tuple<P, i64>) -> i64, x: P) -> i64 => 1",
+            bare,
+            &NONE,
+        ),
+        (
+            "const fn gid<U>(a: list<U>, b: U) -> i64 => 1\n",
+            "const fn ap<P>(f: const fn(list<tuple<P, i64>>, tuple<P, str>) -> i64, x: P) -> i64 => 1",
+            bare,
+            &mismatch,
+        ),
+        // GEN-17b, GEN-8: a written key selects from the captured tag.
+        (
+            member,
+            tag,
+            "return ap(gid<1>, chosen)",
+            &["m.hgl:9:11 type/pack.name GEN-17"],
+        ),
+        (member, tag, "return ap(gid<0>, chosen)", &NONE),
+        // GEN-2d: a usable default supplies its value. A cycle cannot.
+        (
+            "native const fn gid<const K: i64 = J, const J: i64 = 0, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n",
+            tag,
+            bare,
+            &NONE,
+        ),
+        (member, tag, bare, &NONE),
+        (
+            "const fn gid<const N: i64 = N, U>(x: U) -> U => x\n",
+            "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)",
+            bare,
+            &["m.hgl:9:11 type/generic.unresolved FN-17"],
+        ),
+    ] {
+        check_uncalled(extra, declaration, "1", call, expected);
     }
+    // GEN-2d, GEN-17b: an input size can still override the default
+    // key even after the tag has supplied the whole pack.
+    check_uncalled(
+        "native const fn gid<const K: i64 = 0, ...Ts>(x: list<i64, K>, tag: tuple<...Ts>) -> Ts[K]\n",
+        "const fn ap<P>(f: const fn(P, tuple<str, i64>) -> i64, x: P) -> i64 => 1",
+        "[1]",
+        bare,
+        &NONE,
+    );
 }
 
 /// GEN-2, GEN-10, FN-17d: a settled tuple pack supplies the operator's

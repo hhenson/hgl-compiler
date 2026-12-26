@@ -1700,6 +1700,12 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
             agree(left, right)
         }
     };
+    let fits_input = |input: &FunctionParameter, parameter: &FunctionParameter| {
+        fits(input.ty(), parameter.ty())
+            || !expected.value
+                && actual.value
+                && lifted_input(input.ty()).is_some_and(|read| fits(&read, parameter.ty()))
+    };
     // FN-17b, GEN-10c: the two signatures must admit a common
     // input count, including mandatory entries in either suffix.
     let fixed = || {
@@ -1710,11 +1716,28 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
     let count = fixed().count();
     let arity = if possible && count < actual.ordinary_parameters().count() {
         let (mut min, mut max) = (count as u64, count as u64);
-        for input in actual.ordinary_parameters().skip(count) {
+        let mut suffix = actual.ordinary_parameters().skip(count).peekable();
+        let mut slots = expected.ordinary_parameters().skip(count);
+        while let Some(input) = suffix.next() {
             let (lower, upper) = input
                 .declared()
                 .filter(|p| p.pack.is_some())
                 .map_or((1, Some(1)), |p| p.pack_bounds);
+            // FN-17b: compare each mandatory slot at a fixed position.
+            // The last pack must also cover any remaining fixed inputs.
+            let required = if suffix.peek().is_none() {
+                expected.parameters.len()
+            } else {
+                lower as usize
+            };
+            if min == max
+                && slots
+                    .by_ref()
+                    .take(required)
+                    .any(|slot| !fits_input(slot, input))
+            {
+                return false;
+            }
             min = min.saturating_add(lower);
             max = max.saturating_add(upper.unwrap_or(u64::MAX));
         }
@@ -1739,11 +1762,7 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
                     && input
                         .name()
                         .is_none_or(|name| Some(name) == parameter.name())
-                    && (fits(input.ty(), parameter.ty())
-                        || !expected.value
-                            && actual.value
-                            && lifted_input(input.ty())
-                                .is_some_and(|read| fits(&read, parameter.ty())))
+                    && fits_input(input, parameter)
             })
         && match (&expected.result, &actual.result) {
             (Some(expected), Some(actual)) => fits(expected, actual),

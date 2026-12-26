@@ -3358,6 +3358,78 @@ impl<'a> Typer<'a> {
         Some((module, index))
     }
 
+    /// GEN-10c: check both the written pack and the widths captured
+    /// from tuples, even when no value pack consumes them. A written
+    /// binding wins for the final comparison of the two signatures (GEN-8).
+    pub(super) fn reference_packs(
+        &mut self,
+        at: Location,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+        written: Option<&hir::TypePackArgument>,
+    ) -> Option<Vec<hir::TypePackArgument>> {
+        let captured = tuple_pack_bindings(generics, found, &self.env.signature.generics);
+        let mut packs: Vec<hir::TypePackArgument> = Vec::new();
+        for pack in written.cloned().into_iter().chain(captured) {
+            if !self.check_tuple_pack(at, &generics[pack.parameter], &pack) {
+                return None;
+            }
+            if !packs.iter().any(|p| p.parameter == pack.parameter) {
+                packs.push(pack);
+            }
+        }
+        Some(packs)
+    }
+
+    /// GEN-2d, FN-17d: apply defaults together after inference. A
+    /// list size may still come from a late argument. A member lookup
+    /// consumes its key without supplying a binding for it.
+    fn callback_defaults(
+        &self,
+        declared: &Declaration,
+        generics: &[GenericParameter],
+        equations: &[(&Type, &Type)],
+        packs: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+    ) -> HashSet<Location> {
+        let mut late = HashSet::new();
+        let mut defaults = vec![None; generics.len()];
+        for (index, generic) in generics.iter().enumerate() {
+            if found[index].is_some() {
+                continue;
+            }
+            let at = generic.at;
+            if equations.iter().any(|(pattern, actual)| {
+                !whole(actual)
+                    && pattern.any_part_within(
+                        &|part| matches!(part, Type::Parameter {at: named, ..} if *named == at),
+                        &|constant| constant.value.names_one_of(&[at]),
+                        &|part| !matches!(part, Type::PackMember { .. }),
+                    )
+            }) {
+                late.insert(at);
+            } else {
+                defaults[index] = self.default_constant(declared, generic);
+            }
+        }
+        self.settle_omitted(declared, generics, packs, (&defaults, &late), found);
+        // A default that reads a late argument also waits for it. A
+        // cycle with no such source supplies no value (GEN-2d.3).
+        loop {
+            let before = late.len();
+            for (generic, default) in generics.iter().zip(&defaults) {
+                if let Some(default) = default
+                    && late.iter().any(|at| default.value.names_one_of(&[*at]))
+                {
+                    late.insert(generic.at);
+                }
+            }
+            if late.len() == before {
+                return late;
+            }
+        }
+    }
+
     /// FN-17b, FN-17d.5: the template can supply missing generic
     /// arguments, including those after a written operator prefix.
     /// Check the fixed parts of its signature now (GEN-7a D1).
@@ -3399,12 +3471,22 @@ impl<'a> Typer<'a> {
         let equations = reference_equations(signature, template);
         let mut found = bindings.explicit.fixed;
         let generics = &signature.generics;
-        infer_equations(&equations, generics, &mut found);
-        let mut packs = tuple_pack_bindings(generics, &mut found, &self.env.signature.generics);
-        if let Some(written) = bindings.explicit.pack {
-            packs.retain(|pack| pack.parameter != written.parameter);
-            packs.push(written);
-        }
+        let conflict = !infer_callback_parts(&equations, generics, &mut found);
+        let Some(packs) = self.reference_packs(
+            node.at(),
+            generics,
+            &mut found,
+            bindings.explicit.pack.as_ref(),
+        ) else {
+            return true;
+        };
+        let late = self.callback_defaults(
+            &unit.declarations[declaration],
+            generics,
+            &equations,
+            &packs,
+            &mut found,
+        );
         let open: Vec<_> = generics
             .iter()
             .enumerate()
@@ -3421,14 +3503,12 @@ impl<'a> Typer<'a> {
             .role()
             .map_or(template.value, |role| role == Role::Value);
         let mut actual = super::fit::function_type(signature, value);
-        // FN-17d.3-4: no later argument can supply a parameter
-        // absent from the signature and without a default.
         let unsupplied = generics.iter().enumerate().any(|(index, generic)| {
             found[index].is_none()
+                && !late.contains(&generic.at)
                 && !packs.iter().any(|p| p.parameter == index)
-                && !actual.types().any(|ty| mentions(ty, &[generic.at]))
-                && generic_default(self.env.program, &unit.declarations[declaration], generic)
-                    .is_none()
+                && (matches!(generic.kind, GenericKind::Value(_))
+                    || !actual.types().any(|ty| mentions(ty, &[generic.at])))
         });
         for input in &mut actual.parameters {
             if let FunctionParameter::Declared(parameter) = input
@@ -3443,12 +3523,18 @@ impl<'a> Typer<'a> {
             }
         }
         let types = PackTypes::new(generics, &packs);
-        let Type::Function(actual) =
-            types.project_template(&Type::Function(Box::new(actual)), &map, &open)
-        else {
+        let (projected, faults) =
+            types.project_template(&Type::Function(Box::new(actual)), &map, &open);
+        if !faults.is_empty() {
+            for fault in faults {
+                self.pack_member_fault(node.at(), &fault);
+            }
+            return true;
+        }
+        let Type::Function(actual) = projected else {
             return true;
         };
-        if !super::fit::possible_template(template, &actual) {
+        if conflict || !super::fit::possible_template(template, &actual) {
             self.template_mismatch(node.at(), template, &actual);
         } else if unsupplied {
             self.unresolved_reference(&node, &name);
@@ -4105,6 +4191,28 @@ pub(super) fn reference_equations<'t>(
         .zip(&template.result)
         .chain(ordinary.zip(template.ordinary_parameters().map(FunctionParameter::ty)))
         .collect()
+}
+
+/// FN-17b/d: compare the known parts of every occurrence of the
+/// same parameter, without committing a partial type as its binding.
+fn infer_callback_parts(
+    equations: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) -> bool {
+    let mut parts: Vec<(Location, Type)> = Vec::new();
+    let mut conflict = false;
+    let mut compare = |at, ty: &Type| {
+        conflict |= parts.iter().any(|(other, known)| {
+            *other == at && crate::declared::same_type(known, ty) == Some(false)
+        });
+        parts.push((at, ty.clone()));
+    };
+    for (pattern, expected) in equations {
+        super::unification::infer_with_parts(pattern, expected, generics, found, &mut compare);
+    }
+    settle_tuple_inputs(equations, generics, found);
+    !conflict
 }
 
 /// Learn from every equation in order, then again from those that still

@@ -937,36 +937,12 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() != reported {
             return None;
         }
-        // GEN-10c: the bounds hold of the types written, whether or not a
-        // value pack takes them.
-        if let Some(pack) = &bindings.explicit.pack
-            && !self.check_tuple_pack(node.at(), &signature.generics[pack.parameter], pack)
-        {
-            return None;
-        }
-        let mut type_packs: Vec<_> = bindings.explicit.pack.iter().cloned().collect();
-        for captured in super::inference::tuple_pack_bindings(
+        let mut type_packs = self.reference_packs(
+            node.at(),
             &signature.generics,
             &mut found,
-            &self.env.signature.generics,
-        ) {
-            if !self.check_tuple_pack(
-                node.at(),
-                &signature.generics[captured.parameter],
-                &captured,
-            ) {
-                return None;
-            }
-            // GEN-8: an explicit pack decides the referenced function's
-            // type. Keep it through declared_target so the final FN-17
-            // template check reports both complete function types.
-            if !type_packs
-                .iter()
-                .any(|written| written.parameter == captured.parameter)
-            {
-                type_packs.push(captured);
-            }
-        }
+            bindings.explicit.pack.as_ref(),
+        )?;
         if template.named_pack.is_some() {
             // FN-8, GEN-8: the callback's own supplied entries determine
             // its type packs. A named pack with none supplied is empty.

@@ -168,7 +168,7 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, unresolved, unresolved)
+        self.project_in(ty, map, unresolved, false)
     }
 
     /// GEN-10, GEN-17b, FN-17b: an open pack leaves its members
@@ -179,8 +179,8 @@ impl<'p> PackTypes<'p> {
         ty: &Type,
         map: &[(Location, &GenericArgument)],
         open: &[Location],
-    ) -> Type {
-        self.project_in(ty, map, open, &[]).0
+    ) -> (Type, Vec<MemberFault>) {
+        self.project_in(ty, map, open, true)
     }
 
     /// [`PackTypes::project_known`]. A pack expands in a struct
@@ -189,12 +189,12 @@ impl<'p> PackTypes<'p> {
         &self,
         ty: &Type,
         map: &[(Location, &GenericArgument)],
-        open_members: &[Location],
-        open_sequences: &[Location],
+        unresolved: &[Location],
+        template: bool,
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant, by_position: bool| {
-            if open_members.contains(&at) {
+            if unresolved.contains(&at) {
                 return Some(Type::Unknown);
             }
             let (index, (_, pack)) = self
@@ -234,7 +234,11 @@ impl<'p> PackTypes<'p> {
                 | ConstantValue::Field(..)
                 | ConstantValue::Entry(..)
                 | ConstantValue::Unary(..)
-                | ConstantValue::Binary(..) => return None,
+                | ConstantValue::Binary(..) => {
+                    // FN-17d: the template may still supply a size used
+                    // as a key, even when the pack is already complete.
+                    return template.then_some(Type::Unknown);
+                }
                 _ => MemberFault::KeyKind { key: key.clone() },
             };
             faults.borrow_mut().push(fault_here);
@@ -242,7 +246,7 @@ impl<'p> PackTypes<'p> {
         };
         let untold_sequence = Cell::new(false);
         let sequence = |at| {
-            if open_sequences.contains(&at) {
+            if !template && unresolved.contains(&at) {
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }
