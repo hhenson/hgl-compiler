@@ -109,11 +109,11 @@ debug_tree=$work/debug/$name
 debug=$debug_tree/libexec/hgraph-debug
 jobs=${HGL_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 mkdir -p -- "$bundle/bin" "$bundle/licenses" "$debug/licenses"
-native_cache=${HGL_RELEASE_NATIVE_CACHE:-}
-native_override=${CMAKE_TOOLCHAIN_FILE:-}
-if [[ -n $native_cache && $native_cache != /* ]]; then
-    native_cache=$root/$native_cache
+cache_root=${HGL_RELEASE_NATIVE_CACHE:-}
+if [[ -n $cache_root && $cache_root != /* ]]; then
+    cache_root=$root/$cache_root
 fi
+staged_dependencies=
 
 # A builder stages each source as an archive without .git, in a read-only
 # directory the corresponding HGL_RELEASE_SOURCE_* names (docs/releases.md).
@@ -168,21 +168,20 @@ staged_library_version() {
     return 0
 }
 
-# Checks that the staged tree STAGED of NAME holds the pinned version PINNED,
-# and copies it into $work/NAME, where the build takes it from. Nothing is
-# built in place: a builder's staged trees are read-only. The copy is made
-# owner-writable, so the trap that removes the work directory can.
+# Validate, fingerprint and build the same private copy. The builder can
+# replace the staging path (including a symlink) once the copy is made.
 stage_source() {
     local name=$1 pinned=$2 staged=$3 found upper
     upper=$(printf '%s\n' "$name" | tr '[:lower:]' '[:upper:]')
     [[ -n $staged ]] || return 0
     [[ -d $staged ]] || fail "HGL_RELEASE_SOURCE_$upper is not a directory: $staged"
-    found=$(staged_library_version "$staged" "$name")
-    [[ $found == "$pinned" ]] ||
-        fail "HGL_RELEASE_SOURCE_$upper holds $name ${found:-without its version files}: the release pins $name $pinned"
     mkdir -- "$work/$name"
     copy_staged_tree "$staged" "$work/$name"
-    native_override=1
+    found=$(staged_library_version "$work/$name" "$name")
+    [[ $found == "$pinned" ]] ||
+        fail "HGL_RELEASE_SOURCE_$upper holds $name ${found:-without its version files}: the release pins $name $pinned"
+    export "HGL_RELEASE_SOURCE_$upper=$work/$name"
+    staged_dependencies=1
     echo "Using the staged $name $pinned"
 }
 
@@ -197,12 +196,12 @@ if [[ -n ${HGL_RELEASE_SOURCE_HGRAPH:-} ]]; then
     hgraph_commit=${BASH_REMATCH[2]}
     require_hgraph_commit "$hgraph_expected_commit" "$hgraph_commit" "HGL_RELEASE_SOURCE_HGRAPH" ||
         fail "the staged hgraph is not the commit the release locks"
-    hgraph_tree=$(hgraph_source_tree "${HGL_RELEASE_SOURCE_HGRAPH}") ||
+    mkdir -- "$work/hgraph"
+    copy_staged_tree "${HGL_RELEASE_SOURCE_HGRAPH}" "$work/hgraph"
+    hgraph_tree=$(hgraph_source_tree "$work/hgraph") ||
         fail "the files of HGL_RELEASE_SOURCE_HGRAPH could not be read"
     [[ $hgraph_tree == "$hgraph_expected_tree" ]] ||
         fail "HGL_RELEASE_SOURCE_HGRAPH holds the files of tree $hgraph_tree, and hgraph $hgraph_tag's are $hgraph_expected_tree (HGRAPH_SOURCE_TREE)"
-    mkdir -- "$work/hgraph"
-    copy_staged_tree "${HGL_RELEASE_SOURCE_HGRAPH}" "$work/hgraph"
     echo "Using the staged hgraph $hgraph_tag ($hgraph_commit)"
 else
     hgraph_commit=
@@ -311,13 +310,19 @@ build_native() (
     compress_debug "$debug/hgraph-sdk/lib" "$debug/hgraph-deps/lib"
 )
 
-# A local cache directory can stay fixed across builds. Isolate overrides
-# by the same key that selects a native tree in the release workflow.
-# Once this directory holds keyed trees, keep using subdirectories even
-# after the override is removed. Publication renames a whole tree at once.
-if [[ -n $native_cache && ( -n $native_override || -d $native_cache/by-key ) ]]; then
-    native_key=$("${build_tool[@]}" native-key --target "$target")
-    native_cache=$native_cache/by-key/$native_key
+# A CMake toolchain can read arbitrary other files, including nested
+# includes. Its entry file alone cannot justify either a hit or a save.
+# A flat prebuilt tree is read-only. All new publications are siblings,
+# even if the first default and staged builds start with an empty root.
+native_cache=
+if [[ -n $cache_root && -z ${CMAKE_TOOLCHAIN_FILE:-} ]]; then
+    if [[ -z $staged_dependencies && -d $cache_root/libexec && -d $cache_root/debug/libexec ]]; then
+        native_cache=$cache_root
+    elif native_key=$("${build_tool[@]}" native-key --target "$target"); then
+        native_cache=$cache_root/by-key/$native_key
+    else
+        echo "Cannot fingerprint native inputs, building without the native cache" >&2
+    fi
 fi
 
 # The debugger's source tree comes from this checkout, even with cached libraries.
@@ -372,13 +377,13 @@ cp -- crates/hgl_doc/vendor/mermaid/LICENSE "$bundle/licenses/mermaid.txt"
 cp -- crates/hgl_doc/vendor/mermaid/THIRD-PARTY-NOTICES.txt "$bundle/licenses/mermaid-third-party.txt"
 "${build_tool[@]}" licenses --target "$target" "$bundle/licenses"
 audit=(--forbid "$root" --forbid "$work" --forbid "$HOME" --forbid "$cargo_target")
-if [[ -n $native_cache ]]; then
-    audit+=(--forbid "$native_cache")
+if [[ -n $cache_root ]]; then
+    audit+=(--forbid "$cache_root")
 fi
 "${build_tool[@]}" verify --target "$target" "$bundle" "${audit[@]}"
 "${build_tool[@]}" verify-debug --target "$target" "$debug_tree" --release "$bundle" \
     "${audit[@]}"
-if [[ -n $native_cache && ! -d $native_cache/libexec ]]; then
+if [[ -n $native_cache && $native_cache != "$cache_root" && ! -d $native_cache/libexec ]]; then
     "${build_tool[@]}" save-native "$bundle" "$native_cache" --debug "$debug_tree"
 fi
 

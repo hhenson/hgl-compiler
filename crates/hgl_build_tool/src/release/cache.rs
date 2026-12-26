@@ -134,29 +134,40 @@ fn toolchain_key(path: &Path) -> Result<String> {
     ))
 }
 
-// Hash relative names in sorted order, independent of staging location.
-// A copied link keeps its target name, and the build reads through it.
+// Hash the copy that packaging builds, including the modes inherited by
+// installed notices. Encode names as bytes since Unix paths need not be UTF-8.
 fn staged_key(root: &Path) -> Result<String> {
+    let root = root.canonicalize()?;
     if !root.is_dir() {
         return Err(format!("expected a staged source directory: {}", root.display()).into());
     }
-    let mut tree = BTreeMap::new();
-    for entry in WalkDir::new(root).follow_links(true).min_depth(1) {
+    let mut tree = Vec::new();
+    for entry in WalkDir::new(&root).min_depth(1).sort_by_file_name() {
         let entry = entry?;
         let path = entry.path();
-        let name = path.strip_prefix(root)?.to_owned();
-        let link = entry
-            .path_is_symlink()
-            .then(|| fs::read_link(path))
-            .transpose()?;
-        let contents = if entry.file_type().is_file() {
-            Some(sha256(fs::read(path)?))
-        } else if entry.file_type().is_dir() {
-            None
+        let name = path.strip_prefix(&root)?.as_os_str().as_encoded_bytes();
+        let permissions = entry.metadata()?.permissions();
+        #[cfg(unix)]
+        let mode = std::os::unix::fs::PermissionsExt::mode(&permissions);
+        #[cfg(not(unix))]
+        let mode = permissions.readonly();
+        let kind = entry.file_type();
+        let contents = if kind.is_file() {
+            sha256(fs::read(path)?)
+        } else if kind.is_symlink() {
+            // Internal targets have their own entries. If a link is dangling
+            // or escapes the snapshot, packaging can still build uncached.
+            let target = fs::read_link(path)?;
+            if target.is_absolute() || !path.canonicalize()?.starts_with(&root) {
+                return Err(format!("link outside staged source: {}", path.display()).into());
+            }
+            format!("link:{}", sha256(target.as_os_str().as_encoded_bytes()))
+        } else if kind.is_dir() {
+            String::new()
         } else {
             return Err(format!("cannot fingerprint special file {}", path.display()).into());
         };
-        tree.insert(name, (link, contents));
+        tree.push((name.to_vec(), mode, contents));
     }
     Ok(sha256(serde_json::to_vec(&tree)?))
 }
