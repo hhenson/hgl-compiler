@@ -627,3 +627,4 @@
                     options: None,
                   }
       return: list<i64, 0> = alias %1 @0:797..832
+=== nodes 0
