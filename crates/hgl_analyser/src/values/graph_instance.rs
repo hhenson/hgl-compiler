@@ -40,6 +40,10 @@ use crate::types::{Argument, Constant, Detail, Scalar, Signature, Type};
 pub(crate) struct GraphDestinations {
     sources: super::ReadSources,
     expressions: HashSet<Location>,
+    /// GEN-7/8: only reads already classified as projections need a
+    /// second check. An operator first classified in the instance
+    /// checks its arguments there, before any implicit success read.
+    projections: HashSet<Location>,
     captures: HashSet<Location>,
     unsettled_arguments: HashSet<Location>,
     index_bases: HashSet<Location>,
@@ -59,6 +63,7 @@ impl GraphDestinations {
     pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
         let mut expressions = HashSet::new();
         let mut replay_source = false;
+        let mut projections = HashSet::new();
         let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
         let mut index_bases = HashSet::new();
@@ -153,6 +158,19 @@ impl GraphDestinations {
                         .map(|value| value.at),
                 );
             }
+            // GEN-7/8: a projection can retain a written constraint
+            // even when its container already has a known shape.
+            if let ExprKind::DeferredMember { base, .. }
+            | ExprKind::Field { base, .. }
+            | ExprKind::ErrorPart { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Payload { result: base, .. } = &value.kind
+                && (!whole(&value.ty)
+                    || !whole(&base.ty)
+                    || super::attribute_reads::pending_tuple_entry(&value.kind))
+            {
+                projections.insert(value.at);
+            }
             replay_source |= match &value.kind {
                 ExprKind::DeferredBinary { configuration, .. }
                 | ExprKind::DeferredNegation { configuration, .. } => !configuration.is_empty(),
@@ -168,9 +186,16 @@ impl GraphDestinations {
                 _ => false,
             };
         });
+        replay_source |= !projections.is_empty()
+            && sources.records.as_ref().is_some_and(|records| {
+                records
+                    .keys()
+                    .any(|(_, role, at)| *role == super::Read::Generics && projections.contains(at))
+            });
         Self {
             sources,
             expressions,
+            projections,
             captures,
             unsettled_arguments,
             index_bases,
@@ -346,6 +371,12 @@ impl GraphDestinations {
         node: NodeMut<'_>,
         rejected: &HashSet<Location>,
     ) {
+        if let NodeMut::Expression(value) = &node
+            && self.projections.contains(&value.at)
+            && whole(&value.ty)
+        {
+            typer.check_settled_projection(value);
+        }
         let (value, expected, place, input) = match node {
             NodeMut::Statement(Stmt::Return {
                 value: Some(value), ..
@@ -808,7 +839,7 @@ impl GraphDestinations {
             typer.check_index_base(received, base.at);
         }
         if base_settled && received != &base.ty && index_collection(received) {
-            *base = typer.received(base.clone(), index_collection);
+            *base = typer.index_receiver(base.clone());
         }
         if base_kind_pending || category_pending {
             typer.check_element_read(base);

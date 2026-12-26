@@ -980,3 +980,162 @@ const fn through_parameter(schemas: const fn(i64) -> i64) -> i64 => schemas(2)
         checked.report
     );
 }
+
+/// GEN-19b/e, GEN-5f: a result owns value and error. Other names follow
+/// the success type, including a constrained parameter, or use candidates.
+#[test]
+fn wrapped_member_owners() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: f64 }
+const fn maybe<S>(p: S?) -> f64 requires S in struct => getattr_(p, "bid")
+fn whole<S>(p: atomic<S>) -> f64 requires S in struct => getattr_(p, "bid")
+const fn listed<S>(p: S?) -> f64 requires S in {Quote} => getattr_(p, "bid")
+const fn missing(r: result<i64, error>) -> result<i64, error> => ok(getattr_(r, "foo")) #! operator/operator.no_candidate GEN-5
+const fn generic<S>(r: result<S, error>) -> result<i64, error> => ok(getattr_(r, "foo")) #! operator/operator.no_candidate GEN-5
+"#,
+    )]);
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+enum Side { buy, sell }
+impl const fn getattr_<C>(value: C, const name: str) -> i64 => 100
+const fn buy(r: result<Side, error>) -> i64 => getattr_(r, "buy")
+struct Quote { bid: i64 }
+const fn open<S>(r: result<S, error>) -> result<i64, error> => ok(getattr_(r, "mid"))
+const fn missing(r: result<Quote, error>) -> result<i64, error> => open(r) #! name/member.unknown EXPR-7
+"#,
+    )]);
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+enum Side { buy, sell }
+impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy
+const fn buy(r: result<Side, error>) -> result<bool, error> => ok(getattr_(r, "buy"))
+const fn wrong(r: result<Side, error>) -> result<i64, error> => ok(getattr_(r, "buy")) #! operator/operator.no_candidate GEN-5
+"#,
+    )]);
+}
+
+/// GEN-14, GEN-19b, TIME-1, TIME-4: the constructor arm and its choice
+/// denote one read on the way to the guarded leaf.
+#[test]
+fn wrapped_member_chain() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Book { quote: Quote }
+fn read_bid<...As>(items: ...{As}) -> f64 {
+    when valid(items["b"].quote.bid) && valid([]) {
+        return getattr_<Book, Quote>(items["b"], "quote").bid
+    }
+}
+fn partial<...As>(items: ...{As}) -> f64 {
+    when valid(items["b"].quote.bid) && valid([]) {
+        return getattr_<Book>(items["b"], "quote").bid
+    }
+}
+fn grouped<...As>(items: ...{As}) -> f64 {
+    when valid(items["b"].quote.bid) && valid([]) {
+        return (getattr_<Book>(items["b"], "quote")).bid
+    }
+}
+fn sibling<...As>(items: ...{As}) -> f64 {
+    when valid(items["b"].quote.bid) && valid([]) {
+        return (getattr_<Book>(items["b"], "quote")).ask #! phase/payload.unguarded TIME-1
+    }
+}
+fn caller(b: Book) -> f64 => read_bid(b: b) + partial(b: b) + grouped(b: b)
+"#,
+    )]);
+}
+
+/// GEN-8, TYPE-9, TYPE-11: V is the temporal field in composition and
+/// its held value when a hook reads it.
+#[test]
+fn wrapped_member_phase() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: f64 }
+struct Book {
+    last: atomic<Quote>
+    win: rolling_window<f64, 5>
+}
+fn last(b: Book) -> atomic<Quote> => getattr_<Book, atomic<Quote>>(b, "last")
+fn window(b: Book) -> rolling_window<f64, 5> => getattr_<Book, rolling_window<f64, 5>>(b, "win")
+fn bad_last(b: Book) -> atomic<Quote> => getattr_<Book, Quote>(b, "last") #! type/type.mismatch EXPR-5
+fn bad_win(b: Book) -> rolling_window<f64, 5> => getattr_<Book, list<f64>>(b, "win") #! type/type.mismatch EXPR-5
+fn hook(b: Book) -> Quote {
+    when valid(b.last) { return getattr_<Book, Quote>(b, "last") }
+}
+fn bad_hook(b: Book) -> Quote {
+    when valid(b.last) { return getattr_<Book, atomic<Quote>>(b, "last") } #! type/type.mismatch EXPR-5
+}
+"#,
+    )]);
+}
+
+/// TIME-9, GEN-8, TYPE-9/14/16: a named endpoint keeps the published
+/// type. Omission applies only to the input or field.
+#[test]
+fn written_member_endpoints() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book { last: atomic<Quote> }
+struct Maybe { last: atomic<Quote>? }
+fn last(b: Maybe) -> atomic<Quote> => getattr_<Maybe, atomic<Quote>>(b, "last")
+fn hook(b: Book) -> Quote {
+    when valid(getattr_<Book, atomic<Quote>>(b, "last")) { return b.last }
+}
+fn bound(b: Book) -> bool {
+    when {
+        let observed = getattr_<Book, atomic<Quote>>(b, "last")
+        return valid(observed)
+    }
+}
+fn bad<S>(p: atomic<S>?) -> i64 requires S in struct => getattr_(p, "absent")
+fn used(p: atomic<Quote>) -> i64 => bad(p) #! name/member.unknown EXPR-7
+"#,
+    )]);
+}
+
+/// IDX-2, ERR-3, TYPE-14, GEN-8: omission leaves the published
+/// atomic intact. A result owns its two payload names.
+#[test]
+fn written_projection_owners() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn bid(q: atomic<Quote>?) -> i64 => getattr_<atomic<Quote>, i64>(q, "bid")
+const fn read(r: result<i64, error>) -> i64 {
+    if is_ok(r) { return getattr_<result<i64, error>, i64>(r, "value") }
+    return 0
+}
+const fn wrong(r: result<i64, error>) -> i64 {
+    if is_ok(r) { return getattr_<i64, i64>(r, "value") } #! type/type.mismatch EXPR-5
+    return 0
+}
+const fn narrowed(r: result<i64, error>?) -> i64 {
+    if r != null && is_ok(r) { return getattr_<result<i64, error>, i64>(r, "value") }
+    return 0
+}
+const fn wrapped(r: result<i64, error>?) -> i64 {
+    if r != null && is_ok(r) { return getattr_<i64, i64>(r, "value") } #! type/type.mismatch EXPR-5
+    return 0
+}
+const fn failure(r: result<i64, error>) -> error {
+    if is_err(r) { return getattr_<i64, error>(r, "error") } #! type/type.mismatch EXPR-5
+    return error(message: "absent")
+}
+"#,
+    )]);
+}
