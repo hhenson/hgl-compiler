@@ -301,6 +301,7 @@ const LETTERS: [(char, Kind, u64); 8] = [
 /// How much a run had, so that a test can tell that it had enough.
 #[derive(Debug, Default)]
 pub struct Seen {
+    /// Bodies that ran.
     pub evaluations: usize,
     /// Times that only a passive input of a node had news.
     pub filtered: usize,

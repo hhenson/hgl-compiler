@@ -310,9 +310,13 @@ fn split_alignment(text: &str) -> (&str, Option<char>, &str) {
     }
 }
 
-/// Widths and precisions have the pinned library's positive int range.
+/// Widths and precisions have the pinned library's positive int range, and as
+/// many digits as its greatest int: it refuses an eleventh, also after zeros.
 fn digits(text: &str) -> Option<&str> {
     let count = text.bytes().take_while(u8::is_ascii_digit).count();
+    if count > 10 {
+        return None;
+    }
     if count != 0 {
         text[..count].parse::<i32>().ok()?;
     }

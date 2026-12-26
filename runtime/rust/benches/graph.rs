@@ -439,7 +439,7 @@ fn passive_members(members: i64) -> f64 {
         inner.node::<Once>((), (tick,))
     });
     wiring.result(made);
-    after(wiring, 10, 2_000_000 / members.max(1000))
+    after(wiring, 10, (2_000_000 / members.max(1000)).max(1))
 }
 
 /// Prints the rows of the nodes that passivated their input.

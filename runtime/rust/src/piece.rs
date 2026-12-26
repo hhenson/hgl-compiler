@@ -91,6 +91,9 @@ pub struct Cx<'r> {
     /// The graph's plan, and what the run is given. `None` only where a test of the
     /// engine calls a record that is in no graph.
     of: Option<(&'r Plan, &'r Given)>,
+    /// The nodes of this instance that a test woke itself, and that did not run since.
+    #[cfg(test)]
+    pub(crate) by_hand: Vec<u32>,
 }
 
 impl<'r> Cx<'r> {
@@ -108,6 +111,14 @@ impl<'r> Cx<'r> {
         }
     }
 
+    /// Whether a test woke the node that runs since it ran last.
+    #[cfg(test)]
+    pub(crate) fn woken_by_hand(&mut self) -> bool {
+        let before = self.by_hand.len();
+        self.by_hand.retain(|node| *node != self.node);
+        self.by_hand.len() < before
+    }
+
     /// For the end of an instance.
     pub(crate) fn ending(now: Time) -> Self {
         Cx {
@@ -119,6 +130,8 @@ impl<'r> Cx<'r> {
             run: None,
             host: None,
             of: None,
+            #[cfg(test)]
+            by_hand: Vec::new(),
         }
     }
 

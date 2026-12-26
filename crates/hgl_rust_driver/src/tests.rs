@@ -170,10 +170,12 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
 }
 
 /// What `cargo build` of the workspace in `directory` says, with no option but
-/// `--offline`: its warnings and errors. It succeeds.
+/// `--offline` and the one that keeps a build directory of the user's out of
+/// the test: its warnings and errors. It succeeds.
 fn built_by_hand(directory: &Path) -> String {
     let output = std::process::Command::new("cargo")
         .args(["build", "--offline", "--quiet"])
+        .args(cargo::OWN_BUILD_DIRECTORY)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTFLAGS")
         .current_dir(directory)
