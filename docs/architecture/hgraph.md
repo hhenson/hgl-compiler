@@ -656,7 +656,10 @@ launcher restores the lock descriptor from stdin immediately before Ninja.
 Before a rebuild the driver locks the workspace, records explicit file
 roots and checks the discovered sources against the paths it may remove
 or replace. The checks use file identity so they include hard links and
-symlinks. If discovery fails, the driver skips cleanup and checks the
+symlinks. The driver repeats discovery after test selection and stops if
+the source list changed. It rechecks file identities before invalidating
+stamps or writing outputs, including files kept for checked tests.
+If discovery fails, the driver skips cleanup and checks the
 remaining roots before moving a recognized stamp aside. An input at a
 stamp path takes precedence over changing that stamp (#3476).
 

@@ -1,5 +1,5 @@
 //! Narrow each workspace output check to its matching sources, if any.
-//! A rebuild checks many paths, but only needs one lookup per input (#3476).
+//! Each preflight revalidates inputs once, independently of output count (#3476).
 
 use std::collections::HashMap;
 use std::fs;
@@ -28,6 +28,17 @@ fn identity(path: &Path, _: &fs::Metadata) -> io::Result<Identity> {
     same_file::Handle::from_path(path)
 }
 
+fn file_identity(path: &Path) -> Result<Identity, String> {
+    fs::metadata(path)
+        .and_then(|metadata| identity(path, &metadata))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Whether two existing names identify one file, including hard links.
+pub(in crate::hgraph) fn same_file(left: &Path, right: &Path) -> Result<bool, String> {
+    Ok(file_identity(left)? == file_identity(right)?)
+}
+
 /// Original paths keyed by file identity for the locked workspace.
 #[derive(Default)]
 pub(in crate::hgraph) struct SourceIndex(HashMap<Identity, Vec<SourcePath>>);
@@ -39,15 +50,28 @@ impl SourceIndex {
         paths: impl Iterator<Item = &'a SourcePath>,
     ) -> Result<(), String> {
         for source in paths {
-            let path = &source.path;
-            let key = fs::metadata(path)
-                .and_then(|metadata| identity(path, &metadata))
-                .map_err(|error| format!("{}: {error}", path.display()))?;
+            let key = file_identity(&source.path)?;
             // A link may change before the guard checks the match. Keep
             // the other names for this file, including explicit roots.
             let names = self.0.entry(key).or_default();
             if names.last() != Some(source) {
                 names.push(source.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// A workspace lock does not stop an editor publishing a new file at
+    /// an input path. A changed identity makes every negative lookup stale.
+    pub(in crate::hgraph) fn validate(&self) -> Result<(), String> {
+        for (original, names) in &self.0 {
+            for source in names {
+                if file_identity(&source.path)? != *original {
+                    return Err(format!(
+                        "input {} changed during the build",
+                        source.path.display()
+                    ));
+                }
             }
         }
         Ok(())

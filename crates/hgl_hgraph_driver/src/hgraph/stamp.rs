@@ -141,6 +141,7 @@ impl PreviousBuild {
         let Some(build) = Self::read(workspace).filter(|build| build.active) else {
             return Ok(());
         };
+        workspace.inputs.validate()?;
         let mut paths = Vec::new();
         for root in roots.iter().filter(|root| root.path.is_dir()) {
             hgl_driver::source::walk_sources(&root.path, |path| {
@@ -173,11 +174,17 @@ impl PreviousBuild {
     /// by a 0.2.9 release build), persist them into the replacement previous
     /// stamp with last-write precedence before withdrawing `.hgl-built.json`.
     pub(super) fn invalidate(workspace: &Workspace, previous: Option<&Self>) -> Result<(), String> {
+        workspace.inputs.validate()?;
         let path = workspace.directory.join(FILE);
         let Some(build) = previous.filter(|build| build.active) else {
             return remove(&path);
         };
         if let Some(earlier) = &build.earlier {
+            // Renaming hard links to the same file leaves both names in
+            // place. The previous name already retains these digests.
+            if super::build::same_file(&path, &workspace.directory.join(PREVIOUS))? {
+                return remove(&path);
+            }
             let mut merged_retained = build.stamp.retained_artifacts.clone();
             let mut seen: HashSet<&str> = build
                 .stamp

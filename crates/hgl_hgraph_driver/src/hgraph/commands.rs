@@ -1,6 +1,5 @@
 //! The build command and the application and debugger paths that use it.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -114,26 +113,24 @@ impl<'a> BuildRequest<'a> {
         super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)
     }
 
-    /// A selector can supply its own snapshot of paths. Otherwise discover
-    /// under the lock, before any clean or stamp invalidation (#3476).
-    pub(super) fn discover<'p>(
+    /// Recheck even a selector's snapshot under the workspace lock. A
+    /// formerly duplicate directory entry may now be a separate input.
+    pub(super) fn discover(
         &self,
-        paths: Option<&'p [SourcePath]>,
+        selected: Option<&[SourcePath]>,
         workspace: Option<&super::Workspace>,
-    ) -> Result<Cow<'p, [SourcePath]>, ExitCode> {
-        if let Some(paths) = paths {
-            return Ok(Cow::Borrowed(paths));
-        }
-        match hgl_driver::source::discover_sources(self.roots, |_, _, _| {}) {
-            Ok(paths) => Ok(Cow::Owned(paths)),
-            Err(status) => {
-                if let Some(workspace) = workspace {
-                    super::PreviousBuild::discovery_failed(workspace, self.roots)
-                        .map_err(build_error)?;
-                }
-                Err(status)
+    ) -> Result<Vec<SourcePath>, ExitCode> {
+        let status = match hgl_driver::source::discover_sources(self.roots, |_, _, _| {}) {
+            Ok(paths) if selected.is_some_and(|snapshot| snapshot != paths) => {
+                build_error("source paths changed during test selection".into())
             }
+            Ok(paths) => return Ok(paths),
+            Err(status) => status,
+        };
+        if let Some(workspace) = workspace {
+            super::PreviousBuild::discovery_failed(workspace, self.roots).map_err(build_error)?;
         }
+        Err(status)
     }
 
     /// Opens the session and derives its key from the input snapshot.

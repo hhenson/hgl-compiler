@@ -199,15 +199,83 @@ fn clean_collision(name: &str, linked: bool) {
     assert!(log.is_file());
 }
 
+#[cfg(target_os = "linux")]
+fn retarget_on_lock(
+    ninja: &NinjaTrace,
+    command: &mut Command,
+    alias: &Path,
+    other: &str,
+) -> std::process::Output {
+    use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+    use std::process::Stdio;
+
+    let path = ninja.workspace.join(".hgl-lock");
+    let lock = fs::File::open(&path).unwrap();
+    lock.lock().unwrap();
+    // Only the child opens the lock after we install the watch. It cannot
+    // acquire the lock until we have replaced the link and released ours.
+    let watch = Inotify::init(InitFlags::IN_CLOEXEC).unwrap();
+    watch
+        .add_watch(path.as_path(), AddWatchFlags::IN_OPEN)
+        .unwrap();
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let events = watch.read_events().unwrap();
+    assert!(events[0].mask.contains(AddWatchFlags::IN_OPEN));
+    fs::remove_file(alias).unwrap();
+    symlink(other, alias).unwrap();
+    drop(lock);
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "exercises --test-path with a deliberately absent SDK"]
+fn selector_keeps_the_second_directory_alias_after_lock_handoff() {
+    let root = scratch("selector-alias-change");
+    let ninja = NinjaTrace::new(&root);
+    write(&root, "workspace/.hgl-lock", "");
+    let stamp = write(&root, "workspace/.hgl-built.json", SOURCE);
+    let other = write(
+        &root,
+        "other.hgl",
+        "module demo.other\ntest other { assert true }\n",
+    );
+    fs::create_dir(root.join("src")).unwrap();
+    let alias = root.join("src/a.hgl");
+    let selected = root.join("src/b.hgl");
+    symlink(&stamp, &alias).unwrap();
+    symlink(&stamp, &selected).unwrap();
+    let mut test = ninja.hgl(&[
+        "test",
+        "src",
+        "--test-path",
+        "src/b.hgl",
+        "--target",
+        "hgraph",
+        "--keep",
+        "workspace",
+    ]);
+    test.current_dir(&root)
+        .env("HGL_HGRAPH_SDK", root.join("missing-sdk"));
+    let failed = retarget_on_lock(&ninja, &mut test, &alias, &other);
+    assert_eq!(fs::read(&selected).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(&stamp).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(&alias).unwrap(), fs::read(other).unwrap());
+    assert!(!failed.status.success());
+    assert!(text(&failed.stderr).contains("source paths changed during test selection"));
+    assert_eq!(ninja.calls(), 0);
+}
+
 /// #3476: two explicit inputs can stop being aliases while another build
 /// holds the workspace. Discovery must see the names after the lock passes.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn clean_keeps_an_explicit_input_after_an_alias_changes() {
-    use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
-    use std::process::Stdio;
-
     if !sdk_named() {
         return;
     }
@@ -222,27 +290,12 @@ fn clean_keeps_an_explicit_input_after_an_alias_changes() {
     symlink(&log, &alias).unwrap();
     let other = write(&root, "other.hgl", "module demo.other\n");
 
-    let path = ninja.workspace.join(".hgl-lock");
-    let lock = fs::File::open(&path).unwrap();
-    lock.lock().unwrap();
-    // Only the child opens the lock after we install the watch. It cannot
-    // acquire the lock until we have replaced the link and released ours.
-    let watch = Inotify::init(InitFlags::IN_CLOEXEC).unwrap();
-    watch
-        .add_watch(path.as_path(), AddWatchFlags::IN_OPEN)
-        .unwrap();
-    let child = build_in(&root, &ninja, "a.hgl")
-        .args(["workspace/.ninja_log", "--clean"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let events = watch.read_events().unwrap();
-    assert!(events[0].mask.contains(AddWatchFlags::IN_OPEN));
-    fs::remove_file(&alias).unwrap();
-    symlink(&other, &alias).unwrap();
-    drop(lock);
-    let failed = child.wait_with_output().unwrap();
+    let failed = retarget_on_lock(
+        &ninja,
+        build_in(&root, &ninja, "a.hgl").args(["workspace/.ninja_log", "--clean"]),
+        &alias,
+        &other,
+    );
     assert_eq!(fs::read(&log).unwrap(), APP.as_bytes());
     assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
     assert_eq!(fs::read(&alias).unwrap(), b"module demo.other\n");
@@ -270,9 +323,23 @@ fn discovery_failure_preserves_linked_stamp_inputs() {
     fs::create_dir(root.join("empty")).unwrap();
     let stamp = ninja.workspace.join(".hgl-built.json");
     let previous = ninja.workspace.join(".hgl-previous-build.json");
+    // Make two valid stamps with different keys and restore the active
+    // one before each order so both exercise withdrawal.
+    success(
+        build_in(&root, &ninja, "app.hgl")
+            .args(["--tree-depth-limit", "501"])
+            .output()
+            .unwrap(),
+    );
+    let active = fs::read(&stamp).unwrap();
+    let earlier = fs::read(&previous).unwrap();
+    assert_ne!(active, earlier);
     let check = |path: &Path, contents: &[u8]| {
         symlink(path, &link).unwrap();
         for (first, second) in [("src", "empty"), ("empty", "src")] {
+            if path == previous {
+                fs::write(&stamp, &active).unwrap();
+            }
             let failure = build_in(&root, &ninja, first)
                 .args([second, "--clean"])
                 .output()
@@ -280,18 +347,104 @@ fn discovery_failure_preserves_linked_stamp_inputs() {
             assert!(!failure.status.success());
             assert!(text(&failure.stderr).contains("no .hgl file under"));
             assert_eq!(fs::read(&link).unwrap(), contents);
+            if path == previous {
+                assert!(!stamp.exists());
+            }
             assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
             assert!(ninja.workspace.join("run/app-demo-app").is_file());
         }
         fs::remove_file(&link).unwrap();
     };
     // Even a valid stamp may itself have been selected as an input.
-    check(&stamp, &fs::read(&stamp).unwrap());
+    check(&stamp, &active);
+    check(&previous, &earlier);
     for path in [&previous, &stamp] {
         fs::rename(&app, path).unwrap();
         check(path, APP.as_bytes());
         fs::rename(path, &app).unwrap();
         assert!(!stamp.exists());
     }
-    assert_eq!(ninja.calls(), 1);
+    assert_eq!(ninja.calls(), 2);
+}
+
+/// #3476: simulate an editor publishing a new inode during identification,
+/// after the workspace indexed the input but before the driver reads it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn atomic_save_during_compiler_probe_preserves_manifest_input() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("probe-atomic-save");
+    let ninja = NinjaTrace::new(&root);
+    let source = write(&root, "stamped.hgl", SOURCE);
+    let app = write(&root, "workspace/build.ninja", APP);
+    let edited = APP.replace("51", "52");
+    let saved = write(&root, "saved", &edited);
+    let compiler = root.join("bin/save-on-probe");
+    super::publish_executable(
+        &compiler,
+        r#"#!/bin/sh
+if [ "$1" = -dM ] && [ -f "$HGL_TEST_SAVE" ]; then
+    mv "$HGL_TEST_SAVE" "$HGL_TEST_INPUT" || exit 1
+fi
+exec "$HGL_TEST_REAL_CXX" "$@"
+"#
+        .as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
+    let failed = build_in(&root, &ninja, "workspace/build.ninja")
+        .env("CXX", compiler)
+        .env("HGL_TEST_REAL_CXX", super::real_cxx())
+        .env("HGL_TEST_SAVE", &saved)
+        .env("HGL_TEST_INPUT", &app)
+        .env("HGL_TEST_BUILD_FAIL", "1")
+        .output()
+        .unwrap();
+    assert!(!Path::new(&saved).exists(), "{}", text(&failed.stderr));
+    assert_eq!(fs::read(source).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read_to_string(app).unwrap(), edited);
+    assert!(!failed.status.success());
+    assert!(text(&failed.stderr).contains("changed during the build"));
+    assert_eq!(ninja.calls(), 0);
+}
+
+/// #3476: the optional sources for a checked case bypass the native plan.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn checked_case_keeps_its_header_input_without_ninja() {
+    use super::super::debug_tests::ALPHA;
+
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("checked-header-input");
+    let ninja = NinjaTrace::new(&root);
+    let header = "workspace/modules/mod-debug-alpha.h";
+    let input = write(&root, header, ALPHA);
+    let check = |path: &str| {
+        let output = ninja
+            .hgl(&[
+                "test",
+                "--target",
+                "hgraph",
+                "--keep",
+                "workspace",
+                "--test",
+                "debug.alpha::rejected",
+                path,
+            ])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(success(output).contains("debug.alpha::rejected"));
+        assert_eq!(ninja.calls(), 0);
+    };
+    check(header);
+    assert_eq!(fs::read_to_string(&input).unwrap(), ALPHA);
+    let separate = root.join("alpha.hgl");
+    fs::rename(&input, &separate).unwrap();
+    check("alpha.hgl");
+    assert_eq!(fs::read_to_string(separate).unwrap(), ALPHA);
+    assert!(Path::new(&input).is_file());
 }

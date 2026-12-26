@@ -975,6 +975,18 @@ fn failed_ordinary_build_after_legacy_debug_then_release_preserves_provenance() 
     );
 }
 
+fn real_cxx() -> PathBuf {
+    let real = std::env::var_os("CXX").unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            "clang++"
+        } else {
+            "g++-15"
+        }
+        .into()
+    });
+    which::which(real).expect("the SDK uses a C++ compiler")
+}
+
 /// The compilation database comes from the exact workspace Ninja rules,
 /// can be restored on a hit, and preserves a reader's complete snapshot.
 #[test]
@@ -1007,15 +1019,7 @@ exec "$HGL_TEST_REAL_CXX" "$@"
         .as_bytes(),
         fs::Permissions::from_mode(0o755),
     );
-    let real = std::env::var_os("CXX").unwrap_or_else(|| {
-        if cfg!(target_os = "macos") {
-            "clang++"
-        } else {
-            "g++-15"
-        }
-        .into()
-    });
-    let real = which::which(real).expect("the SDK uses a C++ compiler");
+    let real = real_cxx();
     let build = |options: &[&str]| -> Value {
         let output = ninja
             .hgl(&[
@@ -1211,15 +1215,23 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
 
     // #3476: even discovery failure withdraws reuse. Restore exactly the
     // original inputs so only the absent active stamp forces a rebuild.
-    let saved = root.join("saved");
-    fs::rename(&sources, &saved).unwrap();
-    fs::create_dir(&sources).unwrap();
-    let empty = ninja.hgl(&build).output().unwrap();
-    assert!(!empty.status.success());
-    assert!(text(&empty.stderr).contains("no .hgl file under"));
-    fs::remove_dir(&sources).unwrap();
-    fs::rename(&saved, &sources).unwrap();
-    recover();
+    let empty_then_restore = || {
+        let saved = root.join("saved");
+        fs::rename(&sources, &saved).unwrap();
+        fs::create_dir(&sources).unwrap();
+        let empty = ninja.hgl(&build).output().unwrap();
+        assert!(!empty.status.success());
+        assert!(text(&empty.stderr).contains("no .hgl file under"));
+        fs::remove_dir(&sources).unwrap();
+        fs::rename(&saved, &sources).unwrap();
+        recover();
+    };
+    empty_then_restore();
+    // A rename between hard links to one stamp can succeed as a no-op.
+    let previous = ninja.workspace.join(".hgl-previous-build.json");
+    fs::remove_file(&previous).unwrap();
+    fs::hard_link(&stamp, &previous).unwrap();
+    empty_then_restore();
 
     fs::write(&source, SOURCE.replace("yield 1s: value", "yield 1s: true")).unwrap();
     assert!(!ninja.hgl(&build).output().unwrap().status.success());

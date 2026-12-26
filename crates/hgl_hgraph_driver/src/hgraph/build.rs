@@ -22,7 +22,7 @@
 mod index;
 mod progress;
 
-pub(super) use index::SourceIndex;
+pub(super) use index::{SourceIndex, same_file};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -390,17 +390,26 @@ impl Workspace {
         Ok(self)
     }
 
+    /// Both native builds and checked tests with --keep emit these files.
+    /// Check the entire set before writing the first one.
+    pub(super) fn check_generated(&self, files: &[hgl_hgraph::File]) -> Result<(), String> {
+        self.inputs.validate()?;
+        for file in files {
+            self.inputs
+                .check(&self.directory.join(&file.path), "build output")?;
+        }
+        Ok(())
+    }
+
     /// Check the complete plan before replacing generated files or removing
     /// unverified artifacts. The workspace stays locked through the build.
     pub(super) fn check_outputs(&self, output: &Output, plan: &BuildPlan) -> Result<(), String> {
+        self.check_generated(&output.files)?;
         let check = |name: &str| {
             self.inputs
                 .check(&self.directory.join(name), "build output")
         };
         self.inputs.check(&self.manifest(), "build manifest")?;
-        for file in &output.files {
-            check(&file.path)?;
-        }
         for provider in &output.providers {
             check(&inputs_path(provider))?;
         }
@@ -430,6 +439,8 @@ impl Workspace {
         description: &Description,
         tests: bool,
     ) -> Result<(), String> {
+        // Toolchain preparation can take place after the plan check.
+        self.inputs.validate()?;
         let units = translation_units(output, tests);
         hgl_driver::progress::begin_counted(Phase::Generating, units);
         for file in &output.files {
@@ -1065,6 +1076,31 @@ mod tests {
         let opened = workspace.protect(&roots[..1]);
         assert!(matches!(opened, Err(reason) if reason.contains("would overwrite input")));
         assert_eq!(fs::read(stamp).unwrap(), b"module demo");
+    }
+
+    /// #3476: a saved input can gain a new identity between preflights.
+    #[test]
+    fn replacing_an_indexed_input_blocks_invalidation_and_generation() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        let source = root.join("source.hgl");
+        fs::write(&source, "module demo").unwrap();
+        let inputs = [super::SourcePath::given(source.clone())];
+        let workspace = Workspace::open(Some(root), &inputs, root, false)
+            .unwrap()
+            .protect(&inputs)
+            .unwrap();
+        let stamp = root.join(".hgl-built.json");
+        fs::write(&stamp, "module edited").unwrap();
+        fs::remove_file(&source).unwrap();
+        fs::hard_link(&stamp, &source).unwrap();
+        assert!(PreviousBuild::invalidate(&workspace, None).is_err());
+        assert_eq!(fs::read(&stamp).unwrap(), b"module edited");
+        let file = hgl_hgraph::File {
+            path: "source.hgl".into(),
+            text: String::new(),
+        };
+        assert!(workspace.check_generated(&[file]).is_err());
     }
 
     #[test]

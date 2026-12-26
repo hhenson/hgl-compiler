@@ -494,6 +494,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             && !selection.rejections_only
             && let Ok((session, _)) = &session
             && interrupt.check().is_ok()
+            // Kept files are optional for cases checked without a native run.
+            && session.workspace.check_generated(&output.files).is_ok()
         {
             let _ = write(&output.files, &session.workspace.directory);
         }

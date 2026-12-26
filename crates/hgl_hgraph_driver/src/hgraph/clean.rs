@@ -274,6 +274,7 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) ->
         markers.push(manifest);
     }
 
+    inputs.validate().map_err(io::Error::other)?;
     for path in recorded_products
         .iter()
         .chain(&generated_sources)
