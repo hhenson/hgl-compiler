@@ -10,7 +10,7 @@ parser: done
 
 analyser: done
 
-- Assembles a module's files with one scope, at most one unnamed file and unique part names. A path ending in a dot during parser recovery contributes no file to its prefix.
+- Assembles a module's files with one scope, at most one unnamed file and unique part names. A file whose header path lacks an identifier between dots or after the last dot joins no module.
 
 hgraph: done
 
@@ -124,7 +124,7 @@ analyser: partial
 analyser: done
 
 - When the program has the module `core`, a name nothing nearer binds is its public declaration of that name
-- `hgl` supplies the pinned core's module to a program whose source roots hold none
+- `hgl` supplies the pinned core's module to a program whose source roots hold none. An incomplete path such as `module core .` leaves the bundled core available.
 - A name neither the program nor core binds is UNIT-10's to reject
 
 ## UNIT-12

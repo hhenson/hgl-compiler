@@ -23,6 +23,9 @@ fn an_incomplete_path_does_not_claim_its_prefix() {
         ),
         (reserved, "module my.other\n", "a.hgl:1:11"),
         ("application my.test\n", unnamed, "a.hgl:1:16"),
+        // Recovery can resume after a missing segment and read the next name.
+        ("module my..lib\n", "module my.lib\n", "a.hgl:1:11"),
+        ("application my..lib\n", "module my.lib\n", "a.hgl:1:16"),
     ] {
         let checked = check_broken(&[("a.hgl", broken), ("c.hgl", valid)]);
         assert_eq!(checked.front_end_findings.len(), 1, "{}", checked.report);
@@ -38,6 +41,32 @@ fn an_incomplete_path_does_not_claim_its_prefix() {
             "c.hgl"
         );
     }
+}
+
+/// UNIT-1, UNIT-11: an unfinished header cannot supply core. The sibling
+/// can import core and use its prelude, and UNIT-10 still rejects unknown names.
+#[test]
+fn an_unfinished_core_path_keeps_imports_and_name_checks() {
+    let checked = check_broken(&[
+        ("broken.hgl", "module core .\n"),
+        (
+            "probe.hgl",
+            "module probe\nuse core as c\nconst fn read(clock: Clock) -> i64 => missing\n",
+        ),
+    ]);
+    assert_eq!(checked.front_end_findings.len(), 1, "{}", checked.report);
+    assert_eq!(
+        checked.front_end_findings[0].code,
+        "parse/syntax.expected_token"
+    );
+    assert!(checked.core_supplied, "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["probe.hgl:3:39 name/name.unknown UNIT-10"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "missing");
 }
 
 /// UNIT-1, UNIT-14: complete paths still collide with the same path.
