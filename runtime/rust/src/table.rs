@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod blocks;
+pub mod dict;
 mod index;
 pub mod set;
 #[cfg(test)]
@@ -28,6 +29,9 @@ const VALID: u32 = 2;
 const WAS_HELD: u32 = 4;
 const WAS_VALID: u32 = 8;
 const WRITTEN: u32 = 16;
+// Only a valid entry needs WRITTEN. For an absent key the same bit
+// distinguishes a removal from a write barrier alone (END-10, END-11).
+const REMOVED: u32 = WRITTEN;
 const TOUCHED: u32 = 32;
 const INVALIDATED: u32 = 64;
 const RETIRED: u32 = 128;
@@ -144,6 +148,11 @@ impl<K: Stored + Eq + Hash + Default> Default for Table<K> {
     }
 }
 
+// Slot numbers and the 24-bit generation are separate (END-10).
+fn check_slot(at: u32) {
+    assert!(crate::outer::is_slot(at), "table slot limit exceeded");
+}
+
 fn hash<K: Hash>(key: &K) -> u32 {
     BuildHasherDefault::<NumberHasher>::default().hash_one(key) as u32
 }
@@ -156,6 +165,10 @@ fn settle(stamp: &mut Time, now: Time, valid: bool, changed: bool) {
     } else if !valid && *stamp > NEVER {
         *stamp = -now;
     }
+}
+
+fn published(stamp: Time, now: Time) -> bool {
+    now > NEVER && stamp == now
 }
 
 impl<K: Eq + Hash + Default> Table<K> {
@@ -187,6 +200,10 @@ impl<K: Eq + Hash + Default> Table<K> {
     /// TIME-7. Start once when the writer runs. Clear only changed slots,
     /// and keep the cycle marks across evaluations at the same time.
     pub fn begin(&mut self, now: Time) {
+        self.begin_with(now, |_, _| {});
+    }
+
+    fn begin_with(&mut self, now: Time, release: impl FnMut(u32, bool)) {
         assert!(now > NEVER && now >= self.open);
         self.revision = self
             .revision
@@ -194,7 +211,7 @@ impl<K: Eq + Hash + Default> Table<K> {
             .expect("table revision exhausted");
         self.again = self.open == now;
         if !self.again {
-            self.drain();
+            self.drain(release);
             self.open = now;
         }
         for at in self.later.touched.drain(..) {
@@ -205,9 +222,12 @@ impl<K: Eq + Hash + Default> Table<K> {
         self.invalidated = false;
     }
 
-    fn drain(&mut self) {
+    fn drain(&mut self, mut release: impl FnMut(u32, bool)) {
         for at in self.touched.drain(..) {
             let word = &mut self.words[at];
+            if word.state & VALID == 0 {
+                release(at, word.state & HELD != 0);
+            }
             if word.state & HELD != 0 {
                 word.state = (word.state & !MARKS) | baseline(word.state);
             } else if word.occupied() {
@@ -226,6 +246,11 @@ impl<K: Eq + Hash + Default> Table<K> {
     /// END-10. Only a removal that survives this evaluation ends a target.
     /// Returns this evaluation's net counts, including on a rewalk.
     pub fn finish(&mut self) -> Net {
+        self.finish_with(|_, _| {})
+    }
+
+    // Give the entry owner its stamp work on the same pass as END-10.
+    fn finish_with(&mut self, mut publish: impl FnMut(u32, bool)) -> Net {
         let (touched, net) = if self.again {
             (&self.later.touched, self.later.net)
         } else {
@@ -233,8 +258,18 @@ impl<K: Eq + Hash + Default> Table<K> {
         };
         for &at in touched {
             let word = &mut self.words[at];
+            let state = if self.again {
+                self.later.marks[&at]
+            } else {
+                word.state
+            };
+            if change(state).entry {
+                publish(at, state & VALID != 0);
+            }
             word.state &= !INVALIDATED;
-            if word.state & HELD == 0 {
+            // Use this walk's marks. A previous walk may have already
+            // ended the target whose key is still indexed for the delta.
+            if state & (HELD | REMOVED) == REMOVED {
                 // The last generation may finish its tenure, never wrap.
                 if let Some(next) = word.state.checked_add(GENERATION) {
                     word.state = next;
@@ -247,10 +282,18 @@ impl<K: Eq + Hash + Default> Table<K> {
             let live = !self.invalidated;
             settle(&mut self.keys_at, self.open, live, net.keys != 0);
             // MAP-10, TIME-9. A published empty dictionary is valid.
-            let valid = live && (self.valid != 0 || self.held == 0);
+            let valid = self.entries_valid();
             settle(&mut self.entries_at, self.open, valid, net.entries != 0);
         }
         net
+    }
+
+    fn entries_valid(&self) -> bool {
+        if self.wrote {
+            !self.invalidated && (self.valid != 0 || self.held == 0)
+        } else {
+            self.entries_at > NEVER
+        }
     }
 
     fn mark(&mut self, at: u32, clear: u32, set: u32) {
@@ -308,7 +351,7 @@ impl<K: Eq + Hash + Default> Table<K> {
             at
         } else {
             let at = self.words.len();
-            assert!(crate::outer::is_slot(at), "table slot limit exceeded");
+            check_slot(at);
             self.index.extend(&self.words);
             self.words.push(Word { state: 0, hash });
             self.keys.push(key);
@@ -321,10 +364,19 @@ impl<K: Eq + Hash + Default> Table<K> {
     /// Add or restore a member. A new member has no value until `written`.
     pub fn enter(&mut self, key: K) -> Result<u32, &'static str> {
         self.check_write()?;
+        let (at, _) = self.slot(key);
+        self.mark(at, 0, HELD);
+        Ok(at)
+    }
+
+    // Reserve without changing membership. A dictionary can check an
+    // invalidation before restoring the key, and carry the stamp across
+    // a retired slot. The caller must mark a newly reserved slot.
+    fn slot(&mut self, key: K) -> (u32, Option<u32>) {
         let hash = hash(&key);
-        let at = match self.locate(&key, hash) {
-            None => self.allocate(key, hash),
-            Some(at) if self.words[at].state & RETIRED == 0 => at,
+        match self.locate(&key, hash) {
+            None => (self.allocate(key, hash), None),
+            Some(at) if self.words[at].state & RETIRED == 0 => (at, None),
             Some(old) => {
                 // A rewalk restored an exhausted key. Carry its cycle
                 // baseline to the new slot so the delta names it once.
@@ -334,26 +386,22 @@ impl<K: Eq + Hash + Default> Table<K> {
                 self.keys[old] = K::default();
                 let at = self.allocate(key, hash);
                 self.words[at].state |= was;
-                at
+                (at, Some(old))
             }
-        };
-        self.mark(at, 0, HELD);
-        Ok(at)
+        }
     }
 
     /// Remove a held key. The key stays readable for the cycle delta (END-5).
     pub fn leave(&mut self, at: u32) {
         assert!(self.held(at));
-        self.mark(at, HELD | VALID | WRITTEN, 0);
+        self.mark(at, HELD | VALID, REMOVED);
     }
 
     /// Report a publication by slot. TIME-7 forbids restoring a value after
     /// explicit invalidation in this evaluation.
     pub fn written(&mut self, at: u32) -> Result<(), &'static str> {
         self.check_write()?;
-        if self.words[at].state & INVALIDATED != 0 {
-            return Err("value.write_after_invalidate");
-        }
+        self.check_entry(at)?;
         assert!(self.held(at));
         self.mark(at, 0, VALID | WRITTEN);
         Ok(())
@@ -369,6 +417,14 @@ impl<K: Eq + Hash + Default> Table<K> {
     pub fn invalidate(&mut self, at: u32) {
         assert!(self.held(at));
         self.mark(at, VALID | WRITTEN, INVALIDATED);
+    }
+
+    fn check_entry(&self, at: u32) -> Result<(), &'static str> {
+        if self.words[at].state & INVALIDATED != 0 {
+            Err("value.write_after_invalidate")
+        } else {
+            Ok(())
+        }
     }
 
     fn check_write(&self) -> Result<(), &'static str> {
@@ -391,7 +447,7 @@ impl<K: Eq + Hash + Default> Table<K> {
         self.index.advance(&self.words);
         for at in 0..self.words.len() {
             if self.held(at) {
-                self.edit(at, HELD | VALID | WRITTEN, 0);
+                self.edit(at, HELD | VALID, REMOVED);
             }
         }
         self.wrote = true;
@@ -478,6 +534,38 @@ impl<K: Eq + Hash + Default> Table<K> {
             let delta = change(self.words[at].state);
             (delta.key || delta.entry).then_some((at, delta))
         })
+    }
+
+    // END-3, END-4, MAP-10. Each view supplies its plane's publication
+    // stamp and decides which changes to include. Some(empty) is a tick.
+    fn cycle_slots(
+        &self,
+        now: Time,
+        stamp: Time,
+        include: impl Fn(Change) -> bool,
+    ) -> Option<impl Iterator<Item = u32>> {
+        published(stamp, now).then(|| {
+            self.changes(now)
+                .filter_map(move |(at, change)| include(change).then_some(at))
+        })
+    }
+
+    // Apply the same publication gate to the most recent walk alone.
+    fn latest_slots(
+        &self,
+        now: Time,
+        stamp: Time,
+        include: impl Fn(Change) -> bool,
+    ) -> impl Iterator<Item = u32> {
+        let slots = if published(stamp, now) {
+            self.latest(now)
+        } else {
+            &[]
+        };
+        slots
+            .iter()
+            .copied()
+            .filter(move |&at| include(self.latest_change(at, now)))
     }
 
     /// Slots touched by the latest evaluation alone (#3233).

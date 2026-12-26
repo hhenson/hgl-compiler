@@ -803,6 +803,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
 - A window lends its arrival even below the minimum. An exit alone has no delta.
   Reader sampling and checked reads remain open.
 
@@ -830,6 +831,10 @@ hgraph: partial
   `value.write_after_invalidate`, read with what the result then holds (TIME-7).
 - Left: a write and then an invalidation wake a reader of some results that were not valid (#2026). Unsupported output shapes follow TYPE-9.
 
+hgl-rust: partial
+
+- The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
+
 ## END-5
 
 analyser: partial
@@ -845,6 +850,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
   at most one value by count. Subscriber notification remains open.
 
@@ -863,6 +869,7 @@ hgraph: done
 
 hgl-rust: partial
 
+- The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated reads remain open.
 - Window storage retains the time of the latest arrival or exit across silence.
   Samples and reads of the pre-evaluation time of a window output remain open.
 
@@ -879,6 +886,10 @@ hgraph: partial
 - The HGL list publisher preserves the evidence of a held empty value when
   it grows a list, including a field, so a loss can wake the reader (TIME-3, #2982).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
+
+hgl-rust: partial
+
+- The engine dictionary is valid when published empty or when any entry is valid. Child checks for `all_valid` remain open.
 
 ## END-8
 
@@ -899,6 +910,10 @@ hgraph: partial
   dictionary entry fails the whole read, and a wholly unset entry is omitted.
 - Left: The unsupported child forms under EXPR-7 and TYPE-9 are reported, including
   unsupported operations on a field or child.
+
+hgl-rust: partial
+
+- A dictionary entry has a value and stamp view even when unset. Checked payload failures remain open.
 
 ## END-9
 
@@ -955,6 +970,10 @@ hgraph: partial
   the result without running the node's handlers.
 - Left: Unsupported reference destinations follow FN-16.
 
+hgl-rust: partial
+
+- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. Binding the new table to graph references remains open.
+
 ## END-11
 
 analyser: partial
@@ -969,6 +988,10 @@ hgraph: partial
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
 - Left: a dictionary's entry.
+
+hgl-rust: partial
+
+- A writer can invalidate a dictionary entry alone. Invalidation of a part inside that entry remains open.
 
 ## ASG-1
 
@@ -1554,6 +1577,10 @@ hgraph: partial
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
+
+hgl-rust: partial
+
+- The hand-wired dictionary tracks membership separately from value publication and loss. Connecting the map host to this table remains open.
 
 ## MAP-11
 
