@@ -1248,15 +1248,19 @@ fn an_independent_category_does_not_hide_a_refuted_key() {
 /// It cannot turn a refuted witness into an unresolved generic.
 #[test]
 fn a_plain_alternative_preserves_a_complete_refutation() {
-    let test = "any Y in types(Ts) { Y in {i64, A} }";
-    let bind = "any X in types(Ts) { X == A }";
-    for (a, b) in [(test, bind), (bind, test)] {
-        let checked = module(&format!(
-            "const fn pick<A, ...Ts>(xs: ...Ts) -> i64 requires {a} && {b} && !(A == i64) => 1\n\
-             const fn key() -> i64 => pick(7)\n"
-        ));
-        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-        assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    for test in [
+        "any Y in types(Ts) { Y in {i64, A} }",
+        "any Y in types(Ts) { Y in {i64, list<strip_null(A)>} }",
+    ] {
+        let bind = "any X in types(Ts) { X == A }";
+        for (a, b) in [(test, bind), (bind, test)] {
+            let checked = module(&format!(
+                "const fn pick<A, ...Ts>(xs: ...Ts) -> i64 requires {a} && {b} && !(A == i64) => 1\n\
+                 const fn key() -> i64 => pick(7)\n"
+            ));
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+        }
     }
 }
 

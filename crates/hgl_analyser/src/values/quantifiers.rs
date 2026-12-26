@@ -753,7 +753,6 @@ impl Witnesses<'_, '_> {
                 if refuted {
                     continue 'trial;
                 }
-                exhaustive &= complete;
                 let exact = offers.iter().find(|o| o.binding.is_none());
                 ranks.push(exact.map_or((usize::MAX, usize::MAX), |o| (o.element, o.alternative)));
                 let body = any
@@ -777,11 +776,17 @@ impl Witnesses<'_, '_> {
                     }
                 }
                 if !offers.iter().any(|o| o.binding.is_some()) {
-                    if exact.is_some() && open.iter().copied().any(can_bind) {
+                    // GEN-3c.3, GEN-10b.2: an exact test with no
+                    // binding position is settled. A pending alternative
+                    // cannot hide a sibling's exhaustive refutation.
+                    if exact.is_none() {
+                        exhaustive &= complete;
+                    } else if open.iter().copied().any(can_bind) {
                         exhaustive = false;
                     }
                     continue;
                 }
+                exhaustive &= complete;
                 unchanged &= exact.is_some();
                 if exact.is_none()
                     && let [slot] = open.as_slice()
