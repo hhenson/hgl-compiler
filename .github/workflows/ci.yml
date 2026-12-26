@@ -73,6 +73,7 @@ jobs:
       - run: /bin/bash scripts/check-staged-copy.sh
       - run: /bin/bash scripts/check-compare-emit.sh
       - run: python3 scripts/tests/test_run_test_programs.py
+      - run: python3 scripts/tests/test_check_hgraph_sdk.py
 
   test:
     # Run the tests on both supported platforms.
