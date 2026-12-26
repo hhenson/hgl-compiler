@@ -197,6 +197,62 @@ pub(crate) struct RequirementUses {
     /// position of the one that call's candidate asks for (GEN-7b,
     /// condition 6). The first such call stands.
     pub(crate) asked: std::collections::HashMap<usize, String>,
+    /// Only first insertions change the evidence a trial must undo.
+    inserted: Vec<RequirementUse>,
+}
+
+/// GEN-16i: the key of one new fact about a requirement.
+#[derive(Debug, Clone)]
+enum RequirementUse {
+    Stated(usize),
+    Judged(((usize, usize), Location)),
+    Asked(usize),
+}
+
+impl RequirementUses {
+    /// The checkpoint before a speculative read.
+    pub(crate) fn mark(&self) -> usize {
+        self.inserted.len()
+    }
+
+    /// Record the requirement that states this use.
+    pub(crate) fn state(&mut self, index: usize) {
+        if self.stated.insert(index) {
+            self.inserted.push(RequirementUse::Stated(index));
+        }
+    }
+
+    /// Record a use whose matching requirements are known.
+    pub(crate) fn judge(&mut self, site: ((usize, usize), Location)) {
+        if self.judged.insert(site) {
+            self.inserted.push(RequirementUse::Judged(site));
+        }
+    }
+
+    /// Keep the first call asking for this requirement.
+    pub(crate) fn ask(&mut self, index: usize, text: &str) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.asked.entry(index) {
+            slot.insert(text.to_owned());
+            self.inserted.push(RequirementUse::Asked(index));
+        }
+    }
+
+    /// Undo only what this trial added, leaving earlier uses intact.
+    pub(crate) fn truncate(&mut self, mark: usize) {
+        for key in self.inserted.drain(mark..) {
+            match key {
+                RequirementUse::Stated(index) => {
+                    self.stated.remove(&index);
+                }
+                RequirementUse::Judged(site) => {
+                    self.judged.remove(&site);
+                }
+                RequirementUse::Asked(index) => {
+                    self.asked.remove(&index);
+                }
+            }
+        }
+    }
 }
 
 /// The uses each declaration's admission deferred to its instances, by
@@ -210,13 +266,18 @@ pub(crate) struct Deferred {
 
 impl Deferred {
     /// Records `obligation` among what `declaration` leaves to its
-    /// instances, once for each origin and entry.
+    /// instances, once per origin, entry, need and (for selections) call site.
     pub(crate) fn record(&mut self, declaration: OwnerId, obligation: Obligation) {
         let uses = self.by_declaration.entry(declaration).or_default();
-        if !uses
-            .iter()
-            .any(|old| old.origin == obligation.origin && old.entry == obligation.entry)
-        {
+        // GEN-7r, UNIT-8: two defaults can defer the same callee
+        // conjunct at different calls. For other entries the origin already
+        // identifies the use, even if its diagnostic moves.
+        if !uses.iter().any(|old| {
+            old.origin == obligation.origin
+                && old.entry == obligation.entry
+                && old.need == obligation.need
+                && (old.entry != Entry::Select || old.at == obligation.at)
+        }) {
             uses.push(obligation);
             self.read.remove(&declaration);
         }
@@ -287,7 +348,7 @@ impl crate::Program {
     }
 
     /// Records `origin` among what `declaration` leaves to the instances
-    /// `need` names, once for each origin and entry.
+    /// `need` names. See [`Deferred::record`] for how repeated reads are shared.
     fn defer_with_need(
         &self,
         declaration: OwnerId,
@@ -657,6 +718,20 @@ pub(crate) struct InstanceResultRead {
     pub(crate) scope: hir::ConfigurationRead,
 }
 
+/// GEN-16h: readings of a constant option in its declaring scope, by
+/// the distinct generic value types of the visible candidates.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OptionReadings {
+    /// The contexts that accepted the expression, before candidate guards.
+    pub(crate) fits: Vec<(Type, crate::types::Constant)>,
+    /// ERR-9: a failed evaluation belongs only to a candidate taking this type.
+    pub(crate) failed: Vec<Type>,
+    /// The unplaced type for inference (GEN-2b) and value for precision (GEN-5h).
+    pub(crate) original: Option<(Type, crate::types::Constant)>,
+    /// GEN-13: bindings to reread the source when a dependent slot resolves.
+    pub(crate) scope: Option<Vec<(Location, Type, Option<Argument>)>>,
+}
+
 /// One argument of an operator's call, before a candidate is selected.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Given {
@@ -665,9 +740,9 @@ pub(crate) struct Given {
     pub(crate) key: Key,
     /// GEN-6: a synthetic tie witness has no written argument.
     pub(crate) node: Option<SourceUse>,
-    /// GEN-16h: the constant a requirement gives this option, read already
-    /// where the requirement is written.
-    pub(crate) constant: Option<Box<crate::types::Constant>>,
+    /// GEN-16h: a requirement option read in its declaring scope, once
+    /// for each distinct generic value type the candidates accept.
+    pub(crate) constant: Option<Arc<OptionReadings>>,
     /// True when it is read as the type of the parameter it is given
     /// to: see `values::candidates::typed_by_place`.
     pub(crate) by_place: bool,

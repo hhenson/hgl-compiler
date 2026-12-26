@@ -75,9 +75,9 @@ impl<K: Eq + Hash + Default> Set<K> {
     }
 }
 
-impl<K: Eq + Hash + Default> Table<K> {
+impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
     /// MAP-10. Borrow only the key plane, including keys with no entry value.
-    pub fn keys(&self, now: Time) -> Keys<'_, K> {
+    pub fn keys(&self, now: Time) -> Keys<'_, K, E> {
         Keys { table: self, now }
     }
 
@@ -93,8 +93,8 @@ impl<K: Eq + Hash + Default> Table<K> {
 /// A borrowed set. During a write the current value reflects edits so far,
 /// while the stamp still describes the preceding publication (END-3, END-6).
 /// Read ticks and deltas only after the writer finishes.
-pub struct Keys<'a, K> {
-    table: &'a Table<K>,
+pub struct Keys<'a, K, E = ()> {
+    table: &'a Table<K, E>,
     now: Time,
 }
 
@@ -107,7 +107,7 @@ pub enum KeyChange<'a, K> {
     Removed(&'a K),
 }
 
-impl<'a, K: Eq + Hash + Default> Keys<'a, K> {
+impl<'a, K: Eq + Hash + Default, E: Default> Keys<'a, K, E> {
     /// TIME-9. A set can be valid and empty.
     pub fn valid(&self) -> bool {
         if self.table.wrote {
@@ -125,7 +125,7 @@ impl<'a, K: Eq + Hash + Default> Keys<'a, K> {
 
     /// END-5. Whether this cycle published a set, even an empty one.
     pub fn modified(&self) -> bool {
-        self.last_modified() == Some(self.now)
+        super::published(self.table.keys_at, self.now)
     }
 
     /// END-4. Whether the set lost its value in this cycle.
@@ -136,7 +136,7 @@ impl<'a, K: Eq + Hash + Default> Keys<'a, K> {
     // `use` ties the iterators to the table borrow, so a temporary view suffices.
     /// Current members in no promised order. Check `valid` to distinguish
     /// a published empty set from the absence of a value.
-    pub fn members(&self) -> impl Iterator<Item = &'a K> + use<'a, K> {
+    pub fn members(&self) -> impl Iterator<Item = &'a K> + use<'a, K, E> {
         let table = self.table;
         table.members().map(move |at| table.key(at))
     }
@@ -153,29 +153,18 @@ impl<'a, K: Eq + Hash + Default> Keys<'a, K> {
 
     /// END-3, END-5. No delta on silence or loss. A publication can have
     /// an empty delta. Only slots touched in this cycle are visited.
-    pub fn delta(&self) -> Option<impl Iterator<Item = KeyChange<'a, K>> + use<'a, K>> {
+    pub fn delta(&self) -> Option<impl Iterator<Item = KeyChange<'a, K>> + use<'a, K, E>> {
         let table = self.table;
-        self.modified().then(|| {
-            table
-                .changes(self.now)
-                .filter(|(_, change)| change.key)
-                .map(move |(at, _)| table.key_change(at))
-        })
+        let slots = table.cycle_slots(self.now, table.keys_at, |change| change.key)?;
+        Some(slots.map(move |(at, _)| table.key_change(at)))
     }
 
     /// Membership changes for a reader that already saw earlier walks of
     /// this cycle. Like the cycle delta, loss reports no removals (END-4).
-    pub fn latest(&self) -> impl Iterator<Item = KeyChange<'a, K>> + use<'a, K> {
-        let (table, now) = (self.table, self.now);
-        let slots = if self.modified() {
-            table.latest(now)
-        } else {
-            &[]
-        };
-        slots
-            .iter()
-            .copied()
-            .filter(move |&at| table.latest_change(at, now).key)
+    pub fn latest(&self) -> impl Iterator<Item = KeyChange<'a, K>> + use<'a, K, E> {
+        let table = self.table;
+        table
+            .latest_slots(self.now, table.keys_at, |change| change.key)
             .map(move |at| table.key_change(at))
     }
 }

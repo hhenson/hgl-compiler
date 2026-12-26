@@ -363,14 +363,33 @@ impl<'a> Typer<'a> {
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),
     ) -> Result<ConstantValue, Fault> {
+        self.instance_value_with_keys(node, expected, (generics, arguments), &[])
+    }
+
+    /// GEN-10b, GEN-17b: evaluate an equality operand with the current
+    /// witness in scope at the location of the quantifier's binder.
+    pub(super) fn instance_value_with_keys(
+        &self,
+        node: Written<'_>,
+        expected: &Type,
+        (generics, arguments): (&[GenericParameter], &[Argument]),
+        keys: &[(Location, &Argument)],
+    ) -> Result<ConstantValue, Fault> {
         let map: Vec<_> = generics
             .iter()
             .map(|generic| generic.at)
             .zip(arguments)
             .collect();
-        let parameter = |at| given_value_type(generics, &map, at);
+        let parameter = |at| {
+            given_value_type(generics, &map, at).or_else(|| {
+                let (_, Argument::Constant(key)) = keys.iter().find(|(key, _)| *key == at)? else {
+                    return None;
+                };
+                crate::constant::given_type(self.env.program, &key.value)
+            })
+        };
         let expected = whole(expected).then_some(expected);
-        let read = self.typed_in_scope(node, expected, &parameter, &[])?;
+        let read = self.typed_in_scope(node, expected, &parameter, keys)?;
         let value = crate::constant::fit(read, expected, self.env.program)?;
         Ok(value.substituted(
             &|at| match map.iter().find(|(declared, _)| *declared == at)?.1 {

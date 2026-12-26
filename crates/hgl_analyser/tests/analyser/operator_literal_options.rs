@@ -372,8 +372,12 @@ impl const fn plain{initial: list<i64>}(item: i64?) -> i64 => initial[0]
 operator widened<T, const on: bool = true>{initial: list<T> = seed<T>()}(item: T) -> f64
     requires seed() -> list<T>
 impl const fn widened<const on: bool = true>{initial: list<f64>}(item: f64?) -> f64 requires on => initial[0]
+const fn wrap<U>(unused: U) -> f64 => widened(1)
+const fn override_seed<U>(unused: U) -> f64 => widened{initial: [3.5]}(1)
 test observed { assert plain(1) == 5
-    assert widened(1) == 2.5 }
+    assert widened(1) == 2.5
+    assert wrap(true) == 2.5
+    assert override_seed(true) == 3.5 }
 "#,
     )]);
     assert!(!checked.rejected, "{}", checked.report);

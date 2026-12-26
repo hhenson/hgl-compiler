@@ -1,0 +1,294 @@
+//! Test statements and the runs they wire, in the Rust transpiler.
+//! Follow lowering's plan in order, including the body of each raises.
+
+use std::fmt::Write as _;
+
+use hgl_analyser::hir::Cell;
+use hgl_analyser::{Scalar, Type};
+use hgl_diagnostics::Location;
+use hgl_lower::runs::{
+    Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Trace,
+};
+use hgl_lower::simple;
+
+use super::{Piece, Writer, indent};
+use crate::names;
+use crate::program::place;
+
+/// The last instant of the year 9999, in microseconds from the epoch (TYPE-2).
+/// Replay times may lie past the run's exclusive end
+/// (CEVAL-2, CRUN-2). The test host limits which cycles run.
+const LAST_TIME: i64 = 253_402_300_799_999_999;
+
+impl Writer<'_> {
+    /// TST-3: each statement ends the test early on failure.
+    pub(crate) fn test(mut self, index: usize, plan: &TestPlan, function: &str) -> Piece {
+        let _ = writeln!(
+            self.piece.text,
+            "    pub fn {function}(test: &mut Running<'_>) -> TestResult {{"
+        );
+        for (number, &at) in (1..).zip(&plan.statements) {
+            self.action(index, plan, at, number, 2);
+        }
+        self.piece.text.push_str("        Ok(())\n    }\n");
+        self.piece
+    }
+
+    fn action(
+        &mut self,
+        test: usize,
+        plan: &TestPlan,
+        at: Location,
+        statement: usize,
+        depth: usize,
+    ) {
+        // After an unsupported binding its locals have no Rust names.
+        if self.piece.reach.broken.is_some() {
+            return;
+        }
+        let Some(action) = plan.statement(at) else {
+            return self.decline(at, "a test statement without a lowered form");
+        };
+        let (run, expected) = match action {
+            TestStatement::Bare => (at, None),
+            TestStatement::Compare {
+                left,
+                right,
+                negated,
+            } => match (left, right) {
+                (Side::Eval(run), Side::Cells { cells, .. }) => {
+                    (*run, Some((cells.as_slice(), *negated, false)))
+                }
+                (Side::Cells { cells, .. }, Side::Eval(run)) => {
+                    (*run, Some((cells.as_slice(), *negated, true)))
+                }
+                _ => {
+                    return self.decline(at, "a trace comparison without one eval and one literal");
+                }
+            },
+            TestStatement::Raises { code, body } => {
+                let pad = indent(depth);
+                let _ = writeln!(
+                    self.piece.text,
+                    "{pad}test.raises({statement}, {code:?}, |test| {{"
+                );
+                for &inner in body {
+                    self.action(test, plan, inner, statement, depth + 1);
+                }
+                let _ = writeln!(self.piece.text, "{pad}    Ok(())\n{pad}}})?;");
+                return;
+            }
+            TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
+            TestStatement::Other(reason) => {
+                return self.decline(
+                    at,
+                    match reason {
+                        Other::Bind => "a `bind` statement in a test",
+                        Other::Assert => "an `assert` of an ordinary value",
+                        Other::Value(form) => form,
+                    },
+                );
+            }
+        };
+        match plan.eval(run) {
+            Some(Ok(plan)) => self.eval(test, plan, statement, expected, depth),
+            Some(Err(error)) => self.refuse(error),
+            None => self.decline(run, "an `eval` without a run plan"),
+        }
+    }
+
+    /// TST-8, CEVAL-1: wire a fresh run and optionally check its output.
+    fn eval(
+        &mut self,
+        test: usize,
+        plan: &RunPlan,
+        statement: usize,
+        expected: Option<(&[Cell], bool, bool)>,
+        depth: usize,
+    ) {
+        // SVC-11: one with adaptors to build, or that fails admission (RUN-2).
+        // Lowering reports the second, and `hgl test` hears of it only here.
+        let services = &self.lowered.services;
+        if services.eval(self.module, test, plan.at).is_some()
+            || services.refused(plan.at).is_some()
+        {
+            self.decline(plan.at, "a run that reaches a service");
+        }
+        if plan.mode == Mode::RealTime {
+            self.decline(plan.at, "`run`");
+        }
+        let (config, start) = self.config(plan);
+        self.inputs.clear();
+        let mut wired = String::new();
+        for given in &plan.given {
+            let input = self.given(given, plan.at, &mut wired, depth + 1, start);
+            self.inputs.push(input);
+        }
+        match &plan.call {
+            Ok(run) => {
+                for step in &run.steps {
+                    wired.push_str(&self.step(step, plan.at, depth + 1, false));
+                }
+                // CEVAL-1: the result is recorded. A target with none is a
+                // sink (TST-8).
+                if plan.record.is_some() {
+                    let result = self.operand(&run.result, plan.at);
+                    let _ = writeln!(wired, "{}wiring.result({result});", indent(depth + 1));
+                }
+            }
+            Err(unwritten) => self.refuse(unwritten),
+        }
+        let result = match &plan.record {
+            None => "()",
+            Some(record) => self.recorded(&record.ty, plan.at),
+        };
+        let call = if expected.is_none() && !plan.bounds.configured() {
+            format!("test.eval::<{result}>({statement}")
+        } else {
+            let expected = match expected {
+                Some((cells, negated, left)) => {
+                    let cells = self.cells(cells, start);
+                    format!(
+                        "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left} }})"
+                    )
+                }
+                None => "None".to_string(),
+            };
+            format!("test.evaluate::<{result}>({statement}, {config}, {expected}")
+        };
+        let pad = indent(depth);
+        let _ = writeln!(
+            self.piece.text,
+            "{pad}{call}, |wiring| {{\n{wired}{pad}}})?;"
+        );
+    }
+
+    /// RUN-6, CRUN-2: the host resolves these before calling the wiring closure.
+    fn config(&mut self, plan: &RunPlan) -> (String, i64) {
+        // CRUN-3: earliest_start is one microsecond after the epoch.
+        let mut start = 1;
+        if !plan.bounds.configured() {
+            return ("None".to_owned(), start);
+        }
+        if plan.bounds.inherited.is_some() {
+            self.decline(plan.at, "an inherited run configuration");
+        }
+        let mut fields = String::new();
+        for (field, operand) in &plan.bounds.given {
+            match simple::bound(operand) {
+                Some(value) => {
+                    if *field == Field::Start
+                        && let Some(time) = value
+                    {
+                        start = time;
+                    }
+                    let _ = write!(fields, "{}: {value:?}, ", field.name());
+                }
+                None => self.decline(plan.at, format!("a nonliteral `{}` bound", field.name())),
+            }
+        }
+        // ERR-17.5: bounds are checked before there is a node to report.
+        self.piece.engine.insert("Place");
+        let at = place(self.lowered, self.module, plan.at);
+        (
+            format!(
+                "Some((::hgl_engine::RunConfig {{ {fields}..::std::default::Default::default() }}, {at}))"
+            ),
+            start,
+        )
+    }
+
+    /// One input of an `eval` at `at` (EXPR-2). A trace is wired in `wired`, and
+    /// its name given.
+    fn given(
+        &mut self,
+        given: &Given,
+        at: Location,
+        wired: &mut String,
+        depth: usize,
+        start: i64,
+    ) -> String {
+        match given {
+            Given::Replayed(replayed) => {
+                let name = names::input(self.inputs.len());
+                let replay = self.replay(replayed, start);
+                let _ = writeln!(wired, "{}let {name} = {replay};", indent(depth));
+                name
+            }
+            // It is held to fail in its turn. What is written here cannot fail, so
+            // it stands where it is used.
+            Given::Held { value, .. } => self.operand(value, at),
+            _ => {
+                self.decline(at, "an unrecognized `eval` argument form");
+                String::new()
+            }
+        }
+    }
+
+    /// The engine's own `replay` of a trace written out (CEVAL-1, CEVAL-2). Core's
+    /// is not needed for it.
+    fn replay(&mut self, replayed: &Replayed, start: i64) -> String {
+        let ty = self.scalar(&replayed.ty, replayed.at);
+        let cells = match &replayed.trace {
+            Trace::Cells(cells) => self.cells(cells, start),
+            _ => {
+                self.decline(replayed.at, "a trace that is not written out");
+                String::new()
+            }
+        };
+        format!("wiring.replay::<{ty}>(vec![{cells}])")
+    }
+
+    /// The time and the value of each publication of a trace. A `_` is none, and
+    /// the place of a cell is its time (TST-6), unless it has one (TST-7).
+    fn cells(&mut self, cells: &[Cell], start: i64) -> String {
+        let mut written = Vec::new();
+        for (place, cell) in (0..).zip(cells) {
+            let Some(published) = &cell.value else {
+                continue;
+            };
+            let time = match &cell.time {
+                None => place,
+                Some(time) => match simple::micros(time, start) {
+                    Some(micros) if micros < 0 => {
+                        self.decline(time.at, "a time of a trace before the start");
+                        continue;
+                    }
+                    Some(micros) if micros <= LAST_TIME - start => micros,
+                    Some(_) => {
+                        self.decline(time.at, "a time of a trace past the year 9999");
+                        continue;
+                    }
+                    None => {
+                        self.decline(time.at, "a nonliteral time of a trace");
+                        continue;
+                    }
+                },
+            };
+            if cell.publication.is_delta() {
+                self.decline(published.at, "a delta in a trace");
+            }
+            let value = match simple::literal(published) {
+                Some(value) => self.value(Some(value), published.at),
+                None => {
+                    self.decline(published.at, "a cell of a trace that is no literal");
+                    continue;
+                }
+            };
+            written.push(format!("({time}, {value})"));
+        }
+        written.join(", ")
+    }
+
+    /// The Rust of the type of a result that is recorded, one whose text the test
+    /// host writes. That of an `f64` comes with slice V2.
+    fn recorded(&mut self, ty: &Type, at: Location) -> &'static str {
+        match ty {
+            Type::Scalar(Scalar::I64 | Scalar::Bool) => self.scalar(ty, at),
+            _ => {
+                self.decline(at, format!("the record of a result of type `{ty}`"));
+                "()"
+            }
+        }
+    }
+}
