@@ -24,16 +24,21 @@
 //! shrink. An empty collecting delta needs no offer. An offered delta that
 //! empties spends its grant with a numbered record and no value tick.
 //!
-//! A continuously served client is at most two deltas behind. Allow the
-//! current and next grant, plus their serialization and scheduling time.
-//! At 5 ms each way with immediate grants and ample credit, 10,000
-//! pending keys arrive after 15 ms plus transfer time. With instant
-//! writes an edit just missing the first offer waits up to 20 ms to
-//! write and 5 ms more to arrive. This assumes no refusal, reset or loss.
+//! In the hgl_std#134 §7 trial, a continuously served reader trails by at
+//! most two deltas while each change fits the open offer. With repeated
+//! overflow, a delta can still be in transit while the publisher has
+//! already offered the next delta and is collecting another (#3631).
 //!
-//! One offered or writing delta and one collecting delta share
-//! `delta_bytes`. Count the encoded and raw payload bounds together,
-//! including reserved headroom. Each encoded delta is also bounded by
+//! At 5 ms each way with immediate grants and ample credit, 10,000
+//! pending keys arrive in one delta after 15 ms plus transfer time.
+//! With instant writes, an edit that overflows an offer waits up to
+//! 20 ms to write and 5 ms more to arrive. Allow separately for
+//! serialization and scheduling. This assumes no refusal, reset or loss.
+//!
+//! The publisher always holds at most two deltas per reader, one offered
+//! or being written and one collecting. They share `delta_bytes`.
+//! Count the encoded and raw payload bounds together, including
+//! reserved headroom. Each encoded delta is also bounded by
 //! `load_bytes`. Excess resets only that binding after its current write.
 //! Give the carrier the returned offer limits. When it grants space, poll
 //! once for the record or poll blocks through the last byte. The reader
