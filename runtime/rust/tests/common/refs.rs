@@ -779,14 +779,14 @@ fn two_results() {
     shows("1 2 5 6 7 2", |wiring| counts(wiring).2);
 }
 
-/// What a reference names keeps its place among the candidates of the next one,
-/// whichever parameter that is.
+/// FN-16. A forwarded designation keeps its endpoint when the candidate
+/// numbers change.
 fn a_pick_of_a_pick() {
     shows("9 2 3 8 5", |wiring| {
         let inner = picked(wiring, ["0 1 0 _ 1", "1 _ 3 _ _", "2 _ _ _ 5"]);
         let (flag, x) = (row(wiring, "0 1 _ 0 1"), row(wiring, "9 _ _ 8 _"));
-        // Its candidates are `x`, and then the two of `inner`. It follows the
-        // reference, so that `inner` moves it too.
+        // The first reference parameter is `x`, but its candidate follows both
+        // of `inner` in wiring order. Each input maps to its own numbers.
         let outer = wiring.node::<Follows>((), (flag, x, inner));
         let relayed = wiring.follow(outer);
         let relayed = wiring.node::<Relay>((), (relayed,));

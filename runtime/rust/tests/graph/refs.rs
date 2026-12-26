@@ -156,6 +156,19 @@ mod stamps {
             say(before.map_or(-1, |time| time - START).to_string());
         }
         const PASSIVE: u64 = 0b1110;
+        const STOPS: bool = true;
+
+        fn stop(
+            &mut self,
+            (): &(),
+            _: <Self::In as hgl_engine::Inputs>::Views<'_>,
+            out: In<'_, Ref<i64>>,
+            _: &mut Cx<'_>,
+        ) -> Result<(), Fault> {
+            let last = out.last_modified().map_or(-1, |time| time - START);
+            say(format!("stop {last}"));
+            Ok(())
+        }
     }
 
     fn check(selection: &str, acts: &[&[Act]], expected: &[&str]) {
@@ -174,13 +187,20 @@ mod stamps {
     /// TIME-10. Either parameter names the same endpoint.
     #[test]
     fn timestamp_of_an_alias() {
-        check("-1 -2 -1", &[], &["-1", "0", "0"]);
+        check("-1 -2 -1", &[], &["-1", "0", "0", "stop 0"]);
     }
 
     /// TIME-10. Neither key names an entry.
     #[test]
     fn timestamp_of_two_missing_keys() {
-        check("1 2 2", &[], &["-1", "0", "0"]);
+        check("1 2 2", &[], &["-1", "0", "0", "stop 0"]);
+    }
+
+    /// FN-16, TIME-10, END-6. Repeating the request at 2 leaves both
+    /// the body and the stop hook seeing the entry that appeared at 1.
+    #[test]
+    fn timestamp_at_stop_after_a_silent_entry() {
+        check("1 _ 1", &[&[], &[Set(1, 7)]], &["-1", "1", "stop 1"]);
     }
 
     /// TIME-10, FN-16. Only the resolver ran at entry and departure.
@@ -189,7 +209,7 @@ mod stamps {
         check(
             "1 _ 1 _ 1",
             &[&[], &[Set(1, 7)], &[], &[Remove(1)]],
-            &["-1", "1", "3"],
+            &["-1", "1", "3", "stop 3"],
         );
     }
 }
