@@ -63,7 +63,7 @@ fn written_by_hand() -> Output {
     }
 }
 
-/// The hand-made program with its checked HGL, as `hgl test` has them.
+/// A program with its checked HGL, as `hgl test` has them.
 struct Checked {
     output: Output,
     report: Report,
@@ -72,10 +72,8 @@ struct Checked {
 }
 
 impl Checked {
-    /// The program, to be built in `keep`.
-    fn new(keep: &Path) -> Self {
+    fn prepare(arguments: &TestArgs) -> (SourceMap, hgl_runner::PreparedRun) {
         let limits = Limits::default();
-        let arguments = arguments(&golden().join("hgl"), keep);
         let inputs = ProgramSources::read(&arguments.roots).ok().unwrap();
         let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
         let sources = parsed.sources;
@@ -85,6 +83,13 @@ impl Checked {
             &parsed.diagnostics,
             &Selection::default(),
         );
+        (sources, prepared)
+    }
+
+    /// The hand-made program, to be built in `keep`.
+    fn new(keep: &Path) -> Self {
+        let arguments = arguments(&golden().join("hgl"), keep);
+        let (sources, prepared) = Self::prepare(&arguments);
         let report = prepared.report;
         let mut output = written_by_hand();
         output.tests = report
@@ -166,15 +171,21 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
         },
         // `CARGO_BUILD_JOBS` says, which the builder sets.
         jobs: None,
+        no_pch: false,
     }
 }
 
 /// What `cargo build` of the workspace in `directory` says, with no option but
-/// `--offline`: its warnings and errors. It succeeds.
+/// `--offline` and the one that keeps a build directory of the user's out of
+/// the test: its warnings and errors. It succeeds.
 fn built_by_hand(directory: &Path) -> String {
     let output = std::process::Command::new("cargo")
         .args(["build", "--offline", "--quiet"])
+        .args(cargo::OWN_BUILD_DIRECTORY)
         .env_remove("CARGO_TARGET_DIR")
+        // The gate builds the test harness with debug = 0. Use the emitted
+        // profile here so Cargo doesn't ask rustc to strip its debug info.
+        .env_remove("CARGO_PROFILE_DEV_DEBUG")
         .env_remove("RUSTFLAGS")
         .current_dir(directory)
         .output()
@@ -203,7 +214,8 @@ fn said(outcome: &CaseOutcome) -> &str {
 fn the_manifests_name_every_package_and_its_place() {
     let output = written_by_hand();
     let directory = scratch();
-    let count = workspace::write(&output, directory.path()).unwrap();
+    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+    let count = workspace.write(&output).unwrap();
     let files = hgl_rust::runtime::FILES;
     assert_eq!(count, output.files.len() + files.len() + 7);
 
@@ -214,7 +226,7 @@ fn the_manifests_name_every_package_and_its_place() {
          [workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/bench_common\",\n    \
          \"crates/bench_scalar\",\n    \"program\",\n    \"runtime/engine\",\n    \
          \"runtime/test_host\",\n    \"runtime/value_rules\",\n]\n\n\
-         [profile.dev]\nopt-level = 0\ndebug = \"line-tables-only\"\n\n\
+         [profile.dev]\nopt-level = 0\npanic = \"unwind\"\ndebug = \"line-tables-only\"\n\n\
          [profile.dev.package.hgl_engine]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_test_host]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_value_rules]\nopt-level = 3\n"
@@ -266,7 +278,8 @@ fn an_unchanged_file_is_not_written_again() {
     let directory = scratch();
     let path = directory.path().join(SCALAR);
     let mut output = written_by_hand();
-    workspace::write(&output, directory.path()).unwrap();
+    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+    workspace.write(&output).unwrap();
     // A file with no permission to write would still be replaced by a rename:
     // the time is what shows it.
     let old = std::time::SystemTime::UNIX_EPOCH;
@@ -278,11 +291,35 @@ fn an_unchanged_file_is_not_written_again() {
     };
     let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
     set(&path).unwrap();
-    workspace::write(&output, directory.path()).unwrap();
+    workspace.write(&output).unwrap();
     assert_eq!(time(&path), old);
     output.files[1].text.push('\n');
-    workspace::write(&output, directory.path()).unwrap();
+    workspace.write(&output).unwrap();
     assert_ne!(time(&path), old);
+}
+
+/// Reusing an output directory removes generated sources and packages that
+/// the new output no longer has, including the test runner.
+#[test]
+fn rewriting_a_workspace_prunes_stale_generated_files() {
+    let directory = scratch();
+    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+    let mut output = written_by_hand();
+    workspace.write(&output).unwrap();
+    let stale = workspace.directory.join("runtime/engine/src/old.rs");
+    fs::write(&stale, "").unwrap();
+    let unrelated = workspace.directory.join("crates/other/src/lib.rs");
+    fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
+    fs::write(&unrelated, "").unwrap();
+
+    output.crates.truncate(1);
+    output.files.truncate(1);
+    workspace.write(&output).unwrap();
+    assert!(workspace.directory.join(COMMON).is_file());
+    assert!(!workspace.directory.join("crates/bench_scalar").exists());
+    assert!(!workspace.directory.join("program").exists());
+    assert!(!stale.exists());
+    assert!(unrelated.is_file());
 }
 
 /// The hand-made program publishes what hgraph's does, cell by cell, through
@@ -321,7 +358,6 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
 fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
-    let eval = "test.eval::<i64>(crate::at(24), |wiring| {";
     let divides = checked.with(SCALAR, "modulo(sum, 1000003)", "modulo(sum, 0)");
     let (_, ran) = checked.run(&divides).unwrap();
     for (index, (outcome, ending)) in ran.iter().enumerate() {
@@ -338,7 +374,9 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     assert!(checked.place(0).ends_with("scalar.hgl:24:17"));
 
     let stops = |at: &str| checked.with(SCALAR, at, &format!("{at} std::process::exit(7);"));
-    let (_, ran) = checked.run(&stops(eval)).unwrap();
+    let (_, ran) = checked
+        .run(&stops("let temp0 = crate::chain(wiring, 1000, 10);"))
+        .unwrap();
     assert!(
         ran.iter()
             .all(|(end, _)| matches!(end, CaseOutcome::NotRun(_)))
@@ -348,7 +386,7 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     assert_eq!((&*ran[0].1, &*ran[1].1), ("stopped", "not run"));
 
     let (_, ran) = checked
-        .run(&stops("test.eval::<i64>(crate::at(25), |wiring| {"))
+        .run(&stops("let temp0 = crate::chain_out(wiring, 1000, 10);"))
         .unwrap();
     assert_eq!((&*ran[0].1, &*ran[1].1), ("passed", "stopped"));
 }
@@ -384,7 +422,10 @@ fn two_runs_at_once_in_a_workspace_both_pass() {
 fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
     let directory = scratch();
     let checked = Checked::new(directory.path());
-    workspace::write(&checked.output, directory.path()).unwrap();
+    Workspace::open(Some(directory.path()), &[])
+        .unwrap()
+        .write(&checked.output)
+        .unwrap();
     // Nor does Cargo or the compiler warn of anything.
     assert_eq!(built_by_hand(directory.path()), "");
     assert!(directory.path().join("target/debug").is_dir());

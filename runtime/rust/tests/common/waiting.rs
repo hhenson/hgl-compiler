@@ -92,23 +92,29 @@ impl Piece for Waiter {
         {
             wait = 1 + first;
             for held in 0..waiting.held {
-                scheduler.after(FAR + held, Some(tag(room, held)), cx, at)?;
+                scheduler.after(FAR + held, Some(tag(room, held)), false, cx, at)?;
             }
         }
         *count += 1;
         out.write(*count);
         match waiting.wait {
             UNUSED => {}
-            TAG => scheduler.after(wait, Some("again"), cx, at)?,
-            NEW_TAG => scheduler.after(wait, Some(tag(room, 1 << 28 | *count)), cx, at)?,
-            _ => scheduler.after(wait, None, cx, at)?,
+            TAG => scheduler.after(wait, Some("again"), false, cx, at)?,
+            NEW_TAG => scheduler.after(wait, Some(tag(room, 1 << 28 | *count)), false, cx, at)?,
+            _ => scheduler.after(wait, None, false, cx, at)?,
         }
         if waiting.wait == MOVE {
             for nth in 0..MOVES {
                 // Far from one another in the order of their times, before and after.
                 let moved = (*count * MOVES + nth) * 7919;
                 let tag = tag(room, moved % waiting.held);
-                scheduler.after(FAR + moved * 31 % (4 * waiting.held), Some(tag), cx, at)?;
+                scheduler.after(
+                    FAR + moved * 31 % (4 * waiting.held),
+                    Some(tag),
+                    false,
+                    cx,
+                    at,
+                )?;
             }
         }
         Ok(())

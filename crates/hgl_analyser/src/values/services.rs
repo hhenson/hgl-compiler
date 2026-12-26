@@ -352,7 +352,7 @@ impl<'a> Typer<'a> {
     /// types are normalized, and an operand is read as it was written.
     fn served_deltas(&mut self, (at, id): (Location, Id), project: impl Fn(&Type) -> Option<Type>) {
         let mut found = Diagnostics::new();
-        crate::type_values::instance_deltas(self.env.program, id, project, &mut found);
+        crate::type_values::instance_deltas(self.env.program, id, |_| true, project, &mut found);
         for report in found.as_slice() {
             let mut told = report.clone();
             told.primary = at;

@@ -212,6 +212,10 @@ pub struct Program {
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
     /// The types written there are judged as the rest of the body's are.
     pub(crate) judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
+    /// The branches that such an `if` does not select where the declaration
+    /// itself reads it (CTRL-16). One in a pass may be selected in another
+    /// pass, and is then among [`Program::judged_branches`] too.
+    pub(crate) skipped_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is
@@ -402,6 +406,19 @@ impl Program {
         self.modules
             .iter()
             .position(|module| module.path == Program::CORE)
+    }
+
+    /// UNIT-1, UNIT-14: the module or application path and optional
+    /// `#part` uniquely name a file independently of input order.
+    /// A file outside every module and application has no name.
+    pub fn file_name(&self, file: FileId) -> Option<String> {
+        self.modules.iter().find_map(|module| {
+            let source = module.files.iter().find(|source| source.file == file)?;
+            Some(match &source.part {
+                Some(part) => format!("{}#{part}", module.path),
+                None => module.path.clone(),
+            })
+        })
     }
 
     /// The source file (text and line table) for `file`, when `file` was

@@ -31,9 +31,9 @@ name = "date"
 url = "https://codeload.github.com/HowardHinnant/date/tar.gz/refs/tags/v3.0.4"
 sha256 = "56e05531ee8994124eeb498d0e6a5e1c3b9d4fccbecdf555fe266631368fb55f"
 
-# The runtime library's unit tests use doctest; CMake downloads it at configure. A macOS
-# builder step has no network (hgl-ai#636), so it is a pinned source, passed as
-# -DFETCHCONTENT_SOURCE_DIR_DOCTEST.
+# The runtime library's unit tests use doctest, a pinned source, passed as
+# -DFETCHCONTENT_SOURCE_DIR_DOCTEST: a macOS builder step has no network (hgl-ai#636), and
+# what CMake downloads has a cache of its own in _deps, which `--fresh` does not clear.
 [[source]]
 name = "doctest"
 url = "https://codeload.github.com/doctest/doctest/tar.gz/refs/tags/v2.5.3"
@@ -78,9 +78,8 @@ parser = "cargo"
 # --- The hgl-rust target's tests that build with Cargo ---
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
 # They start Cargo themselves, one at a time by RUST_TEST_THREADS, each with the step's
-# CARGO_BUILD_JOBS. CARGO_BUILD_BUILD_DIR is unset: the workspaces they build have crates of
-# the same names, and would take each other's from the one directory that it names. `paths`
-# has every crate of the workspace that hgl_rust_driver is built from or carries.
+# CARGO_BUILD_JOBS. `paths` has every crate of the workspace that hgl_rust_driver is built
+# from or carries.
 [[step]]
 name = "hgl-rust-cargo"
 paths = [
@@ -90,8 +89,12 @@ paths = [
     "crates/hgl_lexer/**", "crates/hgl_diagnostics/**", "crates/hgl_source/**",
     "crates/hgl_value_rules/**",
 ]
-env = { RUST_TEST_THREADS = "1" }
-run = "env -u CARGO_BUILD_BUILD_DIR cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
+# Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
+# does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.
+env = { RUST_TEST_THREADS = "1", CARGO_PROFILE_DEV_STRIP = "none" }
+# The first build in a new Cargo home has nothing to read offline. On macOS the builder has
+# fetched already, and Cargo needs no network to see that.
+run = "cargo fetch --locked && cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true
 memory_per_job_mib = 512
@@ -108,11 +111,13 @@ name = "analyser-layers-base"
 on = ["pull-request"]
 paths = ["crates/hgl_analyser/**"]
 # Only the base's layers.toml is read, so a pass follows the base's tree (hgl-ai#2932).
-env = { HGL_AI_REQUIRES_BASE = "1", HGL_AI_BASE_COMPARISON = "tree" }
+# v3's Ready has no base yet (hgl-ai#5687). It compares the head with itself then, which
+# checks the head's own table. The gate has the base and makes the comparison.
+env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
 ref=${HGL_AI_BASE_SHA:-none}
-[ "$ref" != none ] || { echo 'check-analyser-layers requires a build base' >&2; exit 1; }
+[ "$ref" != none ] || { echo 'no build base: the head is compared with itself'; ref=HEAD; }
 base=$(git merge-base HEAD "$ref")
 git show "$base:crates/hgl_analyser/layers.toml" > "$HGL_AI_BUILD_DIR/base-layers.toml"
 '''
@@ -126,6 +131,9 @@ parser = "lines"
 needs = ["tool:git"]
 
 # --- Test programs ---
+# What the steps pack or start stands in scripts/pack and not here as a here-document: the
+# shell of a Mac writes each of those to a shared temporary directory, which the builder's
+# sandbox does not allow.
 # It serves steps with different `on` and `paths`, so it has neither and always runs. On
 # macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
 #
@@ -137,220 +145,16 @@ needs = ["tool:git"]
 name = "test-programs"
 run = '''
 set -eu
-cat > "$HGL_AI_BUILD_DIR/packed-rustc" <<'SH'
-#!/bin/sh
-# Cargo's rustc for the crates of the workspace, with $HGL_PACK_PLACE for the checkout.
-set -eu
-# Cargo also asks for the compiler's version, with none of these set.
-if [ -n "${CARGO_MANIFEST_DIR:-}" ]; then
-  export CARGO_MANIFEST_DIR="$HGL_PACK_PLACE${CARGO_MANIFEST_DIR#"$HGL_PACK_SOURCE"}"
-fi
-if [ -n "${CARGO_TARGET_TMPDIR:-}" ]; then export CARGO_TARGET_TMPDIR="$HGL_PACK_PLACE/target/tmp"; fi
-if [ -n "${CARGO_BIN_EXE_hgl:-}" ]; then export CARGO_BIN_EXE_hgl="$HGL_PACK_PLACE/target/debug/hgl"; fi
-exec "$@"
-SH
+python3 -B scripts/tests/test_run_test_programs.py
+python3 -B scripts/tests/test_check_hgraph_sdk.py
+python3 -B scripts/tests/test_packed_sdk.py
+cp scripts/pack/packed-rustc "$HGL_AI_BUILD_DIR/packed-rustc"
 
-cat > "$HGL_AI_BUILD_DIR/keep-doc-test" <<'SH'
-#!/bin/sh
-# The runner that rustdoc starts a compiled documentation test with, from its crate. It
-# keeps the program for the tester and does not run it. Its name has the crate's directory,
-# with `@` for each `/`.
-set -eu
-crate=$(pwd -P)
-crate=$(printf %s "${crate#"$HGL_PACK_SOURCE/"}" | tr / @)
-cp "$1" "$HGL_PACK_DOC_TESTS/$crate-doc-$$"
-SH
+cp scripts/pack/keep-doc-test "$HGL_AI_BUILD_DIR/keep-doc-test"
 
-cat > "$HGL_AI_BUILD_DIR/pack-tests" <<'PY'
-#!/usr/bin/env python3
-"""pack-tests NAME [cargo options]: builds the workspace's test programs and writes
-NAME.tar.gz: `hgl-tests`, and in `tree` the tracked sources and the programs."""
-import json
-import os
-import shutil
-import subprocess
-import sys
-import tarfile
+cp scripts/pack/pack-tests "$HGL_AI_BUILD_DIR/pack-tests"
 
-name, *options = sys.argv[1:]
-build, source = os.environ["HGL_AI_BUILD_DIR"], os.getcwd()
-doc_tests = f"{build}/{name}-doc"
-# Longer than the path of any test directory, with one more part to fill.
-place = "/hgl-compiler-pack/".ljust(240, "x")
-env = dict(
-    os.environ,
-    # The builder keeps no artifact over 256 MiB. No test reads a program's symbols.
-    CARGO_PROFILE_DEV_STRIP="symbols",
-    RUSTC_WORKSPACE_WRAPPER=f"{build}/packed-rustc",
-    HGL_PACK_PLACE=place,
-    HGL_PACK_SOURCE=source,
-    HGL_PACK_DOC_TESTS=doc_tests,
-)
-cargo = subprocess.Popen(
-    ["cargo", "test", "--workspace", "--no-run", "--locked", "--message-format=json", *options],
-    stdout=subprocess.PIPE,
-    text=True,
-    env=env,
-)
-files, programs = {}, []
-for line in cargo.stdout:
-    try:
-        message = json.loads(line)
-    except ValueError:
-        print(line, end="", flush=True)
-        continue
-    if message.get("executable"):
-        target = message["target"]
-        if message["profile"]["test"]:
-            crate = os.path.relpath(os.path.dirname(message["manifest_path"]), source)
-            kind = target["kind"][0]
-            packed = f"target/debug/tests/{os.path.basename(crate)}-{kind}-{target['name']}"
-            shown = os.path.relpath(target["src_path"], os.path.join(source, crate))
-            label = shown if kind == "test" else f"unittests {shown}"
-            programs.append({"crate": crate, "kind": kind, "label": label, "program": packed})
-        else:
-            packed = f"target/debug/{target['name']}"
-        files[packed] = message["executable"]
-        # The builder would pack each program that the log names a second time.
-        message["executable"] = None
-    print(json.dumps(message), flush=True)
-if cargo.wait() != 0:
-    sys.exit(cargo.returncode if cargo.returncode > 0 else 128 - cargo.returncode)
-
-shutil.rmtree(doc_tests, ignore_errors=True)
-os.mkdir(doc_tests)
-keep = "target.'cfg(all())'.runner=" + json.dumps(f"{build}/keep-doc-test")
-subprocess.run(
-    ["cargo", "test", "--workspace", "--doc", "--locked", "--config", keep, *options],
-    env=env,
-    check=True,
-)
-for kept in sorted(os.listdir(doc_tests)):
-    crate, packed = kept.rsplit("-doc-", 1)[0].replace("@", "/"), f"target/debug/tests/{kept}"
-    files[packed] = f"{doc_tests}/{kept}"
-    label = f"Doc-tests {os.path.basename(crate)}"
-    programs.append({"crate": crate, "kind": "doc", "label": label, "program": packed})
-
-# In Cargo's order: by crate, the crate's own unit tests before tests/, the examples last.
-programs.sort(key=lambda p: (p["kind"] == "doc", p["crate"], p["kind"] == "test", p["label"]))
-listed = f"{build}/{name}.json"
-with open(listed, "w", encoding="utf-8") as out:
-    json.dump({"place": place, "binaries": sorted(files), "programs": programs}, out)
-tracked = subprocess.run(
-    ["git", "ls-files", "-z", "--recurse-submodules"], stdout=subprocess.PIPE, check=True
-).stdout
-with tarfile.open(f"{build}/{name}.tar.gz", "w:gz", compresslevel=1) as tar:
-    tar.add(f"{build}/hgl-tests", "hgl-tests")
-    tar.add(listed, "tree/target/debug/programs.json")
-    for path in map(os.fsdecode, filter(None, tracked.split(b"\0"))):
-        tar.add(path, f"tree/{path}", recursive=False)
-    for packed, program in files.items():
-        tar.add(program, f"tree/{packed}")
-PY
-
-cat > "$HGL_AI_BUILD_DIR/hgl-tests" <<'PY'
-#!/usr/bin/env python3
-"""Runs the packed test programs on a host with no checkout and no Cargo.
-
-hgl-tests all             every test program, as `cargo test --workspace`
-hgl-tests crate NAME      those of one crate, as `cargo test -p NAME`
-hgl-tests sdk gate|full   the SDK cases of hgl_cli: those of gate.txt, or every one
-hgl-tests run PROGRAM...  a command from the root of the sources
-"""
-import json
-import os
-import re
-import subprocess
-import sys
-
-root = os.path.dirname(os.path.realpath(__file__))
-with open(f"{root}/tree/target/debug/programs.json", encoding="utf-8") as listed:
-    pack = json.load(listed)
-
-# The path compiled into the programs keeps its length, so the directory's name fills it.
-place = os.fsencode(pack["place"])
-fill = len(place) - len(os.fsencode(root)) - 1
-if not 1 <= fill <= 255:
-    sys.exit(f"hgl-tests: {root} is too long: it leaves {fill} bytes of {len(place)} for a name")
-tree = f"{root}/{'x' * fill}"
-os.rename(f"{root}/tree", tree)
-os.makedirs(f"{tree}/target/tmp")
-for binary in pack["binaries"]:
-    path = f"{tree}/{binary}"
-    with open(path, "r+b") as file:
-        code = file.read()
-        if place not in code:
-            continue
-        file.seek(0)
-        file.write(code.replace(place, os.fsencode(tree)))
-    if sys.platform == "darwin":
-        # A changed program needs a new signature.
-        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", path], check=True)
-
-
-def run(program, *arguments, passed=None):
-    """Runs one program from its crate, and adds the names of the tests that pass to `passed`."""
-    path = f"{tree}/{program['program']}"
-    env = dict(os.environ)
-    if program["kind"] == "doc":
-        print(f"   {program['label']}", flush=True)
-        # As rustdoc has it: each example in a process of its own.
-        env["RUSTDOC_DOCTEST_BIN_PATH"] = path
-    else:
-        print(f"     Running {program['label']} ({path})", flush=True)
-    with subprocess.Popen(
-        [path, *arguments], cwd=f"{tree}/{program['crate']}", stdout=subprocess.PIPE, env=env
-    ) as child:
-        for line in child.stdout:
-            sys.stdout.buffer.write(line)
-            sys.stdout.buffer.flush()
-            name = re.fullmatch(rb"test (.*) \.\.\. ok\n", line)
-            if name and passed is not None:
-                passed.append(name[1].decode())
-    if child.returncode != 0:
-        print(f"error: {program['label']} of {program['crate']} failed", flush=True)
-        sys.exit(child.returncode if child.returncode > 0 else 128 - child.returncode)
-
-
-def sdk(selection):
-    """Shares the step's jobs between up to eight cases, or one job for each on macOS
-    (hgl-ai#2035)."""
-    jobs = int(os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "1"))
-    cases = jobs if sys.platform == "darwin" else min(jobs, 8)
-    os.environ["CMAKE_BUILD_PARALLEL_LEVEL"] = str(jobs // cases)
-    [program] = [p for p in pack["programs"] if p["program"].endswith("/hgl_cli-test-hgraph")]
-    arguments, passed = ["--ignored", f"--test-threads={cases}"], []
-    if selection == "full":
-        run(program, *arguments, passed=passed)
-        wanted = passed
-    else:
-        with open(f"{tree}/crates/hgl_cli/tests/hgraph/gate.txt", encoding="utf-8") as gate:
-            wanted = gate.read().split()
-        run(program, *arguments, "--exact", *wanted, passed=passed)
-    # A test program passes when a name matches no test, and when nothing ran.
-    if not passed or sorted(passed) != sorted(wanted):
-        sys.exit(f"error: SDK cases that did not pass: {sorted(set(wanted) - set(passed))}")
-
-
-# No `match`: Apple's Python is 3.9.
-command, *arguments = sys.argv[1:] or [None]
-if command == "all" and not arguments:
-    chosen = pack["programs"]
-elif command == "crate" and len(arguments) == 1:
-    chosen = [p for p in pack["programs"] if p["crate"] == f"crates/{arguments[0]}"]
-elif command == "sdk" and arguments in (["gate"], ["full"]):
-    sdk(arguments[0])
-    sys.exit()
-elif command == "run" and arguments:
-    os.chdir(tree)
-    os.execv(arguments[0], arguments)
-else:
-    sys.exit(__doc__)
-if not chosen:
-    sys.exit("error: no test program")
-for program in chosen:
-    run(program)
-PY
+cp scripts/pack/hgl-tests "$HGL_AI_BUILD_DIR/hgl-tests"
 (cd "$HGL_AI_BUILD_DIR" && chmod +x packed-rustc keep-doc-test pack-tests hgl-tests)
 set --
 if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
@@ -402,62 +206,8 @@ mkdir -p "$pack/sdk"
 cp -R "$sdk/." "$pack/sdk/"
 # The builder's SDKs are read-only, and a retry removes this copy.
 chmod -R u+w "$pack/sdk"
-cat > "$pack/with-sdk" <<'SH'
-#!/bin/sh
-# Runs a command with the packed SDK, and with the packed libhglrt where there is one.
-set -eu
-root=$(cd "$(dirname "$0")" && pwd -P)
-export HGL_HGRAPH_SDK="$root/sdk"
-export HGL_HGRAPH_DEPS="$HGL_SDK_HGRAPH_DEPS"
-export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
-if [ -d "$root/runtime" ]; then
-  export HGL_RUNTIME_TESTS="$root/runtime"
-  export CTEST_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
-  libraries="$root/runtime:$root/sdk/lib:$HGL_SDK_HGRAPH_DEPS/lib"
-  export LD_LIBRARY_PATH="$libraries" DYLD_LIBRARY_PATH="$libraries"
-fi
-exec "$@"
-SH
-cat > "$HGL_AI_BUILD_DIR/pack-runtime" <<'SH'
-#!/bin/sh
-# pack-runtime NAME: writes NAME.tar.gz, the tests that CMake built in NAME, as `runtime`.
-# CTest's files name the build's directories: `with-sdk` gives the tester's.
-set -eu
-build="$HGL_AI_BUILD_DIR/$1"
-pack="$build.pack"
-rm -rf "$pack"
-mkdir -p "$pack/runtime"
-cp -R runtime/hgraph "$pack/runtime/source"
-# What the tests need of the build: every file or directory that CTest names, the shared
-# libraries, which CTest need not name, and CTest's own files. No list of names is kept
-# here: v3 gates a change with main's recipe, so the change could not extend one.
-ctest --test-dir "$build" --show-only=json-v1 > "$pack/tests.json"
-grep -o "$build/[^\"\\;:, ]*" "$pack/tests.json" > "$pack/named" || {
-  echo "pack-runtime: CTest names no file of $build" >&2
-  exit 1
-}
-(
-  cd "$build"
-  while IFS= read -r path; do
-    # A test may also name a file that it writes.
-    if [ -e "$path" ]; then printf './%s\n' "${path#"$build/"}"; fi
-  done < "$pack/named"
-  find . \( -name '*.cmake' -o -name '*.so' -o -name '*.so.*' -o -name '*.dylib' \) ! -type d -print
-) | sort -u > "$pack/files"
-tar -cf - -C "$build" -T "$pack/files" | tar -xf - -C "$pack/runtime"
-sdk=$(cd "$HGL_HGRAPH_SDK" && pwd -P)
-deps=$(cd "$HGL_HGRAPH_DEPS" && pwd -P)
-find "$pack/runtime" -name '*.cmake' ! -path "$pack/runtime/source/*" | while IFS= read -r file; do
-  sed -e "s|$build|\$ENV{HGL_RUNTIME_TESTS}|g" \
-    -e "s|$PWD/runtime/hgraph|\$ENV{HGL_RUNTIME_TESTS}/source|g" \
-    -e "s|$HGL_HGRAPH_SDK|\$ENV{HGL_HGRAPH_SDK}|g" -e "s|$sdk|\$ENV{HGL_HGRAPH_SDK}|g" \
-    -e "s|$HGL_HGRAPH_DEPS|\$ENV{HGL_HGRAPH_DEPS}|g" -e "s|$deps|\$ENV{HGL_HGRAPH_DEPS}|g" \
-    "$file" > "$file.new"
-  mv "$file.new" "$file"
-done
-tar -czf "$build.tar.gz" -C "$pack" runtime
-rm -rf "$pack"
-SH
+cp scripts/pack/with-sdk "$pack/with-sdk"
+cp scripts/pack/pack-runtime "$HGL_AI_BUILD_DIR/pack-runtime"
 chmod +x "$pack/with-sdk" "$HGL_AI_BUILD_DIR/pack-runtime"
 tar -cf "$pack.tar" -C "$pack" sdk with-sdk
 '''
@@ -480,10 +230,9 @@ run = '''
 set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
-ca="$HGL_SDK_HGRAPH_DEPS/ssl/cacert.pem"
-[ -r "$ca" ] || ca=
 build="$HGL_AI_BUILD_DIR/cpp-plain"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca"
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-plain
 '''
@@ -497,7 +246,7 @@ memcap_gb = 14 # #2975
 time = "30m"
 artifacts = ["$HGL_AI_BUILD_DIR/cpp-plain.tar.gz"]
 parser = "gcc"
-needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15"]
+needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15", "source:doctest"]
 
 [[step]]
 name = "runtime-sanitize"
@@ -514,10 +263,9 @@ run = '''
 set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
-ca="$HGL_SDK_HGRAPH_DEPS/ssl/cacert.pem"
-[ -r "$ca" ] || ca=
 build="$HGL_AI_BUILD_DIR/cpp-sanitize"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TLS_CAINFO="$ca" -DHGLRT_SANITIZE=ON
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
+  -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-sanitize
 '''
@@ -532,7 +280,7 @@ memcap_gb = 14 # #2975
 time = "30m"
 artifacts = ["$HGL_AI_BUILD_DIR/cpp-sanitize.tar.gz"]
 parser = "gcc"
-needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15"]
+needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15", "source:doctest"]
 
 [[step]]
 name = "macos-runtime-plain"
@@ -542,7 +290,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-plain"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-plain
@@ -575,7 +323,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-sanitize"
-cmake -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-sanitize

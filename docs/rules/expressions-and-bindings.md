@@ -139,7 +139,7 @@ analyser: partial
 - When a graph's deferred collection type settles, its bracket reads get the element type and take the implicit reads needed by the base, index or key (GEN-7, ERR-12, ERR-15). For a fixed list, reads and assignments check the retained index with the instance's generic arguments (GEN-7i, GEN-7p).
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
 - A graph member read with a deferred base retains its member name until selection can check the field or property and its implicit reads (GEN-7, ERR-12, ERR-15).
-- An element of a `str` is a `str`, of a `bytes` an `i64`, and of a window in a graph its V; the index is an `i64`, and of a connection each is one, whose index may be one too. The constant reader reads an element of a `str` whose text it knows (#2935; hgl_spec#634, which the pin does not have yet). Tests: `element_reads`.
+- An element of a `str` is a `str`, of a `bytes` an `i64`, and of a window in a graph its V; the index is an `i64`, and of a connection each is one, whose index may be one too. The constant reader reads an element of a `str` whose text it knows (#2935). Tests: `element_reads`.
 - An index whose base has a known type outside lists, tuples, dictionaries, `str`, `bytes` and windows reports `type.mismatch`, including when that base settles in a graph instance or through concrete generic instantiations (direct, forwarded, or wrapped in `T?`, `atomic<T>`, or `result<T, E>`) (GEN-7). A set has no indexed place to assign (EXPR-3).
 - A member or an element of a nullable's payload is read where a null test proves it present (ERR-12), and a result's payload through its tag (ERR-3)
 - A structural projection of a `ref` parameter in a hook, `xs[i]` or `quote.bid`, selects its child, an endpoint, and reads no payload; an atomic projection of one, `quote.bid` of `ref quote: atomic<Quote>`, reads its payload and is `ref.read` (FN-16)
@@ -508,3 +508,17 @@ hgraph: done
 analyser: planned
 
 - `x is S` of a value and `T is S` of a type, each a `bool` (#2779).
+
+## EXPR-35
+
+parser: done
+
+- `x[a:b:c]` in an index is a slice, each part of which may be left out. A slice is no place to assign to.
+
+analyser: planned
+
+- The type of a slice for each row, and `slice.step` (#2936).
+
+hgraph: planned
+
+- A slice of a value, and of a connection (#2936).

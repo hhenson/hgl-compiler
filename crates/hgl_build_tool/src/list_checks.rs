@@ -94,6 +94,11 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
+        krate: "hgl_build_tool",
+        program: Program::Test("baseline"),
+        tests: &["the_configurations_are_those_of_the_program"],
+    },
+    Check {
         krate: "hgl_cli",
         program: Program::Test("rule_table"),
         tests: &[
@@ -192,13 +197,26 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_rust",
+        program: Program::Lib,
+        tests: &["natives::tests::every_entry_is_a_native_candidate_of_core"],
+    },
+    Check {
+        krate: "hgl_rust",
         program: Program::Test("boundary"),
         tests: &["no_source_reads_an_expression_or_a_callee"],
     },
     Check {
         krate: "hgl_rust",
         program: Program::Test("runtime"),
-        tests: &["the_carried_crates_have_the_dependencies_their_manifests_name"],
+        tests: &[
+            "the_carried_crates_have_the_dependencies_their_manifests_name",
+            "the_oldest_rust_is_the_one_this_repository_pins",
+        ],
+    },
+    Check {
+        krate: "hgl_targets",
+        program: Program::Lib,
+        tests: &["tests::every_target_has_the_same_limits"],
     },
 ];
 

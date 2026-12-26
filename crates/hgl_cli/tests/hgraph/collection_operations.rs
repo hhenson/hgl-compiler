@@ -2,64 +2,8 @@
 //! native value candidates of `len`, `has` of a dictionary and of a set, and
 //! `remove`, their lifted forms in a graph, `remove` on a node `state`, and
 //! their required source rejections, executed on the hgraph C++ SDK.
-//!
-//! The pinned core does not yet carry `hgl/native/collection_operations.hgl`
-//! (`hgl_core#281`) or `add_(bytes, bytes)` (`hgl_core#821`), so this test
-//! supplies the bundled core with those declarations added.
-
-use std::path::Path;
 
 use super::{hgl_in, scratch, sdk_named, text, write};
-
-/// Stand-in declarations matching `hgl_core#281`'s `hgl/native/collection_operations.hgl`.
-const COLLECTION_OPERATIONS: &str = r#"module core part collection_operations
-
-export operator len<C>(values: C) -> i64
-native impl const fn len<T>(values: list<T>) -> i64
-native impl const fn len<T>(values: set<T>) -> i64
-native impl const fn len<K, V>(values: dict<K, V>) -> i64
-native impl const fn len(values: str) -> i64
-native impl const fn len(values: bytes) -> i64
-
-native impl const fn has<K, V>(store: dict<K, V>, key: K) -> bool
-native impl const fn has<T>(store: set<T>, key: T) -> bool
-
-export operator remove<C, K>(values: C, key: K)
-native impl const fn remove<K, V>(var values: dict<K, V>, key: K)
-native impl const fn remove<T>(var values: set<T>, key: T)
-"#;
-
-const NATIVE_OPERATORS: &str = "<core>/native/scalar_operators.hgl";
-const TEXT_ADD: &str = "native impl const fn add_(lhs: str, rhs: str) -> str\n";
-const BYTES_ADD: &str = "native impl const fn add_(lhs: bytes, rhs: bytes) -> bytes\n";
-
-/// Writes the bundled core under `root/core`, adding `collection_operations.hgl`
-/// and `add_(bytes, bytes)` where not already present.
-fn write_core(root: &Path) {
-    let mut patched_bytes_add = false;
-    for (name, source) in hgl_analyser::CORE_FILES {
-        let path = name
-            .strip_prefix("<core>/")
-            .expect("core's files are named under <core>/");
-        let mut source = source.replace("\r\n", "\n");
-        if name == NATIVE_OPERATORS {
-            if !source.contains(BYTES_ADD) {
-                source = source.replace(TEXT_ADD, &format!("{TEXT_ADD}{BYTES_ADD}"));
-            }
-            patched_bytes_add = true;
-        }
-        write(root, &format!("core/{path}"), &source);
-    }
-    assert!(
-        patched_bytes_add,
-        "core declares its native scalar operators in {NATIVE_OPERATORS}"
-    );
-    write(
-        root,
-        "core/native/collection_operations.hgl",
-        COLLECTION_OPERATIONS,
-    );
-}
 
 const SOURCE: &str = r#"module audit.collection_operations
 
@@ -216,6 +160,20 @@ const fn removed_member(values: set<Key>, key: Key) -> set<Key> {
     return rest
 }
 
+const fn bumped_key(values: dict<Key, i64>, key: Key) -> dict<Key, i64> {
+    var rest = values
+    rest[key] += 1
+    return rest
+}
+
+const fn written_key(values: dict<Key, i64>, key: Key) -> dict<Key, i64> {
+    var rest = values
+    rest[key] = 1
+    return rest
+}
+
+const fn get_result_key(values: dict<Key, i64>, key: Key) -> result<i64, error> => get(values, key)
+
 test type_1_unstable_keys_fail_in_an_empty_container {
     let none: dict<Key, i64> = {:}
     let one: dict<Key, i64> = {stable(): 1}
@@ -229,6 +187,31 @@ test type_1_unstable_keys_fail_in_an_empty_container {
     assert raises("key.unstable") { removed(none, unstable()) }
     assert raises("key.unstable") { removed(emptied, unstable()) }
     assert raises("key.unstable") { removed(one, unstable()) }
+
+    # TYPE-1, IDX-4, ERR-6 (hgl-compiler#3182): indexing, compound assignment,
+    # assignment, and `get` reject unstable keys alike on empty and filled dicts.
+    assert get(none, stable()) == null
+    assert get(none, stable(), 0) == 0
+    assert raises("value.missing_key") { none[stable()] }
+    assert raises("value.missing_key") { bumped_key(none, stable()) }
+    assert raises("key.unstable") { get(none, unstable()) }
+    assert raises("key.unstable") { get(emptied, unstable()) }
+    assert raises("key.unstable") { get(one, unstable()) }
+    assert raises("key.unstable") { get(none, unstable(), 0) }
+    assert raises("key.unstable") { get(emptied, unstable(), 0) }
+    assert raises("key.unstable") { get(one, unstable(), 0) }
+    assert raises("key.unstable") { get_result_key(none, unstable()) }
+    assert raises("key.unstable") { get_result_key(emptied, unstable()) }
+    assert raises("key.unstable") { get_result_key(one, unstable()) }
+    assert raises("key.unstable") { none[unstable()] }
+    assert raises("key.unstable") { emptied[unstable()] }
+    assert raises("key.unstable") { one[unstable()] }
+    assert raises("key.unstable") { bumped_key(none, unstable()) }
+    assert raises("key.unstable") { bumped_key(emptied, unstable()) }
+    assert raises("key.unstable") { bumped_key(one, unstable()) }
+    assert raises("key.unstable") { written_key(none, unstable()) }
+    assert raises("key.unstable") { written_key(emptied, unstable()) }
+    assert raises("key.unstable") { written_key(one, unstable()) }
 
     let no_members: set<Key> = {,}
     let member: set<Key> = {stable(),}
@@ -302,7 +285,6 @@ fn collection_operations_run_on_the_sdk() {
         return;
     }
     let root = scratch("collection-operations-sdk");
-    write_core(&root);
     let program = write(&root, "audit.collection_operations.hgl", SOURCE);
     let output = hgl_in(
         &[

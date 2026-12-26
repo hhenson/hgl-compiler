@@ -4,8 +4,8 @@
 //! What a reference can name is known when the graph is wired: its *candidates*,
 //! those of the `ref` parameters ([`Named`]) and of the dictionaries ([`Keyed`])
 //! of its node, one after the other. A designation ([`To`]) is a number in that
-//! list, and for the entry of a dictionary its slot and generation. So it holds
-//! no address, and no offset is made from it.
+//! list, and for the entry of a dictionary which one it is ([`EntryId`]). So it
+//! holds no address, and no offset is made from it.
 //!
 //! One [`Resolver`] for each reference, a node of the engine's own, stands after
 //! the reference and its candidates. It has two results: the value of what is
@@ -15,10 +15,12 @@
 
 use std::marker::PhantomData;
 
-use crate::dict::Dict;
+use crate::dict::{Dict, EntryId};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
 use crate::piece::{Cx, NodeDesc, Place};
+use crate::publications::Report;
+use crate::views::News;
 use crate::wants::{Want, Wanted};
 
 /// What a reference names. `at` is the number of a candidate.
@@ -29,9 +31,9 @@ pub(crate) enum To {
     Nothing,
     /// The candidate itself.
     At(u32),
-    /// The entry that a slot of the candidate held at that generation. It ends
-    /// with the entry, and a later one of its key is another (END-10).
-    Entry { at: u32, slot: u32, generation: u32 },
+    /// One entry of the candidate. It ends with the entry, and a later one of its
+    /// key is another (END-10).
+    Entry { at: u32, entry: EntryId },
     /// Whatever entry the key has in the candidate. Only the source of a resolver
     /// says so: what `ref` parameters see is the entry of now.
     Key { at: u32, key: i64 },
@@ -40,6 +42,9 @@ pub(crate) enum To {
     Expired,
 }
 
+// Each resolver has one in its frame, and so has each node that names.
+const _: () = assert!(size_of::<To>() == 24, "a designation is a small value");
+
 impl To {
     /// The same in a list where the candidates begin at `base`.
     fn after(self, base: u32) -> Self {
@@ -47,14 +52,9 @@ impl To {
             // Whoever passes on what has expired names nothing.
             To::Nothing | To::Expired => To::Nothing,
             To::At(at) => To::At(base + at),
-            To::Entry {
-                at,
-                slot,
-                generation,
-            } => To::Entry {
+            To::Entry { at, entry } => To::Entry {
                 at: base + at,
-                slot,
-                generation,
+                entry,
             },
             To::Key { at, key } => To::Key { at: base + at, key },
         }
@@ -95,7 +95,8 @@ impl<T> Ref<T> {
 impl<T: Stored> Out<'_, Ref<T>> {
     /// Names an endpoint: `return` of a `ref` parameter, or of an entry. The
     /// designation that the result had before the evaluation is quiet (END-10),
-    /// also if another one was named in between (END-5).
+    /// also if another one was named in between (END-5). One that has expired is
+    /// never equal to what is named now, so the first write after that is not.
     pub fn name(&mut self, what: Ref<T>) {
         if !self.changed() {
             self.named = self.value().map(|had| had.to);
@@ -114,6 +115,7 @@ impl<T: Stored> Out<'_, Ref<T>> {
 pub struct Named<T> {
     to: Option<To>,
     modified: bool,
+    lost: bool,
     of: PhantomData<fn(T) -> T>,
 }
 
@@ -126,6 +128,11 @@ impl<T> Named<T> {
     /// Whether it was given another one in this cycle.
     pub fn modified(&self) -> bool {
         self.modified
+    }
+
+    /// Whether it lost its reference in this cycle, which wakes the node (END-4).
+    pub(crate) fn lost(&self) -> bool {
+        self.lost
     }
 
     /// What it names, for [`Out::name`]. Without a reference that is nothing
@@ -170,18 +177,19 @@ pub struct NamedLink<T> {
 
 impl<T: Stored> NamedLink<T> {
     pub(crate) fn view(&self, lower: &Lower<'_>, now: Time) -> Named<T> {
-        let (to, modified) = match self.cell {
+        let (to, modified, lost) = match self.cell {
             // It was given when the graph started, and stays.
-            None => (Some(To::At(self.base)), lower.started() == now),
+            None => (Some(To::At(self.base)), lower.started() == now, false),
             Some(cell) => {
                 let cell = lower.input(cell, now);
                 let to = cell.value().map(|cell| cell.to.after(self.base));
-                (to, cell.modified())
+                (to, cell.modified(), cell.lost())
             }
         };
         Named {
             to,
             modified,
+            lost,
             of: PhantomData,
         }
     }
@@ -223,12 +231,16 @@ pub(crate) enum Source<T> {
 
 impl<T: Stored> Source<T> {
     /// What to follow, or `None` for no reference, and whether that was said in
-    /// this cycle.
-    fn read(&self, lower: &Lower<'_>, now: Time) -> (Option<To>, bool) {
+    /// this walk.
+    fn read(&self, lower: &Lower<'_>, now: Time, report: Option<Report<'_>>) -> (Option<To>, bool) {
         match self {
             Source::Named(link) => {
                 let named = lower.input(*link, now);
-                (named.value().map(|named| named.to), named.modified())
+                let said = report.map_or_else(
+                    || named.modified(),
+                    |report| lower.publication(*link, report) == News::Value,
+                );
+                (named.value().map(|named| named.to), said)
             }
             // It always designates something: nothing, where the key has no
             // value (TIME-10). And it is selected anew each time.
@@ -281,20 +293,15 @@ impl<T: Stored + Copy> Resolver<T> {
     /// The concrete form of what the source says. `had` is what this found last.
     fn find(&self, lower: &Lower<'_>, now: Time, asked: To, said: bool, had: Option<To>) -> To {
         match asked {
-            // Until the node names something again. The dictionary itself may
-            // have left and come back, and then its generations begin again.
-            _ if !said && had == Some(To::Expired) => To::Expired,
-            To::Entry {
-                at,
-                slot,
-                generation,
-            } => {
+            To::Entry { at, entry } => {
                 let dict = self.dict(lower, now, at).0;
-                if dict.is_some_and(|dict| dict.keys.holds(slot, generation)) {
+                if dict.is_some_and(|dict| dict.keys.holds(entry)) {
                     asked
                 } else if said {
                     To::Nothing
                 } else {
+                    // And so until the node names something again: no later entry
+                    // is this one.
                     To::Expired
                 }
             }
@@ -304,27 +311,18 @@ impl<T: Stored + Copy> Resolver<T> {
                 };
                 let keys = &dict.keys;
                 // The one from before needs no look-up.
-                if let Some(To::Entry {
-                    at: same,
-                    slot,
-                    generation,
-                }) = had
+                if let Some(To::Entry { at: same, entry }) = had
                     && same == at
-                    && keys.holds(slot, generation)
-                    && keys.key(slot) == key
+                    && keys.holds(entry)
+                    && keys.key(entry.slot) == key
                 {
-                    return To::Entry {
-                        at,
-                        slot,
-                        generation,
-                    };
+                    return To::Entry { at, entry };
                 }
                 // Also one without a value: it is a key of the dictionary (MAP-10).
                 let slot = keys.find(key).filter(|slot| keys.held(*slot));
-                slot.map_or(To::Nothing, |slot| To::Entry {
-                    at,
-                    slot,
-                    generation: keys.generation(slot),
+                slot.map_or(To::Nothing, |slot| {
+                    let entry = keys.id(slot);
+                    To::Entry { at, entry }
                 })
             }
             To::Nothing | To::At(_) | To::Expired => asked,
@@ -341,12 +339,32 @@ impl<T: Stored + Copy> Resolver<T> {
                 };
                 lower.input(link, now).place()
             }
-            To::Entry {
-                at,
-                slot,
-                generation,
-            } => self.dict(lower, now, at).0?.named(slot, generation),
+            To::Entry { at, entry } => self.dict(lower, now, at).0?.named(entry),
             To::Key { .. } => unreachable!("a resolver finds the entry of a key"),
+        }
+    }
+
+    /// A candidate can wake this resolver for another key. A stamp from a
+    /// previous walk must not repeat the selected value (TIME-2, TIME-3).
+    fn published(&self, lower: &Lower<'_>, now: Time, to: To, report: Report<'_>) -> bool {
+        match to {
+            To::At(at) => {
+                let Candidate::At(link) = self.candidates[at as usize] else {
+                    unreachable!("the target is an output");
+                };
+                lower.publication(link, report) == News::Value
+            }
+            To::Entry { at, entry } => {
+                let Candidate::Dict(link, _) = self.candidates[at as usize] else {
+                    unreachable!("the target is an entry");
+                };
+                lower.publication(link, report) == News::Value
+                    && self
+                        .dict(lower, now, at)
+                        .0
+                        .is_some_and(|dict| dict.keys.news(entry.slot) == News::Value)
+            }
+            _ => false,
         }
     }
 
@@ -363,7 +381,7 @@ impl<T: Stored + Copy> Resolver<T> {
         let key = match (asked, found) {
             // Also one that the dictionary has not.
             (Some(To::Key { key, .. }), _) => key,
-            (_, To::Entry { slot, .. }) => self.dict(lower, now, at).0?.keys.key(slot),
+            (_, To::Entry { entry, .. }) => self.dict(lower, now, at).0?.keys.key(entry.slot),
             _ => return None,
         };
         Some((by_key, key))
@@ -380,27 +398,43 @@ impl<T: Stored + Copy> Resolver<T> {
         let mut name = Out::new(cell, now);
         let mut value = Out::new(&mut node.out, now);
 
-        let (asked, said) = self.source.read(lower, now);
+        let (asked, said) = self.source.read(lower, now, cx.report());
         let had = name.value().map(|had| had.to);
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
         let target = found.and_then(|found| self.target(lower, now, found));
-        // Two designations may be of one endpoint: `pick(flag, x, x)`. To come
-        // from one to the other is no change (TIME-10).
+        // Aliases such as `pick(flag, x, x)` are quiet (TIME-10). A split port
+        // and an entry can share a place but only the entry expires (END-10).
         let moved = found != had
-            && {
-                let before = had.and_then(|had| self.target(lower, now, had));
-                !matches!((before, target), (Some(before), Some(target)) if std::ptr::eq(before, target))
+            && match (had, found) {
+                (Some(before @ To::At(_)), Some(To::At(_)))
+                | (Some(before @ To::Entry { .. }), Some(To::Entry { .. })) => {
+                    let before = self.target(lower, now, before);
+                    !matches!((before, target), (Some(a), Some(b)) if std::ptr::eq(a, b))
+                }
+                _ => true,
             };
         match found {
             // No write: the followers hear nothing.
             Some(To::Expired) => name.inside().to = To::Expired,
             Some(found) if moved => name.write(Ref::new(found)),
-            Some(_) => {}
+            // A passive ref parameter samples the current path (FN-16).
+            Some(found) => name.inside().to = found,
             None => name.invalidate(),
         }
         // An endpoint that is new to the readers ticks with what it holds.
+        let published = |target: &Stamped<T>| {
+            target.stamp() == now
+                && cx.report().is_none_or(|report| {
+                    self.published(
+                        lower,
+                        now,
+                        found.expect("a target has a designation"),
+                        report,
+                    )
+                })
+        };
         match target.filter(|target| target.stamp() > crate::NEVER) {
-            Some(target) if moved || target.stamp() == now => {
+            Some(target) if moved || published(target) => {
                 value.write(*target.inside());
             }
             Some(_) => {}
@@ -435,6 +469,12 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
             Job::Run(frame, cx) => {
                 let (lower, node) = frame.split(self.at);
                 let Changed { value, name } = self.run(&lower, node, cx);
+                if value {
+                    cx.record(self.at.link(), News::Value);
+                }
+                if name {
+                    cx.record(self.at.second(), News::Value);
+                }
                 return match (value, name) {
                     (true, true) => Flow::Ran(readers),
                     (true, false) => Flow::Ran(&readers[..self.values]),

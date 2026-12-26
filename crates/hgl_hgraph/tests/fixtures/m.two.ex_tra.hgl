@@ -1,0 +1,7 @@
+module m.two part ex_tra
+
+test other {
+    assert eval keep(x: [1]) == [1]
+    assert apply(fn(x) => x + 2, 1) == 3
+}
+# eval-run: compiler, 1 test: equal offsets across parts must give distinct C++ names

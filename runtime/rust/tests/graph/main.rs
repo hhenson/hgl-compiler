@@ -4,12 +4,14 @@
 
 #![forbid(unsafe_code)]
 
+mod activity;
 #[path = "../common/mod.rs"]
 #[macro_use]
 #[expect(dead_code, reason = "the counts and the bench have the rest")]
 mod common;
 mod drivers;
 mod ending;
+mod given;
 mod hooks;
 mod map_ends;
 mod maps;
@@ -19,6 +21,7 @@ mod order;
 mod panics;
 mod programs;
 mod refs;
+mod rewalk;
 mod timed;
 mod timers;
 mod traces;

@@ -3,10 +3,15 @@
 //!
 //! A caller asks [`Sched::next`] for the time of a cycle, tells with
 //! [`Sched::begin`] that it runs, and then walks the instances
-//! ([`Instance::cycle`]). No clock is read here: the caller gives its time.
+//! ([`Instance::cycle`]). To choose the time of a cycle no clock is read: the caller
+//! gives its time. Only where a node reads how long a cycle takes is the clock of the run
+//! read as each begins.
 
+use crate::failure::{Failure, Phase};
+use crate::given::Given;
 use crate::hints::{Hint, Hints};
 use crate::instance::Instance;
+use crate::plan::Plan;
 use crate::views::{NEVER, Time};
 use crate::wakes::Found;
 
@@ -86,11 +91,15 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
     match driver {
         Driver::Simulation => hint.map_or(Next::End, Next::Cycle),
         Driver::RealTime { clock, arrival } => {
+            // A cycle runs once the clock reaches its time (CRUN-5, CSVC-1):
+            // an arrival's time is clamped to `earliest` (CRUN-3, CRUN-2), and
+            // a scheduled wake at or before it takes precedence (CSVC-1).
             let now = clock.max(earliest);
             match hint {
-                Some(hint) if hint <= now => Next::Cycle(hint),
+                Some(hint) if hint <= clock => Next::Cycle(hint),
                 _ if now >= end => Next::End,
-                _ if arrival => Next::Cycle(now),
+                _ if arrival && now <= clock => Next::Cycle(now),
+                _ if arrival => Next::Wait(now),
                 _ => Next::Wait(hint.unwrap_or(end)),
             }
         }
@@ -103,7 +112,8 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
     }
 }
 
-/// What the instances of a run share: the time, and the hints of all wakes.
+/// What the instances of a run share: the time, the hints of all wakes, and what the run
+/// is given.
 pub struct Sched {
     hints: Hints,
     /// How many instances have a number.
@@ -114,12 +124,18 @@ pub struct Sched {
     /// The cycle that is under way: from [`begin`](Self::begin) until the
     /// caller asks what follows.
     began: Option<Time>,
+    given: Given,
 }
 
 impl Sched {
-    /// For a run whose cycles lie from `start` on and before `end` (CRUN-2).
+    /// For a simulation whose cycles lie from `start` on and before `end` (CRUN-2).
     /// Panics if one of them is no time of a run (CRUN-3).
     pub fn new(start: Time, end: Time) -> Self {
+        Self::with(start, end, Given::simulation())
+    }
+
+    /// The same for a run that is given something else.
+    pub fn with(start: Time, end: Time, given: Given) -> Self {
         assert!(NEVER < start, "a graph starts at a time above 0");
         assert!(start < FOREVER, "a graph starts before `forever`");
         assert!(end <= FOREVER, "a run ends before `forever`");
@@ -129,6 +145,22 @@ impl Sched {
             earliest: start,
             end,
             began: None,
+            given,
+        }
+    }
+
+    /// What the run is given, for [`Instance::end`].
+    pub fn given(&self) -> &Given {
+        &self.given
+    }
+
+    /// Says that a graph of this plan may start in a cycle to come. Whoever starts one in
+    /// the middle of a cycle calls this before that begins: if a node of it reads how long
+    /// a cycle takes (CAP-8), the beginning of each cycle is noted from now on. For a
+    /// graph that starts between two cycles there is no need to.
+    pub fn may_hold(&mut self, plan: &Plan) {
+        if plan.clocked {
+            self.given.times_cycles();
         }
     }
 
@@ -149,9 +181,28 @@ impl Sched {
         self.began == Some(now)
     }
 
-    /// The queue, for the wakes of an instance.
-    pub(crate) fn queue(&mut self) -> &mut Hints {
-        &mut self.hints
+    /// A graph of this plan starts now. Between two cycles its start is the time that it
+    /// counts from. A cycle that is under way, at whatever time, keeps its own beginning.
+    pub(crate) fn starts(&mut self, plan: &Plan) -> Result<(), Failure> {
+        if !plan.clocked {
+            return Ok(());
+        }
+        if self.began.is_some() {
+            assert!(
+                self.given.is_timed(),
+                "a graph that reads how long a cycle takes starts in the middle of one: \
+                 `Sched::may_hold` was to say so before"
+            );
+            return Ok(());
+        }
+        self.given.times_cycles();
+        self.given.begins(Phase::Start)
+    }
+
+    /// What the nodes of an instance use: the queue, for their wakes, and what the run is
+    /// given.
+    pub(crate) fn shared(&mut self) -> (&mut Hints, &Given) {
+        (&mut self.hints, &self.given)
     }
 
     /// What follows. The cycle before is over with this. It changes nothing that a program can see: hints that are
@@ -165,8 +216,11 @@ impl Sched {
 
     /// Begins the cycle at `now`: makes each node due whose wake has come. The
     /// caller then walks the instances. Panics if a cycle may not be then.
+    ///
+    /// It fails where the clock of the run panics. The caller then ends all that it holds,
+    /// as after a cycle that failed, and runs no other.
     #[inline]
-    pub fn begin(&mut self, held: &mut impl Instances, now: Time) {
+    pub fn begin(&mut self, held: &mut impl Instances, now: Time) -> Result<(), Failure> {
         assert!(self.earliest <= now, "a cycle lies before the last one");
         assert!(
             now < self.end,
@@ -174,11 +228,13 @@ impl Sched {
         );
         self.earliest = now + 1;
         self.began = Some(now);
+        self.given.begins(Phase::Run)?;
         while let Some(hint) = self.hints.take_due(now, |at, hint| find(held, at, hint)) {
             if let Some(instance) = held.instance(hint.instance) {
                 instance.add_due(hint.node);
             }
         }
+        Ok(())
     }
 }
 
@@ -190,8 +246,11 @@ fn find(held: &mut impl Instances, at: Time, hint: Hint) -> Found {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{Driver, FOREVER, Next, Refusal, choose};
-    use crate::views::Time;
+    use crate::common::{Every, Ticking};
+    use crate::{Bounds, Given, Run, Time, Wiring};
 
     fn real_time(clock: Time, arrival: bool) -> Driver {
         Driver::RealTime { clock, arrival }
@@ -229,29 +288,134 @@ mod tests {
         );
     }
 
-    /// CRUN-3: the clock has not moved since the last cycle at 10, or went
-    /// back.
+    /// CRUN-3, CRUN-5, CSVC-1: the clock has not moved since the last cycle at
+    /// 10, or went back. Both a scheduled wake and an arrival wait for the
+    /// clock to reach `earliest`.
     #[test]
     fn a_cycle_is_a_step_after_the_last() {
         for clock in [3, 10] {
             assert_eq!(
                 choose(real_time(clock, false), Some(11), 11, 100),
-                Next::Cycle(11)
+                Next::Wait(11)
             );
             assert_eq!(
                 choose(real_time(clock, true), None, 11, 100),
-                Next::Cycle(11)
+                Next::Wait(11)
+            );
+            assert_eq!(
+                choose(real_time(clock, true), Some(11), 11, 100),
+                Next::Wait(11)
             );
             assert_eq!(
                 choose(real_time(clock, false), Some(12), 11, 100),
                 Next::Wait(12)
             );
+            assert_eq!(
+                choose(real_time(clock, true), Some(12), 11, 100),
+                Next::Wait(11)
+            );
         }
+        assert_eq!(
+            choose(real_time(11, false), Some(11), 11, 100),
+            Next::Cycle(11)
+        );
+        assert_eq!(choose(real_time(11, true), None, 11, 100), Next::Cycle(11));
+        assert_eq!(
+            choose(real_time(11, true), Some(11), 11, 100),
+            Next::Cycle(11)
+        );
         // No wake is before the last cycle. If one were, it would not go back.
         assert_eq!(
             choose(Driver::Simulation, Some(4), 11, 100),
             Next::Cycle(11)
         );
+    }
+
+    /// CRUN-5, CSVC-1: a run with a future `start` waits for the clock to reach
+    /// it, also when an arrival is pending.
+    #[test]
+    fn real_time_waits_for_a_future_start() {
+        assert_eq!(
+            choose(real_time(1000, false), Some(2000), 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(1999, false), Some(2000), 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(2000, false), Some(2000), 2000, FOREVER),
+            Next::Cycle(2000)
+        );
+        assert_eq!(
+            choose(real_time(1000, true), Some(2000), 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(1000, true), None, 2000, FOREVER),
+            Next::Wait(2000)
+        );
+        assert_eq!(
+            choose(real_time(2000, true), Some(2000), 2000, FOREVER),
+            Next::Cycle(2000)
+        );
+        assert_eq!(
+            choose(real_time(2000, true), None, 2000, FOREVER),
+            Next::Cycle(2000)
+        );
+
+        let mut wiring = Wiring::new();
+        let every = Every {
+            first: 0,
+            gap: 1,
+            times: 1,
+        };
+        let tick = wiring.node::<Ticking>(every, ());
+        wiring.result(tick);
+        let plan = Arc::new(wiring.plan());
+        let bounds = Bounds {
+            start: 2000,
+            end: FOREVER,
+        };
+        let mut run = Run::start_with(&plan, bounds, Given::real_time()).expect("it starts");
+        assert_eq!(run.next(real_time(1000, false)), Next::Wait(2000));
+        assert_eq!(run.next(real_time(2000, false)), Next::Cycle(2000));
+        run.cycle(2000).expect("no node fails");
+        assert_eq!(run.next(real_time(2000, false)), Next::Wait(FOREVER));
+        run.end().expect("it stops");
+    }
+
+    /// CRUN-5, CRUN-3: a 1 us self-rescheduling chain waits for the clock to
+    /// advance between cycles instead of running at simulation speed.
+    #[test]
+    fn real_time_waits_between_one_microsecond_wakes() {
+        let mut wiring = Wiring::new();
+        let every = Every {
+            first: 0,
+            gap: 1,
+            times: 3,
+        };
+        let tick = wiring.node::<Ticking>(every, ());
+        wiring.result(tick);
+        let plan = Arc::new(wiring.plan());
+        let bounds = Bounds {
+            start: 1000,
+            end: 1_001_000,
+        };
+        let mut run = Run::start_with(&plan, bounds, Given::real_time()).expect("it starts");
+        assert_eq!(run.next(real_time(1000, false)), Next::Cycle(1000));
+        run.cycle(1000).expect("no node fails");
+        // The cycle finished within the same microsecond: `earliest` is 1001,
+        // matching the next hint, so it must wait for the clock to reach 1001.
+        assert_eq!(run.next(real_time(1000, false)), Next::Wait(1001));
+        assert_eq!(run.next(real_time(1001, false)), Next::Cycle(1001));
+        run.cycle(1001).expect("no node fails");
+        assert_eq!(run.next(real_time(1001, false)), Next::Wait(1002));
+        assert_eq!(run.next(real_time(1002, false)), Next::Cycle(1002));
+        run.cycle(1002).expect("no node fails");
+        assert_eq!(run.next(real_time(1002, false)), Next::Wait(1_001_000));
+        assert_eq!(run.next(real_time(1_001_000, false)), Next::End);
+        run.end().expect("it stops");
     }
 
     #[test]
@@ -275,6 +439,11 @@ mod tests {
             assert_eq!(choose(real_time(100, arrival), None, 11, 100), Next::End);
             assert_eq!(
                 choose(real_time(100, arrival), Some(100), 11, 100),
+                Next::End
+            );
+            assert_eq!(choose(real_time(99, arrival), None, 100, 100), Next::End);
+            assert_eq!(
+                choose(real_time(99, arrival), Some(100), 100, 100),
                 Next::End
             );
         }

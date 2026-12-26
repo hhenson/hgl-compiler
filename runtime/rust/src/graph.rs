@@ -8,6 +8,7 @@ use std::any::Any;
 
 use crate::failure::{Failure, Failures, Phase, caught};
 use crate::flow::{Flow, Job};
+use crate::given::Given;
 use crate::memory::{FrameMut, Start};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
@@ -38,10 +39,14 @@ fn described<'p>(call: impl FnOnce(Job<'_, '_>) -> Flow<'p>) -> &'static NodeDes
     node.expect("every record describes its node")
 }
 
+/// What the plan says of the node `seq`.
+pub(crate) fn node_of(plan: &Plan, seq: u32) -> &'static NodeDesc {
+    described(|job| plan.records.call(seq, job))
+}
+
 /// The report of a panic in the node `seq`.
 fn panicked(plan: &Plan, said: Box<dyn Any + Send>, seq: u32, phase: Phase) -> Box<Failure> {
-    let node = described(|job| plan.records.call(seq, job));
-    Box::new(Failure::panicked(said, node, phase))
+    Box::new(Failure::panicked(said, node_of(plan, seq), phase))
 }
 
 /// Makes the values of a frame, and knows which one it is at.
@@ -103,7 +108,10 @@ pub(crate) fn start(
     });
     let node = cx.node;
     let started = started.unwrap_or_else(|said| Err(panicked(plan, said, node, Phase::Start)));
-    started.map_err(|first| Failures::new(*first, end(plan, frame, cx.now(), node)))
+    started.map_err(|first| {
+        let ended = end(plan, frame, cx.now(), cx.walk, node, cx.given());
+        Failures::new(*first, ended)
+    })
 }
 
 /// Evaluates the nodes that are due, by rank, and with them each node that
@@ -151,18 +159,23 @@ pub(crate) fn walk(
 /// those with a `seq` below `started`, are stopped, the last first (CRUN-6).
 ///
 /// A `stop` that fails or panics does not keep the others from stopping. The
-/// first of these failures is returned.
+/// first of these failures is returned. A `stop` can use what the run is given, but it
+/// has no queue: no wake comes any more.
 pub(crate) fn end(
     plan: &Plan,
     frame: &mut FrameMut<'_>,
     now: Time,
+    walk: u64,
     started: u32,
+    given: &Given,
 ) -> Result<(), Failure> {
     frame.due().fill(0);
     let started = plan.stops.partition_point(|seq| *seq < started);
-    let mut cx = Cx::ending(now);
+    let mut cx = Cx::ending(now).of(plan, given);
+    cx.walk = walk;
     let mut first = Ok(());
     for &seq in plan.stops[..started].iter().rev() {
+        cx.node = seq;
         let stop = || answer(plan.records.call(seq, Job::Stop(frame.again(), &mut cx)));
         let stopped = caught(stop)
             .unwrap_or_else(|said| Err(panicked(plan, said, seq, Phase::Stop)))

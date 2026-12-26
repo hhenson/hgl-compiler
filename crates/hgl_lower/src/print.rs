@@ -40,7 +40,8 @@
 //!   follows the line, labelled `[k]`, as `hgl_analyser::dump_payload`
 //!   lays it out.
 //! * A type is its canonical text (`hgl_analyser::canonical`); a
-//!   location is `@file:start..end`.
+//!   location is `@file:start..end`. A supplied file is written `sK`,
+//!   where K is its zero-based position in the bundle.
 //!
 //! Nothing printed is an address or the order of a hash table.
 
@@ -832,7 +833,7 @@ impl<'a> Printer<'a> {
 
     fn keyed_map(&self, out: &mut String, indent: usize, map: &KeyedMap) {
         let mut line = Line::default();
-        let mut text = format!("{} = keyed_map", self.output(&map.gives));
+        let mut text = format!("{} = keyed_map", self.outputs(map.gives.as_slice()));
         if map.positional {
             text.push_str(" positional");
         }
@@ -1168,9 +1169,7 @@ fn unwritten(error: &Unwritten) -> String {
 fn at(location: Location) -> String {
     format!(
         "@{}:{}..{}",
-        location.file.index(),
-        location.span.start,
-        location.span.end
+        location.file, location.span.start, location.span.end
     )
 }
 

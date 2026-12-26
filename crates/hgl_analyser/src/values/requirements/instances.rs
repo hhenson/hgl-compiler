@@ -4,7 +4,9 @@
 
 use std::borrow::Cow;
 
+use super::branch_types::InstanceBranches;
 use super::*;
+use crate::body::TermKey;
 use crate::instance_set::called_or_referenced;
 use crate::values::{self, lifting};
 
@@ -371,6 +373,7 @@ pub(in crate::values) fn instances_hold(
         .chain(values::sizes::instance_declarations(program))
         .chain(values::instance_types::instance_declarations(program))
         .chain(deferring_declarations(program))
+        .chain(super::branch_types::instance_declarations(program))
         .collect();
     loop {
         let more: Vec<(usize, usize)> = passed
@@ -592,35 +595,20 @@ pub(in crate::values) fn instances_hold(
             };
             let enclosing_packs =
                 values::dependent_packs::PackTypes::new(enclosing_packs, &given_packs);
-            let mut delta_reports = Diagnostics::new();
-            crate::type_values::instance_deltas(
-                program,
-                made.callee,
-                |ty| enclosing_packs.project(ty, &map).ok(),
-                &mut delta_reports,
-            );
-            if delta_reports.has_errors() {
-                let paths = chain.paths(program, &root_calls);
-                for report in delta_reports.as_slice() {
-                    emit_instance_report(report.clone(), &paths, diagnostics);
-                }
-                continue;
-            }
-            let type_reports =
-                written_type_reports(program, &made, |ty| enclosing_packs.project(ty, &map).ok());
-            if type_reports.has_errors() {
-                emit_type_reports(
-                    &type_reports,
-                    &chain.paths(program, &root_calls),
-                    diagnostics,
-                );
+            // GEN-7j: of the branches that a test of a type selects, only the
+            // one this instance selects is judged, after the rest of the body.
+            let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs);
+            let judged = |key| branches.leave_to_each_instance(program, key);
+            let project = |ty: &Type| enclosing_packs.project(ty, &map).ok();
+            if chain.rejects_types(program, judged, project, diagnostics) {
                 continue;
             }
             let mut key_reports = Diagnostics::new();
             crate::key_types::instance_key_types(
                 program,
                 made.callee,
-                |ty| enclosing_packs.project(ty, &map).ok(),
+                judged,
+                project,
                 made.via.is_some(),
                 &mut key_reports,
             );
@@ -637,6 +625,11 @@ pub(in crate::values) fn instances_hold(
                         emit_instance_report(report.clone(), &paths, diagnostics);
                     }
                 }
+                continue;
+            }
+            let branch_reports = branches.reports(program, made.callee, &map, &enclosing_packs);
+            // The reading of the instance's body may have told one.
+            if chain.rejects(program, &branch_reports, diagnostics) {
                 continue;
             }
             let recheck_endpoints = endpoint_reads.contains(&made.callee)
@@ -795,6 +788,8 @@ pub(in crate::values) fn instances_hold(
                     &paths,
                 );
             }
+            let given = (&map[..], &enclosing_packs);
+            branches.applied(program, &made, given, &mut instance_calls);
             if inner.is_empty() && selecting.is_empty() && instance_calls.is_empty() {
                 continue;
             }
@@ -1105,7 +1100,7 @@ pub(in crate::values) fn instances_hold(
                         .with_test_candidates(test_candidates);
                     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
                     let before = typer.results.diagnostics.len();
-                    for &root in &from {
+                    for (&root, call) in from.iter().zip(&root_calls) {
                         if forwarded {
                             let reported = typer.results.diagnostics.len();
                             typer.check_forwarded_packs(root, callee, &generics, &type_packs);
@@ -1113,7 +1108,7 @@ pub(in crate::values) fn instances_hold(
                                 typer.pack_requires_met(root, callee, &generics, &type_packs);
                             }
                         } else {
-                            typer.instance_met((root, at), callee, &generics);
+                            typer.instance_met((call.outermost(), at), callee, &generics);
                         }
                     }
                     if forwarded && typer.results.diagnostics.len() != before {
@@ -1203,6 +1198,15 @@ struct InstanceRoot {
     via: Option<Rc<MakingPath>>,
 }
 
+impl InstanceRoot {
+    /// GEN-7p: the call written outside every generic body. A call in a
+    /// default is made by the call that omits the argument (UNIT-8, TYPE-5).
+    fn outermost(&self) -> Location {
+        let calls = self.via.as_ref().and_then(|via| via.calls().last());
+        calls.map_or(self.at, |call| call.at)
+    }
+}
+
 /// The calls from an instance out to the call written outside every
 /// generic body, innermost first (GEN-7). The calls one instance makes
 /// share its path, so a walk keeps one call for each instance it makes.
@@ -1281,6 +1285,52 @@ struct InstanceChain<'a> {
 }
 
 impl InstanceChain<'_> {
+    /// Reports what makes a type that the declaration writes none in this
+    /// instance: its deltas (TYPE-16), of the terms that `judged` admits, or
+    /// else [`written_type_reports`]. True where something does.
+    fn rejects_types(
+        &self,
+        program: &Program,
+        judged: impl Fn(TermKey) -> bool,
+        project: impl Fn(&Type) -> Option<Type>,
+        diagnostics: &mut Diagnostics,
+    ) -> bool {
+        let callee = self.made.callee;
+        let mut deltas = Diagnostics::new();
+        crate::type_values::instance_deltas(program, callee, judged, &project, &mut deltas);
+        if deltas.has_errors() {
+            let paths = self.paths(program, self.from);
+            for report in deltas.as_slice() {
+                emit_instance_report(report.clone(), &paths, diagnostics);
+            }
+            return true;
+        }
+        let reports = written_type_reports(program, self.made, project);
+        if reports.has_errors() {
+            emit_type_reports(&reports, &self.paths(program, self.from), diagnostics);
+        }
+        reports.has_errors()
+    }
+
+    /// Reports what rejects this instance at each supplying call that does not
+    /// tell it yet (GEN-7p, ERR-9). True where something does.
+    fn rejects(
+        &self,
+        program: &Program,
+        reports: &Diagnostics,
+        diagnostics: &mut Diagnostics,
+    ) -> bool {
+        if reports.has_errors() {
+            let paths = self.paths(program, self.from);
+            for report in reports.as_slice() {
+                let untold = |path: &&Vec<_>| !told_on(diagnostics, report, path);
+                let untold: Vec<_> = paths.iter().filter(untold).cloned().collect();
+                emit_instance_report(report.clone(), &untold, diagnostics);
+            }
+        }
+        reports.has_errors()
+    }
+
     /// One path per supplying call, starting at the innermost instance.
     fn paths<'a>(
         &self,
@@ -1479,6 +1529,14 @@ fn drop_forwarded_repeats(diagnostics: &mut Diagnostics, report: &Diagnostic, in
             index += 1;
         }
     }
+}
+
+/// True when `diagnostics` tells `report` already at the call at the end of
+/// `path`, the one written outside every generic body (GEN-7p, ERR-9).
+fn told_on(diagnostics: &Diagnostics, report: &Diagnostic, path: &[MakingCall]) -> bool {
+    path.last().is_some_and(|call| {
+        (diagnostics.as_slice().iter()).any(|existing| told_at(existing, report, call.at))
+    })
 }
 
 /// Report an instance error with a label that identifies its failing source.
@@ -2070,7 +2128,7 @@ pub(super) fn instance_limit(from: &[Location], message: String, diagnostics: &m
 
 /// The struct applications `ty`, written at `at`, makes, at any depth,
 /// each that gives generic arguments.
-fn applied_in(
+pub(super) fn applied_in(
     program: &Program,
     ty: &Type,
     at: Location,

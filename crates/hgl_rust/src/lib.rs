@@ -6,16 +6,19 @@
 //! one executable that runs the program's tests. Building and running belong
 //! to the adjacent `hgl_rust_driver`, which also writes the manifests.
 //!
-//! **What it writes** is slices R2.1 and R2.2 of the plan
+//! **What it writes** is slices R2.1 to R2.3 of the plan
 //! (`docs/design/hgl-rust/PLAN.md`): a crate for each module, the functions of
 //! its graphs, and its tests of bare `eval`s with the traces written out in them,
-//! over `i64`, `f64` and `bool`. Everything else is left out, each piece with what
-//! calls it, and reported where it stands. A node of HGL is such a piece still, so
-//! the one node in a graph of a test that runs is the engine's `replay` of a trace. The form is that of the program in
+//! over `i64`, `f64` and `bool`. In a graph, core's native arithmetic between
+//! connections is a node for each call. Everything else is left out, each piece with
+//! what calls it, and reported where it stands. A node of HGL is such a piece still:
+//! what gives a graph its values is the engine's `replay` of a trace. The form is that of the program in
 //! `crates/hgl_rust_driver/tests/goldens/scalar`, whose nodes are by hand.
 //!
 //! - `names`: the Rust names of crates, functions, tests and locals.
-//! - `graphs`: a graph's function, and the call an `eval` makes.
+//! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
+//!   an `eval` makes.
+//! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
@@ -23,6 +26,7 @@
 
 mod graphs;
 mod names;
+mod natives;
 mod program;
 pub mod runtime;
 #[cfg(test)]
@@ -122,9 +126,8 @@ pub struct Test {
     /// The first form the test needs that the target does not write yet.
     /// `None` for a test that can be run.
     pub blocked: Option<Diagnostic>,
-    /// Where each of its statements starts, in their order. The generated code
-    /// tells the test host the line of the statement it runs, a line of the HGL
-    /// source, and a failure is reported at the statement there.
+    /// Where each statement starts, in order. The generated test tells
+    /// the host its statement number, counting from one (ERR-1, TST-3).
     pub statements: Vec<Location>,
 }
 

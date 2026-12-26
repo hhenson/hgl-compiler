@@ -816,29 +816,19 @@ class Invalidation {
     }
 
     /// `value`, a value or a delta that is about to be published to `out`, the
-    /// result, or the part of it that the positions `At` lead to. Fails where
-    /// it would give an invalidated place a value.
+    /// result, or the part of it that the positions `At` lead to, which may be
+    /// an absent `Child` below a growing list that has not been extended yet.
+    /// Fails where it would give an invalidated place a value.
     template <std::size_t... At, class E, class V>
     V&& admit(const E& out, V&& value, std::source_location where = std::source_location::current()) const {
-        using S = schema_of<E>;
-        const auto& given = static_cast<const std::remove_cvref_t<V>&>(value);
-        if (marked_ && gives_value<S>::of(out, given)) {
-            refuse(where);
-        }
-        if (!places_.empty()) {
-            constexpr std::array<i64, sizeof...(At)> to{static_cast<i64>(At)...};
-            for (const std::vector<i64>& place : places_) {
-                const auto shared = std::min(to.size(), place.size());
-                if (!std::equal(to.begin(), to.begin() + shared, place.begin())) {
-                    continue;
-                }
-                // Written is the place or a part of it, or what holds it.
-                if (detail::supplies<S>(out, given, std::span{place}.subspan(shared))) {
-                    refuse_part(where);
-                }
+        if constexpr (detail::is_child<E>::value) {
+            if (out.present()) {
+                return admit_as<schema_of<E>, At...>(out.view(), std::forward<V>(value), where);
             }
+            return admit_as<schema_of<E>, At...>(not_held{}, std::forward<V>(value), where);
+        } else {
+            return admit_as<schema_of<E>, At...>(out, std::forward<V>(value), where);
         }
-        return std::forward<V>(value);
     }
 
     /// A designation is about to be given to a `ref` result. Any one counts as
@@ -866,6 +856,28 @@ class Invalidation {
     }
 
   private:
+    template <class S, std::size_t... At, class E, class V>
+    V&& admit_as(const E& out, V&& value, std::source_location where) const {
+        const auto& given = static_cast<const std::remove_cvref_t<V>&>(value);
+        if (marked_ && gives_value<S>::of(out, given)) {
+            refuse(where);
+        }
+        if (!places_.empty()) {
+            constexpr std::array<i64, sizeof...(At)> to{static_cast<i64>(At)...};
+            for (const std::vector<i64>& place : places_) {
+                const auto shared = std::min(to.size(), place.size());
+                if (!std::equal(to.begin(), to.begin() + shared, place.begin())) {
+                    continue;
+                }
+                // Written is the place or a part of it, or what holds it.
+                if (detail::supplies<S>(out, given, std::span{place}.subspan(shared))) {
+                    refuse_part(where);
+                }
+            }
+        }
+        return std::forward<V>(value);
+    }
+
     [[noreturn]] static void refuse(std::source_location where) {
         fail(codes::write_after_invalidate, "`out` is given a value after `invalidate(out)` in the same evaluation",
              where);

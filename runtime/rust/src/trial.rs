@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use crate::piece::NodeDesc;
 use crate::sched::InstanceId;
 
 /// What the walks of this thread did.
@@ -21,6 +22,10 @@ pub(crate) struct Counts {
     /// Slots that a host went through to tell its members of a value from
     /// outside that they read as a whole.
     pub(crate) told: usize,
+    /// Nodes whose body did not run, as only a passive input had news.
+    pub(crate) filtered: usize,
+    /// Nodes that were asked what woke them: see [`was_woken`].
+    pub(crate) asked: usize,
     /// Runs of the resolver of a reference.
     pub(crate) resolved: usize,
     /// Entries that the schedulers read of their pending wakes.
@@ -29,7 +34,9 @@ pub(crate) struct Counts {
 
 thread_local! {
     static COUNTS: Cell<Counts> = const {
-        Cell::new(Counts { words: 0, members: 0, nodes: 0, told: 0, resolved: 0, wakes: 0 })
+        Cell::new(Counts {
+            words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
+        })
     };
     /// See [`wants`].
     static WANTS: Cell<isize> = const { Cell::new(0) };
@@ -51,6 +58,25 @@ pub(crate) fn count(add: impl FnOnce(&mut Counts)) {
 /// What was counted since the last call.
 pub(crate) fn counts() -> Counts {
     COUNTS.take()
+}
+
+/// Asks a node that is due what a node that switches its inputs asks: whether one that
+/// is not passive has news, or its timer is due. For one that switches none the answer
+/// is yes, as it would not be due otherwise. So each kind of input whose news the
+/// filter does not know is found here. A node that only asks for its activity switches
+/// none. One that the test woke itself (`by_hand`) has no news, and is not asked.
+pub(crate) fn was_woken(
+    by_hand: bool,
+    node: &NodeDesc,
+    switches: bool,
+    woke: impl FnOnce() -> bool,
+) {
+    if by_hand {
+        return;
+    }
+    count(|counts| counts.asked += 1);
+    let woke = woke();
+    assert!(woke || switches, "nothing woke `{}`", node.name);
 }
 
 /// Counts wants that came, or went.
@@ -130,4 +156,67 @@ pub(crate) fn starts(number: InstanceId) {
 /// The numbers of the members that started since the last call.
 pub(crate) fn numbers() -> Vec<InstanceId> {
     NUMBERS.take()
+}
+
+mod tests {
+    use std::sync::Arc;
+
+    use crate::common::given::WritesOnUpdate;
+    use crate::common::members::Act::Set;
+    use crate::common::members::{MAP, dict};
+    use crate::common::{Alone, Ticks, chained};
+    use crate::{FOREVER, Instance, Join, Sched, Wiring};
+
+    /// The first instances of two runs have one number. A wake by hand in one of them is
+    /// kept while the other starts and runs, and excuses no node of that one.
+    #[test]
+    fn a_wake_by_hand_is_of_its_run() {
+        let mut wiring = Wiring::new();
+        let source = wiring.node::<Ticks>(9, ());
+        let last = chained(&mut wiring, source, 3);
+        wiring.result(last);
+        let plan = Arc::new(wiring.plan());
+        let (source, last) = (source.node(), last.node());
+        let start = || {
+            let mut sched = Sched::new(5, FOREVER);
+            let made = Instance::start(&plan, 5, &mut sched);
+            (made.expect("it starts"), sched)
+        };
+
+        let (mut first, mut of_first) = start();
+        first.wake(source);
+        let (mut second, mut of_second) = start();
+        assert_eq!(first.id(), second.id());
+        second.wake(source);
+        second.cycle(6, &mut of_second).expect("the test woke it");
+        first.cycle(6, &mut of_first).expect("the test woke it");
+
+        first.wake(last);
+        second.add_due(plan.seq(last).expect("it is used"));
+        let failure = second.cycle(7, &mut of_second);
+        let said = failure.expect_err("nothing woke it").panic;
+        assert_eq!(said.as_deref(), Some("nothing woke `step`"));
+        first.cycle(7, &mut of_first).expect("the test woke it");
+    }
+
+    /// The members of a `map` have numbers of their own, and the second has that of the
+    /// first instance of a run. It runs before `last`, and has a node with the `seq` of
+    /// that.
+    #[test]
+    fn a_wake_by_hand_is_of_no_member() {
+        let mut wiring = Wiring::new();
+        let acts = vec![Set(0, 1), Set(1, 2), Set(2, 3)];
+        let who = dict(&mut wiring, vec![(0, acts)]);
+        let made = wiring.map(MAP, Join::Inner, (who,), |inner, (x,)| {
+            chained(inner, x, 20)
+        });
+        wiring.result(made);
+        let source = wiring.node::<Ticks>(9, ());
+        let last = chained(&mut wiring, source, 6);
+        wiring.node::<WritesOnUpdate>((), (last,));
+        let mut run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
+        run.wake(who.node());
+        run.wake(last.node());
+        run.cycle(5).expect("the test woke both");
+    }
 }

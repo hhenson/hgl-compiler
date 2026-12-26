@@ -15,21 +15,7 @@ use common::{
     split_lines,
 };
 
-/// The module path and part name on a sample's `module` line.
-fn header(text: &str) -> (String, Option<String>) {
-    let line = split_lines(text.trim_start_matches('\u{feff}').trim_start())
-        .into_iter()
-        .next()
-        .unwrap_or("");
-    let mut words = line.split_whitespace();
-    assert_eq!(words.next(), Some("module"), "{line}");
-    let path = words.next().unwrap_or("").to_string();
-    let part = match (words.next(), words.next()) {
-        (Some("part"), Some(part)) => Some(part.to_string()),
-        _ => None,
-    };
-    (path, part)
-}
+use common::groups::{header, programs};
 
 #[test]
 fn expected_rejections_count_cr_and_crlf_line_breaks() {
@@ -132,37 +118,8 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
     ),
 ];
 
-/// Examples that import another example of their own document: the
-/// document, the importing module and the module it imports.
-const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.rooms",
-        "examples.shapes",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.desk",
-        "examples.orders",
-    ),
-];
-
-/// Examples whose document shows them compiled together with applications:
-/// the document, the module and the applications. UNIT-14's module declares
-/// an operator, and each application gives it its candidate.
-const APPLICATIONS_BESIDE: &[(&str, &str, &[&str])] = &[(
-    "hgl_spec/spec/language/units-and-names.md",
-    "examples.charges",
-    &["examples.charges.retail", "examples.charges.wholesale"],
-)];
-
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
-    (
-        "hgl_spec/explanations/services-and-adaptors.md",
-        "market",
-        "a sketch: it leaves out its types, four functions and a body (hgl_spec#607)",
-    ),
     (
         "hgl_core/spec/diagnostics.md",
         "examples.diagnostics",
@@ -171,27 +128,12 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_core/spec/collection-operations.md",
         "examples.collections",
-        "COLL-1 to COLL-5, SET-3: declared by hgl_core#281 and hgl_core#282",
+        "EXPR-21: `x in c` (#1339); SET-3: `difference`, which Core does not declare yet (hgl_core#282)",
     ),
     (
         "hgl_core/spec/tenor-operations.md",
         "examples.fiscal",
         "TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.branch_sample",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.branch_window",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.choice",
-        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
     ),
     (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
@@ -332,6 +274,26 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/temporal-model.md",
         "examples.shape_held",
         "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.captured_lifetimes",
+        "ERR-8: `capture{restart: false}`, which starts no new part (hgl_spec#645, #2929)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "examples.slices",
+        "EXPR-35: slices, `x[a:b:c]` (#2936)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.composition_slices",
+        "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.generic_operator_or",
+        "GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
     ),
 ];
 
@@ -536,81 +498,18 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         .into_iter()
         .filter(|sample| sample.text.trim_start().starts_with("application "))
         .collect();
-    // The samples of each document's each module, together.
-    let mut groups: BTreeMap<(String, String), Vec<&common::Sample>> = BTreeMap::new();
-    for sample in &samples {
-        // `origin` is `document:line`.
-        let document = sample.origin.rsplit_once(':').unwrap().0.to_string();
-        let (path, _) = header(&sample.text);
-        groups.entry((document, path)).or_default().push(sample);
-    }
-
-    let mut programs: Vec<Vec<&common::Sample>> = Vec::new();
-    for group in groups.into_values() {
-        let parts: Vec<Option<String>> =
-            group.iter().map(|sample| header(&sample.text).1).collect();
-        let named = parts.iter().flatten().count();
-        // Files of one module: at most one unnamed, the rest parts.
-        if group.len() > 1 && named + 1 >= group.len() {
-            programs.push(group);
-        } else {
-            // Separate examples that happen to use one module name.
-            programs.extend(group.into_iter().map(|sample| vec![sample]));
-        }
-    }
-
+    let programs = programs(&samples, &applications);
     let mut failures = Vec::new();
     let mut met = vec![0; PENDING_MODULES.len()];
     let mut assembled = 0;
     let mut rejections = 0;
-    for program in &programs {
-        let mut files: Vec<(&str, &str)> = program
-            .iter()
-            .map(|sample| (sample.origin.as_str(), sample.text.as_str()))
-            .collect();
+    for (parts, files) in &programs {
         let (first_file, first_text) = files[0];
         let path = first_file.rsplit_once(':').expect("example origin").0;
         let (module, _) = header(first_text);
-        // An example that imports another of its document's examples is
-        // analysed beside it (UNIT-3, ERR-16).
-        let imports: Vec<&str> = IMPORTS_BESIDE
-            .iter()
-            .filter(|(file, name, _)| *file == path && *name == module)
-            .map(|(_, _, imported)| *imported)
-            .collect();
-        for name in &imports {
-            let imported = samples
-                .iter()
-                .find(|sample| {
-                    sample
-                        .origin
-                        .rsplit_once(':')
-                        .is_some_and(|(file, _)| file == path)
-                        && header(&sample.text).0 == *name
-                })
-                .unwrap_or_else(|| panic!("{module} imports the example {name}"));
-            files.push((&imported.origin, &imported.text));
-        }
-        let beside = APPLICATIONS_BESIDE
-            .iter()
-            .filter(|(file, name, _)| *file == path && *name == module)
-            .flat_map(|(_, _, names)| names.iter());
-        for name in beside {
-            let application = applications
-                .iter()
-                .find(|sample| {
-                    sample
-                        .origin
-                        .rsplit_once(':')
-                        .is_some_and(|(file, _)| file == path)
-                        && sample.text.split_whitespace().nth(1) == Some(*name)
-                })
-                .unwrap_or_else(|| panic!("{module} is shown with the application {name}"));
-            files.push((&application.origin, &application.text));
-        }
         // The program is one module and each file shown beside it.
-        let modules = 1 + files.len() - program.len();
-        let checked = check_broken(&files);
+        let modules = 1 + files.len() - parts;
+        let checked = check_broken(files);
         // What each file says is rejected, as `file:line category/code`.
         let mut expected: Vec<String> = files
             .iter()
@@ -646,7 +545,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 ("graph_arg", "phase/connection.as_constant", "#2448"),
                 ("held_anonymous", "type/function.value", "#2445"),
             ] {
-                let in_gap = |entry: &String| in_declarations(&files, &[name], entry);
+                let in_gap = |entry: &String| in_declarations(files, &[name], entry);
                 let omitted: Vec<String> = expected.extract_if(.., |entry| in_gap(entry)).collect();
                 assert!(
                     omitted.len() == 1 && omitted[0].ends_with(&format!(" {code}")),
@@ -694,7 +593,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
             ));
         }
         assert_eq!(checked.modules().len(), modules, "{}", files[0].0);
-        assembled += usize::from(program.len() > 1);
+        assembled += usize::from(*parts > 1);
     }
     assert!(
         failures.is_empty(),
@@ -860,8 +759,13 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
             .chain(&checked.findings)
             .filter(|finding| !finding.code.starts_with("warning/"))
             .map(|finding| {
-                let (line, _column) = finding.at.rsplit_once(':').unwrap();
-                format!("{line} {}", finding.code)
+                let mut at = finding.at.rsplitn(3, ':');
+                let column = at.next().unwrap().parse().unwrap();
+                let line = at.next().unwrap().parse().unwrap();
+                let name = at.next().unwrap();
+                let (_, text) = files.iter().find(|(file, _)| *file == name).unwrap();
+                let line = common::matched_line(text, line, column);
+                format!("{name}:{line} {}", finding.code)
             })
             .collect();
         expected.sort();

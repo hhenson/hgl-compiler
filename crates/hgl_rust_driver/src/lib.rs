@@ -6,7 +6,7 @@
 //! no network (`cargo`), and has the shared runner launch the tests
 //! (`hgl_driver::launch`). The other commands are not there yet, and say so.
 //!
-//! The transpiler writes no node yet, so a test that reaches one is reported as
+//! The transpiler writes no node of HGL yet, so a test that reaches one is reported as
 //! not run, and Cargo is not started where no other is selected. What follows it
 //! is tested on a program whose nodes are written by hand too (`tests`).
 
@@ -68,7 +68,7 @@ impl TargetDriver for HglRust {
         if diagnostics.has_errors() {
             println!("nothing written: the {TARGET} target does not write all of the program yet");
         } else {
-            match workspace::write(&output, out) {
+            match Workspace::open(Some(out), &[]).and_then(|workspace| workspace.write(&output)) {
                 Ok(files) => println!(
                     "wrote {} for {TARGET} to {}",
                     count(files, "file"),
@@ -248,14 +248,10 @@ fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
                     // their results files, which are numbered.
                     stem: test.module.clone(),
                     timeout: test.limit(),
-                    // The host gives lines of the HGL source.
-                    statements: test
-                        .statements
-                        .iter()
-                        .map(|at| {
-                            let start = sources.file(at.file).line_col(at.span.start);
-                            (start.line as usize, place(sources, *at))
-                        })
+                    // ERR-1, TST-3: the host numbers statements from one,
+                    // including those sharing an HGL source line.
+                    statements: (1..)
+                        .zip(test.statements.iter().map(|at| place(sources, *at)))
                         .collect(),
                 }),
             },

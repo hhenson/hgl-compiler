@@ -5,10 +5,12 @@ use std::sync::Arc;
 use crate::due;
 use crate::failure::{Failure, Failures};
 use crate::flow::Job;
+use crate::given::Given;
 use crate::graph::{self, Walked};
 use crate::memory::{Frame, In, Stored, Time};
 use crate::piece::Cx;
 use crate::plan::Plan;
+use crate::publications::Publications;
 use crate::sched::{FOREVER, InstanceId, Sched};
 use crate::views::NEVER;
 use crate::wakes::Found;
@@ -27,10 +29,18 @@ pub struct Instance {
     frame: Frame,
     /// The time of the last cycle, or of the start before the first.
     now: Time,
+    /// Which walk at `now` ran last, starting at zero. A wait resumes
+    /// that same walk, and a failure ends the instance in it (TIME-2).
+    walk: u64,
+    completed: bool,
+    publications: Publications,
     /// Whether it has nodes that run in its first cycle, at the time of its start,
     /// and has not had that cycle.
     begins: bool,
     ended: bool,
+    /// The nodes that a test woke with [`Instance::wake`], and that did not run since.
+    #[cfg(test)]
+    by_hand: Vec<u32>,
 }
 
 impl Instance {
@@ -45,17 +55,24 @@ impl Instance {
     /// belongs to that cycle: its node is due at once. The hints of the other
     /// instances are left alone.
     ///
-    /// Panics if `now` is no time of a run (CRUN-3).
+    /// What the wiring put in the store is not put there again: it is the run that
+    /// begins with it ([`Given::stored`]).
+    ///
+    /// Panics if `now` is no time of a run (CRUN-3), and in the middle of a cycle also if
+    /// a node reads how long that takes and [`Sched::may_hold`] did not say so before.
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
         assert!(now > NEVER, "a graph starts at a time above 0");
         assert!(now < FOREVER, "a graph starts before `forever`");
+        let timed = sched.starts(plan);
+        timed.map_err(|first| Failures::new(first, Ok(())))?;
         let made = graph::make(plan, |inits| {
             Frame::start(&plan.layout, now, |start| inits.run(start))
         });
         let mut frame = made.map_err(|first| Failures::new(*first, Ok(())))?;
         let id = sched.number();
         let in_cycle = sched.began(now);
-        let mut cx = Cx::new(now, id, sched.queue(), in_cycle);
+        let (hints, given) = sched.shared();
+        let mut cx = Cx::new(now, id, hints, in_cycle).of(plan, given);
         graph::start(plan, &mut frame.write(), &mut cx)?;
         // Such a node makes that cycle (TIME-10). In the one that is under way it
         // is due, and needs no hint.
@@ -70,8 +87,13 @@ impl Instance {
             plan: Arc::clone(plan),
             frame,
             now,
+            walk: 0,
+            completed: false,
+            publications: Publications::default(),
             begins,
             ended: false,
+            #[cfg(test)]
+            by_hand: Vec::new(),
         })
     }
 
@@ -81,11 +103,14 @@ impl Instance {
     }
 
     /// Makes a node due: the next walk evaluates it. The walk does not ask
-    /// why. A node that the plan left out (FN-3) stays out, and none of an
-    /// instance that ended runs again. Panics if it is a node of another
-    /// wiring.
+    /// why, but a node with a [`Piece::activity`](crate::Piece::activity) does:
+    /// this alone does not run its body. A node that the plan left out (FN-3)
+    /// stays out, and none of an instance that ended runs again. Panics if it
+    /// is a node of another wiring.
     pub fn wake(&mut self, node: NodeId) {
         if let Some(seq) = self.plan.seq(node) {
+            #[cfg(test)]
+            self.by_hand.push(seq);
             self.add_due(seq);
         }
     }
@@ -133,11 +158,33 @@ impl Instance {
     pub fn cycle(&mut self, now: Time, sched: &mut Sched) -> Result<(), Failure> {
         assert!(now >= self.now, "a cycle lies before the last one");
         assert!(now < FOREVER, "a cycle lies before `forever`");
+        if now != self.now {
+            self.walk = 0;
+        } else if self.completed {
+            self.walk = self.walk.checked_add(1).expect("walk number overflow");
+        }
+        self.completed = false;
         self.now = now;
         self.begins = false;
-        let mut cx = Cx::new(now, self.id, sched.queue(), true);
-        match graph::walk(&self.plan, &mut self.frame.write(), &mut cx) {
-            Ok(Walked::Done | Walked::Waits) => Ok(()),
+        let (hints, given) = sched.shared();
+        let mut cx = Cx::new(now, self.id, hints, true).of(&self.plan, given);
+        cx.walk = self.walk;
+        if self.walk != 0 {
+            cx.publications = Some(&mut self.publications);
+        }
+        #[cfg(test)]
+        std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
+        let walked = graph::walk(&self.plan, &mut self.frame.write(), &mut cx);
+        // Those that the walk did not reach wait for the next one.
+        #[cfg(test)]
+        std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
+        match walked {
+            Ok(Walked::Done) => {
+                self.completed = true;
+                self.publications.clear();
+                Ok(())
+            }
+            Ok(Walked::Waits) => Ok(()),
             Err(failure) => Err(*failure),
         }
     }
@@ -161,12 +208,16 @@ impl Instance {
     ///   fails or panics does not keep the others from stopping.
     /// - The values stay as they are until the instance is dropped.
     ///
+    /// `given` is what the run is given ([`Sched::given`]): a `stop` may log, read the
+    /// clock and use the store (CAP-6). It gets no queue and no other instance.
+    ///
     /// The first failure of a `stop` is returned: it fails the run, also where
     /// the failure before it was captured. A second call does nothing.
-    pub fn end(&mut self) -> Result<(), Failure> {
+    pub fn end(&mut self, given: &Given) -> Result<(), Failure> {
         if std::mem::replace(&mut self.ended, true) {
             return Ok(());
         }
-        graph::end(&self.plan, &mut self.frame.write(), self.now, u32::MAX)
+        let frame = &mut self.frame.write();
+        graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, given)
     }
 }

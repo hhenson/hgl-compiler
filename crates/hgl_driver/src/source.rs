@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, OnceLock};
 
 use hgl_analyser::{ParsedFile, Program};
 use hgl_diagnostics::Diagnostics;
@@ -171,6 +172,84 @@ fn is_source_name(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "hgl")
 }
 
+/// Use exactly the same front end for a fresh file and a shared one.
+fn parse_input(
+    sources: &SourceMap,
+    file: FileId,
+    limits: Limits,
+    diagnostics: &mut Diagnostics,
+) -> (Vec<hgl_lexer::Token>, hgl_parser::Parse) {
+    let tokens = lex(sources, file, diagnostics);
+    literal::validate_literals(sources, file, &tokens, diagnostics);
+    let tree = hgl_parser::parse(
+        sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        limits,
+        diagnostics,
+    );
+    (tokens, tree)
+}
+
+/// UNIT-11: the silent front end of the bundled core, shared by checks in
+/// this process. The analyser receives only the parse of each attachment.
+/// The tokens and green trees contain byte spans, independent of file IDs.
+pub struct CoreBase {
+    files: Vec<(Vec<hgl_lexer::Token>, Arc<hgl_analyser::CoreInput>)>,
+}
+
+impl CoreBase {
+    /// A failing initialisation is remembered too. With any report, including
+    /// a warning, the caller reads core normally into its own diagnostics.
+    pub fn shared() -> Option<Arc<Self>> {
+        static BASE: OnceLock<Option<Arc<CoreBase>>> = OnceLock::new();
+        BASE.get_or_init(|| Self::read(&hgl_analyser::CORE_FILES).map(Arc::new))
+            .clone()
+    }
+
+    fn read(inputs: &[(&str, &str)]) -> Option<Self> {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut files = Vec::new();
+        for &(name, text) in inputs {
+            let file = sources.add_supplied(name, text).ok()?;
+            let (tokens, tree) = parse_input(&sources, file, Limits::DEFAULT, &mut diagnostics);
+            diagnostics.publish_warnings();
+            if !diagnostics.is_empty() {
+                return None;
+            }
+            let omit = supplied_omissions(&tree.syntax());
+            let input = hgl_analyser::CoreInput::new(sources.file(file).clone(), tree, omit);
+            files.push((tokens, Arc::new(input)));
+        }
+        Some(Self { files })
+    }
+
+    /// Append core after the explicit files, retaining their original IDs.
+    /// Each returned input carries the base for its own verification only.
+    pub fn attach(&self, sources: &mut SourceMap) -> Vec<ParsedFile> {
+        hgl_analyser::CORE_FILES
+            .iter()
+            .zip(&self.files)
+            .map(|(&(name, text), (_, input))| {
+                let file = sources
+                    .add_supplied(name, text)
+                    .expect("core fit when parsed");
+                input.attach(file)
+            })
+            .collect()
+    }
+}
+
+/// TST-14: only explicit source contributes named tests and their diagnostics.
+fn supplied_omissions(root: &hgl_parser::SyntaxNode) -> Vec<hgl_source::Span> {
+    root.descendants()
+        .filter_map(ast::TestDecl::cast)
+        .map(|test| test.syntax().span())
+        .collect()
+}
+
 /// A program read for checking.
 pub struct Parsed {
     /// Source text for the parsed files and their diagnostics.
@@ -287,7 +366,14 @@ pub fn parse_sources_examples_apart(
     inputs: &ProgramSources,
     limits: Limits,
 ) -> Result<Parsed, ExitCode> {
-    parse_sources_inner(inputs, limits, None, Examples::Apart, true)
+    parse_sources_inner(
+        inputs,
+        limits,
+        None,
+        Examples::Apart,
+        true,
+        CoreBase::shared,
+    )
 }
 
 /// Finds, reads, lexes and parses the source files and the supplied
@@ -304,6 +390,7 @@ pub fn parse_program_as_written(
         None,
         Examples::of(documentation_examples),
         false,
+        CoreBase::shared,
     )
 }
 
@@ -317,12 +404,32 @@ pub fn parse_sources(
     replaced: Option<(&str, &str)>,
     documentation_examples: bool,
 ) -> Result<Parsed, ExitCode> {
+    parse_sources_with_core(
+        inputs,
+        limits,
+        replaced,
+        documentation_examples,
+        CoreBase::shared,
+    )
+}
+
+/// As [`parse_sources`], with an explicit source of bundled inputs. The
+/// provider is called only if the program needs core (UNIT-11, TST-18).
+/// Returning `None` runs the full front end and verification on this check.
+pub fn parse_sources_with_core(
+    inputs: &ProgramSources,
+    limits: Limits,
+    replaced: Option<(&str, &str)>,
+    documentation_examples: bool,
+    core: impl FnOnce() -> Option<Arc<CoreBase>>,
+) -> Result<Parsed, ExitCode> {
     parse_sources_inner(
         inputs,
         limits,
         replaced,
         Examples::of(documentation_examples),
         true,
+        core,
     )
 }
 
@@ -332,6 +439,7 @@ fn parse_sources_inner(
     replaced: Option<(&str, &str)>,
     examples: Examples,
     excluding_rejections: bool,
+    core: impl FnOnce() -> Option<Arc<CoreBase>>,
 ) -> Result<Parsed, ExitCode> {
     progress::begin(Phase::Reading);
     let mut sources = SourceMap::new();
@@ -340,16 +448,7 @@ fn parse_sources_inner(
     let mut files = Vec::new();
     let parse_file =
         |sources: &SourceMap, file: FileId, limits: Limits, diagnostics: &mut Diagnostics| {
-            let tokens = lex(sources, file, diagnostics);
-            literal::validate_literals(sources, file, &tokens, diagnostics);
-            let parse = hgl_parser::parse(
-                sources,
-                file,
-                &tokens,
-                Entry::SourceFile,
-                limits,
-                diagnostics,
-            );
+            let (_, parse) = parse_input(sources, file, limits, diagnostics);
             ParsedFile::new(file, &parse).with_source(sources.file(file).clone())
         };
     for (name, bytes) in &inputs.files {
@@ -394,9 +493,13 @@ fn parse_sources_inner(
     });
     progress::parsed(inputs.files.len(), declared_modules(&files));
     let mut supplied = 0;
-    if !has_core {
+    if !has_core && let Some(base) = core() {
+        let core = base.attach(&mut sources);
+        supplied = core.len();
+        files.extend(core);
+    } else if !has_core {
         for (name, text) in hgl_analyser::CORE_FILES {
-            let file = match sources.add(name, text) {
+            let file = match sources.add_supplied(name, text) {
                 Ok(file) => file,
                 Err(error) => {
                     progress::end();
@@ -409,16 +512,8 @@ fn parse_sources_inner(
             // ones whatever the program is held to.
             let mut supplied_diagnostics = Diagnostics::new();
             let mut parsed = parse_file(&sources, file, Limits::DEFAULT, &mut supplied_diagnostics);
-            // TST-14: only explicit source contributes named tests and
-            // their diagnostics. Core's ordinary declarations still check.
             parsed.compiler_supplied = true;
-            parsed.omit.extend(
-                parsed
-                    .root
-                    .descendants()
-                    .filter_map(ast::TestDecl::cast)
-                    .map(|test| test.syntax().span()),
-            );
+            parsed.omit = supplied_omissions(&parsed.root);
             for diagnostic in supplied_diagnostics.as_slice() {
                 let span = diagnostic.primary.span;
                 if !parsed
@@ -456,4 +551,15 @@ fn declared_modules(files: &[ParsedFile]) -> usize {
         })
         .collect::<std::collections::BTreeSet<_>>()
         .len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CoreBase;
+
+    /// UNIT-11: never publish a partial base or hide a front-end report.
+    #[test]
+    fn a_report_disables_the_whole_base() {
+        assert!(CoreBase::read(&[("ok", "module core\n"), ("bad", "module \n")]).is_none());
+    }
 }

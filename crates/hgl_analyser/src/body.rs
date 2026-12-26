@@ -34,7 +34,8 @@
 //! `constant`; typing; and instance requests. A lexical fact is keyed by
 //! owner and term (`TermKey`). `boundary` checks the whole crate outside
 //! the builder. Debug builds verify the store against the parser's tree
-//! once per build, before TST-13 item checks reuse it.
+//! before TST-13 item checks reuse it. Only unchanged bundled files can
+//! reuse local verification from a previous build (#3221).
 //! `dump` prints the store for goldens.
 
 #[cfg(test)]
@@ -63,6 +64,8 @@ pub(crate) use owner::{
 pub(crate) use sites::{Site, TermKey};
 pub(crate) use terms::{Policy, Term, TermId, Use};
 use verify::Stats;
+
+use std::borrow::Borrow;
 
 use crate::ParsedFile;
 
@@ -115,7 +118,8 @@ fn assert_send_sync<T: Send + Sync>() {}
 
 /// Builds the store for `files`: each owner once, in file
 /// order and lexical preorder, each file's examples after its owners.
-pub(crate) fn build(files: &[ParsedFile]) -> std::sync::Arc<BodyStore> {
+/// `Borrow` accepts both a slice of files and the reordered references at entry.
+pub(crate) fn build(files: &[impl Borrow<ParsedFile>]) -> std::sync::Arc<BodyStore> {
     build::build(files)
 }
 
@@ -124,6 +128,6 @@ pub(crate) fn build(files: &[ParsedFile]) -> std::sync::Arc<BodyStore> {
 /// index answers as `Typer::node_at` does, equal spans and misses
 /// included; every term is reached. Panics on a difference. Debug builds
 /// run it on every new analysis tree.
-pub(crate) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
+pub(crate) fn verify(store: &BodyStore, files: &[impl Borrow<ParsedFile>]) -> Stats {
     verify::verify(store, files)
 }

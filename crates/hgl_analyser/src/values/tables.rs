@@ -6,12 +6,14 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
 
-use super::{PackTypes, Selecting, dependent_packs::MemberFault, read_results::ResolvedWritten};
+use super::{
+    PackTypes, Selecting, SourceUse, dependent_packs::MemberFault, read_results::ResolvedWritten,
+};
 use crate::body::terms::{Head, Match, Predicate, Primitive};
 use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
-use crate::program::{Binding, Module, Program};
+use crate::program::{Binding, LocalKind, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
-use crate::types::{Argument, CallArguments, Type};
+use crate::types::{Argument, CallArguments, Type, WrittenType};
 
 /// Immutable lexical facts shared across readers in this module (GEN-7).
 #[derive(Clone, Copy)]
@@ -52,6 +54,32 @@ pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWrit
         if let Some(ty) = latest.get(&module.annotation_keys[slot]) {
             module.resolve_annotation(slot, ty.clone());
         }
+    }
+}
+
+/// GEN-7j, condition 2: what is written in one branch that a test of a type
+/// selects ([`Program::types_in_branch`]).
+pub(super) struct BranchTypes<'p> {
+    /// The types it writes, by term.
+    pub(super) types: Vec<(TermKey, &'p WrittenType)>,
+    /// The explicit generic arguments it gives, by application (GEN-8).
+    pub(super) given: Vec<(TermKey, &'p CallArguments)>,
+}
+
+impl<'p> BranchTypes<'p> {
+    /// Each type, where it is written: the annotations, then the generic
+    /// arguments of the applications.
+    pub(super) fn each(&self) -> impl Iterator<Item = (Location, &'p Type)> {
+        let arguments = (self.given.iter())
+            .flat_map(|(_, call)| &call.arguments)
+            .filter_map(|(at, argument)| match argument {
+                Argument::Type(ty) => Some((*at, ty)),
+                _ => None,
+            });
+        let written = self.types.iter();
+        written
+            .map(|(_, written)| (written.at, &written.ty))
+            .chain(arguments)
     }
 }
 
@@ -131,7 +159,7 @@ pub(super) fn lambda_sites<'a>(
     module: usize,
     lambda: super::Written<'_>,
 ) -> (
-    impl Iterator<Item = (TermKey, &'a crate::types::WrittenType)>,
+    impl Iterator<Item = (TermKey, &'a WrittenType)>,
     impl Iterator<Item = (TermKey, &'a CallArguments)>,
 ) {
     let sites = &program.instance_sites[module];
@@ -488,25 +516,14 @@ impl Program {
     }
 
     /// GEN-7j, condition 2: the annotations and the applications written in
-    /// `branch`, which a test of a type has selected, but for those in a
-    /// branch inside it that another test selects.
+    /// the branch at `site`, which a test of a type has selected, of those
+    /// that `judged` admits ([`Self::written_in_branch`]).
     pub(super) fn types_in_branch(
         &self,
-        owner: OwnerId,
-        branch: Use,
-    ) -> (Vec<(TermKey, &crate::types::WrittenType)>, Vec<TermKey>) {
-        let store = &self.body_tree;
-        let site = Site {
-            owner,
-            origin: walk::own(store.owner(owner), branch).at,
-        };
-        let inside: Vec<_> = type_test_branches(self, owner)
-            .into_iter()
-            .filter(|&other| other != site && store.contains_site(site, other))
-            .collect();
-        let judged =
-            |key: TermKey| !(inside.iter()).any(|&branch| store.contains_term(branch, key));
-        let unit = super::required(self.module_of(owner));
+        site: Site,
+        judged: impl Fn(TermKey) -> bool,
+    ) -> BranchTypes<'_> {
+        let unit = super::required(self.module_of(site.owner));
         let annotations = self
             .lexical_slots(site, true)
             .into_iter()
@@ -516,10 +533,39 @@ impl Program {
         let applications = self
             .lexical_slots(site, false)
             .into_iter()
-            .map(|slot| unit.application_keys[slot])
-            .filter(|&key| judged(key))
+            .map(|slot| (unit.application_keys[slot], unit.application(slot)))
+            .filter(|&(key, _)| judged(key))
             .collect();
-        (annotations, applications)
+        BranchTypes {
+            types: annotations,
+            given: applications,
+        }
+    }
+
+    /// Whether a term is written in `branch`, a branch that a test of a type
+    /// selects, and in none inside it that another test selects.
+    pub(super) fn written_in_branch(&self, branch: Site) -> impl Fn(TermKey) -> bool {
+        let store = &self.body_tree;
+        let inside: Vec<_> = type_test_branches(self, branch.owner)
+            .into_iter()
+            .filter(|&other| other != branch && store.contains_site(branch, other))
+            .collect();
+        move |key| {
+            store.contains_term(branch, key)
+                && !(inside.iter()).any(|&inner| store.contains_term(inner, key))
+        }
+    }
+
+    /// CTRL-16, UNIT-13: whether a term is written in a branch that the
+    /// declaration's own reading never selects, which nothing reads.
+    pub(crate) fn in_skipped_branch(&self, key: TermKey) -> bool {
+        let judged = self.judged_branches.borrow();
+        let skipped = self.skipped_branches.borrow();
+        (skipped.iter()).any(|branch| {
+            branch.owner == key.owner()
+                && !judged.contains(branch)
+                && self.body_tree.contains_term(*branch, key)
+        })
     }
 
     /// FN-4, FN-17: preserve resolution order across dependent statements.
@@ -550,7 +596,7 @@ impl Program {
         &self,
         owner: OwnerId,
         used: crate::body::Use,
-    ) -> impl Iterator<Item = &crate::types::WrittenType> {
+    ) -> impl Iterator<Item = &WrittenType> {
         let unit = super::typer::required(self.module_of(owner));
         let branches = unjudged_branches(self, owner);
         self.lexical_slots(
@@ -610,6 +656,14 @@ impl Program {
     }
 }
 
+/// The written site of `branch`, a branch of a conditional in `owner`.
+pub(super) fn branch_site(program: &Program, owner: OwnerId, branch: Use) -> Site {
+    Site {
+        owner,
+        origin: walk::own(program.body_tree.owner(owner), branch).at,
+    }
+}
+
 /// CTRL-16: whether an `if` on `guard` composes the branch it selects in any
 /// body: "`if key in arg_keys(Ps)`" does, and so does one whose condition is "a
 /// constant expression that holds a test of a type" (EXPR-34).
@@ -665,6 +719,31 @@ pub(super) fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site>
     branches_on(program, owner, tests_a_type)
 }
 
+/// CTRL-15, GEN-7j: those of [`type_test_branches`] whose condition also names
+/// what a loop binds in each pass, but for a key of a pack (GEN-17). The
+/// instance's arguments alone do not tell which passes select one, so its types
+/// are judged as those of any `if` are (hgl-compiler#3166).
+pub(super) fn loop_named_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+    branches_on(program, owner, |program, owner, guard| {
+        let body = program.body_tree.owner(owner);
+        let binds = |part: walk::Written| {
+            let used = Use {
+                term: part.term,
+                at: part.site,
+            };
+            let bound = program.binding_of(owner, used);
+            matches!(bound, Some(Binding::Local { kind, .. }) if *kind == LocalKind::Iteration)
+        };
+        tests_a_type(program, owner, guard) && walk::written(body, [guard]).into_iter().any(binds)
+    })
+}
+
+/// Whether `site` is one of [`loop_named_branches`], or is inside one.
+pub(super) fn in_loop_named_branch(program: &Program, site: Site) -> bool {
+    let named = loop_named_branches(program, site.owner);
+    (named.iter()).any(|&branch| program.body_tree.contains_site(branch, site))
+}
+
 /// Those of [`type_test_branches`] that no reading of the declaration itself
 /// has judged ([`Program::judged_branches`]), once the bodies are read.
 pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
@@ -672,6 +751,52 @@ pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> 
     let judged = program.judged_branches.borrow();
     branches.retain(|branch| !judged.contains(branch));
     branches
+}
+
+/// The loops and the comprehensions written in `owner`, in source order.
+pub(super) fn iterations(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
+    let body = program.body_tree.owner(owner);
+    walk::written(body, walk::roots(body))
+        .into_iter()
+        .filter(|node| matches!(body.term(node.term), Term::Iterate { .. }))
+        .map(|node| written_use(program, owner, &node))
+        .collect()
+}
+
+/// The operand of `node`, written in `owner`.
+fn written_use(program: &Program, owner: OwnerId, node: &walk::Written) -> SourceUse {
+    let used = Use {
+        term: node.term,
+        at: node.site,
+    };
+    program.operand_use(owner, used).retain()
+}
+
+/// EXPR-34, CTRL-16: the conditionals written in `owner` whose condition holds a
+/// test of a type, in source order.
+pub(super) fn type_test_conditionals(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
+    conditionals_on(program, owner, tests_a_type)
+        .map(|node| written_use(program, owner, &node))
+        .collect()
+}
+
+/// The conditionals written in `owner` whose guard is one that `selects`
+/// admits, in source order.
+fn conditionals_on(
+    program: &Program,
+    owner: OwnerId,
+    selects: fn(&Program, OwnerId, Use) -> bool,
+) -> impl Iterator<Item = walk::Written> {
+    let body = program.body_tree.owner(owner);
+    let written = walk::written(body, walk::roots(body)).into_iter();
+    written.filter(move |node| {
+        let Term::Select { arms, .. } = body.term(node.term) else {
+            return false;
+        };
+        let test = arms.first().map(|arm| &arm.test);
+        body.origin(node.site).form == WrittenForm::If
+            && matches!(test, Some(Match::Boolean(test)) if selects(program, owner, *test))
+    })
 }
 
 /// The written branch sites of the conditionals in `owner` whose guard is one
@@ -685,12 +810,8 @@ fn branches_on(
     let body = store.owner(owner);
     let mut branches = Vec::new();
     let extras = walk::extras(body);
-    for node in walk::written(body, walk::roots(body)) {
-        if body.origin(node.site).form == WrittenForm::If
-            && let Term::Select { arms, .. } = body.term(node.term)
-            && let Some(Match::Boolean(test)) = arms.first().map(|arm| &arm.test)
-            && selects(program, owner, *test)
-        {
+    for node in conditionals_on(program, owner, selects) {
+        if let Term::Select { arms, .. } = body.term(node.term) {
             for used in arms.iter().map(|arm| arm.body).chain(
                 extras
                     .get(&node.site)

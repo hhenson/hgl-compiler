@@ -1,10 +1,11 @@
-//! Writes result-bearing map over split dictionaries, or one split growing list (MAP-1, MAP-2).
+//! Writes `map` over split dictionaries, or one split growing list (MAP-1, MAP-2).
 //! hgraph owns child lifetime. The keyed publisher exposes the children's publications (MAP-7, MAP-10).
+//! A map of a function with no result is a statement: hgraph's `map_sink_`.
 
-use hgl_analyser::Type;
+use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::services::ChildKind;
-use hgl_lower::wire::{KeyedMap, MapSource};
+use hgl_lower::wire::{KeyedMap, MapSource, Parent};
 
 use super::Emitter;
 use super::configuration;
@@ -17,6 +18,7 @@ use super::{names, reasons};
 
 impl Emitter<'_> {
     /// Wire the split dictionaries and whole arguments to the callback of one child.
+    /// Gives the map's result, or for a map with none the call that wires it.
     pub(super) fn keyed_map(
         &mut self,
         scope: &mut Scope,
@@ -187,12 +189,29 @@ impl Emitter<'_> {
         }
         let callback = map.child.call();
         let (before, call) = Printer::callback(self, scope, callback, &given, &references);
-        let Some(result) = self.temporal_schema(map.gives.ty(&[]), map.at) else {
-            return "0".to_string();
+        // SVC-13: the clients the children hold, by which their node is named.
+        let holds = self.holds(map.at, &[ChildKind::Map]);
+        // MAP-10: hgraph's `map_sink_` has no node to name, so children with
+        // no result that hold a client are given one that never ticks.
+        let gives = map.child.gives.first().map(|output| output.ty(&[]));
+        let result = match (gives, &map.gives) {
+            (Some(_), Some(gives)) => Some(gives.ty(&[]).clone()),
+            _ if holds.any() => Some(nothing_of(map)),
+            _ => None,
         };
-        let ty = map.child.gives[0].ty(&[]);
-        let Some(child_result) = self.temporal_schema(ty, callback.1.at) else {
-            return "0".to_string();
+        let result = match result {
+            Some(ty) => match self.temporal_schema(&ty, map.at) {
+                Some(schema) => Some(schema),
+                None => return "0".to_string(),
+            },
+            None => None,
+        };
+        let child_result = match gives {
+            Some(ty) => match self.temporal_schema(ty, callback.1.at) {
+                Some(schema) => format!("::hgraph::Port<{schema}>"),
+                None => return "0".to_string(),
+            },
+            None => "void".to_string(),
         };
         // MAP-8, MAP-10: a child can outlive a split entry or a position's value.
         // TYPE-16c: native list pass-through lost in-place removals up to 0.9.36 (hgraph#2194).
@@ -201,12 +220,19 @@ impl Emitter<'_> {
         // the physical source at entry, so publish the declared type.
         // SET-1: a child's dictionary can change its keys without a tick. It
         // tells the map's result of that through the entry it writes itself.
-        let own_terminal = map.keys.is_some()
-            || split.len() > 1
-            || map.positional
-            || matches!(ty.omission_removed(), Type::Nullable(_))
-            || holds_dictionary(self.program, ty);
-        let call = format!("::hglrt::keyed_map_child_result<{own_terminal}>({WIRING}, {call})");
+        let own_terminal = gives.is_none_or(|ty| {
+            map.keys.is_some()
+                || split.len() > 1
+                || map.positional
+                || matches!(ty.omission_removed(), Type::Nullable(_))
+                || holds_dictionary(self.program, ty)
+        });
+        let call = match gives {
+            Some(_) => {
+                format!("return ::hglrt::keyed_map_child_result<{own_terminal}>({WIRING}, {call})")
+            }
+            None => call,
+        };
         let key_policy = if key_parameter.is_some() {
             "First"
         } else {
@@ -219,13 +245,22 @@ impl Emitter<'_> {
         let Some(context) = self.temporal.as_mut() else {
             return self.missing_reason(map.at, &reasons::MAP_OUTSIDE);
         };
+        // The child that is given a result takes the name of this one.
+        let label = match gives.is_none() && holds.any() {
+            true => format!("{INDENT}static constexpr auto name = \"{name}\";\n"),
+            false => String::new(),
+        };
         context.lifted.push(format!(
             "// MAP-9: hgraph supplies the key first, whatever its callback slot.\n\
-             struct {name}\n{{\n\
-             {INDENT}static ::hgraph::Port<{child_result}> compose({})\n\
-             {INDENT}{{\n{before}{INDENT}{INDENT}return {call};\n{INDENT}}}\n}};\n",
+             struct {name}\n{{\n{label}\
+             {INDENT}static {child_result} compose({})\n\
+             {INDENT}{{\n{before}{INDENT}{INDENT}{call};\n{INDENT}}}\n}};\n",
             parameters.join(", ")
         ));
+        let child = match gives {
+            Some(_) => name.clone(),
+            None => holds.sink_graph(&name),
+        };
 
         // MAP-5: the split ports are already in the callback's parameter order.
         let keys = if let Some(keys) = &map.keys {
@@ -256,13 +291,6 @@ impl Emitter<'_> {
             };
             format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})")
         };
-        // MAP-6, MAP-10: hgraph's list map publishes each position's child
-        // as a list element, with no key set for SET-1 to read.
-        let publish = if map.positional {
-            format!("::hglrt::published_map_positions({WIRING}, {name}children_)")
-        } else {
-            format!("::hglrt::published_map_entries({WIRING}, {name}children_)")
-        };
         // EXPR-2: keys and join are held at their written positions too.
         parents.sort_by_key(|(arg, _, _)| arg.position);
         // MAP-9: the callback's captures follow the written arguments.
@@ -286,21 +314,17 @@ impl Emitter<'_> {
         // FN-9, MAP-7: a member may compose a different graph on each
         // activation. Preserve direct dictionary pass-through where the
         // result needs neither independent withdrawal nor widening.
-        let holds = self.holds(map.at, &[ChildKind::Map]);
         let signature = names::string(&format!(
             "{}:map on line {}:{name}",
             self.program.modules[self.module].path,
             self.line_of(map.at)
         ));
-        let compose = super::control::composer(&name, &signature, scalars.into_iter(), &holds);
+        let compose = super::control::composer(&child, &signature, scalars.into_iter(), &holds);
         let preserve = !own_terminal;
         scope.before.push(format!(
             "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\
              constexpr ::std::array<::std::size_t, {}> {name}split_{{{}}};\n\
-             auto {name}boundary_ = ::hgraph::boundary_of<{name}>(); {name}boundary_.preserve_terminal = {preserve};\n\
-             const ::hgraph::Port<{result}> {name}children_{{{WIRING}, ::hgraph::compiled::map_(\
-             {WIRING}, {name}inputs_, {name}split_, ::hgraph::DeferredSubGraph{{::std::move({name}boundary_), {compose}, {signature}}}, \
-             ::hgraph::MapKeyArg::{key_policy}, {keys})}};",
+             auto {name}boundary_ = ::hgraph::boundary_of<{child}>(); {name}boundary_.preserve_terminal = {preserve};",
             input_ports.len(),
             input_ports.join(", "),
             split.len(),
@@ -310,19 +334,39 @@ impl Emitter<'_> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ));
+        let arguments = format!(
+            "{WIRING}, {name}inputs_, {name}split_, ::hgraph::DeferredSubGraph{{::std::move({name}boundary_), {compose}, {signature}}}, \
+             ::hgraph::MapKeyArg::{key_policy}, {keys}"
+        );
+        let Some(result) = result else {
+            return format!("::hgraph::compiled::map_sink_({arguments})");
+        };
+        let children = format!("{name}children_");
+        scope.before.push(format!(
+            "const ::hgraph::Port<{result}> {children}{{{WIRING}, ::hgraph::compiled::map_({arguments})}};"
+        ));
+        if gives.is_none() {
+            return holds.sink(&children, &result);
+        }
         if holds.any() {
-            let named = holds.named(format!("{name}children_"));
-            scope.before.push(format!("{named};"));
+            scope
+                .before
+                .push(format!("{};", holds.named(children.clone())));
         }
         // FN-3: keep a map whose child holds a sink with one passive
         // no-output reader in the enclosing graph.
         if map.child.holds_sink {
             scope.before.push(format!(
-                "::{}::keep({WIRING}, {name}children_);",
+                "::{}::keep({WIRING}, {children});",
                 crate::runtime::NAMESPACE
             ));
         }
-        publish
+        // MAP-6, MAP-10: hgraph's list map publishes each position's child
+        // as a list element, with no key set for SET-1 to read.
+        match map.positional {
+            true => format!("::hglrt::published_map_positions({WIRING}, {children})"),
+            false => format!("::hglrt::published_map_entries({WIRING}, {children})"),
+        }
     }
 
     fn map_scalar(
@@ -337,5 +381,28 @@ impl Emitter<'_> {
         let parameter = format!("::hgraph::Scalar<{label}, {held}> {name}");
         let read = configuration::read(self.program, ty, name);
         Some((parameter, written, read))
+    }
+}
+
+/// The type of a map of children that each give `::hglrt::services::Nothing`, a
+/// `TS<bool>`: by position, or by the key of a split dictionary (MAP-4).
+fn nothing_of(map: &KeyedMap) -> Type {
+    let nothing = Box::new(Type::Scalar(Scalar::Bool));
+    let key = map.inputs.iter().find_map(|input| match &input.source {
+        MapSource::Split(Parent { binding, .. }) => match &binding.ty {
+            Type::Dict { key, .. } => Some(key.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    match key {
+        Some(key) => Type::Dict {
+            key,
+            value: nothing,
+        },
+        None => Type::List {
+            element: nothing,
+            size: None,
+        },
     }
 }

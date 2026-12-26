@@ -225,7 +225,7 @@ impl World {
     }
 
     /// A value that ticks now, or that a graph sees for the first time.
-    fn told(&self, value: usize, first: bool) -> Option<i64> {
+    pub(super) fn told(&self, value: usize, first: bool) -> Option<i64> {
         self.values[value].filter(|_| first || self.ticked[value])
     }
 
@@ -260,7 +260,7 @@ pub(super) struct Reference {
     said: Option<Endpoint>,
     names: Option<Endpoint>,
     /// Whether a follower of the reference wakes in this cycle.
-    moved: bool,
+    pub(super) moved: bool,
     pub(super) shown: Option<i64>,
 }
 
@@ -271,6 +271,14 @@ impl Reference {
             None | Some(Endpoint::Expired) => Endpoint::Nothing,
             Some(names) => names,
         }
+    }
+
+    /// Its node takes the reference away (END-4). Gives whether there was one, which
+    /// wakes a follower, and a value, whose loss wakes a reader.
+    pub(super) fn lose(&mut self) -> (bool, bool) {
+        self.moved = false;
+        self.said = None;
+        (self.names.take().is_some(), self.shown.take().is_some())
     }
 
     /// One cycle, in which its node says `said` or nothing. Tells what its reader
@@ -377,7 +385,7 @@ impl Sources {
 }
 
 /// Wires a reader of a reference, and a follower of it. Both tell.
-fn told(wiring: &mut Wiring, at: Wire<i64>, letter: char, wire: Wire<i64>) {
+pub(super) fn told(wiring: &mut Wiring, at: Wire<i64>, letter: char, wire: Wire<i64>) {
     let letter = || Letter {
         letter: i64::from(u32::from(letter)),
     };

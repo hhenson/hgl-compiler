@@ -53,7 +53,7 @@ fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, 
 }
 
 /// What is written for `files`, and each report: its line and what it is of.
-fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
+pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
     lowered(files, |lowered| {
         let mut diagnostics = Diagnostics::new();
         let output = transpile(lowered, &mut diagnostics);
@@ -74,13 +74,13 @@ fn said_at(lowered: &Lowered, report: &hgl_diagnostics::Diagnostic) -> String {
 }
 
 /// The only file written for the module text `source`, and the reports.
-fn module(source: &str) -> (String, Vec<String>) {
+pub(crate) fn module(source: &str) -> (String, Vec<String>) {
     let (output, said) = written(&[("m.hgl", source)]);
     let text = output.files.first().map(|file| file.text.clone());
     (text.unwrap_or_default(), said)
 }
 
-fn golden(path: &str) -> String {
+pub(crate) fn golden(path: &str) -> String {
     let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_rust_driver/tests/goldens");
     let text = fs::read_to_string(goldens.join("scalar").join(path)).unwrap();
     text.replace("\r\n", "\n")
@@ -115,7 +115,7 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         for part in file.text.split("\n\n") {
             // The golden's nodes take more names of the engine.
             if part.starts_with("use hgl_engine::") {
-                assert_eq!(part, "use hgl_engine::{Place, Wire, Wiring};");
+                assert_eq!(part, "use hgl_engine::{Wire, Wiring};");
                 continue;
             }
             let at = rest.find(part);
@@ -175,6 +175,10 @@ fn two_modules_are_two_crates() {
         "self",
         "hgl.engine",
         "hgl.program",
+        "hgl.test_host",
+        "hgl.value_rules",
+        "hgl.test.host",
+        "hgl.value.rules",
         "a_",
         "a._b",
         "Case",
@@ -194,6 +198,10 @@ fn two_modules_are_two_crates() {
             "self_",
             "hgl_engine_",
             "hgl_program_",
+            "hgl_test_1host",
+            "hgl_value_1rules",
+            "hgl_test_host_",
+            "hgl_value_rules_",
             "a_1",
             "a__1b",
             "Case",
@@ -201,6 +209,25 @@ fn two_modules_are_two_crates() {
             "tests",
         ]
     );
+}
+
+/// LEX-1, UNIT-1: Windows device names are valid modules. Their crates
+/// must also stay distinct on a case-insensitive file system.
+#[test]
+fn device_names_are_free_as_modules() {
+    let names = ["con", "PrN", "AUX", "nul", "NUL", "com0", "lpt10", "nul.x"];
+    assert_eq!(
+        crates(names.into_iter()),
+        [
+            "con_", "PrN_", "AUX_", "nul_", "NUL__", "com0", "lpt10", "nul_x"
+        ]
+    );
+    for prefix in ["CoM", "lpt"] {
+        for digit in 1..=9 {
+            let name = format!("{prefix}{digit}");
+            assert_eq!(crates([name.as_str()].into_iter()), [format!("{name}_")]);
+        }
+    }
 }
 
 /// An HGL name stays as it is where Rust and the generated code have no use for
@@ -300,8 +327,8 @@ fn what_reaches_a_form_left_out_is_left_out() {
     assert_eq!(said[..2], ["2: the node `ticks`", "5: the type `str`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
-    // `at`, `kept`, `quiet` and two tests.
-    assert_eq!(functions, 5, "{text}");
+    // `kept`, `quiet` and two tests.
+    assert_eq!(functions, 4, "{text}");
     assert!(text.contains("\nfn kept(") && text.contains("\npub fn quiet("));
     // The `main` runs those two alone.
     assert_eq!(output.files[1].text.matches("Test {").count(), 2);
@@ -438,8 +465,8 @@ fn a_loop_over_a_range_is_rusts() {
     assert!(text.contains(expected), "{text}");
 }
 
-/// What a crate does not use it does not name, and a place in another part of
-/// the module names that file (UNIT-1). No directory is in the code.
+/// A crate names only what it uses. The driver gets the file of a test
+/// in another part of the module (UNIT-1). No directory is in the code.
 #[test]
 fn a_crate_names_what_it_uses() {
     let (text, _) = module("module m\nfn kept(value: bool) -> bool => value\n");
@@ -458,9 +485,9 @@ fn a_crate_names_what_it_uses() {
     ]);
     assert_eq!(said, [""; 0]);
     let text = &output.files[0].text;
-    assert!(text.contains("const FILE: &str = \"m.hgl\";"), "{text}");
-    let place = "test.eval::<()>(::hgl_engine::Place { file: \"more.hgl\", line: 2 }, |wiring| {";
-    assert!(text.contains(place), "{text}");
+    assert_eq!(output.tests[0].statements[0].file.index(), 1);
+    assert!(text.contains("test.eval::<()>(1, |wiring| {"), "{text}");
+    assert!(!text.contains("Place"), "{text}");
     assert!(!text.contains("some"), "{text}");
 
     // Nothing of a module that is all left out, and no program with no test.
@@ -480,7 +507,7 @@ fn expects(value: i64, const n: i64) -> i64
     return value
 }
 fn constant(const n: i64) -> i64 => n
-fn adds(value: i64) -> i64 => value + 1
+fn above(value: i64) -> bool => value > 1
 fn selects(value: i64, on: bool) -> i64 => if on { value } else { value }
 fn generic<T>(value: T) -> T => value
 struct Point { x: i64 }
@@ -502,7 +529,7 @@ fn instance(value: i64) -> i64 => generic(value)
         [
             "3: an `expect` line",
             "7: an ordinary value as a connection",
-            "8: the lifted call of `add_`",
+            "8: the lifted call of `gt_`",
             "9: an `if` over a connection",
             "10: the generic function `generic`",
             "11: the struct `Point`",
@@ -566,14 +593,13 @@ fn a_trace_is_a_replay() {
     }
     let (written, said) = evals(&source);
     assert_eq!(said, [""; 0]);
-    let expected = traces.iter().enumerate().map(|(index, (_, ty, cells))| {
+    let expected = traces.iter().map(|(_, ty, cells)| {
         let function = if *ty == "bool" { "flag" } else { "passed" };
         format!(
-            "test.eval::<{ty}>(crate::at({}), |wiring| {{\n\
+            "test.eval::<{ty}>(1, |wiring| {{\n\
              let input0 = wiring.replay::<{ty}>(vec![{cells}]);\n\
              let temp0 = crate::{function}(wiring, input0);\n\
-             wiring.result(temp0);",
-            index + 4
+             wiring.result(temp0);"
         )
     });
     assert_eq!(written, expected.collect::<Vec<_>>());
@@ -612,9 +638,9 @@ fn traces_are_wired_as_written_and_given_by_parameter() {
     // Each run has its own inputs, and a target with no result has none.
     assert_eq!(
         written[1],
-        "test.eval::<()>(crate::at(5), |wiring| {\n\
+        "test.eval::<()>(1, |wiring| {\n\
          let input0 = wiring.replay::<i64>(vec![(0, 1)]);\ncrate::sink(wiring, input0);\n\
-         test.eval::<()>(crate::at(6), |wiring| {\n\
+         test.eval::<()>(2, |wiring| {\n\
          let input0 = wiring.replay::<i64>(vec![(0, 2)]);\ncrate::sink(wiring, input0);"
     );
 }

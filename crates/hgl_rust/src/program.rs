@@ -23,7 +23,7 @@ use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refusal, unsupported};
 use crate::names::{Names, ProgramNames};
-use crate::runtime::{ENGINE, TEST_HOST};
+use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
 use crate::{Crate, File, Output, PROGRAM, Test, directory};
 
 /// What starts each generated file.
@@ -34,6 +34,19 @@ const HEADER: &str = "#![forbid(unsafe_code)]\n";
 /// follows a `return`.
 const ALLOWED: &str = "#![allow(\n    dead_code,\n    non_snake_case,\n    unreachable_code,\n    \
                        unused_assignments,\n    unused_mut,\n    unused_variables\n)]\n";
+
+/// How a fault of the arithmetic becomes a failure of the operation at `at`, in a
+/// crate that has such an operation.
+pub(crate) const FAILED: &str = "
+/// The execution failure of an operation at `at` (NUM-2, NUM-3).
+fn failed(fault: hgl_value_rules::Fault, at: Place) -> Fault {
+    let code = match fault {
+        hgl_value_rules::Fault::OutOfRange => \"numeric.out_of_range\",
+        hgl_value_rules::Fault::ZeroDivisor => \"numeric.division_by_zero\",
+    };
+    Fault::new(code, at)
+}
+";
 
 /// The pieces of one module.
 #[derive(Default)]
@@ -191,8 +204,6 @@ fn written_test(
     (module, index): (usize, usize),
     function: String,
 ) -> TestPiece {
-    let unit = &lowered.program.modules[module];
-    let file = unit.tests[index].file;
     let mut test = Piece::default();
     let mut statements = Vec::new();
     match lowered.runs.bare(lowered.program, module, index) {
@@ -203,17 +214,16 @@ fn written_test(
             for (at, plan) in planned {
                 statements.push(*at);
                 let made = match plan {
+                    // ERR-1, TST-3: two statements on one line need distinct
+                    // keys. The driver maps each number back to its location.
                     Ok(plan) => {
-                        let place = place(lowered, module, file, *at);
-                        Writer::new(lowered, names, module).eval(index, plan, &place)
+                        Writer::new(lowered, names, module).eval(index, plan, statements.len())
                     }
                     Err(unwritten) => Piece::left_out(unwritten.at, refusal(unwritten)),
                 };
                 test.text.push_str(&made.text);
                 test.reach.uses.extend(made.reach.uses);
                 test.reach.broken = test.reach.broken.or(made.reach.broken);
-                // For the file's own `at`.
-                test.engine.insert("Place");
             }
         }
     }
@@ -229,11 +239,12 @@ fn written_test(
     }
 }
 
-/// The Rust of a place in file `file` of the module: `crate::at(LINE)` in its
-/// first file, for which the crate has that function, and in full in another
-/// part (UNIT-1).
-fn place(lowered: &Lowered, module: usize, file: usize, at: Location) -> String {
+/// The Rust of a place in the module: `crate::at(LINE)` in its first file, for
+/// which the crate has that function, and in full in another part (UNIT-1).
+pub(crate) fn place(lowered: &Lowered, module: usize, at: Location) -> String {
     let line = lowered.program.line_of(at).unwrap_or_default();
+    let mut files = lowered.program.modules[module].files.iter();
+    let file = files.position(|file| file.file == at.file).unwrap_or(0);
     if file == 0 {
         format!("crate::at({line})")
     } else {
@@ -286,6 +297,9 @@ pub(crate) fn krate(
             file_name(lowered, module, 0)
         );
     }
+    if pieces().any(|piece| piece.fails) {
+        text.push_str(FAILED);
+    }
     for piece in functions {
         let _ = write!(text, "\n{}", piece.text);
     }
@@ -304,6 +318,9 @@ pub(crate) fn krate(
         .map(|(used, _, _)| names.crates[*used].clone())
         .collect();
     uses.insert(ENGINE.name.to_string());
+    if pieces().any(|piece| piece.rules || piece.fails) {
+        uses.insert(VALUE_RULES.name.to_string());
+    }
     if !tests.is_empty() {
         uses.insert(TEST_HOST.name.to_string());
     }

@@ -57,6 +57,8 @@ mod core_filters;
 mod elements;
 #[path = "emit/expectations.rs"]
 mod expectations;
+#[path = "emit/file_order.rs"]
+mod file_order;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
 #[path = "emit/keyed_fields.rs"]
@@ -73,6 +75,8 @@ mod losses;
 mod made;
 #[path = "emit/negative_indices.rs"]
 mod negative_indices;
+#[path = "emit/no_result_maps.rs"]
+mod no_result_maps;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
 #[path = "emit/omitted_defaults.rs"]
@@ -201,6 +205,15 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagno
 fn read_program<'a>(
     files: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
+    let (sources, parsed, mut diagnostics) = parse_files(files);
+    let program = analyse(&parsed, &mut diagnostics);
+    (sources, program, diagnostics)
+}
+
+/// Parse files in the supplied order, before selecting rejection cases.
+fn parse_files<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)>,
+) -> (SourceMap, Vec<ParsedFile>, Diagnostics) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -219,8 +232,7 @@ fn read_program<'a>(
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
         parsed.last_mut().unwrap().compiler_supplied = name.starts_with("<core>/");
     }
-    let program = analyse(&parsed, &mut diagnostics);
-    (sources, program, diagnostics)
+    (sources, parsed, diagnostics)
 }
 
 /// CAP-1, TIME-8: a selected child cannot keep a capability as ordinary

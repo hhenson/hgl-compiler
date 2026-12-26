@@ -9,6 +9,7 @@
 //! it has, so what is left there is a few instructions.
 
 use crate::alarm::Alarm;
+use crate::log::Drops;
 use crate::piece::{Fault, Place};
 use crate::scheduler::Scheduler;
 use crate::views::{NEVER, Time};
@@ -38,6 +39,16 @@ impl<'n> Timer<'n> {
             Timer::Wakes(wakes) => wakes,
             Timer::Scheduler(scheduler) => scheduler.wakes(),
             Timer::Alarm(alarm) => alarm.wakes(),
+        }
+    }
+
+    /// How many of its wakes were dropped. The time that a source asks for is that of its
+    /// `yield`, which has rules of its own.
+    pub(crate) fn drops(self) -> Option<&'n Drops> {
+        match self {
+            Timer::Wakes(_) => None,
+            Timer::Scheduler(scheduler) => Some(scheduler.drops()),
+            Timer::Alarm(alarm) => Some(alarm.drops()),
         }
     }
 
@@ -118,14 +129,26 @@ impl Wakes {
         time >= self.earliest
     }
 
-    /// The time so long after `now`, that of the body which asks. A delay must be
+    /// The first time at which a wake can still come.
+    #[inline]
+    pub(crate) fn earliest(&self) -> Time {
+        self.earliest
+    }
+
+    /// The time so long after `from`, in a body whose time is `now`. A delay must be
     /// above zero, or in `start` not below it. The operation at `place` fails
     /// otherwise (TIME-8), and where the sum is no `datetime`, as `+` does.
-    pub(crate) fn time_after(&self, delay: Time, now: Time, place: Place) -> Result<Time, Fault> {
+    pub(crate) fn time_after(
+        &self,
+        delay: Time,
+        from: Time,
+        now: Time,
+        place: Place,
+    ) -> Result<Time, Fault> {
         if delay < self.earliest - now {
             return Err(Fault::new("schedule.non_positive_duration", place));
         }
-        let time = now.checked_add(delay).filter(|time| *time <= LAST);
+        let time = from.checked_add(delay).filter(|time| *time <= LAST);
         time.ok_or(Fault::new("numeric.out_of_range", place))
     }
 

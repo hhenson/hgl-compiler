@@ -377,6 +377,18 @@ impl<'a> Typer<'a> {
         let frame = self.flow.present().len();
         self.flow.prove(proved.iter().cloned());
         let (value, outcome, _) = self.flow_with_fit(node, expected, value_use, fit);
+        // CTRL-10, GEN-7 I3: a returning switch contributes no branch
+        // value. Leave the proof of coverage to the instance without
+        // marking this path unconditionally returned (CTRL-14).
+        let outcome = if value_use.is_used()
+            && matches!(outcome, Outcome::Nothing)
+            && self.returning_expression(&value).is_some()
+        {
+            self.leave_result_use(node, value.at);
+            Outcome::Returns
+        } else {
+            outcome
+        };
         let proved = self.flow.proved_since(frame);
         self.flow.cut_facts(frame);
         Branch {
@@ -502,6 +514,15 @@ impl<'a> Typer<'a> {
         if let Some(selected) = selected {
             // CTRL-16: a constant condition in a concrete pass
             // checks only the selected branch.
+            if by_type.is_some()
+                && let Some(skipped) = if selected {
+                    otherwise.as_ref()
+                } else {
+                    Some(&then)
+                }
+            {
+                self.skip_branch(skipped);
+            }
             if let Some(branch) = if selected { Some(then) } else { otherwise } {
                 self.report_pack_branch(&branch);
                 if by_type.is_some() {
@@ -2017,10 +2038,15 @@ impl<'a> Typer<'a> {
         if covers && provisional {
             self.defer_use(node, Entry::ResultUse, at);
         }
+        let deferred = provisional || matches!(selector.ty, Type::Unknown | Type::Parameter { .. });
+        let explicit = if deferred {
+            self.explicit_label_type(&cases, &implied)
+        } else {
+            None
+        };
         let exhaustive = covers || distinct;
-        let waits = !exhaustive
-            && (provisional || matches!(selector.ty, Type::Unknown | Type::Parameter { .. }))
-            && self.switch_waits_for_instance(&cases, &implied, &seen);
+        let waits =
+            !exhaustive && deferred && self.switch_waits_for_instance(&cases, explicit, &seen);
         if ends.is_empty() || !(exhaustive || waits) {
             self.flow.resume(&before, before_returned, false);
         } else if exhaustive {
@@ -2105,17 +2131,49 @@ impl<'a> Typer<'a> {
         (self.enum_members(ty)).map(|members| members.saturating_sub(covered))
     }
 
+    /// CTRL-12, CTRL-15, GEN-7a D1: even with a default, explicit labels
+    /// must agree on one selector type. A label whose type an instance
+    /// selects cannot decide it here. On a conflict, no single type is
+    /// available for counting the remaining values (ERR-9).
+    fn explicit_label_type<'b>(
+        &mut self,
+        cases: &'b [hir::Case],
+        implied: &[bool],
+    ) -> Option<&'b Type> {
+        let mut explicit = None;
+        for (case, implied) in cases.iter().zip(implied) {
+            let label = &case.label;
+            if *implied
+                || !(matches!(
+                    label.ty,
+                    Type::Scalar(Scalar::Bool | Scalar::I64 | Scalar::Str)
+                ) || self.enum_members(&label.ty).is_some())
+                || self.provisional_type(label, 0).is_some()
+            {
+                continue;
+            }
+            if let Some(ty) = explicit
+                && !crate::declared::agree(ty, &label.ty)
+            {
+                self.conforms(&label.ty, ty, label.at, "the first explicit label");
+                return None;
+            }
+            explicit = Some(&label.ty);
+        }
+        explicit
+    }
+
     /// CTRL-6, GEN-7: whether an instance that settles the type of the
     /// selector can still prove that the `cases` leave no value out.
     /// Only a generic declaration body can be specialized; `any` never
     /// settles to a `bool` or enum, nor can `i64`/`str` labels cover one.
-    /// A label that is not `implied` says the type, and too few labels
+    /// An explicit label says the type, and too few labels
     /// cover it in no instance (GEN-7a). An implied one, `.buy`, says only
     /// the type the selector has here, which may be provisional (TYPE-7).
     fn switch_waits_for_instance(
         &self,
         cases: &[hir::Case],
-        implied: &[bool],
+        explicit: Option<&Type>,
         seen: &[(ConstantValue, Location)],
     ) -> bool {
         let coverable = |case: &hir::Case| {
@@ -2138,9 +2196,8 @@ impl<'a> Typer<'a> {
         !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && cases.iter().all(coverable)
-            && (cases.iter().zip(implied))
-                .filter(|(_, implied)| !**implied)
-                .find_map(|(case, _)| self.values_left_out(&case.label.ty, seen))
+            && explicit
+                .and_then(|ty| self.values_left_out(ty, seen))
                 .is_none_or(|left_out| settled >= left_out)
     }
 

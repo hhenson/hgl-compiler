@@ -23,6 +23,14 @@ use hgl_engine::{
 #[expect(dead_code, reason = "no count reads a result")]
 mod common;
 
+#[forbid(unsafe_code)]
+#[path = "counts/activity.rs"]
+mod activity;
+
+#[forbid(unsafe_code)]
+#[path = "counts/given.rs"]
+mod given;
+
 /// The system's allocator, with a count for each thread. A test runs on a
 /// thread of its own, so the others do not disturb it.
 mod counting {
@@ -303,7 +311,7 @@ fn ending(others: usize) -> (Counts, usize, usize) {
         asked: 0,
     };
     let before = sched.hints();
-    let ((), end) = counted(|| held.instances[0].end().expect("it stops"));
+    let ((), end) = counted(|| held.instances[0].end(sched.given()).expect("it stops"));
     assert_eq!((end, held.asked, sched.hints()), (NOTHING, 0, before));
     let (next, made) = counted(|| sched.next(&mut held, Driver::Simulation));
     // The others all wake there.
@@ -634,8 +642,8 @@ fn waiting_members_have_one_hint_in_the_queue_of_the_run() {
 }
 
 /// The whole life of a run with a scheduler that nothing is asked of, against that
-/// of a node without one. Then an alarm: by itself, as the queue of a run grows
-/// with its first hints, and in a run.
+/// of a node without one. Then an alarm in a run. Its calls alone are counted in
+/// `counts/given.rs`, as the queue of a run grows with its first hints.
 #[test]
 fn an_alarm_and_an_unused_scheduler_allocate_nothing() {
     fn life<P>() -> Counts
@@ -654,14 +662,6 @@ fn an_alarm_and_an_unused_scheduler_allocate_nothing() {
     }
     assert_eq!(life::<Waiter>(), life::<NoTimer>());
 
-    let (alarm, made) = counted(|| {
-        let mut alarm = Alarm::new();
-        for time in [5, 3, 9] {
-            alarm.at(START + time);
-        }
-        alarm
-    });
-    assert_eq!((alarm.is_due(), made), (false, NOTHING));
     let mut run = waiter::<Alarmed>(Waiting::new(Wait::Untagged, 1, 0));
     walk(&mut run, 2);
     assert_eq!(counted(|| walk(&mut run, 100)), ((), NOTHING));

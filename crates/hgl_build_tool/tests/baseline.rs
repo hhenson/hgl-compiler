@@ -17,16 +17,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use common::given::Script;
 use common::keyed::{self, checked, every_key, one_key};
 use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
-use common::{Program, Ticking, every, waits};
+use common::{Program, Ticking, activity, every, given, waits};
 use hgl_engine::{
-    Cx, Dict, Driver, Failures, Fault, In, Join, Next, NodeDesc, Out, Piece, Plan, Run, Stored,
-    Time, Wire, Wiring, stored,
+    Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Next, NodeDesc, Out,
+    Piece, Plan, Run, RunConfig, Stored, Time, Wire, Wiring, stored,
 };
-use hgl_test_host::{START, published, simulate};
+use hgl_test_host::{published, simulate};
 
 #[path = "../../../runtime/rust/tests/common/mod.rs"]
 #[expect(
@@ -42,12 +43,102 @@ type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
 
 /// The modules, with their tests.
-const MODULES: [(&str, &[Case]); 5] = [
+const MODULES: [(&str, &[Case]); 7] = [
+    ("activity", ACTIVITY),
     ("children", CHILDREN),
+    ("given", GIVEN),
     ("keyed", KEYED),
     ("scalar", SCALAR),
     ("timed", TIMED),
     ("waits", WAITS),
+];
+
+/// The tests of `activity.hgl`.
+const ACTIVITY: &[Case] = &[
+    (
+        "switches",
+        |w| waited(w, |w, _| activity::switches(w), ""),
+        None,
+    ),
+    (
+        "counts",
+        |w| waited(w, |w, _| activity::counts(w), ""),
+        None,
+    ),
+    (
+        "counts_losses",
+        |w| waited(w, |w, _| activity::counts_losses(w), ""),
+        None,
+    ),
+    ("asks", |w| waited(w, |w, _| activity::asks(w), ""), None),
+    ("swaps", |w| waited(w, |w, _| activity::swaps(w), ""), None),
+    ("loses", |w| waited(w, |w, _| activity::loses(w), ""), None),
+    (
+        "one_output",
+        |w| waited(w, |w, _| activity::one_output(w), ""),
+        None,
+    ),
+    (
+        "only_once",
+        |w| waited(w, |w, _| activity::only_once(w), ""),
+        None,
+    ),
+    (
+        "alarms",
+        |w| waited(w, |w, _| activity::by_alarm(w), ""),
+        None,
+    ),
+    (
+        "schedules",
+        |w| waited(w, |w, _| activity::schedules(w), ""),
+        None,
+    ),
+    (
+        "late_alarm",
+        |w| waited(w, |w, _| activity::late_alarm(w), ""),
+        None,
+    ),
+    (
+        "late_scheduler",
+        |w| waited(w, |w, _| activity::late_scheduler(w), ""),
+        None,
+    ),
+    (
+        "in_stop",
+        |w| waited(w, |w, _| activity::in_stop(w), ""),
+        None,
+    ),
+    (
+        "in_members",
+        |w| waited_by_key(w, activity::in_members, FROM_A),
+        None,
+    ),
+    (
+        "behind_a_key",
+        |w| waited(w, |w, _| activity::behind_a_key(w), ""),
+        None,
+    ),
+    (
+        "members_by_key",
+        |w| waited_by_key(w, activity::members_by_key, FROM_A),
+        None,
+    ),
+    (
+        "members_begin_anew",
+        |w| waited_by_key(w, activity::members_begin_anew, FROM_A),
+        None,
+    ),
+    (
+        "references",
+        |w| waited(w, |w, _| activity::references(w), ""),
+        None,
+    ),
+    (
+        "late_reference",
+        |w| waited(w, |w, _| activity::late_reference(w), ""),
+        None,
+    ),
+    ("lists", |w| waited(w, |w, _| activity::lists(w), ""), None),
 ];
 
 /// The tests of `scalar.hgl`.
@@ -176,7 +267,95 @@ const WAITS: &[Case] = &[
     ),
 ];
 
-/// Wires a program of `waits` over a row.
+const REFUSED: Option<&str> = Some("run.bounds");
+
+/// The tests of `given.hgl`. Those whose names begin with `bounds_` have a configuration.
+const GIVEN: &[Case] = &[
+    (
+        "clock_properties",
+        |w| waited(w, given::clocked, "1 _ 2"),
+        None,
+    ),
+    (
+        "store_in_order",
+        |w| stored_sample(w, "_ 7 9 _", "1 2 _ 3"),
+        None,
+    ),
+    (
+        "store_wakes_nobody",
+        |w| stored_sample(w, "1 7 _ 8", "1 _ 2 _ 3"),
+        None,
+    ),
+    (
+        "store_absent",
+        |w| waited(w, given::absent, "1 0"),
+        Some("value.missing_key"),
+    ),
+    ("store_in_stop", |w| waited(w, given::two_stops, "7"), None),
+    (
+        "store_in_stop_fails",
+        |w| waited(w, given::two_stops, "7 0"),
+        DIVISION,
+    ),
+    (
+        "store_from_wiring",
+        |w| waited(w, given::built, "1 2"),
+        None,
+    ),
+    (
+        "store_of_members",
+        |w| waited(w, |w, _| given::stored_by_members(w), ""),
+        None,
+    ),
+    (
+        "wall_clock_in_simulation",
+        |w| waited(w, given::wall, "3 -1 _ _ 0 2"),
+        None,
+    ),
+    ("dropped", |w| waited(w, given::drops, "1 0 2"), None),
+    ("dropped_once", |w| waited(w, given::drops, "1"), None),
+    (
+        "dropped_alarm",
+        |w| waited(w, given::drops_alarm, "1 0 2"),
+        None,
+    ),
+    (
+        "dropped_in_members",
+        |w| waited_by_key(w, given::drops_in_members, FROM_A),
+        None,
+    ),
+    ("logged", |w| waited(w, given::logs, "1"), None),
+    ("bounds_length", |w| waited(w, given::each, "1 2 _ 4"), None),
+    (
+        "bounds_start_and_end",
+        |w| waited(w, given::each, "1 2 3"),
+        None,
+    ),
+    ("bounds_nothing", |w| waited(w, given::each, "1"), None),
+    (
+        "bounds_end_before_start",
+        |w| waited(w, given::each, "1"),
+        None,
+    ),
+    ("bounds_negative", |w| waited(w, given::each, "1"), None),
+    ("bounds_both", refused, Some("run.end_and_length")),
+    ("bounds_never", refused, REFUSED),
+    ("bounds_forever", refused, REFUSED),
+    ("bounds_past_the_end", refused, REFUSED),
+    ("bounds_last", |w| waited(w, given::each, "1 2 3"), None),
+];
+
+/// CRUN-1: the bounds of a run are checked before its wiring.
+fn refused(_: &mut Wiring) {
+    unreachable!("a run with these bounds is refused before it is wired");
+}
+
+fn stored_sample(wiring: &mut Wiring, x: &str, probe: &str) {
+    let made = given::stored_sample(wiring, x, probe);
+    wiring.result(made);
+}
+
+/// Wires a program of `waits` or of `given` over a row.
 fn waited(wiring: &mut Wiring, program: fn(&mut Wiring, &str) -> Wire<i64>, x: &str) {
     let made = program(wiring, x);
     wiring.result(made);
@@ -195,7 +374,7 @@ fn ticked(wiring: &mut Wiring, program: Program) {
     program(wiring, tick, n);
 }
 
-fn given(wiring: &mut Wiring, list: List) -> Wire<i64> {
+fn row_of(wiring: &mut Wiring, list: List) -> Wire<i64> {
     wiring.node::<Given>(list as i64, ())
 }
 
@@ -210,37 +389,37 @@ fn slow(wiring: &mut Wiring) {
 }
 
 fn alarm_and_input(wiring: &mut Wiring) {
-    let x = given(wiring, List::Alarm);
+    let x = row_of(wiring, List::Alarm);
     let made = wiring.node::<Alarmed>((), (x,));
     wiring.result(made);
 }
 
 fn wake_at_start(wiring: &mut Wiring) {
-    let x = given(wiring, List::Late);
+    let x = row_of(wiring, List::Late);
     let made = wiring.node::<AtStart>((), (x,));
     wiring.result(made);
 }
 
 fn division_by_zero(wiring: &mut Wiring) {
-    let x = given(wiring, List::OneZero);
+    let x = row_of(wiring, List::OneZero);
     let made = wiring.node::<Divides>((), (x,));
     wiring.result(made);
 }
 
 /// `pass` is a step by 0.
 fn failure_of_lower_rank(wiring: &mut Wiring) {
-    let x = given(wiring, List::OneZero);
+    let x = row_of(wiring, List::OneZero);
     let passed = common::chained(wiring, x, 1);
     let passed = common::chained(wiring, passed, 1);
     let over = wiring.node::<Over>((), (passed,));
-    let y = given(wiring, List::Both);
+    let y = row_of(wiring, List::Both);
     let divided = wiring.node::<Divides>((), (y,));
     let made = wiring.node::<Sum>((), (over, divided));
     wiring.result(made);
 }
 
 fn failing_start(wiring: &mut Wiring) {
-    let x = given(wiring, List::Late);
+    let x = row_of(wiring, List::Late);
     let good = wiring.node::<Hooked>(1, (x,));
     let made = wiring.node::<Hooked>(0, (good,));
     wiring.result(made);
@@ -516,26 +695,64 @@ macro_rules! published {
 published!(Published, Dict<i64>);
 published!(PublishedRows, Dict<Dict<i64>>);
 
-/// The `length` of the run in a test's line, where it gives one: `eval{length: 10us}`.
-fn length_in(line: &str) -> Option<Time> {
-    let (_, rest) = line.split_once("eval{length: ")?;
-    let (length, _) = rest.split_once("us}").expect("a length in us");
-    Some(length.parse().expect("a number"))
+/// The configuration of the run in a test's line, where it gives one:
+/// `eval{start: latest_end - 2us, length: 2us}`.
+fn configured(line: &str) -> Option<RunConfig> {
+    let (_, rest) = line.split_once("eval{")?;
+    let (fields, _) = rest.split_once('}').expect("it ends");
+    let mut config = RunConfig::default();
+    for field in fields.split(", ") {
+        let (name, value) = field.split_once(": ").expect("a field has a value");
+        let field = match name {
+            "start" => &mut config.start,
+            "end" => &mut config.end,
+            "length" => &mut config.length,
+            _ => panic!("a run has no {name} here"),
+        };
+        *field = Some(time_of(value));
+    }
+    Some(config)
 }
 
-/// What [`simulate`] does, for a run that ends `length` after its start.
-fn simulate_for(
-    length: Time,
-    plan: &Arc<Plan>,
+/// The value of a time or a duration, as those lines write them.
+fn time_of(text: &str) -> Time {
+    if let Some((from, less)) = text.split_once(" - ") {
+        return time_of(from) - time_of(less);
+    }
+    match text {
+        "never" => 0,
+        "forever" => FOREVER,
+        "latest_end" => FOREVER - 1,
+        "@2026-01-05T09:29:00Z" => given::OPENING - 60_000_000,
+        "@2026-01-05T09:30:00Z" => given::OPENING,
+        "@2026-01-05T09:30:00.000002Z" => given::OPENING + 2,
+        _ => {
+            let micros = text.strip_suffix("us").and_then(|text| text.parse().ok());
+            micros.unwrap_or_else(|| panic!("a time in us, and not {text}"))
+        }
+    }
+}
+
+/// What [`simulate`] does, for a run with a configuration, whose clock is a script. It
+/// gives the code of the failure. The graph is wired once the configuration is right.
+fn simulate_in(
+    config: RunConfig,
+    wired: impl FnOnce() -> Arc<Plan>,
     mut cycled: impl FnMut(Time, &Run),
-) -> Result<(), Failures> {
-    let mut run = Run::start(plan, START, START + length)?;
+) -> Result<(), &'static str> {
+    let clock = Script::default();
+    clock.times().steps = 1;
+    let given = Simulated::simulation().clock(clock);
+    let bounds = config.bounds(&given)?;
+    let plan = &wired();
+    let code = |failed: Failures| failed.first.code;
+    let mut run = Run::start_with(plan, bounds, given).map_err(code)?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
         let done = run.cycle(now);
-        cycled(now - START, &run);
-        done?;
+        cycled(now - bounds.start, &run);
+        done.map_err(code)?;
     }
-    run.end().map_err(|first| Failures { first, stop: None })
+    run.end().map_err(|failed| failed.code)
 }
 
 /// Writes the record of the tests of a module.
@@ -549,20 +766,23 @@ fn record(name: &str, cases: &[Case], record: &mut String) {
             .find(|(text, _)| text.starts_with(&start))
             .unwrap_or_else(|| panic!("{name}.hgl has no test {test}"));
         writeln!(record, "test bench.{name}::{test}\neval {line}").unwrap();
-        let mut wiring = Wiring::new();
-        wire(&mut wiring);
+        let wired = || {
+            let mut wiring = Wiring::new();
+            wire(&mut wiring);
+            Arc::new(wiring.plan())
+        };
         let cycled = |time: Time, run: &Run| {
             for text in published::<i64>(run).into_iter().chain(PUBLISHED.take()) {
                 writeln!(record, "cell {time} {text}").unwrap();
             }
         };
-        let plan = Arc::new(wiring.plan());
-        let ended = match length_in(text) {
-            Some(length) => simulate_for(length, &plan, cycled),
-            None => simulate(&plan, cycled),
+        // A node of `given` may read the clock, and that is no computer's here.
+        let config = configured(text).or((name == "given").then(RunConfig::default));
+        let ended = match config {
+            Some(config) => simulate_in(config, wired, cycled),
+            None => simulate(&wired(), cycled).map_err(|failed| failed.first.code),
         };
-        let failed = ended.err();
-        let code = failed.map(|failed| failed.first.code);
+        let code = ended.err();
         match code {
             Some(code) => writeln!(record, "broke {code}").unwrap(),
             None => record.push_str("ended\n"),
@@ -639,12 +859,28 @@ fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 46);
+    assert_eq!(ran, 90);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"
     );
     assert_eq!(said.trim_end(), counts);
+}
+
+/// The engine's own tests write the configurations of `given.hgl` by hand.
+#[test]
+fn the_configurations_are_those_of_the_program() {
+    let source = fs::read_to_string(baseline().join("given.hgl")).unwrap();
+    let lines = source
+        .lines()
+        .filter(|line| line.starts_with("test bounds_"));
+    let mut configs: Vec<_> = lines
+        .map(|line| (line.split(' ').nth(1).unwrap(), configured(line).unwrap()))
+        .collect();
+    let mut by_hand = given::BOUNDS.map(|(name, config, ..)| (name, config));
+    configs.sort_by_key(|config| config.0);
+    by_hand.sort_by_key(|config| config.0);
+    assert_eq!(configs, by_hand);
 }
 
 /// The comparison sees one wrong value and one wrong time.

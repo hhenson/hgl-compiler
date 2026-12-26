@@ -113,32 +113,67 @@ bool is_empty(const hgraph::TSOutputView& part) {
     }
 }
 
-/// Clears `part`, which its list has dropped, and all it holds. This wakes the
-/// readers of each and tells the list nothing, as it no longer has `part`.
-void clear_dropped(const hgraph::TSOutputView& part) {
+/// Whether `schema` has a dictionary in it, at any depth.
+bool has_dictionary(const hgraph::TSValueTypeMetaData& schema) {
+    switch (schema.kind) {
+    case hgraph::TSTypeKind::TSD: return true;
+    case hgraph::TSTypeKind::TSL: return has_dictionary(*schema.element_ts());
+    case hgraph::TSTypeKind::TSB:
+        return std::any_of(schema.fields(), schema.fields() + schema.field_count(),
+                           [](const auto& field) { return has_dictionary(*field.type); });
+    default: return false;
+    }
+}
+
+/// Clears any silent keys and key set on a dictionary (at any depth) that
+/// holds no valid value, where hgraph's `invalidate` skips its contents
+/// (SET-1, MAP-1, TIME-10, END-10).
+void clear_silent_dictionaries(const hgraph::TSOutputView& part) {
+    if (!has_dictionary(*part.schema())) {
+        return;
+    }
     const auto kind = part.schema()->kind;
     if (kind == hgraph::TSTypeKind::TSD) {
         const auto entries = part.as_dict();
+        const bool silent = !part.valid();
+        std::vector<hgraph::Value> keys;
         for (const auto key : entries.keys()) {
-            clear_dropped(entries.at(key));
+            clear_silent_dictionaries(entries.at(key));
+            if (silent) {
+                keys.emplace_back(key);
+            }
         }
-    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
-        const auto size = part.data_view().indexed_child_count();
-        for (std::size_t index = 0; index < size; ++index) {
-            clear_dropped(part.indexed_child_at(index));
+        if (!silent) {
+            return;
         }
-    }
-    if (!part.valid()) {
+        const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+        if (!owner.bound() || owner.forwarding()) {
+            return;
+        }
+        const auto now = part.evaluation_time();
+        const auto& data = owner.data_view();
+        const auto& dict_ops = static_cast<const hgraph::TSDDataOps&>(data.ops());
+        for (const auto& key : keys) {
+            static_cast<void>(
+                dict_ops.remove_key_impl(dict_ops.context, data.mutable_data(), key.view(), now));
+        }
+        const auto key_set = data.as_dict().key_set().base();
+        const auto& ks_ops = key_set.ops();
+        auto& ks_tracking = *ks_ops.mutable_tracking_impl(ks_ops.context, data.mutable_data());
+        if (ks_tracking.last_modified_time != hgraph::MIN_DT) {
+            ks_tracking.last_modified_time = hgraph::MIN_DT;
+            ks_tracking.last_empty_delta_time = now;
+            ks_tracking.observers.notify_keys(now);
+            ks_tracking.observers.notify(now);
+        }
         return;
     }
-    const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
-    const auto now = part.evaluation_time();
-    const auto& data = owner.data_view();
-    const auto& ops = data.ops();
-    auto& tracking = *ops.mutable_tracking_impl(ops.context, data.mutable_data());
-    tracking.last_modified_time = hgraph::MIN_DT;
-    tracking.last_empty_delta_time = now;
-    tracking.observers.notify(now);
+    if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
+        const auto size = part.data_view().indexed_child_count();
+        for (std::size_t index = 0; index < size; ++index) {
+            clear_silent_dictionaries(part.indexed_child_at(index));
+        }
+    }
 }
 
 /// Clears the size of each growing list in the fixed `part` that lost every
@@ -154,6 +189,21 @@ void clear_vacant_sizes(const hgraph::TSOutputView& part) {
             withdraw(child);
         }
     }
+}
+
+/// Clears `part`, which its list has dropped, and all it holds (TIME-10,
+/// END-10, SET-1, MAP-1). Because the list has already shrunk, clearing `part`
+/// wakes the readers of each part and its key set without marking the list's
+/// live entries.
+void clear_dropped(const hgraph::TSOutputView& part) {
+    clear_silent_dictionaries(part);
+    if (is_fixed_composite(part)) {
+        clear_vacant_sizes(part);
+    }
+    if (part.valid() || (part.schema()->is_unbounded_tsl() && part.data_view().indexed_child_count() != 0)) {
+        withdraw(part);
+    }
+    detail::clear_windows(part, detail::WindowReset::Withdrawn);
 }
 
 } // namespace
@@ -196,6 +246,7 @@ void detail::renewed(const hgraph::TSOutputView& part) {
 void detail::withdraw_leaving(const hgraph::TSOutputView& child) {
     // hgraph's clear reaches the entries, positions and fields of `child` at
     // every depth, and wakes the readers of each.
+    clear_silent_dictionaries(child);
     if (child.valid()) {
         withdraw(child);
     }
@@ -228,26 +279,14 @@ void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
 }
 
 void detail::revived(const hgraph::TSOutputView& part) {
-    const auto kind = part.schema()->kind;
-    if (kind == hgraph::TSTypeKind::TSD) {
-        const auto entries = part.as_dict();
-        for (const auto key : entries.keys()) {
-            revived(entries.at(key));
-        }
-    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
-        const auto size = part.data_view().indexed_child_count();
-        for (std::size_t index = 0; index < size; ++index) {
-            revived(part.indexed_child_at(index));
-        }
-    }
     const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+    if (!owner.bound() || owner.forwarding()) {
+        return;
+    }
     const auto now = part.evaluation_time();
-    const auto& data = owner.data_view();
-    const auto& ops = data.ops();
-    auto& tracking = *ops.mutable_tracking_impl(ops.context, data.mutable_data());
+    const auto& tracking = owner.data_view().tracking();
     if (!part.valid() && tracking.cleared_at(now)) {
-        tracking.last_modified_time = now;
-        tracking.last_empty_delta_time = hgraph::MIN_DT;
+        tracking.parent.notify_child_modified(now);
     }
 }
 

@@ -32,13 +32,20 @@ const WIRE: (&str, &str) = ("wire.hgl", include_str!("fixtures/services/wire.hgl
 fn printed(sources: &SourceMap, lowered: &Lowered) -> String {
     let all = crate::print::lowered(lowered);
     let start = all.find("=== services").expect("a program with services");
+    let files: std::collections::HashMap<_, _> = lowered
+        .program
+        .modules
+        .iter()
+        .flat_map(|module| &module.files)
+        .map(|input| (input.file.to_string(), sources.file(input.file)))
+        .collect();
     let mut out = String::new();
     for word in all[start..].split_inclusive([' ', '\n']) {
         let place = word.trim_end();
         let written = place.strip_prefix('@').and_then(|place| {
             let (file, span) = place.split_once(':')?;
             let (start, end) = span.split_once("..")?;
-            let file = sources.files().get(file.parse::<usize>().ok()?)?;
+            let file = files.get(file)?;
             file.text()
                 .get(start.parse::<usize>().ok()?..end.parse::<usize>().ok()?)
         });
@@ -1299,4 +1306,43 @@ fn a_program_with_no_service_has_no_plan() {
             assert!(matches!(module.details[0], Detail::Callable(_)));
         },
     );
+}
+
+/// SVC-11 item 7, MAP-10, #2984: what the function given to a map with no result
+/// calls of services is called in the run, by key and by position, at any depth
+/// and in an instance of its own.
+#[test]
+fn a_client_in_a_map_with_no_result_is_held_to_its_bind() {
+    const TEXT: &str = r#"module m
+publish audit(event: i64)
+feed seen() -> i64
+fn total(events: dict<requestor_id, i64>) -> i64 { when modified(events) { return 1 } }
+adaptor journal serves audit, seen { seen = total(audit.event) }
+fn told<T>(value: T) { audit(1) }
+fn row(items: dict<str, i64>) { map(told<i64>, items) }
+"#;
+    for (ty, call, at) in [
+        ("dict<str, i64>", "map(audit, xs)", "audit"),
+        ("list<i64>", "map(audit, xs)", "audit"),
+        ("dict<str, i64>", "map(told<i64>, xs)", "audit(1)"),
+        ("list<i64>", "map(fn(x: i64) { told(x) }, xs)", "audit(1)"),
+        ("dict<str, dict<str, i64>>", "map(row, xs)", "audit(1)"),
+    ] {
+        let failed = |bind: &str| {
+            let text = format!(
+                "{TEXT}fn entry(xs: {ty}) {{ {call} }}\n\
+                 test t {{\n{bind}    eval entry([])\n}}\n"
+            );
+            reported(&[("m.hgl", &text)], |program, diagnostics| {
+                crate::admit(program, LIMITS, diagnostics);
+            })
+        };
+        let told = failed("");
+        assert_eq!(told.len(), 1, "{call}: {told:?}");
+        assert!(
+            told[0].starts_with(&format!("admission.not_bound SVC-11 `{at}`")),
+            "{call}: {told:?}"
+        );
+        assert_eq!(failed("    bind journal\n"), Vec::<String>::new(), "{call}");
+    }
 }

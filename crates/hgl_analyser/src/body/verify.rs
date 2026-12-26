@@ -1,8 +1,8 @@
 //! The builder's checks against the parser's trees (slice 1's exit
 //! check).
 //!
-//! Debug builds run [`verify`] on every new analysis tree, so the workspace's test
-//! suite and the corpus check every program they analyse:
+//! Debug builds verify each bundled input once and every other input
+//! on each build. Checks between files always see the complete store:
 //!
 //! * every rowan node of each input file has exactly one written origin,
 //!   of its form and span, whose `written_node_count` is its
@@ -25,6 +25,7 @@
 //! the `Recovered` and `Missing` origins and the gaps of the clean-parse
 //! check (`clean`) included.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
@@ -80,7 +81,7 @@ const LITERAL_ALL: usize = 256;
 const LITERAL_SAMPLE: usize = 64;
 
 /// Checks `store` against `files`' trees. Panics on a difference.
-pub(super) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
+pub(super) fn verify(store: &BodyStore, files: &[impl Borrow<ParsedFile>]) -> Stats {
     let mut stats = Stats {
         files: files.len(),
         owners: store.owners.len(),
@@ -88,86 +89,42 @@ pub(super) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
     };
     assert_eq!(store.files.len(), files.len(), "one header per file");
 
-    // Walk the input independently in preorder. Each owner consumes its
-    // own sequence of origins, resuming its parent's sequence on exit.
-    // Clones of one tree in different files are checked separately.
-    let mut next_owner = 0;
-    let mut counts = vec![0; store.owners.len()];
+    let mut first = 0;
     for (file, parsed) in files.iter().enumerate() {
-        let mut header = store.files[file].origins.iter();
-        let fence = parsed
-            .examples
-            .first()
-            .and_then(|example| example.test.parent());
-        for tree in std::iter::once(parsed.root.clone()).chain(fence) {
-            let mut owners = Vec::new();
-            let mut order = 0;
-            for event in tree.preorder() {
-                let node = match event {
-                    WalkEvent::Enter(node) => node,
-                    WalkEvent::Leave(node) => {
-                        if is_owner_node(&node) {
-                            owners.pop().expect("an open owner");
-                        }
-                        continue;
-                    }
-                };
-                if is_owner_node(&node) {
-                    sites(
-                        store,
-                        OwnerId(next_owner as u32),
-                        parsed.file,
-                        &node,
-                        &mut stats,
-                    );
-                    assert_eq!(store.owners[next_owner].key.file as usize, file);
-                    owners.push(next_owner);
-                    next_owner += 1;
-                }
-                let origin = if let Some(&owner) = owners.last() {
-                    let index = counts[owner];
-                    counts[owner] += 1;
-                    &store.owners[owner].origins[index]
-                } else {
-                    header.next().expect("a header origin")
-                };
-                assert!(origin.written, "{node:?}: written origins first");
-                assert_eq!(origin.source_order, order);
-                assert_eq!(origin.span, node.span());
-                assert_eq!(origin.form, form_of(&node));
-                assert_eq!(
-                    origin.written_node_count as usize,
-                    node.descendants().count()
-                );
-                order += 1;
-                stats.nodes += 1;
+        let parsed = parsed.borrow();
+        let check = || verify_file(store, file, parsed, first);
+        // OnceLock publishes counts only after every local assertion passed.
+        let local = match parsed.verification() {
+            Some(slot) => *slot.get_or_init(check),
+            None => check(),
+        };
+        let end = first + local.owners;
+        let elsewhere = store
+            .files
+            .iter()
+            .map(|header| header.file)
+            .find(|other| *other != parsed.file);
+        for (offset, body) in store.owners[first..end].iter().enumerate() {
+            assert_eq!(body.key.file as usize, file);
+            let root = body.sites.at(Location::new(parsed.file, body.span()));
+            assert_eq!(root.map(|site| site.owner.index()), Some(first + offset));
+            // Check cross-file misses even when local checks were reused.
+            if let Some(other) = elsewhere {
+                assert_eq!(body.sites.at(Location::new(other, body.span())), None);
+                stats.lookups += 1;
             }
         }
-        assert!(header.next().is_none(), "one origin per header node");
+        first = end;
+        stats.nodes += local.nodes;
+        stats.synthetic += local.synthetic;
+        stats.terms += local.terms;
+        stats.lookups += local.lookups;
+        stats.hits += local.hits;
+        stats.equal_spans += local.equal_spans;
+        stats.literal += local.literal;
+        stats.uses += local.uses;
     }
-    assert_eq!(next_owner, store.owners.len(), "one body per owner");
-    for (body, written) in store.owners.iter().zip(counts) {
-        assert_eq!(body.primary, written);
-        let mut alternate = HashSet::new();
-        for (term, order) in &body.comparisons {
-            let root = body.origin(order.ids().next().unwrap());
-            assert_eq!(root.span, body.origin(body.term_site(*term)).span);
-            assert_eq!(root.written_node_count as usize, order.ids().count());
-            for at in order.ids() {
-                assert!(body.origin(at).written);
-                alternate.insert(at);
-            }
-        }
-        for (index, origin) in body.origins.iter().enumerate().skip(written) {
-            if origin.written {
-                assert!(alternate.contains(&OriginId(index as u32)));
-                stats.nodes += 1;
-            } else {
-                stats.synthetic += 1;
-            }
-        }
-        stats.terms += body.terms.len();
-    }
+    assert_eq!(first, store.owners.len(), "one body per owner");
     let mut keys = HashSet::new();
     for (index, body) in store.owners.iter().enumerate() {
         assert!(
@@ -177,10 +134,6 @@ pub(super) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
         );
     }
 
-    for (index, body) in store.owners.iter().enumerate() {
-        reached(body, index);
-        edges(body, index);
-    }
     let counts = super::clean::counts(store);
     stats.recovered = counts.recovered;
     stats.missing = counts.missing;
@@ -207,6 +160,93 @@ pub(super) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
             stats.missing,
             stats.gaps
         );
+    }
+    stats
+}
+
+/// Walk one file independently in preorder, counting each owner's written
+/// origins. Only offsets relative to this file survive in the cached counts.
+fn verify_file(store: &BodyStore, file: usize, parsed: &ParsedFile, first: usize) -> Stats {
+    let mut stats = Stats::default();
+    let mut counts = Vec::new();
+    let mut next_owner = first;
+    let mut header = store.files[file].origins.iter();
+    let fence = parsed
+        .examples
+        .first()
+        .and_then(|example| example.test.parent());
+    for tree in std::iter::once(parsed.root.clone()).chain(fence) {
+        let mut owners = Vec::new();
+        let mut order = 0;
+        for event in tree.preorder() {
+            let node = match event {
+                WalkEvent::Enter(node) => node,
+                WalkEvent::Leave(node) => {
+                    if is_owner_node(&node) {
+                        owners.pop().expect("an open owner");
+                    }
+                    continue;
+                }
+            };
+            if is_owner_node(&node) {
+                sites(
+                    store,
+                    OwnerId(next_owner as u32),
+                    parsed.file,
+                    &node,
+                    &mut stats,
+                );
+                assert_eq!(store.owners[next_owner].key.file as usize, file);
+                owners.push(next_owner);
+                counts.push(0);
+                next_owner += 1;
+            }
+            let origin = if let Some(&owner) = owners.last() {
+                let index = counts[owner - first];
+                counts[owner - first] += 1;
+                &store.owners[owner].origins[index]
+            } else {
+                header.next().expect("a header origin")
+            };
+            assert!(origin.written, "{node:?}: written origins first");
+            assert_eq!(origin.source_order, order);
+            assert_eq!(origin.span, node.span());
+            assert_eq!(origin.form, form_of(&node));
+            assert_eq!(
+                origin.written_node_count as usize,
+                node.descendants().count()
+            );
+            order += 1;
+            stats.nodes += 1;
+        }
+    }
+    assert!(header.next().is_none(), "one origin per header node");
+
+    stats.owners = counts.len();
+    for (index, written) in (first..next_owner).zip(counts) {
+        let body = &store.owners[index];
+        reached(body, index);
+        edges(body, index);
+        assert_eq!(body.primary, written);
+        let mut alternate = HashSet::new();
+        for (term, order) in &body.comparisons {
+            let root = body.origin(order.ids().next().unwrap());
+            assert_eq!(root.span, body.origin(body.term_site(*term)).span);
+            assert_eq!(root.written_node_count as usize, order.ids().count());
+            for at in order.ids() {
+                assert!(body.origin(at).written);
+                alternate.insert(at);
+            }
+        }
+        for (index, origin) in body.origins.iter().enumerate().skip(written) {
+            if origin.written {
+                assert!(alternate.contains(&OriginId(index as u32)));
+                stats.nodes += 1;
+            } else {
+                stats.synthetic += 1;
+            }
+        }
+        stats.terms += body.terms.len();
     }
     stats
 }
@@ -273,17 +313,6 @@ fn sites(
         stats.lookups += 1;
         stats.hits += usize::from(found.is_some());
     }
-    // Another file has no node here.
-    if let Some(elsewhere) = store
-        .files
-        .iter()
-        .map(|header| header.file)
-        .find(|other| *other != file)
-    {
-        assert_eq!(body.sites.at(Location::new(elsewhere, root.span())), None);
-        stats.lookups += 1;
-    }
-
     let mut made_at = vec![false; body.origins.len()];
     for site in &body.term_sites {
         made_at[site.index()] = true;

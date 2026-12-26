@@ -165,7 +165,7 @@ fn a_value_is_published_once() {
     let value = |made: &Instance| made.result::<i64>().and_then(|x| x.value()).copied();
     for (now, expected) in [(START, 1), (START + 4, 2)] {
         assert_eq!(sched.next(&mut made, Driver::Simulation), Next::Cycle(now));
-        sched.begin(&mut made, now);
+        sched.begin(&mut made, now).expect("no clock is read");
         for _ in 0..2 {
             made.cycle(now, &mut sched).expect("no node fails");
             assert_eq!(value(&made), Some(expected));
@@ -174,7 +174,7 @@ fn a_value_is_published_once() {
         made.cycle(now, &mut sched).expect("no node fails");
     }
     assert_eq!(sched.next(&mut made, Driver::Simulation), Next::End);
-    made.end().expect("it stops");
+    made.end(sched.given()).expect("it stops");
 }
 
 #[test]

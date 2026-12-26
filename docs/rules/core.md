@@ -364,7 +364,13 @@ hgraph: partial
 
 hgraph: planned
 
-- The operators of structs and tuples, part by part. Core declares none yet (hgl_core#753).
+- The operators of tuples, part by part, are core's HGL, which runs as any. Those of structs: core declares none yet (hgl_core#753).
+
+## OPS-16
+
+hgraph: done
+
+- `contiguous` is the runtime library's `fn_contiguous` (`text.h`): one block is given back as it is, and more are copied once (#2824).
 
 ## LIST-1
 
@@ -416,12 +422,12 @@ hgraph: unscheduled
 analyser: partial
 
 - Checks a supplied fallback against the dictionary's exact value type (`lookup.default_type`). The supplied form gives that type directly. A written `null` selects the plain two-argument read.
-- Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Pinned Core lacks that candidate and still calls `get<T>(store, key)` in the fallback body until hgl_core#498 is pinned.
+- Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Core declares no such candidate yet.
 
 hgraph: partial
 
-- Emits strict dictionary reads and the result forms in ERR-6. The private `_dict_get` binding uses the two-argument read's result provider, preserving a held null.
-- Left: Emit the dictionary `getitem_` call for brackets (#1283). The three-argument `get` will use `_dict_get` once hgl_core#498 is pinned.
+- Emits strict dictionary reads and the result forms in ERR-6. The private `_dict_get` binding uses the two-argument read's result provider, preserving a held null. The three-argument `get` is Core's body, which calls `_dict_get`.
+- Left: Emit the dictionary `getitem_` call for brackets (#1283).
 
 ## IDX-5
 
@@ -440,6 +446,8 @@ hgraph: partial
 
 - A structural dictionary read follows its key connection through loss and
   recovery, including a key selected from another dictionary (TIME-10, #2170).
+  A forwarding entry is watched by key through slot reuse and released on
+  deselection (TIME-10, #3225).
 - Left: invalid index handling for growing lists and the remaining candidate
   and projection cases.
 
@@ -465,6 +473,12 @@ analyser: planned
 hgraph: planned
 
 - Reads each property in UTC, in the value's zone or as written (#2499).
+
+## IDX-9
+
+analyser: done
+
+- Reads `is_contiguous` of a `bytes`, by `getattr_` too, and lifts it for a connection; it is never assigned (#2824). Tests: `bytes_members`.
 
 ## TEN-1
 
@@ -938,6 +952,16 @@ hgraph: planned
   through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
   examples of core's comments run them once examples run as tests (#458).
 
+## CAP-9
+
+analyser: done
+
+- A call of `make_buffer_pool` whose known settings condition 5 fails is `constant.failure` (UNIT-13, #2825). Tests: `buffer_pools`.
+
+hgraph: done
+
+- `BufferPool` is the runtime library's (`buffer_pool.h`): `make_buffer_pool`, `used_bytes`, `kept_bytes`, the run's own pool and those a program makes (#2825). Tests: `demo.pools`.
+
 ## CONF-1
 
 runner: planned
@@ -1172,14 +1196,12 @@ runner: planned
 
 lowering: partial
 
-- Turns the selected callback of a result-bearing map into a child graph for each key or position (`hgl_lower::wire::mapping`).
+- Turns the selected callback of a map into a child graph for each key or position (`hgl_lower::wire::mapping`). A map of a function that gives no result is a statement (#3149).
 - Left: a keyed map passing a function argument to its child is reported (`MAP_FUNCTION`).
 
 hgraph: partial
 
-- Fixed-size list `map` runs its HGL candidates. C++ wires a result-bearing keyed map over one or more split dictionaries.
-- Core currently declares result-bearing native map candidates. Native calls with resultless callbacks reject during checking.
-- C++ also wires the result-bearing positional map over one split growing list.
+- Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries, and a positional map over one split growing list, each of a function with a result or with none (#3149).
 - Left: several split growing lists (#370).
 
 ## MAP-2
@@ -1217,7 +1239,7 @@ analyser: done
 
 analyser: done
 
-- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`).
+- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`). A map with no result has that of its first split dictionary (#3149).
 - No hgraph code or test cites MAP-4, so it has no `hgraph` entry yet (#1988).
 
 ## MAP-5
@@ -1286,6 +1308,7 @@ hgraph: partial
 hgraph: partial
 
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
+- A native map of a function that gives no result, by key or by position, gives none: hgraph's `map_sink_` runs its children. Its joins, `keys`, captures and child lifetimes are those of a map with a result (MAP-5 to MAP-9, #3149).
 - The native keyed map holds an entry for each live child. The entry has no value until the child first publishes, and that publication fills the entry a reader may already follow (TIME-10, END-9, hgl_core#640, #2043). `all_valid` counts it unless it is optional (END-7), and a whole read leaves it out.
 - The result is valid while it is empty or a child has a value (TIME-9). A start or stop of a child without a value does not tick a valid result (TIME-7). A result whose last value leaves while a child stays becomes invalid, which wakes its readers without a tick (TIME-3). When the last child stops it publishes the valid empty dictionary.
 - A key without a value that comes or goes in a row, or in a dictionary inside a child's list, struct or tuple, reaches each copy of it in that cycle, also where a map splits what a switch or a `ref` result gives (#2507). It ticks no reader of the rows (END-5).
@@ -1310,7 +1333,7 @@ hgraph: partial
 
 hgraph: planned
 
-- `map` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
+- `map` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
 
 ## RED-1
 
@@ -1330,7 +1353,7 @@ hgraph: partial
 
 hgraph: partial
 
-- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. An associative call on a list of size zero rejects. Native grouping awaits #370.
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2); the tree of a function that takes `V?` still rejects it. Native grouping awaits #370.
 
 ## RED-4
 
@@ -1376,7 +1399,7 @@ hgraph: planned
 
 hgraph: planned
 
-- `reduce` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
+- `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
 
 ## SET-1
 
@@ -1458,7 +1481,9 @@ hgraph: partial
 - Boolean width and alignment without the zero flag use the pinned fmt formatter.
 - A `str` at `{:?}` uses the same HGL literal writer as a string inside a collection (FMT-5).
 - Plain string fields measure width and precision in Unicode code points. A default `f64` field applies its sign and layout to its FMT-5 text, including with zero or absent width. Both NaN signs start from `nan` (OPS-6).
-- Left: the alternate `#` form with an `f64` width, and width or precision combined with `?`.
+- A width or a precision has at most ten digits, zeros before it among them, as fmt reads it; one with more rejects with `format.specifier`.
+- Left: the alternate `#` form of an `f64` with neither a letter nor a precision, and width or precision combined with `?`. Where an `f` precision asks for more than 767 digits, counted from the first that is not zero, the text has too few of them, and so with `#` and `g` for a number below 1: fmt 12.1 makes 767 at most.
+- Open: what the width of a temporal field counts where a wide character stands between its directives, as in `{:>5%H時}`. fmt pads that field and counts `時` as two, and `hgl_value_rules` counts it as one. FMT-4 says that a width counts characters for a `str` alone (hhenson/hgl_core#883).
 
 ## FMT-5
 
@@ -1601,31 +1626,31 @@ hgraph: partial
 
 ## COLL-1
 
-hgraph: planned
+hgraph: done
 
-- `len`'s native value candidates (#1337). Core declares none yet (hgl_core#281); `examples.collections` is a pending module of the analyser corpus.
+- `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
 
 ## COLL-2
 
-hgraph: planned
+hgraph: done
 
 - `has` of a dictionary (#1337).
 
 ## COLL-3
 
-hgraph: planned
+hgraph: done
 
 - `has` of a set (#1337).
 
 ## COLL-4
 
-hgraph: planned
+hgraph: done
 
 - `remove` of a dictionary and of a set, through a `var` place as `append` (#1337).
 
 ## COLL-5
 
-hgraph: planned
+hgraph: done
 
 - Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
 
@@ -1653,13 +1678,13 @@ hgraph: done
 
 hgraph: planned
 
-- `+` of two lists, sets or dictionaries, and of a list or set and an entry. Core declares none yet (hgl_core#751).
+- `+` of two lists or dictionaries, and of a list and an entry, is core's HGL, which runs as any. Of sets core declares none yet (hgl_core#751).
 
 ## COLL-9
 
 hgraph: planned
 
-- `-` of two sets or dictionaries, and of a set and a member. Core declares none yet (hgl_core#751).
+- `-` of two dictionaries is core's HGL, which runs as any. Of sets core declares none yet (hgl_core#751).
 
 ## COLL-10
 

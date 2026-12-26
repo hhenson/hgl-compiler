@@ -50,7 +50,7 @@ are vendored and the build is offline.
 8. Types as facts: agreed; moving an existing pass is a pull request of its own, never part of N1 to N5.
 9. Merging: one node a piece. The architect's note asks how much can be merged unseen with the order by rank promised: nodes that cannot fail, log, touch the store or call native code. To the owner, with figures, only if that is too little.
 10. Reference interpreter: yes for scalars (X1), as a trial, in tests only; no slice waits for it; after stage 2 it stays only if it found faults that the comparison with hgraph missed.
-11. `passivate`: agreed, the filter first, the list later; the list lies in the frame, since a plan is shared by all members.
+11. `passivate`: agreed, the filter first (built, 2d), the list later, in a slice of its own and at the latest with 4d; the list lies in the frame, since a plan is shared by all members.
 12. A `ref` through a feedback: no. The value crosses, not the designation; otherwise the far reader would tick in the same cycle, not one step later (CSVC-5).
 13. Timers: agreed, one queue with hints grouped by time.
 14. Stamps: agreed, 64 bits; leaving one out is under condition 2 of the layout.

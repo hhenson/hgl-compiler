@@ -9,25 +9,36 @@ use std::any::Any;
 
 use crate::dict::{Dict, Keys};
 use crate::memory::{Link, Lower, Others, Stamped, Stored};
+use crate::publications::Report;
 use crate::views::{In, NEVER, News, Time};
 
 /// In a host's list of slots: the dictionary has not the key.
 pub(crate) const ABSENT: u32 = u32::MAX;
-/// It lost the key in the cycle of the host's last turn.
+/// It lost the key in the cycle of the host's last turn, and with it a value.
 pub(crate) const GONE: u32 = u32::MAX - 1;
+/// It lost the key in that cycle, and the entry had no value. None is lost (END-5),
+/// but whoever hears of keys hears of that (MAP-10).
+pub(crate) const LEFT: u32 = u32::MAX - 2;
+
+/// Whether this is a slot, and none of the marks above.
+pub(crate) fn is_slot(slot: u32) -> bool {
+    slot < LEFT
+}
 
 /// What a member sees of its host.
 pub(crate) struct Up<'c> {
     /// What the host sees in its own graph, and above.
     pub(crate) host: Lower<'c>,
+    /// Publications in the enclosing frame on a further walk.
+    pub(crate) parent: Option<Report<'c>>,
     pub(crate) splits: &'c Splits<'c>,
-    /// The slot of this member's key in each of these, or [`ABSENT`] or
-    /// [`GONE`].
+    /// The slot of this member's key in each of these, or [`ABSENT`], [`GONE`] or
+    /// [`LEFT`].
     pub(crate) slots: &'c [u32],
     /// In which of these its entry had a value at the host's last turn: a bit
     /// for each.
     pub(crate) valid: u8,
-    /// When the member started.
+    /// When the member started, negated on further walks at its start time.
     pub(crate) started: Time,
     /// Whether it stops. Its host may not have seen yet what happened to the
     /// dictionaries in this cycle.
@@ -79,6 +90,14 @@ impl<'c> Split<'c> {
     pub(crate) fn keys(&self) -> Option<&'c Keys> {
         self.keys
     }
+
+    /// A failure can end the graph before the host sees a replacement.
+    /// Its old slot might now belong to another key or be out of range.
+    pub(crate) fn slot_at_stop(&self, key: i64, valid: bool) -> u32 {
+        self.keys
+            .and_then(|keys| keys.find(key).filter(|at| keys.held(*at)))
+            .unwrap_or(if valid { GONE } else { LEFT })
+    }
 }
 
 impl<'c> Lower<'c> {
@@ -89,6 +108,28 @@ impl<'c> Lower<'c> {
             return In::new(self.output(link), now);
         }
         self.outer(link, now)
+    }
+
+    /// What the input published on a particular walk at this time.
+    pub(crate) fn publication<'a, T: Stored>(
+        &'a self,
+        link: Link<T>,
+        mut report: Report<'a>,
+    ) -> News {
+        // Follow the same path as the input. A split port belongs to the
+        // member. A whole input was written in the frame above it.
+        let mut frame = *self;
+        for level in 1..=link.levels() {
+            if level == link.levels()
+                && let Some(split) = link.split()
+            {
+                return report.split(split);
+            }
+            let up = frame.up.expect("a port has an enclosing frame");
+            report = up.parent.expect("the walk has a report");
+            frame = up.host;
+        }
+        report.output(link)
     }
 
     /// The view of an input outside the reader's graph.
@@ -110,6 +151,8 @@ impl<'c> Lower<'c> {
             let slot = match up.slots[split] {
                 ABSENT => return In::absent(),
                 GONE => return left,
+                LEFT if first => return In::absent(),
+                LEFT => return In::left(now),
                 slot => slot,
             };
             let Split { place, keys, .. } = up.splits[split];
@@ -133,12 +176,14 @@ impl<'c> Lower<'c> {
 
 /// Tells what is new at an input whose type is not known here, and whether it is
 /// valid. The view is that of the graph that the [`Lower`] is of.
-pub(crate) type Tell = Box<dyn Fn(&Lower<'_>, Time) -> (News, bool) + Send + Sync>;
+pub(crate) type Tell =
+    Box<dyn Fn(&Lower<'_>, Time, Option<Report<'_>>) -> (News, bool) + Send + Sync>;
 
 /// Makes the [`Tell`] of a link.
 pub(crate) fn tell<T: Stored>(link: Link<T>) -> Tell {
-    Box::new(move |lower, now| {
+    Box::new(move |lower, now, report| {
         let input = lower.input(link, now);
-        (input.news(), input.valid())
+        let news = report.map_or_else(|| input.news(), |report| lower.publication(link, report));
+        (news, input.valid())
     })
 }

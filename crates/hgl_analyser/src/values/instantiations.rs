@@ -16,6 +16,7 @@ use std::cell::RefCell;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 
+use crate::body::Site;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
@@ -24,7 +25,9 @@ use crate::types::{
     Scalar, Signature, Type,
 };
 
+use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
+use super::dependent_packs::PackTypes;
 use super::fit::{placed, whole};
 use super::inference::{
     defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
@@ -346,6 +349,56 @@ fn with_defaults(
         .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
     found.truncate(first_pack.unwrap_or(signature.generics.len()));
     found.into_iter().collect()
+}
+
+/// CTRL-16, GEN-7j: the branches of `callee` that a request which gives `map`
+/// and `packs` does not select, or leaves open, of those that a test of a type
+/// selects. A parameter that it leaves out has what a call gives it (GEN-2d).
+pub(crate) fn branches_left_out(
+    program: &Program,
+    callee: (usize, usize),
+    map: &[(Location, &Argument)],
+    packs: &PackTypes<'_>,
+) -> Vec<Site> {
+    let completed = completed(program, callee, map);
+    let map: Vec<_> = completed.iter().map(|(at, given)| (*at, given)).collect();
+    super::requirements::branches_left_out(program, callee, &map, packs)
+}
+
+/// GEN-2d: `map` with what a call that writes the same arguments takes for the
+/// parameters left out: what `requires` binds, and then the defaults.
+fn completed(
+    program: &Program,
+    callee: (usize, usize),
+    map: &[(Location, &Argument)],
+) -> Vec<(Location, Argument)> {
+    let unit = &program.modules[callee.0];
+    let declared = &unit.declarations[callee.1];
+    let Some(Detail::Callable(signature)) = unit.details.get(callee.1) else {
+        return Vec::new();
+    };
+    let given = |at| map.iter().find(|(own, _)| *own == at);
+    let mut found: Vec<Option<Argument>> = (signature.generics.iter())
+        .map(|generic| given(generic.at).map(|(_, argument)| (*argument).clone()))
+        .collect();
+    if found.contains(&None) {
+        let (written, calls) = tables::tables(unit);
+        let selecting = RefCell::new(Vec::new());
+        let found_tables = tables::Tables {
+            annotations: &written,
+            applications: &calls,
+            selecting: &selecting,
+        };
+        let env = Env::new(program, unit, declared, signature, found_tables);
+        // The request reports what is wrong with a default.
+        let mut silent = Diagnostics::new();
+        let mut typer = Typer::from_env(env, &selecting, &mut silent);
+        let none = (&[][..], &[][..]);
+        typer.complete_function_bindings(declared.at, callee, signature, none, &mut found, None);
+    }
+    (signature.generics.iter().zip(found))
+        .filter_map(|(generic, argument)| Some((generic.at, argument?)))
+        .collect()
 }
 
 /// Materializes every non-test generic candidate of `operator` whose own

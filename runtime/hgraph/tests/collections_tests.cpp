@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -305,6 +306,104 @@ TEST_CASE("get gives the value of a key, or null (ERR-6)") {
     CHECK(hglrt::type_name<Published>() == "delta<i64?>");
     CHECK(hglrt::type_name<hglrt::nullable_delta<hglrt::list<i64>, hglrt::list<i64>>>() ==
           "delta<atomic<list<i64>?>>");
+}
+
+namespace {
+
+/// `call` fails with `expected_code`, raised at the line of the check: the
+/// caller's place, and none inside `collections.h` (ERR-1).
+template <class F>
+void check_dict_failure(F&& call, std::string_view expected_code, std::source_location at) {
+    try {
+        call();
+        FAIL_CHECK("expected failure " << expected_code);
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == expected_code);
+        CHECK(std::string{failure.where().file_name()} == at.file_name());
+        CHECK(failure.where().line() == at.line());
+    }
+}
+
+template <class F>
+void check_unstable(F&& call, std::source_location at = std::source_location::current()) {
+    check_dict_failure(std::forward<F>(call), hglrt::codes::key_unstable, at);
+}
+
+template <class F>
+void check_missing_key(F&& call, std::source_location at = std::source_location::current()) {
+    check_dict_failure(std::forward<F>(call), hglrt::codes::missing_key, at);
+}
+
+} // namespace
+
+TEST_CASE("dict reads, get, and writes reject an unstable key with caller location even when empty "
+          "(TYPE-1, IDX-4, ERR-6, ERR-1)") {
+    const hglrt::any unstable{f64{1.5}};
+    const hglrt::any stable{i64{1}};
+
+    // Never filled (`bucket_count() == 0`), emptied (equal to never-filled with
+    // buckets allocated), and filled: all three fail identically at the caller.
+    hglrt::dict<hglrt::any, i64> emptied{{stable, 1}};
+    emptied.erase(stable);
+    REQUIRE(emptied == hglrt::dict<hglrt::any, i64>{});
+
+    for (hglrt::dict<hglrt::any, i64> values :
+         {hglrt::dict<hglrt::any, i64>{}, emptied, hglrt::dict<hglrt::any, i64>{{stable, 1}}}) {
+        CAPTURE(values.size());
+        const hglrt::dict<hglrt::any, i64> before = values;
+        check_unstable([&] { static_cast<void>(hglrt::entry_at(std::as_const(values), unstable)); });
+        check_unstable([&] { hglrt::entry_at(values, unstable) += 1; });
+        check_unstable([&] { static_cast<void>(hglrt::get_dict_K__T__K(values, unstable)); });
+        check_unstable([&] { static_cast<void>(hglrt::get_dict_result(values, unstable)); });
+        check_unstable([&] { hglrt::entry(values, unstable) = 2; });
+        CHECK(values == before);
+
+        if (values.empty()) {
+            check_missing_key([&] { static_cast<void>(hglrt::entry_at(std::as_const(values), stable)); });
+            CHECK(hglrt::get_dict_K__T__K(values, stable) == std::nullopt);
+            const auto missing = hglrt::get_dict_result(values, stable);
+            REQUIRE_FALSE(missing.has_value());
+            CHECK(missing.error().code == hglrt::codes::missing_key);
+            // EXPR-3: RHS fails before entry_place assigns or checks the key.
+            check_missing_key([&] { hglrt::entry(values, unstable) = hglrt::entry_at(std::as_const(values), stable); });
+            CHECK(values.empty());
+        } else {
+            CHECK(hglrt::entry_at(std::as_const(values), stable) == 1);
+            CHECK(hglrt::get_dict_K__T__K(values, stable) == std::optional<i64>{1});
+            const auto present = hglrt::get_dict_result(values, stable);
+            REQUIRE(present.has_value());
+            CHECK(*present == 1);
+        }
+
+        hglrt::entry(values, stable) = 9;
+        CHECK(hglrt::entry_at(std::as_const(values), stable) == 9);
+    }
+
+    check_unstable([&] { static_cast<void>(hglrt::dict_of<hglrt::any, i64>({{unstable, 1}})); });
+}
+
+TEST_CASE("dict operations find an unstable any at any depth and allow plain f64 keys "
+          "(TYPE-1, IDX-4, ERR-6, ERR-1)") {
+    using Pair = std::tuple<hglrt::any, i64>;
+    const Pair unstable{hglrt::any{f64{1.5}}, 1};
+    hglrt::dict<Pair, i64> pairs;
+    check_unstable([&] { static_cast<void>(hglrt::entry_at(std::as_const(pairs), unstable)); });
+    check_unstable([&] { hglrt::entry_at(pairs, unstable) += 1; });
+    check_unstable([&] { static_cast<void>(hglrt::get_dict_K__T__K(pairs, unstable)); });
+    check_unstable([&] { static_cast<void>(hglrt::get_dict_result(pairs, unstable)); });
+    check_unstable([&] { hglrt::entry(pairs, unstable) = 1; });
+    check_unstable([&] { static_cast<void>(hglrt::dict_of<Pair, i64>({{unstable, 1}})); });
+    CHECK(pairs.empty());
+
+    // A key that is an `f64` and no `any` is still permitted (NUM-5).
+    hglrt::dict<f64, i64> numbers;
+    CHECK(hglrt::get_dict_K__T__K(numbers, 1.5) == std::nullopt);
+    const auto missing = hglrt::get_dict_result(numbers, 1.5);
+    REQUIRE_FALSE(missing.has_value());
+    CHECK(missing.error().code == hglrt::codes::missing_key);
+    check_missing_key([&] { static_cast<void>(hglrt::entry_at(std::as_const(numbers), 1.5)); });
+    hglrt::entry(numbers, 1.5) = 7;
+    CHECK(hglrt::entry_at(std::as_const(numbers), 1.5) == 7);
 }
 
 TEST_CASE("a list's and a dictionary's delta of atomic members holds each member's delta") {
@@ -755,6 +854,280 @@ TEST_CASE("a recursive nullable is given as its ancestor's (TYPE-3, TYPE-14)") {
     const std::optional<Shape> empty = none;
     CHECK_FALSE(empty.has_value());
     static_assert(!std::is_convertible_v<hglrt::recursive<Link>, std::optional<Shape>>);
+}
+
+namespace {
+
+/// Self-holding abstract hierarchy mirroring `abstract_class` + `aggregate`
+/// output for `recursive<Parent>` conversion tests (TYPE-3, TYPE-6, TYPE-14,
+/// #3172).
+class Chain;
+class Mid;
+struct Ended;
+struct Sub;
+struct PlainLeaf;
+
+class Chain {
+  public:
+    struct of_ : hglrt::held_value {
+        [[nodiscard]] virtual const hglrt::recursive<Chain>& next() const = 0;
+        [[nodiscard]] virtual hglrt::recursive<Chain>& next_place_() = 0;
+    };
+    template <class S>
+    struct as_ final : hglrt::held_as<of_, S> {
+        using hglrt::held_as<of_, S>::held_as;
+        [[nodiscard]] const hglrt::recursive<Chain>& next() const override { return this->held_.next; }
+        [[nodiscard]] hglrt::recursive<Chain>& next_place_() override { return this->held_.next; }
+        [[nodiscard]] std::shared_ptr<hglrt::held_value> copy_() const override {
+            return std::make_shared<as_>(this->held_);
+        }
+    };
+
+    Chain() = default;
+    template <class S>
+        requires hglrt::inherits<S, Chain>
+    Chain(S value) : held_{std::make_shared<as_<S>>(std::move(value))} {}
+
+    [[nodiscard]] const hglrt::recursive<Chain>& next() const { return held_->next(); }
+    [[nodiscard]] hglrt::recursive<Chain>& next_place_() { return hglrt::owned(held_).next_place_(); }
+    friend bool operator==(const Chain& lhs, const Chain& rhs) {
+        return lhs.held_ && rhs.held_ ? lhs.held_->equal_(*rhs.held_) : !lhs.held_ && !rhs.held_;
+    }
+
+    hglrt::shared_held<of_> held_;
+};
+
+class Mid {
+  public:
+    struct of_ : hglrt::held_value {
+        [[nodiscard]] virtual const hglrt::recursive<Chain>& next() const = 0;
+        [[nodiscard]] virtual hglrt::recursive<Chain>& next_place_() = 0;
+        [[nodiscard]] virtual Chain as_0_() const = 0;
+    };
+    template <class S>
+    struct as_ final : hglrt::held_as<of_, S> {
+        using hglrt::held_as<of_, S>::held_as;
+        [[nodiscard]] const hglrt::recursive<Chain>& next() const override { return this->held_.next; }
+        [[nodiscard]] hglrt::recursive<Chain>& next_place_() override { return this->held_.next; }
+        [[nodiscard]] Chain as_0_() const override { return Chain(this->held_); }
+        [[nodiscard]] std::shared_ptr<hglrt::held_value> copy_() const override {
+            return std::make_shared<as_>(this->held_);
+        }
+    };
+
+    Mid() = default;
+    template <class S>
+        requires hglrt::inherits<S, Mid>
+    Mid(S value) : held_{std::make_shared<as_<S>>(std::move(value))} {}
+
+    [[nodiscard]] const hglrt::recursive<Chain>& next() const { return held_->next(); }
+    [[nodiscard]] hglrt::recursive<Chain>& next_place_() { return hglrt::owned(held_).next_place_(); }
+    operator Chain() const { return held_->as_0_(); }
+    friend bool operator==(const Mid& lhs, const Mid& rhs) {
+        return lhs.held_ && rhs.held_ ? lhs.held_->equal_(*rhs.held_) : !lhs.held_ && !rhs.held_;
+    }
+
+    hglrt::shared_held<of_> held_;
+};
+
+struct Ended {
+    hglrt::recursive<Chain> next;
+    hglrt::recursive<Ended> rest;
+
+    friend bool operator==(const Ended&, const Ended&) = default;
+};
+
+struct Sub {
+    hglrt::recursive<Chain> next;
+    i64 tag;
+
+    friend bool operator==(const Sub&, const Sub&) = default;
+};
+
+struct PlainLeaf {
+    hglrt::recursive<Chain> next;
+
+    friend bool operator==(const PlainLeaf&, const PlainLeaf&) = default;
+};
+
+} // namespace
+
+template <>
+struct hglrt::parents<Ended> {
+    using type = std::tuple<Chain>;
+};
+template <>
+struct hglrt::parents<Sub> {
+    using type = std::tuple<Mid, Chain>;
+};
+template <>
+struct hglrt::parents<PlainLeaf> {
+    using type = std::tuple<Chain>;
+};
+template <>
+struct hglrt::fields<Ended> {
+    static constexpr auto members = std::tuple{&Ended::next, &Ended::rest};
+};
+template <>
+struct hglrt::fields<Sub> {
+    static constexpr auto members = std::tuple{&Sub::next, &Sub::tag};
+};
+template <>
+struct hglrt::fields<PlainLeaf> {
+    static constexpr auto members = std::tuple{&PlainLeaf::next};
+};
+
+TEST_CASE("recursive<Parent> widens subtypes, recursive<S>, optional<S>, and sub-abstracts (TYPE-3, TYPE-6, TYPE-14)") {
+    using ChainOpt = hglrt::recursive<Chain>;
+    using EndedOpt = hglrt::recursive<Ended>;
+    using MidOpt = hglrt::recursive<Mid>;
+    using LeafOpt = std::optional<PlainLeaf>;
+
+    const Ended ended_val{std::nullopt, std::nullopt};
+    Ended mutable_ended{std::nullopt, std::nullopt};
+    const EndedOpt rec_ended{ended_val};
+    const EndedOpt rec_ended_null = std::nullopt;
+    const LeafOpt opt_leaf{PlainLeaf{std::nullopt}};
+    const LeafOpt opt_leaf_null = std::nullopt;
+    const Mid mid_val = Sub{std::nullopt, 7};
+    const MidOpt rec_mid{mid_val};
+    const MidOpt rec_mid_null = std::nullopt;
+
+    // Copy-initialization from concrete S, sub-abstract Mid, recursive<S>,
+    // recursive<Mid>, optional<S>, exact Chain, and nullopt without ambiguity.
+    const ChainOpt from_rvalue = Ended{std::nullopt, std::nullopt};
+    const ChainOpt from_const_lvalue = ended_val;
+    const ChainOpt from_lvalue = mutable_ended;
+    const ChainOpt from_mid = mid_val;
+    const ChainOpt from_rec = rec_ended;
+    const ChainOpt from_rec_null = rec_ended_null;
+    const ChainOpt from_rec_rvalue = EndedOpt{ended_val};
+    const ChainOpt from_rec_mid = rec_mid;
+    const ChainOpt from_rec_mid_null = rec_mid_null;
+    const ChainOpt from_opt = opt_leaf;
+    const ChainOpt from_opt_null = opt_leaf_null;
+    const ChainOpt from_opt_rvalue = LeafOpt{PlainLeaf{std::nullopt}};
+    const ChainOpt from_null = std::nullopt;
+    const ChainOpt from_exact = Chain{ended_val};
+    const ChainOpt copied = from_rvalue;
+
+    CHECK(from_rvalue.has_value());
+    CHECK(from_rvalue == from_const_lvalue);
+    CHECK(from_rvalue == from_lvalue);
+    CHECK(from_rvalue == from_rec);
+    CHECK(from_rvalue == from_rec_rvalue);
+    CHECK(from_rvalue == from_exact);
+    CHECK(from_rvalue == copied);
+    // Mixed == and != in both orders for concrete S, sub-abstract Mid,
+    // recursive<S>, and std::optional<S> (including null == null).
+    CHECK(from_rvalue == ended_val);
+    CHECK(ended_val == from_rvalue);
+    CHECK_FALSE(from_rvalue != ended_val);
+    CHECK_FALSE(ended_val != from_rvalue);
+    CHECK(from_null != ended_val);
+    CHECK(ended_val != from_null);
+    CHECK_FALSE(from_null == ended_val);
+    CHECK_FALSE(ended_val == from_null);
+    CHECK(from_rvalue != PlainLeaf{std::nullopt});
+    CHECK(PlainLeaf{std::nullopt} != from_rvalue);
+    CHECK(from_mid == mid_val);
+    CHECK(mid_val == from_mid);
+    CHECK_FALSE(from_mid != mid_val);
+    CHECK_FALSE(mid_val != from_mid);
+    CHECK(from_null != mid_val);
+    CHECK(mid_val != from_null);
+    CHECK(rec_mid == mid_val);
+    CHECK(mid_val == rec_mid);
+    CHECK_FALSE(rec_mid != mid_val);
+    CHECK_FALSE(mid_val != rec_mid);
+    CHECK(rec_mid_null != mid_val);
+    CHECK(mid_val != rec_mid_null);
+    CHECK(from_rvalue == rec_ended);
+    CHECK(rec_ended == from_rvalue);
+    CHECK_FALSE(from_rvalue != rec_ended);
+    CHECK_FALSE(rec_ended != from_rvalue);
+    CHECK(from_rec_null == rec_ended_null);
+    CHECK(rec_ended_null == from_rec_null);
+    CHECK(from_rvalue != rec_ended_null);
+    CHECK(rec_ended_null != from_rvalue);
+    CHECK(from_opt == opt_leaf);
+    CHECK(opt_leaf == from_opt);
+    CHECK_FALSE(from_opt != opt_leaf);
+    CHECK_FALSE(opt_leaf != from_opt);
+    CHECK(from_opt_null == opt_leaf_null);
+    CHECK(opt_leaf_null == from_opt_null);
+    CHECK_FALSE(from_opt_null != opt_leaf_null);
+    CHECK_FALSE(opt_leaf_null != from_opt_null);
+    CHECK(from_opt_null != opt_leaf);
+    CHECK(opt_leaf != from_opt_null);
+    CHECK(from_opt != opt_leaf_null);
+    CHECK(opt_leaf_null != from_opt);
+    CHECK(from_mid.has_value());
+    CHECK(from_mid == from_rec_mid);
+    CHECK(from_opt.has_value());
+    CHECK(from_opt == from_opt_rvalue);
+    CHECK_FALSE(from_rec_null.has_value());
+    CHECK_FALSE(from_rec_mid_null.has_value());
+    CHECK_FALSE(from_opt_null.has_value());
+    CHECK_FALSE(from_null.has_value());
+    CHECK(from_rec_null == from_null);
+    CHECK(from_opt_null == from_null);
+    CHECK(from_opt_null == opt_leaf_null);
+
+    // Broadened outbound conversion from recursive<Mid> to std::optional<Chain>
+    // (sub-abstract widening via detail::widens_to, not only hglrt::inherits).
+    const std::optional<Chain> opt_from_mid = rec_mid;
+    REQUIRE(opt_from_mid.has_value());
+    CHECK(*opt_from_mid == Chain{Sub{std::nullopt, 7}});
+    CHECK(std::optional<Chain>(rec_mid) == opt_from_mid);
+    const std::optional<Chain> opt_from_mid_null = rec_mid_null;
+    CHECK_FALSE(opt_from_mid_null.has_value());
+
+    // Assignments, field assignments, containers, and ternary branches.
+    ChainOpt slot = std::nullopt;
+    slot = Ended{std::nullopt, std::nullopt};
+    CHECK(slot == from_rvalue);
+    slot = rec_ended_null;
+    CHECK_FALSE(slot.has_value());
+    slot = opt_leaf;
+    CHECK(slot == from_opt);
+    slot = mid_val;
+    CHECK(slot == from_mid);
+    slot = std::nullopt;
+    CHECK_FALSE(slot.has_value());
+
+    Ended holder{std::nullopt, std::nullopt};
+    holder.next = Ended{std::nullopt, std::nullopt};
+    CHECK(holder.next == from_rvalue);
+    holder.next = rec_ended;
+    CHECK(holder.next == from_rec);
+
+    const hglrt::list<ChainOpt> items{Ended{std::nullopt, std::nullopt}, rec_ended, opt_leaf, rec_mid};
+    REQUIRE(items.size() == 4);
+    CHECK(items[0] == from_rvalue);
+    CHECK(items[1] == from_rec);
+    CHECK(items[2] == from_opt);
+    CHECK(items[3] == from_mid);
+
+    const auto book = hglrt::dict_of<str, ChainOpt>({{"a", Ended{std::nullopt, std::nullopt}}, {"b", rec_ended}});
+    CHECK(hglrt::entry_at(book, "a") == from_rvalue);
+    CHECK(hglrt::entry_at(book, "b") == from_rec);
+
+    const std::tuple<ChainOpt, ChainOpt> pair{rec_ended, opt_leaf};
+    CHECK(std::get<0>(pair) == from_rec);
+    CHECK(std::get<1>(pair) == from_opt);
+
+    const bool flag = false;
+    const ChainOpt picked = flag ? from_rvalue : rec_ended;
+    CHECK(picked == from_rec);
+    const ChainOpt picked_opt = flag ? from_rvalue : opt_leaf;
+    CHECK(picked_opt == from_opt);
+
+    // Unrelated types remain rejected.
+    static_assert(!std::is_convertible_v<Point, ChainOpt>);
+    static_assert(!std::is_convertible_v<hglrt::recursive<Link>, ChainOpt>);
+    static_assert(!std::is_convertible_v<std::optional<Point>, ChainOpt>);
+    static_assert(!std::is_convertible_v<std::optional<Link>, ChainOpt>);
 }
 
 TEST_CASE("a nullable given to a nullable's delta publishes its value alone (TYPE-14, TYPE-16g)") {

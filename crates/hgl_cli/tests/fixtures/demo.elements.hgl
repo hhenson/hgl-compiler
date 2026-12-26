@@ -1,5 +1,5 @@
 # `x[i]` of a `str`, of a `bytes` and of a window in a graph, on the SDK (EXPR-7, GEN-19d, GEN-19e, GEN-21a; #2935).
-# eval-run: compiler, 6 tests: the lifted nodes and the runtime library that read an element, until the pins have hgl_spec#634
+# eval-run: compiler, 6 tests: the lifted nodes and the runtime library that read an element
 module demo.elements
 
 struct Line {

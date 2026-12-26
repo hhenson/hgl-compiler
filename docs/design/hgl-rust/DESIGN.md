@@ -47,7 +47,7 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
 ```
 | Crate | Holds | State |
 | --- | --- | --- |
-| `hgl_value_rules` (#2941) | Functions for `i64` and `f64` arithmetic first: generated code and the constant evaluator call the same ones; the table of candidates called by name comes later; one libm, no `mul_add` | [D 9] |
+| `hgl_value_rules` (#2941) | Functions for `i64` and `f64` arithmetic first: generated code and the constant evaluator call the same ones; the table of candidates called by name comes later; one libm, no `mul_add`. The text of the scalars and `write` (V2); dates, times and durations, with no zone (V3a) | [D 9] |
 | engine, `runtime/rust` | Unsafe core, plan, assembler, walk, Sched, tables, windows, hosts, resolvers, service books, record tap | [D 8]; shape [S] |
 | engine I/O | Loop, proactor, `Connector`, `Io`, link and queue. A simulation links none of it | [P] |
 | natives | Value natives in `hgl_value_rules`; a library's own in `native/rust/<module>.rs` beside a generated `<module>.decl.rs`; natives with `unsafe` of their own are a crate without the `forbid` | [S] |
@@ -98,22 +98,31 @@ pub struct Table {                                       // not generic: dict, s
     ops: &'static KeyOps }                               // size, align, hash, eq, drop of the key type
 pub enum Step { Field(u32), Entry { slot: u32, gen: u32 }, Position { at: i32, from_end: bool } }  // a designation is steps from a root
 pub struct RefSlot { changed_at: Time, to: Designation }
-pub trait Piece: Stored { const DESC; const PASSIVE: u64; const STARTS: bool; const STOPS: bool; const SINK: bool;  // the contract of generated code
+pub trait Piece: Stored { const DESC; const PASSIVE: u64; const SWITCHED: u64; const STARTS: bool; const STOPS: bool; const DROPS: bool; const CLOCKED: bool;
+                          const SINK: bool;                  // the contract of generated code
                           type Consts: Stored; type In: Inputs; type Out: Stored + Default;    // In is a tuple: (i64, Parts<f64, 3>)
                           fn init(..); fn start(..); fn run(&mut self, &Consts, views of In, &mut Out<Self::Out>, &mut Cx) -> Result<(), Fault>; fn stop(..); }
 pub struct Record<P: Piece> { at: Off<Node<P::Out, P>>, links: links of P::In, consts: P::Consts }  // in the block of records: call, Record<P>, count, readers
 pub struct Plan { layout: Arc<Layout>, records: Records, levels: Levels, owners: Box<[u32]>, starts: Box<[u32]>, stops: Box<[u32]>, seqs: Box<[u32]>,
-                  result: Option<Link<T>>, ports: Box<[Hearers]>, key: Option<KeyNode> }  // Records: one block in storage order, and the offsets by seq;
+                  result: Option<Link<T>>, ports: Box<[Hearers]>, key: Option<KeyNode>, clocked: bool, globals: Entries }  // Records: one block in storage order, and the offsets by seq;
                                                          // levels: how the due words lie; owners: the nodes that a copy of the image has to make; ports: their readers
 pub struct Header { started: Time, due: [u64] }          // head of every frame, the root's too; started == now says "started in this cycle"
 pub struct Slab { layout: Arc<Layout>, image: Option<Block>, blocks: Vec<Block>, made: Vec<bool> }  // the frames of a host's members, by slot
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
-pub struct Cx<'r> { now: Time, node: u32, woken: bool, in_cycle: bool, run: Option<(InstanceId, &'r mut Hints)> /* None in the end of an instance */ }
-                                                         // the Hints are the run's, or for a member its host's; later: first_start
+pub struct Cx<'r> { now: Time, node: u32, says: Says /* DROPS and CLOCKED of its type */, woken: bool, in_cycle: bool, run: Option<(InstanceId, &'r mut Hints)> /* None in the end of an instance */,
+                    of: Option<(&'r Plan, &'r Given)> /* None in a test of the engine alone */ }  // the Hints are the run's, or for a member its host's; later: first_start
+pub struct Given { real_time: bool, clock: RunClock /* the computer's, or a Box<dyn HostClock> */, timed: Cell<bool>, began: Cell<Option<Time>>, level: Level, log: Option<Box<dyn Fn(&LogRecord) + Send>>, store: Store }
+                                                         // what a run is given, in its Sched; every body and every `stop` reaches it, shared
+pub trait HostClock: Send { fn utc(&self) -> Time; fn steady(&self) -> Time; }  // the computer's, or a test's
+pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` and `inject logger` give: `Copy` views from Cx
+pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }
+pub struct Store { entries: RefCell<Entries> }           // Entries: by key an Option<T>, whose type the first get or put binds
+pub struct RunConfig { start: Option<Time>, end: Option<Time>, length: Option<Time> }  // bounds(&Given) -> Result<Bounds, code>, before the wiring
 pub struct Wakes { pending: Time, hint: Time /* or a mark: delivered now */, earliest: Time }  // in the struct of a source; Piece::timer gives it
-pub struct Alarm { wakes: Wakes }                        // in the struct of a node with an `alarm`, 24 B
-pub struct Scheduler { wakes: Wakes, pending: Option<Box<Pending>> }  // of one with a `scheduler`, 32 B; Pending: made by the first ask
+pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
+pub struct Scheduler { wakes: Wakes, pending: Option<Box<Pending>>, drops: Drops }  // of one with a `scheduler`, 40 B; Pending: made by the first ask
 pub enum Timer<'n> { Wakes(&'n mut Wakes), Scheduler(&'n mut Scheduler), Alarm(&'n mut Alarm) }
+pub struct Activity { active: u16, switched: u16, input_woke: bool }  // in the struct of a node that switches inputs or asks `is_active`, 8 B in its frame; Piece::activity gives it
 pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Box<Failure>), Waits }  // the engine's own
 pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
 pub struct Failure { code: &'static str, at: Place, node: &'static NodeDesc, phase: Phase, path: Vec<Step>, panic: Option<String> }  // later: check_at
@@ -122,7 +131,7 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { hints: Hints, numbered: u64, earliest: Time, end: Time, began: Option<Time>,  // as built; the rest is later
+pub struct Sched { hints: Hints, numbered: u64, earliest: Time, end: Time, began: Option<Time>, given: Given,  // as built; the rest is later
                    watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
                    retire: Retire, books: Books, channels: Vec<Channel>, tap: Option<Tap> }
 pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
@@ -145,9 +154,10 @@ slot to write and all others to read, and refuses to read that one; a `map` uses
 `Dict<V>`, with keys of `i64`, stands in for it until slice 3, and a host asks it only for the keys touched now, or all, and
 by slot for the key, whether it is held, and what is new.
 
-**As built (R1b.2, hgl-compiler#3040).** `Step` and `RefSlot` are not built. A designation is a `Copy` value of 16 bytes: nothing, candidate
-`at`, or an entry `(at, slot, generation)` of candidate `at`, where `at` counts in the list of candidates that the plan holds for that
-reference. It holds no offset, and none is made from it. It is the second output of the resolver, beside the value, so it has the
+**As built (R1b.2, hgl-compiler#3040).** `Step` and `RefSlot` are not built. A designation is a `Copy` value of 24 bytes: nothing, candidate
+`at`, or an entry `(at, since, slot, generation)` of candidate `at`, where `at` counts in the list of candidates that the plan holds for that
+reference. `since` is when the dictionary was first written: one that is an entry itself may leave, and the next one in its place begins its
+generations again (hgl-compiler#3177). It holds no offset, and none is made from it. It is the second output of the resolver, beside the value, so it has the
 stamp and the link of any output. `Dict` has a generation a slot, 4 B: raised after an entry left, not where its key was removed and
 set again in one evaluation (END-10); a slot at its last generation gets no key again. The unsafe core stays within its 950 lines.
 The maps by number (keys, times, wants) hash with the last step of SplitMix64: the standard hash took 10 to 20% of a cycle's instructions, and
@@ -167,8 +177,8 @@ link (active, passive, a candidate of a reference), leaves out what it does not 
 place in the frame and no hook, and the running engine knows nothing of it. For each node kept the assembler gives `seq` (rank first by
 TIME-2, then order of wiring [S]; push sources lowest), places the piece's struct after its last input, depth first, so
 that the pieces of one event are neighbours (storage order is apart from `seq`: 36 against 73 ns a warm node), writes
-its `Record` with links and subscriber lists inline, leaves out of every list an input that is passive by declaration,
-and records hooks, `init`s and drops. Links are typed (`Off<T>`); where HGL widens, the assembler writes a widening and
+its `Record` with links and subscriber lists inline, leaves out of every list an input that is passive by declaration
+and that its node never switches, and records hooks, `init`s and drops. Links are typed (`Off<T>`); where HGL widens, the assembler writes a widening and
 checks it by layout id. A nested graph's plan is assembled once per call site; its members share it.
 
 **As built (R1a.2, hgl-compiler#3025).**
@@ -230,16 +240,17 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   `Flow::Ran`: those that ticked or lost their value. A write marks nothing itself. Why the borrows hold: storage
   order is topological, so all a piece reads lies below it; a member reads the graphs around through a link that says how many hosts
   up, and the host's own struct lies above all that it reads.
-- Activity is the reader's. Passive by declaration: in no list, costs nothing (17 ns a quote with 0 or 100 passive
-  readers). Passivated at run time [S]: the reader's prologue filters first; later a list the reader leaves and
-  rejoins (0 to 0.6 ns a passive reader a tick against 5 to 7; it wins once a reader stays passive for two ticks).
-  The list lies in the frame: a plan is shared by all members.
+- Activity is the reader's. Passive by declaration and never switched: in no list, costs nothing (17 ns a quote with 0 or 100
+  passive readers). One that may be switched is in the list from the start, also before it is activated. Passivated at run time [S]: the reader's record filters (as built, 2d). Later, at the latest
+  with 4d, whose ended parts need it: a list the reader leaves and rejoins (0 to 0.6 ns a passive reader a tick against
+  5 to 7; it wins once a reader stays passive for two ticks). The list lies in the frame: a plan is shared by all members.
 - Due set: the header's word (more words above 64 pieces); a host holds one bit a member. A mark from outside walks
   the path down and stops at a set bit. A mark for a reader in another instance waits in Sched until the walk is back
   at the level that owns it.
 - Timers: one queue for the run in evaluation time, hints grouped by time, at most one a node (pushed when its
   earliest wake moves earlier; an early hint pushes the true next time). It has the nodes of the root; each host has such a
-  queue for its members, and asks for one wake itself. Wall-clock wakes are a second kind.
+  queue for its members, and asks for one wake itself. A wake `on_wall_clock` is no second kind: its evaluation time is
+  known when it is asked for.
 - T: simulation, the first live hint; real time, hint h if h <= max(clock, last + 1 us), else that maximum when an
   arrival waits; stepped from outside, `step(to)` refuses to pass a hint. One cycle: choose T; fire hints; fix the
   arrivals pending and move them and fed-back deltas to their readers (the tap); walk; drain a slice of `retire`.
@@ -248,14 +259,14 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - **`Wakes`** is a field of the node's struct with one pending time. A body calls `at`, `clear` and `delivered`; the call
   of its record does the rest around the body: it takes a wake that is due, sets and clears the delivered mark, and pushes
   a hint only where none is so early. So `delivered` holds in the node's own body and in no other walk of the same `now`.
-  A time that is not after the cycle is dropped at the call, and what is pending stays (CAP-4; its warning is a later slice).
+  A time that is not after the cycle is dropped at the call, and what is pending stays (CAP-4).
 - The wake in the struct is the truth, and a hint only says where to look. `Sched::next` checks the first hint before it
   chooses T: a wake that moved later moves the hint, one that was cancelled drops it. A wake that moves earlier pushes
   a second hint; the first no longer counts and goes when its time comes first.
 - Hints of one time are one list, and only the times are in a heap: a burst costs the same for each. Freed places are used
   again, so a queue that has grown allocates nothing.
 - T is one pure function of the driver (`Simulation`, `RealTime` with the clock's time, `Step`), the first live hint, the
-  first time allowed and the end. The engine reads no clock and does not sleep: `Next::Wait` tells the caller to.
+  first time allowed and the end. To choose T the engine reads no clock, and it does not sleep: `Next::Wait` tells the caller to.
 - In an instance that starts inside a cycle, a wake that `start` asks for at that time sets the due bit of its node and
   makes no hint, so it runs in that cycle. A cycle lasts from `Sched::begin` until `Sched::next` is asked again.
 
@@ -270,7 +281,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   modified, and nothing is lost (CTRL-2). Its entry left one of two dictionaries now: `lost`, not valid, no `last_modified`; an
   entry that had no value is not `lost` (END-5).
 - Keys and entries tick apart (MAP-10), so the list of an output's readers has two parts: a host that splits the dictionary
-  hears also of a key that comes or goes without a value.
+  hears also of a key that comes or goes without a value. A dictionary that is itself an entry and leaves with such keys alone
+  is told in the same way, in the member and in every graph inside it (hgl-compiler#3177).
 
 **As built (R1b.2, hgl-compiler#3040): a member wakes by one key.**
 - A dictionary that members read by key (`inner.outer_dict(d)`) makes the host due when it changes, and no member by itself. A
@@ -303,6 +315,54 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - `after(duration, .., place)` fails at the call where the duration is not above 0, or below 0 in `start`
   (`schedule.non_positive_duration`), and where the sum is no `datetime` (`numeric.out_of_range`).
 - A graph starts before `forever` (CRUN-3): `Sched::new` and `Instance::start` refuse it.
+- **For 4b:** a pending wake of a `Scheduler` in a member takes some 520 bytes in 4 or 5 allocations, beside the 40 in its
+  frame. The budget of a whole member of 10 nodes is 256 bytes (`PLAN.md`, 3). An `Alarm` allocates nothing.
+
+**As built (2c.2, hgl-compiler#3163): what a run is given.**
+- **`Given`** holds the clock, the log, the store and whether the run is in real time. The run's `Sched` owns it, and each
+  `Cx` has it shared, that of a `stop` too. What changes in it lies in cells, so a node may hold its clock while it logs. Nothing
+  of it is global or of a thread.
+- **On the wall clock**, `at(t)` asks for the latest of `t`, the clock's time and the first time that can still come;
+  `after(d)` counts from the later of the clock's time and the evaluation time. Then it is a wake like any other. In a
+  simulation the option is not looked at, so a time that has passed is dropped there and here not. One request reads the clock once.
+- **`now`** is the clock's UTC in real time; in a simulation it is the evaluation time and the `cycle_time` (CAP-8).
+  `cycle_time` is measured with a steady clock, so UTC may be set back. The beginning of each cycle is noted only where the
+  plan is `clocked`, that is where a node in use, or in a graph of a `map`, says `Piece::CLOCKED`. Elsewhere a simulation reads
+  no clock, not even as it is made. A graph that starts in the middle of a cycle counts from where that began: whoever holds it
+  says so before (`Sched::may_hold`). A clock that panics as a cycle begins fails the run, and every `stop` runs (CRUN-6).
+- **A wake that is dropped** is counted in the node's timer. The first since the start warns; how many more there were is
+  logged after the `stop` hook, however that and the run ended. A log that fails there does not hide a failure of the hook. Only a
+  call with a `datetime` can drop one, and `Piece::DROPS` says that a node has such a call: it is then in the plan's list of
+  stops, hook or not. No other node pays for it.
+- What a node does without saying so panics at the call, and names the constant, whatever other nodes say: a fault of the
+  emitter gives no wrong answer. Its record tells `Cx` before each body what its type says.
+- **The engine writes no text of its own.** A record says what happened, and the caller words it. A record below the level does not
+  reach the caller, and what the level lets through costs no allocation. The name of a node is looked up only then.
+- **`Store`:** the first `get` or `put` of a key binds its type, also a `get` that fails; `has` binds nothing (CAP-6). It wakes
+  and orders nobody. What the wiring puts goes to the plan, that of a member's graph once (FN-9), and each run begins with a
+  copy of that alone (CRUN-7). So a value has to be `Clone + Send + Sync`.
+- **`RunConfig::bounds`** checks before there is a plan (CRUN-1), and gives a code. A run whose end is not after its start is
+  right: its nodes start and stop, and no cycle comes. `Run::start` is still the simulation without all this.
+
+**As built (2d, hgl-compiler#3169): `activate`, `passivate`, `is_active`.**
+- **The reader filters.** `Piece::SWITCHED` says which inputs a node may switch, a bit each as in `PASSIVE`. Its struct holds an
+  `Activity`, which `Piece::activity` gives. Before the body the record's call asks whether an active input ticked or lost its value
+  (TIME-3, END-4), or the timer is due. If not, the body does not run, and nothing changes: a pending wake keeps its hint. The answer
+  comes from the views of the body. The test is there for each
+  node that has an `Activity`, also one that only asks `is_active`. A node without one has no test, and its frame and its record are as
+  before.
+- An input in both sets starts passive and is in the lists of readers, or `activate` could wake nothing. So each of its ticks
+  costs a visit from the start on. It asks for no cycle at the
+  start: a `ref` parameter given an ordinary connection does so only where it is active by declaration (TIME-10), since `start`
+  cannot switch it (TIME-5).
+- The activity is set as the node is made, so a member whose key comes back begins as declared. In `stop` no input is active.
+- **`input_woke`** says whether an active input woke this evaluation. It is settled before the body, whatever that switches: an `alarm`
+  is `scheduled()` only where it is false (TIME-11), and the handlers of inputs run only where it is true. `is_active` changes at the call.
+- A list of connections is one input. A `ref` parameter is about another reference, never about a tick of what is named.
+- Switching an input that is not in the constant panics and names it, as with `DROPS`.
+- `Instance::wake` alone does not run such a node: the filter finds no news.
+- **Measured** (ns a tick for each reader that is passive): 7.3, 5.9 and 5.8 with 1, 10 and 100 in a graph, and 20 for each of 10,000
+  members of a `map` that passivated one connection from around, since the host makes each of them due.
 
 ## 9. Nested graphs: `map`, `switch`, `if`, `reduce`, `capture` [D 17]
 **Behaviour.** A nested graph runs inside its host node, at that node's rank; its ranks are not seen outside; the order
@@ -449,7 +509,8 @@ otherwise depend on the order of the members. A panic in node or native code is 
 walk; the run fails as an engine fault that no `capture` takes, and every `stop` runs [S]. A node whose `start`
 failed is not stopped; a failing `stop` does not end the stopping; the first failure is reported.
 As built (R1a.3, hgl-compiler#3026) the routine is **`Instance::end`**, for the end of a run, a failure and whoever
-holds one part. It takes neither `Sched` nor the holder, so it can touch no other instance and its work does not
+holds one part. It takes neither `Sched` nor the holder, but only what the run is given (`Given`, section 8), as a `stop` may read
+the clock, log and use the store (2c.2, hgl-compiler#3163). That has no queue and names no instance, so it can touch no other instance and its work does not
 depend on how many there are. It clears the due set and calls the stops; values and stamps stay until the instance is
 dropped, and no reader is marked. Its hints stay in the queue: they name the instance by a number that a run gives only
 once, find it ended, and go without a cycle when their time comes first. The first failure of a `stop` is returned

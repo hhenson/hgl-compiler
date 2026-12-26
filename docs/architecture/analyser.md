@@ -92,7 +92,23 @@ looks an exact span up. It has three tables of exact counts for each file:
 predicate) and `SOURCE_READS` (joins from typed HIR by location). A count
 that moves changes its row in the same change.
 
-Debug builds check each new body tree against the parser's: each node has
+For UNIT-11 the driver and analyser tests share a process-local
+`Arc<CoreBase>` (#3221). It holds bundled source, tokens and green parses
+under the default limits. Any front-end report disables it. Explicit core
+bypasses it. Each attachment creates fresh syntax roots.
+
+User file IDs start at zero. Supplied IDs start at `1 << 31` in
+`CORE_FILES` order, so diagnostics still sort user files first. Typed and
+lowered dumps write the first supplied file as `s0`. At analysis entry,
+the builder and verifier see supplied files first, keeping their header
+indices and owner IDs fixed across programs. The caller's order stays
+intact. The builder still builds all bodies and each program runs all passes.
+
+Debug builds check each user file and all cross-file invariants on each
+build. The first check of each supplied file records its local verification
+counts. Reuse requires the same source, tree, GEN-14 alternatives, flags
+and omissions, with no examples or supplied configuration.
+The verifier checks that each node has
 one origin of its span, form and descendant count, and each owner's site
 index gives the outermost node of an exact span. The hidden
 `hgl dump-body-tree ROOT...` prints the tree, and

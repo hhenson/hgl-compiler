@@ -48,7 +48,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | Every graph is a template with ports; the root is one without; links are relative; upward only by one that says how many hosts | Cost 2: a member's start binds nothing |
 | A holder keeps slot and generation or a path, never an address; nothing is freed inside a cycle | References; the unsafe core's proof |
 | `In<T>` and `Out<T>` are the only door to a value and its times | Stamp width, layout and values in shared memory can change in the emitter alone |
-| Marks after the body from lists; an input passive by declaration is in none; every prologue filters | TIME-3; the trade acceptor's market data costs nothing |
+| Marks after the body from lists; an input passive by declaration and never switched is in none; the record of a node with an `Activity` filters | TIME-3; the trade acceptor's market data costs nothing |
 | `init` apart from `restore`; an image holds nothing that owns memory | Cost 2; a checkpoint stays possible |
 | One routine for a walk cut short, clearing the due words below | A wake lost for ever otherwise (lifecycle L2) |
 | The contract speaks of pieces, one node each | Merging, if agreed, rebuilds no generated code |
@@ -93,9 +93,12 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | 2a | M | IR: functions, lifted calls, `Set`, `Do`, `Var`, `For`, `While`, `Switch`, cells, `Demand::Whole` | C++ byte for byte | as N1 | N5 |
 | 2b | M | Emitter for 2a, lifted calls of a function among it; `state`, `cache` | Pack FN, NUM, EXPR; record; of `scalar.hgl` all but its source | warm node reported (bench: 36 ns) | 2a, R4 |
 | 2c.1 (#3147) | M | `scheduler` with tags and `alarm` by hand, in a graph and in the members of a `map` | hgraph's record of `baseline/waits.hgl`, 13 programs; core's `scheduled_wakes.hgl` and `tagged_wakes.hgl` by hand; random graphs at three depths against the model, with pauses, and their cycles | one hint a node, and one for a `map`; an ask among 10,000 pending reads at most 64 entries; nothing allocated for an `alarm`, or to ask again | R1b.2 |
-| 2c.2 | M | The other properties of `clock`, wakes `on_wall_clock` in real time, `logger` with the warning for a dropped wake, store, run configuration | Pack TIME, CAP; record: equal cycles | one hint a node | 2c.1 |
-| 2c.3 | S | The emitter's part of 2c.1 and 2c.2 | Pack TIME, CAP; record | as 2c.1, on generated code | 2b, 2c.2 |
-| V2, V3 | M, M | Text of values, `format`, `write`; date, datetime, duration, zones | Tables through C++ and Rust; pack FMT, temporal | none | V1 |
+| 2c.2 (#3163) | M | By hand: the other properties of `clock`, wakes `on_wall_clock` in real time, `logger` with the warning for a dropped wake, store, run configuration | hgraph's record of `baseline/given.hgl`, 24 programs; core's `run_store.hgl`, and of `capability_members.hgl`, `scheduled_wakes.hgl` and `run_lifecycle.hgl` what the slice makes possible, by hand; a table for real time; the random graphs of 2c.1 with the option, in real time and with their records | no clock read where no node reads one, and one read for a request on the wall clock; one hint a node; nothing allocated for a record, a dropped wake, or a value of a key that has one; no call at the stop of a member that can drop no wake | 2c.1 |
+| 2c.3 | S | The emitter's part of 2c.1, 2c.2 and 2d. It sets `Piece::DROPS`, `CLOCKED` and `SWITCHED` | Pack TIME, CAP; record | as 2c.1 and 2d, on generated code | 2b, 2c.2, 2d |
+| 2d (#3169) | M | `activate`, `passivate`, `is_active` by hand, in a graph, in members and behind references: the reader filters | hgraph's record of `baseline/activity.hgl`, 20 programs; core's `input_activity.hgl`, and of `input_bindings.hgl` and `scheduled_wakes.hgl` the cases that switch an input, by hand; random graphs at three depths against a model, with pauses, and their cycles | no body run by a million ticks of a passivated input; nothing allocated to switch or to filter; 8 bytes in the frame of a node that switches an input or asks `is_active`, none in others | 2c.2 |
+| V2 | M | In `hgl_value_rules`: the text of `i64`, `f64`, `bool` and `str`, with a specifier and with none, and `write`. The emitter's part, `format` itself, comes with 2b | One table of texts through C++ and Rust; pack FMT with 2b | none | V1 |
+| V3a | M | Date, time, datetime, civil datetime and duration, in `hgl_value_rules`: their values, arithmetic, texts and specifiers | Tables through C++ and Rust; pack temporal with 2b | none | V2 |
+| V3b | S | Zones: zoned datetime, zoned time and timezone. Waits for native-port 10.2, whose zone data it is | The same, on one version of the data | none | V3a, 10.2 |
 
 **Stage 3: types and collections.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
@@ -123,7 +126,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | 6a | M | Service books, gather and post; `feed`, `subscribe` | Pack SVC, CSVC with simulated channels; record | 10,000 members calling in a cycle make one tick | 4f |
 | 6b | M | `request`, `publish`, clients in members, ids, time-outs | Pack; late client, removed client | post O(answers) by counter; a feed read by every member reported | 6a |
 | 6c | M | Channels and `Connector`; HGL adaptors; the connector pack (scripted offers and cycles) | The connector pack on both targets | offer at the bound refused; nothing allocated a tick | 6b |
-| T | M | Tenors as HGL over four primitives; the remaining value natives. **Every case of core and std passes** | The whole pack on both; nightly random programs | all gates | 5, 6c, V3 |
+| T | M | Tenors as HGL over four primitives; the remaining value natives. **Every case of core and std passes** | The whole pack on both; nightly random programs | all gates | 5, 6c, V3b |
 | 7a | M | The loop, clock rules, thread-style adaptors, `Io` | Live tier, path-gated: a busy graph still reads; nothing queued is lost at the peer's end | arrival to observation reported | 6c |
 | 7b | M, M | Proactor (io_uring); std TCP client, file and line readers | Bytes equal to hgraph's adaptors; a task that wakes itself delays no cycle | one kernel entry a turn | 7a |
 | 7c | M | Native providers: `<module>.decl.rs` from `hgl prepare`, the traits, a vendor thread behind a C interface | NATIVE pack; a missing provider fails by name | none | native note, 7a |
@@ -136,7 +139,7 @@ Slices in order for DESIGN.md. Names N1 to N5, R1a, R1b, R2 to R4 are the archit
 | Stage | A lowering | B engine | C emitter, CLI, harness | D values, natives, reference |
 | --- | --- | --- | --- | --- |
 | 1 | N1 (once its conditions hold), N2, N3, N4a, N4b, N5 | R1a.1, R1a.2, R1a.3, R1b.1, R1b.2 | H1; then R3, R2.1 to R2.7, R4 | V1; then X1 (a trial) |
-| 2 | 2a | 2c.1, 2c.2 | 2b, 2c.3 | V2, V3 |
+| 2 | 2a | 2c.1, 2c.2, 2d | 2b, 2c.3 | V2, V3a, V3b |
 | 3 | 3c (IR) | 3b.1 to 3b.3 | 3c (emitter), 3e | 3a, 3d |
 | 4 | 4a (IR) | 4a to 4d (engine) | emitter of each | 4e, the many-member workload, 4f |
 | 5, 6 | service plan | 5, 6a, 6b | 6c | T |

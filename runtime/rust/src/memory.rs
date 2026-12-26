@@ -93,6 +93,7 @@ macro_rules! plain {
     )*};
 }
 plain!(i64, f64, bool, (), Wakes, crate::wants::Want, State);
+plain!(crate::activity::Activity);
 plain!(crate::alarm::Alarm, crate::scheduler::Scheduler);
 // SAFETY: plain too. It holds no `T`.
 unsafe impl<T: 'static> Stored for crate::refs::Ref<T> {}

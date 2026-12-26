@@ -11,7 +11,10 @@ use crate::common::members::{
 use crate::trial::{self, Counts};
 use crate::{Dict, In, Join, Wiring};
 
+mod activity;
+mod given;
 mod refs;
+mod replacement;
 mod waits;
 
 /// One node in so many waits, whatever graph it is in.

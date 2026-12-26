@@ -27,22 +27,21 @@ fn node(result: &str, body: &str) -> String {
          struct Quote {{ bid: f64\n    ask: f64 }}\n\
          struct Wide {{ rows: list<i64>\n    ask: i64\n    book: dict<str, i64>\n    \
          books: list<dict<str, i64>, 2> }}\n\
+         struct RowBooks {{ rows: list<dict<str, i64>>\n    ask: i64 }}\n\
          const LAST: i64 = -1\n\
          fn f(i: i64) -> {result} {{\n    inject out\n    when {{\n{body}\n    }}\n}}\n"
     )
 }
 
 /// TIME-7, END-11: a write is held against what was invalidated by its own
-/// path, a position known here among it: one written out, by a constant's name,
-/// or from the end of a list of a fixed size (EXPR-7).
+/// path, a fixed-list position known here among it: one written out, by a
+/// constant's name, or from the end (EXPR-7).
 #[test]
 fn a_known_position_is_admitted_at_its_path() {
     for (result, taken, place, value, path) in [
         ("list<i64, 2>", "out[0]", "out[1]", "5", "1"),
         ("list<i64, 2>", "out[0]", "out[-1]", "5", "1"),
         ("list<i64, 2>", "out[0]", "out[LAST]", "5", "1"),
-        ("list<i64>", "out[0]", "out[3]", "5", "3"),
-        ("Wide", "out.ask", "out.rows[0]", "5", "0, 0"),
         ("list<Quote, 2>", "out[0].ask", "out[1].ask", "5.0", "1, 1"),
         (
             "tuple<i64, list<i64, 2>>",
@@ -61,23 +60,84 @@ fn a_known_position_is_admitted_at_its_path() {
     }
 }
 
-/// EXPR-3, END-7: an entry makes its dictionary valid whatever it is given, so
-/// the write is held against the dictionary, before the entry is added.
+/// TIME-7, END-11: a known position through a growing list checks
+/// `Invalidation::admit` with a non-mutating `child` view before `out_position`
+/// can extend the list, so a refused write never resizes `out` (#3183).
+#[test]
+fn a_growing_known_position_is_admitted_before_resizing() {
+    for (result, taken, place, value, path, positions) in [
+        ("list<i64>", "out[0]", "out[3]", "5", "3", 1),
+        ("Wide", "out.ask", "out.rows[0]", "5", "0, 0", 1),
+        ("Wide", "out.rows", "out.rows[2]", "5", "0, 2", 1),
+        ("list<Quote>", "out[0].ask", "out[2].bid", "5.0", "2, 0", 1),
+        ("list<list<i64>>", "out", "out[2][3]", "5", "2, 3", 2),
+        ("list<list<i64, 2>>", "out", "out[2][-1]", "5", "2, 1", 2),
+        ("list<list<i64>, 2>", "out", "out[0][2]", "5", "0, 2", 2),
+    ] {
+        let body =
+            format!("        if i == 1 {{ invalidate({taken}) }}\n        {place} = {value}");
+        let unit = unit(&node(result, &body));
+        let admitted = unit.find(&format!("invalidated_.admit<{path}>(::hglrt::child"));
+        let resized = unit.find("::hglrt::out_position(");
+        assert!(admitted.is_some() && admitted < resized, "{place}:\n{unit}");
+        assert_eq!(
+            unit.matches("::hglrt::out_position(").count(),
+            positions,
+            "{place}:\n{unit}"
+        );
+        assert_eq!(unit.matches("invalidated_.admit").count(), 1, "{unit}");
+        assert!(!unit.contains("invalidated_.lend("), "{unit}");
+    }
+}
+
+/// EXPR-3, END-7, TIME-7, END-11: an entry makes its dictionary valid whatever
+/// it is given, so the write is held against the dictionary before the entry is
+/// added and before any list on the path is extended; `out_position` is never
+/// evaluated twice (#3183).
 #[test]
 fn an_entry_is_admitted_at_its_dictionary_before_it_is_added() {
-    for (result, place, value, path) in [
-        ("Wide", "out.book[\"a\"]", "5", "2"),
-        ("Wide", "out.books[1][\"a\"]", "5", "3, 1"),
-        ("dict<str, dict<str, i64>>", "out[\"a\"][\"b\"]", "5", ""),
-        ("dict<str, list<i64>>", "out[\"a\"][i]", "5", ""),
+    for (result, place, value, path, positions) in [
+        ("Wide", "out.book[\"a\"]", "5", "2", 0),
+        ("Wide", "out.books[1][\"a\"]", "5", "3, 1", 1),
+        ("RowBooks", "out.rows[2][\"a\"]", "5", "0, 2", 1),
+        ("list<dict<str, i64>>", "out[2][\"a\"]", "5", "2", 1),
+        (
+            "list<dict<str, dict<str, i64>>>",
+            "out[2][\"a\"][\"b\"]",
+            "5",
+            "2",
+            1,
+        ),
+        (
+            "list<list<dict<str, i64>>>",
+            "out[1][2][\"a\"]",
+            "5",
+            "1, 2",
+            2,
+        ),
+        ("dict<str, dict<str, i64>>", "out[\"a\"][\"b\"]", "5", "", 0),
+        ("dict<str, list<i64>>", "out[\"a\"][i]", "5", "", 1),
     ] {
-        let taken = if result == "Wide" { "out.ask" } else { "out" };
+        let taken = if matches!(result, "Wide" | "RowBooks") {
+            "out.ask"
+        } else {
+            "out"
+        };
         let body =
             format!("        if i == 1 {{ invalidate({taken}) }}\n        {place} = {value}");
         let unit = unit(&node(result, &body));
         let admitted = unit.find(&format!("invalidated_.admit<{path}>("));
         let added = unit.find("::hglrt::out_entry(");
         assert!(admitted.is_some() && admitted < added, "{place}:\n{unit}");
+        assert_eq!(
+            unit.matches("::hglrt::out_position(").count(),
+            positions,
+            "{place}:\n{unit}"
+        );
+        if positions > 0 {
+            let resized = unit.find("::hglrt::out_position(");
+            assert!(admitted < resized, "{place}:\n{unit}");
+        }
         assert_eq!(unit.matches("invalidated_.admit").count(), 1, "{unit}");
         assert!(!unit.contains("invalidated_.lend("), "{unit}");
     }

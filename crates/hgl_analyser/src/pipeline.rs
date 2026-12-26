@@ -112,9 +112,14 @@ fn analyse_with_test_candidates<'a>(
     tests: bool,
     reports: Option<&values::Reports>,
 ) -> (Program, RejectionChecks<'a>) {
-    let store = body::build(files);
+    // UNIT-1, UNIT-11: reserve the same headers and preorder owner ids for
+    // core in every program. Stable sorting preserves the caller's user
+    // order. Omissions and rejection flags must follow the same headers.
+    let mut files: Vec<_> = files.iter().collect();
+    files.sort_by_key(|input| input.file.supplied_index().unwrap_or(usize::MAX));
+    let store = body::build(&files);
     if cfg!(debug_assertions) {
-        body::verify(&store, files);
+        body::verify(&store, &files);
     }
     let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
     let rejection_owners: Vec<bool> = files.iter().map(|file| file.rejection_owner).collect();
@@ -182,7 +187,7 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics, reports);
-    key_types::check_instantiations(&program, diagnostics);
+    key_types::check_instantiations(&program, values::branches_left_out, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     resolve::warn_hidden_callables(&program, store, diagnostics);
     warnings::check(&program, store, diagnostics);

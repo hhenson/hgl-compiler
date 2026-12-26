@@ -907,6 +907,49 @@ fn a_missing_comprehension_entry_keeps_the_domain_in_the_enclosing_scope() {
     drop(program);
 }
 
+/// UNIT-1, UNIT-11: core's file, header and owner identities are independent
+/// of both the number of user files and the path order of their modules.
+#[test]
+fn supplied_core_has_fixed_headers_and_owners() {
+    let identities = |inputs: &[(&str, &str)]| {
+        let mut sources = SourceMap::new();
+        let mut files: Vec<_> = inputs
+            .iter()
+            .map(|&(name, text)| sources.add(name, text).unwrap())
+            .collect();
+        for (name, text) in crate::CORE_FILES {
+            files.push(sources.add_supplied(name, text).unwrap());
+        }
+        let mut diagnostics = Diagnostics::new();
+        let program = analyse_files(&sources, &files, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let store = &program.body_tree;
+        let mut ids = Vec::new();
+        for (index, (name, _)) in crate::CORE_FILES.iter().enumerate() {
+            let file = files[inputs.len() + index];
+            assert_eq!(file.supplied_index(), Some(index));
+            let header = store.file_index(file).unwrap();
+            assert_eq!(header, index);
+            assert_eq!(sources.file(file).name(), *name);
+            let owners: Vec<_> = store
+                .owners
+                .iter()
+                .filter(|body| body.key.file as usize == header)
+                .map(|body| {
+                    let site = body.sites.at(Location::new(file, body.span())).unwrap();
+                    (body.span(), site.owner)
+                })
+                .collect();
+            ids.push((file, header, owners));
+        }
+        assert!(ids.iter().any(|(_, _, owners)| !owners.is_empty()));
+        ids
+    };
+    let z = ("z.hgl", "module z\nstruct Last {}\n");
+    let aaa = ("aaa.hgl", "module aaa\nstruct First {}\n");
+    assert_eq!(identities(&[z]), identities(&[z, aaa]));
+}
+
 #[test]
 fn core_builds_and_verifies() {
     let mut sources = SourceMap::new();
@@ -2904,4 +2947,69 @@ fn angle_guard_keeps_the_hidden_callable_site() {
     assert_eq!(module.hidden_callable_sites.len(), 1);
     let site = module.hidden_callable_sites.values().next().unwrap();
     assert_eq!(&*module.hidden_callables[site][0].0, "x");
+}
+
+/// UNIT-11, GEN-14, TST-13: only an explicit, identical attachment
+/// qualifies. The owner and file offsets are allowed to change.
+#[test]
+fn bundled_verification_follows_the_input() {
+    let mut sources = SourceMap::new();
+    let text = "module core\nfn f(v:bool = g(fn(x) => x<b,c>(d))) {}\n";
+    let file = sources.add("core.hgl", text).unwrap();
+    let mut diagnostics = Diagnostics::new();
+    let tokens = lex(&sources, file, &mut diagnostics);
+    let tree = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::DEFAULT,
+        &mut diagnostics,
+    );
+    assert!(diagnostics.is_empty());
+    assert_ne!(tree.comparisons, Default::default());
+    let source = sources.file(file).clone();
+    let base = Arc::new(crate::CoreInput::new(source.clone(), tree.clone(), vec![]));
+    let input = base.attach(file);
+    let slot = input.verification().unwrap();
+    assert!(slot.get().is_none());
+    let first = std::slice::from_ref(&input);
+    let cold = verify(&build(first), first);
+    assert!(slot.get().is_some());
+    assert_eq!(cold, verify(&build(first), first));
+
+    let mut sources = SourceMap::new();
+    let user = parsed(&mut sources, "a.hgl", "module aaa\nstruct A {}\n");
+    let file = sources.add("core.hgl", text).unwrap();
+    let mut fresh = ParsedFile::new(file, &tree).with_source(source);
+    fresh.compiler_supplied = true;
+    assert!(!fresh.shares_core());
+    let uncached = [user.clone(), fresh];
+    let warm = [user, base.attach(file)];
+    assert_eq!(
+        verify(&build(&warm), &warm),
+        verify(&build(&uncached), &uncached)
+    );
+
+    let mut changed = input.clone();
+    changed.comparisons = Default::default();
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.omit.push(Span::empty(0));
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.root = warm[0].root.clone();
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.source = None;
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.compiler_supplied = false;
+    assert!(!changed.shares_core());
+    let mut changed = input.clone();
+    changed.rejection_owner = true;
+    assert!(!changed.shares_core());
+    let mut changed = input;
+    changed.supplied_configuration = Some(0);
+    assert!(!changed.shares_core());
 }

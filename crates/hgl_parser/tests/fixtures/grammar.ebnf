@@ -2,8 +2,7 @@
 block = "{", [ NL ], [ statement, { NL, statement }, [ NL ] ], "}" ;
 statement = local_decl | assignment | return_statement | expression | state_decl | cache_decl | inject_decl | lifecycle_block | when_statement | for_statement | while_statement | yield_statement | switch_statement | assert_statement | output_assignment | status_assignment ;
 return_statement = "return", [ expression ] ;
-if_expression = "if", [ if_option ], expression, block, [ "else", ( block | if_expression ) ] ;
-if_option = "{", "tick_on_change", ":", expression, [ "," ], "}" ;
+if_expression = "if", expression, block, [ "else", ( block | if_expression ) ] ;
 for_statement = "for", iteration_pattern, "in", iterable, block ;
 iteration_pattern = IDENTIFIER, [ ",", IDENTIFIER ] ;
 while_statement = "while", [ expression ], block ;
@@ -16,7 +15,8 @@ result_constructor = ( "ok" | "err" ), "(", expression, ")" ;
 tag_test = ( "is_ok" | "is_err" ), "(", expression, ")" ;
 error_constructor = "error", "(", error_argument, [ ",", error_argument ], [ "," ], ")" ;
 error_argument = ( "message" | "code" ), ":", expression ;
-capture_call = "capture", "(", ( IDENTIFIER | qualified_name ), { ",", argument }, [ "," ], ")" ;
+capture_call = "capture", [ capture_option ], "(", ( IDENTIFIER | qualified_name ), { ",", argument }, [ "," ], ")" ;
+capture_option = "{", "restart", ":", expression, [ "," ], "}" ;
 error_codes_decl = "errors", "{", [ NL ], STRING_LITERAL, { ",", [ NL ], STRING_LITERAL }, [ "," ], [ NL ], "}" ;
 warning_annotation = "@", "suppress_warning", "(", STRING_LITERAL, ")" ;
 # expressions-and-bindings.md
@@ -32,7 +32,8 @@ operator_configuration = "{", configuration_argument, { ",", configuration_argum
 configuration_argument = member_name, ":", expression ;
 postfix_expr = primary_expr, { call_suffix | index_suffix | member_suffix } ;
 call_suffix = [ operator_configuration ], "(", [ arguments ], ")" ;
-index_suffix = "[", expression, "]" ;
+index_suffix = "[", ( expression | slice ), "]" ;
+slice = [ expression ], ":", [ expression ], [ ":", [ expression ] ] | [ expression ], "::", [ expression ] ;
 member_suffix = ".", member_name ;
 primary_expr = literal | IDENTIFIER | qualified_name | implied_member | "(", expression, ")" | tuple_literal | sequence_literal | set_literal | keyed_literal | typed_constructor | delta_constructor | error_constructor | type_of | pack_loop | function_reference | interface_reference | function_expr | if_expression | eval_expression | run_expression | block ;
 arguments = argument, { ",", argument }, [ "," ] ;
@@ -57,7 +58,7 @@ type_of = "type", "(", expression, ")" ;
 implied_member = ".", member_name ;
 local_decl = ( "let" | "var" ), IDENTIFIER, [ ":", type ], "=", expression | "var", IDENTIFIER, ":", type ;
 assignment = place, ( "=" | compound_operator, [ operator_configuration ] ), expression ;
-place = IDENTIFIER, { index_suffix | member_suffix } ;
+place = IDENTIFIER, { "[", expression, "]" | member_suffix } ;
 compound_operator = "+=" | "-=" | "*=" | "/=" | "//=" | "%=" ;
 const_expression = expression ;
 delta_constructor = "delta", "<", type, ">", "(", [ delta_arguments ], ")" ;

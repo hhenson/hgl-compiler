@@ -116,6 +116,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
     "values/requirements/deferred.rs",
+    "values/requirements/branch_types.rs",
     "values/requirements/categories.rs",
     "values/requirements/constants.rs",
     "values/requirements/equated.rs",
@@ -324,6 +325,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 0),
     ("values/requirements/deferred.rs", 0),
+    ("values/requirements/branch_types.rs", 0),
     ("values/requirements/categories.rs", 0),
     ("values/requirements/constants.rs", 0),
     ("values/requirements/equated.rs", 0),
@@ -626,6 +628,7 @@ const PARSING: &[&str] = &[
     "use hgl_parser::{Entry, Limits, parse};",
     ") -> ParsedFile {",
     ") -> Vec<ParsedFile> {",
+    "fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<ParsedFile> {",
     "pub fn clean_file(name: &str, text: &str) -> Option<ParsedFile> {",
     "fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {",
     "pub fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {",

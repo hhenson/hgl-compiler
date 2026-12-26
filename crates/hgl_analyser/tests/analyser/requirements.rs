@@ -3031,18 +3031,19 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
     assert_eq!(checked.judged(), NONE);
     assert_eq!(answers(&checked, "identity_sum"), ["none"]);
     // TYPE-9: `atomic<f64>` normalizes to `f64` before matching, and a `str`'s
-    // to `str`. So core's candidate for an `atomic<L>` takes both, and is more
-    // specific than those that take a bare variable (GEN-12).
+    // to `str`. So core's candidates for an `atomic` take both, and are more
+    // specific than those that take a bare variable (GEN-12). The one of a
+    // literal's type is asked of the `f64`.
     for (caller, expected, selected) in [
         (
             "wired",
             "add_(f64, f64)",
-            "same_operand(T), sum_unless_null(T, T) [add_(f64, f64)]",
+            "literal_operand(f64), sum_unless_null(T, T) [add_(f64, f64)]",
         ),
         (
             "texts",
             "add_(str, str)",
-            "same_operand(T), sum_unless_null(T, T) [add_(str, str)]",
+            "same_operand(T), same_operand(T), sum_unless_null(T, T) [add_(str, str)]",
         ),
     ] {
         let Some(Stmt::Return {
@@ -7322,8 +7323,12 @@ fn a_candidates_condition_the_body_states_holds() {
         ),
     ] {
         for declared in [
-            // Core's own `reduce`, in a graph.
-            format!("fn total{stated} => reduce(add_, items)\n"),
+            // One candidate that is a graph, called in a graph.
+            format!(
+                "operator first_of<C>(items: C) -> i64\n\
+                 impl fn first_of<N>(items: list<i64, N>) -> i64 requires N != 0 => items[0]\n\
+                 fn total{stated} => first_of(items)\n"
+            ),
             // One value candidate, whose `N` declares its type.
             format!(
                 "operator pick<C>(items: C) -> i64\n\
@@ -7333,7 +7338,7 @@ fn a_candidates_condition_the_body_states_holds() {
         ] {
             let checked = module(&declared);
             // The second takes no `N` whose type the body leaves open.
-            if declared.starts_with("operator") && !stated.starts_with("<const") {
+            if declared.starts_with("operator pick") && !stated.starts_with("<const") {
                 continue;
             }
             let codes: Vec<_> = checked

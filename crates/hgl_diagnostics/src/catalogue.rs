@@ -204,6 +204,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "default.order"),
     (Category::Type, "list.index"),
     (Category::Type, "tuple.index"),
+    (Category::Type, "slice.step"),
     (Category::Type, "rolling_window.size_kind"),
     (Category::Type, "rolling_window.size_bounds"),
     (Category::Type, "yield.time_type"),
