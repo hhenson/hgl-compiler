@@ -114,8 +114,8 @@ pub(super) struct Typer<'a> {
     /// reports at, as its reading reports there. Source structure, so a
     /// reading taken back leaves it as it is.
     pub(super) symbol_tokens: HashMap<Location, Location>,
-    /// GEN-10b: the symbol whose graph replay already owns an allowance.
-    pub(super) replaying_symbol: Option<Location>,
+    /// GEN-10b: the symbol whose operand probes or replay own the allowance.
+    pub(super) scoped_symbol: Option<Location>,
     /// TYPE-16: the constant each position and property written in a
     /// list's delta comes to, by where it is written; none where two
     /// passes of a loop over a pack give two. A reading taken back leaves
@@ -205,7 +205,7 @@ impl<'a> Typer<'a> {
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),
-            replaying_symbol: None,
+            scoped_symbol: None,
             delta_constants: HashMap::new(),
             rereads,
             expressing: 0,

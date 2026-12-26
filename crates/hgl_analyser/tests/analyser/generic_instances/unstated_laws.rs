@@ -1364,18 +1364,20 @@ fn a_partial_membership_keeps_the_first_tuple() {
 fn a_quantified_value_read_preserves_a_complete_refutation() {
     let read = "any p in arg_keys(Ts) { accepted == (p == 0 || flag) }";
     let bind = "any q in arg_keys(Ts) { flag == (q == 2) }";
-    for (a, b) in [(read, bind), (bind, read)] {
-        let checked = module(&format!(
-            "const fn pick<const accepted: bool, const flag: bool, ...Ts>(xs: ...Ts) -> i64 \
-             requires accepted == true && {a} && {b} && !(flag == false) => 1\n\
-             const fn key() -> i64 => pick(7, 8)\n"
-        ));
-        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-        assert_eq!(
-            checked.findings[0].code, "constraint/requires.unmet",
-            "{}",
-            checked.report
-        );
+    for accepted in [true, false] {
+        for (a, b) in [(read, bind), (bind, read)] {
+            let checked = module(&format!(
+                "const fn pick<const accepted: bool, const flag: bool, ...Ts>(xs: ...Ts) -> i64 \
+                 requires accepted == {accepted} && {a} && {b} && !(flag == false) => 1\n\
+                 const fn key() -> i64 => pick(7, 8)\n"
+            ));
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(
+                checked.findings[0].code, "constraint/requires.unmet",
+                "{}",
+                checked.report
+            );
+        }
     }
 }
 

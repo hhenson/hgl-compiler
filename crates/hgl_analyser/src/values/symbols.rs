@@ -382,8 +382,6 @@ impl<'a> Typer<'a> {
         read: Option<Expr>,
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
-        let config = node.configured().then_some(node);
-        let mut read = read;
         let (Some(left), Some(right), Some((CoreName::Binary(operator), span))) = (
             node.operand(Operand::Left),
             node.operand(Operand::Right),
@@ -393,6 +391,35 @@ impl<'a> Typer<'a> {
         };
         let operator_at = Location::new(self.env.file, span);
         self.symbol_tokens.insert(node.at(), operator_at);
+        self.with_symbol_limit(operator_at, |typer| {
+            typer.read_binary_link(node, (operator, operator_at), (read, left, right), place)
+        })
+        .unwrap_or((ExprKind::Unread, Type::Unknown))
+    }
+
+    /// EXPR-20, GEN-10b: schema probes, nullable retries and final
+    /// selection belong to one link. Nested operands own separate limits.
+    fn with_symbol_limit<T>(
+        &mut self,
+        at: Location,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        self.with_witness_limit(at, |typer| {
+            let outer = typer.scoped_symbol.replace(at);
+            let result = read(typer);
+            typer.scoped_symbol = outer;
+            result
+        })
+    }
+
+    fn read_binary_link(
+        &mut self,
+        node: &SourceUse,
+        (operator, operator_at): (BinaryOperator, Location),
+        (mut read, left, right): (Option<Expr>, SourceUse, SourceUse),
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let config = node.configured().then_some(node);
         if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
             return self.logic_link(node, (operator, operator_at), (read, left, right));
         }
@@ -1370,13 +1397,8 @@ impl<'a> Typer<'a> {
         };
         // GEN-10b: replay includes the pending configuration as well as
         // selection. The call at this token must keep the same allowance.
-        self.with_witness_limit(*at, |typer| {
-            let outer = typer.replaying_symbol.replace(*at);
-            let selected = typer.read_deferred_symbol(kind);
-            typer.replaying_symbol = outer;
-            selected
-        })
-        .unwrap_or(Some((ExprKind::Unread, Type::Unknown)))
+        self.with_symbol_limit(*at, |typer| typer.read_deferred_symbol(kind))
+            .unwrap_or(Some((ExprKind::Unread, Type::Unknown)))
     }
 
     fn read_deferred_symbol(&mut self, kind: &ExprKind) -> Option<(ExprKind, Type)> {
@@ -2122,7 +2144,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: Vec<Given>,
     ) -> Option<(ExprKind, Type)> {
-        if self.replaying_symbol == Some(symbol.at) {
+        if self.scoped_symbol == Some(symbol.at) {
             return Some(self.select_symbol(symbol, operator, given));
         }
         self.with_witness_limit(symbol.at, |typer| {

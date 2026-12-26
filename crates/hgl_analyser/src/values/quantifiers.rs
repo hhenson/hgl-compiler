@@ -31,13 +31,14 @@ thread_local! {
 
 /// Nested calls have their own allowance. Restore the enclosing search
 /// even when a tentative read exits early.
-struct Allowance<'a> {
+pub(super) struct Allowance<'a> {
     program: &'a Program,
     outer: Option<usize>,
 }
 
 impl<'a> Allowance<'a> {
-    fn enter(program: &'a Program) -> Self {
+    /// Give a call or an observational probe a separate bounded search.
+    pub(super) fn enter(program: &'a Program) -> Self {
         #[cfg(test)]
         let limit = TEST_LIMIT.get();
         #[cfg(not(test))]
@@ -74,12 +75,16 @@ impl super::Typer<'_> {
         read: impl FnOnce(&mut Self) -> T,
     ) -> Option<T> {
         let _call = Allowance::enter(self.env.program);
-        let before = self.results.diagnostics.len();
+        let before = self.results.mark();
         let answer = read(self);
         if self.env.program.witness_paths.get() != Some(0) {
             return Some(answer);
         }
-        self.results.diagnostics.truncate(before);
+        self.results.discard_selections(&before);
+        if let Some(reports) = self.results.reports() {
+            reports.discard_decision(before.reports, at);
+        }
+        self.results.diagnostics.truncate(before.diagnostics);
         self.results.diagnostics.emit(crate::error(
             hgl_diagnostics::Category::Type,
             crate::codes::GENERIC_UNRESOLVED,
@@ -817,12 +822,13 @@ impl Witnesses<'_, '_> {
                     }
                 }
                 if !offers.iter().any(|o| o.binding.is_some()) {
-                    // GEN-3c.3, GEN-10b.2: an exact test with no
-                    // binding position is settled. A pending alternative
-                    // cannot hide a sibling's exhaustive refutation.
-                    if exact.is_none() {
+                    // GEN-3c.3: a test that only reads the open slots
+                    // cannot offer another binding, even before it has
+                    // an exact match. It cannot undo a sibling's proof.
+                    let supplies = open.iter().copied().any(can_bind);
+                    if exact.is_none() && (open.is_empty() || supplies) {
                         exhaustive &= complete;
-                    } else if open.iter().copied().any(can_bind) {
+                    } else if supplies {
                         exhaustive = false;
                     }
                     continue;
@@ -1465,6 +1471,21 @@ fn at_two_paths(source: &str, call: &str) -> Program {
 
 #[cfg(test)]
 fn at_two_paths_with_core(source: &str, call: &str, core: Option<&str>) -> Program {
+    let (program, diagnostics, _) = read_at_two_paths(source, core, false);
+    assert_limit_error(source, call, &diagnostics);
+    program
+}
+
+#[cfg(test)]
+fn read_at_two_paths(
+    source: &str,
+    core: Option<&str>,
+    observe: bool,
+) -> (
+    Program,
+    hgl_diagnostics::Diagnostics,
+    Vec<crate::selections::Call>,
+) {
     let mut sources = hgl_source::SourceMap::new();
     let file = sources.add("m.hgl", source).unwrap();
     let mut files = vec![file];
@@ -1473,9 +1494,21 @@ fn at_two_paths_with_core(source: &str, call: &str, core: Option<&str>) -> Progr
     }
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let old = TEST_LIMIT.replace(2);
-    let program = crate::body::tests::analyse_files(&sources, &files, &mut diagnostics);
+    let (program, calls) = if observe {
+        crate::body::tests::analyse_files_with_selections(&sources, &files, &mut diagnostics)
+    } else {
+        (
+            crate::body::tests::analyse_files(&sources, &files, &mut diagnostics),
+            Vec::new(),
+        )
+    };
     TEST_LIMIT.set(old);
     assert_eq!(program.witness_paths.get(), None);
+    (program, diagnostics, calls)
+}
+
+#[cfg(test)]
+fn assert_limit_error(source: &str, call: &str, diagnostics: &hgl_diagnostics::Diagnostics) {
     let [error] = diagnostics.as_slice() else {
         panic!("{diagnostics:?}")
     };
@@ -1492,7 +1525,6 @@ fn at_two_paths_with_core(source: &str, call: &str, core: Option<&str>) -> Progr
         error.primary.span.start as usize,
         source.find(call).unwrap()
     );
-    program
 }
 
 /// GEN-10b, ERR-9: three independent groups share the allowance.
@@ -1546,6 +1578,106 @@ const ROW: &str = "module m
 /// EXPR-20: the public operator of the symbol under test.
 #[cfg(test)]
 const ADD: &str = "module core\nexport operator add_<L, R, O>(lhs: L, rhs: R) -> O\n";
+
+/// EXPR-20, GEN-10b: braced operand probes belong to the addition.
+/// Each addition has room for its own schema probe and selection.
+#[test]
+fn braced_symbols_do_not_spend_the_enclosing_allowance() {
+    for links in [
+        "r + ({v: 1}), r + ({v: 2}), r + ({v: 3})",
+        "({v: 1}) + r, ({v: 2}) + r, ({v: 3}) + r",
+    ] {
+        let source = format!(
+            "module m
+            struct Row {{ v: i64 }}
+            impl const fn add_<A>(lhs: Row, rhs: Row) -> Row
+                requires any X in field_types(Row) {{ X == A }} => lhs
+            const fn take(a: Row, b: Row, c: Row) -> Row => a
+            const fn key(r: Row) -> Row => take({links})"
+        );
+        let (_, diagnostics, calls) = read_at_two_paths(&source, Some(ADD), true);
+        assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls
+                .iter()
+                .all(|call| matches!(call.outcome, crate::selections::Outcome::Selected(_)))
+        );
+    }
+}
+
+/// GEN-10b: the schema probe uses the two paths. Selection cannot
+/// get a fresh allowance at the same symbol.
+#[test]
+fn braced_probe_and_selection_share_the_symbol_allowance() {
+    let source = "module m
+        struct Row { v: i64 }
+        impl const fn add_<A, B>(lhs: Row, rhs: Row) -> Row
+            requires any X in field_types(Row) { X == A }
+                  && any Y in field_types(Row) { Y == B } => lhs
+        const fn key(r: Row) -> Row => r + ({v: 1})";
+    let program = at_two_paths_with_core(source, "+", Some(ADD));
+    assert_unread_return(&program);
+}
+
+/// GEN-5, GEN-10b: counting skipped alternatives for the report must
+/// not change diagnostics or the typed body of an admitted call.
+#[test]
+fn selection_reporting_has_a_private_allowance() {
+    let source = "module m
+        struct Row { v: i64 }
+        operator pick<T>(x: T) -> i64
+        impl const fn pick(x: i64) -> i64 => x
+        impl const fn pick<A, B>(x: str) -> i64
+            requires any X in field_types(Row) { X == A }
+                  && any Y in field_types(Row) { Y == B } => 2
+        const fn key() -> i64 => pick(1)";
+    let (plain, before, _) = read_at_two_paths(source, None, false);
+    let (observed, after, calls) = read_at_two_paths(source, None, true);
+    assert!(before.as_slice().is_empty(), "{before:?}");
+    assert_eq!(before, after);
+    assert_eq!(
+        plain.module("m").unwrap().bodies,
+        observed.module("m").unwrap().bodies
+    );
+    assert_eq!(calls.len(), 1);
+    assert!(matches!(
+        calls[0].outcome,
+        crate::selections::Outcome::Selected(_)
+    ));
+}
+
+/// GEN-5, GEN-10b: an exhausted call has no selected instance to publish.
+#[test]
+fn an_exhausted_symbol_reports_no_winner() {
+    use crate::selections::Outcome;
+    for (call, site) in [
+        ("r + r", "+"),
+        ("add_(r, r)", "add_(r, r)"),
+        ("keep(r) + r", "+"),
+    ] {
+        let source = with_row_addition(&format!(
+            "operator keep<T>(x: T) -> T
+             impl const fn keep(x: Row) -> Row => x
+             const fn key(r: Row) -> Row => {call}"
+        ));
+        let (program, diagnostics, calls) = read_at_two_paths(&source, Some(ADD), true);
+        assert_limit_error(&source, site, &diagnostics);
+        assert_unread_return(&program);
+        let addition = calls
+            .iter()
+            .find(|call| call.operator.name == "add_")
+            .unwrap();
+        assert!(matches!(addition.outcome, Outcome::NotJudged { .. }));
+        if call.starts_with("keep") {
+            let operand = calls
+                .iter()
+                .find(|call| call.operator.name == "keep")
+                .unwrap();
+            assert!(matches!(operand.outcome, Outcome::Selected(_)));
+        }
+    }
+}
 
 #[cfg(test)]
 fn with_row_addition(body: &str) -> String {
