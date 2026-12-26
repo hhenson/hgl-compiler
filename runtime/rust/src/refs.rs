@@ -238,10 +238,19 @@ pub(crate) enum Source<T> {
 impl<T: Stored> Source<T> {
     /// What to follow, or `None` for no reference, and whether that was said in
     /// this walk.
-    fn read(&self, lower: &Lower<'_>, now: Time, report: Option<Report<'_>>) -> (Option<To>, bool) {
+    fn read(
+        &self,
+        lower: &Lower<'_>,
+        now: Time,
+        report: Option<Report<'_>>,
+        seen: &mut Stamped<()>,
+    ) -> (Option<To>, bool) {
         match self {
             Source::Named(link) => {
                 let named = lower.input(*link, now);
+                // ERR-5, TIME-7. Even a request that leaves the designation
+                // unchanged has been processed. Stop checks this stamp.
+                seen.replace_stamp(named.place().map_or(crate::NEVER, Stamped::stamp));
                 let said = report.map_or_else(
                     || named.modified(),
                     |report| lower.publication(*link, report) == News::Value,
@@ -259,9 +268,9 @@ impl<T: Stored> Source<T> {
     }
 }
 
-/// What a resolver has beside the value: its second output, the designation, and
-/// the key that it wants.
-pub(crate) type Follower<T> = Node<Ref<T>, Want>;
+/// A resolver keeps the designation, the stamp of the request it processed
+/// (ERR-5) and the key it wants. The unit value needs only its stamp.
+pub(crate) type Follower<T> = Node<Ref<T>, Node<(), Want>>;
 
 /// The record of the resolver of one reference.
 pub(crate) struct Resolver<T: Stored> {
@@ -399,12 +408,15 @@ impl<T: Stored + Copy> Resolver<T> {
         let now = cx.now();
         let Node {
             out: cell,
-            own: want,
+            own: Node {
+                out: seen,
+                own: want,
+            },
         } = &mut node.own;
         let mut name = Out::new(cell, now);
         let mut value = Out::new(&mut node.out, now);
 
-        let (asked, said) = self.source.read(lower, now, cx.report());
+        let (asked, said) = self.source.read(lower, now, cx.report(), seen);
         let had = name.value().map(|had| had.to);
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
         let target = found.and_then(|found| self.target(lower, now, found));
@@ -467,7 +479,10 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
             Job::Init(start) => {
                 let own = Node {
                     out: Stamped::never(Ref::default()),
-                    own: Want::NONE,
+                    own: Node {
+                        out: Stamped::never(()),
+                        own: Want::NONE,
+                    },
                 };
                 let out = Stamped::never(T::default());
                 start.make(self.at, Node { out, own });
@@ -479,7 +494,7 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
                     cx.record(self.at.link(), News::Value);
                 }
                 if name {
-                    cx.record(self.at.second(), News::Value);
+                    cx.record(self.at.resolution().0, News::Value);
                 }
                 return match (value, name) {
                     (true, true) => Flow::Ran(readers),

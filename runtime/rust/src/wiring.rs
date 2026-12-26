@@ -276,9 +276,9 @@ impl Kinds {
         self.all[node.kind as usize].place(node.of_kind, readers, layout, room)
     }
 
-    /// Where the output of a placed node lies. Panics if it is no `T`.
-    fn link<T: Stored>(&self, node: &Wired) -> Link<T> {
-        let mut found: Option<Link<T>> = None;
+    /// Finds a placed node's output or resolution links. A type mismatch panics.
+    fn links<L: 'static>(&self, node: &Wired) -> L {
+        let mut found: Option<L> = None;
         self.all[node.kind as usize].link(node.of_kind, &mut found);
         found.expect("a wire has the type of its node's output")
     }
@@ -332,7 +332,7 @@ impl Sources<'_> {
     }
 
     fn link<T: Stored>(&self, node: u32) -> Link<T> {
-        self.kinds.link(&self.graph.nodes[node as usize])
+        self.kinds.links(&self.graph.nodes[node as usize])
     }
 }
 
@@ -350,7 +350,7 @@ trait Kind: Any {
     fn followed(&mut self, _: u32, _: u32) {}
 
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks;
-    /// Sets `into`, if it is an `Option<Link<T>>` for the `T` that they give.
+    /// Sets the output link, or both resolution links for a followed producer.
     fn link(&self, node: u32, into: &mut dyn Any);
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
 }
@@ -408,11 +408,8 @@ impl<P: Piece> Kind for KindOf<P> {
         let links = P::In::link(from);
         let record = Record::<P>::new(at, links, consts);
         if let Some(resolver) = node.resolver {
-            let designation = from.link(resolver);
-            let followed = Followed {
-                record,
-                designation,
-            };
+            let resolution = from.kinds.links(&from.graph.nodes[resolver as usize]);
+            let followed = Followed { record, resolution };
             to.push(followed, readers.all);
         } else {
             to.push(record, readers.all);
@@ -610,7 +607,7 @@ impl Wiring {
         assert!(self.result.is_none(), "a run has one result");
         self.result = Some(RunResult {
             node,
-            link: |kinds, node| Box::new(kinds.link::<T>(node)),
+            link: |kinds, node| Box::new(kinds.links::<Link<T>>(node)),
         });
     }
 

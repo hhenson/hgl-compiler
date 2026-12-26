@@ -133,17 +133,17 @@ impl<P: Piece> Record<P> {
     }
 }
 
-/// Only a followed reference needs an extra link in its record (END-6).
+/// Only a followed reference needs links to its resolver (END-6).
 pub(crate) struct Followed<P: Piece> {
     /// The piece that requests an endpoint.
     pub(crate) record: Record<P>,
-    /// The resolver's second output, the endpoint it actually found.
-    pub(crate) designation: Link<P::Out>,
+    /// The designation and the request stamp the resolver saw.
+    pub(crate) resolution: (Link<P::Out>, Link<()>),
 }
 
 impl<P: Piece> Called for Followed<P> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
-        self.record.perform(readers, job, Some(self.designation))
+        self.record.perform(readers, job, Some(self.resolution))
     }
 }
 
@@ -158,7 +158,7 @@ impl<P: Piece> Record<P> {
         &'p self,
         readers: &'p [u32],
         job: Job<'_, '_>,
-        designation: Option<Link<P::Out>>,
+        resolution: Option<(Link<P::Out>, Link<()>)>,
     ) -> Flow<'p> {
         let Record { at, links, consts } = self;
         let (mut changed, mut phase) = (false, Phase::Run);
@@ -199,7 +199,7 @@ impl<P: Piece> Record<P> {
             Job::Run(frame, cx) => {
                 // END-6, TIME-10. The resolver runs later. Read its previous
                 // stamp before splitting the frame for this evaluation.
-                let resolved = designation.map(|link| frame.read().output(link).stamp());
+                let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
@@ -236,7 +236,13 @@ impl<P: Piece> Record<P> {
             }
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
-                let resolved = designation.map(|link| frame.read().output(link).stamp());
+                // ERR-5, TIME-7, END-6. If failure interrupted resolution, stop
+                // sees the completed write, including a loss or a first name.
+                let resolved = resolution.and_then(|(name, seen)| {
+                    let frame = frame.read();
+                    (frame.output(seen).stamp() == frame.output(at.link()).stamp())
+                        .then(|| frame.output(name).stamp())
+                });
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 if let Some(timer) = own.timer() {

@@ -35,7 +35,7 @@ impl<T> Stamped<T> {
         self.stamp
     }
 
-    /// Lends a reference request the stamp of its designation for `stop` (END-6).
+    /// Replaces a reference stamp and returns the previous one (END-6).
     pub(crate) fn replace_stamp(&mut self, stamp: Time) -> Time {
         std::mem::replace(&mut self.stamp, stamp)
     }

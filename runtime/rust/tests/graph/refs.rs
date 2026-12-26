@@ -138,7 +138,9 @@ mod stamps {
     use crate::common::members::Act::{Remove, Set};
     use crate::common::members::{Act, desc, drive, said, say};
     use crate::common::refs::{keyed, row};
-    use hgl_engine::{Cx, Fault, In, Keyed, Named, NodeDesc, Out, Piece, Ref, Wiring, stored};
+    use hgl_engine::{
+        Cx, Failures, Fault, In, Keyed, Named, NodeDesc, Out, Piece, Ref, Wiring, stored,
+    };
 
     node! {
         /// END-5, END-6. Read the retained designation time even after writing.
@@ -147,13 +149,17 @@ mod stamps {
         |_own, out, _cx| {
             let before = out.last_modified();
             match select.value() {
-                Some(-1) => out.name(a.get()),
+                Some(-1 | -3) => out.name(a.get()),
                 Some(-2) => out.name(b.get()),
                 Some(key) => out.name(d.at(*key)),
                 None => out.invalidate(),
             }
             assert_eq!(out.last_modified(), before);
             say(before.map_or(-1, |time| time - START).to_string());
+            // ERR-5. Fail after invalidating or naming a, before resolution.
+            if matches!(select.value(), None | Some(-3)) {
+                return Err(Fault::new("test.after_write", Self::DESC.at));
+            }
         }
         const PASSIVE: u64 = 0b1110;
         const STOPS: bool = true;
@@ -165,13 +171,13 @@ mod stamps {
             out: In<'_, Ref<i64>>,
             _: &mut Cx<'_>,
         ) -> Result<(), Fault> {
-            let last = out.last_modified().map_or(-1, |time| time - START);
-            say(format!("stop {last}"));
+            let last = out.last_modified().map(|time| time - START);
+            say(format!("stop {} {last:?}", out.valid()));
             Ok(())
         }
     }
 
-    fn check(selection: &str, acts: &[&[Act]], expected: &[&str]) {
+    fn run(selection: &str, acts: &[&[Act]]) -> Result<(), Failures> {
         let mut w = Wiring::new();
         let select = row(&mut w, selection);
         let x = row(&mut w, "7");
@@ -180,27 +186,55 @@ mod stamps {
         let followed = w.follow(probe);
         w.result(followed);
         said();
-        drive(w, |_| {}, |_, _: In<'_, i64>| {}).unwrap();
+        drive(w, |_| {}, |_, _: In<'_, i64>| {})
+    }
+
+    fn check(selection: &str, acts: &[&[Act]], expected: &[&str]) {
+        run(selection, acts).unwrap();
         assert_eq!(said(), expected);
+    }
+
+    fn failed(selection: &str, expected: &[&str]) {
+        let failure = run(selection, &[]).unwrap_err();
+        assert_eq!(failure.first.code, "test.after_write");
+        assert_eq!(failure.stop, None);
+        assert_eq!(said(), expected);
+    }
+
+    /// ERR-5, TIME-7, END-6. A fault cannot restore the name from time 0.
+    #[test]
+    fn invalidation_before_failure_survives_at_stop() {
+        failed("-1 -", &["-1", "0", "stop false None"]);
+    }
+
+    /// ERR-5, TIME-7, END-6. A fault cannot hide a first or changed name.
+    #[test]
+    fn name_before_failure_survives_at_stop() {
+        failed("-3", &["-1", "stop true Some(0)"]);
+        failed("1 -3", &["-1", "0", "stop true Some(1)"]);
     }
 
     /// TIME-10. Either parameter names the same endpoint.
     #[test]
     fn timestamp_of_an_alias() {
-        check("-1 -2 -1", &[], &["-1", "0", "0", "stop 0"]);
+        check("-1 -2 -1", &[], &["-1", "0", "0", "stop true Some(0)"]);
     }
 
     /// TIME-10. Neither key names an entry.
     #[test]
     fn timestamp_of_two_missing_keys() {
-        check("1 2 2", &[], &["-1", "0", "0", "stop 0"]);
+        check("1 2 2", &[], &["-1", "0", "0", "stop true Some(0)"]);
     }
 
     /// FN-16, TIME-10, END-6. Repeating the request at 2 leaves both
     /// the body and the stop hook seeing the entry that appeared at 1.
     #[test]
     fn timestamp_at_stop_after_a_silent_entry() {
-        check("1 _ 1", &[&[], &[Set(1, 7)]], &["-1", "1", "stop 1"]);
+        check(
+            "1 _ 1",
+            &[&[], &[Set(1, 7)]],
+            &["-1", "1", "stop true Some(1)"],
+        );
     }
 
     /// TIME-10, FN-16. Only the resolver ran at entry and departure.
@@ -209,7 +243,7 @@ mod stamps {
         check(
             "1 _ 1 _ 1",
             &[&[], &[Set(1, 7)], &[], &[Remove(1)]],
-            &["-1", "1", "3", "stop 3"],
+            &["-1", "1", "3", "stop true Some(3)"],
         );
     }
 }

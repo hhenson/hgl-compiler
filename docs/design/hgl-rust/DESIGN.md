@@ -465,8 +465,10 @@ pack, record; Miri: a stale designation never reaches a new occupant.
 - Each candidate occurs once per node. A forwarding input translates its candidate numbers into that list (FN-16).
   For `pick(flag, x, x)` both inputs have the same number. Distinct ports retain their own numbers.
 - A followed reference's `out.last_modified()` reads the previous stamp of the resolver's designation (TIME-10, END-6).
-  The stop hook sees its final stamp. A change of key can leave the designation unchanged. An entry can come or go
-  while the producer is silent.
+  A change of key can leave the designation unchanged. An entry can come or go while the producer is silent.
+  The resolver keeps the signed stamp of the request it processed. If that matches the producer's request, the
+  stop hook sees the final designation time. If failure interrupted resolution, the hook sees the producer's
+  completed write, including an invalidation (ERR-5, TIME-7).
 - A selected key without a value is named, and its reader is invalid; a key that is missing gives the empty designation (TIME-10, MAP-10).
 - Not built: structs, lists and dictionaries through a reference, paths of more than one step, `switch` and `if`, a member that
   returns a reference, a reference in a `mesh`, and keys other than `i64`.

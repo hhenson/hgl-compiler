@@ -203,7 +203,9 @@ impl<T: Stored + Copy + Default> Kind for ResolversOf<T> {
         if let Some(into) = into.downcast_mut::<Option<Link<T>>>() {
             *into = at.map(Off::link);
         } else if let Some(into) = into.downcast_mut::<Option<Link<Ref<T>>>>() {
-            *into = at.map(Off::second);
+            *into = at.map(|at| at.resolution().0);
+        } else if let Some(into) = into.downcast_mut::<Option<(Link<Ref<T>>, Link<()>)>>() {
+            *into = at.map(Off::resolution);
         }
     }
 
