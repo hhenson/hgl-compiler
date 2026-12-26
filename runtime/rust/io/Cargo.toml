@@ -10,11 +10,11 @@ repository.workspace = true
 [dependencies]
 hgl_engine = { path = ".." }
 mio.workspace = true
+libc.workspace = true
+socket2.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring.workspace = true
-libc.workspace = true
-socket2.workspace = true
 
 # As in the engine, allow unsafe only at the one boundary that needs it.
 [lints.rust]

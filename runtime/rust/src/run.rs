@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::config::Bounds;
 use crate::failure::{Failure, Failures};
-use crate::given::Given;
+use crate::given::{CLOCK, Given};
 use crate::instance::Instance;
 use crate::plan::Plan;
 use crate::sched::{Driver, Next, Sched};
@@ -58,15 +58,6 @@ impl Run {
     /// panic ends the run and preserves any stop failure (CRUN-6).
     pub fn wall_clock(&mut self) -> Result<Option<Time>, Failures> {
         use crate::failure::{Phase, caught};
-        use crate::{NodeDesc, Place};
-
-        const CLOCK: &NodeDesc = &NodeDesc {
-            name: "clock",
-            at: Place {
-                file: "<run>",
-                line: 0,
-            },
-        };
         caught(|| self.sched.given().wall_clock()).map_err(|said| {
             let first = Failure::panicked(said, CLOCK, Phase::Run);
             Failures::new(first, self.end())

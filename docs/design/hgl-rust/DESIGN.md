@@ -571,11 +571,14 @@ nothing we queued, a task that wakes itself delays no cycle.
   reports a loop that has not turned. A panic in a task or adaptor thread ends that adaptor (`end_failed`), not the run.
 
 **By hand (#3578).** `runtime/rust/io` depends on the engine. The generated simulation carries only the engine,
-test host and value rules. `Loop::kind` reports the selected backend. The default tries io_uring on Linux with timed
+test host and value rules. `Loop::kind` reports the selected backend and `fallback` gives the setup error. The default tries io_uring on Linux with timed
 enter, fast poll, lossless completions and synchronous cancellation, falling back to readiness. Elsewhere the
-default is readiness. Each turn takes up to 64 completions by default. An early batch waits for admission. A source
+default is readiness. Linux waits on an absolute realtime timerfd alongside the sockets, macOS on an absolute
+kqueue timer (CRUN-5). Each turn takes up to 64 completions by default. An early batch waits for admission. A source
 takes it from `Inbox` when walked. The caller lends a socket handle per direction and a buffer per transfer and
-gets them back even on error. Channels, native adaptors and their stop deadlines remain open.
+gets them back even on error. Admission disables linger. A cleanup error is reported separately from bytes
+transferred. `Loop::report_to` receives named slow polls and task panics. Channels, native adaptors and their
+stop deadlines remain open.
 
 ## 15. Services
 **Behaviour.** `feed`, `subscribe`, `request`, `publish` serve any number of clients at any depth; equal keys share

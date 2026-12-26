@@ -23,7 +23,7 @@ repository = "https://github.com/hhenson/hgl-compiler"
 blake3 = "1"
 io-uring = "0.7.17"
 libc = "0.2"
-mio = { version = "1.2", default-features = false, features = ["net", "os-poll"] }
+mio = { version = "1.2", default-features = false, features = ["net", "os-poll", "os-ext"] }
 socket2 = "0.6"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }

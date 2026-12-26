@@ -10,15 +10,21 @@ use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::ops::Range;
-use std::time::Duration;
 
+use hgl_engine::Time;
+use socket2::SockRef;
+
+#[cfg(any(target_os = "linux", test))]
+mod drain;
+#[allow(
+    unsafe_code,
+    reason = "kernel timers, submissions and accepted descriptors"
+)]
+mod kernel;
 mod readiness;
-#[cfg(target_os = "linux")]
-#[allow(unsafe_code, reason = "kernel submission and accepted descriptors")]
-mod ring;
 mod turns;
 
-pub use turns::{Inbox, Loop, Settings, Submit, Wake};
+pub use turns::{Inbox, Loop, Report, Settings, Submit, Wake};
 
 /// The implementation to try, or the one actually running ([`Loop::kind`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +51,53 @@ pub enum Op {
     Close(TcpStream),
 }
 
+/// Rejected before admission. The caller retains the socket and any buffer.
+pub struct Refused {
+    /// Why the socket could not be made safe to close on the graph thread.
+    pub error: io::Error,
+    /// The original operation, still owned by the caller.
+    pub op: Op,
+}
+
+// A failed request can contain the entire application buffer.
+impl std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Refused")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl Op {
+    // Do this before *any* path can drop a handle, including invalid
+    // ranges, cancellation and listener options inherited by an accept.
+    fn admit(self) -> Result<Self, Refused> {
+        let socket = match &self {
+            Self::Accept(s) => SockRef::from(s),
+            Self::Send(s, ..) | Self::Receive(s, _) | Self::Close(s) => SockRef::from(s),
+            Self::Connect(_) => return Ok(self),
+        };
+        // macOS refuses setsockopt after a disconnect even when linger
+        // is already off. In that case the handle is safe as it stands.
+        let result = socket.linger().and_then(|linger| match linger {
+            Some(_) => socket.set_linger(None),
+            None => Ok(()),
+        });
+        match result {
+            Ok(()) => Ok(self),
+            Err(error) => Err(Refused { error, op: self }),
+        }
+    }
+}
+
 /// A completed request, including the original buffer on failure.
 #[derive(Debug)]
 pub enum Done {
@@ -67,6 +120,20 @@ pub struct Completion {
     pub tag: u64,
     /// What the socket did.
     pub done: Done,
+    /// A registry error after the transfer. Never resend a successful
+    /// prefix because of this error. Retire the affected handle.
+    pub cleanup_error: Option<io::Error>,
+}
+
+/// When the wait must return (CRUN-5). UTC can jump while asleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deadline {
+    /// Collect only what is already ready.
+    Now,
+    /// Absolute microseconds since the Unix epoch.
+    At(Time),
+    /// Nothing scheduled.
+    Never,
 }
 
 /// A proactor on the graph thread. Tests supply a script instead of sockets.
@@ -75,12 +142,16 @@ pub trait Io {
     fn kind(&self) -> Kind;
     /// Queue one request. Even immediate results come back through [`Self::wait`].
     fn submit(&mut self, tag: u64, op: Op);
-    /// Wait once, at most `timeout` (no deadline if absent). Append at most
+    /// Why a preferred backend was unavailable, if known.
+    fn fallback(&self) -> Option<&io::Error> {
+        None
+    }
+    /// Wait once, until the wall deadline or a completion. Append at most
     /// `limit` completions. Zero room means wait only for the finite deadline
     /// of a batch already held for a future cycle.
     fn wait(
         &mut self,
-        timeout: Option<Duration>,
+        deadline: Deadline,
         limit: usize,
         into: &mut Vec<Completion>,
     ) -> io::Result<()>;
@@ -88,14 +159,19 @@ pub trait Io {
 
 /// Open the selected socket implementation. No background worker is started.
 fn sockets(kind: Kind) -> io::Result<Box<dyn Io>> {
-    #[cfg(target_os = "linux")]
-    if kind == Kind::Uring
-        && let Ok(ring) = ring::Ring::new()
-    {
-        return Ok(Box::new(Sockets::new(ring)));
+    let mut fallback = None;
+    if kind == Kind::Uring {
+        #[cfg(target_os = "linux")]
+        match kernel::Ring::new() {
+            Ok(ring) => return Ok(Box::new(Sockets::new(ring, None))),
+            Err(error) => fallback = Some(error),
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            fallback = Some(io::ErrorKind::Unsupported.into());
+        }
     }
-    let _ = kind;
-    Ok(Box::new(Sockets::new(readiness::Ready::new()?)))
+    Ok(Box::new(Sockets::new(readiness::Ready::new()?, fallback)))
 }
 
 /// Immediate results and results of the wait share one FIFO. Even with a
@@ -105,7 +181,7 @@ trait Backend {
     fn start(&mut self, tag: u64, op: Op) -> Option<Done>;
     fn poll(
         &mut self,
-        timeout: Option<Duration>,
+        deadline: Deadline,
         limit: usize,
         ready: &mut VecDeque<Completion>,
     ) -> io::Result<()>;
@@ -113,13 +189,15 @@ trait Backend {
 
 struct Sockets<B> {
     backend: B,
+    fallback: Option<io::Error>,
     ready: VecDeque<Completion>,
 }
 
 impl<B> Sockets<B> {
-    fn new(backend: B) -> Self {
+    fn new(backend: B, fallback: Option<io::Error>) -> Self {
         Self {
             backend,
+            fallback,
             ready: VecDeque::new(),
         }
     }
@@ -128,6 +206,10 @@ impl<B> Sockets<B> {
 impl<B: Backend> Io for Sockets<B> {
     fn kind(&self) -> Kind {
         B::KIND
+    }
+
+    fn fallback(&self) -> Option<&io::Error> {
+        self.fallback.as_ref()
     }
 
     fn submit(&mut self, tag: u64, op: Op) {
@@ -147,32 +229,33 @@ impl<B: Backend> Io for Sockets<B> {
             op => self.backend.start(tag, op),
         };
         if let Some(done) = done {
-            self.ready.push_back(Completion { tag, done });
+            self.ready.push_back(Completion {
+                tag,
+                done,
+                cleanup_error: None,
+            });
         }
     }
 
     fn wait(
         &mut self,
-        timeout: Option<Duration>,
+        deadline: Deadline,
         limit: usize,
         into: &mut Vec<Completion>,
     ) -> io::Result<()> {
         // A full batch before start (or before last + 1 us) leaves no
         // room. Waiting on more readable sockets then would spin.
-        if limit == 0 {
-            if let Some(delay) = timeout
-                && !delay.is_zero()
-            {
-                std::thread::sleep(delay);
-            }
-            return Ok(());
-        }
-        let wait = if self.ready.is_empty() {
-            timeout
+        let result = if limit == 0 {
+            readiness::timer_only(deadline)
         } else {
-            Some(Duration::ZERO)
+            let wait = if self.ready.is_empty() {
+                deadline
+            } else {
+                Deadline::Now
+            };
+            self.backend.poll(wait, limit, &mut self.ready)
         };
-        match self.backend.poll(wait, limit, &mut self.ready) {
+        match result {
             Ok(()) => (),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
             Err(e) => return Err(e),

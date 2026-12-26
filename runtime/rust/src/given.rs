@@ -75,7 +75,7 @@ impl RunClock {
 }
 
 /// What a report names where the clock itself panics, outside any node.
-const CLOCK: &NodeDesc = &NodeDesc {
+pub(crate) const CLOCK: &NodeDesc = &NodeDesc {
     name: "clock",
     at: Place {
         file: "<run>",

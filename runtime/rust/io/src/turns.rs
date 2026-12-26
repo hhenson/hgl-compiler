@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use hgl_engine::{ComputerClock, Driver, FOREVER, HostClock, Next, NodeDesc, NodeId, Run, Time};
 
-use crate::{Completion, Io, Kind, Op, sockets};
+use crate::{Completion, Deadline, Io, Kind, Op, Refused, sockets};
 
 /// Choices of one run.
 #[derive(Clone, Copy)]
@@ -68,9 +68,19 @@ pub struct Submit<'a>(&'a mut dyn Io);
 
 impl Submit<'_> {
     /// Submit a request for a future turn.
-    pub fn submit(&mut self, tag: u64, op: Op) {
-        self.0.submit(tag, op);
+    pub fn submit(&mut self, tag: u64, op: Op) -> Result<(), Refused> {
+        self.0.submit(tag, op.admit()?);
+        Ok(())
     }
+}
+
+/// A task report (services §4). The supplied sink runs on the graph thread.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Report {
+    /// The elapsed time exceeded the run's budget.
+    Slow(&'static NodeDesc, Duration),
+    /// The task panicked and was retired.
+    Panicked(&'static NodeDesc),
 }
 
 type Poll = dyn FnMut(&Wake, &mut Submit<'_>);
@@ -88,6 +98,7 @@ pub struct Loop<'a> {
     io: Option<Box<dyn Io>>,
     kind: Kind,
     slow_polls: usize,
+    report: Box<dyn FnMut(Report)>,
     input: NodeId,
     inbox: Inbox,
     pending: Vec<Completion>,
@@ -134,6 +145,7 @@ impl<'a> Loop<'a> {
             kind: io.kind(),
             io: Some(io),
             slow_polls: 0,
+            report: Box::new(|_| {}),
             tasks: Vec::new(),
             pending: Vec::new(),
             meter: Box::new(meter),
@@ -145,14 +157,27 @@ impl<'a> Loop<'a> {
         self.kind
     }
 
+    /// During the run, why the requested implementation was unavailable.
+    pub fn fallback(&self) -> Option<&io::Error> {
+        self.io.as_ref()?.fallback()
+    }
+
+    /// Supply the nonblocking sink for named task reports. With no sink
+    /// the loop counts slow polls and writes nothing, as for the engine log.
+    pub fn report_to(&mut self, sink: impl FnMut(Report) + 'static) {
+        self.report = Box::new(sink);
+    }
+
     /// How many task polls exceeded the configured budget.
     pub fn slow_polls(&self) -> usize {
         self.slow_polls
     }
 
     /// Queue an operation before or between turns. Panics after the end.
-    pub fn submit(&mut self, tag: u64, op: Op) {
-        self.io.as_mut().expect("loop ended").submit(tag, op);
+    /// Admission disables SO_LINGER. Leave this option alone on any other
+    /// handle while the socket is lent, including during shutdown.
+    pub fn submit(&mut self, tag: u64, op: Op) -> Result<(), Refused> {
+        Submit(self.io.as_deref_mut().expect("loop ended")).submit(tag, op)
     }
 
     /// Register a nonblocking task, ready once now and again when woken.
@@ -183,6 +208,9 @@ impl<'a> Loop<'a> {
         if matches!(result, Ok(Next::End) | Err(_)) {
             self.tasks.clear();
             self.pending.clear();
+            // CRUN-6: a failed walk may never have reached the source.
+            // The plan can outlive this run and start another one.
+            drop(self.inbox.take());
             self.io = None;
             return match result {
                 Err(error) => Err(stop_after(self.run, error)),
@@ -201,12 +229,12 @@ impl<'a> Loop<'a> {
 
     fn step(&mut self) -> io::Result<Next> {
         let now = clock(self.run)?;
-        let timeout = match self.next(now) {
+        let deadline = match self.next(now) {
             Next::End => return Ok(Next::End),
-            _ if self.tasks.iter().any(|task| task.wake.0.get()) => Some(Duration::ZERO),
-            Next::Cycle(_) => Some(Duration::ZERO),
-            Next::Wait(FOREVER) => None,
-            Next::Wait(at) => Some(Duration::from_micros(at.abs_diff(now))),
+            _ if self.tasks.iter().any(|task| task.wake.0.get()) => Deadline::Now,
+            Next::Cycle(_) => Deadline::Now,
+            Next::Wait(FOREVER) => Deadline::Never,
+            Next::Wait(at) => Deadline::At(at),
             Next::Refused(_) => unreachable!("only a step can be refused"),
         };
 
@@ -214,8 +242,11 @@ impl<'a> Loop<'a> {
         self.io
             .as_mut()
             .unwrap()
-            .wait(timeout, room, &mut self.pending)?;
-        self.poll_tasks();
+            .wait(deadline, room, &mut self.pending)?;
+        // CRUN-6: a meter or reporting sink failure ends the run. Only
+        // the inner boundary in poll_tasks retires a single task.
+        catch_unwind(AssertUnwindSafe(|| self.poll_tasks()))
+            .map_err(|_| io::Error::other("task meter or report sink panicked"))?;
 
         // Re-read after both the wait and the pass. CRUN-2, CRUN-3, CRUN-5, CSVC-1:
         // a due hint wins, and an early arrival stays private until admitted.
@@ -245,13 +276,12 @@ impl<'a> Loop<'a> {
             // A panicking task is removed, never resumed (services §4).
             let result = catch_unwind(AssertUnwindSafe(|| (task.poll)(&task.wake, &mut submit)));
             let elapsed = Duration::from_micros(self.meter.steady().abs_diff(start));
-            let NodeDesc { name, at } = task.node;
             if elapsed > self.settings.poll_limit {
                 self.slow_polls += 1;
-                eprintln!("{}:{}: {name} poll took {elapsed:?}", at.file, at.line);
+                (self.report)(Report::Slow(task.node, elapsed));
             }
             if result.is_err() {
-                eprintln!("{}:{}: {name} task panicked", at.file, at.line);
+                (self.report)(Report::Panicked(task.node));
             }
             result.is_ok()
         });

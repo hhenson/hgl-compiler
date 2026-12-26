@@ -5,15 +5,16 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use Deadline::{At, Never, Now};
 use hgl_engine::{
     Bounds, Cx, Driver, FOREVER, Fault, Given, HostClock, In, Next, NodeDesc, NodeId, Out, Piece,
     Place, Run, Time, Wiring, stored,
 };
-use hgl_io::{Completion, Done, Inbox, Io, Kind, Loop, Op, Settings};
+use hgl_io::{Completion, Deadline, Done, Inbox, Io, Kind, Loop, Op, Report, Settings};
 
 #[derive(Debug, PartialEq)]
 enum Event {
-    Wait(Option<u64>, usize),
+    Wait(Deadline, usize),
     Poll(u64),
     Run(Time, Vec<u64>),
     Stop,
@@ -22,6 +23,12 @@ enum Event {
 #[derive(Default)]
 struct State {
     now: Time,
+    steady: Time,
+    jump: Option<Time>,
+    meter_reads: usize,
+    panic_on: usize,
+    fail_before_take: bool,
+    reports: Vec<Report>,
     events: Vec<Event>,
     arrivals: VecDeque<(Time, u64)>,
     fail: bool,
@@ -64,7 +71,13 @@ impl HostClock for Script {
         self.state().now
     }
     fn steady(&self) -> Time {
-        self.state().now
+        let mut s = self.state();
+        s.meter_reads += 1;
+        let broken = s.meter_reads == s.panic_on;
+        let value = s.steady;
+        drop(s);
+        assert!(!broken, "meter failed");
+        value
     }
 }
 
@@ -79,23 +92,33 @@ impl Io for Script {
     }
     fn wait(
         &mut self,
-        timeout: Option<Duration>,
+        deadline: Deadline,
         limit: usize,
         into: &mut Vec<Completion>,
     ) -> io::Result<()> {
         let mut s = self.state();
-        let delay = timeout.map(|t| t.as_micros() as u64);
-        s.events.push(Event::Wait(delay, limit));
+        s.events.push(Event::Wait(deadline, limit));
         if s.fail {
             return Err(io::Error::other("wait failed"));
         }
-        let deadline = delay.map_or(FOREVER, |d| s.now + d as i64);
+        let deadline = match deadline {
+            Now => s.now,
+            At(at) => {
+                if let Some(jump) = s.jump.take() {
+                    s.now = jump;
+                }
+                at
+            }
+            Never => FOREVER,
+        };
         let arrival = s
             .arrivals
             .front()
             .filter(|_| limit > 0)
             .map_or(FOREVER, |&(at, _)| at);
-        s.now = s.now.max(arrival.min(deadline));
+        let next = s.now.max(arrival.min(deadline));
+        s.steady += next - s.now;
+        s.now = next;
         assert!(s.now < FOREVER, "unexpected infinite wait");
         for _ in 0..limit {
             let Some(&(at, tag)) = s.arrivals.front() else {
@@ -108,6 +131,7 @@ impl Io for Script {
             into.push(Completion {
                 tag,
                 done: Done::Closed,
+                cleanup_error: None,
             });
         }
         Ok(())
@@ -140,6 +164,9 @@ impl Piece for Source {
         _: &mut Out<'_, ()>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
+        if c.1.state().fail_before_take {
+            return Err(Fault::new("test.failed", Self::DESC.at));
+        }
         let tags = c.0.take().into_iter().map(|c| c.tag).collect();
         c.1.state().events.push(Event::Run(cx.now(), tags));
         Ok(())
@@ -196,16 +223,16 @@ fn earlier_input_and_earlier_timer() {
     assert_eq!(
         s.events(),
         [
-            Wait(Some(20), 1),
+            Wait(At(120), 1),
             Run(110, vec![1]),
-            Wait(Some(10), 1),
-            Wait(Some(1), 0),
+            Wait(At(120), 1),
+            Wait(At(111), 0),
             Run(111, vec![2]),
-            Wait(Some(9), 1),
+            Wait(At(120), 1),
             Run(120, vec![]),
-            Wait(Some(30), 1),
+            Wait(At(150), 1),
             Run(150, vec![3]),
-            Wait(Some(10), 1),
+            Wait(At(160), 1),
             Stop
         ]
     );
@@ -231,7 +258,7 @@ fn a_busy_graph_reads_and_a_busy_task_yields() {
         let tag = 2 * i as u64;
         assert_eq!(
             s.events(),
-            [Wait(Some(0), 2), Poll(1), Run(100 + i, vec![tag, tag + 1])]
+            [Wait(Now, 2), Poll(1), Run(100 + i, vec![tag, tag + 1])]
         );
     }
     assert_eq!(turns.turn().unwrap(), Next::End);
@@ -251,6 +278,7 @@ fn early_batch_and_a_task_submission() {
     assert_eq!(turns.turn().unwrap(), Next::Cycle(100));
     turns.spawn(Source::DESC, |_, io| {
         io.submit(2, Op::Connect("127.0.0.1:1".parse().unwrap()))
+            .unwrap()
     });
     assert_eq!(turns.turn().unwrap(), Next::Wait(FOREVER));
     s.state().now = 105;
@@ -258,11 +286,11 @@ fn early_batch_and_a_task_submission() {
     assert_eq!(
         s.events(),
         [
-            Wait(None, 1),
-            Wait(Some(8), 0),
+            Wait(Never, 1),
+            Wait(At(100), 0),
             Run(100, vec![1]),
-            Wait(Some(0), 1),
-            Wait(None, 1),
+            Wait(Now, 1),
+            Wait(Never, 1),
             Run(105, vec![2])
         ]
     );
@@ -295,15 +323,15 @@ fn a_cross_wake_waits_for_the_next_pass() {
     assert_eq!(
         s.events(),
         [
-            Wait(Some(0), 1),
+            Wait(Now, 1),
             Poll(1),
             Poll(2),
-            Wait(Some(0), 1),
+            Wait(Now, 1),
             Poll(1),
             Poll(2),
-            Wait(Some(0), 1),
+            Wait(Now, 1),
             Poll(2),
-            Wait(Some(10), 1),
+            Wait(At(110), 1),
             Run(110, vec![])
         ]
     );
@@ -373,10 +401,20 @@ fn a_slow_poll_counts_and_the_cycle_runs() {
     s.state().now = 100;
     let mut turns = s.drive(&mut run, node, inbox, 1);
     let log = s.clone();
-    turns.spawn(Source::DESC, move |_, _| log.state().now += 1001);
+    turns.spawn(Source::DESC, move |_, _| {
+        let mut state = log.state();
+        state.now += 1001;
+        state.steady += 1001;
+    });
+    let reports = s.clone();
+    turns.report_to(move |report| reports.state().reports.push(report));
     assert_eq!(turns.turn().unwrap(), Next::Cycle(110));
     assert_eq!(turns.slow_polls(), 1);
-    assert_eq!(s.events(), [Wait(Some(0), 1), Run(110, vec![])]);
+    assert_eq!(
+        s.state().reports,
+        [Report::Slow(Source::DESC, Duration::from_micros(1001))]
+    );
+    assert_eq!(s.events(), [Wait(Now, 1), Run(110, vec![])]);
     drop(turns);
     run.end().unwrap();
 }
@@ -399,4 +437,119 @@ fn an_open_failure_stops_the_nodes() {
     );
     assert_eq!(run.next(Driver::Simulation), Next::End);
     assert_eq!(s.events(), [Stop]);
+}
+
+/// CRUN-5: a jump past a wake takes no time on the steady clock. The
+/// scheduled evaluation keeps its original time.
+#[test]
+fn utc_step_ends_an_idle_wait_without_elapsed_time() {
+    let s = Script::default();
+    let hour = 3_600_000_000;
+    let (mut run, node, inbox) = graph(&s, [100 + hour], FOREVER);
+    s.state().now = 100;
+    s.state().jump = Some(200 + hour);
+    let mut turns = s.drive(&mut run, node, inbox, 1);
+    assert_eq!(turns.turn().unwrap(), Next::Cycle(100 + hour));
+    assert_eq!(
+        s.events(),
+        [Wait(At(100 + hour), 1), Run(100 + hour, vec![])]
+    );
+    assert_eq!(s.state().steady, 0);
+    drop(turns);
+    run.end().unwrap();
+}
+
+/// CRUN-6, CSVC-1: a plan reused after a failed walk must not deliver
+/// the batch which the first run admitted but never took.
+#[test]
+fn a_failed_walk_leaves_no_input_for_the_next_run() {
+    let s = Script::default();
+    let mut wiring = Wiring::new();
+    let inbox = Inbox::default();
+    let timer = wiring.replay(vec![]);
+    let node = wiring
+        .node::<Source>(Box::new((inbox.clone(), s.clone())), (timer,))
+        .node();
+    let plan = Arc::new(wiring.plan());
+    s.state().now = 100;
+    for tag in 1..=2 {
+        let mut run = Run::start_with(
+            &plan,
+            Bounds {
+                start: 100,
+                end: 120,
+            },
+            Given::real_time().clock(s.clone()),
+        )
+        .unwrap();
+        s.state().fail_before_take = tag == 1;
+        s.state().arrivals.push_back((100, tag));
+        let mut turns = s.drive(&mut run, node, inbox.clone(), 1);
+        if tag == 1 {
+            assert!(turns.turn().is_err());
+            assert_eq!(s.events(), [Wait(At(120), 1), Stop]);
+        } else {
+            assert_eq!(turns.turn().unwrap(), Next::Cycle(100));
+            assert_eq!(s.events(), [Wait(At(120), 1), Run(100, vec![2])]);
+        }
+        drop(turns);
+        run.end().unwrap();
+    }
+}
+
+/// CRUN-6: either meter read can panic outside the task itself.
+#[test]
+fn a_broken_meter_stops_once_before_or_after_the_task() {
+    for read in [1, 2] {
+        let s = Script::default();
+        let (mut run, node, inbox) = graph(&s, [], FOREVER);
+        s.state().now = 100;
+        s.state().panic_on = read;
+        let mut turns = s.drive(&mut run, node, inbox, 1);
+        let log = s.clone();
+        turns.spawn(Source::DESC, move |_, _| log.state().events.push(Poll(1)));
+        assert!(turns.turn().unwrap_err().to_string().contains("meter"));
+        assert_eq!(turns.turn().unwrap(), Next::End);
+        drop(turns);
+        run.end().unwrap();
+        let mut expected = vec![Wait(Now, 1)];
+        if read == 2 {
+            expected.push(Poll(1));
+        }
+        expected.push(Stop);
+        assert_eq!(s.events(), expected);
+    }
+}
+
+/// Services §4: a task panic retires the named task. A due graph still runs.
+#[test]
+fn the_sink_receives_the_name_and_place_of_a_panicking_task() {
+    let s = Script::default();
+    let (mut run, node, inbox) = graph(&s, [100, 101], 102);
+    s.state().now = 100;
+    let mut turns = s.drive(&mut run, node, inbox, 1);
+    let log = s.clone();
+    turns.report_to(move |report| log.state().reports.push(report));
+    turns.spawn(Source::DESC, |wake, _| {
+        wake.wake();
+        panic!("task failed");
+    });
+    assert_eq!(turns.turn().unwrap(), Next::Cycle(100));
+    assert_eq!(turns.turn().unwrap(), Next::Cycle(101));
+    assert_eq!(turns.turn().unwrap(), Next::End);
+    assert_eq!(s.state().reports, [Report::Panicked(Source::DESC)]);
+}
+
+/// CRUN-6: the report sink is supplied by the caller and can fail too.
+#[test]
+fn a_panicking_report_sink_still_stops_the_graph() {
+    let s = Script::default();
+    let (mut run, node, inbox) = graph(&s, [], FOREVER);
+    let mut turns = s.drive(&mut run, node, inbox, 1);
+    turns.report_to(|_| panic!("report failed"));
+    let log = s.clone();
+    turns.spawn(Source::DESC, move |_, _| log.state().steady += 1001);
+    assert!(turns.turn().is_err());
+    assert_eq!(turns.turn().unwrap(), Next::End);
+    assert_eq!(s.events(), [Wait(Now, 1), Stop]);
 }

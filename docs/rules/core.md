@@ -1296,7 +1296,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. It uses the run's wall clock and `Driver::RealTime` to catch up one cycle a turn (#3578). No emitted real-time host yet.
+- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. An absolute wall timer shares the socket wait on Linux and macOS. `Driver::RealTime` catches up one cycle a turn (#3578). No emitted real-time host yet.
 
 ## CRUN-6
 
