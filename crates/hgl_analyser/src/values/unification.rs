@@ -26,7 +26,8 @@ pub(super) fn infer(
 
 /// GEN-2, FN-17d: a partial type never decides an argument. A callback
 /// template can still compare its fixed parts with those at other uses
-/// of the same parameter. Report these separately from the bindings.
+/// of the same parameter. Report partial types and all tuple pack
+/// captures separately from the bindings.
 pub(super) fn infer_with_parts(
     pattern: &Type,
     actual: &Type,
@@ -322,10 +323,14 @@ fn infer_tuple(
                     .collect::<Option<Vec<_>>>(),
                 _ => Some(types.to_vec()),
             };
-            if found[index].is_none()
-                && let Some(captured) = captured
-            {
-                found[index] = Some(Argument::Type(Type::Tuple(captured)));
+            if let Some(captured) = captured {
+                // GEN-10d, FN-17b: every occurrence constrains the same
+                // sequence, even if the first supplied only its width.
+                let tuple = Type::Tuple(captured);
+                partial(generics[index].at, &tuple);
+                if found[index].is_none() {
+                    found[index] = Some(Argument::Type(tuple));
+                }
             }
             position += length;
         } else {

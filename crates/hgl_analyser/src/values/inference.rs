@@ -3384,14 +3384,15 @@ impl<'a> Typer<'a> {
     /// GEN-2d, FN-17d: apply defaults together after inference. A
     /// list size may still come from a late argument. A member lookup
     /// consumes its key without supplying a binding for it.
-    fn callback_defaults(
-        &self,
+    pub(super) fn callback_defaults(
+        &mut self,
+        at: Location,
         declared: &Declaration,
         generics: &[GenericParameter],
         equations: &[(&Type, &Type)],
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
-    ) -> HashSet<Location> {
+    ) -> Option<(HashSet<Location>, Vec<usize>)> {
         let mut late = HashSet::new();
         let mut defaults = vec![None; generics.len()];
         for (index, generic) in generics.iter().enumerate() {
@@ -3412,7 +3413,18 @@ impl<'a> Typer<'a> {
                 defaults[index] = self.default_constant(declared, generic);
             }
         }
-        self.settle_omitted(declared, generics, packs, (&defaults, &late), found);
+        // Resolve dependencies in either declaration order, then check
+        // the defaults actually taken at their resolved types (GEN-8c).
+        let defaulted = self
+            .settle_omitted(declared, generics, packs, (&defaults, &late), found)
+            .defaults();
+        if !defaulted.is_empty() {
+            let reported = self.results.diagnostics.len();
+            self.generic_defaults(at, declared, generics, &defaulted, found);
+            if self.results.diagnostics.len() != reported {
+                return None;
+            }
+        }
         // A default that reads a late argument also waits for it. A
         // cycle with no such source supplies no value (GEN-2d.3).
         loop {
@@ -3425,9 +3437,53 @@ impl<'a> Typer<'a> {
                 }
             }
             if late.len() == before {
-                return late;
+                return Some((late, defaulted));
             }
         }
+    }
+
+    /// FN-8, GEN-10d: a captured tuple fixes both the number and
+    /// the individual types of its pack's arguments. Expand only
+    /// the template used for comparison, keeping the declaration
+    /// intact for reflection and replay.
+    fn callback_inputs(
+        &mut self,
+        at: Location,
+        actual: &mut FunctionType,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+    ) -> bool {
+        // Take the original inputs so each can contribute zero or
+        // more positions to the same function type.
+        for mut input in std::mem::take(&mut actual.parameters) {
+            if let FunctionParameter::Declared(parameter) = &mut input
+                && parameter.pack.is_some()
+            {
+                parameter.pack_bounds = pack_bounds(parameter, generics, None);
+                if let Some(index) = parameter.type_pack(generics)
+                    && let Some(pack) = packs
+                        .iter()
+                        .find(|pack| pack.parameter == index && pack.forwarded_from.is_none())
+                {
+                    let count = pack.types.len() as u64;
+                    let (min, max) = parameter.pack_bounds;
+                    if count < min || max.is_some_and(|max| count > max) {
+                        self.check_pack_count_at(at, &parameter.name, parameter.pack_bounds, count);
+                        return false;
+                    }
+                    let declared = generics[index].at;
+                    actual.parameters.extend(pack.types.iter().map(|ty| {
+                        FunctionParameter::Fixed {
+                            name: None,
+                            ty: crate::declared::expand_pattern(&parameter.ty, declared, ty),
+                        }
+                    }));
+                    continue;
+                }
+            }
+            actual.parameters.push(input);
+        }
+        true
     }
 
     /// FN-17b, FN-17d.5: the template can supply missing generic
@@ -3480,13 +3536,16 @@ impl<'a> Typer<'a> {
         ) else {
             return true;
         };
-        let late = self.callback_defaults(
+        let Some((late, _)) = self.callback_defaults(
+            node.at(),
             &unit.declarations[declaration],
             generics,
             &equations,
             &packs,
             &mut found,
-        );
+        ) else {
+            return true;
+        };
         let open: Vec<_> = generics
             .iter()
             .enumerate()
@@ -3510,17 +3569,8 @@ impl<'a> Typer<'a> {
                 && (matches!(generic.kind, GenericKind::Value(_))
                     || !actual.types().any(|ty| mentions(ty, &[generic.at])))
         });
-        for input in &mut actual.parameters {
-            if let FunctionParameter::Declared(parameter) = input
-                && parameter.pack.is_some()
-            {
-                let written = parameter.type_pack(generics).and_then(|i| {
-                    packs
-                        .iter()
-                        .find(|pack| pack.parameter == i && pack.forwarded_from.is_none())
-                });
-                parameter.pack_bounds = pack_bounds(parameter, generics, written);
-            }
+        if !self.callback_inputs(node.at(), &mut actual, generics, &packs) {
+            return true;
         }
         let types = PackTypes::new(generics, &packs);
         let (projected, faults) =
@@ -4200,6 +4250,9 @@ fn infer_callback_parts(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) -> bool {
+    // Resolve the widths first so that even a tuple split by a later
+    // equation contributes every capture on the comparison pass.
+    infer_equations(equations, generics, found);
     let mut parts: Vec<(Location, Type)> = Vec::new();
     let mut conflict = false;
     let mut compare = |at, ty: &Type| {
@@ -4211,7 +4264,22 @@ fn infer_callback_parts(
     for (pattern, expected) in equations {
         super::unification::infer_with_parts(pattern, expected, generics, found, &mut compare);
     }
-    settle_tuple_inputs(equations, generics, found);
+    // GEN-10d: a later tuple may fill a hole in the first capture.
+    // Its type then constrains member lookups and value pack inputs.
+    for (at, part) in parts {
+        if let Type::Tuple(types) = part
+            && let Some(index) = generics
+                .iter()
+                .position(|g| g.at == at && matches!(g.kind, GenericKind::Pack { .. }))
+            && let Some(Argument::Type(Type::Tuple(slots))) = &mut found[index]
+        {
+            for (slot, ty) in slots.iter_mut().zip(types) {
+                if !whole(slot) && whole(&ty) {
+                    *slot = ty;
+                }
+            }
+        }
+    }
     !conflict
 }
 

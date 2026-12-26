@@ -1002,6 +1002,119 @@ fn late_graph_uncalled_callback_constraints() {
     );
 }
 
+/// GEN-2d.2–5: replay resolves both orders of the same dependent defaults.
+#[test]
+fn late_graph_callback_replay_defaults() {
+    for defaults in [
+        "const K: i64 = J, const J: i64 = 0",
+        "const J: i64 = 0, const K: i64 = J",
+    ] {
+        settled_graph(&late_graph(
+            &format!(
+                "native const fn gid<{defaults}, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n\
+                const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1"
+            ),
+            "i64",
+            "return ap(gid, chosen)",
+        ));
+    }
+}
+
+const UNARY_AP: &str = "const fn ap<P>(f: const fn(P) -> i64, x: P) -> i64 => 1";
+
+/// GEN-17b.5, FN-17d: only the instance knows the width of the tuple.
+#[test]
+fn late_graph_callback_replay_member() {
+    for (signature, template) in [
+        ("(x: tuple<...Ts>) -> Ts[K]", UNARY_AP),
+        (
+            "(x: tuple<...Ts>, y: Ts[K]) -> i64",
+            "const fn ap<P>(f: const fn(P, i64) -> i64, x: P) -> i64 => 1",
+        ),
+    ] {
+        let read = |key| {
+            super::late_graph_body(
+                &format!("native const fn gid<const K: i64 = {key}, ...Ts>{signature}\n{template}"),
+                "(1,)",
+                "i64",
+                "return ap(gid, chosen)",
+            )
+        };
+        settled_graph(&read(0));
+        let missing = read(1);
+        assert_eq!(
+            missing.summary(),
+            ["m.hgl:11:23 type/pack.name GEN-17"],
+            "{}",
+            missing.report
+        );
+    }
+}
+
+/// GEN-10d, FN-17b: a first open capture cannot mask two later
+/// incompatible bindings of the same pack (GEN-7a D1).
+#[test]
+fn late_graph_callback_replay_captures() {
+    for (last, expected) in [
+        ("i64", &NONE[..]),
+        ("str", &["m.hgl:9:11 type/type.mismatch FN-17"]),
+    ] {
+        check_uncalled(
+            "const fn gid<...Ts>(a: tuple<...Ts>, b: tuple<...Ts>, c: tuple<...Ts>) -> i64 => 1\n",
+            &format!(
+                "const fn ap<P>(f: const fn(tuple<P>, tuple<i64>, tuple<{last}>) -> i64, x: P) -> i64 => 1"
+            ),
+            "1",
+            "return ap(gid, chosen)",
+            expected,
+        );
+    }
+}
+
+/// FN-8, GEN-10d, FN-17b: the captured pack supplies the suffix types.
+#[test]
+fn late_graph_callback_replay_suffix() {
+    for (rest, last, expected) in [
+        ("str", "str", &NONE[..]),
+        ("...Ts", "i64", &["m.hgl:9:11 type/type.mismatch FN-17"]),
+    ] {
+        check_uncalled(
+            &format!("const fn gid<U, ...Ts>(x: U, tag: tuple<...Ts>, rest: {rest}) -> i64 => 1\n"),
+            &format!("const fn ap<P>(f: const fn(P, tuple<str>, {last}) -> i64, x: P) -> i64 => 1"),
+            "1",
+            "return ap(gid, chosen)",
+            expected,
+        );
+    }
+    // GEN-10d: the first tag fixes the width and the next one
+    // fixes the types. The last input must match the second member.
+    check_uncalled(
+        "const fn gid<...Ts>(a: tuple<...Ts>, b: tuple<...Ts>, rest: ...Ts) -> i64 => 1\n",
+        "const fn ap<P>(f: const fn(tuple<str, P>, tuple<str, i64>, str, str) -> i64, x: P) -> i64 => 1",
+        "1",
+        "return ap(gid, chosen)",
+        &["m.hgl:9:11 type/type.mismatch FN-17"],
+    );
+}
+
+/// GEN-2d.7, GEN-8c: a written divisor decides whether the default
+/// fails, even when the wrapper is never called (GEN-7a D1).
+#[test]
+fn late_graph_callback_replay_failed_default() {
+    for (divisor, expected) in [
+        ("2", &NONE[..]),
+        ("0", &["m.hgl:9:11 type/generic.argument_constant GEN-8"]),
+    ] {
+        check_uncalled(
+            "const fn gid<const D: i64, const N: i64 = 10 // D, U>(x: U) -> i64 => 1\n",
+            UNARY_AP,
+            "1",
+            &format!("return ap(gid<{divisor}>, chosen)"),
+            expected,
+        );
+    }
+}
+
 /// GEN-2, GEN-10, FN-17d: a settled tuple pack supplies the operator's
 /// second input before the callback gives the call its result.
 #[test]

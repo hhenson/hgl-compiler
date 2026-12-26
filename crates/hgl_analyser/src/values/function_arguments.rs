@@ -116,8 +116,17 @@ impl<'a> Typer<'a> {
         // GEN-10: ordinary specialization above keeps each scalar
         // generic as one type; pack projection expands tuple sequences.
         let packs = PackTypes::new(&signature.generics, &type_packs);
-        for parameter in &mut taken.parameters {
-            parameter.ty = packs.project(&parameter.ty, &map).ok()?;
+        // GEN-17b.5: this read selects the target. A missing member
+        // in either an input or the result must survive replay.
+        let inputs = taken
+            .parameters
+            .iter_mut()
+            .map(|parameter| &mut parameter.ty);
+        for ty in inputs.chain(&mut taken.result) {
+            *ty = packs
+                .project(ty, &map)
+                .inspect_err(|fault| self.pack_member_fault(node.at(), fault))
+                .ok()?;
         }
         // GEN-3: an earlier argument's binding cannot discard a different
         // member type another argument supplies to the same generic.
@@ -140,12 +149,6 @@ impl<'a> Typer<'a> {
             ));
             return None;
         }
-        taken.result = taken
-            .result
-            .as_ref()
-            .map(|ty| packs.project(ty, &map))
-            .transpose()
-            .ok()?;
         let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
         let matched = matches_template(template, &actual);
         let reported = self.results.diagnostics.len();
@@ -911,13 +914,6 @@ impl<'a> Typer<'a> {
             Some((&signature.parameters[index].ty, given.inference_type()))
         }));
         infer_equations(&equations, &signature.generics, &mut found);
-        // GEN-2 and GEN-8: a generic value parameter nothing says
-        // anything of takes the default declared by the callback.
-        let defaulted: Vec<_> = found
-            .iter()
-            .enumerate()
-            .filter_map(|(index, value)| value.is_none().then_some(index))
-            .collect();
         // GEN-13: fit dependent public options once their type arguments
         // are resolved. An option the read pass already rejected needs
         // no further diagnostic (ERR-9).
@@ -931,7 +927,7 @@ impl<'a> Typer<'a> {
             name,
             declared,
             &signature.generics,
-            (&public_options, &defaulted),
+            (&public_options, &[]),
             &mut found,
         );
         if self.results.diagnostics.len() != reported {
@@ -991,6 +987,16 @@ impl<'a> Typer<'a> {
             // The sequence is separate from the generic slot (GEN-8).
             found[pack.parameter] = Some(Argument::Type(Type::Unknown));
         }
+        // GEN-2d: replay has the final inputs and captured packs.
+        // No equation is waiting for a later graph argument here.
+        let (_, defaulted) = self.callback_defaults(
+            node.at(),
+            declared,
+            &signature.generics,
+            &[],
+            &type_packs,
+            &mut found,
+        )?;
         if declared.kind == crate::program::DeclarationKind::Operator {
             for (generic, value) in signature.generics.iter().zip(&mut found) {
                 if value.is_none() && reference_result_decides(signature, generic, template) {
