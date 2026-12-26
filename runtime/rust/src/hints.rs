@@ -72,19 +72,17 @@ impl Hints {
         self.count
     }
 
-    /// CTRL-2. Held inputs can wake every timer together on a fresh
-    /// start. Keep space for one hint per node, even at distinct times.
-    /// Queues that have never needed a hint stay empty.
-    pub(crate) fn reserve_for_flip(&mut self, nodes: usize) {
-        if self.entries.is_empty() {
-            return;
-        }
+    /// CTRL-2, TIME-11. A fresh start can arm a timer for the first time.
+    /// Each start hook and each first evaluation can push a hint. Moving
+    /// a wake earlier leaves the old hint queued until its time comes first.
+    pub(crate) fn reserve_for_flip(&mut self, nodes: usize, starts: usize, frames: usize) {
+        let hints = (nodes + starts) * frames;
         // The free list already covers any unused entries. Each reserve
         // takes an additional count relative to its container's length.
         self.entries
-            .reserve(nodes.saturating_sub(self.entries.len()));
-        self.times.reserve(nodes.saturating_sub(self.times.len()));
-        self.lists.reserve(nodes.saturating_sub(self.lists.len()));
+            .reserve(hints.saturating_sub(self.entries.len()));
+        self.times.reserve(hints.saturating_sub(self.times.len()));
+        self.lists.reserve(hints.saturating_sub(self.lists.len()));
     }
 
     /// The first entry of `at`, if that time has a hint.
