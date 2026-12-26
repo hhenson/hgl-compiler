@@ -168,6 +168,26 @@ impl Duration {
         divide(self.0, other.0)
     }
 
+    /// `self / other` under `.nan`: every zero divisor gives a NaN (NUM-3).
+    #[inline]
+    pub fn ratio_or_nan(self, other: Self) -> f64 {
+        if other.0 == 0 {
+            f64::NAN
+        } else {
+            self.ratio(other)
+        }
+    }
+
+    /// `self / other` under `.fail`: a zero divisor is a fault (NUM-3).
+    #[inline]
+    pub fn checked_ratio(self, other: Self) -> Result<f64, Fault> {
+        if other.0 == 0 {
+            Err(Fault::ZeroDivisor)
+        } else {
+            Ok(self.ratio(other))
+        }
+    }
+
     /// `self // other`: how many whole `other` there are, rounded toward
     /// negative infinity (NUM-1).
     #[inline]
@@ -189,6 +209,18 @@ impl Duration {
         i64::try_from(count)
             .map(Self)
             .map_err(|_| Fault::OutOfRange)
+    }
+}
+
+/// The `.error` zero policy (NUM-9, NUM-10, NUM-12). The outer result can
+/// fail execution. The inner result is the HGL value and holds a zero-divisor
+/// error as data.
+#[inline]
+pub fn zero_as_error<T>(result: Result<T, Fault>) -> Result<Result<T, Fault>, Fault> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(Fault::ZeroDivisor) => Ok(Err(Fault::ZeroDivisor)),
+        Err(fault) => Err(fault),
     }
 }
 
