@@ -3538,7 +3538,7 @@ impl<'a> Typer<'a> {
                 !whole(actual)
                     && pattern.any_part_within(
                         &|part| matches!(part, Type::Parameter {at: named, ..} if *named == at),
-                        &|constant| constant.value.names_one_of(&[at]),
+                        &|constant| super::unification::binds_value(constant, at),
                         &|part| !matches!(part, Type::PackMember { .. }),
                     )
             }) {
