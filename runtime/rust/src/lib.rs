@@ -90,6 +90,8 @@ mod sched;
 mod scheduler;
 mod store;
 mod stored;
+#[doc(hidden)]
+pub mod table;
 #[cfg(test)]
 mod trial;
 mod views;

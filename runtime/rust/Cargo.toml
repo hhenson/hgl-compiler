@@ -24,3 +24,9 @@ undocumented_unsafe_blocks = "deny"
 [[bench]]
 name = "graph"
 harness = false
+
+[[bench]]
+name = "table"
+harness = false
+# Run the allocation assertions under cargo test too. Only --bench times them.
+test = true
