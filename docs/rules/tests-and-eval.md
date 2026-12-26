@@ -314,6 +314,7 @@ runner: done
 
 - A test with a run that fails admission (RUN-2) is not run, and is given the report.
 - An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects only integration cases.
+- A host-clock timeout stops and fails that test alone. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
 - Debugger launches use the same selectors. Their integration tests can pause at a breakpoint without a host-clock limit.
 
 ## TST-18

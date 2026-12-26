@@ -657,8 +657,10 @@ ordinary builds and `debug-programs/<hash>` for `hgl build --debug`, keyed
 by its source roots. An explicit `--out` or `--keep` directory takes
 precedence in either mode. Both flags work on `hgl build`, `hgl run` and
 `hgl test`. The driver holds the workspace lock through the build and
-until its last executable ends. A stop during
-preparation exits immediately. A first stop while waiting for a native tool
+until its last executable ends. During testing, an interrupt of `hgl` alone
+stops all running test executables and waits for them before exiting 130.
+No queued test starts during that wait. A stop during preparation exits
+immediately. A first stop while waiting for a native tool
 lets that tool exit before the driver exits. A second stop exits immediately.
 Ninja inherits the workspace lock, and tools building the SDK runtime and
 precompiled header inherit the toolchain lock. A second descriptor keeps the

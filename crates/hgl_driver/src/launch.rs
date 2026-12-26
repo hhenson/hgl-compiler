@@ -11,8 +11,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use hgl_runner::{CaseKind, CaseSelection, Selection};
@@ -88,7 +89,18 @@ pub fn print_cases(
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
 ) -> ExitCode {
-    let ran = collect_cases(cases, run, record.is_some(), record.as_ref());
+    print_cases_with_stop(cases, run, record, None)
+}
+
+/// Like [`print_cases`], with the command's interrupt handler able to stop
+/// all the executables it launches.
+pub fn print_cases_with_stop(
+    cases: &[&TestCase],
+    run: Result<&Host, &str>,
+    record: Option<RecordFile>,
+    stop: Option<&TestRuns>,
+) -> ExitCode {
+    let ran = collect_cases(cases, run, record.is_some(), record.as_ref(), stop);
     let (outcomes, records): (Vec<_>, Vec<_>) = cases
         .iter()
         .zip(ran)
@@ -114,7 +126,7 @@ pub fn run_cases(
     run: Result<&Host, &str>,
     recording: bool,
 ) -> Vec<(CaseOutcome, TestRecord)> {
-    collect_cases(cases, run, recording, None)
+    collect_cases(cases, run, recording, None, None)
 }
 
 /// Runs the selected cases while protecting the caller's open record.
@@ -123,6 +135,7 @@ fn collect_cases(
     run: Result<&Host, &str>,
     recording: bool,
     record: Option<&RecordFile>,
+    stop: Option<&TestRuns>,
 ) -> Vec<(CaseOutcome, TestRecord)> {
     let mut recorded = BTreeMap::new();
     let mut outcomes: Vec<_> = cases
@@ -168,7 +181,7 @@ fn collect_cases(
         if runs > 0 {
             progress::begin_counted(Phase::Testing, runs);
         }
-        let launched = launch_all(host, &launches, recording, record);
+        let launched = launch_all(host, &launches, recording, record, stop);
         recorded.extend(launched.records);
         for (slot, outcome) in launched.outcomes {
             outcomes[slot] = outcome;
@@ -211,6 +224,7 @@ fn launch_all(
     launches: &[Launch],
     recording: bool,
     record: Option<&RecordFile>,
+    stop: Option<&TestRuns>,
 ) -> LaunchBatch {
     let threads = host
         .jobs
@@ -231,7 +245,7 @@ fn launch_all(
                         let Some(launch) = launches.get(taken) else {
                             break;
                         };
-                        let launched = launch_one(host, launch, taken, recording, record);
+                        let launched = launch_one(host, launch, taken, recording, record, stop);
                         // Only the cases that ran are counted, whether or
                         // not the launch started or ran to its end.
                         let ran = launched
@@ -279,6 +293,7 @@ fn launch_one(
     position: usize,
     recording: bool,
     record: Option<&RecordFile>,
+    stop: Option<&TestRuns>,
 ) -> LaunchBatch {
     let stem = launch.stem;
     let all = |reason: String| LaunchBatch {
@@ -335,7 +350,7 @@ fn launch_one(
         .args(recording.then_some("--record"))
         .arg(&results)
         .args(launch.tests.iter().map(|(_, identity, _)| identity));
-    let (finished, timed_out) = match finish(&mut command, launch.limit) {
+    let (finished, timed_out) = match finish(&mut command, launch.limit, stop) {
         Ok(finished) => finished,
         Err(error) => {
             return all(format!(
@@ -416,42 +431,97 @@ fn launch_one(
     }
 }
 
+/// One command's test executables, shared with its interrupt handler.
+/// A child enters under the same lock that guards a stop, and leaves
+/// only once reaped.
+#[derive(Clone, Default)]
+pub struct TestRuns(Arc<Mutex<BTreeMap<u32, Child>>>);
+
+impl TestRuns {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<u32, Child>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Stop every test and exit the interrupted command. Keep the lock
+    /// through exit so workers can neither start another executable nor
+    /// report a killed test and release the workspace early.
+    pub fn stop(&self) -> ! {
+        let mut running = self.lock();
+        for child in running.values_mut() {
+            let _ = child.kill();
+        }
+        for child in running.values_mut() {
+            let _ = child.wait();
+        }
+        std::process::exit(130)
+    }
+}
+
 /// Runs `command` to its end, and gives what it printed and how it
 /// ended; or, where `limit` is given and the run is still going when it
 /// passes, ends it and says so. Only this run's own process is ended.
 fn finish(
     command: &mut Command,
     limit: Option<Duration>,
+    stop: Option<&TestRuns>,
 ) -> std::io::Result<(std::process::Output, bool)> {
-    let Some(limit) = limit else {
+    if limit.is_none() && stop.is_none() {
         return command.output().map(|output| (output, false));
-    };
+    }
+    let runs = stop.cloned().unwrap_or_default();
+    let mut running = runs.lock();
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    // What it prints is read as it runs, so that it never waits on a
-    // full pipe.
     let mut stderr = child.stderr.take().expect("piped above");
-    let reader = std::thread::spawn(move || {
+    let id = child.id();
+    running.insert(id, child);
+    drop(running);
+
+    // Drain the pipe as it runs. With no deadline this worker can read
+    // until EOF itself, so even a short test needn't wait a polling period.
+    let mut read = move || {
         let mut printed = Vec::new();
         let _ = stderr.read_to_end(&mut printed);
         printed
-    });
-    let deadline = Instant::now() + limit;
-    let (status, timed_out) = loop {
-        if let Some(status) = child.try_wait()? {
-            break (status, false);
-        }
-        if Instant::now() >= deadline {
-            // It may have ended by itself since.
-            let _ = child.kill();
-            break (child.wait()?, true);
-        }
-        std::thread::sleep(Duration::from_millis(20));
     };
-    let stderr = reader.join().unwrap_or_default();
+    let (reader, stderr) = if limit.is_some() {
+        (Some(std::thread::spawn(read)), Vec::new())
+    } else {
+        (None, read())
+    };
+    // TST-17: start the clock after spawn and reader setup.
+    let deadline = limit.map(|limit| Instant::now() + limit);
+    let (status, timed_out) = loop {
+        let mut running = runs.lock();
+        let child = running.get_mut(&id).expect("registered until reaped");
+        let ended = match child.try_wait() {
+            Ok(Some(status)) => Ok((status, false)),
+            Ok(None) if deadline.is_some_and(|deadline| Instant::now() >= deadline) => {
+                // It may have ended by itself since.
+                let _ = child.kill();
+                child.wait().map(|status| (status, true))
+            }
+            Ok(None) => {
+                drop(running);
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Err(error) => {
+                // A failed poll must not leave a child behind at unlock.
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        };
+        running.remove(&id);
+        break ended?;
+    };
+    let stderr = reader.map_or(stderr, |reader| reader.join().unwrap_or_default());
     let output = std::process::Output {
         status,
         stdout: Vec::new(),
