@@ -17,8 +17,19 @@
 //! Give [Writer::poll] the credited block on each data turn. Multiple
 //! cycles share a message only when they fit in that block. Thus a lag
 //! abort can discard at most one unfinished cycle, while malformed
-//! messages are still rejected as a whole. Give each reader graph event its
-//! own cycle, polling for its receipt before the next. A missing final
+//! messages are still rejected as a whole.
+//!
+//! A pending cycle is immutable (#3532, hgl_std#134 review 14313).
+//! Later changes cannot outgrow an offer for it. A grant serves the
+//! oldest cycle first and any spare room can take further whole cycles
+//! in order. Start with one pending cycle. Grant enough room for the
+//! oldest cycle every 10 ms and publish one change halfway through each
+//! round trip. Each change waits at most 15 ms to write and, with 5 ms
+//! one-way delivery, 20 ms to arrive. At other rates the backlog
+//! thresholds below still apply.
+//!
+//! Give each reader graph event its own cycle, polling for its receipt
+//! before the next. A missing final
 //! message cannot be distinguished from silence here. Report carrier loss,
 //! truncation or failed delivery to both ends, including for quiet streams
 //! and calls. Never reuse a retired channel.

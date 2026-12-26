@@ -113,6 +113,85 @@ fn publish(w: &mut Writer, now: Time, n: u8) {
 }
 
 #[test]
+fn a_growing_book_delivers_every_round_trip_without_replacing_an_offer() {
+    // #3532.1,3,5 and hgl_std#134 review 14313 P1-2. In this test codec
+    // the first 9,999 keys have one byte each. The last holds a growing string.
+    const LAST: usize = 9_999;
+    const ROUNDS: usize = 10_000;
+    const HALF: Duration = Duration::from_millis(5);
+    let s = Settings {
+        cycles: 4,
+        age: Duration::from_millis(26),
+        ..Settings::default()
+    };
+    let mut book = vec![b'x'; LAST + 1];
+    let mut w = Writer::new(s, Bytes::from(book.as_slice())).unwrap();
+    let mut r = Reader::with_delta(s, ROUTE, |previous, text| {
+        let mut next = previous[..LAST].to_vec();
+        next.extend_from_slice(text);
+        Ok(next.into())
+    });
+    w.attach(AT, A, ROUTE).unwrap();
+    r.subscribe(AT, 1).unwrap();
+    w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+    receive(&mut w, A, &mut r, AT);
+    state(&mut r, State::Connected);
+    assert!(matches!(r.poll(), Some(Event::Sample(v)) if *v == book));
+    w.receive(AT, A, ROUTE, &control(&mut r)).unwrap();
+
+    // One change is ready at offer time. Its successor arrives halfway
+    // through the round trip. Reserve headroom for both on the last turn.
+    let mut grow = |w: &mut Writer, now| {
+        book.push(b'x');
+        w.publish(
+            now,
+            Bytes::from(book.as_slice()),
+            Bytes::from(&book[LAST..]),
+        );
+    };
+    grow(&mut w, AT);
+    let mut offer = AT;
+    let mut ack: Option<Vec<u8>> = None;
+    let mut published = AT;
+    let mut max_write = Duration::ZERO;
+    let mut max_delivery = Duration::ZERO;
+    for i in 0..ROUNDS {
+        let len = i + 2; // The initial string had one byte before the first growth.
+        let last = i + 1 == ROUNDS;
+        // Model a channel offering one batch header plus whole records.
+        let spare = if last { 5 + len + 1 } else { 0 };
+        let mut credit = vec![0; 21 + 5 + len + spare];
+        let midway = offer.after(HALF);
+        grow(&mut w, midway);
+        let grant = midway.after(HALF);
+        if let Some(receipt) = ack.take() {
+            w.receive(grant, A, ROUTE, &receipt).unwrap();
+        }
+        w.tick(grant);
+        assert_eq!(w.deadline(), Some(published.after(s.age)));
+        assert_eq!(w.poll(A, &mut credit), Some((credit.len(), true)));
+        max_write = max_write.max(grant.since(published));
+        let arrival = grant.after(HALF);
+        r.receive(arrival, ROUTE, &credit).unwrap();
+        max_delivery = max_delivery.max(arrival.since(published));
+        assert!(matches!(r.poll(), Some(Event::Change(v)) if v.len() == len));
+        ack = Some(control(&mut r));
+        published = midway;
+        offer = grant;
+    }
+    // Each mid-flight change waits at most 15 ms to write, 20 ms to
+    // arrive and 25 ms through receipt. Final headroom saves one turn.
+    assert_eq!(max_write, Duration::from_millis(15));
+    assert_eq!(max_delivery, Duration::from_millis(20));
+    assert!(matches!(r.poll(), Some(Event::Change(v)) if v.len() == ROUNDS + 2));
+    let received = offer.after(HALF).after(HALF);
+    w.receive(received, A, ROUTE, &ack.unwrap()).unwrap();
+    w.receive(received, A, ROUTE, &control(&mut r)).unwrap();
+    assert_eq!(w.deadline(), None);
+    assert_eq!(r.subscribe(received, 2).unwrap().unwrap().as_ref(), book);
+}
+
+#[test]
 fn steady_one_cycle_lag_survives_count_and_age_limits() {
     // #3532.3. There is always another complete cycle waiting when the
     // graph returns a receipt. The writer must release just the delivered one.
