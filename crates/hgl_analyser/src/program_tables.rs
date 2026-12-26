@@ -266,11 +266,18 @@ pub(crate) struct Deferred {
 
 impl Deferred {
     /// Records `obligation` among what `declaration` leaves to its
-    /// instances, once per origin, entry and use site (GEN-7r).
+    /// instances, once per origin, entry, need and (for selections) call site.
     pub(crate) fn record(&mut self, declaration: OwnerId, obligation: Obligation) {
         let uses = self.by_declaration.entry(declaration).or_default();
-        // A single callee conjunct can be deferred at several omissions.
-        if !uses.contains(&obligation) {
+        // GEN-7r, UNIT-8: two defaults can defer the same callee
+        // conjunct at different calls. For other entries the origin already
+        // identifies the use, even if its diagnostic moves.
+        if !uses.iter().any(|old| {
+            old.origin == obligation.origin
+                && old.entry == obligation.entry
+                && old.need == obligation.need
+                && (old.entry != Entry::Select || old.at == obligation.at)
+        }) {
             uses.push(obligation);
             self.read.remove(&declaration);
         }
@@ -341,7 +348,7 @@ impl crate::Program {
     }
 
     /// Records `origin` among what `declaration` leaves to the instances
-    /// `need` names, once per origin, entry and use site.
+    /// `need` names. See [`Deferred::record`] for how repeated reads are shared.
     fn defer_with_need(
         &self,
         declaration: OwnerId,
