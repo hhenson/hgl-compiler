@@ -306,6 +306,9 @@ pub(in crate::values) fn instances_hold(
                 if call.required.is_some()
                     || needs_instance
                     || passes_on(&call.generics, &declared)
+                    // GEN-1a, GEN-7p: an inferred pack can be the only
+                    // place the call passes on an enclosing type.
+                    || packs_pass_on(&call.type_packs, &declared)
                     // GEN-17: `Only<Ps[key]>` is told with the pack an
                     // instance is given.
                     || reflects(&call.generics, &declared)
