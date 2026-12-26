@@ -277,7 +277,7 @@ fn the_manifests_name_every_package_and_its_place() {
             "# Written by the hgl compiler. Do not edit.\n\n\
              [package]\nname = \"hgl_test_host\"\nversion = \"0.0.0+{digest}\"\nedition = \"2024\"\n\
              rust-version = \"{}\"\npublish = false\n\n\
-             [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\n",
+             [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\nhgl_value_rules = {{ path = \"../../runtime/value_rules\" }}\n",
             hgl_rust::runtime::OLDEST_RUST
         )
     );

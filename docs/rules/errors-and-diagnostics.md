@@ -352,6 +352,7 @@ hgraph: planned
 
 hgl-rust: partial
 
+- Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.
 - A shared lifted scalar native reports the first call in wiring, even when
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes, adaptors and lifted HGL bodies.

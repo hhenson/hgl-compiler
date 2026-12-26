@@ -1295,6 +1295,10 @@ runner: planned
 
 - `start` inclusive and `end` exclusive; what a null `start` and a null `end` mean in each mode.
 
+hgl-rust: partial
+
+- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end. Inheritance, computed bounds and real time remain unsupported.
+
 ## CRUN-3
 
 hgraph: done
@@ -1310,6 +1314,7 @@ runner: planned
 
 hgl-rust: partial
 
+- Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
 - Window exits use the microsecond step and exclude deadlines at or beyond
   `forever`. Scheduling those exits remains open.
 
