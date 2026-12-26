@@ -5533,6 +5533,25 @@ fn a_test_annotation_is_judged_beside_another_part() {
     }
 }
 
+/// GEN-3, GEN-16 and TYPE-10: a requirement keeps the growing list between
+/// the two fixed lists and each size on the list it describes.
+#[test]
+fn a_requirement_keeps_nested_list_sizes_in_order() {
+    let checked = module(concat!(
+        "operator text<T>(value: T) -> str\n",
+        "impl const fn text(value: list<list<list<i64, 2>>, 3>) -> str => \"ok\"\n",
+        "const fn frame<T>(x: T) -> str requires text(T) -> str => text(x)\n",
+        "const fn fits(x: list<list<list<i64, 2>>, 3>) -> str => frame(x)\n",
+        "const fn reversed(x: list<list<list<i64, 3>>, 2>) -> str => frame(x)\n",
+    ));
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:6:61 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7r and GEN-13: a call that makes an instance whose callee's
 /// requirement the bound leaves untold reports the bound, as a call of the
 /// callee itself does, and not that the `requires` is unmet.
