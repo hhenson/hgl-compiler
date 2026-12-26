@@ -53,6 +53,26 @@ impl Run {
         Ok(Run { root, sched })
     }
 
+    /// The wall clock for the caller of [`Driver::RealTime`] (CRUN-5). A
+    /// simulation gives no time and reads no clock. As in a cycle, a clock
+    /// panic ends the run and preserves any stop failure (CRUN-6).
+    pub fn wall_clock(&mut self) -> Result<Option<Time>, Failures> {
+        use crate::failure::{Phase, caught};
+        use crate::{NodeDesc, Place};
+
+        const CLOCK: &NodeDesc = &NodeDesc {
+            name: "clock",
+            at: Place {
+                file: "<run>",
+                line: 0,
+            },
+        };
+        caught(|| self.sched.given().wall_clock()).map_err(|said| {
+            let first = Failure::panicked(said, CLOCK, Phase::Run);
+            Failures::new(first, self.end())
+        })
+    }
+
     /// What follows: see [`Sched::next`]. An ended run stays ended (CRUN-6).
     pub fn next(&mut self, driver: Driver) -> Next {
         if self.root.ended() {

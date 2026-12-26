@@ -1294,6 +1294,10 @@ hgraph: done
 - The application and integration hosts use the real-time clock to wait for scheduled
   work and run due cycles.
 
+hgl-rust: partial
+
+- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. It uses the run's wall clock and `Driver::RealTime` to catch up one cycle a turn (#3578). No emitted real-time host yet.
+
 ## CRUN-6
 
 runner: planned
@@ -2048,6 +2052,10 @@ hgraph: partial
 - The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
+
+hgl-rust: partial
+
+- By hand, `hgl_io::Loop` admits a bounded batch of completions to a root source in the next cycle, at the scheduled time when a wake is due (#3578). No channels or connector yet.
 
 ## CSVC-2
 

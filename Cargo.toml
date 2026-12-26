@@ -5,7 +5,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "runtime/rust", "runtime/rust/alloc_count", "runtime/rust/net", "runtime/rust/test_host"]
+members = ["crates/*", "runtime/rust", "runtime/rust/alloc_count", "runtime/rust/io", "runtime/rust/net", "runtime/rust/test_host"]
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]
@@ -21,6 +21,10 @@ repository = "https://github.com/hhenson/hgl-compiler"
 # `name.workspace = true`.
 [workspace.dependencies]
 blake3 = "1"
+io-uring = "0.7.17"
+libc = "0.2"
+mio = { version = "1.2", default-features = false, features = ["net", "os-poll"] }
+socket2 = "0.6"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "visit"] }
