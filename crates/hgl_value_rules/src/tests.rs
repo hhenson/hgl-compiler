@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The texts, and what `write` writes.
+mod text;
+
 /// The cases shared with `runtime/hgraph/tests/scalar_tests.cpp`. The file
 /// says what a row is. `include_str!` puts its text in the test program,
 /// which then runs with no checkout.

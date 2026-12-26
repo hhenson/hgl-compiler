@@ -32,6 +32,9 @@ pub struct Instance {
     /// and has not had that cycle.
     begins: bool,
     ended: bool,
+    /// The nodes that a test woke with [`Instance::wake`], and that did not run since.
+    #[cfg(test)]
+    by_hand: Vec<u32>,
 }
 
 impl Instance {
@@ -54,8 +57,6 @@ impl Instance {
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
         assert!(now > NEVER, "a graph starts at a time above 0");
         assert!(now < FOREVER, "a graph starts before `forever`");
-        #[cfg(test)]
-        crate::trial::wakes_by_hand(false);
         let timed = sched.starts(plan);
         timed.map_err(|first| Failures::new(first, Ok(())))?;
         let made = graph::make(plan, |inits| {
@@ -82,6 +83,8 @@ impl Instance {
             now,
             begins,
             ended: false,
+            #[cfg(test)]
+            by_hand: Vec::new(),
         })
     }
 
@@ -96,9 +99,9 @@ impl Instance {
     /// stays out, and none of an instance that ended runs again. Panics if it
     /// is a node of another wiring.
     pub fn wake(&mut self, node: NodeId) {
-        #[cfg(test)]
-        crate::trial::wakes_by_hand(true);
         if let Some(seq) = self.plan.seq(node) {
+            #[cfg(test)]
+            self.by_hand.push(seq);
             self.add_due(seq);
         }
     }
@@ -150,7 +153,13 @@ impl Instance {
         self.begins = false;
         let (hints, given) = sched.shared();
         let mut cx = Cx::new(now, self.id, hints, true).of(&self.plan, given);
-        match graph::walk(&self.plan, &mut self.frame.write(), &mut cx) {
+        #[cfg(test)]
+        std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
+        let walked = graph::walk(&self.plan, &mut self.frame.write(), &mut cx);
+        // Those that the walk did not reach wait for the next one.
+        #[cfg(test)]
+        std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
+        match walked {
             Ok(Walked::Done | Walked::Waits) => Ok(()),
             Err(failure) => Err(*failure),
         }

@@ -47,7 +47,7 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
 ```
 | Crate | Holds | State |
 | --- | --- | --- |
-| `hgl_value_rules` (#2941) | Functions for `i64` and `f64` arithmetic first: generated code and the constant evaluator call the same ones; the table of candidates called by name comes later; one libm, no `mul_add` | [D 9] |
+| `hgl_value_rules` (#2941) | Functions for `i64` and `f64` arithmetic first: generated code and the constant evaluator call the same ones; the table of candidates called by name comes later; one libm, no `mul_add`. The text of the scalars and `write` (V2) | [D 9] |
 | engine, `runtime/rust` | Unsafe core, plan, assembler, walk, Sched, tables, windows, hosts, resolvers, service books, record tap | [D 8]; shape [S] |
 | engine I/O | Loop, proactor, `Connector`, `Io`, link and queue. A simulation links none of it | [P] |
 | natives | Value natives in `hgl_value_rules`; a library's own in `native/rust/<module>.rs` beside a generated `<module>.decl.rs`; natives with `unsafe` of their own are a crate without the `forbid` | [S] |
@@ -122,7 +122,7 @@ pub struct Wakes { pending: Time, hint: Time /* or a mark: delivered now */, ear
 pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
 pub struct Scheduler { wakes: Wakes, pending: Option<Box<Pending>>, drops: Drops }  // of one with a `scheduler`, 40 B; Pending: made by the first ask
 pub enum Timer<'n> { Wakes(&'n mut Wakes), Scheduler(&'n mut Scheduler), Alarm(&'n mut Alarm) }
-pub struct Activity { active: u16, switched: u16, input_woke: bool }  // in the struct of a node that switches inputs, 8 B in its frame; Piece::activity gives it
+pub struct Activity { active: u16, switched: u16, input_woke: bool }  // in the struct of a node that switches inputs or asks `is_active`, 8 B in its frame; Piece::activity gives it
 pub enum Flow<'p> { Idle, Ran(&'p [u32] /* the readers of an output that ticked or lost its value */), Fail(Box<Failure>), Waits }  // the engine's own
 pub struct Fault { code: &'static str, at: Place }       // what a body returns; the engine adds the rest
 pub struct Failure { code: &'static str, at: Place, node: &'static NodeDesc, phase: Phase, path: Vec<Step>, panic: Option<String> }  // later: check_at
@@ -176,8 +176,8 @@ link (active, passive, a candidate of a reference), leaves out what it does not 
 place in the frame and no hook, and the running engine knows nothing of it. For each node kept the assembler gives `seq` (rank first by
 TIME-2, then order of wiring [S]; push sources lowest), places the piece's struct after its last input, depth first, so
 that the pieces of one event are neighbours (storage order is apart from `seq`: 36 against 73 ns a warm node), writes
-its `Record` with links and subscriber lists inline, leaves out of every list an input that is passive by declaration,
-and records hooks, `init`s and drops. Links are typed (`Off<T>`); where HGL widens, the assembler writes a widening and
+its `Record` with links and subscriber lists inline, leaves out of every list an input that is passive by declaration
+and that its node never switches, and records hooks, `init`s and drops. Links are typed (`Off<T>`); where HGL widens, the assembler writes a widening and
 checks it by layout id. A nested graph's plan is assembled once per call site; its members share it.
 
 **As built (R1a.2, hgl-compiler#3025).**
@@ -239,8 +239,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   `Flow::Ran`: those that ticked or lost their value. A write marks nothing itself. Why the borrows hold: storage
   order is topological, so all a piece reads lies below it; a member reads the graphs around through a link that says how many hosts
   up, and the host's own struct lies above all that it reads.
-- Activity is the reader's. Passive by declaration: in no list, costs nothing (17 ns a quote with 0 or 100 passive
-  readers). Passivated at run time [S]: the reader's record filters (as built, 2d). Later, at the latest
+- Activity is the reader's. Passive by declaration and never switched: in no list, costs nothing (17 ns a quote with 0 or 100
+  passive readers). One that may be switched is in the list from the start, also before it is activated. Passivated at run time [S]: the reader's record filters (as built, 2d). Later, at the latest
   with 4d, whose ended parts need it: a list the reader leaves and rejoins (0 to 0.6 ns a passive reader a tick against
   5 to 7; it wins once a reader stays passive for two ticks). The list lies in the frame: a plan is shared by all members.
 - Due set: the header's word (more words above 64 pieces); a host holds one bit a member. A mark from outside walks
@@ -346,8 +346,11 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - **The reader filters.** `Piece::SWITCHED` says which inputs a node may switch, a bit each as in `PASSIVE`. Its struct holds an
   `Activity`, which `Piece::activity` gives. Before the body the record's call asks whether an active input ticked or lost its value
   (TIME-3, END-4), or the timer is due. If not, the body does not run, and nothing changes: a pending wake keeps its hint. The answer
-  comes from the views of the body. A node that switches none has no such test, and its frame and its record are as before.
-- An input in both sets starts passive and is in the lists of readers, or `activate` could wake nothing. It asks for no cycle at the
+  comes from the views of the body. The test is there for each
+  node that has an `Activity`, also one that only asks `is_active`. A node without one has no test, and its frame and its record are as
+  before.
+- An input in both sets starts passive and is in the lists of readers, or `activate` could wake nothing. So each of its ticks
+  costs a visit from the start on. It asks for no cycle at the
   start: a `ref` parameter given an ordinary connection does so only where it is active by declaration (TIME-10), since `start`
   cannot switch it (TIME-5).
 - The activity is set as the node is made, so a member whose key comes back begins as declared. In `stop` no input is active.

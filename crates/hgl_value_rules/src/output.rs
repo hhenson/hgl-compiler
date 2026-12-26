@@ -1,0 +1,38 @@
+//! `write`: text on one of the process's two output streams (core's OUT-1 and
+//! OUT-2).
+
+use std::io::Write;
+
+/// The stream that `write` writes to: core's enum `Stream`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    /// `.out`, standard output.
+    Out,
+    /// `.err`, standard error.
+    Err,
+}
+
+/// Writes the characters of `text` to `stream` as they are, with no line end
+/// of its own (OUT-1). With `flush` they are seen before it returns; without
+/// it the stream decides when (OUT-2): Rust's standard output holds what
+/// follows the last line end, and its standard error holds nothing.
+///
+/// `write` gives no result in the language and OUT-1 names no failure, so a
+/// stream that takes no more, such as a closed pipe, is no failure here.
+pub fn write(text: &str, stream: Stream, flush: bool) {
+    match stream {
+        Stream::Out => put(&mut std::io::stdout().lock(), text, flush),
+        Stream::Err => put(&mut std::io::stderr().lock(), text, flush),
+    }
+}
+
+/// [`write`] to any stream: a test gives one it can read.
+pub(crate) fn put(to: &mut impl Write, text: &str, flush: bool) {
+    // As above: nothing is there to be told of a failure.
+    let _ = to.write_all(text.as_bytes());
+    if flush {
+        // Also where that failed: the stream may hold a part of this text,
+        // and what was written to it before.
+        let _ = to.flush();
+    }
+}

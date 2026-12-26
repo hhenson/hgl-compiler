@@ -78,9 +78,8 @@ parser = "cargo"
 # --- The hgl-rust target's tests that build with Cargo ---
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
 # They start Cargo themselves, one at a time by RUST_TEST_THREADS, each with the step's
-# CARGO_BUILD_JOBS. CARGO_BUILD_BUILD_DIR is unset: the workspaces they build have crates of
-# the same names, and would take each other's from the one directory that it names. `paths`
-# has every crate of the workspace that hgl_rust_driver is built from or carries.
+# CARGO_BUILD_JOBS. `paths` has every crate of the workspace that hgl_rust_driver is built
+# from or carries.
 [[step]]
 name = "hgl-rust-cargo"
 paths = [
@@ -91,7 +90,7 @@ paths = [
     "crates/hgl_value_rules/**",
 ]
 env = { RUST_TEST_THREADS = "1" }
-run = "env -u CARGO_BUILD_BUILD_DIR cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
+run = "cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true
 memory_per_job_mib = 512

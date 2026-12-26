@@ -133,6 +133,11 @@ const ACTIVITY: &[Case] = &[
         |w| waited(w, |w, _| activity::references(w), ""),
         None,
     ),
+    (
+        "late_reference",
+        |w| waited(w, |w, _| activity::late_reference(w), ""),
+        None,
+    ),
     ("lists", |w| waited(w, |w, _| activity::lists(w), ""), None),
 ];
 
@@ -854,7 +859,7 @@ fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 89);
+    assert_eq!(ran, 90);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"
