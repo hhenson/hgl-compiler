@@ -7,11 +7,12 @@
 parser: done
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them), exports and declarations after statements reject.
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
 
 analyser: done
 
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
+- In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
 

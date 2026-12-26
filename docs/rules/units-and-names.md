@@ -186,14 +186,14 @@ parser: done
 
 - `application_decl`: a file is headed `module name` or `application name`
 - `run_statement`: `run` or `eval` where an item starts, with an eval's configuration and call
-- `store_statement`: `inject ...`, or a name and a call's arguments and no more, where an item starts
+- `store_statement` reads `inject ...` or a name with a call suffix, including configuration. The parser keeps statements such as `let` and `if` in an application for the analyser to reject.
 
 analyser: done
 
 - An application is a unit of its own, holding what a module holds
 - It exports nothing (`application.export`), no `use` names one (`application.import`), and it has one run statement (`application.run_count`), which follows its declarations and stands in no module (`run.position`)
 - Between its declarations and its run statement it injects `run_config`, giving its run's configuration defaults, and sets the run's store: `inject global_state`, and then calls of core's `put` on it, read together as the statements of one block are; a value given to `put` may read `run_config` (RUN-6)
-- Any other capability or call there, one of these after the run statement or before a declaration, and either in a module, is `application.statement`
+- `application.statement` covers other capabilities and statements, including configured calls, `let` and `if`. It also covers store statements before a declaration, after the run or in a module.
 - Those statements, the defaults among them, and the arguments of the run statement's call are value code: a call of a node, a graph or a source there is `call.role`, the code proposed, an operator selects among all its candidates and a temporal one selected is `call.role` too (GEN-5), and nothing is lifted; the call of the entry is composition (RUN-1)
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
 - Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`).
