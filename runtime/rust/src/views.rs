@@ -40,6 +40,11 @@ impl<T> Stamped<T> {
         self.stamp
     }
 
+    /// Replaces a reference stamp and returns the previous one (END-6).
+    pub(crate) fn replace_stamp(&mut self, stamp: Time) -> Time {
+        std::mem::replace(&mut self.stamp, stamp)
+    }
+
     /// What lies there, valid or not. Only the engine sees it.
     pub(crate) fn inside(&self) -> &T {
         &self.value
@@ -216,6 +221,9 @@ pub struct Out<'c, T> {
     place: &'c mut Stamped<T>,
     now: Time,
     entry: Time,
+    /// END-6. For a reference the resolver stamps its designation, while
+    /// `entry` tracks the request that wakes the resolver.
+    pub(crate) last: Time,
     changed: bool,
     /// Whether this evaluation has begun editing a dictionary.
     pub(crate) begun: bool,
@@ -233,6 +241,7 @@ impl<'c, T> Out<'c, T> {
             place,
             now,
             entry,
+            last: entry,
             changed: false,
             begun: false,
             named: None,
@@ -306,6 +315,6 @@ impl<'c, T> Out<'c, T> {
     /// When it was last published before this evaluation, or `None` where it
     /// was not valid then (END-6).
     pub fn last_modified(&self) -> Option<Time> {
-        (self.entry > NEVER).then_some(self.entry)
+        (self.last > NEVER).then_some(self.last)
     }
 }

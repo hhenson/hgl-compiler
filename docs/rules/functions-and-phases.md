@@ -136,6 +136,7 @@ analyser: partial
 
 lowering: partial
 
+- A written handler leaves after a publishing return. A bare return leaves without publishing (#3296).
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
 - Left: a `return` with a value where a graph gives none is reported (`WIRE_RETURN`).
 
@@ -288,6 +289,12 @@ analyser: done
 - A call's callee is read as any expression is, so an anonymous function chosen by an `if` or taken from a list reads the node's inputs where it is written (TIME-1)
 - An endpoint operation in one is judged where the function is written, in a hook, an initialiser, a source, a value function, a graph or a test (TIME-9). `scheduled()` in one is always `scheduled.outside_node` (FN-9); the guards of TIME-4 and the phases of TIME-5 hold in it as around it
 
+lowering: partial
+
+- Choice lowering counts an anonymous function's captures as reads of the
+  enclosing locals, including bindings from a preceding switch (UNIT-12, CTRL-6, #3444).
+- Left: value code keeps the typed tree for the targets to write.
+
 ## FN-15
 
 parser: done
@@ -337,6 +344,7 @@ analyser: partial
 - A mark on a value function, a value candidate, a graph, an operator, or a native implementation part that is a graph (`{}`) is `ref.position`; a node, a temporal candidate that is one, and a native temporal declaration with no body take it
 - A mark on a `signal` parameter, `ref tick: signal` or one that may be left out, of any of them is `ref.position` too (with TYPE-12: "a signal has no payload to designate")
 - A mark on a window parameter or a window result, one that may be left out among them, is `ref.position` too: "Nor does `ref` stand on a window"; a window inside what is marked, a struct's field, is not
+- When a generic type or a pack member supplies that signal or window, the outer call that supplies it gets `ref.position` (GEN-7p, GEN-17, #3193).
 - An assignment to a part of `out` of a `ref` result in a `when`, `out.bid = x`, `out[0] = x`, at any depth and compound, is `binding.immutable`: "A `ref` result designates one endpoint whole"; the place is named and not read, so no `ref.read` is reported beside it
 - In a hook a `ref` parameter, a child of one and `out` of a `ref` result are endpoints: the endpoint operations take them, and a read of the value or the `delta_value` of any of them is `ref.read`, and so is the `removed_value` of a window that is a child of one; an atomic projection, an iteration, a comparison and a call that reads one among them
 - A `return` to a `ref` result, and `out =` of one, names a temporal input of the node, `ref` or not, or a child of one: it is read as the designation it is (`EndpointOf`, `ChildEndpointOf`), of the result's type (EXPR-5), reads no payload and needs no admission; a value there is `type.mismatch`, and so is a source's `yield` to a `ref` result: a source has no temporal input to name (TIME-7: "A `ref` result takes no value")
@@ -348,6 +356,8 @@ lowering: partial
 - Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a structural child, or through another keyed split. This includes a node that returns the child by reference (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
 - Computes the same for the inputs of a `capture`, the graph parameters that need both routes, and those a graph may return with their designation through any return, other than through a selection over a connection (`capture_references`, `graph_routes`, #2105).
+- Uses the same expanded passes for reference forwarding, wire demand and returned inputs. Each pass has distinct locals and writes to outer variables. An empty pass sequence contributes no writes or returns to a temporal `if` or `switch` (CTRL-5, CTRL-14, CTRL-15, EXPR-3, EXPR-7, #3465).
+- Matches an instance to its expansion by constant identity for float literals, including NaNs and signed zeros (GEN-13, UNIT-13, #3465).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -486,7 +496,7 @@ analyser: partial
 
 lowering: partial
 
-- A fitted pack supplies separate ports, in argument order, to the passes of a loop with a temporal return (`hgl_lower::each`).
+- A fitted pack supplies separate ports, in argument order, to the passes of a loop with a temporal return (`hgl_lower::each`). Demand for a returned item reaches its fitted input slot for both references and projections (FN-16, EXPR-7, #3465).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -511,12 +521,12 @@ analyser: partial
 
 lowering: partial
 
-- Gives an instance's `expect` lines with its arguments in place, and the inputs a node's lines read (`hgl_lower::instances`, `nodes::guard_inputs`).
+- Gives an instance's `expect` lines with its arguments in place, and stores each node check with its inputs, empty for a start check (`hgl_lower::nodes::Check`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
-- hgraph writes each line as a guard, in the order written, whose false condition raises its code with the message `expect` and the condition as written, at the line: a value function's before its body, at each call and so at each evaluation of its lifted call; one that gives `result<U, error>` returns the error as its `err(...)`; a graph's at the top of `compose`, where it is built, a graph with a line counting as fallible composition, so one in a temporal branch is built where the branch is selected (CTRL-2); a source's, and a node's that reads no input, in `start` after the state and caches are initialised and before the hook's own statements; a node's that reads an input in `eval` before the first `when`, after active-`ref` startup callback filtering (TIME-3, TIME-10, #2050), which a start-cycle initial designation passes through the designation prologue and failure-watched wake guards too (#2098), where each input it reads is valid, and one with children is `all_valid` where it is a struct, a tuple, a fixed list or a window, and holds no such child, however deep, that is valid and not all valid (`hglrt/admitted.h`, `fn_admitted`, core's LIFT-11). The line then reads each input's value whole, as a lifted argument is passed (FN-12), an input given through a reader (a `result`, or a nullable for a required parameter) converted once by it (ERR-12, ERR-15): a key the dictionary does not hold fails with `value.missing_key`, and a position of an unsized list that holds no value does not hold the line back but is read as TIME-1's table has it: NaN for an `f64`, null for a `T?`, and for any other element type the whole read fails with `value.unset_read`. A condition's grouping is kept in the message (EXPR-1), its block's bindings follow the copy rule (EXPR-3), and a contextual failure in a result function's condition is its `err` (ERR-5). Such a line subscribes to nothing, and node-wide validity counts it by the inputs it reads, the inputs a function it calls captures among them (TIME-4, FN-17, `hgl_lower::nodes::guard_inputs`, `guarded_inputs`). A condition's calls are finished as a body's are, callback captures given as arguments, and asked for instances (`values.rs`, `monomorphise`). An instance of a generic declaration, and one written by instance for a function or pack parameter, writes its lines with its arguments in place, in a value function, a node, a graph and a source (GEN-2, FN-17, FN-8, #1871) (`emit/expectations.rs`, tested in `tests/emit/expectations.rs` and on the SDK in `hgl_cli`'s `hgraph/expect_guards.rs`).
+- hgraph writes each line as a guard, in the order written, whose false condition raises its code with the message `expect` and the condition as written, at the line: a value function's before its body, at each call and so at each evaluation of its lifted call; one that gives `result<U, error>` returns the error as its `err(...)`; a graph's at the top of `compose`, where it is built, a graph with a line counting as fallible composition, so one in a temporal branch is built where the branch is selected (CTRL-2); a source's, and a node's that reads no input, in `start` after the state and caches are initialised and before the hook's own statements; a node's that reads an input in `eval` before the first `when`, after active-`ref` startup callback filtering (TIME-3, TIME-10, #2050), which a start-cycle initial designation passes through the designation prologue and failure-watched wake guards too (#2098), where each input it reads is valid, and one with children is `all_valid` where it is a struct, a tuple, a fixed list or a window, and holds no such child, however deep, that is valid and not all valid (`hglrt/admitted.h`, `fn_admitted`, core's LIFT-11). The line then reads each input's value whole, as a lifted argument is passed (FN-12), an input given through a reader (a `result`, or a nullable for a required parameter) converted once by it (ERR-12, ERR-15): a key the dictionary does not hold fails with `value.missing_key`, and a position of an unsized list that holds no value does not hold the line back but is read as TIME-1's table has it: NaN for an `f64`, null for a `T?`, and for any other element type the whole read fails with `value.unset_read`. A condition's grouping is kept in the message (EXPR-1), its block's bindings follow the copy rule (EXPR-3), and a contextual failure in a result function's condition is its `err` (ERR-5). Such a line subscribes to nothing, and node-wide validity counts it by the inputs it reads, the inputs a function it calls captures among them (TIME-4, FN-17, `hgl_lower::nodes::Input::required`). A condition's calls are finished as a body's are, callback captures given as arguments, and asked for instances (`values.rs`, `monomorphise`). An instance of a generic declaration, and one written by instance for a function or pack parameter, writes its lines with its arguments in place, in a value function, a node, a graph and a source (GEN-2, FN-17, FN-8, #1871) (`emit/expectations.rs`, tested in `tests/emit/expectations.rs` and on the SDK in `hgl_cli`'s `hgraph/expect_guards.rs`).
 - A condition may call a native value function of the program's own that has a provider (NATIVE-7, tested on the SDK in `hgl_cli`'s `hgraph/providers.rs`).
 - Left: an instance whose line does not read in it is declined (`EXPECT_INSTANCE`), so no line is left unchecked; the analyser reports why. A condition that calls a native with no provider runs nowhere (NATIVE-7, #519).
 

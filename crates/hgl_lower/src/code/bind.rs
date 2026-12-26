@@ -1,0 +1,122 @@
+//! EXPR-3, FN-13. Decide how to bind a value after copy analysis.
+//! Typed code that has yet to move to lowering uses the same decision.
+
+use crate::calls::{changes, may_fail};
+use crate::copies::Copies;
+use hgl_analyser::hir::{Expr, ExprKind, LocalId};
+use hgl_analyser::{DeclarationKind, NamedKind, Program, Scalar, Type};
+
+/// How a let keeps its value (EXPR-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bind {
+    /// Keep a value, including a snapshot of a place that may change.
+    Own,
+    /// Name an existing value that stays unchanged.
+    Refer,
+}
+
+/// Facts about local reads needed to bind a let. Reader variants can
+/// introduce checked reads of otherwise ordinary inputs (ERR-15).
+pub trait Reads {
+    /// TIME-1. An input read gives a new value.
+    fn input(&self, local: LocalId) -> bool;
+
+    /// TIME-7, ERR-15. Read of out or a converted input.
+    fn checked(&self, local: LocalId) -> bool;
+
+    /// EXPR-2. Include contextual reads when ordering fallible operations.
+    fn may_fail_here(&self, value: &Expr) -> bool {
+        if may_fail(value) {
+            return true;
+        }
+        let mut checked = false;
+        value.walk(&mut |part| {
+            checked |= part.local_read().is_some_and(|local| self.checked(local));
+        });
+        checked
+    }
+
+    /// EXPR-7. An ordered read yields its own value.
+    fn held_read(&self, base: &Expr, index: &Expr) -> bool {
+        changes(base) || changes(index) || (self.may_fail_here(base) && self.may_fail_here(index))
+    }
+
+    /// Whether this names an existing value or a part of one (FN-13).
+    fn refers(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => !self.input(*local),
+            ExprKind::Constant { .. } => true,
+            ExprKind::Index { base, index } => {
+                crate::wire::property(value).is_none()
+                    && !self.held_read(base, index)
+                    && self.refers(base)
+            }
+            ExprKind::Field { base, member } => {
+                field_refers(&base.ty, *member) && self.refers(base)
+            }
+            _ => false,
+        }
+    }
+
+    /// EXPR-3, TYPE-8, TYPE-14. Boxing into any or any? makes a temporary.
+    fn bind(
+        &self,
+        program: &Program,
+        copies: &Copies,
+        local: LocalId,
+        ty: &Type,
+        value: &Expr,
+    ) -> Bind {
+        let boxed = ty != &value.ty
+            && (matches!(ty, Type::Scalar(Scalar::Any))
+                || matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any)));
+        if by_value(program, ty) || copies.copied(local) || boxed || !self.refers(value) {
+            Bind::Own
+        } else {
+            Bind::Refer
+        }
+    }
+}
+
+/// Small values kept by value under the copy rule (FN-13, #151).
+pub fn by_value(program: &Program, ty: &Type) -> bool {
+    match ty {
+        Type::Scalar(scalar) => !matches!(
+            scalar,
+            Scalar::Str | Scalar::Bytes | Scalar::ZonedDatetime | Scalar::Any
+        ),
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => match program.modules[*module].declarations[*declaration].kind {
+            DeclarationKind::Enum => true,
+            DeclarationKind::Struct => crate::copies::by_value(program, *module, *declaration),
+            _ => false,
+        },
+        Type::Nullable(inner) => by_value(program, inner),
+        _ => false,
+    }
+}
+
+// TYPE-16. A computed delta property cannot be borrowed.
+fn field_refers(base: &Type, member: usize) -> bool {
+    match base {
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => true,
+        Type::Delta(of) => match &**of {
+            Type::List { .. } => member == 2,
+            Type::Tuple(_) => member == 0,
+            Type::Set(_) | Type::Dict { .. } | Type::Nullable(_) => true,
+            Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => true,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}

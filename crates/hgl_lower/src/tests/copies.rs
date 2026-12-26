@@ -172,6 +172,30 @@ const fn use_grow() {
     }
 }
 
+/// Compiler #3437, EXPR-3, CTRL-10: a write in a block's final expression
+/// forces a copy of the list read by a `let` in that block.
+#[test]
+fn a_let_copies_a_place_changed_by_its_blocks_final_expression() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn before(flag: bool) -> i64 {
+    var xs = [1]
+    let answer = {
+        let view = xs
+        if flag {
+            xs[0] = 9
+            view[0]
+        } else { view[0] }
+    }
+    return answer
+}
+"#,
+    )]);
+    let body = body(&program, "m", "before");
+    assert!(Copies::of(&program, body).copied(local(body, "view")));
+}
+
 /// Compiler #151, EXPR-3: mutation after a block does not force a copy
 /// of a `let` whose scope ended with that block.
 #[test]
@@ -214,4 +238,187 @@ const fn read_then_grow() -> i64 {
         panic!("expected a block with a final read");
     };
     assert_eq!(copies.places(&program, &body.locals, read), [rows]);
+}
+
+/// Compiler #151, EXPR-17, CTRL-17: both loop forms see the sequence
+/// before the first pass, even through a block's chain of aliases.
+#[test]
+fn loops_resolve_block_aliases_before_checking_for_writes() {
+    for (write, copied) in [("", false), ("xs[1] = 9", true)] {
+        let source = r#"module m
+const fn statement() -> list<i64> {
+    var xs = [1, 2]
+    var seen: list<i64> = []
+    for item in ({
+        let a = xs
+        let b = a
+        b
+    }) {
+        WRITE
+        append(seen, item)
+    }
+    return seen
+}
+const fn expression() -> list<i64> {
+    var xs = [1, 2]
+    return [for item in ({
+        let a = xs
+        let b = a
+        b
+    }): {
+        WRITE
+        item
+    }]
+}
+"#
+        .replace("WRITE", write);
+        let program = program(&[("m.hgl", &source)]);
+        let statement = body(&program, "m", "statement");
+        let [_, _, Stmt::For { sequence, .. }, _] = statement.statements.as_slice() else {
+            panic!("expected a statement loop");
+        };
+        let expression = body(&program, "m", "expression");
+        let ExprKind::ListComprehension { sequence: over, .. } = &returned(expression).kind else {
+            panic!("expected a comprehension");
+        };
+        for (form, body, sequence) in [
+            ("statement", statement, sequence),
+            ("comprehension", expression, over.as_ref()),
+        ] {
+            let copies = Copies::of(&program, body);
+            assert_eq!(
+                copies.places(&program, &body.locals, sequence),
+                [local(body, "xs")],
+                "{form} {write}"
+            );
+            assert_eq!(copies.copied(local(body, "item")), copied, "{form} {write}");
+        }
+    }
+}
+
+fn assert_saved_copy(source: &str, names: &[&str], copied: bool, context: &str) {
+    let program = program(&[("m.hgl", source)]);
+    for name in names {
+        let body = body(&program, "m", name);
+        let copies = Copies::of(&program, body);
+        assert_eq!(
+            copies.copied(local(body, "saved")),
+            copied,
+            "{name} {context}"
+        );
+    }
+}
+
+/// Compiler #151, UNIT-12, CTRL-6: an arm's binding lives as long as
+/// one made directly in the surrounding block.
+#[test]
+fn a_switch_binding_sees_writes_after_the_switch() {
+    for (write, copied) in [("", false), ("rows[0][0] = 9", true)] {
+        let source = r#"module m
+const fn direct() -> i64 {
+    var rows = [[1]]
+    let saved = rows[0]
+    WRITE
+    return saved[0] + saved[0]
+}
+const fn selected(key: i64) -> i64 {
+    var rows = [[1]]
+    switch key {
+        case 0: return 0
+        default: let saved = rows[0]
+    }
+    WRITE
+    return saved[0] + saved[0]
+}
+const fn nested(key: i64) -> i64 {
+    var rows = [[1]]
+    let answer = {
+        switch key {
+            case 1: switch key {
+                case 1: let saved = rows[0]
+                default: return 0
+            }
+            default: rows[0][0] = 8
+                return 0
+        }
+        WRITE
+        saved[0]
+    }
+    rows[0][0] = 7
+    return answer
+}
+"#
+        .replace("WRITE", write);
+        // The nested case skips the sibling arm and ends at the block.
+        assert_saved_copy(&source, &["direct", "selected", "nested"], copied, write);
+    }
+}
+
+/// Compiler #151, CTRL-5, CTRL-6: only a write before the return can
+/// change the list while the returning arm's binding is in scope.
+#[test]
+fn a_returning_switch_arm_ignores_writes_after_the_switch() {
+    for (inside, after, copied) in [("", "xs[0] = n", false), ("xs[0] = 9", "", true)] {
+        let returning =
+            format!("let saved = xs\n            {inside}\n            return saved[0] + saved[0]");
+        let source = format!(
+            r#"module m
+const fn by_case(key: i64, var xs: list<i64>) -> i64 {{
+    switch key {{
+        case 0: {returning}
+        default: let n = 9
+    }}
+    {after}
+    return xs[0]
+}}
+const fn by_default(key: i64, var xs: list<i64>) -> i64 {{
+    switch key {{
+        case 0: let n = 9
+        default: {returning}
+    }}
+    {after}
+    return xs[0]
+}}
+"#
+        );
+        assert_saved_copy(&source, &["by_case", "by_default"], copied, inside);
+    }
+}
+
+/// Compiler #151, CTRL-5, CTRL-6, CTRL-10: a missing case fails with
+/// `switch.unmatched`. Only a matching case can reach the later write.
+#[test]
+fn a_partial_switch_continues_only_through_a_matching_arm() {
+    let returning = "return saved[0] + saved[0]";
+    let both_return = "if saved[0] == 0 { return 0 } else { return 1 }";
+    let one_returns = "if saved[0] == 0 { return 0 }";
+    for (before, matched, after, copied) in [
+        ("", returning, "xs[0] = n", false),
+        ("xs[0] = 9", returning, "", true),
+        ("", "n = saved[0]", "xs[0] = n", true),
+        ("", both_return, "xs[0] = n", false),
+        ("", one_returns, "xs[0] = n", true),
+    ] {
+        let source = format!(
+            r#"module m
+const fn read(key: i64, flag: bool, var xs: list<i64>) -> i64 {{
+    var n = 0
+    switch key {{
+        case 0: let saved = xs
+            {before}
+            switch flag {{ case true: {matched} }}
+        default: n = 9
+    }}
+    {after}
+    return xs[0]
+}}
+"#
+        );
+        assert_saved_copy(
+            &source,
+            &["read"],
+            copied,
+            &format!("{before} {matched} {after}"),
+        );
+    }
 }

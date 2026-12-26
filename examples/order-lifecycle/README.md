@@ -253,12 +253,15 @@ test the_text_follows_the_status {
 
 A bare `return` in a graph that declares a result ends its path without
 publishing while that branch is selected ([CTRL-14][control],
-[FN-7][functions]). `closing_note` stays silent until the order closes:
+[FN-7][functions]). In `closing_note`, the two silent cases share a line.
+The next label ends the previous arm ([CTRL-6][control]).
 
 ```hgl
 export fn closing_note(status: Status, filled: i64) -> str {
-    if !is_closed(status) { return }
-    return describe(status, filled)
+    switch status {
+        case .open: return case .part_filled: return
+        default: return describe(status, filled)
+    }
 }
 ```
 

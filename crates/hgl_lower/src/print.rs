@@ -26,6 +26,7 @@
 //! * [`graphs`] writes the body of each graph under `=== graphs`: its
 //!   parameters, what it gives, and each of its statements (#1657). An
 //!   anonymous function's graph follows the call that is made of it.
+//! * [`nodes`] follows the graphs with written nodes and their variants.
 //! * A run's plan is a `run` line (its place, `sequenced`, its mode),
 //!   then its bounds, each input it gives as `in#i`, its call as a run,
 //!   and what it records.
@@ -66,7 +67,13 @@ use crate::wire::{
     Operand, Parent, Parts, Position, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
 };
 
+mod nodes;
 mod services;
+mod tests;
+
+#[cfg(test)]
+pub(crate) use nodes::node_headers;
+pub use nodes::nodes;
 
 /// The spaces each level of a child graph adds.
 const INDENT: usize = 2;
@@ -168,6 +175,7 @@ pub fn lowered(lowered: &Lowered) -> String {
         let printer = Printer::new(program)
             .with_instances(instances)
             .with_locals(locals);
+        printer.test_statements(&mut out, &lowered.runs, module, test);
         for (_, plan) in plans {
             out.push_str(&printer.plan(plan));
         }

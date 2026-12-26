@@ -71,13 +71,17 @@ impl Builder<'_, '_> {
             unrolled: true,
             ..*self.site
         };
-        let (mut pass, bound) = statement::run(&site, &leading, true);
+        let (mut pass, bound) = statement::run_with_tail(&site, &leading, Some(entry), true);
         let site = Site {
             bound: &bound,
             ..site
         };
         let mut last = Builder::new(&site);
-        let from = last.taken(entry, element);
+        let from = if statement::result_after_case_refusal(&mut pass) {
+            last.silent(entry.at, element)
+        } else {
+            last.taken(entry, element)
+        };
         pass.push(Statement {
             at: entry.at,
             steps: last.steps,

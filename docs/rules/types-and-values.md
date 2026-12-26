@@ -7,7 +7,8 @@
 analyser: partial
 
 - Scalar type identities
-- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
+- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
+- A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 
@@ -28,6 +29,13 @@ hgraph: partial
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
+
+hgl-rust: partial
+
+- Value rules use distinct Unicode text and unsigned octet sequences. Shared
+  cases check their length and order.
+- The Rust engine distinguishes `bool`, `i64`, `f64` and UTF-8 `str`. Its key metadata excludes `f64` even through nested parts.
+- Engine storage and key operations for `bytes`, dynamic key checks and in-place append for both text and bytes remain open.
 
 ## TYPE-2
 
@@ -52,6 +60,10 @@ hgraph: partial
   whole-minute offsets as `±HH:MM` (#2563).
 - Left: Unsupported
   literal forms and types are reported.
+
+hgl-rust: partial
+
+- The Rust engine checks date, time, datetime, civil datetime and duration layouts against their scalar domains. Zoned values remain open.
 
 ## TYPE-3
 
@@ -88,6 +100,10 @@ hgraph: partial
   Value parameters outside the supported constant kinds are not emitted, nor is a
   second pack of a struct, or one that fields name other than as a tuple's position (GEN-10).
 
+hgl-rust: partial
+
+- The Rust engine identifies concrete struct layouts by qualified declaration, version and ordered fields. Emission of generic instances and inheritance remain open.
+
 ## TYPE-4
 
 analyser: partial
@@ -115,6 +131,9 @@ hgraph: partial
   and implicit nulls.
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
+- A one-field aggregate receives its written argument or default as a field
+  even when TYPE-9 erases a nested atomic argument to the aggregate's own C++
+  type (TYPE-3, TYPE-4, TYPE-8, #3293).
 - Recursive omission is diagnosed in source as `default.cycle` (UNIT-8).
 - A constructor given a connection in a graph is a structural port of its fields,
   at any depth, and makes no node (`hglrt::made`, #1225). A field is the
@@ -426,11 +445,14 @@ analyser: partial
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
+- An omission-optional window parameter or field selects the list candidate
+  of `len` in composition (TYPE-14, FN-12, GEN-5, #3257).
 - Left: A size computed by a call can stay unevaluated (#240). A live connection size of the agreed kind is still no constant, and is accepted.
 
 lowering: partial
 
 - A lifted call reads a window input through its ordinary view, the `list<V>` it holds (`hgl_lower::wire::lifting`).
+  An omission-optional window uses the same view.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -438,6 +460,8 @@ hgraph: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A lifted `len` on an optional window input waits for the minimum and
+  gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
   that cycle also removes an old value, and no removed value either (#2040).
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
@@ -467,7 +491,8 @@ hgraph: partial
   Sampling a valid window gives no delta even on a coincident arrival.
   A continuing selection keeps its first ordinary arrival. A join of a
   `publish` and its feedback follow SVC-52 and SVC-53.
-  Endpoint restrictions are under END-9.
+  The target also declines an omission-optional window field of a temporal
+  struct. Endpoint restrictions are under END-9.
 
 ## TYPE-12
 
@@ -485,7 +510,7 @@ analyser: partial
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
-- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. An input of a function type may be one (FN-17, #3113). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
+- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's `var`, `state`, `cache` or typed `let` holds no struct with a window in a field, its own, a parent's or a nested struct's, but inside the argument of a `delta` (`type.not_ordinary`), in an instance whose input is a bare `T` too (#2528)
 - Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
@@ -524,7 +549,7 @@ parser: done
 analyser: partial
 
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
-- A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340)
+- A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
 - `==` or `!=` of a `null` and a value that is never null, `i == null` for an `i64`, is no presence check: the `null` is an argument of `eq_` or `ne_` (`operator.no_candidate`, #2303). So is one beside an `x: T`, judged where it is declared: a generic parameter is no nullable, whatever a call gives it (UNIT-8, GEN-7). What an operator gives in a generic body is judged in each instance (GEN-7 I3). Tests: `nullable_comparisons`
@@ -591,6 +616,11 @@ hgraph: partial
   nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
   positions, optional or not, are declined. Lifting T to `T?` is for a scalar
   and an enum. See TYPE-3 for generic applications that would nest nullability.
+
+hgl-rust: partial
+
+- The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
+- Generated nullable values, temporal widening and collection key checks remain open.
 
 ## TYPE-15
 
@@ -677,6 +707,12 @@ hgraph: done
 - Uses the shared SDK tenor scalar and preserves its two forms and checked counts in
   emitted values.
 
+hgl-rust: partial
+
+- The lexer, analyser and Rust value rules share `Tenor` and its two forms
+  with signed 64-bit counts. The Rust target still needs to emit tenor
+  values and calls.
+
 ## TYPE-18
 
 parser: done
@@ -758,3 +794,9 @@ hgraph: done
 
 - One type of the runtime library in one block or several, compared and hashed by its octets (#2823).
 - A constant, and each `bytes` made while its expression is evaluated, is one block. Tests: `bytes_in_blocks`, `demo.octets`.
+
+hgl-rust: partial
+
+- The flat byte value helper preserves both the octets and their allocation
+  through `contiguous`. The shared cases test both. Segmented byte storage,
+  constants and `is_contiguous` emission still wait.

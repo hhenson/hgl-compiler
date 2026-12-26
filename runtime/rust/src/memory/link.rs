@@ -2,8 +2,7 @@
 //! An `Off` owns a placed value. A `Link` reads a node output through
 //! [`Lower::input`](super::Lower::input), here or in an enclosing graph.
 
-use std::marker::PhantomData;
-use std::mem::offset_of;
+use std::{marker::PhantomData, mem::offset_of};
 
 use super::{LayoutId, Off, Stamped, Stored};
 use crate::dict::Dict;
@@ -19,9 +18,7 @@ crate::stored::registered! {
     [T: Stored, S: Stored] Node<T, S> { Self { out, own } }
 }
 
-/// Where the output of a node lies: a `Stamped<T>` inside its [`Node`].
-///
-/// It is `pub` in a private module, as the sealed trait `Inputs` names it.
+/// A `Stamped<T>` inside a node. The sealed trait `Inputs` names this type.
 pub struct Link<T> {
     /// `None` for an entry, which lies at no place of a frame.
     pub(super) layout: Option<LayoutId>,
@@ -76,16 +73,19 @@ impl<V: Stored> Link<Dict<V>> {
 impl<T: Stored, S: Stored> Off<Node<T, S>> {
     /// Where the node's output lies, for its readers.
     pub(crate) fn link(self) -> Link<T> {
-        // Inside the node, whose end was checked to be within 4 GiB.
         let at = self.at + offset_of!(Node<T, S>, out) as u32;
         Link::new(Some(self.layout), at, 0, None)
     }
 }
 
-impl<T: Stored, U: Stored, S: Stored> Off<Node<T, Node<U, S>>> {
-    /// The same for the second output of a node that has two (`crate::refs`).
-    pub(crate) fn second(self) -> Link<U> {
-        let at = self.at + offset_of!(Node<T, Node<U, S>>, own.out) as u32;
-        Link::new(Some(self.layout), at, 0, None)
+type ResolverNode<T, U, S> = Node<T, Node<U, Node<(), S>>>;
+impl<T: Stored, U: Stored, S: Stored> Off<ResolverNode<T, U, S>> {
+    /// The resolver's designation and the producer's stop stamp.
+    pub(crate) fn resolution(self) -> (Link<U>, Link<()>) {
+        let name = self.at + offset_of!(ResolverNode<T, U, S>, own.out) as u32;
+        let stop = self.at + offset_of!(ResolverNode<T, U, S>, own.own.out) as u32;
+        let name = Link::new(Some(self.layout), name, 0, None);
+        let stop = Link::new(Some(self.layout), stop, 0, None);
+        (name, stop)
     }
 }

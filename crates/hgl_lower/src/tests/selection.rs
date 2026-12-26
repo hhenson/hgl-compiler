@@ -10,8 +10,8 @@ use crate::reasons;
 use crate::selection::{
     self, Form, Key, Output, Selected, Selection, Site, Step, Unwritten, continuation_arms,
 };
-use crate::statement::{Ordinary, Statement, lower};
-use crate::wire::Operand;
+use crate::statement::{Ordinary, Statement, lower_with_rest as lower};
+use crate::wire::{Operand, Wire, Wired};
 
 use super::{body, program, signature, value};
 
@@ -164,6 +164,7 @@ fn continued(at: &At, index: usize) -> Stmt {
         &at.site(false, true),
         &statements[index],
         &statements[index + 1..],
+        None,
         false,
     ) {
         Some(Selected::Again(statement)) => *statement,
@@ -1153,6 +1154,91 @@ fn ordinary_branches_continue_in_each_arm() {
         };
         for arm in arms {
             assert_eq!(arm.last(), at.body.statements.last());
+        }
+    }
+}
+
+/// CTRL-5, CTRL-15, UNIT-12: after copying a continuation into a switch
+/// arm, only uses after the temporal switch can escape its child graph.
+#[test]
+fn a_copied_continuation_checks_uses_after_the_temporal_switch() {
+    let source = r#"module m
+fn record(value: i64) {}
+fn continued_switch(const outer: i64, inner: bool, value: i64) -> i64 {
+    switch outer {
+        case 1: if inner { return value } else { return value + 2 }
+        default: record(value)
+    }
+    switch inner {
+        default:
+            let saved = value + 1
+            record(saved)
+    }
+    return RESULT
+}
+"#;
+    for result in ["saved", "value + 1"] {
+        let source = source.replace("RESULT", result);
+        let program = program(&[("m.hgl", &source)]);
+        let at = At::new(&program, "continued_switch", 0);
+        let (body, _) = crate::statement::run(&at.site(false, true), &at.body.statements, false);
+        let [rewritten] = body.as_slice() else {
+            panic!("expected one statement with the copied continuation")
+        };
+        assert!(rewritten.ends);
+        let [Step::Choice(outer)] = rewritten.steps.as_slice() else {
+            panic!("expected the outer ordinary switch")
+        };
+        let default = &outer
+            .arms
+            .iter()
+            .find(|arm| matches!(arm.key, Key::Default))
+            .unwrap()
+            .body;
+        if result == "saved" {
+            let [_, switched] = default.as_slice() else {
+                panic!("the escaped binding must cut off the copied return")
+            };
+            let [Step::Refused { error, .. }] = switched.steps.as_slice() else {
+                panic!("expected a refusal at the inner switch")
+            };
+            let Stmt::Switch { at: switch, .. } = &at.body.statements[1] else {
+                panic!("expected the original temporal switch")
+            };
+            assert_eq!(error.at, *switch);
+            assert_eq!(error.reason, &reasons::CASE_BINDING);
+        } else {
+            let [_, switched, returned] = default.as_slice() else {
+                panic!("the local read must leave the copied return in place")
+            };
+            let [Step::Selection(inner)] = switched.steps.as_slice() else {
+                panic!("expected the temporal switch to select a child graph")
+            };
+            let child = inner
+                .branches
+                .iter()
+                .find(|branch| matches!(branch.key, Key::Default))
+                .unwrap();
+            let recorded = child.body.body.last().unwrap();
+            let [
+                Step::Wire(Wire {
+                    what: Wired::Call { call },
+                    ..
+                }),
+            ] = recorded.steps.as_slice()
+            else {
+                panic!("expected the child to call record with its local binding")
+            };
+            assert!(
+                matches!(call.inputs[0].from, Ok(Operand::Local { local }) if local == at.local("saved"))
+            );
+            assert!(matches!(
+                returned.steps.last(),
+                Some(Step::Wire(Wire {
+                    gives: Some(Output::Returned(_)),
+                    ..
+                }))
+            ));
         }
     }
 }

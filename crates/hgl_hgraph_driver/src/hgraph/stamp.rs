@@ -7,6 +7,7 @@ use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path};
 
 use hgl_driver::cases::{Action, TestCase};
+use hgl_driver::tree::SourcePath;
 use hgl_runner::CaseKind;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,8 @@ use crate::replace::Replacements;
 
 const FILE: &str = ".hgl-built.json";
 const PREVIOUS: &str = ".hgl-previous-build.json";
+/// Both stamp paths can be changed when a build starts.
+pub(super) const STAMP_FILES: [&str; 2] = [FILE, PREVIOUS];
 const VERSION: u32 = 2;
 
 /// A successful build for one input key, with its recorded artifacts.
@@ -129,18 +132,68 @@ impl PreviousBuild {
             })
     }
 
+    /// A failed discovery or an editor's save can leave the index incomplete
+    /// or stale. Check both stamps against the current roots under lock (#3476).
+    pub(super) fn withdraw_if_safe(workspace: &Workspace) -> Result<(), String> {
+        let Some(build) = Self::read(workspace).filter(|build| build.active) else {
+            return Ok(());
+        };
+        let mut paths = Vec::new();
+        for root in &workspace.roots {
+            match fs::metadata(&root.path) {
+                Ok(metadata) if metadata.is_dir() => {
+                    hgl_driver::source::walk_sources(&root.path, |path| {
+                        paths.push(SourcePath::given(path))
+                    })
+                    .map_err(|error| format!("{}: {error}", root.path.display()))?;
+                }
+                Ok(_) => paths.push(root.clone()),
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("{}: {error}", root.path.display())),
+            }
+        }
+        let check = |path: &Path| super::inputs::check_output(path, &paths, "build stamp");
+        let active = workspace.directory.join(FILE);
+        check(&active)?;
+        let previous = workspace.directory.join(PREVIOUS);
+        // Never move a stamp over an input or unrecognized contents on
+        // failure. In that case withdraw only the active stamp.
+        if check(&previous).is_err()
+            || (build.earlier.is_none()
+                && !matches!(fs::symlink_metadata(&previous), Err(e) if e.kind() == ErrorKind::NotFound))
+        {
+            return remove(&active);
+        }
+        Self::withdraw(workspace, Some(&build))
+    }
+
+    /// A changed identity still fails the build, even if a fresh check
+    /// allows us to withdraw permission to reuse the previous executable.
+    pub(super) fn invalidate(workspace: &Workspace, previous: Option<&Self>) -> Result<(), String> {
+        if let Err(reason) = workspace.inputs.validate() {
+            Self::withdraw_if_safe(workspace).map_err(|error| format!("{reason} ({error})"))?;
+            return Err(reason);
+        }
+        Self::withdraw(workspace, previous)
+    }
+
     /// Atomically withdraws permission to run and keeps the digests. A
     /// later failure with no active stamp leaves those digests alone.
     /// When an older `.hgl-previous-build.json` holds still-verified entries
     /// absent from the active stamp (for example, a 0.2.9 debug build followed
     /// by a 0.2.9 release build), persist them into the replacement previous
     /// stamp with last-write precedence before withdrawing `.hgl-built.json`.
-    pub(super) fn invalidate(workspace: &Workspace, previous: Option<&Self>) -> Result<(), String> {
+    fn withdraw(workspace: &Workspace, previous: Option<&Self>) -> Result<(), String> {
         let path = workspace.directory.join(FILE);
         let Some(build) = previous.filter(|build| build.active) else {
             return remove(&path);
         };
         if let Some(earlier) = &build.earlier {
+            // Renaming hard links to the same file leaves both names in
+            // place. The previous name already retains these digests.
+            if super::build::same_file(&path, &workspace.directory.join(PREVIOUS))? {
+                return remove(&path);
+            }
             let mut merged_retained = build.stamp.retained_artifacts.clone();
             let mut seen: HashSet<&str> = build
                 .stamp
@@ -549,6 +602,51 @@ pub(super) fn file_digest(path: &Path) -> io::Result<blake3::Hash> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3476: a replacement input may now name either valid stamp. Only
+    /// withdraw the active name when that name is safe to change.
+    #[test]
+    fn changed_inputs_protect_both_stamp_names() {
+        for (name, directory_root) in [
+            (FILE, false),
+            (FILE, true),
+            (PREVIOUS, false),
+            (PREVIOUS, true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let source = root.join("app.hgl");
+            fs::write(&source, "application demo").unwrap();
+            for key in STAMP_FILES {
+                let stamp = serde_json::json!({
+                    "version": VERSION, "key": key, "artifacts": [],
+                    "program": {"units": [], "applications": [], "tests": null}
+                });
+                fs::write(root.join(key), stamp.to_string()).unwrap();
+            }
+            let input = SourcePath::given(source.clone());
+            let path = if directory_root {
+                root
+            } else {
+                source.as_path()
+            };
+            let roots = [SourcePath::given(path.to_owned())];
+            let workspace = Workspace::open(Some(root), &roots, root, false)
+                .unwrap()
+                .protect(&[input])
+                .unwrap();
+            let build = PreviousBuild::read(&workspace).unwrap();
+            let protected = root.join(name);
+            let expected = fs::read(&protected).unwrap();
+            fs::remove_file(&source).unwrap();
+            fs::hard_link(&protected, &source).unwrap();
+            let error = PreviousBuild::invalidate(&workspace, Some(&build)).unwrap_err();
+            assert!(error.contains("changed during the build"), "{error}");
+            assert_eq!(fs::read(protected).unwrap(), expected);
+            assert_eq!(fs::read(source).unwrap(), expected);
+            assert_eq!(root.join(FILE).exists(), name == FILE);
+        }
+    }
 
     /// LIB-12, NATIVE-7: a source whose provider is kept elsewhere, or that
     /// has none, or none for another reason, has another key, though its own

@@ -11,6 +11,21 @@ use crate::common;
 use common::{body, locals, module};
 use hgl_analyser::hir::{Expr, ExprKind, Node, Stmt, walk_statement_nodes};
 
+/// TYPE-14, TYPE-11, FN-12, GEN-5: a window's omission marker does not
+/// change the list of values seen by a lifted operator.
+#[test]
+fn len_lifts_over_omissible_windows() {
+    let checked = module(
+        "struct Feed { prices: rolling_window<f64, 3, 2>? }
+fn required(prices: rolling_window<f64, 3, 2>) -> i64 => len(prices)
+fn optional(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
+fn field(feed: Feed) -> i64 => len(feed.prices)
+fn ordinary(items: list<f64>) -> i64 => len(items)
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// The value of the first `return` among the statements of the function
 /// `name`, at any depth of its hooks and branches.
 fn returned<'a>(checked: &'a common::Checked, name: &str) -> &'a Expr {

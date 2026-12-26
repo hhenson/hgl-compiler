@@ -119,6 +119,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
 | `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
+| `fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)` | Count the held readings once the window reaches its minimum. An omitted window gives no count | [TYPE-11][types], [TYPE-14][types], [FN-12][fn] |
 | `from_two(price)[-1]` | The newest value of a window, in a graph too; `[0]` the oldest. Waits for its minimum | [TYPE-11][types], [GEN-21][gen] |
 | `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
 | `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field | [TIME-7][time] |
@@ -140,8 +141,10 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `fn ack(x: tuple<>?) -> bool => x != null` | A presence-only nullable connection: `()` is present, `null` is absent | [TYPE-14][types] |
 | `if open { return }`<br>`return x` | In a graph with a result, a bare `return` publishes nothing while that path runs; reaching the end with no value is `return.missing` | [CTRL-14][ctrl], [FN-7][fn] |
 | `switch side { case .buy: { return a } default: { return b } }` | A statement: the arm that matches runs.<br>There is no `match` | [CTRL-6][ctrl] |
+| `switch muted { case true: return default: return x }` | The next label can follow a bare `return` on the same line. This graph publishes nothing while muted. | [LEX-6][lex], [CTRL-6][ctrl], [CTRL-14][ctrl] |
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
 | `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case` | [CTRL-6][ctrl] |
+| `switch key { case 0: return x`<br>`default: let y = x + 1 }`<br>`return (fn(v: i64) => v + y)(x)` | The default binds `y` in the surrounding block. The anonymous call captures it on the path that reaches the call. | [CTRL-6][ctrl], [UNIT-12][unit], [FN-14][fn] |
 
 ## Loops
 
@@ -150,6 +153,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `for size in sizes { total += size }` | In value code, each member of a list or a set | [CTRL-12][ctrl] |
 | `for name, size in book { total += size }` | Of a dictionary, its key and value | [CTRL-12][ctrl] |
 | `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
+| `flag: bool, const route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | The case of the ordinary switch binds `saved` for the comprehension entry tail | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
+| `flag: bool, route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | Reading a temporal switch's case binding in the entry tail is **not yet** supported ([#1042][i1042]). The target reports `build/target.unsupported` at the switch | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
 | `[for size in sizes: size + offset]` | In a graph, over a `const sizes: list<T>`: an entry for each, as the graph is built | [EXPR-17][expr] |
 | `[for i in 0..<n: offset + i]` | In a graph, `n` a `const` parameter or a local: a `list<T>` with no size.<br>With a compile-time constant for `n`, a `list<T, N>` | [EXPR-16][expr], [EXPR-17][expr] |
 | `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
@@ -270,6 +275,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `activate(price)`, `passivate(price)`, `is_active(price)` | Whether an input's ticks wake the node | `.make_active()`, `.make_passive()`, `.active` | [TIME-9][time] |
 | `removed_value(prices)` | Of a `rolling_window`, what left it in this cycle | `.removed_value` | [TYPE-11][types] |
 | `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | A connection passed on, not its values: the node does not wake for them; when a saved entry or non-empty list position leaves its collection, ordinary readers lose its value while a `ref` follower stays quiet | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time], [END-10][end] |
+| `fn present<T>(ref input: T) -> bool` | A call cannot bind a `ref` input to a signal or a window, or a `ref` result to a window | `REF` | [FN-16][fn], [TYPE-12][types] |
 | `tick: signal` | Only that it ticked; any connection fits | `SIGNAL` | [TYPE-12][types] |
 | `write("priced\n", .err, flush: true)` | Text to `.err`, or to `.out` by default, with no line end added | `print_` | [OUT-1][out], [OUT-2][out] |
 | `keys(book)` | The keys of a dictionary, a `set`; it ticks as they change, and loses its value when a saved non-empty dictionary position leaves its list | `keys_`, `.key_set` | [SET-1][map], [END-10][end] |
@@ -283,7 +289,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `application sheet.backtest` | A file that is a program: a run statement at its end, before it `bind`, `inject run_config` and `put` | `evaluate_graph` | [UNIT-14][unit] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
-| `requires associative(f) && T in {i64, f64}` | What a generic asks of its types; also `==`, `is`, `!` and <code>&#124;&#124;</code>, and `strip_null(T)`, the T of a `T?` | `requires=` | [GEN-3][gen], [GEN-18][gen] |
+| `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
 | `instantiate same<i64>` | That instance is made, though nothing calls it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }` | The same asked of each in a pack; `any` asks it of one | `requires=` | [GEN-10][gen] |
@@ -372,6 +378,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [c745]: https://github.com/hhenson/hgl_core/issues/745
 [c751]: https://github.com/hhenson/hgl_core/issues/751
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
+[i1042]: https://github.com/hhenson/hgl-compiler/issues/1042
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417

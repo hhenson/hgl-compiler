@@ -368,6 +368,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hgl_alloc_count"
+version = "2026.12.15"
+
+[[package]]
 name = "hgl_analyser"
 version = "2026.12.15"
 dependencies = [
@@ -420,6 +424,7 @@ dependencies = [
  "hgl_runner",
  "hgl_source",
  "hgl_targets",
+ "nix",
  "pulldown-cmark",
  "serde_json",
  "shlex",
@@ -463,6 +468,7 @@ dependencies = [
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
+ "same-file",
  "serde",
  "tempfile",
  "walkdir",
@@ -471,6 +477,9 @@ dependencies = [
 [[package]]
 name = "hgl_engine"
 version = "2026.12.15"
+dependencies = [
+ "hgl_value_rules",
+]
 
 [[package]]
 name = "hgl_fetch"
@@ -511,6 +520,7 @@ dependencies = [
  "hgl_source",
  "nix",
  "object 0.41.0",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",
@@ -524,6 +534,7 @@ version = "2026.12.15"
 dependencies = [
  "hgl_diagnostics",
  "hgl_source",
+ "hgl_value_rules",
 ]
 
 [[package]]
@@ -535,7 +546,6 @@ dependencies = [
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",
- "hgl_value_rules",
  "petgraph",
 ]
 
@@ -545,6 +555,15 @@ version = "2026.12.15"
 dependencies = [
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "hgl_net"
+version = "2026.12.15"
+dependencies = [
+ "hgl_alloc_count",
+ "proc-macro2",
+ "syn",
 ]
 
 [[package]]
@@ -588,6 +607,7 @@ dependencies = [
 name = "hgl_rust_driver"
 version = "2026.12.15"
 dependencies = [
+ "blake3",
  "dirs",
  "hgl_analyser",
  "hgl_diagnostics",
@@ -597,6 +617,7 @@ dependencies = [
  "hgl_runner",
  "hgl_rust",
  "hgl_source",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",

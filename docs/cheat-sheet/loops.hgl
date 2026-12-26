@@ -28,6 +28,17 @@ fn above(offset: i64, const sizes: list<i64>) -> list<i64> => [for size in sizes
 fn ladder(offset: i64, const n: i64) -> list<i64> => [for i in 0..<n: offset + i]
 fn both(pair: list<i64, 2>) -> list<i64, 2> => [for price in pair: twice(price)]
 
+# EXPR-17, UNIT-12, CTRL-15: the ordinary switch binds in the pass.
+fn selected(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
+    [for item in xs: {
+        switch route { default: let saved = item + 1 }
+        if flag { saved } else { item }
+    }]
+
+test comprehension_switch_binding {
+    assert eval selected([[2, 4], [6, 8]], [true, false], route: 0) == [[3, 5], [6, 8]]
+}
+
 # In a graph, over members that change: a child for each is what `map` makes.
 fn looped(prices: dict<str, i64>) {
     # expect-error(type, "for.sequence")

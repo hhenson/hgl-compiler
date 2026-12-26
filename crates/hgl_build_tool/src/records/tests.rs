@@ -123,7 +123,18 @@ fn a_test_of_one_side_differs_unless_the_other_target_is_not_to_run_it() {
         (2, 0, 1)
     );
     assert_eq!(found.problems, ["demo::c: only on the right"]);
-    assert!(compared(&not_run, &less, "").problems.is_empty());
+
+    // #3047: keep the skipped test in the comparison even though the right
+    // record omits it and the two other tests agree.
+    let found = compared(&not_run, &less, "");
+    assert_eq!(found.compared, 2);
+    assert_eq!(
+        found.problems,
+        [
+            "demo::c: did not run on the left, and hgraph does not list it as not run yet",
+            "demo::c: did not run on the right, and hgraph does not list it as not run yet",
+        ]
+    );
 
     let more = format!("{RECORD}test demo::pending\npassed\n");
     let rust = on_rust(RECORD);
@@ -140,6 +151,44 @@ fn a_test_of_one_side_differs_unless_the_other_target_is_not_to_run_it() {
     // The list is that of the side that lacks the test, not of the other.
     let found = compared(RECORD, &on_rust(&more), "");
     assert_eq!((found.pending, found.only_right), (0, 1), "{found:?}");
+}
+
+/// #3047: an explicit skip does not hide an unlisted omission on either side.
+#[test]
+fn a_test_that_neither_target_ran_needs_both_lists() {
+    let skipped = format!("{RECORD}test demo::pending\nnot run\n");
+    for left in [RECORD, &skipped] {
+        let found = compared(left, &on_rust(&skipped), "");
+        assert_eq!(found.compared, 3);
+        assert_eq!(
+            found.problems,
+            ["demo::pending: did not run on the left, and hgraph does not list it as not run yet"]
+        );
+    }
+    let unlisted = skipped.replace("demo::pending", "demo::unlisted");
+    let found = compared(&unlisted, &on_rust(&unlisted), "");
+    assert_eq!(
+        found.problems,
+        [
+            "demo::unlisted: did not run on the left, and hgraph does not list it as not run yet",
+            "demo::unlisted: did not run on the right, and hgl-rust does not list it as not run yet",
+        ]
+    );
+    let rust = on_rust(&skipped);
+    let found = compared(&rust, &rust, "");
+    assert_eq!((found.compared, found.pending), (3, 1));
+    assert!(found.problems.is_empty());
+}
+
+/// #3047: gaps can excuse missing individual tests, but zero comparisons
+/// cannot establish agreement.
+#[test]
+fn a_comparison_requires_a_test_that_both_targets_ran() {
+    let left = "target hgraph\ntest demo::pending\npassed\n";
+    let right = "target hgl-rust\ntest demo::pending\nnot run\n";
+    let found = compared(left, right, "");
+    assert_eq!((found.compared, found.pending), (0, 1));
+    assert_eq!(found.problems, ["no tests ran on both sides"]);
 }
 
 /// The same record, written by hgl-rust.
@@ -211,6 +260,25 @@ fn an_accepted_difference_is_none_and_one_not_needed_is() {
     );
 }
 
+/// #3047: an accepted difference requires two runs.
+#[test]
+fn an_accepted_difference_cannot_excuse_a_missing_run() {
+    let absent = RECORD.replace("test demo::c\nfailed 20\n", "");
+    let skipped = RECORD.replace("failed 20", "not run");
+    let accepted = entry("demo::c");
+    for other in [&absent, &skipped] {
+        for (left, right, side) in [(RECORD, other.as_str(), "left"), (other, RECORD, "right")] {
+            let found = compared(left, right, &accepted);
+            assert_eq!((found.compared, found.different, found.accepted), (2, 0, 0));
+            assert!(
+                found
+                    .problems
+                    .contains(&format!("demo::c: only on the {side}"))
+            );
+        }
+    }
+}
+
 #[test]
 fn a_list_of_accepted_differences_gives_each_a_reason_and_an_issue() {
     let whole = entry("demo::b");
@@ -234,6 +302,8 @@ fn a_list_of_accepted_differences_gives_each_a_reason_and_an_issue() {
 fn what_is_no_record_is_refused() {
     for text in [
         "",
+        "target hgraph\n",
+        "target hgl-rust\n",
         "test demo::a\npassed\n",
         "target elsewhere\n",
         "target hgraph\ntest demo::a\n",

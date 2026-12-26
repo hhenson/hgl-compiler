@@ -41,5 +41,8 @@ shlex.workspace = true
 walkdir.workspace = true
 which.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.32", features = ["inotify"] }
+
 [lints]
 workspace = true

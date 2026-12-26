@@ -114,8 +114,11 @@ tests and their rejection cases. It excludes standalone rejection cases
 and cannot be combined with `--integration`.
 
 Repeat `--test-path PATH` to select cases in several files or directories.
-A directory includes its subdirectories. Each path must exist within the
-source roots. The path and name filters combine when both are supplied.
+A directory includes its subdirectories and sources reached through links
+within it, including when the selector uses an alias for a source root.
+A source reached through several paths contributes its cases once.
+Each path must exist within the source roots. The path and name filters
+combine when both are supplied.
 Declaration- and import-owned cases are independent of the name filter
 and are subject to the path filter. `--rejections-only` checks the
 rejection cases selected by the other filters.
@@ -160,6 +163,11 @@ printed and the exit status are those without it. `FILE` is made, or
 emptied, before anything is read, and written once the outcomes are known: a
 command that ends before then leaves it empty, which is no record. A record
 that cannot be written makes the status 1.
+
+The driver keeps complete lines from the host's results file after an
+interrupted run. Before clearing old results, it compares the results file
+with the open record by file identity. If they are the same file, the driver
+reports that host's cases as `not run` and writes the record.
 
 The first line is `target NAME`, the word `--target` takes. Each executable
 case follows, in the order `hgl test` prints them. Each line ends with a line
@@ -284,18 +292,20 @@ tests: 6 compared, 1 different, 0 only on the left, 0 only on the right, 0 accep
 
 It prints the first difference of each test, then the counts. A test that ran
 on one side alone differs too, unless the other side's target lists it as not
-run yet (its `unsupported_cases.toml`): it is then `pending`. A test that ran
-on a target whose list has it is a difference: it is to be taken off the list.
-One that ran on neither is not compared. The status is 0 where nothing
-differs, 1 where something does, and 2 where a file cannot be read or is no
-record.
+run yet (its `unsupported_cases.toml`). A test that ran on neither side needs
+an entry in both targets' lists. A listed test that did run must be taken off
+its target's list. `pending` counts the tests whose skips were all listed.
+Status 0 requires at least one comparison and no unresolved differences.
+Status 1 reports a failed comparison. Status 2 reports unreadable or invalid
+input, including a record with only a target header.
 
 `--accepted` names a list of the differences that are right, each with its
 test, its kind (`failure-order`: no rule orders the two failures, ERR-17;
 `hgraph-wrong`: hgraph is wrong by a rule), a reason and an issue:
-`crates/hgl_hgraph/ci/accepted_differences.toml`, which is empty. An entry for
-a test that does not differ fails the comparison, where either record has a
-test of the same module.
+`crates/hgl_hgraph/ci/accepted_differences.toml`, which is empty. An entry can
+excuse a difference between two runs of the same test. The entry fails the
+comparison if it excuses no difference and either record has a test of the
+same module.
 
 ### The baseline programs
 

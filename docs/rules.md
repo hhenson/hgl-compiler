@@ -40,7 +40,7 @@ digest in `hgl.lock` (LIB-15d, #2356) are left.
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
 | lowering | `hgl_lower` | What follows from the language's rules alone, for every target: copies, instances, graph wiring and selection, node and type facts, and the forms it does not write |
 | hgraph | `hgl_hgraph`, `runtime/hgraph` | The generated program and its runtime library. A rule here may need a change to the runtime library, not to generated code |
-| hgl-rust | `hgl_rust`, `hgl_value_rules` | Rust emission and the shared value rules it uses |
+| hgl-rust | `hgl_rust`, `hgl_value_rules`, `runtime/rust` | Rust emission, shared value rules and the Rust engine |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval; the rejection cases of `check`, `doc`, `emit`, `build` and `run` |
 | driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver`, `hgl_rust_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
@@ -58,7 +58,8 @@ entry where that one does. OPS-9, OPS-11, MAP-4 and FN-18 have no `hgraph`
 entry: the target writes them, but none of its Rust or C++ cites them
 (#1988).
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
-where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it.
+where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
+it checks the two crates and the Rust sources and tests in `runtime/rust`.
 The control-flow chapter records the separate selection outputs for CTRL-4,
 CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
 composition loops, graph wiring and runs. `hgl_hgraph::emit::reasons` lists the target's selection
@@ -76,6 +77,13 @@ whose expected trace Core has still to correct, by issue.
 Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
+
+The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
+graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
+bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
+entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
+at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
+(ERR-8). Full capture and references to collections remain open.
 
 ## Grammar
 
@@ -105,7 +113,8 @@ line `- ...` for each fact of what the stage does. Two changes to one
 rule, made apart, then merge as long as they change different lines.
 
 The units and names chapter records nearest lexical binding and callable
-shadowing (UNIT-10, UNIT-12).
+shadowing (UNIT-10, UNIT-12), including switch bindings read by a later
+anonymous capture (CTRL-6, FN-14).
 
 - [Source text](rules/source-text.md)
 - [Units and names](rules/units-and-names.md)
@@ -253,6 +262,7 @@ the runtime case counts.
 | `get`, `has`, `put` of the global store, in a node and where a graph is built, of every ordinary value: a struct, a tuple, a fixed list, a set, a dictionary and a delta among them; a supported tuple or fixed list is stored as hgraph's native value | CAP-6, FN-9 | `capabilities.h` | `capabilities_tests.cpp`, `store_tests.cpp` |
 | `RunConfig`, what `inject run_config` binds, and its three properties | CAP-7, RUN-6 | `capabilities.h` | `capabilities_tests.cpp` |
 | A value wired as a constant connection | FN-3 | `sources.h` | `sources_tests.cpp` |
+| Loss of a published empty list when it grows to vacant positions after a skipped evaluation or a same-cycle clear | TIME-3, TIME-7, END-7, ERR-8 | `list_endpoints.h`, `timing.cpp` | `timing_run_tests.cpp`, `write_after_invalidate.rs` |
 | A capture, hgraph's `try_except_` of the graph of a captured call with canonical errors: its value, and its error ticked with each failure and where it failed; a failure of `start` escaping it; a child's key-set projection forwarded by hgraph; a `result` published whole | ERR-2, ERR-4, ERR-7, ERR-8, SET-1 | `capture.h`, `key_sets.h` | `capture_tests.cpp` |
 | What a `ref` parameter designates: the reference its `REF` input holds, present from the start where it is given a connection, one made of separate connections included, or none, which an ordinary reader of the result it is published to observes; a position of a fixed list designated, the index checked, `value.index_out_of_range` outside it; a dictionary's entry selected by key, what its reader observes as the key and the membership change, including reuse of a watched slot; the child of a growing list an index names, one below zero counted from the end the list has; an endpoint operation on a child of a reference, which observes the reference | FN-16, TIME-10, IDX-6, END-10, EXPR-3, EXPR-7 | `references.h` | `references_tests.cpp`; the index below zero in `hgl_cli`'s `tests/hgraph/list_indices.rs`, the child of a reference in its `reference_children.rs` |
 | The services an adaptor of HGL serves, a `feed`, a `subscribe` and a `request`, with clients in the root graph and in children at any depth: ids, `keys` and `requests`, replies, time-outs, removal of a client, and what crosses a feedback, at core's times | CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36 | `services.h` | `services_tests.cpp`, `services_streams_tests.cpp`, `services_integration_tests.cpp` |

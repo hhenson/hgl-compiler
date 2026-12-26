@@ -13,6 +13,7 @@ use std::str::FromStr;
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
+use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_lexer::{TokenKind, lex, literal};
 use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits, parse};
@@ -81,6 +82,29 @@ fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<
     } else {
         inputs(sources, &hgl_analyser::CORE_FILES, diagnostics)
     }
+}
+
+/// UNIT-11, TST-18: these checks keep every file. The driver must count
+/// even an annotated or recovered `module core` when reading the program.
+fn check_inputs(files: &[(&str, &str)]) -> Parsed {
+    let inputs = ProgramSources {
+        files: files
+            .iter()
+            .map(|&(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+            .collect(),
+        trees: Default::default(),
+    };
+    let mut parsed =
+        parse_sources_as_written(&inputs, Limits::default(), false).expect("test sources");
+    // Preserve parse_file's warning policy for explicit core fixtures.
+    for (input, (name, _)) in parsed.files.iter_mut().zip(files) {
+        input.compiler_supplied = name.starts_with("<core>/");
+    }
+    // As in supplied_core, tests control their own omissions.
+    for input in &mut parsed.files[files.len()..] {
+        input.omit.clear();
+    }
+    parsed
 }
 
 /// Parse a complete source file with runnable examples (SDOC-9).
@@ -154,8 +178,7 @@ pub struct Checked {
     pub report: String,
     /// The sources, for looking up positions.
     pub sources: SourceMap,
-    /// True when the program was given no `module core` of its own and
-    /// was analysed with the one the compiler is built with.
+    /// True when the driver supplied the bundled core (UNIT-11, TST-18).
     pub core_supplied: bool,
     /// True when the analyser reported an error. A warning does not
     /// reject the source (ERR-1).
@@ -232,18 +255,13 @@ pub fn check_broken(files: &[(&str, &str)]) -> Checked {
 /// ends with any suffix in `isolated` against surviving source (TST-13)
 /// while checking the remaining files together.
 pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Checked {
-    let mut sources = SourceMap::new();
-    let mut front_end = Diagnostics::new();
-    let own_core = files.iter().any(|(_, text)| {
-        text.lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty() && !line.starts_with('#'))
-            .is_some_and(|line| line == "module core" || line.starts_with("module core "))
-    });
-    let mut parsed_base = inputs(&mut sources, files, &mut front_end);
-    if !own_core {
-        parsed_base.extend(supplied_core(&mut sources, &mut front_end));
-    }
+    let Parsed {
+        sources,
+        files: parsed_base,
+        diagnostics: front_end,
+        supplied,
+        ..
+    } = check_inputs(files);
 
     // Collect every owner whose lines hold a `# expect-error` target.
     let mut rejection_owners: Vec<(usize, std::ops::RangeInclusive<usize>, Span)> = Vec::new();
@@ -402,7 +420,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
         front_end_errors,
         report,
         sources,
-        core_supplied: !own_core,
+        core_supplied: supplied != 0,
         rejected,
     }
 }
@@ -410,10 +428,8 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
 /// Lexes, parses and analyses a program. `omit` is asked, for each file
 /// name and text, which declarations to leave out, as byte spans.
 ///
-/// Core is the part of the language every program has (UNIT-11). A
-/// program given no `module core` of its own is analysed with the one
-/// the compiler is built with, as `hgl check` does it; its files are
-/// named `<core>/...`.
+/// The driver supplies `<core>/...` when no input declares `module core`
+/// (UNIT-11). Omitting declarations leaves the file header in place.
 pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>) -> Checked {
     check_configured(files, omit, None)
 }
@@ -429,19 +445,13 @@ fn check_configured(
     omit: impl Fn(&str, &str) -> Vec<Span>,
     rejection_owner: Option<&str>,
 ) -> Checked {
-    let mut sources = SourceMap::new();
-    let mut diagnostics = Diagnostics::new();
-    // A file belongs to core when its `module` line names it.
-    let own_core = files.iter().any(|(_, text)| {
-        text.lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty() && !line.starts_with('#'))
-            .is_some_and(|line| line == "module core" || line.starts_with("module core "))
-    });
-    let mut parsed = inputs(&mut sources, files, &mut diagnostics);
-    if !own_core {
-        parsed.extend(supplied_core(&mut sources, &mut diagnostics));
-    }
+    let Parsed {
+        sources,
+        files: mut parsed,
+        mut diagnostics,
+        supplied,
+        ..
+    } = check_inputs(files);
     for (input, &(name, text)) in parsed
         .iter_mut()
         .zip(files.iter().chain(&hgl_analyser::CORE_FILES))
@@ -538,7 +548,7 @@ fn check_configured(
         front_end_errors,
         report,
         sources,
-        core_supplied: !own_core,
+        core_supplied: supplied != 0,
         rejected,
     }
 }

@@ -3,8 +3,10 @@
 ## Project roots
 
 With no roots, `check`, `test`, `build`, `run`, `doc` and `emit` search upward
-for the nearest `hgl.toml`. Giving a file or directory bypasses the search
-and all manifest checks (LIB-12). See the [generic stats example](../../examples/generic-stats/README.md).
+for the nearest `hgl.toml`. The search skips a missing file. If lookup fails,
+the command names the path and exits 2 before reaching an outer project.
+Giving a file or directory bypasses the search and all manifest checks (LIB-12).
+See the [generic stats example](../../examples/generic-stats/README.md).
 
 - Each manifest supplies its own `source` directories (LIB-6). Only `test`
   adds the project's `tests` and libraries marked `test` in the lock.
@@ -62,11 +64,17 @@ values names it: its transpiler writes graphs, and tests of bare `eval`s with th
   `hgl` carries (`hgl_rust::runtime`), including the engine's test helpers and
   the value-rule test fixtures.
   No other crate is needed, and nothing is fetched. The driver writes the manifests.
+  Each package version includes a BLAKE3 digest of the paths and contents
+  written under that package. Cargo can then distinguish changed sources
+  even when the file timestamps stay the same (#3439).
 - **Place.** `--keep DIR`, or a directory for the program's source roots or explicit source files under
   `hgl-rust` in the cache that hgraph's builds use (`HGL_NATIVE_CACHE`). Its
   lock is held from the first write to the last test. Emitting to the same
-  directory takes the same lock. Rewriting removes stale sources and manifests
-  from generated packages and preserves the timestamps of identical files.
+  directory takes the same lock. Rewriting preserves the timestamps of identical
+  files and removes stale generated manifests. In generated packages the driver
+  removes a stale Rust source only if its path and contents match a write
+  recorded in `.hgl-rust-sources.json`. Older workspaces lack that record, so
+  their unrecorded sources stay in place.
 - **Build.** `cargo build --offline --target host-tuple --target-dir DIR/target`,
   with `--jobs` passed on. The driver forces panic unwinding and sets
   `CARGO_ENCODED_RUSTFLAGS` to an empty value to mask ambient Rust flags.
@@ -470,7 +478,7 @@ wrote hgl.lock
 | --- | --- |
 | 0 | Every library is in the cache and the lock is written or in step |
 | 1 | A manifest, a library's tree or the lock is refused |
-| 2 | No `hgl.toml` was found, git failed, `--offline` would fetch, or a file could not be written |
+| 2 | No `hgl.toml` was found, manifest lookup failed, git failed, `--offline` would fetch, or a file could not be written |
 
 ## Native application debug launch
 

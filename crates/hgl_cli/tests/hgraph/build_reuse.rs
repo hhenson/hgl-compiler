@@ -1,6 +1,9 @@
 //! Checks build coverage and invalidation against the SDK, with a wrapper
 //! that records only Ninja calls for the program's workspace.
 
+#[path = "rebuild_inputs.rs"]
+mod rebuild_inputs;
+
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes};
 use std::io::Read as _;
@@ -972,6 +975,18 @@ fn failed_ordinary_build_after_legacy_debug_then_release_preserves_provenance() 
     );
 }
 
+fn real_cxx() -> PathBuf {
+    let real = std::env::var_os("CXX").unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            "clang++"
+        } else {
+            "g++-15"
+        }
+        .into()
+    });
+    which::which(real).expect("the SDK uses a C++ compiler")
+}
+
 /// The compilation database comes from the exact workspace Ninja rules,
 /// can be restored on a hit, and preserves a reader's complete snapshot.
 #[test]
@@ -1004,15 +1019,7 @@ exec "$HGL_TEST_REAL_CXX" "$@"
         .as_bytes(),
         fs::Permissions::from_mode(0o755),
     );
-    let real = std::env::var_os("CXX").unwrap_or_else(|| {
-        if cfg!(target_os = "macos") {
-            "clang++"
-        } else {
-            "g++-15"
-        }
-        .into()
-    });
-    let real = which::which(real).expect("the SDK uses a C++ compiler");
+    let real = real_cxx();
     let build = |options: &[&str]| -> Value {
         let output = ninja
             .hgl(&[
@@ -1205,6 +1212,26 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
         assert_eq!(ninja.calls(), calls + 1);
         assert!(stamp.is_file());
     };
+
+    // #3476: even discovery failure withdraws reuse. Restore exactly the
+    // original inputs so only the absent active stamp forces a rebuild.
+    let empty_then_restore = || {
+        let saved = root.join("saved");
+        fs::rename(&sources, &saved).unwrap();
+        fs::create_dir(&sources).unwrap();
+        let empty = ninja.hgl(&build).output().unwrap();
+        assert!(!empty.status.success());
+        assert!(text(&empty.stderr).contains("no .hgl file under"));
+        fs::remove_dir(&sources).unwrap();
+        fs::rename(&saved, &sources).unwrap();
+        recover();
+    };
+    empty_then_restore();
+    // A rename between hard links to one stamp can succeed as a no-op.
+    let previous = ninja.workspace.join(".hgl-previous-build.json");
+    fs::remove_file(&previous).unwrap();
+    fs::hard_link(&stamp, &previous).unwrap();
+    empty_then_restore();
 
     fs::write(&source, SOURCE.replace("yield 1s: value", "yield 1s: true")).unwrap();
     assert!(!ninja.hgl(&build).output().unwrap().status.success());
@@ -1967,6 +1994,133 @@ fn ninja_stops_when_hgl_is_killed() {
     assert!(!ninja.workspace.join(".hgl-built.json").exists());
     success(ninja.hgl(&arguments).output().unwrap());
     assert_eq!(ninja.calls(), 2);
+}
+
+/// The result path and command up to its workspace argument.
+const LAUNCHES: [(&str, &str, &[&str]); 2] = [
+    (
+        "run-input",
+        "results/app-demo-app.run.txt",
+        &["run", "--target", "hgraph", "--keep"],
+    ),
+    (
+        "debug-input",
+        "results.txt",
+        &[
+            "build",
+            "--target",
+            "hgraph",
+            "--debug",
+            "--application",
+            "demo.app",
+            "--format",
+            "json",
+            "--out",
+        ],
+    ),
+];
+
+fn check_collision(rejected: Output, source: &Path, app: &Path) {
+    assert_eq!(fs::read(source).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(app).unwrap(), APP.as_bytes());
+    let stderr = text(&rejected.stderr);
+    assert_eq!(rejected.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("would overwrite input"), "{stderr}");
+    assert!(rejected.stdout.is_empty());
+}
+
+/// #3456, RUN-1: neither launch may consume a source as its result file.
+/// Moving the application out of the way restores the ordinary publication.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn application_launches_preserve_both_explicit_inputs() {
+    if !sdk_named() {
+        return;
+    }
+    for (name, result, command) in LAUNCHES {
+        let root = scratch(name);
+        let source = write(&root, "stamped.hgl", SOURCE);
+        let result = format!("out/{result}");
+        let app = write(&root, &result, APP);
+        let invoke = |application: &str| {
+            Command::new(env!("CARGO_BIN_EXE_hgl"))
+                .current_dir(&root)
+                .env(super::common::PROGRESS, "off")
+                .args(command)
+                .args(["out", "stamped.hgl", application])
+                .output()
+                .unwrap()
+        };
+        check_collision(invoke(&result), Path::new(&source), Path::new(&app));
+
+        let moved = root.join("app.hgl");
+        fs::rename(&app, &moved).unwrap();
+        // An unrelated previous result need only be writable.
+        fs::write(&app, "previous result").unwrap();
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o200)).unwrap();
+        let stdout = success(invoke("app.hgl"));
+        if command[0] == "run" {
+            assert!(stdout.contains("Z  51\n"), "{stdout}");
+        } else {
+            let description: Value = serde_json::from_str(&stdout).unwrap();
+            let launch = &description["debugLaunch"];
+            let record = success(super::run_debug_launch(launch));
+            fs::set_permissions(&app, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(
+                record
+                    .lines()
+                    .any(|line| line.starts_with("published ") && line.ends_with("Z 51")),
+                "{record}"
+            );
+            assert_eq!(
+                fs::read(launch["arguments"][0].as_str().unwrap()).unwrap(),
+                record.as_bytes()
+            );
+        }
+        assert_eq!(fs::read(&source).unwrap(), SOURCE.as_bytes());
+        assert_eq!(fs::read(moved).unwrap(), APP.as_bytes());
+    }
+}
+
+/// #3456: discovery follows a link to the ordinary result. A debugger could
+/// also truncate a hard link to an input. Check before and after stamp reuse.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn application_launches_protect_discovered_inputs_on_reuse() {
+    use std::os::unix::fs::symlink;
+
+    if !sdk_named() {
+        return;
+    }
+    for (name, result, command) in LAUNCHES {
+        let root = scratch(&format!("{name}-discovered"));
+        let ninja = NinjaTrace::new(&root);
+        let source = write(&root, "src/stamped.hgl", SOURCE);
+        let app = root.join("src/app.hgl");
+        if command[0] == "run" {
+            write(&ninja.workspace, result, APP);
+            symlink(format!("../workspace/{result}"), &app).unwrap();
+        } else {
+            write(&root, "src/app.hgl", APP);
+            fs::create_dir_all(&ninja.workspace).unwrap();
+            fs::hard_link(&app, ninja.workspace.join(result)).unwrap();
+        }
+        for _ in 0..2 {
+            let output = ninja
+                .hgl(command)
+                .current_dir(&root)
+                .arg(&ninja.workspace)
+                .arg("src")
+                .output()
+                .unwrap();
+            check_collision(output, Path::new(&source), &app);
+            assert_eq!(
+                fs::read(ninja.workspace.join(result)).unwrap(),
+                APP.as_bytes()
+            );
+            assert_eq!(ninja.calls(), 1, "only the cold build calls Ninja");
+        }
+    }
 }
 
 /// The new debug command builds the requested workspace and reports an

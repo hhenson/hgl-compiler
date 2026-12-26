@@ -1590,7 +1590,7 @@ fn a_recovered_sibling_counts_an_empty_pack_and_its_own_member() {
                     expected.push(grade(&format!("m.hgl:11:{at}")));
                 }
                 expected.push(count(&format!("m.hgl:11:{close}")));
-                cases.push((body, expected));
+                cases.push((format!("{}{body}", callback_grade(true)), expected));
             }
         }
         // GEN-17, Sol 10075: every member missing fails its own pack, in
@@ -1637,16 +1637,11 @@ fn a_recovered_sibling_counts_an_empty_pack_and_its_own_member() {
                     }
                     (false, _, false) => vec![count(&format!("m.hgl:13:{close}"))],
                 };
-                cases.push((body, expected));
+                cases.push((format!("{}{body}", callback_grade(true)), expected));
             }
         }
     }
-    for (body, expected) in cases {
-        let checked = module(&format!("{}{body}", callback_grade(true)));
-        let mut summary = checked.summary();
-        summary.retain(|line| !line.contains("candidates_tie"));
-        assert_eq!(summary, expected, "{body}\n{}", checked.report);
-    }
+    check_callback_cases(&cases);
 }
 
 /// GEN-5, FN-17, OPS-2: a callback read in a lambda's body while the
@@ -2196,6 +2191,36 @@ fn a_kept_lambda_checks_its_type_query_operand() {
     }
 }
 
+/// OPS-2, GEN-5: give each callback case its own module so the declarations
+/// stay private and the original line and column numbers still apply.
+fn check_callback_cases(cases: &[(String, Vec<String>)]) {
+    let inputs: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (body, _))| (format!("case{i}.hgl"), format!("module case{i}\n{body}")))
+        .collect();
+    let files: Vec<_> = inputs
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let checked = common::check(&files);
+    let mut summaries = vec![Vec::new(); cases.len()];
+    for line in checked.summary() {
+        if line.contains("candidates_tie") {
+            continue;
+        }
+        let (file, rest) = line.split_once(':').expect("file:line:column code rule");
+        let row = files
+            .iter()
+            .position(|&(name, _)| name == file)
+            .unwrap_or_else(|| panic!("unexpected diagnostic: {line}"));
+        summaries[row].push(format!("m.hgl:{rest}"));
+    }
+    for (((_, expected), summary), (file, source)) in cases.iter().zip(summaries).zip(files) {
+        assert_eq!(&summary, expected, "{file}\n{source}");
+    }
+}
+
 /// CTRL-12, CTRL-16, TYPE-18, OPS-2: a field loop's `if` whose guard is a
 /// `type(...)` query folds to its chosen branch, and in a lambda kept
 /// against a reflected template the callbacks read in the guard keep
@@ -2217,35 +2242,36 @@ fn a_folded_field_loop_guard_keeps_its_query_checks() {
             "    a: tuple<Grade, i64>\n    b: i64\n",
             "    b: i64\n    a: tuple<Grade, i64>\n",
         ] {
-            for (statement, column) in [
+            for (receiver, line) in [
                 (
-                    "if type(twice(same, item)) == type(true) { hit = true }",
-                    23,
+                    "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    16,
                 ),
                 (
-                    "if type((fn(b) -> bool => twice(same, b))(item)) == type(true) { hit = true }",
-                    41,
+                    "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
+                     impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
+                    17,
                 ),
                 (
-                    "if type(twice(same, item)) != type(true) { hit = true } else { hit = false }",
-                    23,
+                    "const fn keep(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n",
+                    16,
                 ),
-                ("hit = type(twice(same, item)) == type(true)", 26),
             ] {
-                for (receiver, line) in [
+                let mut cases = Vec::new();
+                for (statement, column) in [
                     (
-                        "const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
-                        16,
+                        "if type(twice(same, item)) == type(true) { hit = true }",
+                        23,
                     ),
                     (
-                        "operator keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool\n\
-                         impl const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true\n",
-                        17,
+                        "if type((fn(b) -> bool => twice(same, b))(item)) == type(true) { hit = true }",
+                        41,
                     ),
                     (
-                        "const fn keep(f: const fn(Mixed) -> bool, x: Mixed) -> bool => f(x)\n",
-                        16,
+                        "if type(twice(same, item)) != type(true) { hit = true } else { hit = false }",
+                        23,
                     ),
+                    ("hit = type(twice(same, item)) == type(true)", 26),
                 ] {
                     let source = format!(
                         "struct Grade {{ rank: i64 }}\n\
@@ -2263,9 +2289,6 @@ fn a_folded_field_loop_guard_keeps_its_query_checks() {
                          return hit\n\
                          }}, x)\n"
                     );
-                    let checked = module(&source);
-                    let mut summary = checked.summary();
-                    summary.retain(|line| !line.contains("candidates_tie"));
                     let expected = if crossed {
                         vec![format!(
                             "m.hgl:{line}:{column} operator/operator.no_candidate OPS-2, GEN-5"
@@ -2273,8 +2296,9 @@ fn a_folded_field_loop_guard_keeps_its_query_checks() {
                     } else {
                         vec![]
                     };
-                    assert_eq!(summary, expected, "{source}\n{}", checked.report);
+                    cases.push((source, expected));
                 }
+                check_callback_cases(&cases);
             }
         }
     }

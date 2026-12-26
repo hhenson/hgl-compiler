@@ -1,6 +1,9 @@
 // The text of an `i64`, an `f64`, a `bool`, a `str`, a date, a time and a
 // duration, with a specifier and with none (core's FMT-4, FMT-5 and OPS-6), by a
 // table shared with Rust.
+#include "case_numbers.h"
+#include "value_case_readers.h"
+
 #include <hglrt/conversions.h>
 #include <hglrt/formatting.h>
 #include <hglrt/value_text.h>
@@ -10,8 +13,6 @@
 #include <fmt/format.h>
 
 #include <bit>
-#include <charconv>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -19,7 +20,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <vector>
 
 namespace {
@@ -27,24 +27,13 @@ namespace {
 using hglrt::f64;
 using hglrt::i64;
 using hglrt::str;
+using hglrt_test::number_in;
 
 /// The cases shared with the Rust crate `hgl_value_rules`, as strings of whole
 /// lines. The file says what a row is.
 constexpr const char* shared_cases[] = {
 #include "text_cases.inc"
 };
-
-/// The number that is the whole of `text`, in `base`.
-template <class Number>
-Number number_in(std::string_view text, int base) {
-    Number value{};
-    const char* const end = text.data() + text.size();
-    const auto [stopped, problem] = std::from_chars(text.data(), end, value, base);
-    if (problem != std::errc{} || stopped != end) {
-        throw std::invalid_argument("no number: " + std::string{text});
-    }
-    return value;
-}
 
 /// The digits `rest` begins with, as a number, taken off it.
 std::optional<std::size_t> take_number(std::string_view& rest) {
@@ -143,14 +132,6 @@ std::string by_directives(const std::string& specifier, T value) {
     return padding.empty() ? text : by_library(padding, text);
 }
 
-/// The value of a row that is a date, a time or a duration, by its count.
-hglrt::date date_of(const std::string& days) {
-    return hglrt::date{std::chrono::sys_days{std::chrono::days{number_in<int>(days, 10)}}};
-}
-hglrt::duration micros_of(const std::string& count) {
-    return hglrt::duration{number_in<i64>(count, 10)};
-}
-
 /// What a generated program writes for a row's value, by the calls that
 /// `crates/hgl_hgraph/src/emit/formatting.rs` writes for its specifier.
 std::string found_for(const std::string& type, const std::string& specifier, const std::string& value) {
@@ -163,21 +144,22 @@ std::string found_for(const std::string& type, const std::string& specifier, con
         return specifier.empty() ? hglrt::convert_bool<str>(flag) : by_library(specifier, flag);
     }
     if (type == "date") {
-        return specifier == "@" ? hglrt::text_of(date_of(value)) : by_directives(specifier, date_of(value));
+        const auto date = value_cases::date_of(value);
+        return specifier == "@" ? hglrt::text_of(date) : by_directives(specifier, date);
     }
     if (type == "time") {
-        const hglrt::time time{micros_of(value).count()};
+        const auto time = value_cases::time_of(value);
         return specifier == "@" ? hglrt::text_of(time) : by_directives(specifier, time);
     }
     if (type == "datetime") {
-        const hglrt::datetime instant{micros_of(value)};
+        const auto instant = value_cases::datetime_of(value);
         return specifier == "@" ? hglrt::text_of(instant) : by_directives(specifier, instant);
     }
     if (type == "civil_datetime" && specifier == "@") {
-        return hglrt::text_of(hglrt::civil_datetime::from_epoch_microseconds(micros_of(value).count()));
+        return hglrt::text_of(value_cases::civil_datetime_of(value));
     }
     if (type == "duration") {
-        return by_directives(specifier, micros_of(value));
+        return by_directives(specifier, value_cases::micros_of(value));
     }
     Layout layout = layout_of(specifier);
     if (type == "f64") {

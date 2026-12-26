@@ -543,6 +543,11 @@ impl<'a, 'p> Builder<'a, 'p> {
             .unwrap_or_else(|error| self.refused(value, error))
     }
 
+    /// A result connection that never ticks (CTRL-13).
+    pub(crate) fn silent(&mut self, at: Location, ty: &Type) -> Operand {
+        self.push(at, Wired::Silent { ty: ty.clone() }, ty, false)
+    }
+
     /// The key of a selection (CTRL-2, CTRL-15). What it binds is
     /// `selection`'s to work out, for the children and not for this run.
     pub(crate) fn key(&mut self, key: &Expr) -> Operand {

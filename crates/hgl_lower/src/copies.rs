@@ -61,7 +61,7 @@ impl Copies {
     /// each other name refers into.
     pub fn of(program: &Program, body: &Body) -> Copies {
         let mut copies = Copies::default();
-        copies.block(program, &body.locals, &body.statements, &[]);
+        copies.block(program, &body.locals, &body.statements, None, &[]);
         copies
     }
 
@@ -263,17 +263,45 @@ impl Copies {
         places
     }
 
-    /// Reads the statements of one block. `loops` is the bodies of the
-    /// loops the block is inside, the innermost last.
+    /// Reads a block's statements and optional final expression. `loops`
+    /// contains the enclosing loop bodies, the innermost last.
     fn block(
         &mut self,
         program: &Program,
         locals: &[Local],
         statements: &[Stmt],
+        tail: Option<&Expr>,
+        loops: &[&[Stmt]],
+    ) {
+        // EXPR-3, CTRL-10: the name is in scope through the final
+        // expression. Count any change in an enclosing loop
+        // because we do not track rebinding on later passes.
+        let changes_after = |place| {
+            tail.is_some_and(|tail| changes_in(program, locals, tail, place))
+                || loops
+                    .iter()
+                    .any(|body| changes(program, locals, body, place))
+        };
+        self.statements(program, locals, statements, &changes_after, loops);
+        if let Some(tail) = tail {
+            self.nested(program, locals, tail, loops);
+        }
+    }
+
+    /// Reads a block or switch arm. The borrowed function checks for
+    /// changes after these statements while their bindings remain in scope.
+    fn statements(
+        &mut self,
+        program: &Program,
+        locals: &[Local],
+        statements: &[Stmt],
+        changes_after: &dyn Fn(usize) -> bool,
         loops: &[&[Stmt]],
     ) {
         for (position, statement) in statements.iter().enumerate() {
             let rest = &statements[position + 1..];
+            let changes_later =
+                |place| changes(program, locals, rest, place) || changes_after(place);
             match statement {
                 Stmt::Declare {
                     local,
@@ -290,19 +318,7 @@ impl Copies {
                         }
                         continue;
                     }
-                    // The name is in scope to the end of its block,
-                    // and again each time a loop it is inside comes
-                    // round: a change anywhere in such a loop comes
-                    // before a later read of the name's earlier
-                    // binding only where the name is rebound first,
-                    // which this does not follow.
-                    let changed = places.iter().any(|&place| {
-                        changes(program, locals, rest, place)
-                            || loops
-                                .iter()
-                                .any(|body| changes(program, locals, body, place))
-                    });
-                    if changed {
+                    if places.iter().copied().any(changes_later) {
                         self.copied.insert(*local);
                     } else {
                         if self.elsewhere(program, locals, value) {
@@ -340,7 +356,7 @@ impl Copies {
                     }
                     let mut inside = loops.to_vec();
                     inside.push(body);
-                    self.block(program, locals, body, &inside);
+                    self.block(program, locals, body, None, &inside);
                 }
                 Stmt::While {
                     condition, body, ..
@@ -350,7 +366,7 @@ impl Copies {
                     }
                     let mut inside = loops.to_vec();
                     inside.push(body);
-                    self.block(program, locals, body, &inside);
+                    self.block(program, locals, body, None, &inside);
                 }
                 // A hook is evaluated on its own: a name of one is out
                 // of scope before another runs.
@@ -360,9 +376,9 @@ impl Copies {
                     if let Some(condition) = condition {
                         self.nested(program, locals, condition, &[]);
                     }
-                    self.block(program, locals, body, &[]);
+                    self.block(program, locals, body, None, &[]);
                 }
-                Stmt::AssertRaises { body, .. } => self.block(program, locals, body, loops),
+                Stmt::AssertRaises { body, .. } => self.block(program, locals, body, None, loops),
                 Stmt::Switch {
                     selector,
                     cases,
@@ -372,10 +388,14 @@ impl Copies {
                     self.nested(program, locals, selector, loops);
                     for case in cases {
                         self.nested(program, locals, &case.label, loops);
-                        self.block(program, locals, &case.body, loops);
                     }
-                    if let Some(default) = default {
-                        self.block(program, locals, default, loops);
+                    // UNIT-12, CTRL-5, CTRL-6: each arm binds in the surrounding
+                    // block. Only arms that can continue see writes after the
+                    // switch. All arms still see writes before their own return.
+                    for arm in cases.iter().map(|case| &case.body).chain(default) {
+                        let continues = can_continue(arm);
+                        let after_arm = |place| continues && changes_later(place);
+                        self.statements(program, locals, arm, &after_arm, loops);
                     }
                 }
                 Stmt::Declare { value: None, .. } | Stmt::Unread { .. } => {}
@@ -418,34 +438,31 @@ impl Copies {
     /// Reads the blocks inside `value`: a block's statements are a
     /// scope of their own, as an `if`'s are.
     fn nested(&mut self, program: &Program, locals: &[Local], value: &Expr, loops: &[&[Stmt]]) {
-        // EXPR-17: a list's loop form over a place, as a `for`, runs over
-        // what the place held when it began: its first name is bound to
-        // a copy where its entry changes the place (CTRL-17).
-        if let ExprKind::ListComprehension {
-            composition: false,
-            names,
-            sequence,
-            entry,
-            ..
-        } = &value.kind
-            && let Some(first) = names.first()
-            && self
-                .places(program, locals, sequence)
-                .iter()
-                .any(|&place| changes_in(program, locals, entry, place))
-        {
-            self.copied.insert(*first);
-        }
         match &value.kind {
+            ExprKind::ListComprehension {
+                composition: false,
+                names,
+                sequence,
+                entry,
+                ..
+            } => {
+                // EXPR-17, CTRL-17: resolve aliases in the sequence first.
+                // As for a statement loop, copy if a pass changes its source.
+                self.nested(program, locals, sequence, loops);
+                if let Some(first) = names.first()
+                    && self
+                        .places(program, locals, sequence)
+                        .iter()
+                        .any(|&place| changes_in(program, locals, entry, place))
+                {
+                    self.copied.insert(*first);
+                }
+                self.nested(program, locals, entry, loops);
+            }
             ExprKind::Block {
                 statements,
                 value: last,
-            } => {
-                self.block(program, locals, statements, loops);
-                if let Some(last) = last {
-                    self.nested(program, locals, last, loops);
-                }
-            }
+            } => self.block(program, locals, statements, last.as_deref(), loops),
             _ => {
                 // Every other expression: the blocks directly inside
                 // it, each read once.
@@ -456,6 +473,39 @@ impl Copies {
                 }
             }
         }
+    }
+}
+
+/// CTRL-5, CTRL-6: can a path through these statements reach the next
+/// statement? A switch miss without a default fails with `switch.unmatched`.
+/// It ends the path even though it supplies no return for graph coverage.
+fn can_continue(statements: &[Stmt]) -> bool {
+    statements.iter().all(|statement| match statement {
+        Stmt::Return { .. } => false,
+        Stmt::Switch { cases, default, .. } => cases
+            .iter()
+            .map(|case| &case.body)
+            .chain(default)
+            .any(|arm| can_continue(arm)),
+        Stmt::Expr(expr) => expression_can_continue(expr),
+        _ => true,
+    })
+}
+
+/// CTRL-5, CTRL-10: a block must reach the end of its final expression.
+/// An `if` can continue through either branch, including an omitted `else`.
+fn expression_can_continue(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block { statements, value } => {
+            can_continue(statements) && value.as_deref().is_none_or(expression_can_continue)
+        }
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            expression_can_continue(then)
+                || otherwise.as_deref().is_none_or(expression_can_continue)
+        }
+        _ => true,
     }
 }
 

@@ -1,0 +1,115 @@
+//! Print a lowered hook using the same preludes, line directives and
+//! branch writer as typed value code (EXPR-2, CTRL-10, FN-7).
+
+use super::{Alternatives, Emitter, INDENT, Scope};
+use crate::emit::{losses, nullables, windows};
+use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind};
+
+impl Emitter<'_> {
+    /// TIME-5, FN-7. Stamp the publication and leave of one return together.
+    pub(in crate::emit) fn hook_block(
+        &mut self,
+        scope: &mut Scope,
+        block: &Block,
+        depth: usize,
+        text: &mut String,
+    ) {
+        let indent = INDENT.repeat(depth);
+        let groups = block.statements.chunk_by(|left, right| {
+            left.at == right.at
+                && matches!(left.kind, StatementKind::Publish { .. })
+                && matches!(right.kind, StatementKind::Leave)
+        });
+        for group in groups {
+            let mut whole = String::new();
+            self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, written| {
+                for statement in group {
+                    if !emitter.hook_action(scope, statement, depth, &indent, written) {
+                        break;
+                    }
+                }
+            });
+            self.push_stamped(scope, group[0].at, &whole, text);
+        }
+    }
+
+    /// One action inside the original statement's prelude and line stamps.
+    /// A refused publication also suppresses its leave.
+    pub(in crate::emit) fn hook_action(
+        &mut self,
+        scope: &mut Scope,
+        statement: &Statement,
+        depth: usize,
+        indent: &str,
+        text: &mut String,
+    ) -> bool {
+        match &statement.kind {
+            StatementKind::Let { local, bind, value } => {
+                self.declare(scope, *local, Some(*bind), value.typed(), indent, text)
+            }
+            StatementKind::If(choice) => self.if_text(scope, choice.as_ref(), depth, text),
+            StatementKind::Publish {
+                to,
+                change: Change::Whole(value),
+            } => {
+                debug_assert!(to.path.is_empty());
+                let Some(result) = self.temporal.as_ref().and_then(|c| c.result.clone()) else {
+                    self.unsupported(
+                        statement.at,
+                        if to.root.is_some() {
+                            "this assignment to `out`"
+                        } else {
+                            "a `return` with a value here"
+                        },
+                    );
+                    return false;
+                };
+                let value = value.typed();
+                if nullables::refuses_tuple_delta(self, &result, &value.ty, value.at)
+                    || losses::refuses_lost_field(self, &result, value)
+                    || windows::refuses_whole(self, value)
+                {
+                    return false;
+                }
+                let written = self.expression(scope, value);
+                text.push_str(&self.publish_result(&result, &written, statement.at, indent));
+            }
+            StatementKind::Leave => text.push_str(&format!("{indent}return;\n")),
+            StatementKind::Typed(stmt) => self.statement_text(scope, stmt, depth, text),
+        }
+        true
+    }
+}
+
+impl<'i> Alternatives<'i> for &'i Choice {
+    type Arm = (&'i Block, bool);
+
+    fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
+        emitter.if_condition(scope, self.cond.typed())
+    }
+
+    fn then(self) -> Self::Arm {
+        (&self.then, false)
+    }
+
+    fn otherwise(self) -> Option<Self::Arm> {
+        self.otherwise.as_ref().map(|arm| (arm, self.chained))
+    }
+
+    fn else_if((arm, chained): Self::Arm) -> Option<Self> {
+        if chained && let StatementKind::If(next) = &arm.statements[0].kind {
+            return Some(next);
+        }
+        None
+    }
+
+    fn write(
+        (arm, _): Self::Arm,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        depth: usize,
+        text: &mut String,
+    ) {
+        emitter.hook_block(scope, arm, depth, text);
+    }
+}

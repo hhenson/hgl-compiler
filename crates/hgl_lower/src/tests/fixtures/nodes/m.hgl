@@ -1,0 +1,50 @@
+module m
+
+# TIME-3, TIME-4. Only common validity belongs to the node.
+fn choose(a: i64, b: i64, gate: bool) -> i64 {
+    when modified(a) && valid(a, gate) { return a }
+    when modified(b) && valid(b, gate) { return b }
+}
+
+# END-5. Activating an input in a hook differs from subscribing to it.
+fn enable(control: bool, data: i64, spare: i64) {
+    when modified(control) {
+        if control { activate(data) }
+        passivate(spare)
+    }
+}
+
+# FN-20, TIME-5, TIME-6. Only a check of an input affects admission.
+errors { "limit.low" }
+fn total(x: i64, y: i64, const limit: i64) -> i64
+    expect limit > 0 raises "limit.low"
+    expect x < limit raises "limit.low"
+{
+    state count: i64 = 0
+    cache last: i64 = limit
+    inject out
+    start { count = limit }
+    when {
+        count += x
+        last = y
+        out = count
+    }
+    stop { count = last }
+}
+
+# FN-16, TIME-10. Only the second header requires a designation.
+fn any_ref(ref x: i64) -> ref i64 {
+    when { return x }
+}
+fn present_ref(ref x: i64) -> ref i64 {
+    when valid(x) { return x }
+}
+
+# ERR-14. A let can hold a child endpoint or an ordinary value.
+fn kept(x: list<i64, 2>) -> bool {
+    when {
+        let child = x[0]
+        let present = valid(child)
+        return present
+    }
+}

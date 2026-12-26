@@ -18,6 +18,11 @@ use hgl_source::SourceMap;
 /// Lexes, parses, analyses, lowers, and emits `files` (plus core), returning
 /// every generated module source concatenated for inspection.
 fn emit_modules(files: &[(&str, &str)]) -> String {
+    emit_checked(files, |_| {})
+}
+
+/// Check the lowering decisions on the same program the emitter receives.
+fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered)) -> String {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -47,6 +52,7 @@ fn emit_modules(files: &[(&str, &str)]) -> String {
         hgl_hgraph::RETURNING_PASSES,
         &mut diagnostics,
     );
+    check(&lowered);
     let output = transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,
@@ -186,81 +192,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "\n",
         "fn widen_i64(x: i64) -> i64? => x\n",
         "\n",
-        "fn plain_widened_inside(open: bool, x: i64, probe: i64) -> bool {\n",
-        "    if open { presence_opt(probe, x) }\n",
-        "}\n",
-        "\n",
-        "fn plain_widened_call(open: bool, x: i64, probe: i64) -> bool {\n",
-        "    if open { presence_opt(probe, widen_i64(x)) }\n",
-        "}\n",
-        "\n",
-        "fn plain_widened_let(open: bool, x: i64, probe: i64) -> bool {\n",
-        "    if open {\n",
-        "        let y: i64? = x\n",
-        "        presence_opt(probe, y)\n",
-        "    }\n",
-        "}\n",
-        "\n",
-        "fn mixed_plain_and_widened(open: bool, x: i64, probe: i64) -> bool {\n",
-        "    if open { presence(probe, x) } else { presence_opt(probe, x) }\n",
-        "}\n",
-        "\n",
-        "fn route_list(idx: i64, ref items: list<i64, 3>) -> ref i64 {\n",
-        "    when valid(idx) { return items[idx] }\n",
-        "}\n",
-        "\n",
-        "fn presence_list2(probe: i64, ref items: list<i64, 2>) -> bool {\n",
-        "    when modified(probe) { return valid(items) }\n",
-        "}\n",
-        "\n",
-        "fn presence_list3(probe: i64, ref items: list<i64, 3>) -> bool {\n",
-        "    when modified(probe) { return valid(items) }\n",
-        "}\n",
-        "\n",
-        "fn route_list_branch(open: bool, idx: i64, items: list<i64, 3>) -> i64 {\n",
-        "    if open { route_list(idx, items) }\n",
-        "}\n",
-        "\n",
-        "fn route_pair(probe: i64, ref p: Pair, fallback: i64) -> ref i64 {\n",
-        "    when modified(probe) {\n",
-        "        if valid(p) { return p.left }\n",
-        "        return fallback\n",
-        "    }\n",
-        "}\n",
-        "\n",
-        "fn route_pair_branch(open: bool, sel: i64, raw: Pair, fallback: i64, probe: i64) -> i64 {\n",
-        "    let p = pick_pair(sel, raw)\n",
-        "    if open { route_pair(probe, p, fallback) }\n",
-        "}\n",
-        "\n",
-        "fn route_pair_choice(open: bool, sel: i64, raw: Pair, fallback: i64, probe: i64, const use_p: bool) -> i64 {\n",
-        "    let p = pick_pair(sel, raw)\n",
-        "    if open { route_pair(probe, if use_p { p } else { raw }, fallback) }\n",
-        "}\n",
-        "\n",
-        "fn project_choice_in_branch(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> bool {\n",
-        "    let p = pick_pair(sel, raw)\n",
-        "    if open {\n",
-        "        presence(probe, (if use_p { p } else { raw }).left)\n",
-        "    } else {\n",
-        "        presence_pair(probe, p)\n",
-        "    }\n",
-        "}\n",
-        "\n",
-        "fn route2(probe: i64, ref a: Pair, ref b: Pair) -> ref i64 {\n",
-        "    when modified(probe) {\n",
-        "        if valid(a) { return a.left }\n",
-        "        return b.left\n",
-        "    }\n",
-        "}\n",
-        "\n",
-        "fn visit_pair(p: Pair) -> Pair {\n",
-        "    inject global_state\n",
-        "    let count = get<i64>(global_state, \"visits\") + 1\n",
-        "    put(global_state, \"visits\", count)\n",
-        "    return p\n",
-        "}\n",
-        "\n",
+        include_str!("switch_references.inc"),
         "fn route2_visit_branch(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {\n",
         "    inject global_state\n",
         "    put(global_state, \"visits\", 0)\n",
@@ -1219,11 +1151,99 @@ fn collection_passes_keep_designations_for_possible_collisions() {
 fn capture_routes() -> &'static str {
     static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     CPP.get_or_init(|| {
-        emit_modules(&[(
-            "review.capture_routes.hgl",
-            include_str!("fixtures/review.capture_routes.hgl"),
-        )])
+        emit_checked(
+            &[(
+                "review.capture_routes.hgl",
+                include_str!("fixtures/review.capture_routes.hgl"),
+            )],
+            check_expanded_demands,
+        )
     })
+}
+
+/// CTRL-15, EXPR-7, FN-16, FN-19: demand reaches the expanded declaration
+/// wire and the actual slot supplying the returned pack item.
+fn check_expanded_demands(lowered: &hgl_lower::Lowered) {
+    use hgl_lower::references::{Demand, call_references, graph_routes};
+    use hgl_lower::selection::Step;
+    use hgl_lower::services::BodyId;
+    use hgl_lower::wire::Wired;
+
+    let program = lowered.program;
+    let module = program.module_index("review.capture_routes").unwrap();
+    let unit = &program.modules[module];
+    let index = |name: &str| {
+        unit.declarations
+            .iter()
+            .position(|d| d.name == name)
+            .unwrap()
+    };
+    let call_in = |caller: &str, callee: &str| {
+        let id = BodyId::Declared((module, index(caller)));
+        let body = lowered.graphs.body(id).unwrap().as_ref().unwrap();
+        let target = (module, index(callee));
+        body.graph
+            .body
+            .iter()
+            .flat_map(|s| &s.steps)
+            .find_map(|step| {
+                if let Step::Wire(wire) = step
+                    && let Wired::Call { call, .. } = &wire.what
+                    && call.callee.declaration() == Some(target)
+                {
+                    return Some((wire, call.as_ref()));
+                }
+                None
+            })
+            .unwrap_or_else(|| panic!("missing {callee} in {caller}"))
+    };
+    let graph = index("choose_saved");
+    let hgl_analyser::Detail::Callable(signature) = &unit.details[graph] else {
+        panic!("choose_saved")
+    };
+    let body = unit.bodies[graph].as_ref().unwrap();
+    let routes = graph_routes(program, &lowered.instances, signature, body, false);
+    let (saved, _) = call_in("choose_saved", "choose_presence");
+    let (_, call) = call_in("chosen_saved", "choose_saved");
+    let caller = call_references(program, &lowered.instances, call, Demand::Projected);
+    assert_eq!(routes.forwarded, [2, 3].into());
+    assert_eq!(caller.forwarded, routes.forwarded);
+    assert_eq!(routes.uses.for_wire(saved), Demand::Projected);
+    // GEN-13, UNIT-13, CTRL-5, FN-16: both specializations must find
+    // their own expansion even when the erased pass contains a NaN.
+    for caller in ["chosen_finite", "chosen_nan"] {
+        let (_, call) = call_in(caller, "choose_tagged");
+        let instance = lowered.instances.at(call.instance.unwrap()).unwrap();
+        let routes = graph_routes(
+            program,
+            &lowered.instances,
+            &instance.signature,
+            &instance.body,
+            false,
+        );
+        let arguments = call_references(program, &lowered.instances, call, Demand::Reference);
+        assert_eq!(
+            (routes.forwarded, arguments.forwarded),
+            ([2, 3].into(), [2, 3].into()),
+            "{caller}"
+        );
+    }
+    // CTRL-15, EXPR-3: each pass overwrites x. Only the last item reaches unpack.
+    for (caller, last) in [("chosen_pack", 2), ("chosen_pack_two", 3)] {
+        let (_, pack) = call_in(caller, "via_pack");
+        for demand in [Demand::Reference, Demand::Projected] {
+            let routes = call_references(program, &lowered.instances, pack, demand);
+            assert_eq!(routes.forwarded, [last].into(), "{caller}");
+            assert_eq!(routes.arguments.get(last), demand, "{caller}");
+            for earlier in 1..last {
+                assert_eq!(
+                    routes.arguments.get(earlier),
+                    Demand::Ordinary,
+                    "{caller} slot {earlier}"
+                );
+            }
+        }
+    }
 }
 
 /// The `compose` line of the capture child in the graph `name`.
@@ -1273,7 +1293,14 @@ fn capture_keeps_the_designation_of_a_reference_input() {
 // value port and a separate `REF` port, and reaches a graph's `*_refs_` form.
 #[test]
 fn capture_keeps_both_routes_of_a_projected_reference() {
-    for (name, callee) in [("caught", "unpack"), ("wrapped", "wrap")] {
+    for (name, callee) in [
+        ("caught", "unpack"),
+        ("wrapped", "wrap"),
+        ("c_saved", "chosen_saved"),
+        ("c_pack", "chosen_pack"),
+        ("c_finite", "chosen_finite"),
+        ("c_nan", "chosen_nan"),
+    ] {
         let child = captured_compose(name);
         assert!(
             child.contains(&format!("::hgraph::Port<{PAIR}> input_"))
@@ -1395,6 +1422,172 @@ fn a_named_choice_returns_both_routes() {
     );
 }
 
+/// CTRL-5, FN-16: check the original body and the actual wire of its caller.
+fn check_forwarded(lowered: &hgl_lower::Lowered, name: &str, expected: &[usize]) {
+    use hgl_lower::references::{Demand, call_references, graph_routes};
+    use hgl_lower::services::BodyId;
+    use hgl_lower::wire::Wired;
+
+    let program = lowered.program;
+    let instances = &lowered.instances;
+    let module = program.module_index("ranges").unwrap();
+    let unit = &program.modules[module];
+    let caller = format!("call_{name}");
+    let index = unit
+        .declarations
+        .iter()
+        .position(|d| d.name == caller)
+        .unwrap();
+    let id = BodyId::Declared((module, index));
+    let graph = lowered.graphs.body(id).unwrap().as_ref().unwrap();
+    let (_, wire) = graph.graph.call();
+    let Wired::Call { call, .. } = &wire.what else {
+        panic!("expected a call in {caller}")
+    };
+    let (owner, callee) = call.callee.declaration().unwrap();
+    assert_eq!(owner, module);
+    assert_eq!(unit.declarations[callee].name, name);
+    let hgl_analyser::Detail::Callable(signature) = &unit.details[callee] else {
+        panic!("{name}")
+    };
+    let body = unit.bodies[callee].as_ref().unwrap();
+    let routes = graph_routes(program, instances, signature, body, false);
+    let arguments = call_references(program, instances, call, Demand::Reference);
+    let expected = expected.iter().copied().collect();
+    assert_eq!(
+        (&routes.forwarded, &arguments.forwarded),
+        (&expected, &expected),
+        "{name} and {caller}"
+    );
+}
+
+// CTRL-5, CTRL-14, CTRL-15, EXPR-16, TYPE-10, FN-16: only surviving
+// writes and returns can replace the continuation's endpoints (#3465).
+#[test]
+fn only_nonempty_ranges_select_the_return() {
+    use std::fmt::Write;
+
+    let mut source = String::from("module ranges\nstruct Pair { left: i64 }\n");
+    let mut cases = Vec::new();
+    let early = "if probe == 2 { return b }";
+    for end in [0, 1] {
+        writeln!(
+            source,
+            "fn held_{end}(xs: list<i64, {end}>) -> list<i64, {end}> => xs"
+        )
+        .unwrap();
+        for (branch, arm) in [
+            ("if", "if probe == 1 {"),
+            ("switch", "switch probe { case 1:"),
+        ] {
+            for (kind, pass) in [
+                ("range", format!("for i in 0..<{end} {{ {early} }}")),
+                ("write", format!("for i in 0..<{end} {{ x = b\n {early} }}")),
+                (
+                    "nested",
+                    format!(
+                        "for i in 0..<{} {{ for j in 0..<i {{ {early} }} }}",
+                        end + 1
+                    ),
+                ),
+                ("list", format!("for i in held_{end}(xs) {{ {early} }}")),
+            ] {
+                let name = format!("{branch}_{kind}_{end}");
+                let (init, result) = if kind == "write" {
+                    ("var x = a", "x")
+                } else {
+                    ("", "a")
+                };
+                writeln!(source, r"
+fn {name}(probe: i64, const yes: bool, a: Pair, b: Pair, xs: list<i64, {end}>) -> Pair {{
+    {init}
+    {arm} {pass} }}
+    let _x = if probe == 1 {{ a.left }} else {{ b.left }}
+    return if yes {{ {result} }} else {{ b }}
+}}
+fn call_{name}(probe: i64, p: Pair, q: Pair, xs: list<i64, {end}>) -> Pair => {name}(probe, true, p, q, xs)").unwrap();
+                cases.push((name, end, kind));
+            }
+        }
+    }
+    // CTRL-5, EXPR-2: a temporal selection inside a returned argument
+    // can also take the continuation (review.routes.hgl's tap_or_return).
+    source.push_str(
+        r#"fn first_pair(a: Pair, b: Pair) -> Pair => a
+fn record_pair_presence(probe: i64, ref p: Pair) {
+    inject global_state
+    when modified(probe) { put(global_state, "seen_pair", valid(p)) }
+}
+"#,
+    );
+    for end in [0, 1] {
+        writeln!(source, r"
+fn tap_or_return_{end}(probe: i64, p: Pair, flag: bool, q: Pair) -> Pair {{
+    record_pair_presence(probe, p)
+    return first_pair(p, if flag {{
+        for i in 0..<{end} {{ if probe == 2 {{ return q }} else {{ return p }} }}
+        q
+    }} else {{ q }})
+}}
+fn call_tap_or_return_{end}(probe: i64, p: Pair, flag: bool, q: Pair) -> Pair => tap_or_return_{end}(probe, p, flag, q)").unwrap();
+    }
+    // CTRL-15, EXPR-3, FN-16: the inner return triggers expansion but
+    // disappears. Each swap must read the bindings left by the last pass.
+    for (name, passes) in [("swap_once", 1), ("swap_twice", 2)] {
+        writeln!(
+            source,
+            r"
+fn {name}(probe: i64, a: Pair, b: Pair) -> Pair {{
+    var x = a
+    var y = b
+    for i in 0..<{passes} {{
+        for j in 0..<0 {{ if probe == 2 {{ return b }} }}
+        let saved = x
+        x = y
+        y = saved
+    }}
+    return x
+}}
+fn call_{name}(probe: i64, a: Pair, b: Pair) -> Pair => {name}(probe, a, b)"
+        )
+        .unwrap();
+    }
+    let cpp = emit_checked(&[("ranges.hgl", &source)], |lowered| {
+        for (name, end, _) in &cases {
+            check_forwarded(lowered, name, if *end == 0 { &[2, 3] } else { &[] });
+        }
+        check_forwarded(lowered, "tap_or_return_0", &[1]);
+        check_forwarded(lowered, "tap_or_return_1", &[]);
+        check_forwarded(lowered, "swap_once", &[2]);
+        check_forwarded(lowered, "swap_twice", &[1]);
+    });
+    for (name, end, kind) in cases {
+        let body = whole_namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
+        if kind == "list" {
+            // CTRL-15: even zero positions evaluate the source once per form.
+            let ordinary = namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
+            assert_eq!(
+                ordinary.matches(&format!("w_::held_{end}_hgl(")).count(),
+                1,
+                "{ordinary}"
+            );
+        }
+        if end == 0 {
+            let first = if kind == "write" {
+                "return {x_hgl, ref_alias_"
+            } else {
+                "return {a_hgl, ref_02_};"
+            };
+            assert!(
+                body.contains(first) && body.contains("return {b_hgl, ref_03_};"),
+                "{body}"
+            );
+        } else {
+            assert!(!body.contains("struct impl_refs_"), "{body}");
+        }
+    }
+}
+
 // FN-16, FN-20: a guarded graph returning a parameter unchanged forwards its
 // designation through its `*_refs_` form, which checks the guard once.
 #[test]
@@ -1454,6 +1647,14 @@ fn only_a_selection_over_a_connection_makes_a_new_endpoint() {
         let body = whole_namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"));
         body[body.find("struct impl_refs_").unwrap()..].to_owned()
     };
+    // CTRL-5, FN-16: the empty loop in choose_after leaves both ports live.
+    let after = refs_of("chosen_after");
+    assert!(
+        after.contains("w_::choose_after_hgl_refs_(wiring_, probe_hgl, yes_hgl, p_hgl, q_hgl, ref_01_, ref_02_);")
+            && after.contains(".first;")
+            && after.contains(".second;"),
+        "{after}"
+    );
     let inner = refs_of("choose_inner");
     assert!(
         inner.contains("return {a_hgl, ref_") && inner.contains("return {b_hgl, ref_"),
@@ -1487,6 +1688,12 @@ fn a_paired_form_forwards_past_a_bypassed_arm_and_through_a_returned_call() {
             "w_::choose_presence_hgl_refs_(wiring_, probe_hgl, yes_hgl, a_hgl, b_hgl, ref_"
         ) && relayed.contains(".first, routes_"),
         "{relayed}"
+    );
+    // CTRL-15, EXPR-7, FN-16: an expanded local also keeps the value port.
+    let saved = refs_of("choose_saved");
+    assert!(
+        saved.contains("w_::choose_presence_hgl_refs_(wiring_, probe_hgl, yes_hgl, a_hgl, b_hgl, ref_02_, ref_03_);"),
+        "{saved}"
     );
 }
 

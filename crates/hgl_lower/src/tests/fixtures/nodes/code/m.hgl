@@ -1,0 +1,42 @@
+module m
+
+# TIME-3, TIME-4. Keep b before a, even with a common requirement.
+fn describe(a: i64, b: i64, side: bool, const name: str) -> str {
+    inject scheduler
+    start { schedule(scheduler, 1us) }
+    when modified(side) && valid(b, a, side) && side {
+        let label = name
+        let positive = b > a
+        if positive { return label } else if a == b { return "equal" }
+        return "lower"
+    }
+    when scheduled() && valid(side) { return name }
+}
+
+# FN-7, TIME-7. Writing out continues. A bare return leaves.
+fn update(x: i64) -> i64 {
+    inject out
+    when {
+        out = x
+        if x > 0 { return }
+        return 0
+    }
+}
+
+# TIME-4, FN-16. The result follows inputs. Test the full validity order.
+fn pick(side: bool, a: f64, b: f64) -> ref f64 {
+    when modified(side) && valid(b, a) {
+        if side { return a }
+        return b
+    }
+}
+
+# EXPR-3, FN-13. Keep the snapshot across a mutation.
+fn snapshot(x: i64) -> list<i64> {
+    when {
+        var items: list<i64> = [x]
+        let before = items
+        items[0] = 0
+        return before
+    }
+}

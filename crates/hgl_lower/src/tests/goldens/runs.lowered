@@ -577,6 +577,71 @@
 === readers
 === runs 12
 --- m test 0 `written` @0:743..750 line 24
+  @0:757..806 assert run @0:764..793 == cells i64 [0] @0:797..806
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(2)),
+                ty: Scalar(I64),
+                at: @0:798..799,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+          Cell { time: None, value: None, publication: Whole },
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(6)),
+                ty: Scalar(I64),
+                at: @0:804..805,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  @0:811..858 assert run @0:818..846 == cells list<i64> [0] @0:850..858
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Sequence(
+                  [
+                    Expr {
+                      kind: Literal(Int(1)),
+                      ty: Scalar(I64),
+                      at: @0:852..853,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(2)),
+                      ty: Scalar(I64),
+                      at: @0:855..856,
+                      category: Value,
+                      widened: false,
+                    },
+                  ],
+                ),
+                ty: List { element: Scalar(I64), size: None },
+                at: @0:851..857,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
 run @0:764..793 simulation
   bounds none
   in#0 = replay i64 core.replay`i64` cells [0] @0:783..792
@@ -688,6 +753,54 @@ run @0:818..846 simulation
           }
   record list<i64> core.record`list_i64_` whole
 --- m test 1 `recorded` @0:953..961 line 31
+  @0:972..976 let seen#0 = run @0:979..1005
+  @0:1010..1051 assert run @0:1017..1041 == cells i64 [0] @0:1045..1051
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(4)),
+                ty: Scalar(I64),
+                at: @0:1046..1047,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(8)),
+                ty: Scalar(I64),
+                at: @0:1049..1050,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  @0:1056..1113 assert run @0:1063..1106 == cells i64 [0] @0:1110..1113
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(4)),
+                ty: Scalar(I64),
+                at: @0:1111..1112,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
 run @0:979..1005 simulation
   bounds none
   in#0 = replay i64 core.replay`i64` cells [0] @0:998..1004
@@ -923,6 +1036,8 @@ run @0:1082..1105 simulation
           }
   record i64 core.record`i64`
 --- m test 2 `compound` @0:1227..1235 line 39
+  @0:1246..1251 other value statement
+  @0:1262..1304 other value statement
 run @0:1274..1297 simulation
   bounds none
   in#0 = replay i64 core.replay`i64` cells [0] @0:1293..1296
@@ -969,6 +1084,24 @@ run @0:1274..1297 simulation
           }
   record i64 core.record`i64`
 --- m test 3 `lifted` @0:1372..1378 line 45
+  @0:1385..1422 assert run @0:1392..1415 == cells i64 [0] @0:1419..1422
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(3)),
+                ty: Scalar(I64),
+                at: @0:1420..1421,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  @0:1427..1453 bare
 run @0:1392..1415 sequenced simulation
   bounds none
   in#0 = replay i64 core.replay`i64` cells [0] @0:1411..1414
@@ -1170,6 +1303,54 @@ run @0:1427..1453 simulation
           }
   record none
 --- m test 4 `sequenced` @0:1573..1582 line 52
+  @0:1593..1594 other value statement
+  @0:1603..1684 assert run @0:1610..1674 == cells i64 [0] @0:1678..1684
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(3)),
+                ty: Scalar(I64),
+                at: @0:1679..1680,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(6)),
+                ty: Scalar(I64),
+                at: @0:1682..1683,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  @0:1689..1749 assert run @0:1696..1742 == cells i64 [0] @0:1746..1749
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(3)),
+                ty: Scalar(I64),
+                at: @0:1747..1748,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
 run @0:1610..1674 sequenced simulation
   bounds length=value [0]
       [0] value:
@@ -1596,6 +1777,8 @@ run @0:1696..1742 sequenced simulation
           }
   record i64 core.record`i64`
 --- m test 5 `inherited` @0:1847..1856 line 59
+  @0:1870..1880 other value statement
+  @0:1902..1905 let own#1 = run @0:1908..1947
 run @0:1908..1947 simulation
   bounds length=value [0] inherited run_config#0
       [0] value:
@@ -1667,3 +1850,16 @@ run @0:1908..1947 simulation
   graph inputs [value#0] configured [] stores [] gives [return: list<i64>]
     steps
       return: list<i64> = alias value#0 @0:296..301
+=== nodes 2
+--- m node `scaled` @0:98..104 line 5
+  value#0: i64 Input
+  factor#1: i64 Setting
+  settings [1]
+  input #0 active valid
+  output i64
+  when @0:153..183 valid [0]
+--- m node `sink` @0:603..607 line 19
+  divisor#0: i64 Input
+  quotient#1: i64
+  input #0 active valid
+  when @0:628..664 valid [0]

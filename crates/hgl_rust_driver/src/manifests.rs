@@ -4,6 +4,7 @@
 //! our workspace, and the engine's names a bench. The transpiler knows which
 //! crates there are and what each uses; how Cargo is told is decided here.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use hgl_rust::runtime::{CRATES, OLDEST_RUST};
@@ -13,14 +14,19 @@ use hgl_rust::{File, Output, directory};
 pub(crate) const HEADER: &str = "# Written by the hgl compiler. Do not edit.\n";
 
 /// Every manifest of the workspace of `output`.
-pub(crate) fn of(output: &Output) -> Vec<File> {
+pub(crate) fn of(output: &Output, sources: &BTreeMap<&str, &str>) -> Vec<File> {
     let generated = output.crates.iter().map(|made| {
         let uses = made.uses.iter().map(String::as_str);
-        manifest(&made.name, None, uses)
+        manifest(&made.name, None, uses, sources)
     });
-    let carried = CRATES
-        .iter()
-        .map(|made| manifest(made.name, Some(OLDEST_RUST), made.uses.iter().copied()));
+    let carried = CRATES.iter().map(|made| {
+        manifest(
+            made.name,
+            Some(OLDEST_RUST),
+            made.uses.iter().copied(),
+            sources,
+        )
+    });
     generated.chain(carried).chain([root(output)]).collect()
 }
 
@@ -53,10 +59,16 @@ fn root(output: &Output) -> File {
 
 /// The manifest of package `name`, which depends on the packages `uses`.
 /// `oldest` is the Rust it says it needs.
-fn manifest<'a>(name: &str, oldest: Option<&str>, uses: impl Iterator<Item = &'a str>) -> File {
+fn manifest<'a>(
+    name: &str,
+    oldest: Option<&str>,
+    uses: impl Iterator<Item = &'a str>,
+    sources: &BTreeMap<&str, &str>,
+) -> File {
     let place = directory(name);
+    let digest = source_digest(&place, sources);
     let mut text = format!(
-        "{HEADER}\n[package]\nname = {}\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        "{HEADER}\n[package]\nname = {}\nversion = \"0.0.0+{digest}\"\nedition = \"2024\"\n",
         quoted(name)
     );
     if let Some(oldest) = oldest {
@@ -76,6 +88,25 @@ fn manifest<'a>(name: &str, oldest: Option<&str>, uses: impl Iterator<Item = &'a
         path: format!("{place}/Cargo.toml"),
         text,
     }
+}
+
+/// #3439: make the sources part of Cargo's package identity. A different
+/// version invalidates this crate and its dependents even if no file is newer
+/// than the last build. Use the intended bytes, including on a no-write retry.
+fn source_digest(place: &str, sources: &BTreeMap<&str, &str>) -> blake3::Hash {
+    let prefix = format!("{place}/");
+    let mut hash = blake3::Hasher::new();
+    // The sorted range visits just this package, in a stable order.
+    for (&path, &text) in sources.range(prefix.as_str()..) {
+        if !path.starts_with(&prefix) {
+            break;
+        }
+        for field in [path, text] {
+            hash.update(&(field.len() as u64).to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+    }
+    hash.finalize()
 }
 
 /// `text` as a TOML string. A package's name and its directory hold no

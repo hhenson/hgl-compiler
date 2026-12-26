@@ -653,6 +653,18 @@ the tools started by the driver receive a termination signal when `hgl`
 dies. On macOS CMake closes extra descriptors when starting Ninja, so a
 launcher restores the lock descriptor from stdin immediately before Ninja.
 
+Before a rebuild the driver locks the workspace, records explicit file
+roots and checks the discovered sources against the paths it may remove
+or replace. The checks use file identity so they include hard links and
+symlinks. The driver repeats discovery after test selection and stops if
+the source list changed. It rechecks file identities before invalidating
+stamps or writing outputs, including files kept for checked tests.
+Cleanup requires successful discovery. If discovery fails or an input
+changes identity, the driver checks both stamp paths against the current
+roots before moving a recognized stamp aside. The build still reports
+the original error. An input at a stamp path takes precedence over
+changing that stamp (#3476).
+
 `hgl build ROOT...` checks the program, writes production files and builds
 its production units and application executables. `--tests` includes test
 definitions and builds a test executable for each module with runnable

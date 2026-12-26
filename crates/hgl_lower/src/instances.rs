@@ -204,6 +204,9 @@ pub struct Instances {
     positions: Vec<((usize, usize), usize)>,
     /// What the pass made, for its lookups.
     made: Monomorphised,
+    /// CTRL-5: graph bodies shared by selection and reference lowering.
+    /// Graphs register their expansions through the shared instance table.
+    pub(crate) expansions: std::cell::RefCell<crate::body::Expansions>,
 }
 
 impl Instances {

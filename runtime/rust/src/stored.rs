@@ -70,7 +70,7 @@ macro_rules! given {
     )*};
 }
 given!(Stored: (), bool, i64, f64);
-given!(Part: u8, u16, u32, u64, usize, Slab);
+given!(Part: u8, u16, u32, u64, usize, Slab, std::sync::Arc<str>);
 
 // SAFETY: the same requirements as `Stored`.
 unsafe impl<T: Stored> Part for T {}

@@ -1,5 +1,6 @@
 // The test host's assertions, traces and runs (testing.h, traces.h).
 #include "host_state.h"
+#include "list_growth.h"
 #include "nested.h"
 
 #include <hglrt/control.h>
@@ -445,6 +446,7 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
     const datetime end = given_end.value_or(latest_end());
     RunClock clock(start);
     const ClockGuard tracking(clock);
+    hglrt::detail::ListGrowth list_growth;
     hgraph::GraphExecutorValue executor = [&] {
         try {
             hgraph::Wiring wiring;

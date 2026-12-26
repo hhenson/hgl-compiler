@@ -953,7 +953,7 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 
 /// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
 /// under the default target's limits (FN-17), and prints
-/// [`hgl_lower::print::lowered`] and [`hgl_lower::print::graphs`] to
+/// the lowered facts, graphs and nodes to
 /// standard output, the diagnostics to standard error, and exits as
 /// `check` does. A program with errors is not lowered, and one lowering
 /// rejects (GEN-7) prints nothing.
@@ -983,6 +983,7 @@ fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
         if !diagnostics.has_errors() {
             print!("{}", hgl_lower::print::lowered(&lowered));
             print!("{}", hgl_lower::print::graphs(&lowered, None));
+            print!("{}", hgl_lower::print::nodes(&lowered, None));
         }
     }
     report(&sources, diagnostics)
@@ -1128,6 +1129,10 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
 /// `hgl prepare`: checks the project, and has the target write what the
 /// author of its native value functions implements (NATIVE-7).
 fn prepare(arguments: &PrepareArgs) -> ExitCode {
+    let driver = arguments.target.driver();
+    if let Err(status) = driver.check_prepare() {
+        return status;
+    }
     let project = arguments
         .project
         .prepared()
@@ -1138,10 +1143,7 @@ fn prepare(arguments: &PrepareArgs) -> ExitCode {
             sources,
             trees,
             diagnostics,
-        }) => arguments
-            .target
-            .driver()
-            .prepare(&program, &sources, &trees, &project, diagnostics),
+        }) => driver.prepare(&program, &sources, &trees, &project, diagnostics),
         Err(status) => status,
     }
 }
