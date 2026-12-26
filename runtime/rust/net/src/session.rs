@@ -28,7 +28,8 @@ pub struct Settings {
     pub link: link::Settings,
     /// Input assembly and output staging.
     pub frame: frame::Settings,
-    /// Channel, credit and queue bounds.
+    /// Channel, credit and queue bounds. Keep `receipt_slots` at zero
+    /// because [Session::written] reports local completions.
     pub mux: mux::Settings,
 }
 
@@ -119,8 +120,13 @@ impl Session {
     /// Start a pair. Both ends agree on the block and credit limits.
     ///
     /// # Errors
-    /// Incompatible identities, layer settings or frame and turn sizes.
+    /// Receipt mode, incompatible identities, layer settings or frame and turn sizes.
     pub fn new(local: ProcessId, peer: ProcessId, mut settings: Settings) -> Result<Self, Error> {
+        // #3546 uses Mux::drained for each completed write. A receipt-only
+        // carrier needs a different progress path (#3530).
+        if settings.mux.receipt_slots != 0 {
+            return Err(Error::Malformed("session requires local completions"));
+        }
         settings.mux.envelope_bytes = frame::HEADER_LEN;
         let link = link::Link::new(local, peer, settings.link)?;
         mux::Mux::new(settings.mux, SessionId(1), local, peer)?;

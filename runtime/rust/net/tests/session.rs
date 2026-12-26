@@ -43,6 +43,29 @@ fn settings() -> Settings {
     }
 }
 
+// #3546 uses local write completions. Even a valid #3530 receipt budget
+// would reject the first drain after the carrier had committed bytes.
+#[test]
+fn session_requires_local_completions() {
+    let (local, peer) = (ProcessId(1), ProcessId(2));
+    let mut s = Settings::default();
+    assert!(Session::new(local, peer, s).is_ok());
+    s.mux.receipt_slots = 8;
+    s.mux.envelope_bytes = frame::HEADER_LEN;
+    assert!(mux::Mux::new(s.mux, hgl_net::SessionId(1), local, peer).is_ok());
+    // The session reports the incompatible mode before layer validation,
+    // even if the slot budget itself would fail the mux check.
+    for slots in [8, 1] {
+        s.mux.receipt_slots = slots;
+        assert_eq!(
+            Session::new(local, peer, s).err(),
+            Some(hgl_net::Error::Malformed(
+                "session requires local completions"
+            ))
+        );
+    }
+}
+
 fn carrier() -> network::Settings {
     network::Settings {
         delay: 1,
