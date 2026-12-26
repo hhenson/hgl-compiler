@@ -704,6 +704,12 @@ impl<'body> DemandGraph<'body> {
     /// Allocate the target before visiting the RHS, but install it only
     /// afterwards so that x = f(x) reads the previous x (EXPR-3).
     fn write(&mut self, local: usize, at: Location) -> DemandNode {
+        // CTRL-15, EXPR-3, FN-16: expanded passes write the same local at
+        // the same source location. Forwarding tracks each write separately.
+        // Only wire demand needs to look the node up by source location.
+        if self.forwarding {
+            return self.fresh_node();
+        }
         if let Some(node) = self.writes.get(&(local, at)) {
             return *node;
         }

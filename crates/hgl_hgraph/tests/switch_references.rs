@@ -1433,8 +1433,11 @@ fn check_forwarded(lowered: &hgl_lower::Lowered, name: &str, expected: &[usize])
     let routes = graph_routes(program, instances, signature, body, false);
     let arguments = call_references(program, instances, call, Demand::Reference);
     let expected = expected.iter().copied().collect();
-    assert_eq!(routes.forwarded, expected, "{name}");
-    assert_eq!(arguments.forwarded, expected, "{caller}");
+    assert_eq!(
+        (&routes.forwarded, &arguments.forwarded),
+        (&expected, &expected),
+        "{name} and {caller}"
+    );
 }
 
 // CTRL-5, CTRL-14, CTRL-15, EXPR-16, TYPE-10, FN-16: only surviving
@@ -1507,12 +1510,35 @@ fn tap_or_return_{end}(probe: i64, p: Pair, flag: bool, q: Pair) -> Pair {{
 }}
 fn call_tap_or_return_{end}(probe: i64, p: Pair, flag: bool, q: Pair) -> Pair => tap_or_return_{end}(probe, p, flag, q)").unwrap();
     }
+    // CTRL-15, EXPR-3, FN-16: the inner return triggers expansion but
+    // disappears. Each swap must read the bindings left by the last pass.
+    for (name, passes) in [("swap_once", 1), ("swap_twice", 2)] {
+        writeln!(
+            source,
+            r"
+fn {name}(probe: i64, a: Pair, b: Pair) -> Pair {{
+    var x = a
+    var y = b
+    for i in 0..<{passes} {{
+        for j in 0..<0 {{ if probe == 2 {{ return b }} }}
+        let saved = x
+        x = y
+        y = saved
+    }}
+    return x
+}}
+fn call_{name}(probe: i64, a: Pair, b: Pair) -> Pair => {name}(probe, a, b)"
+        )
+        .unwrap();
+    }
     let cpp = emit_checked(&[("ranges.hgl", &source)], |lowered| {
         for (name, end, _) in &cases {
             check_forwarded(lowered, name, if *end == 0 { &[2, 3] } else { &[] });
         }
         check_forwarded(lowered, "tap_or_return_0", &[1]);
         check_forwarded(lowered, "tap_or_return_1", &[]);
+        check_forwarded(lowered, "swap_once", &[2]);
+        check_forwarded(lowered, "swap_twice", &[1]);
     });
     for (name, end, kind) in cases {
         let body = whole_namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
