@@ -33,7 +33,9 @@ use crate::hints::{Hint, Hints};
 use crate::memory::{
     Called, FrameMut, Layout, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
-use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Split, Splits, Tell, Up, is_slot};
+use crate::outer::{
+    ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot,
+};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
 use crate::publications::{Publications, Report};
@@ -70,6 +72,14 @@ struct Member {
     looked_at: bool,
 }
 
+/// Storage for a member's own hosts. Only keys still held at a successful
+/// branch exit need matching when the branch is selected again.
+#[derive(Default)]
+struct MemberHosts {
+    held: Option<i64>,
+    saved: Option<Saved>,
+}
+
 /// What a host keeps from one entry to the next, also inside one turn. Its
 /// lists are used again, so a turn allocates nothing once they have grown.
 ///
@@ -98,7 +108,9 @@ pub(crate) struct State {
     publications: Option<Box<Publications>>,
     members: Vec<Member>,
     /// Only for hosts inside a branch. Slot buffers outlive the members.
-    member_hosts: Vec<Option<Saved>>,
+    member_hosts: Vec<MemberHosts>,
+    /// CTRL-2. One row per member in a fixed branch, indexed by port.
+    unseen: Vec<Option<Source>>,
     /// For each member, the slot of its key in each dictionary, or [`ABSENT`],
     /// [`GONE`] or [`LEFT`].
     slots: Vec<u32>,
@@ -128,7 +140,7 @@ registered! {
     [] State {
         Self {
             turn, gathered, walking, changed, begun, there, splits, by_key,
-            publications, members, member_hosts, slots, gone, due, look, ended, raised,
+            publications, members, member_hosts, unseen, slots, gone, due, look, ended, raised,
             hints, wakes, wants, failed, unstopped,
         }
     }
@@ -149,6 +161,7 @@ impl State {
             publications: None,
             members: Vec::new(),
             member_hosts: Vec::new(),
+            unseen: Vec::new(),
             slots: Vec::new(),
             gone: Vec::new(),
             due: Due::new(),
@@ -185,9 +198,26 @@ impl State {
         Ok(())
     }
 
+    /// MAP-7, CTRL-2. A fresh dictionary can assign a held key another
+    /// slot. Move its saved hosts before starting any member. Each swap
+    /// places one key permanently, including when slots form a cycle.
+    fn match_hosts(&mut self, keys: &Keys) {
+        for slot in 0..self.member_hosts.len() {
+            // Consume the mark before the swap. A displaced mark needs
+            // matching next, but each held key is visited exactly once.
+            while let Some(key) = self.member_hosts[slot].held.take() {
+                if let Some(target) = keys.find(key) {
+                    self.member_hosts.swap(slot, target as usize);
+                }
+            }
+        }
+    }
+
     /// Save nested capacity only when the member's values can be dropped.
     fn clear_member(&mut self, slab: &mut Slab, slot: u32) {
-        if let Some(Some(saved)) = self.member_hosts.get_mut(slot as usize) {
+        if let Some(hosts) = self.member_hosts.get_mut(slot as usize)
+            && let Some(saved) = &mut hosts.saved
+        {
             saved.exchange(slab, slot);
         }
         slab.clear(slot);
@@ -263,6 +293,8 @@ pub(crate) struct Template {
     pub(crate) by_key: Box<[ByKey]>,
     /// What is new at each port, as a member sees it.
     pub(crate) ports: Box<[Tell]>,
+    /// Identity of each port in a branch. Empty elsewhere.
+    pub(crate) sources: Box<[Source]>,
     /// What is new at a member's result.
     pub(crate) result: Tell,
 }
@@ -384,6 +416,9 @@ impl Template {
         for split in 0..self.splits.len() {
             self.gather_split(turn, split);
         }
+        if turn.own.turn == NEVER {
+            turn.own.match_hosts(turn.keys);
+        }
         self.gather_wholes(turn, parent);
         self.gather_wants(turn);
         self.gather_wakes(turn);
@@ -457,6 +492,9 @@ impl Template {
             look_at(&mut own.look, member, slot);
         }
         if member.live {
+            if valid != 0 && !self.sources.is_empty() {
+                own.unseen[slot as usize * self.sources.len() + split] = None;
+            }
             let news = from.news(at);
             if turn.walk != 0
                 && let Some(all) = &mut own.publications
@@ -499,6 +537,12 @@ impl Template {
         let members = slot as usize + 1;
         if own.members.len() < members {
             own.members.resize(members, Member::default());
+            if !self.nested.is_empty() && own.member_hosts.len() < members {
+                own.member_hosts.resize_with(members, MemberHosts::default);
+            }
+            if !self.sources.is_empty() {
+                own.unseen.resize(members * self.sources.len(), None);
+            }
             own.slots.resize(members * self.splits.len(), ABSENT);
             own.due.grow(members);
         }
@@ -508,8 +552,14 @@ impl Template {
     fn gather_wholes(&self, turn: &mut Turn<'_>, parent: Option<Report<'_>>) {
         for (nth, tell) in self.wholes.iter().enumerate() {
             let port = self.splits.len() + nth;
-            let (news, _) = tell(&turn.host, turn.now, parent);
-            // Where only passive inputs read it, no member is looked at (TIME-3).
+            let (news, valid) = tell(&turn.host, turn.now, parent);
+            // TIME-3, END-4. A passive value can return and leave before
+            // the next read. Remember it without waking the readers.
+            if turn.walk != 0 && news == News::Value && valid && !self.sources.is_empty() {
+                for row in turn.own.unseen.chunks_exact_mut(self.sources.len()) {
+                    row[port] = None;
+                }
+            }
             if self.plan.ports[port].hearing(news).is_empty() {
                 continue;
             }
@@ -674,12 +724,9 @@ impl Template {
         made.map_err(|failure| self.of_member(*failure, key))?;
 
         let own = &mut *turn.own;
-        if !self.nested.is_empty() {
-            let index = slot as usize;
-            if own.member_hosts.len() <= index {
-                own.member_hosts.resize_with(index + 1, || None);
-            }
-            own.member_hosts[index]
+        if let Some(hosts) = own.member_hosts.get_mut(slot as usize) {
+            hosts
+                .saved
                 .get_or_insert_with(|| Saved::new(&self.nested))
                 .exchange(turn.slab, slot);
         }
@@ -721,8 +768,12 @@ impl Template {
             return Err(self.of_member(failed.first, key));
         }
         // It sees each valid input now for the first time (CTRL-2).
+        // Overwrite the entire row, even for a reused member slot.
         for (port, tell) in self.ports.iter().enumerate() {
-            let (news, _) = tell(&frame.read(), now, None);
+            let (news, valid) = tell(&frame.read(), now, None);
+            if let Some(&source) = self.sources.get(port) {
+                own.unseen[slot as usize * self.sources.len() + port] = (!valid).then_some(source);
+            }
             wake(plan, &mut frame, port, news);
         }
         member.live = true;
@@ -740,7 +791,10 @@ impl Template {
         let (frame, _) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,
-            parent: None,
+            parent: (!self.sources.is_empty()).then(|| Parent {
+                report: None,
+                unseen: slots_of(&own.unseen, slot, self.sources.len()),
+            }),
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].valid,
@@ -781,7 +835,7 @@ impl Template {
             host: turn.host,
             parent: parent.map(|report| Parent {
                 report: Some(report),
-                unseen: &[],
+                unseen: slots_of(&own.unseen, slot, self.sources.len()),
             }),
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
@@ -903,8 +957,8 @@ impl Template {
 }
 
 /// The part of the host's list of slots that is one member's.
-fn slots_of(slots: &[u32], slot: u32, splits: usize) -> &[u32] {
-    &slots[slot as usize * splits..][..splits]
+fn slots_of<T>(slots: &[T], slot: u32, width: usize) -> &[T] {
+    &slots[slot as usize * width..][..width]
 }
 
 /// Notes that step 2 has to look at a slot.
@@ -968,6 +1022,11 @@ impl<V: Stored> Host<V> {
         };
         for slot in 0..own.members.len() as u32 {
             if slab.holds(slot) {
+                if let Some(hosts) = own.member_hosts.get_mut(slot as usize)
+                    && out.keys.held(slot)
+                {
+                    hosts.held = Some(out.keys.key(slot));
+                }
                 own.wants.leave(slot);
                 own.clear_member(slab, slot);
             }
@@ -977,17 +1036,13 @@ impl<V: Stored> Host<V> {
             if let Some(all) = &mut own.publications {
                 all.clear();
             }
-            // The enclosing member, if any, already left its subscriptions.
-            // Forget which dictionaries were present and retire the last wants.
-            if !own.by_key.is_empty() {
-                for dict in 0..own.by_key.len() {
-                    own.wants.there(dict, false);
-                }
-                own.wants.settle(|_| None, &mut Cx::ending(own.turn));
-            }
+            // Enclosing members have released their upward handles before
+            // exchanging this map. Only the empty storage crosses a flip.
+            own.wants.reset();
         }
         swap(out, empty);
         own.members.clear();
+        own.unseen.clear();
         own.slots.clear();
         own.look.clear();
         own.by_key.clear();
@@ -999,6 +1054,7 @@ impl<V: Stored> Host<V> {
         }
         swap(&mut own.members, &mut saved.members);
         swap(&mut own.member_hosts, &mut saved.member_hosts);
+        swap(&mut own.unseen, &mut saved.unseen);
         swap(&mut own.slots, &mut saved.slots);
         swap(&mut own.by_key, &mut saved.by_key);
         swap(&mut own.gone, &mut saved.gone);

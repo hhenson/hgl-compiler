@@ -282,12 +282,16 @@ impl Map {
         } = self;
         let (mut splits, mut wholes, mut ports) = (Vec::new(), Vec::new(), Vec::new());
         let mut by_key = Vec::new();
+        let mut sources = Vec::new();
         let outer = inner.outer.as_ref();
         for (nth, port) in outer.iter().flat_map(|outer| &outer.ports).enumerate() {
             let node = &inner.graph.nodes[port.node as usize];
             // Before the lead takes the connection.
             let up = around.next_by_key();
             let Led { to, seen } = (port.lead)(nth, around, &mut inner.kinds, node);
+            if inner.kinds.nested.is_some() {
+                sources.push(seen.0);
+            }
             ports.push(seen.1);
             match to {
                 To::Split(find) => splits.push(find),
@@ -311,6 +315,7 @@ impl Map {
             wholes: wholes.into(),
             by_key: by_key.into(),
             ports: ports.into(),
+            sources: sources.into(),
             result: tell(result),
         };
         (template, result)
@@ -630,7 +635,10 @@ impl Wiring {
             }
             if nth >= split && !reads.active {
                 marks |= match (reads.by_key, by_key(port.around)) {
-                    // What only passive inputs read in a member wakes none (TIME-3).
+                    // CTRL-2, TIME-3. A branch tracks a passive port's
+                    // validity between walks, even on a later flip. The
+                    // child's own passive edges still wake no reader.
+                    (false, _) if self.kinds.nested.is_some() => 0,
                     (false, _) => Edge::PASSIVE,
                     // The host around wakes this one, for the keys that it wants.
                     (true, true) => Edge::PASSIVE | Edge::BY_KEY,

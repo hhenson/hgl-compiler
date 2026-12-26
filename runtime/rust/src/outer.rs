@@ -48,7 +48,7 @@ impl Source {
 #[derive(Clone, Copy)]
 pub(crate) struct Parent<'c> {
     pub(crate) report: Option<Report<'c>>,
-    /// Branch ports that have never held a value since entry (CTRL-2).
+    /// Ports that never held a value since branch or member entry (CTRL-2).
     pub(crate) unseen: &'c [Option<Source>],
 }
 
@@ -169,7 +169,7 @@ impl<'c> Lower<'c> {
         const NO_HOST: &str = "there is no host so many levels up";
         let mut up = self.up.expect(NO_HOST);
         // CTRL-2, END-4. Keep the reader's start, but a loss unseen by
-        // an enclosing branch is unseen by its members too. Each branch
+        // an enclosing graph is unseen by its members too. Each graph
         // names the same source relative to its own frame.
         let mut started = up.started;
         let mut source = Source::of(link);

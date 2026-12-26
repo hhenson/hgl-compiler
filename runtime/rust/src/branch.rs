@@ -461,6 +461,71 @@ mod tests {
         assert_eq!(keys.news(slot), News::None);
     }
 
+    /// CTRL-2, END-10. The inner selection and its enclosing subscription
+    /// both end on the flip. Only the new key can wake the new resolver.
+    #[test]
+    fn subscriptions_follow_the_new_member() {
+        use crate::common::keyed::Counted;
+        use crate::common::members::{Act::Set, INNER, OUTER, Row, dict, drive};
+        use crate::{In, Join};
+
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true), (1, false), (3, true), (6, false)]);
+        let who = dict(&mut w, vec![(0, vec![Set(1, 1)]), (2, vec![Set(1, 2)])]);
+        let book = dict(
+            &mut w,
+            vec![
+                (0, vec![Set(1, 7), Set(2, 8)]),
+                (4, vec![Set(1, 9)]),
+                (5, vec![Set(2, 10)]),
+            ],
+        );
+        let result = w.if_then(branches::IF, side, |a| {
+            let who = a.outer(who);
+            let book = a.outer(book);
+            let totals = a.map(OUTER, Join::Inner, (who,), |m, (number,)| {
+                let book = m.outer_dict(book);
+                let row = m.node::<Row>((), (number,));
+                let counts = m.map(INNER, Join::Inner, (row,), |n, (key,)| {
+                    let book = n.outer_dict(book);
+                    let price = n.select(book, key);
+                    n.node::<Counted>((), (price,))
+                });
+                m.node::<branches::Total>((), (counts,))
+            });
+            a.node::<branches::Total>((), (totals,))
+        });
+        w.result(result);
+        let mut observed = Vec::new();
+        drive(
+            w,
+            |_| {
+                trial::counts();
+            },
+            |_, result: In<'_, i64>| {
+                observed.push((
+                    trial::wanted(),
+                    trial::counts().resolved,
+                    result.value().copied(),
+                ));
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            observed,
+            [
+                (2, 1, Some(1)),
+                (0, 0, None),
+                (0, 0, None),
+                (2, 1, Some(1)),
+                (2, 0, Some(1)),
+                (2, 1, Some(2)),
+                (0, 0, None),
+            ]
+        );
+        assert_eq!(trial::wanted(), 0);
+    }
+
     /// CTRL-2, CTRL-13. No pause can start the child a second time,
     /// lose a sample, or let the old branch finish another evaluation.
     #[test]
