@@ -61,7 +61,9 @@ core prelude. Each interface lists its exported declarations. An
 operator lists its candidates with their own signatures, locations and
 comments, including candidates declared in another module. A candidate
 has `"exported": false` because it is reached through its operator
-(UNIT-3). A member records the export status of its containing type.
+(UNIT-3). An application's candidates appear only with `--private`, even
+when their operator is exported (UNIT-14). A member records the export
+status of its containing type.
 `--private` also lists private declarations, named tests and module or
 application error codes (`errorCodes`). A declaration
 without a comment has `"documentation": null`.

@@ -111,4 +111,4 @@ docs: done
 
 docs: done
 
-- Default output documents the exported interface; private declarations and tests are opt-in
+- Default output documents the exported interface. Private declarations and tests are opt-in, including an application's candidates for exported operators (UNIT-3, UNIT-14).
