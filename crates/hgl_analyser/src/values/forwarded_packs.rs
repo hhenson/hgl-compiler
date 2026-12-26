@@ -1029,14 +1029,13 @@ impl ForwardingInstance {
     /// GEN-7, FN-19: this walk includes concrete pack entries in
     /// the key even where the requirements walk needs none.
     fn record_fit(&self, program: &crate::Program, rejected: bool) {
-        super::requirements::record_call_fit(program, self.declaration, rejected, || {
-            program.instance_key(
-                self.declaration,
-                &self.generics,
-                &self.requirements,
-                self.inputs(),
-            )
-        });
+        let key = program.instance_key(
+            self.declaration,
+            &self.generics,
+            &self.requirements,
+            self.inputs(),
+        );
+        program.record_call_fit(key, rejected);
     }
 
     fn from_callee(

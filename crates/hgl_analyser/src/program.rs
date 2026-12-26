@@ -186,8 +186,8 @@ pub struct Program {
     /// do not judge it again (ERR-9). A `RefCell` lets the typer, which
     /// holds the program by shared reference, record one.
     pub(crate) rejected_instances: std::cell::RefCell<Vec<RejectedInstance>>,
-    /// EXPR-5, ERR-10: for callees with rejected calls, whether any
-    /// call making the same instance supplied fitting arguments.
+    /// EXPR-5, ERR-10: whether any caller supplied fitting arguments
+    /// for each key, until the warning pass takes the table.
     pub(crate) instance_call_fits: std::cell::RefCell<HashMap<crate::InstanceKey, bool>>,
     /// What `==` selects for each part a structural `==` compares (OPS-2),
     /// recorded by the typer as the structural candidate is answered
@@ -290,6 +290,24 @@ pub(crate) struct RejectedInstance {
 }
 
 impl Program {
+    /// GEN-7, CTRL-16: record even the first fitting call. A later
+    /// reading of a selected branch can discover a rejected caller of
+    /// the same instance. Either order gives the same verdict.
+    pub(crate) fn record_call_fit(&self, key: crate::InstanceKey, rejected: bool) {
+        *self.instance_call_fits.borrow_mut().entry(key).or_default() |= !rejected;
+    }
+
+    /// EXPR-5: every caller so far gave ill-typed arguments.
+    pub(crate) fn calls_rejected(&self, key: &crate::InstanceKey) -> bool {
+        self.instance_call_fits.borrow().get(key) == Some(&false)
+    }
+
+    /// ERR-10: hand the completed table to the warning pass. The
+    /// instance keys need no second copy after analysis.
+    pub(crate) fn take_call_fits(&self) -> HashMap<crate::InstanceKey, bool> {
+        self.instance_call_fits.take()
+    }
+
     /// Gives value parameter `place` of the callable `id`, written with
     /// no type, the type `ty` (SVC-35).
     pub(crate) fn type_generic(&mut self, id: (usize, usize), place: usize, ty: Type) {

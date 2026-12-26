@@ -80,7 +80,7 @@ impl Rejections {
         }
         // EXPR-5: a mismatch at the call's span may belong to its
         // consumer. Only the typer knows whether its own arguments fit.
-        let fits = program.instance_call_fits.borrow();
+        let fits = program.take_call_fits();
         let fitting = |instance: &crate::Instance| fits.get(instance.key()) != Some(&false);
         // ERR-9, ERR-10: an error elsewhere in a reading can leave this
         // expression valid. Check each drop against that reading's errors.

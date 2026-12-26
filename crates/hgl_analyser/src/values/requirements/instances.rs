@@ -457,7 +457,7 @@ pub(in crate::values) fn instances_hold(
         // A root whose input could not be read can still check the inputs
         // already known. Only exhaustion while following instances is a limit.
         let key = instance_key(program, &made);
-        record_call_fit(program, made.callee, made.rejected, || key.clone());
+        program.record_call_fit(key.clone(), made.rejected);
         let from = InstanceRoot {
             at: made.at,
             via: made.via.take(),
@@ -690,7 +690,7 @@ pub(in crate::values) fn instances_hold(
             } else {
                 // GEN-7: the first caller represents all callers of this
                 // key. Another caller's arguments may have fit.
-                let rejected = program.instance_call_fits.borrow().get(&key) == Some(&false);
+                let rejected = program.calls_rejected(&key);
                 declared_call(program, made.callee, &made.generics, rejected);
                 None
             };
@@ -1139,7 +1139,7 @@ pub(in crate::values) fn instances_hold(
                     declared_call(program, callee, &generics, rejected);
                     continue;
                 }
-                record_call_fit(program, callee, rejected, || key.clone());
+                program.record_call_fit(key.clone(), rejected);
                 let child_calls = untold(&told, &key, &making);
                 if !child_calls.is_empty() && seen.insert(key) {
                     let mut caller = *link.get_or_insert_with(|| {

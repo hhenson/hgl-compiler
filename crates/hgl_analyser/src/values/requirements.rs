@@ -65,9 +65,7 @@ pub(in crate::values) use instances::{
     rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
-pub(in crate::values) use rejections::{
-    past_part_nesting, record_call_fit, rejected_call, rejected_reading,
-};
+pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};

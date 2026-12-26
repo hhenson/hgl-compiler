@@ -355,17 +355,99 @@ const fn use_text() { drop_if("ok") }
     );
 }
 
-/// CTRL-16, GEN-7, EXPR-5: a call with the wrong second argument
-/// can still select a value arm. Only a fitting caller can use that
-/// instance to establish the drop (ERR-9, ERR-10).
+// CTRL-16, GEN-7: the i64 reading rejects the conditional. Only
+// another reading that drops a value can establish ERR-10.
+const FOLDED: &str = r#"const fn f<T>(x: T, n: i64) => if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
+const fn bad() { f(1, 0) } #! name/name.unknown UNIT-10
+"#;
+
+const FITTING_CALL: &str = "const fn good() { f(\"ok\", 1) }\n";
+
+/// EXPR-5, ERR-9: an invalid call can select a value arm. Only a
+/// fitting caller can use that instance to establish the drop.
+#[track_caller]
+fn check_folded_call(argument: &str) {
+    let source = format!(
+        "{FOLDED}const fn wrong() {{ f(\"ok\", {argument}) }} #! type/type.mismatch EXPR-5\n"
+    );
+    lines(&source.replace(" #! warning/statement.no_effect ERR-10", ""));
+    lines(&format!("{source}{FITTING_CALL}"));
+}
+
+/// ERR-9, ERR-10: a selected value alone does not establish the drop.
 #[test]
 fn a_folded_drop_needs_a_fitting_call() {
-    let source = r#"const fn f<T>(x: T, n: i64) => if T is i64 { missing } else { 0 } #! warning/statement.no_effect ERR-10
-const fn bad() { f(1, 0) } #! name/name.unknown UNIT-10
-const fn wrong() { f("ok", true) } #! type/type.mismatch EXPR-5
+    check_folded_call("true");
+}
+
+/// UNIT-10, EXPR-5: the call includes the module alias even though
+/// the callee's name starts after it.
+#[test]
+fn a_qualified_call_with_bad_arguments_cannot_restore_a_drop() {
+    let library = format!("module lib\nexport {FOLDED}");
+    let wrong = r#"module m
+use lib as l
+const fn wrong() { l::f("ok", true) } #! type/type.mismatch EXPR-5
 "#;
-    lines(&source.replace(" #! warning/statement.no_effect ERR-10", ""));
-    lines(&format!("{source}const fn good() {{ f(\"ok\", 1) }}\n"));
+    marked(&[
+        (
+            "lib.hgl",
+            &library.replace(" #! warning/statement.no_effect ERR-10", ""),
+        ),
+        ("m.hgl", wrong),
+    ]);
+    marked(&[
+        ("lib.hgl", &library),
+        (
+            "m.hgl",
+            &format!("{wrong}{}", FITTING_CALL.replace("f(", "l::f(")),
+        ),
+    ]);
+}
+
+/// CTRL-10, EXPR-5: the tail supplies the argument, even when a
+/// recovery type on the enclosing block matches the parameter.
+#[test]
+fn a_block_argument_needs_a_fitting_tail() {
+    check_folded_call("{ true }");
+    check_folded_call("{ { true } }");
+    check_folded_call("if true { true } else { 1 }");
+}
+
+/// ERR-9, CTRL-10: an error in an earlier statement is independent
+/// of the value the block gives the call.
+#[test]
+fn a_block_argument_keeps_a_fitting_tail_after_an_error() {
+    lines(&format!(
+        r#"{FOLDED}const fn caller() {{ f("ok", {{
+    let invalid: i64 = true #! type/type.mismatch EXPR-5
+    1
+}}) }}
+"#
+    ));
+}
+
+/// ERR-9, EXPR-5: a rejected argument of the call in the tail does
+/// not change the type of the tail's own result.
+#[test]
+fn a_nested_argument_error_leaves_the_block_result_intact() {
+    lines(&format!(
+        r#"{FOLDED}const fn keep(n: i64) -> i64 => n
+const fn caller() {{ f("ok", {{ keep(true) }}) }} #! type/type.mismatch EXPR-5
+"#
+    ));
+}
+
+/// GEN-7, CTRL-16: a rejection discovered while reading a selected
+/// branch cannot erase a fitting root call to the same instance.
+#[test]
+fn a_late_rejection_keeps_an_earlier_fitting_caller() {
+    let relay = r#"const fn relay<U>(u: U) { if U is i64 { f("ok", true) } }
+const fn wrong() { relay(1) } #! type/type.mismatch EXPR-5
+"#;
+    lines(&format!("{FOLDED}{FITTING_CALL}{relay}"));
+    lines(&format!("{FOLDED}{relay}{FITTING_CALL}"));
+    lines(&format!("{FOLDED}{relay}").replace(" #! warning/statement.no_effect ERR-10", ""));
 }
 
 /// ERR-9, ERR-10, GEN-7: an error elsewhere in an instance leaves the
