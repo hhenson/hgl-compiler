@@ -51,9 +51,9 @@ fn standalone_instantiation_deduplicates_grouped_type_queries() {
     }
 }
 
-/// The value of each generic argument of the instances the first module's
-/// requests make, in order.
-fn requested_values(checked: &Checked) -> Vec<Vec<Option<i64>>> {
+/// Generic argument values in request order, retaining non-integer
+/// positions so that a later default cannot shift into one of them.
+fn requested_values(module: &hgl_analyser::Module) -> Vec<Vec<Option<i64>>> {
     let value = |argument: &Argument| match argument {
         Argument::Constant(Constant {
             value: ConstantValue::Int(value),
@@ -65,7 +65,7 @@ fn requested_values(checked: &Checked) -> Vec<Vec<Option<i64>>> {
         }) => Some(i64::from(*value)),
         _ => None,
     };
-    checked.modules()[0]
+    module
         .instantiation_requests
         .iter()
         .map(|request| request.generics.iter().map(value).collect())
@@ -78,6 +78,7 @@ fn requested_values(checked: &Checked) -> Vec<Vec<Option<i64>>> {
 /// writes none (GEN-6g). `_` retains its parameter, and takes none.
 #[test]
 fn a_request_works_out_the_defaults_it_takes() {
+    let typed = |size| vec![vec![None, Some(size)]];
     let one = |values: &[i64]| vec![values.iter().copied().map(Some).collect::<Vec<_>>()];
     let own = concat!(
         "operator op<const a: i64>(x: i64) -> i64\n",
@@ -153,57 +154,79 @@ fn a_request_works_out_the_defaults_it_takes() {
         "operator op<T, const a: i64 = 2, const b: i64 = 10 // a>(x: T) -> i64\n",
         "impl const fn op<T, const b: i64>(x: T) -> i64 => b\n",
     );
-    for (definition, request, expected) in [
-        (skipped, "op<0>", one(&[0, 1])),
-        (skipped, "op<2>", one(&[2, 1])),
-        (skipped, "op<5>", one(&[5, 0])),
-        (bound_public, "op<0>", one(&[0, 0])),
-        (bound_public, "op<4>", one(&[4, 4])),
-        (bound_public, "op<4, 5>", vec![]),
-        (bound_public, "op<4, _>", vec![]),
-        (bound_own, "op<0>", one(&[0, 0])),
-        (input, "op<f64>", vec![vec![None, Some(3)]]),
-        (input, "op<f64, 4>", vec![vec![None, Some(4)]]),
-        (input, "op<f64, _>", vec![]),
-        (nullable, "op<i64>", vec![vec![None, Some(3)]]),
-        (undeclared, "op<1>", one(&[1])),
-        (undeclared, "op<3>", vec![]),
-        (undeclared, "op<3, 4>", one(&[3])),
-        (guarded, "op<0>", vec![]),
-        (guarded, "op<5>", one(&[5, 2])),
-        (guarded_public, "op<0>", vec![]),
-        (guarded_public, "op<5>", one(&[5, 2])),
-        (inherited, "op<i64>", vec![vec![None, Some(5)]]),
-        (inherited, "op<i64, 5>", vec![vec![None, Some(2)]]),
-        (output, "op<f64>", vec![vec![None, Some(3)]]),
-        (output, "op<f64, 5>", vec![vec![None, Some(5)]]),
-        (output, "op<f64, _>", vec![]),
-        (unnamed, "op<f64>", vec![vec![None, Some(5)]]),
-        (sized, "op<f64>", vec![vec![None, Some(3)]]),
-        (sized, "op<f64, 5>", vec![vec![None, Some(5)]]),
-        (sized, "op<f64, _>", vec![]),
-        (own, "op<5>", one(&[5, 2])),
-        (own, "op<_>", vec![]),
-        (theirs, "op<5>", one(&[5, 2])),
-        (theirs, "op<0, 4>", one(&[0, 4])),
-        (theirs, "op<5, _>", vec![]),
-        (theirs, "op<0, _>", vec![]),
-        (both, "op<0>", one(&[0, 3])),
-        (share, "op<5>", one(&[5, 20])),
-        (share, "op<0, 4>", one(&[0, 4])),
-        (share, "op<5, _>", vec![]),
-        (share, "op<_>", vec![]),
-        (wired, "op<5>", one(&[5, 10])),
-        (bound, "op<1>", one(&[1, 1])),
-        (public, "op<1>", one(&[1, 3])),
-        (public, "op<3>", vec![]),
-    ] {
-        let checked = module(&format!("{definition}instantiate {request}\n"));
-        assert_eq!(checked.summary(), NONE, "{request}: {}", checked.report);
+    let cases = [
+        ("skip_zero", skipped, "op<0>", one(&[0, 1])),
+        ("skip_true", skipped, "op<2>", one(&[2, 1])),
+        ("skip_false", skipped, "op<5>", one(&[5, 0])),
+        ("public_bound_zero", bound_public, "op<0>", one(&[0, 0])),
+        ("public_bound_match", bound_public, "op<4>", one(&[4, 4])),
+        ("public_bound_mismatch", bound_public, "op<4, 5>", vec![]),
+        ("public_bound_hole", bound_public, "op<4, _>", vec![]),
+        ("own_bound_zero", bound_own, "op<0>", one(&[0, 0])),
+        ("input_default", input, "op<f64>", typed(3)),
+        ("input_explicit", input, "op<f64, 4>", typed(4)),
+        ("input_hole", input, "op<f64, _>", vec![]),
+        ("nullable_default", nullable, "op<i64>", typed(3)),
+        ("undeclared_taken", undeclared, "op<1>", one(&[1])),
+        ("undeclared_excluded", undeclared, "op<3>", vec![]),
+        ("undeclared_explicit", undeclared, "op<3, 4>", one(&[3])),
+        ("guarded_excluded", guarded, "op<0>", vec![]),
+        ("guarded_taken", guarded, "op<5>", one(&[5, 2])),
+        ("guarded_public_excluded", guarded_public, "op<0>", vec![]),
+        (
+            "guarded_public_taken",
+            guarded_public,
+            "op<5>",
+            one(&[5, 2]),
+        ),
+        ("inherited_default", inherited, "op<i64>", typed(5)),
+        ("inherited_explicit", inherited, "op<i64, 5>", typed(2)),
+        ("output_default", output, "op<f64>", typed(3)),
+        ("output_explicit", output, "op<f64, 5>", typed(5)),
+        ("output_hole", output, "op<f64, _>", vec![]),
+        ("unnamed_default", unnamed, "op<f64>", typed(5)),
+        ("sized_default", sized, "op<f64>", typed(3)),
+        ("sized_explicit", sized, "op<f64, 5>", typed(5)),
+        ("sized_hole", sized, "op<f64, _>", vec![]),
+        ("own_default", own, "op<5>", one(&[5, 2])),
+        ("own_hole", own, "op<_>", vec![]),
+        ("theirs_default", theirs, "op<5>", one(&[5, 2])),
+        ("theirs_explicit", theirs, "op<0, 4>", one(&[0, 4])),
+        ("theirs_hole", theirs, "op<5, _>", vec![]),
+        ("theirs_zero_hole", theirs, "op<0, _>", vec![]),
+        ("both_default", both, "op<0>", one(&[0, 3])),
+        ("share_default", share, "op<5>", one(&[5, 20])),
+        ("share_explicit", share, "op<0, 4>", one(&[0, 4])),
+        ("share_second_hole", share, "op<5, _>", vec![]),
+        ("share_first_hole", share, "op<_>", vec![]),
+        ("wired_default", wired, "op<5>", one(&[5, 10])),
+        ("bound_default", bound, "op<1>", one(&[1, 1])),
+        ("public_taken", public, "op<1>", one(&[1, 3])),
+        ("public_excluded", public, "op<3>", vec![]),
+    ];
+    // UNIT-1: each module defines its own op and imports no other row.
+    // Requests in different rows cannot be deduplicated against one another.
+    // each_ref borrows the array, keeping the expectations for the assertions.
+    let sources = cases.each_ref().map(|(name, definition, request, _)| {
+        (
+            format!("{name}.hgl"),
+            format!("module {name}\n{definition}instantiate {request}\n"),
+        )
+    });
+    let files = sources
+        .each_ref()
+        .map(|(file, text)| (file.as_str(), text.as_str()));
+    let checked = common::check(&files);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, definition, request, expected) in cases {
+        let module = checked
+            .program
+            .module(name)
+            .unwrap_or_else(|| panic!("missing module {name}"));
         assert_eq!(
-            requested_values(&checked),
+            requested_values(module),
             expected,
-            "{definition}{request}"
+            "{name}: {definition}{request}"
         );
     }
 }

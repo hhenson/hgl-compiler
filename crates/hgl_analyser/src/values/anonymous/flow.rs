@@ -180,7 +180,7 @@ impl Flow<'_, '_> {
                 Stmt::AssignPlace { place, value, .. } => {
                     self.expression(place, controlled)?;
                     self.expression(value, controlled)?;
-                    if let Some(local) = assigned_root(place)
+                    if let Some(local) = place.place_root().local_read()
                         && (controlled || self.reads_live(place) || self.reads_live(value))
                     {
                         self.reached.set(local, Connection);
@@ -638,13 +638,5 @@ impl Flow<'_, '_> {
         }
         self.reached = joined.ok_or(Return::Ordinary)?;
         Ok(())
-    }
-}
-
-fn assigned_root(place: &Expr) -> Option<LocalId> {
-    match &place.kind {
-        ExprKind::Local(id) | ExprKind::Narrowed(id) => Some(*id),
-        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => assigned_root(base),
-        _ => None,
     }
 }
