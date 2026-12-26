@@ -786,6 +786,11 @@ hgraph: partial
   cleared in one evaluation can be named (#2026). Reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
+hgl-rust: partial
+
+- A window lends its arrival even below the minimum. An exit alone has no delta.
+  Reader sampling and checked reads remain open.
+
 ## END-4
 
 analyser: partial
@@ -823,6 +828,11 @@ hgraph: partial
   the parent delta's `removed` set (#2161).
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
+hgl-rust: partial
+
+- Repeated writes to a window at one time retain the last arrival and displace
+  at most one value by count. Subscriber notification remains open.
+
 ## END-6
 
 analyser: done
@@ -835,6 +845,11 @@ hgraph: done
   publications retain a timestamp, invalidated endpoints do not.
 - `last_modified(out)` in a handler is read once, before any handler runs, so
   that the node's own writes do not move it (TIME-9).
+
+hgl-rust: partial
+
+- Window storage retains the time of the latest arrival or exit across silence.
+  Samples and reads of the pre-evaluation time of a window output remain open.
 
 ## END-7
 
@@ -896,6 +911,12 @@ hgraph: partial
 - Left: Reports a handler selecting on its own window result, a native
   call borrowing that result in its `when`, and unsupported window reads
   and operations.
+
+hgl-rust: partial
+
+- The ring retains arrivals in order, lends departures and tracks validity,
+  minimum span or count, last change and next exit. The caller requests exits.
+  Reader samples, wakes and checked reads remain open.
 
 ## END-10
 
@@ -1271,6 +1292,11 @@ hgraph: done
 runner: planned
 
 - Evaluation time constant in a cycle and later in each by a microsecond or more; the earliest start
+
+hgl-rust: partial
+
+- Window exits use the microsecond step and exclude deadlines at or beyond
+  `forever`. Scheduling those exits remains open.
 
 ## CRUN-4
 

@@ -84,6 +84,8 @@ bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
 entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
 at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
 (ERR-8). Full capture and references to collections remain open.
+The hand-wired window ring covers storage and cycle changes (TYPE-11,
+TYPE-16, TIME-7, TIME-9, END-3, END-5, END-6, END-9, CRUN-3). Window nodes remain open.
 
 ## Grammar
 
