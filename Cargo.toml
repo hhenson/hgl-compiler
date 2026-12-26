@@ -5,7 +5,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "runtime/rust", "runtime/rust/alloc_count", "runtime/rust/net", "runtime/rust/test_host"]
+members = ["crates/*", "runtime/rust", "runtime/rust/alloc_count", "runtime/rust/net", "runtime/rust/net_tcp", "runtime/rust/test_host"]
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]
@@ -45,6 +45,7 @@ hgl_manifest = { path = "crates/hgl_manifest" }
 hgl_fetch = { path = "crates/hgl_fetch" }
 clap = { version = "4.6", features = ["derive", "env"] }
 regex = "1"
+rustix = { version = "1", features = ["event", "net", "time"] }
 # Splitting a command a checked document shows into words, as a shell does.
 shlex = "2"
 sha2 = "0.11"

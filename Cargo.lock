@@ -561,6 +561,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_net_tcp"
+version = "2026.12.15"
+dependencies = [
+ "hgl_alloc_count",
+ "hgl_net",
+ "rustix",
+]
+
+[[package]]
 name = "hgl_parser"
 version = "2026.12.15"
 dependencies = [
