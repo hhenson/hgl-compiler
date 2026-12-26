@@ -344,6 +344,7 @@ impl Builder<'_, '_> {
         }
         let call = Call {
             callee: callee.clone(),
+            site: expr.at,
             instance: instance.map(|item| item.position),
             inputs: inputs.into_iter().flatten().collect(),
             variant: variant.map(|(number, _)| number),

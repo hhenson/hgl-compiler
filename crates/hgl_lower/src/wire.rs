@@ -208,6 +208,10 @@ pub enum Wired {
 pub struct Call {
     /// The selected declaration or anonymous graph, including reference mode (FN-16).
     pub callee: Callee,
+    /// Where the typed call is, by which a channel's call is found among
+    /// those of its body (SVC-13). It is the step's own place, but for a
+    /// captured call, which is at the name it calls (ERR-17.3).
+    pub site: Location,
     /// The concrete position in Instances (GEN-2).
     pub instance: Option<usize>,
     /// Runtime inputs in parameter order.
@@ -339,7 +343,7 @@ pub(crate) fn statement(
             };
             let declared = &site.locals[*local];
             // ERR-7: decide before an empty block is stripped from its tail.
-            declares = Some(if matches!(value.kind, ExprKind::Capture(_)) {
+            declares = Some(if matches!(value.kind, ExprKind::Capture { .. }) {
                 Declaration::Capture
             } else {
                 Declaration::Local(declared.kind)
@@ -703,14 +707,14 @@ impl<'a, 'p> Builder<'a, 'p> {
             | ExprKind::Pairs(_) => self
                 .made(expr)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
-            ExprKind::Capture(call) => self.capture(expr, call),
+            ExprKind::Capture { call, named } => self.capture(expr, call, *named),
             ExprKind::Receive { form, call, .. } => self.receive(expr, *form, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {
                     ExprKind::Local(id) | ExprKind::Narrowed(id) if (site.is_connection)(id) => {
                         Operand::Local { local: id }
                     }
-                    ExprKind::Capture(_) => self.port(capture)?,
+                    ExprKind::Capture { .. } => self.port(capture)?,
                     _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
                 };
                 Ok(self.push(

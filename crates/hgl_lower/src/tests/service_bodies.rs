@@ -189,11 +189,12 @@ fn wiring<const N: usize>(
             match step {
                 Step::Wire(wire) => {
                     if let Wired::Call { call } = &wire.what
-                        && let Some(wiring) = ChannelWiring::of(program, Some(sites), wire.at, call)
+                        && let Some(wiring) =
+                            ChannelWiring::of(program, Some(sites), call.site, call)
                     {
                         // The same location in a body with no such site is not a single call.
                         let missing =
-                            ChannelWiring::of(program, Some(&Sites::default()), wire.at, call)
+                            ChannelWiring::of(program, Some(&Sites::default()), call.site, call)
                                 .unwrap();
                         assert_eq!(missing.site, ChannelSite::Missing);
                         found.push((wiring, call.received));

@@ -25,7 +25,8 @@ pub struct Capture {
     pub inputs: Vec<CaptureInput>,
     /// The one call with its reads and omitted inputs.
     pub child: Graph,
-    /// The call's location, distinct from that of the boundary.
+    /// Where the callable is named, which is where the call fails (ERR-17.3),
+    /// distinct from the location of the boundary.
     pub at: Location,
 }
 
@@ -54,7 +55,14 @@ pub enum CaptureSource {
 }
 
 impl Builder<'_, '_> {
-    pub(super) fn capture(&mut self, value: &Expr, call: &Expr) -> Result<Operand, Unwritten> {
+    /// `value` is the boundary, `call` the call it holds, and `named` where
+    /// that call's callable is named.
+    pub(super) fn capture(
+        &mut self,
+        value: &Expr,
+        call: &Expr,
+        named: Location,
+    ) -> Result<Operand, Unwritten> {
         let unknown = || Unwritten::new(value.at, &reasons::CAPTURE_FORM);
         let ExprKind::Call {
             callee, arguments, ..
@@ -183,6 +191,13 @@ impl Builder<'_, '_> {
                 source,
             });
         }
+        // ERR-17.3: a call is at the name it calls, and the typed call is
+        // where the boundary is.
+        let written = call.at;
+        let call = &Expr {
+            at: named,
+            ..call.clone()
+        };
         let mut child = Builder::new(site);
         let result = signature.result.as_ref().map(|_| &call.ty);
         let target = if lifted {
@@ -206,6 +221,9 @@ impl Builder<'_, '_> {
             unreachable!("the child ends in a call")
         };
         debug_assert_eq!(name.0 as usize, producers.len());
+        if let Wired::Call { call } = &mut last.what {
+            call.site = written;
+        }
         last.gives = result.cloned().map(Output::Returned);
         let gives = last.gives.iter().cloned().collect();
         if matches!(last.what, Wired::Alias { of: Err(_), .. }) {

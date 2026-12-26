@@ -401,6 +401,69 @@ fn capture_has_a_separate_child_run() {
     ));
 }
 
+/// ERR-7, ERR-17.3, ERR-17.7: a captured call is at the name it calls, on
+/// whichever line that is, and the boundary is where `capture` is. A node's
+/// call and a lifted one are alike.
+#[test]
+fn a_captured_call_is_at_the_name_it_calls() {
+    let source = r#"module m
+errors { "order.floor", "order.price" }
+fn clipped(price: f64, floor: f64) -> f64
+    expect floor >= 0.0 raises "order.floor"
+    expect price >= 0.0 raises "order.price"
+{
+    when modified(price) { return price }
+}
+const fn halved(price: f64) -> f64 => price / 2.0
+fn node(price: f64, floor: f64) -> f64 => capture(
+    clipped, price, floor).value
+fn lifted(price: f64) -> f64 => capture(
+    halved, price).value
+"#;
+    let program = program(&[("m.hgl", source)]);
+    for (graph, callable, line) in [("node", "clipped", 11), ("lifted", "halved", 13)] {
+        let steps = steps(&program, graph);
+        let Step::Wire(boundary) = &steps[0] else {
+            panic!("the boundary")
+        };
+        let Wired::Capture { capture } = &boundary.what else {
+            panic!("capture")
+        };
+        assert_eq!(program.line_of(boundary.at), Some(line - 1));
+        let whole = program.slice(boundary.at).unwrap();
+        assert!(whole.starts_with("capture("), "{whole}");
+        let [statement] = capture.child.body.as_slice() else {
+            panic!("one statement")
+        };
+        let [Step::Wire(call)] = statement.steps.as_slice() else {
+            panic!("one call")
+        };
+        for at in [capture.at, statement.at, call.at] {
+            assert_eq!(program.slice(at), Some(callable));
+            assert_eq!(program.line_of(at), Some(line));
+        }
+        let inputs = match &call.what {
+            Wired::Call { call } => {
+                // SVC-13: the place that its typed call has.
+                assert_eq!(call.site, boundary.at);
+                &call.inputs
+            }
+            Wired::Lifted { lifted } => {
+                assert_eq!(program.slice(lifted.at), Some(callable));
+                &lifted.call.inputs
+            }
+            _ => panic!("a call"),
+        };
+        for (position, input) in inputs.iter().enumerate() {
+            assert!(
+                matches!(input.from, Ok(Operand::Input { index }) if index == position),
+                "{:?}",
+                input.from
+            );
+        }
+    }
+}
+
 /// ERR-7, FN-3: what the parent evaluates for a captured graph is its
 /// configuration.
 #[test]
