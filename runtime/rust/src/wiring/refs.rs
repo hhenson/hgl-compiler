@@ -15,7 +15,7 @@ use crate::numbers::ByNumber;
 use crate::refs::{self, Follower, KeyedLink, NamedLink, Ref, Resolver, Source};
 
 /// One endpoint, or one dictionary of endpoints, that a reference may name.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Candidate {
     pub(super) node: u32,
     /// Whether it is a dictionary, by its entries.
@@ -51,18 +51,29 @@ pub(super) struct References {
     results: ByNode<Vec<Option<Candidate>>>,
     pub(super) leads: Leads,
     /// The resolver of each result that is followed.
-    follows: ByNode<u32>,
+    pub(super) follows: ByNode<u32>,
     /// The dictionaries around that are read by key, rising. The place in this
     /// list is the number that the host knows one by.
     pub(super) by_key: Vec<u32>,
 }
 
 impl References {
-    /// Notes what the result of a node may name.
-    pub(super) fn may_name(&mut self, node: u32, candidates: Vec<Option<Candidate>>) {
+    /// TIME-10, FN-16. Give each candidate one number, however many
+    /// forwarding paths reach it. A port has its own node in this wiring.
+    pub(super) fn may_name(&mut self, node: u32, mut candidates: Vec<Option<Candidate>>) {
         if !candidates.is_empty() {
+            candidates.sort_unstable();
+            candidates.dedup();
             self.results.insert(node, candidates);
         }
+    }
+
+    /// The number in this node's list, before filtering by result type.
+    fn number(&self, node: u32, candidate: &Option<Candidate>) -> u32 {
+        let index = self.results[&node]
+            .binary_search(candidate)
+            .expect("a wired candidate");
+        u32::try_from(index).expect("fewer than 2^32 distinct candidates")
     }
 
     /// The number of a dictionary that is read by key, if it is one.
@@ -102,23 +113,36 @@ impl Edges<'_> {
 impl Sources<'_> {
     /// Where the next input, a `ref` parameter, is found.
     pub(crate) fn named<T: Stored>(&mut self) -> NamedLink<T> {
-        let (edge, base) = (self.next_edge(), self.candidates);
-        let (cell, count) = if edge.names() {
-            let leads = &self.graph.refs.leads[&edge.node()];
-            (Some(self.link(edge.node())), leads.len() as u32)
+        let edge = self.next_edge();
+        let node = edge.node();
+        let refs = &self.graph.refs;
+        if edge.names() {
+            // The input's numbers need not be consecutive in this node.
+            let indices = refs.leads[&node]
+                .iter()
+                .map(|lead| refs.number(self.node, lead))
+                .collect();
+            NamedLink::Forward {
+                cell: self.link(node),
+                indices,
+            }
         } else {
-            (None, 1)
-        };
-        self.candidates += count;
-        NamedLink { base, cell }
+            let at = refs.number(self.node, &Some(Candidate::new::<T>(node, false)));
+            NamedLink::Direct(at)
+        }
     }
 
     /// Where the next input is found, if it is a dictionary with entries to name.
     pub(crate) fn keyed<T: Stored>(&mut self) -> KeyedLink<T> {
-        let base = self.candidates;
-        self.candidates += 1;
-        let dict = self.next();
-        KeyedLink { base, dict }
+        let node = self.next_edge().node();
+        let base = self
+            .graph
+            .refs
+            .number(self.node, &Some(Candidate::new::<T>(node, true)));
+        KeyedLink {
+            base,
+            dict: self.link(node),
+        }
     }
 
     /// Whether the next input hears of single keys, from the host: then the number
@@ -265,5 +289,63 @@ impl Wiring {
         });
         self.graph.refs.leads.insert(wire.node.index, candidates);
         wire
+    }
+}
+
+/// Reference wiring and first delivery in the engine.
+#[cfg(test)]
+mod tests {
+    use crate::common::refs::{FirstName, Pick, Twelfth, row, shows};
+    use crate::{Driver, Instance, Next, Sched, Wiring};
+    use std::sync::Arc;
+
+    /// TIME-10, TIME-3. The start hint arrives late. This also exercises
+    /// the engine's check of what woke the node.
+    #[test]
+    fn early_start_delivers_the_first_name() {
+        let mut wiring = Wiring::new();
+        let x = row(&mut wiring, "_");
+        let seen = wiring.node::<FirstName>((), (x,));
+        wiring.result(seen);
+        let mut sched = Sched::new(100, 200);
+        let mut part = Instance::start(&Arc::new(wiring.plan()), 50, &mut sched).unwrap();
+        assert_eq!(sched.next(&mut part, Driver::Simulation), Next::Cycle(100));
+        sched.begin(&mut part, 100).unwrap();
+        part.cycle(100, &mut sched).unwrap();
+        assert_eq!(part.result::<bool>().unwrap().value(), Some(&true));
+        assert_eq!(sched.next(&mut part, Driver::Simulation), Next::End);
+        part.end(sched.given()).unwrap();
+    }
+
+    /// TIME-10, FN-16. Check each layer before building the next, so a
+    /// regression fails before allocating the exponentially many paths.
+    fn diamond(wide: bool) {
+        shows("42 43", |w| {
+            let mut x = row(w, "42 43");
+            let f = row(w, "1 0");
+            for _ in 0..if wide { 9 } else { 33 } {
+                let named = if wide {
+                    w.node::<Twelfth>((), (x, x, x, x, x, x, x, x, x, x, x, x))
+                } else {
+                    w.node::<Pick>((), (f, x, x))
+                };
+                x = w.follow(named);
+                let node = x.node().index;
+                assert_eq!(w.graph.refs.leads[&node].len(), 1);
+                assert_eq!(w.graph.inputs(node).len(), 2);
+            }
+            x
+        });
+    }
+
+    #[test]
+    fn binary_diamond_has_one_candidate() {
+        diamond(false);
+    }
+
+    #[test]
+    fn twelve_to_the_ninth_paths_need_no_u32_count() {
+        assert!(12_u64.pow(9) > u64::from(u32::MAX));
+        diamond(true);
     }
 }

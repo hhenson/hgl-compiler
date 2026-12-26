@@ -3,7 +3,9 @@
 //! It is checked before anything else of a run: before the arguments of the entry and the
 //! wiring (CRUN-1). So it needs no plan.
 
+use crate::failure::{Failure, Phase};
 use crate::given::Given;
+use crate::piece::{Fault, NodeDesc, Place};
 use crate::sched::FOREVER;
 use crate::views::{NEVER, Time};
 
@@ -29,27 +31,39 @@ pub struct Bounds {
 }
 
 impl RunConfig {
-    /// The bounds of a run that is given `given`, or the code of its failure.
+    /// The bounds of a run that is given `given`, or the failure of the configuration or clock.
     ///
     /// Without a start it has the earliest there is, and in real time the present one, for
     /// which this reads the clock. The start lies after `never`, and both lie before
     /// `forever`. An end that is given may lie before the start.
-    pub fn bounds(self, given: &Given) -> Result<Bounds, &'static str> {
-        const BOUNDS: &str = "run.bounds";
+    pub fn bounds(self, given: &Given) -> Result<Bounds, Failure> {
+        const RUN: &NodeDesc = &NodeDesc {
+            name: "run",
+            at: Place {
+                file: "<run>",
+                line: 0,
+            },
+        };
+        let fail = |code| Failure::new(Fault::new(code, RUN.at), RUN, Phase::Start);
+        let bounds = || fail("run.bounds");
+        // TYPE-2: the first datetime, in microseconds from the epoch.
+        const FIRST: Time = -62_135_596_800_000_000;
         if self.end.is_some() && self.length.is_some() {
-            return Err("run.end_and_length");
+            return Err(fail("run.end_and_length"));
         }
-        let unset = || given.wall_clock().unwrap_or(NEVER + 1);
-        let start = self.start.unwrap_or_else(unset);
+        let start = match self.start {
+            Some(start) => start,
+            None => given.default_start()?,
+        };
         if start <= NEVER || start >= FOREVER {
-            return Err(BOUNDS);
+            return Err(bounds());
         }
         let end = match self.length {
-            Some(length) => Some(start.checked_add(length).ok_or(BOUNDS)?),
+            Some(length) => Some(start.checked_add(length).ok_or_else(bounds)?),
             None => self.end,
         };
-        if end.is_some_and(|end| end >= FOREVER) {
-            return Err(BOUNDS);
+        if end.is_some_and(|end| !(FIRST..FOREVER).contains(&end)) {
+            return Err(bounds());
         }
         let end = end.unwrap_or(FOREVER);
         Ok(Bounds { start, end })

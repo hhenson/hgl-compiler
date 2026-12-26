@@ -790,7 +790,7 @@ fn a_run_in_real_time_starts_at_the_present() {
     assert_eq!(clock.times().utc_reads, 2);
     // A clock that is wrong gives no bounds that are.
     clock.times().utc = -1;
-    assert_eq!(none.bounds(&given()), Err("run.bounds"));
+    assert_eq!(none.bounds(&given()).unwrap_err().code, "run.bounds");
 }
 
 /// CRUN-3: the least and the greatest that are right, and those beyond them.
@@ -799,7 +799,9 @@ fn bounds_lie_between_never_and_forever() {
     let refused = Err("run.bounds");
     let gives = |start, end, length| {
         let config = RunConfig { start, end, length };
-        let bounds = config.bounds(&Given::simulation());
+        let bounds = config
+            .bounds(&Given::simulation())
+            .map_err(|failure| failure.code);
         bounds.map(|bounds| (bounds.start, bounds.end))
     };
     let last = FOREVER - 1;
@@ -860,4 +862,103 @@ fn a_log_that_panics_ends_the_run() {
     let failed = run.cycle(START + 1).expect_err("the log panics").first;
     assert_eq!((failed.node.name, failed.phase), ("reads", Phase::Run));
     assert_eq!(failed.panic.as_deref(), Some("the log is full"));
+}
+
+/// CRUN-2, CRUN-6. Neither a caller nor a driver can restart the clock.
+#[test]
+fn ended_run_ignores_every_driver() {
+    for fail in [false, true] {
+        let mut wiring = Wiring::new();
+        let x = row(&mut wiring, "1");
+        wiring.node::<Reads>((), (x,));
+        let clock = Script::new(START);
+        let given = Given::real_time().clock(clock.clone());
+        let mut run = given_run(&Arc::new(wiring.plan()), given);
+        if fail {
+            let next = clock.times().steady_reads + 1;
+            clock.times().broken_from = next;
+            run.cycle(START).unwrap_err();
+        } else {
+            run.end().unwrap();
+        }
+        for driver in [
+            Driver::Simulation,
+            Driver::Step { to: START + 1 },
+            Driver::RealTime {
+                clock: START,
+                arrival: false,
+            },
+            Driver::RealTime {
+                clock: START,
+                arrival: true,
+            },
+        ] {
+            assert_eq!(run.next(driver), Next::End);
+        }
+        let before = clock.times().steady_reads;
+        run.cycle(START + 1).unwrap();
+        assert_eq!(clock.times().steady_reads, before);
+    }
+}
+
+/// CRUN-6, END-4. Both kinds of final change remain observable after end.
+#[test]
+fn ended_instance_keeps_the_last_result() {
+    for lost in [false, true] {
+        let mut wiring = Wiring::new();
+        let x = row(&mut wiring, "1 null");
+        wiring.result(x);
+        let mut sched = Sched::new(10, 20);
+        let mut part = Instance::start(&Arc::new(wiring.plan()), 10, &mut sched).unwrap();
+        for now in 10..=10 + i64::from(lost) {
+            sched.begin(&mut part, now).unwrap();
+            part.cycle(now, &mut sched).unwrap();
+        }
+        part.end(sched.given()).unwrap();
+        for now in [12, 13] {
+            let result = part.result::<i64>().unwrap();
+            assert_eq!((result.modified(), result.lost()), (!lost, lost));
+            part.cycle(now, &mut sched).unwrap();
+        }
+    }
+}
+
+/// CRUN-1, CRUN-6. The default start reads UTC before any node exists.
+#[test]
+fn bounds_catch_a_broken_wall_clock() {
+    struct Broken;
+    impl HostClock for Broken {
+        fn utc(&self) -> Time {
+            panic!("broken UTC")
+        }
+        fn steady(&self) -> Time {
+            unreachable!()
+        }
+    }
+    let given = Given::real_time().clock(Broken);
+    let failure = RunConfig::default().bounds(&given).unwrap_err();
+    assert_eq!(
+        (failure.node.name, failure.phase, failure.code),
+        ("clock", Phase::Start, Failure::PANIC)
+    );
+    assert_eq!(failure.panic.as_deref(), Some("broken UTC"));
+}
+
+/// CRUN-2, CRUN-3, TYPE-2. A negative length can give an empty run only
+/// where its end is still a datetime.
+#[test]
+fn bounds_check_the_first_datetime() {
+    const FIRST: Time = -62_135_596_800_000_000;
+    let bounds = |length| {
+        RunConfig {
+            start: Some(1),
+            length: Some(length),
+            end: None,
+        }
+        .bounds(&Given::simulation())
+        .map_err(|failure| failure.code)
+    };
+    assert_eq!(bounds(FIRST - 1).unwrap().end, FIRST);
+    assert_eq!(bounds(FIRST - 2), Err("run.bounds"));
+    assert_eq!(bounds(Time::MIN), Err("run.bounds"));
 }

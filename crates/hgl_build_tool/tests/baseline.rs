@@ -743,7 +743,7 @@ fn simulate_in(
     let clock = Script::default();
     clock.times().steps = 1;
     let given = Simulated::simulation().clock(clock);
-    let bounds = config.bounds(&given)?;
+    let bounds = config.bounds(&given).map_err(|failure| failure.code)?;
     let plan = &wired();
     let code = |failed: Failures| failed.first.code;
     let mut run = Run::start_with(plan, bounds, given).map_err(code)?;

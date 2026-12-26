@@ -20,7 +20,7 @@ use std::slice;
 
 use crate::memory::{Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
-use crate::plan::{self, Plan, Record};
+use crate::plan::{self, Followed, Plan, Record};
 use crate::store::Store;
 
 mod map;
@@ -255,6 +255,16 @@ impl Kinds {
         )
     }
 
+    /// Only reference producers with a live resolver need its stamp (END-6).
+    pub(crate) fn connect_resolvers(&mut self, graph: &Graph, used: &[bool]) {
+        for (&source, &resolver) in &graph.refs.follows {
+            if used[resolver as usize] {
+                let node = &graph.nodes[source as usize];
+                self.all[node.kind as usize].followed(node.of_kind, resolver);
+            }
+        }
+    }
+
     /// Gives `node` its place in the frame, and counts its record.
     pub(crate) fn place(
         &mut self,
@@ -282,7 +292,6 @@ impl Kinds {
             graph,
             node,
             edges,
-            candidates: 0,
         };
         self.all[kind as usize].record(of_kind, &mut from, readers, to);
     }
@@ -310,8 +319,6 @@ pub struct Sources<'w> {
     /// The node itself.
     node: u32,
     edges: slice::Iter<'w, Edge>,
-    /// How many candidates the inputs so far have.
-    candidates: u32,
 }
 
 impl Sources<'_> {
@@ -339,6 +346,9 @@ pub(crate) struct Hooks {
 
 /// The nodes of one type, for code that does not know the type.
 trait Kind: Any {
+    /// A piece reads its resolver's stamp. A port has no body to read it.
+    fn followed(&mut self, _: u32, _: u32) {}
+
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks;
     /// Sets `into`, if it is an `Option<Link<T>>` for the `T` that they give.
     fn link(&self, node: u32, into: &mut dyn Any);
@@ -360,14 +370,25 @@ struct Typed<P: Piece> {
     /// Taken when the record is made. A `Cell`, as the kinds are shared then:
     /// a node may read one of its own type.
     consts: Cell<Option<P::Consts>>,
+    /// Where the last resolved designation is held, if followed.
+    resolver: Option<u32>,
     /// Its place, once it has one.
     at: Option<Off<Node<P::Out, P>>>,
 }
 
 impl<P: Piece> Kind for KindOf<P> {
+    fn followed(&mut self, node: u32, resolver: u32) {
+        self.0[node as usize].resolver = Some(resolver);
+    }
+
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        self.0[node as usize].at = Some(layout.place());
-        room.add::<Record<P>>(readers);
+        let node = &mut self.0[node as usize];
+        node.at = Some(layout.place());
+        if node.resolver.is_some() {
+            room.add::<Followed<P>>(readers);
+        } else {
+            room.add::<Record<P>>(readers);
+        }
         Hooks {
             starts: P::STARTS,
             stops: P::STOPS || P::DROPS,
@@ -385,7 +406,17 @@ impl<P: Piece> Kind for KindOf<P> {
         let at = node.at.expect("every node was placed");
         let consts = node.consts.take().expect("a node has one record");
         let links = P::In::link(from);
-        to.push(Record::<P>::new(at, links, consts), readers.all);
+        let record = Record::<P>::new(at, links, consts);
+        if let Some(resolver) = node.resolver {
+            let designation = from.link(resolver);
+            let followed = Followed {
+                record,
+                designation,
+            };
+            to.push(followed, readers.all);
+        } else {
+            to.push(record, readers.all);
+        }
     }
 }
 
@@ -504,6 +535,7 @@ impl Wiring {
         let of_kind = nodes.len() as u32;
         nodes.push(Typed {
             consts: Cell::new(Some(consts)),
+            resolver: None,
             at: None,
         });
         let wire = self.add(kind, of_kind, [P::PASSIVE, P::SWITCHED], |edges| {

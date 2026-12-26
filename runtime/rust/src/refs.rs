@@ -3,7 +3,7 @@
 //!
 //! What a reference can name is known when the graph is wired: its *candidates*,
 //! those of the `ref` parameters ([`Named`]) and of the dictionaries ([`Keyed`])
-//! of its node, one after the other. A designation ([`To`]) is a number in that
+//! of its node, each once. A designation ([`To`]) is a number in that
 //! list, and for the entry of a dictionary which one it is ([`EntryId`]). So it
 //! holds no address, and no offset is made from it.
 //!
@@ -46,17 +46,19 @@ pub(crate) enum To {
 const _: () = assert!(size_of::<To>() == 24, "a designation is a small value");
 
 impl To {
-    /// The same in a list where the candidates begin at `base`.
-    fn after(self, base: u32) -> Self {
+    /// Translate the input's candidate number to the forwarding node's
+    /// list, where several inputs may share one candidate (FN-16).
+    fn forwarded(self, indices: &[u32]) -> Self {
+        let index = |at: u32| indices[at as usize];
         match self {
             // Whoever passes on what has expired names nothing.
             To::Nothing | To::Expired => To::Nothing,
-            To::At(at) => To::At(base + at),
+            To::At(at) => To::At(index(at)),
             To::Entry { at, entry } => To::Entry {
-                at: base + at,
+                at: index(at),
                 entry,
             },
-            To::Key { at, key } => To::Key { at: base + at, key },
+            To::Key { at, key } => To::Key { at: index(at), key },
         }
     }
 }
@@ -167,22 +169,26 @@ impl<T> KeyedIn<'_, T> {
 }
 
 /// Where a [`Named`] is found.
-pub struct NamedLink<T> {
-    /// The number of its first candidate in the list of its node.
-    pub(crate) base: u32,
-    /// Where the designation lies, or `None` for an ordinary connection: that is
-    /// the one candidate.
-    pub(crate) cell: Option<Link<Ref<T>>>,
+pub enum NamedLink<T> {
+    /// The one candidate of an ordinary connection.
+    Direct(u32),
+    /// The input designation and its candidates in this node's list.
+    Forward {
+        /// Where the designation lies.
+        cell: Link<Ref<T>>,
+        /// Indexed by the input designation's candidate number.
+        indices: Box<[u32]>,
+    },
 }
 
 impl<T: Stored> NamedLink<T> {
     pub(crate) fn view(&self, lower: &Lower<'_>, now: Time) -> Named<T> {
-        let (to, modified, lost) = match self.cell {
-            // It was given when the graph started, and stays.
-            None => (Some(To::At(self.base)), lower.started() == now, false),
-            Some(cell) => {
-                let cell = lower.input(cell, now);
-                let to = cell.value().map(|cell| cell.to.after(self.base));
+        let (to, modified, lost) = match self {
+            // It was given when the graph started, and stays (TIME-10).
+            Self::Direct(at) => (Some(To::At(*at)), lower.started() == now, false),
+            Self::Forward { cell, indices } => {
+                let cell = lower.input(*cell, now);
+                let to = cell.value().map(|cell| cell.to.forwarded(indices));
                 (to, cell.modified(), cell.lost())
             }
         };

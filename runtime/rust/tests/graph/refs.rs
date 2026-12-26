@@ -131,3 +131,65 @@ fn a_split_switched_to_an_entry_expires() {
 fn an_entry_switched_to_a_split_follows_the_next_occupant() {
     switch_split_and_entry("0 1", true);
 }
+
+/// A producer observes the stamp of the resolved designation (END-6).
+mod stamps {
+    use crate::common::START;
+    use crate::common::members::Act::{Remove, Set};
+    use crate::common::members::{Act, desc, drive, said, say};
+    use crate::common::refs::{keyed, row};
+    use hgl_engine::{Cx, Fault, In, Keyed, Named, NodeDesc, Out, Piece, Ref, Wiring, stored};
+
+    node! {
+        /// END-5, END-6. Read the retained designation time even after writing.
+        Probe, 62, {},
+        (select: i64, a: Named<i64>, b: Named<i64>, d: Keyed<i64>) -> Ref<i64>,
+        |_own, out, _cx| {
+            let before = out.last_modified();
+            match select.value() {
+                Some(-1) => out.name(a.get()),
+                Some(-2) => out.name(b.get()),
+                Some(key) => out.name(d.at(*key)),
+                None => out.invalidate(),
+            }
+            assert_eq!(out.last_modified(), before);
+            say(before.map_or(-1, |time| time - START).to_string());
+        }
+        const PASSIVE: u64 = 0b1110;
+    }
+
+    fn check(selection: &str, acts: &[&[Act]], expected: &[&str]) {
+        let mut w = Wiring::new();
+        let select = row(&mut w, selection);
+        let x = row(&mut w, "7");
+        let dict = keyed(&mut w, acts);
+        let probe = w.node::<Probe>((), (select, x, x, dict));
+        let followed = w.follow(probe);
+        w.result(followed);
+        said();
+        drive(w, |_| {}, |_, _: In<'_, i64>| {}).unwrap();
+        assert_eq!(said(), expected);
+    }
+
+    /// TIME-10. Either parameter names the same endpoint.
+    #[test]
+    fn timestamp_of_an_alias() {
+        check("-1 -2 -1", &[], &["-1", "0", "0"]);
+    }
+
+    /// TIME-10. Neither key names an entry.
+    #[test]
+    fn timestamp_of_two_missing_keys() {
+        check("1 2 2", &[], &["-1", "0", "0"]);
+    }
+
+    /// TIME-10, FN-16. Only the resolver ran at entry and departure.
+    #[test]
+    fn timestamp_of_a_key_coming_and_going() {
+        check(
+            "1 _ 1 _ 1",
+            &[&[], &[Set(1, 7)], &[], &[Remove(1)]],
+            &["-1", "1", "3"],
+        );
+    }
+}

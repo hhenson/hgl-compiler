@@ -76,6 +76,12 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
+The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
+graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
+bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
+entry references (TIME-10, FN-16, END-5, END-6) and nested member failures
+(ERR-8). Full capture and references to collections remain open.
+
 ## Grammar
 
 Productions carry no rule ID. `crates/hgl_parser/tests/grammar.rs` compares

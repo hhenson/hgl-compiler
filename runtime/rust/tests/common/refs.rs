@@ -856,3 +856,27 @@ fn one_endpoint_twice() {
         wiring.node::<CountWakes>((), (picked,))
     });
 }
+
+node! {
+    /// TIME-10, TIME-3. The activity filter must see the initial reference.
+    FirstName, 60, { activity: hgl_engine::Activity = hgl_engine::Activity::new() },
+    (r: Named<i64>) -> bool,
+    |_own, out, _cx| {
+        out.write(r.modified());
+    }
+
+    fn activity(&mut self) -> Option<&mut hgl_engine::Activity> {
+        Some(&mut self.activity)
+    }
+}
+
+node! {
+    /// FN-16. Forward the last of twelve possible paths.
+    Twelfth, 61, {},
+    (_a: Named<i64>, _b: Named<i64>, _c: Named<i64>, _d: Named<i64>,
+     _e: Named<i64>, _f: Named<i64>, _g: Named<i64>, _h: Named<i64>,
+     _i: Named<i64>, _j: Named<i64>, _k: Named<i64>, last: Named<i64>) -> Ref<i64>,
+    |_own, out, _cx| {
+        out.name(last.get());
+    }
+}

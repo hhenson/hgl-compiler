@@ -295,8 +295,9 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - A key that ticks runs as many resolvers as members select it: 1, 10 and 1,000 are counted, and none for another key.
 - **Limit, accepted:** a candidate from around that is no entry, as `bid` in `pick(flag, bid, ask)`, wakes that resolver in every member,
   whichever they name.
-- A node with an active `ref` parameter given an ordinary connection is due at the start: that reference is there from the start
-  and never ticks (TIME-10). So a run with such a node has a cycle at its start time. A passive one wakes nothing (TIME-3).
+- An ordinary connection given to an active `ref` parameter wakes its node once, in the first cycle (TIME-10).
+  An instance started early sees the reference at the scheduler's earliest cycle. Its hooks and timers keep the requested
+  start time. A passive parameter wakes nothing (TIME-3).
 
 **As built (2c.1, hgl-compiler#3147): `scheduler` and `alarm`.**
 - Both hold a `Wakes`, whose time is the earliest that is pending. So for the walk, the hints and a host each is the node with
@@ -341,8 +342,9 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - **`Store`:** the first `get` or `put` of a key binds its type, also a `get` that fails; `has` binds nothing (CAP-6). It wakes
   and orders nobody. What the wiring puts goes to the plan, that of a member's graph once (FN-9), and each run begins with a
   copy of that alone (CRUN-7). So a value has to be `Clone + Send + Sync`.
-- **`RunConfig::bounds`** checks before there is a plan (CRUN-1), and gives a code. A run whose end is not after its start is
-  right: its nodes start and stop, and no cycle comes. `Run::start` is still the simulation without all this.
+- **`RunConfig::bounds`** checks before there is a plan (CRUN-1). Its `Failure` gives the configuration code or reports a
+  clock panic reading the default start. A negative length may give an empty run if the end is still a `datetime` (TYPE-2,
+  CRUN-3). Its nodes start and stop, and no cycle comes.
 
 **As built (2d, hgl-compiler#3169): `activate`, `passivate`, `is_active`.**
 - **The reader filters.** `Piece::SWITCHED` says which inputs a node may switch, a bit each as in `PASSIVE`. Its struct holds an
@@ -460,7 +462,10 @@ pack, record; Miri: a stale designation never reaches a new occupant.
   one list: those of the value, of both, of the designation. A tick of the target wakes no follower of the designation.
 - An entry that leaves ends the designation: the readers lose the value (END-4). It is no write, so the followers of the
   designation hear nothing until the next one, which then is a change (END-10).
-- A move between two designations of one endpoint is no change: `pick(flag, x, x)`.
+- Each candidate occurs once per node. A forwarding input translates its candidate numbers into that list (FN-16).
+  For `pick(flag, x, x)` both inputs have the same number. Distinct ports retain their own numbers.
+- A followed reference's `out.last_modified()` reads the previous stamp of the resolver's designation (TIME-10, END-6).
+  A change of key can leave the designation unchanged. An entry can come or go while the producer is silent.
 - A selected key without a value is named, and its reader is invalid; a key that is missing gives the empty designation (TIME-10, MAP-10).
 - Not built: structs, lists and dictionaries through a reference, paths of more than one step, `switch` and `if`, a member that
   returns a reference, a reference in a `mesh`, and keys other than `i64`.
@@ -505,14 +510,16 @@ due in that cycle may have run or not, and what they completed stands (MAP-12). 
 **Mechanism.** `run` returns `Flow::Fail` with the place; value functions return it. A walk cut short is one routine:
 clear the due words of the failed instance and below, run the failed piece's epilogue without marks, drain. A
 `map` finishes its due members before the failure leaves it: the entries they wrote are seen in `.value`, and would
-otherwise depend on the order of the members. A panic in node or native code is caught once round the
+otherwise depend on the order of the members. A nested construction, start or stop failure escapes even when another
+member already failed in evaluation (ERR-8). A panic in node or native code is caught once round the
 walk; the run fails as an engine fault that no `capture` takes, and every `stop` runs [S]. A node whose `start`
 failed is not stopped; a failing `stop` does not end the stopping; the first failure is reported.
 As built (R1a.3, hgl-compiler#3026) the routine is **`Instance::end`**, for the end of a run, a failure and whoever
 holds one part. It takes neither `Sched` nor the holder, but only what the run is given (`Given`, section 8), as a `stop` may read
 the clock, log and use the store (2c.2, hgl-compiler#3163). That has no queue and names no instance, so it can touch no other instance and its work does not
 depend on how many there are. It clears the due set and calls the stops; values and stamps stay until the instance is
-dropped, and no reader is marked. Its hints stay in the queue: they name the instance by a number that a run gives only
+dropped, and no reader is marked. After the end every driver gives `Next::End` and a cycle leaves the clock and
+result alone (CRUN-6). Its hints stay in the queue: they name the instance by a number that a run gives only
 once, find it ended, and go without a cycle when their time comes first. The first failure of a `stop` is returned
 apart from the failure before it (`Failures`). A panic has the code `engine.panic`, the engine's own. Under
 `panic = "abort"` the crate does not compile. Stop goes by

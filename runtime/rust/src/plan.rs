@@ -133,8 +133,33 @@ impl<P: Piece> Record<P> {
     }
 }
 
+/// Only a followed reference needs an extra link in its record (END-6).
+pub(crate) struct Followed<P: Piece> {
+    /// The piece that requests an endpoint.
+    pub(crate) record: Record<P>,
+    /// The resolver's second output, the endpoint it actually found.
+    pub(crate) designation: Link<P::Out>,
+}
+
+impl<P: Piece> Called for Followed<P> {
+    fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
+        self.record.perform(readers, job, Some(self.designation))
+    }
+}
+
 impl<P: Piece> Called for Record<P> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
+        self.perform(readers, job, None)
+    }
+}
+
+impl<P: Piece> Record<P> {
+    fn perform<'p>(
+        &'p self,
+        readers: &'p [u32],
+        job: Job<'_, '_>,
+        designation: Option<Link<P::Out>>,
+    ) -> Flow<'p> {
         let Record { at, links, consts } = self;
         let (mut changed, mut phase) = (false, Phase::Run);
         let done = match job {
@@ -172,8 +197,9 @@ impl<P: Piece> Called for Record<P> {
                 done
             }
             Job::Run(frame, cx) => {
-                // All that the node reads lies below it, and only its own
-                // struct is exclusive.
+                // END-6, TIME-10. The resolver runs later. Read its previous
+                // stamp before splitting the frame for this evaluation.
+                let resolved = designation.map(|link| frame.read().output(link).stamp());
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
                 let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
@@ -197,6 +223,9 @@ impl<P: Piece> Called for Record<P> {
                     }
                 }
                 let mut out = Out::new(out, cx.now());
+                if let Some(stamp) = resolved {
+                    out.last = stamp;
+                }
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
                 if changed {
@@ -286,6 +315,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
     let mut used = used(&graph, ends);
+    kinds.connect_resolvers(&graph, &used);
     let ports = outer.as_ref().map_or(&[][..], |outer| &outer.ports);
     // They have readers and nothing else.
     for port in ports {
