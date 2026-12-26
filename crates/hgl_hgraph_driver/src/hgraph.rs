@@ -33,7 +33,7 @@ use hgl_source::SourceMap;
 use super::replace::Replacements;
 use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
-use build::{Interrupt, Workspace, write_if_changed};
+use build::{BuildPlan, Interrupt, Workspace, write_if_changed};
 use hgl_driver::cases::{Action, TestCase};
 use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
 use hgl_driver::progress::{self, Phase};
@@ -157,7 +157,6 @@ pub(super) struct BuildSession {
     previous: Option<PreviousBuild>,
     toolchain: Toolchain,
     toolchain_key: String,
-    cache: PathBuf,
     debug: bool,
     jobs: Option<String>,
     /// Discovered paths for this invocation, including on a cache hit.
@@ -192,16 +191,15 @@ pub(super) struct BuiltProgram {
 
 impl BuildSession {
     fn open(
-        roots: &[SourcePath],
-        keep: Option<&Path>,
+        workspace: Workspace,
+        paths: &[SourcePath],
         debug: bool,
         clean: bool,
         jobs: Option<NonZeroUsize>,
         no_pch: bool,
         interrupt: &Interrupt,
     ) -> Result<Self, String> {
-        let cache = build::cache()?;
-        let workspace = Workspace::open(keep, roots, &cache, debug)?;
+        let workspace = workspace.protect(paths)?;
         let previous = PreviousBuild::read(&workspace);
         let previous = if clean {
             clean::workspace(&workspace, previous.as_ref())?;
@@ -242,7 +240,6 @@ impl BuildSession {
             previous,
             toolchain,
             toolchain_key,
-            cache,
             debug,
             jobs,
             inputs: SourceTrees::default(),
@@ -265,7 +262,7 @@ impl BuildSession {
                 &self.files,
                 limits,
                 &self.toolchain_key,
-                &self.cache,
+                &self.workspace.cache,
                 self.debug,
                 replacements,
             )
@@ -284,7 +281,9 @@ impl BuildSession {
         {
             return None;
         }
-        let description = self.toolchain.prepared(&self.cache, &self.toolchain_key)?;
+        let description = self
+            .toolchain
+            .prepared(&self.workspace.cache, &self.toolchain_key)?;
         progress::build_reused();
         Some(BuiltProgram {
             program: self.previous.take()?.stamp.program,
@@ -340,10 +339,15 @@ impl BuildSession {
     ) -> Result<Description, String> {
         interrupt.check()?;
         let Written { output, providers } = written;
+        let plan = match debug_tests {
+            Some(stems) => BuildPlan::debug_tests(output, stems)?,
+            None => BuildPlan::program(output, program.tests.is_some()),
+        };
+        self.workspace.check_outputs(output, &plan)?;
         providers.check_headers()?;
         let ninja = self.toolchain.ninja()?;
         let description = self.toolchain.prepare(
-            &self.cache,
+            &self.workspace.cache,
             &self.toolchain_key,
             self.jobs.as_deref(),
             interrupt,
@@ -368,20 +372,9 @@ impl BuildSession {
         }
         let previous = self.previous.as_ref().map(|previous| &previous.stamp);
         let jobs = self.jobs.as_deref();
-        let artifacts = match debug_tests {
-            Some(stems) => self
-                .workspace
-                .build_debug_tests(ninja, output, providers, stems, jobs, previous, interrupt),
-            None => self.workspace.build_program(
-                ninja,
-                output,
-                providers,
-                program.tests.is_some(),
-                jobs,
-                previous,
-                interrupt,
-            ),
-        };
+        let artifacts = self
+            .workspace
+            .build(ninja, plan, providers, jobs, previous, interrupt);
         interrupt.check()?;
         let mut artifacts = artifacts?;
         // A reusable debug launch needs the sources from its line tables
@@ -501,6 +494,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             && !selection.rejections_only
             && let Ok((session, _)) = &session
             && interrupt.check().is_ok()
+            // Kept files are optional for cases checked without a native run.
+            && session.workspace.check_generated(&output.files).is_ok()
         {
             let _ = write(&output.files, &session.workspace.directory);
         }

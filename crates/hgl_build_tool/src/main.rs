@@ -59,8 +59,11 @@ enum Mode {
         record: Option<PathBuf>,
     },
     /// Compare what each run of a test published in two records of `hgl test
-    /// --record`. Exits 0 where they are equal, 1 where they differ and 2
-    /// where a file cannot be read.
+    /// --record`.
+    ///
+    /// Exits 0 when at least one test ran on both sides and there are no
+    /// unresolved differences, 1 when the comparison fails, and 2 for
+    /// unreadable or invalid input.
     CompareRecords {
         left: PathBuf,
         right: PathBuf,
