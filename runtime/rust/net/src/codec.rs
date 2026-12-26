@@ -3,9 +3,11 @@
 //!
 //! At open, exchange [fingerprints](Schema::fingerprint). Only a mismatch
 //! calls for the [descriptors](Schema::descriptor). Compare structure in
-//! declaration order, including every codec's byte format. There are no
-//! release numbers or nominal struct names. Even an extra optional field
-//! is a difference. A match never waives validation of a message.
+//! declaration order, including every codec's byte format. Describe HGL
+//! structs with [Type::QualifiedStruct]. Module and type names travel at
+//! open only (hgl_std#127, 190475). Release numbers never travel. Even an
+//! extra optional field is a difference (190556). A match never waives
+//! validation of a message.
 //!
 //! # Wire formats
 //!
@@ -36,6 +38,8 @@
 //! source pins a key and its value when [Source::next] supplies the entry
 //! marker. It records edits from then on, even before [Source::completed].
 //! Each frozen batch moves separately into [Writer::take_delta].
+//! [Schema::encoded_len] measures a frozen value or batch before writing.
+//! A live walk can change size and remains subject to [Settings::message_bytes].
 //!
 //! Each cursor reserves one stack slot per level of the local type (at
 //! most [Settings::depth]), two [Settings::key_bytes] buffers per level
@@ -44,8 +48,8 @@
 //! on the stack. The reader retains no input slices. Caller-owned source
 //! data, staged results and application codecs have their own budgets.
 //! Stage events until [Reader::finish] succeeds. Discard a failed message
-//! and reset before the next one. Delivery order and replay detection
-//! belong to the caller.
+//! and inspect [Reader::error_offset] before resetting for the next one.
+//! Delivery order and replay detection belong to the caller.
 
 // A safe extension can still index past its block. The cursor must be
 // able to turn that panic into a terminal error even outside the engine.
@@ -54,6 +58,7 @@ compile_error!("hgl_net needs `panic = \"unwind\"` to report codec panics as err
 
 mod reader;
 mod schema;
+mod size;
 mod writer;
 
 pub use reader::Reader;
@@ -145,6 +150,12 @@ pub trait Codec {
     fn name(&self) -> &str;
     /// Changes only when the bytes change.
     fn format(&self) -> u32;
+    /// Exact nonzero byte count for a frozen item, without encoding it.
+    /// Return the same size on repeated calls. The default keeps streaming
+    /// available but makes [Schema::encoded_len] reject the missing size.
+    fn encoded_len(&self, _mode: Mode, _value: &dyn Any) -> Result<Option<usize>, Error> {
+        Ok(None)
+    }
     /// Write some of a value.
     fn write(&self, value: &dyn Any, state: &mut [u8], out: &mut [u8]) -> Result<Progress, Error>;
     /// Write some of a change. By default a change replaces the value.
@@ -241,7 +252,7 @@ pub enum Event<'a> {
 impl<'a> Type<'a> {
     fn width(self) -> u32 {
         match self {
-            Self::Struct(fields) => fields.len() as u32,
+            Self::Struct(fields) | Self::QualifiedStruct { fields, .. } => fields.len() as u32,
             Self::Optional(_) => 1,
             Self::List(n, _) => n,
             _ => 0,
@@ -253,7 +264,9 @@ impl<'a> Type<'a> {
             return Err(Error::Malformed("field index"));
         }
         match self {
-            Self::Struct(fields) => Ok(fields[index as usize].1),
+            Self::Struct(fields) | Self::QualifiedStruct { fields, .. } => {
+                Ok(fields[index as usize].1)
+            }
             Self::List(_, ty) | Self::Optional(ty) => Ok(*ty),
             _ => Err(Error::Malformed("field")),
         }
@@ -343,11 +356,23 @@ impl<F> Workspace<F> {
     }
 }
 
-fn extension(n: usize, call: impl FnOnce() -> Result<Progress, Error>) -> Result<Progress, Error> {
+fn codec_call<T>(call: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     // A codec indexing beyond its slice can unwind. Both cursors become
     // unusable on error until reset, including the codec's scratch bytes.
-    let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
-        .map_err(|_| Error::Malformed("codec panic"))??;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .map_err(|_| Error::Malformed("codec panic"))?
+}
+
+fn custom_len(codec: &dyn Codec, mode: Mode, source: &impl Source) -> Result<Option<usize>, Error> {
+    let value = source.custom()?;
+    match codec_call(|| codec.encoded_len(mode, value))? {
+        Some(0) => Err(Error::Malformed("codec size")),
+        size => Ok(size),
+    }
+}
+
+fn extension(n: usize, call: impl FnOnce() -> Result<Progress, Error>) -> Result<Progress, Error> {
+    let step = codec_call(call)?;
     if step.used == 0 || step.used > n || (!step.done && step.used != n) {
         return Err(Error::Malformed("codec progress"));
     }
