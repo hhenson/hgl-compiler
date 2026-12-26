@@ -21,25 +21,12 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 
 impl RequiredOption {
-    /// EXPR-5, GEN-16i: fit the literal to this stated type, independently
-    /// of what candidates for unrelated operands accept.
-    pub(super) fn accepts_literal(&self, given: &[Given]) -> bool {
-        not_null(Some(&self.ty)) == Some(&Type::Scalar(Scalar::F64))
-            && given.iter().any(|argument| {
-                argument.key.name() == Some(self.name.as_str())
-                    && is_integer_literal(&argument.value)
-            })
-    }
-
     /// The argument a call that gives this option has for it. `public` and
     /// the candidates say which of their parameters the name is.
     fn argument(&self, key: Key, value: crate::hir::Expr) -> Given {
         Given {
             node: Some(self.node.clone()),
-            constant: match &self.given {
-                Argument::Constant(constant) => Some(Box::new(constant.clone())),
-                Argument::Type(_) | Argument::NoResult => None,
-            },
+            constant: self.readings.clone(),
             ..Given::witness(key, value)
         }
     }
@@ -282,6 +269,26 @@ pub(in crate::values) fn asks_as_graph(
 }
 
 impl Typer<'_> {
+    /// GEN-16c, EXPR-5: a use can widen to a stated type. Read literal
+    /// entries in that context while keeping typed values and constants exact.
+    pub(super) fn option_fits(
+        &mut self,
+        supplied: &RequiredOption,
+        expected: &RequiredOption,
+        given: &[Given],
+    ) -> bool {
+        supplied == expected
+            || matches!(
+                (&supplied.given, &expected.given),
+                (Argument::Type(_), Argument::Type(_))
+            ) && (self.admits(&expected.ty, &supplied.ty)
+                || given.iter().any(|argument| {
+                    argument.key.name() == Some(supplied.name.as_str())
+                        && (argument.by_place || is_integer_literal(&argument.value))
+                        && self.fits_argument_place(argument, &expected.ty, true)
+                }))
+    }
+
     /// What the constraint call `call` asks of `operator` beside its types,
     /// `temporal` where a graph states it. `written` reads a type and
     /// `bound` gives the declaration's generic arguments. Return `None`
@@ -298,13 +305,10 @@ impl Typer<'_> {
         let program = self.env.program;
         let mut options = Vec::new();
         for (name, node) in written_options(call) {
+            let mut readings = None;
             let (given, ty) =
                 match declared(program, self.env.test_candidates, operator, &name.text) {
                     Declared::Constant(types) => {
-                        let (value, ty) = types.into_iter().find_map(|ty| {
-                            let value = self.source_constant(&node, Some(&ty)).ok()?;
-                            Some((value, ty))
-                        })?;
                         let supplied = |at| {
                             bound.iter().find(|(declared, _)| *declared == at).and_then(
                                 |(_, given)| match given {
@@ -313,15 +317,30 @@ impl Typer<'_> {
                                 },
                             )
                         };
-                        // GEN-16h, GEN-8c: a symbolic option may fail only
-                        // in this instance. Substitution alone loses why.
-                        if crate::constant::fails_when_given(&value, &supplied) {
-                            unvalued.set(Some(super::Unvalued::FailedOption));
-                            return None;
-                        }
-                        let value = value.substituted(&supplied);
+                        // GEN-16h, GEN-6f: each candidate expects its own
+                        // type. Fitting to a nullable first must not change
+                        // a named constant's type for the next candidate.
                         let text = constant_text(&node);
-                        (Argument::Constant(Constant { text, value }), ty)
+                        let mut fits = Vec::with_capacity(types.len());
+                        for ty in types {
+                            let Ok(value) = self.source_constant(&node, Some(&ty)) else {
+                                continue;
+                            };
+                            if crate::constant::fails_when_given(&value, &supplied) {
+                                unvalued.set(Some(super::Unvalued::FailedOption));
+                                return None;
+                            }
+                            fits.push((
+                                ty,
+                                Constant {
+                                    text: text.clone(),
+                                    value: value.substituted(&supplied),
+                                },
+                            ));
+                        }
+                        let (ty, constant) = fits.first()?.clone();
+                        readings = Some(fits.into());
+                        (Argument::Constant(constant), ty)
                     }
                     Declared::Type => {
                         let ty = written(&node)?;
@@ -331,13 +350,18 @@ impl Typer<'_> {
                 };
             options.push(RequiredOption {
                 name: name.text.to_string(),
+                readings,
                 node,
                 given,
                 ty,
             });
         }
         options.sort_by(|left, right| left.name.cmp(&right.name));
-        Some(Asking { options, temporal })
+        Some(Asking {
+            options,
+            temporal,
+            void_callback: false,
+        })
     }
 
     /// The arguments that the options of a requirement are at the call it
@@ -410,6 +434,7 @@ impl Typer<'_> {
                         }
                     };
                 Some(RequiredOption {
+                    readings: None,
                     name,
                     node,
                     given,
@@ -421,6 +446,7 @@ impl Typer<'_> {
         Asking {
             options,
             temporal: self.modes.graph() || self.modes.value_code(),
+            void_callback: false,
         }
     }
 
@@ -448,8 +474,13 @@ impl Typer<'_> {
         given: &Given,
         expected: Option<&Type>,
     ) -> Option<Result<ConstantValue, Fault>> {
-        if let Some(constant) = &given.constant {
-            let read = Typed::of(constant.value.clone(), Some(given.ty().clone()));
+        if let Some(readings) = &given.constant {
+            if let Some((_, constant)) = readings.iter().find(|(ty, _)| Some(ty) == expected) {
+                return Some(Ok(constant.value.clone()));
+            }
+            // An open generic parameter can acquire its type during inference.
+            let (ty, constant) = readings.first()?;
+            let read = Typed::of(constant.value.clone(), Some(ty.clone()));
             return Some(crate::constant::fit(read, expected, self.env.program));
         }
         Some(self.given_constant(given.node.as_ref()?, expected))

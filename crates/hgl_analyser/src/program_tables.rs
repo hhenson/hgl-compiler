@@ -711,6 +711,10 @@ pub(crate) struct InstanceResultRead {
     pub(crate) scope: hir::ConfigurationRead,
 }
 
+/// GEN-16h: readings of a constant option in its declaring scope, by
+/// the distinct generic value types of the visible candidates.
+pub(crate) type OptionReadings = Arc<[(Type, crate::types::Constant)]>;
+
 /// One argument of an operator's call, before a candidate is selected.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Given {
@@ -719,9 +723,9 @@ pub(crate) struct Given {
     pub(crate) key: Key,
     /// GEN-6: a synthetic tie witness has no written argument.
     pub(crate) node: Option<SourceUse>,
-    /// GEN-16h: the constant a requirement gives this option, read already
-    /// where the requirement is written.
-    pub(crate) constant: Option<Box<crate::types::Constant>>,
+    /// GEN-16h: a requirement option read in its declaring scope, once
+    /// for each distinct generic value type the candidates accept.
+    pub(crate) constant: Option<OptionReadings>,
     /// True when it is read as the type of the parameter it is given
     /// to: see `values::candidates::typed_by_place`.
     pub(crate) by_place: bool,

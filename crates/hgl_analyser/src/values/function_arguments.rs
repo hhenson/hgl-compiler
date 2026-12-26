@@ -308,7 +308,13 @@ impl<'a> Typer<'a> {
         }
         template.value
             && self.callable(
-                (operator, &Asking::default()),
+                (
+                    operator,
+                    &Asking {
+                        void_callback: template.result.is_none(),
+                        ..Asking::default()
+                    },
+                ),
                 (self.env.file, operands),
                 template.result.as_ref(),
                 node,

@@ -1525,6 +1525,7 @@ impl<'a> Typer<'a> {
                     // body's own asks for does not matter: each instance
                     // judges the callee's (GEN-7e).
                     && requirement.asking.options == asking.options
+                    && !(asking.void_callback && requirement.result.is_some())
                     && requirement.operands.iter().eq(types.iter().copied())
                     && match self.asked_by(requirement) {
                         Some(None) => asked.as_ref().is_none_or(|asked| {
@@ -1551,7 +1552,11 @@ impl<'a> Typer<'a> {
         // candidate, whatever body names the declaration.
         // A `var` mark drops none (condition 3): what a body gives it is
         // judged against the candidate its instance selects (GEN-16g).
-        let candidates = self.requirement_candidates(operator, asking.temporal);
+        let mut candidates = self.requirement_candidates(operator, asking.temporal);
+        // GEN-7b.4, FN-17c: a value arrow cannot supply a void callback.
+        if asking.void_callback {
+            candidates.retain(|(_, _, signature)| signature.result.is_none());
+        }
         if unreadable(public, &candidates) {
             self.solver.note_misdeclared();
             return None;
@@ -1779,15 +1784,17 @@ pub(in crate::values) fn unjudged_candidate(
     program: &Program,
     Unjudged {
         candidate: (module, declaration),
-        constant,
+        unvalued,
     }: Unjudged,
     at: Location,
 ) -> Diagnostic {
     let condition = program.modules[module].declarations[declaration]
         .requirement(program)
         .expect("only a candidate that states a `requires` is not judged");
-    let report = if constant { untold } else { unjudged };
-    report(program, (module, declaration), at, &condition)
+    match unvalued {
+        Some(why) => why.report(program, (module, declaration), at, &condition),
+        None => unjudged(program, (module, declaration), at, &condition),
+    }
 }
 
 /// GEN-7, GEN-16: whether a candidate may take operands of these types for

@@ -791,3 +791,122 @@ fn deferred_void_operator_binds_the_receivers_open_result() {
     );
     assert_eq!(results, [Argument::NoResult]);
 }
+
+/// GEN-7e, FN-18, UNIT-8: only the winner supplies a callback default.
+#[test]
+fn a_provisional_callbacks_default_waits_for_selection() {
+    let mut lines = vec![
+        "const fn apply<V>(f: const fn(V) -> i64, v: V) -> i64 => f(v)",
+        "operator inner<V>(v: V) -> i64",
+        "impl const fn inner<X, const N: i64 = 0>{opt: i64 = 1 // N}(v: X) -> i64 => opt",
+        "impl const fn inner<U>(v: list<U>) -> i64 => 42",
+        "const fn through<T>(v: T) -> i64 => apply(inner, v)",
+        "const GOOD: i64 = through([1])",
+    ];
+    assert_found(&lines, &[]);
+    lines.push("const BAD: i64 = through(true)");
+    assert_found(&lines, &["m.hgl:4:53 type/constant.failure UNIT-8"]);
+}
+
+/// GEN-8c, GEN-16h, ERR-9: preserve an evaluated fault through admission
+/// of the public operator and the selected candidate alike.
+#[test]
+fn operator_admission_reports_a_failed_constant_option() {
+    for public in [true, false] {
+        let requirement = " requires paced{step: 1 // N}(i64) -> i64";
+        let signature = "dispatch<const N: i64>(v: i64) -> i64";
+        let operator = format!(
+            "operator {signature}{}",
+            if public { requirement } else { "" }
+        );
+        let candidate = format!(
+            "impl const fn {signature}{} => v",
+            if public { "" } else { requirement }
+        );
+        assert_found(
+            &[
+                "operator paced(v: i64) -> i64",
+                "impl const fn paced<const step: i64>(v: i64) -> i64 => v",
+                &operator,
+                &candidate,
+                "const GOOD: i64 = dispatch{N: 1}(1)",
+                "const BAD: i64 = dispatch{N: 0}(1)",
+                "operator skip<const N: i64>(v: i64) -> i64 requires N == 0 || paced{step: 1 // N}(i64) -> i64",
+                "impl const fn skip<const N: i64>(v: i64) -> i64 => v",
+                "const SAFE: i64 = skip{N: 0}(1)",
+            ],
+            &["m.hgl:7:18 type/constant.failure ERR-9"],
+        );
+    }
+}
+
+/// GEN-7b, FN-17c: a stated value arrow cannot witness a void callback.
+#[test]
+fn a_stated_result_cannot_supply_a_void_callback() {
+    assert_found(
+        &[
+            "operator act<T, R>(x: T) -> R",
+            "impl const fn act(x: i64) -> i64 => x",
+            "const fn run_void<T>(f: const fn(T), x: T) { f(x) }",
+            "const fn accept<T>(x: T) requires act(T) -> i64 { run_void(act, x) }",
+        ],
+        &["m.hgl:5:60 type/type.mismatch FN-17"],
+    );
+}
+
+/// GEN-6f, GEN-16h: a constant retains its type across candidate trials.
+#[test]
+fn module_constant_options_fit_each_candidate_in_either_order() {
+    let nullable = "impl const fn paced<const step: i64?>(v: bool) -> bool => v";
+    let plain = "impl const fn paced<const step: i64>(v: str) -> str => v";
+    for (first, second) in [(nullable, plain), (plain, nullable)] {
+        assert_found(
+            &[
+                "const STEP: i64 = 1",
+                "operator paced<T>(v: T) -> T",
+                first,
+                second,
+                "const fn relay<T>(v: T) -> T requires paced{step: STEP}(T) -> T => paced{step: STEP}(v)",
+                "const STR: str = relay(\"x\")",
+                "const BOOL: bool = relay(true)",
+            ],
+            &[],
+        );
+    }
+}
+
+/// EXPR-5, GEN-16i: list entries can widen in a literal only.
+#[test]
+fn list_option_literals_fit_the_stated_type() {
+    assert_found(
+        &[
+            "operator pick<T>(x: T) -> i64",
+            "impl const fn pick{fallback: i64?}(x: bool) -> i64 => 1",
+            "impl const fn pick{fallback: list<f64>}(x: str) -> i64 => 2",
+            "const fn many<T>(x: T) -> i64 requires pick{fallback: list<f64>}(T) -> i64 => pick{fallback: [1, 2]}(x)",
+            "const fn typed<T>(x: T, n: list<i64>) -> i64 requires pick{fallback: list<f64>}(T) -> i64 => pick{fallback: n}(x)",
+            "const OK: i64 = many(\"x\")",
+        ],
+        &["m.hgl:6:94 warning/requires.incomplete GEN-16i"],
+    );
+}
+
+/// GEN-16i: retain the stated type of a fitting option in the suggestion.
+#[test]
+fn incomplete_reports_only_the_mismatched_option() {
+    let checked = assert_found(
+        &[
+            "operator pick<T>(x: T) -> i64",
+            "impl const fn pick<const z: i64>{fallback: f64?}(x: bool) -> i64 => 1",
+            "impl const fn pick{fallback: list<i64>}(x: str) -> i64 => 2",
+            "const fn one<T>(x: T) -> i64 requires pick{fallback: f64?, z: 1}(T) -> i64 => pick{fallback: 1, z: 2}(x)",
+        ],
+        &["m.hgl:5:79 warning/requires.incomplete GEN-16i"],
+    );
+    for text in [
+        "gives its option `z` another constant",
+        "pick{fallback: f64?, z: 2}(T) -> i64",
+    ] {
+        assert!(checked.report.contains(text), "{}", checked.report);
+    }
+}

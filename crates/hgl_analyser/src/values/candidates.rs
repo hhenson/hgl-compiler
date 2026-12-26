@@ -1476,7 +1476,7 @@ impl<'a> Typer<'a> {
             TieFrame::default()
         };
         let laws = self.public_laws(reading, tried);
-        let (public_holds, ties) = self.with_tie_frame(ties, |typer| {
+        let ((public_holds, failure), ties) = self.with_tie_frame(ties, |typer| {
             typer.public_requirement_holds(
                 (operator, &laws),
                 public,
@@ -1552,6 +1552,14 @@ impl<'a> Typer<'a> {
                 trials.restart();
             }
             return None;
+        }
+        // GEN-8c, ERR-9: keep the public failure with this reading
+        // until admission determines whether the call needs it.
+        if failure == Some(Unvalued::FailedOption) {
+            return Some(Admits::Unknown(Some(Unjudged {
+                candidate: (operator.module, operator.declaration),
+                unvalued: failure,
+            })));
         }
         // GEN-18b: a law of the operator's condition that the body does not
         // state is not known there, as one of the candidate's is not.
@@ -1794,11 +1802,11 @@ impl<'a> Typer<'a> {
         taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
         given: &[Given],
-    ) -> Option<bool> {
+    ) -> (Option<bool>, Option<Unvalued>) {
         let declaration =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
         if declaration.requirement(self.env.program).is_none() {
-            return Some(true);
+            return (Some(true), None);
         }
         let asked = (wanted.place, wanted.said);
         let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
@@ -1812,7 +1820,7 @@ impl<'a> Typer<'a> {
                 (laws, &[]),
                 &[],
             )
-            .and_then(|(_, holds, _)| holds);
+            .map_or((None, None), |(_, holds, why)| (holds, why));
         self.take_back(mark, false);
         told
     }
@@ -2833,7 +2841,7 @@ impl<'a> Typer<'a> {
                 {
                     return Admits::Unknown(below);
                 }
-                let constant = unvalued == Some(Unvalued::Constant);
+                let constant = unvalued.filter(|why| *why != Unvalued::Option);
                 let known = || {
                     // A pack's own argument says nothing of it: the
                     // types it takes are in `type_packs`.
@@ -2854,10 +2862,10 @@ impl<'a> Typer<'a> {
                             })
                         })
                 };
-                let own =
-                    (constant || below.is_none() && !reported && known()).then_some(Unjudged {
+                let own = (constant.is_some() || below.is_none() && !reported && known())
+                    .then_some(Unjudged {
                         candidate: (module, declaration),
-                        constant,
+                        unvalued: constant,
                     });
                 Admits::Unknown(own.or(below))
             }
@@ -2966,6 +2974,13 @@ impl<'a> Typer<'a> {
         value_candidate: bool,
         constant: bool,
     ) -> bool {
+        // GEN-16h.3: hold a requirement's constant to this candidate's
+        // type, just as when binding its generic argument.
+        if matches!(place, Place::Generic(_)) && given.constant.is_some() {
+            return self
+                .option_constant(given, Some(ty))
+                .is_some_and(|read| read.is_ok());
+        }
         match (ty, given.ty()) {
             (Type::Function(template), Type::Function(actual)) => {
                 matches_template(template, actual)

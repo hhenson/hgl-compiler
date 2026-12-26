@@ -74,7 +74,8 @@ use std::rc::Rc;
 use type_pass::type_pass;
 
 use super::SourceUse;
-use super::requirement_solver::{Asking, RequiredOption, Tested};
+pub(super) use super::requirement_solver::Unvalued;
+use super::requirement_solver::{Asking, Tested};
 use crate::body::{
     Term, TokenSite,
     terms::{
@@ -2543,42 +2544,47 @@ impl<'a> Typer<'a> {
         if stating.is_empty() {
             return None;
         }
-        let options = self.call_asking((operator, public), given).options;
-        // GEN-16c, GEN-16h: a use can widen to the stated option type.
-        // Constants and the solver's requirement identities stay exact.
-        let fits = |supplied: &RequiredOption, expected: &RequiredOption| {
-            supplied == expected
-                || supplied.name == expected.name
-                    && matches!(
-                        (&supplied.given, &expected.given),
-                        (Argument::Type(_), Argument::Type(_))
-                    )
-                    && (self.admits(&expected.ty, &supplied.ty) || expected.accepts_literal(given))
-        };
-        let named = |option: &&RequiredOption| {
-            stating.iter().any(|said| {
-                said.asking
-                    .options
-                    .iter()
-                    .any(|expected| fits(option, expected))
-            })
-        };
-        let named = options.iter().filter(named);
-        let named = named.map(|option| option.name.clone()).collect();
+        let mut options = self.call_asking((operator, public), given).options;
+        let mut named = HashSet::new();
         let mut incomplete = None;
-        let matches = |said: &Stating| {
-            options.len() == said.asking.options.len()
-                && options
-                    .iter()
-                    .zip(&said.asking.options)
-                    .all(|(given, expected)| fits(given, expected))
-        };
+        // GEN-7b.7: an exact match takes precedence over a contextual fit.
         if stating.iter().any(|said| said.asking.options == options) {
+            named.extend(options.iter().map(|option| option.name.clone()));
             stating.retain(|said| said.asking.options == options);
-        } else if stating.iter().any(matches) {
-            stating.retain(matches);
         } else {
-            incomplete = Incomplete::of(options, &stating);
+            // GEN-16i: fit each option once per requirement. Keep the first
+            // requirement's fitting types for the suggested correction.
+            let mut first = true;
+            let mut fitting = Vec::new();
+            // Extract the complete matches so the original requirements
+            // remain available for the diagnostic if none matches.
+            let matching: Vec<_> = stating
+                .extract_if(.., |said| {
+                    let mut count = 0;
+                    for (index, option) in options.iter().enumerate() {
+                        if let Some(expected) =
+                            said.asking.options.iter().find(|o| o.name == option.name)
+                            && self.option_fits(option, expected, given)
+                        {
+                            named.insert(option.name.clone());
+                            count += 1;
+                            if first && expected != option {
+                                fitting.push((index, expected.clone()));
+                            }
+                        }
+                    }
+                    first = false;
+                    count == options.len() && count == said.asking.options.len()
+                })
+                .collect();
+            if matching.is_empty() {
+                for (index, expected) in fitting {
+                    options[index] = expected;
+                }
+                incomplete = Incomplete::of(options, &stating);
+            } else {
+                stating = matching;
+            }
         }
         let gives = said_result(&stating)
             .ok()
@@ -3723,18 +3729,6 @@ pub(super) struct Condition<'c> {
     /// (GEN-3); a declaration judged with its other parameters open may
     /// yet admit it (GEN-3b, condition 5).
     pub(super) open_alternatives: bool,
-}
-
-/// Which value leaves a condition untold ([`Condition::unvalued`]).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Unvalued {
-    /// A `bool` option the call gives no value here: one given at run
-    /// time, or a generic parameter of the caller.
-    Option,
-    /// A constant this compiler does not work out.
-    Constant,
-    /// ERR-9: a required option failed for the supplied generic arguments.
-    FailedOption,
 }
 
 impl Unvalued {

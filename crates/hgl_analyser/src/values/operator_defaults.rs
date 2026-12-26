@@ -20,6 +20,7 @@ use super::requirements::{
     emit_labeled_instance_report, past_the_limit,
 };
 use super::{PackTypes, Tables, Typer, Written, lifting, tables};
+use crate::body::OwnerId;
 use crate::declared::names_parameter;
 use crate::hir::{
     self, Body, Callee, ConfigurationRead, DefaultExpr, Expr, ExprKind, Value, walk_statements_mut,
@@ -38,8 +39,9 @@ pub(super) fn check(
     let mut made = Vec::new();
     // ERR-9: what reading the declarations reported is not told again.
     let read = diagnostics.as_slice().to_vec();
-    let mut visit = |value: &Expr| {
+    let mut visit = |value: &Expr, owner| {
         let defaults = Defaults {
+            owner,
             reported: &read,
             read: read.len(),
             ..Defaults::default()
@@ -53,7 +55,9 @@ pub(super) fn check(
             for default in defaults.iter().flatten() {
                 // Check inherited defaults at their original declarations.
                 if declaration.declares_default(default) {
-                    default.value.walk(&mut visit);
+                    default
+                        .value
+                        .walk(&mut |value| visit(value, declaration.owner));
                 }
             }
         }
@@ -61,9 +65,11 @@ pub(super) fn check(
     for (unit, module) in program.modules.iter().enumerate() {
         for (declaration, body) in module.bodies.iter().enumerate() {
             if let Some(body) = source.body((unit, declaration)).or(body.as_ref()) {
-                hir::walk_statements(&body.statements, &mut visit);
+                let owner = module.declarations[declaration].owner;
+                hir::walk_statements(&body.statements, &mut |value| visit(value, owner));
             }
         }
+        let mut visit = |value: &Expr| visit(value, None);
         for body in module.statement_bodies() {
             hir::walk_statements(&body.statements, &mut visit);
         }
@@ -83,6 +89,8 @@ pub(super) fn check(
 /// makes are bounded by INSTANCES (GEN-13).
 #[derive(Default)]
 struct Defaults<'a> {
+    /// The declaration under the initial walk. Instances have already selected.
+    owner: Option<OwnerId>,
     /// The uses followed, by the place of the default.
     seen: HashMap<Location, Vec<DefaultUse>>,
     /// The arguments of each declaration whose defaults are left out.
@@ -162,6 +170,7 @@ fn follow_defaults<'a>(
     mut defaults: Defaults<'a>,
 ) {
     defaults.visit(program, value, diagnostics);
+    defaults.owner = None;
     defaults.pack_conditions_only = false;
     while let Some(default) = defaults.pending.pop() {
         if defaults.exhausted {
@@ -204,6 +213,11 @@ impl<'a> Defaults<'a> {
                         self.visit(program, value, diagnostics);
                     });
                 } else if let Some((module, index)) = callee.declaration()
+                    // GEN-7e: only the final candidate supplies defaults.
+                    && !self.owner.is_some_and(|owner| {
+                        let deferred = program.deferred_uses.borrow();
+                        deferred.of(owner).is_some_and(|uses| provisional_callback(value, uses))
+                    })
                     && let Some(Detail::Callable(signature)) =
                         program.modules[module].details.get(index)
                 {
@@ -229,6 +243,15 @@ impl<'a> Defaults<'a> {
             _ => {}
         }
     }
+}
+
+/// GEN-7e, FN-18: a deferred reference can gain or lose configuration
+/// defaults when the concrete operands select its final candidate.
+fn provisional_callback(value: &Expr, deferred: &[Obligation]) -> bool {
+    matches!(&value.kind, ExprKind::StaticCallable(callee) if matches!(callee.as_ref(), Callee::Candidate { .. }))
+        && deferred
+            .iter()
+            .any(|item| item.entry == Entry::Select && contains_location(value.at, item.at))
 }
 
 /// True where an instance can resolve a default's expected type or
@@ -287,14 +310,9 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
                     declaration,
                     ..
                 }) => {
-                    // GEN-7e, FN-18: the final candidate may introduce a
-                    // default even if the provisional candidate has none.
                     has_default(*operator)
                         || has_default((*module, *declaration))
-                        || matches!(value.kind, ExprKind::StaticCallable(_))
-                            && deferred.iter().any(|item| {
-                                item.entry == Entry::Select && contains_location(value.at, item.at)
-                            })
+                        || provisional_callback(value, deferred)
                 }
                 Some(Callee::Anonymous(function)) => {
                     in_body(program, &function.body, has_default, deferred)

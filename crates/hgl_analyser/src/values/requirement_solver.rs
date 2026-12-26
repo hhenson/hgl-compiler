@@ -55,6 +55,8 @@ pub(super) struct RequiredOption {
     /// The type, or the constant with the declaration's generic arguments
     /// in place.
     pub(super) given: Argument,
+    /// GEN-16h: contextual constant readings for candidate admission.
+    pub(super) readings: Option<crate::program_tables::OptionReadings>,
     /// The constant's type, as a candidate declares it, or the type itself.
     pub(super) ty: Type,
 }
@@ -75,6 +77,9 @@ pub(super) struct Asking {
     pub(super) options: Vec<RequiredOption>,
     /// GEN-16b: whether a temporal candidate answers it too.
     pub(super) temporal: bool,
+    /// FN-17c: a void callback requires no result. An omitted requirement
+    /// arrow alone leaves the result unconstrained.
+    pub(super) void_callback: bool,
 }
 
 /// A requirement under test: its operator, the types it is supplied
@@ -96,14 +101,26 @@ pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>, Asking);
 /// nested levels, so every list written out is within it.
 pub(super) const REQUIRING: usize = 128;
 
+/// Which value leaves a condition untold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Unvalued {
+    /// A `bool` option the call gives no value here: one given at run
+    /// time, or a generic parameter of the caller.
+    Option,
+    /// A constant this compiler does not work out.
+    Constant,
+    /// ERR-9: a required option failed for the supplied generic arguments.
+    FailedOption,
+}
+
 /// A candidate whose `requires` this compiler cannot tell at a call that
 /// leaves nothing in it open (GEN-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::values) struct Unjudged {
     /// Its module, and its position in that module's `declarations`.
     pub(in crate::values) candidate: (usize, usize),
-    /// Whether that is for a constant this compiler does not work out.
-    pub(in crate::values) constant: bool,
+    /// The value that prevented judgment, including an evaluated failure.
+    pub(in crate::values) unvalued: Option<Unvalued>,
 }
 
 /// Observations a speculative read can leave behind. Replay roots and repeat
@@ -1789,7 +1806,7 @@ mod tests {
         solver.count_cycle();
         solver.note_unjudged(Unjudged {
             candidate: (0, 2),
-            constant: false,
+            unvalued: None,
         });
         assert_ne!(solver.snapshot(), base2);
         solver.restore(&mark);
