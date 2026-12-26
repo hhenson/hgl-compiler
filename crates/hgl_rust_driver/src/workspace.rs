@@ -19,7 +19,7 @@
 //! does (`hgl_hgraph_driver`). They become one with it in the shared build
 //! layer (hgl-compiler#1942, stage 7).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
@@ -41,6 +41,18 @@ const CACHE: &str = "HGL_NATIVE_CACHE";
 
 /// The file the workspace's lock is taken on.
 const LOCK: &str = ".hgl-lock";
+
+/// The record of writes used for cleanup, separate from Cargo's build state.
+const SOURCES: &str = ".hgl-rust-sources.json";
+
+/// Refuse to overwrite a different file at the record's path.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Sources {
+    /// Sorted workspace-relative paths keep the record stable across runs.
+    #[serde(rename = "hgl-rust-sources-v1")]
+    digests: BTreeMap<PathBuf, String>,
+}
 
 /// A workspace that this process alone writes in and runs from.
 pub(crate) struct Workspace {
@@ -118,26 +130,51 @@ fn cache() -> Result<PathBuf, String> {
 /// `directory`, and gives the number of files.
 fn write(output: &Output, directory: &Path) -> Result<usize, String> {
     let manifests = manifests::of(output);
-    // Mark the packages before writing sources so a later run can clean up
-    // even if this one stops partway through.
     let generated = manifests.iter().chain(&output.files);
     let files: Vec<_> = generated
         .map(|file| (file.path.as_str(), file.text.as_str()))
         .chain(FILES.iter().copied())
         .collect();
     let current: HashSet<&Path> = files.iter().map(|(path, _)| Path::new(path)).collect();
-    prune(directory, &current)
+    let record = directory.join(SOURCES);
+    let mut sources =
+        read_sources(&record).map_err(|error| format!("{SOURCES} cannot be read: {error}"))?;
+    prune(directory, &current, &sources)
         .map_err(|error| format!("stale Rust files cannot be removed: {error}"))?;
-    for (path, text) in &files {
-        write_if_changed(&directory.join(path), text)
+    sources
+        .digests
+        .retain(|path, _| current.contains(path.as_path()));
+
+    // #3442: save even a partial run's successful writes before returning
+    // its error. A manifest can precede every source in its package.
+    let result = files.iter().try_for_each(|&(path, text)| {
+        let written = write_if_changed(&directory.join(path), text)
             .map_err(|error| format!("{path} cannot be written: {error}"))?;
+        if written && path.ends_with(".rs") {
+            let digest = blake3::hash(text.as_bytes());
+            sources.digests.insert(path.into(), digest.to_string());
+        }
+        Ok(())
+    });
+    let json = serde_json::to_string(&sources).map_err(|error| error.to_string())?;
+    write_if_changed(&record, &json)
+        .map_err(|error| format!("{SOURCES} cannot be written: {error}"))?;
+    result.map(|()| files.len())
+}
+
+/// An older workspace has no evidence of which sources the driver wrote.
+fn read_sources(path: &Path) -> io::Result<Sources> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Sources::default()),
+        Err(error) => Err(error),
+        Ok(info) if info.is_file() => Ok(serde_json::from_slice(&fs::read(path)?)?),
+        Ok(_) => Err(io::Error::other("expected a regular file")),
     }
-    Ok(files.len())
 }
 
 /// Cleans only packages with a manifest from the generator. Cargo's build
 /// products, results and other directories in the output are left alone.
-fn prune(directory: &Path, current: &HashSet<&Path>) -> io::Result<()> {
+fn prune(directory: &Path, current: &HashSet<&Path>, sources: &Sources) -> io::Result<()> {
     let prune_package = |package: &Path| -> io::Result<()> {
         let manifest = package.join("Cargo.toml");
         if !fs::symlink_metadata(&manifest).is_ok_and(|info| info.is_file())
@@ -145,7 +182,7 @@ fn prune(directory: &Path, current: &HashSet<&Path>) -> io::Result<()> {
         {
             return Ok(());
         }
-        prune_sources(directory, &package.join("src"), current)?;
+        prune_sources(directory, &package.join("src"), current, sources)?;
         if !is_current(directory, &manifest, current) {
             fs::remove_file(manifest)?;
             remove_empty(package)?;
@@ -171,8 +208,14 @@ fn prune(directory: &Path, current: &HashSet<&Path>) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes stale Rust sources without following links or deleting other files.
-fn prune_sources(directory: &Path, sources: &Path, current: &HashSet<&Path>) -> io::Result<()> {
+/// Walk the package without following links. Use recorded paths only for
+/// lookup, never to choose a directory or file to visit.
+fn prune_sources(
+    directory: &Path,
+    sources: &Path,
+    current: &HashSet<&Path>,
+    recorded: &Sources,
+) -> io::Result<()> {
     if !fs::symlink_metadata(sources).is_ok_and(|info| info.is_dir()) {
         return Ok(());
     }
@@ -181,15 +224,25 @@ fn prune_sources(directory: &Path, sources: &Path, current: &HashSet<&Path>) -> 
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() {
-            prune_sources(directory, &path, current)?;
+            prune_sources(directory, &path, current, recorded)?;
         } else if kind.is_file()
             && path.extension().is_some_and(|extension| extension == "rs")
-            && !is_current(directory, &path, current)
+            && let Ok(relative) = path.strip_prefix(directory)
+            && !current.contains(relative)
+            && let Some(digest) = recorded.digests.get(relative)
+            && matches_digest(&path, digest)?
         {
             fs::remove_file(&path)?;
         }
     }
     remove_empty(sources)
+}
+
+/// A user may have replaced a generated file, even with a much larger one.
+fn matches_digest(path: &Path, digest: &str) -> io::Result<bool> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(fs::File::open(path)?)?;
+    Ok(hasher.finalize().to_hex().as_str() == digest)
 }
 
 fn is_current(directory: &Path, path: &Path, current: &HashSet<&Path>) -> bool {
@@ -207,14 +260,15 @@ fn remove_empty(directory: &Path) -> io::Result<()> {
 /// Writes `text` to `path` where the file does not already hold it. One that
 /// does keeps its time, by which Cargo knows that nothing changed. The text is
 /// written beside it and renamed onto it, so that nothing reads half of it.
-fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
+/// Returns whether the driver actually replaced or created the file.
+fn write_if_changed(path: &Path, text: &str) -> io::Result<bool> {
     if fs::read(path).is_ok_and(|held| held == text.as_bytes()) {
-        return Ok(());
+        return Ok(false);
     }
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(text.as_bytes())?;
     temporary.persist(path)?;
-    Ok(())
+    Ok(true)
 }

@@ -312,6 +312,88 @@ fn an_unchanged_file_is_not_written_again() {
     assert_ne!(time(&path), old);
 }
 
+/// #3442: a manifest left by a failed write says nothing about the sources
+/// that were already in the package.
+#[test]
+fn retrying_a_partial_workspace_write_preserves_handwritten_sources() {
+    let directory = scratch();
+    let root = directory.path();
+    let hand = root.join("crates/bench_common/src/hand.rs");
+    let original = b"fn hand_written() {}\n";
+    fs::create_dir_all(hand.parent().unwrap()).unwrap();
+    fs::write(&hand, original).unwrap();
+    fs::write(root.join("runtime"), "blocked").unwrap();
+
+    let output = written_by_hand();
+    for _ in 0..2 {
+        let workspace = Workspace::open(Some(root), &[]).unwrap();
+        let error = workspace.write(&output).unwrap_err();
+        assert!(error.starts_with("runtime/engine/Cargo.toml"), "{error}");
+        assert!(root.join("crates/bench_common/Cargo.toml").is_file());
+        assert!(!root.join(COMMON).exists());
+        assert_eq!(fs::read(&hand).unwrap(), original);
+    }
+
+    fs::remove_file(root.join("runtime")).unwrap();
+    let workspace = Workspace::open(Some(root), &[]).unwrap();
+    workspace.write(&output).unwrap();
+    workspace.write(&output).unwrap();
+    assert_eq!(fs::read(hand).unwrap(), original);
+}
+
+/// #3442, #3173: after a source fails, prune one written before it but
+/// preserve a pre-existing file that the writer never reached.
+#[test]
+fn a_partial_write_records_only_the_sources_it_wrote() {
+    let directory = scratch();
+    let root = directory.path();
+    let mut output = written_by_hand();
+    let main = root.join(MAIN);
+    let original = fs::read(golden().join(MAIN)).unwrap();
+    fs::create_dir_all(root.join(SCALAR)).unwrap();
+    fs::create_dir_all(main.parent().unwrap()).unwrap();
+    fs::write(&main, &original).unwrap();
+    {
+        let workspace = Workspace::open(Some(root), &[]).unwrap();
+        let error = workspace.write(&output).unwrap_err();
+        assert!(error.starts_with(SCALAR), "{error}");
+        assert!(root.join(COMMON).is_file());
+    }
+
+    output.crates.clear();
+    output.files.clear();
+    let workspace = Workspace::open(Some(root), &[]).unwrap();
+    workspace.write(&output).unwrap();
+    assert!(!root.join(COMMON).exists());
+    assert_eq!(fs::read(main).unwrap(), original);
+}
+
+/// #3442: a missing record in an older workspace cannot prove ownership,
+/// even if the current output happens to match. Leave foreign records alone.
+#[test]
+fn a_workspace_does_not_adopt_unrecorded_sources() {
+    let directory = scratch();
+    let root = directory.path();
+    let workspace = Workspace::open(Some(root), &[]).unwrap();
+    let mut output = written_by_hand();
+    workspace.write(&output).unwrap();
+    let record = root.join(".hgl-rust-sources.json");
+    fs::remove_file(&record).unwrap();
+    workspace.write(&output).unwrap();
+    output.crates.truncate(1);
+    output.files.truncate(1);
+    workspace.write(&output).unwrap();
+    assert_eq!(
+        fs::read(root.join(MAIN)).unwrap(),
+        fs::read(golden().join(MAIN)).unwrap()
+    );
+
+    let foreign = br#"{"notes":"keep"}"#;
+    fs::write(&record, foreign).unwrap();
+    assert!(workspace.write(&output).is_err());
+    assert_eq!(fs::read(record).unwrap(), foreign);
+}
+
 /// Reusing an output directory removes generated sources and packages that
 /// the new output no longer has, including the test runner.
 #[test]
@@ -319,9 +401,18 @@ fn rewriting_a_workspace_prunes_stale_generated_files() {
     let directory = scratch();
     let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
     let mut output = written_by_hand();
+    let old = "runtime/engine/src/old.rs";
+    let edited = "runtime/engine/src/edited.rs";
+    output.files.extend([old, edited].map(|path| File {
+        path: path.to_string(),
+        text: String::new(),
+    }));
     workspace.write(&output).unwrap();
-    let stale = workspace.directory.join("runtime/engine/src/old.rs");
-    fs::write(&stale, "").unwrap();
+    let stale = workspace.directory.join(old);
+    assert!(stale.is_file());
+    workspace.write(&output).unwrap();
+    let edited = workspace.directory.join(edited);
+    fs::write(&edited, "saved edits").unwrap();
     let unrelated = workspace.directory.join("crates/other/src/lib.rs");
     fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
     fs::write(&unrelated, "").unwrap();
@@ -333,6 +424,7 @@ fn rewriting_a_workspace_prunes_stale_generated_files() {
     assert!(!workspace.directory.join("crates/bench_scalar").exists());
     assert!(!workspace.directory.join("program").exists());
     assert!(!stale.exists());
+    assert_eq!(fs::read_to_string(edited).unwrap(), "saved edits");
     assert!(unrelated.is_file());
 }
 
