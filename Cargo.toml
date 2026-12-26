@@ -9,7 +9,7 @@ members = ["crates/*", "runtime/rust", "runtime/rust/test_host"]
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]
-version = "2026.12.14"
+version = "2026.12.15"
 edition = "2024"
 # No `rust-version` (minimum supported Rust): the project follows the
 # current stable release, pinned in rust-toolchain.toml.

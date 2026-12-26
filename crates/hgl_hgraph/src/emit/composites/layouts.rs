@@ -1,13 +1,12 @@
 //! Writes struct declarations, templates, layouts and their C++ traits.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hgl_analyser::{
     Argument as GenericArgument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind,
     Program, Type,
 };
 use hgl_diagnostics::Location;
-use hgl_lower::types::inherited;
 
 use crate::emit::Emitter;
 use crate::emit::composites::changes_whole;
@@ -17,6 +16,11 @@ use crate::emit::reasons;
 use crate::emit::types::{Declaring, cpp_type, cpp_type_in, cpp_type_in_with, enum_member};
 use crate::emit::values::INDENT;
 use crate::runtime;
+
+mod dependencies;
+
+pub(in crate::emit) use dependencies::abstract_structs;
+use dependencies::{incomplete, recursive_delta};
 
 /// What the types header of a module holds of one struct it declares:
 /// what goes where, as `assemble` puts the header together. A struct may
@@ -48,22 +52,22 @@ pub(crate) struct Layout {
 }
 
 type Decl = (usize, usize);
-type KeepsEntry<T> = (Vec<GenericArgument>, T);
+type ApplicationEntry<T> = (Vec<GenericArgument>, T);
 
 /// Shared memo and cycle-tracking state for [`template_keeps`] across
 /// recursive type checks and delta probes (#2800).
 pub(in crate::emit) struct Keeps {
     /// Final `template_keeps` answers that did not depend on an active
     /// ancestor, grouped by struct declaration `(module, declaration)`.
-    results: HashMap<Decl, Vec<KeepsEntry<bool>>>,
+    results: HashMap<Decl, Vec<ApplicationEntry<bool>>>,
     /// Applications currently on the recursion stack, mapped to their stack
     /// depth, grouped by struct declaration.
-    active: HashMap<Decl, Vec<KeepsEntry<usize>>>,
+    active: HashMap<Decl, Vec<ApplicationEntry<usize>>>,
     /// Tentative `true` results that assumed an active ancestor at the stored
     /// depth (`dep < depth_when_checked`), reused within the cycle and either
     /// promoted to `results` if the ancestor closes cleanly or discarded if it
     /// fails.
-    tentative: HashMap<Decl, Vec<KeepsEntry<usize>>>,
+    tentative: HashMap<Decl, Vec<ApplicationEntry<usize>>>,
     /// Insertion order of `tentative` entries by declaration, so a frame can
     /// promote or discard the suffix created inside its subtree in O(1) each.
     tentative_stack: Vec<Decl>,
@@ -127,9 +131,8 @@ pub(super) fn struct_delta_type(
     keeps: &mut Keeps,
 ) -> Option<String> {
     let declared = &program.modules[module].declarations[declaration];
-    // TYPE-6: a struct that holds itself has no delta of its own
-    // (`struct_declaration`), so one is not written.
-    if holds_itself(program, (module, declaration)) {
+    // Keep references in sync with the layouts written by struct_declaration.
+    if recursive_delta(program, (module, declaration), arguments) {
         return None;
     }
     if program
@@ -163,8 +166,8 @@ pub(super) fn struct_delta_type(
 }
 
 /// True where the struct application `ty` has an emitted C++ delta layout
-/// (`hglrt::delta_of<S>`, TYPE-6, TYPE-16, TYPE-18): the struct does not hold
-/// itself, neither its declared fields nor this application holds a `Type`
+/// (`hglrt::delta_of<S>`, TYPE-6, TYPE-16, TYPE-18): its required deltas are
+/// acyclic, neither its declared fields nor this application holds a `Type`
 /// value, each declared field's delta property has a C++ type, and the
 /// application's C++ delta type is written.
 pub(in crate::emit) fn has_delta(program: &Program, ty: &Type) -> bool {
@@ -974,7 +977,7 @@ pub(super) fn property_type(field: &Type) -> Type {
 /// True where the struct `of` holds itself (TYPE-6): a field of it, or
 /// of a struct it holds, at any depth, names it.
 fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     let mut next: Vec<(usize, usize)> = vec![of];
     while let Some(at) = next.pop() {
         let Some(Detail::Struct(read)) = program.modules[at.0].details.get(at.1) else {
@@ -992,12 +995,6 @@ fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
         }
     }
     false
-}
-
-/// True where the type `ty` of a field of `of` holds `of`: the field
-/// names the struct, at any depth (TYPE-6).
-fn holds_this(of: (usize, usize), ty: &Type) -> bool {
-    structs_in(ty).contains(&of)
 }
 
 /// True where the payload of a nullable is written indirectly
@@ -1365,14 +1362,8 @@ impl Emitter<'_> {
             self.refuse(at, &reasons::STRUCT_DECLARATION);
             return;
         };
-        // TYPE-6: a struct may hold itself only through a nullable
-        // field, whose payload the target writes indirectly
-        // (`hglrt::recursive`), naming the struct without needing it
-        // complete. A field that holds it any other way is one the
-        // target does not write.
-        if read.members.iter().any(|member| {
-            holds_this((self.module, index), &member.ty) && !matches!(member.ty, Type::Nullable(_))
-        }) {
+        let owner = (self.module, index);
+        if incomplete(program, &self.abstract_structs, owner, &read.members) {
             self.refuse(at, &reasons::RECURSIVE_STRUCT);
             return;
         }
@@ -1406,12 +1397,11 @@ impl Emitter<'_> {
             self.refuse(at, &reasons::STORED_GENERIC_TYPE_LIMIT);
             return;
         };
-        // TYPE-6: a struct that holds itself has no delta of its own:
-        // its delta's field would hold the delta itself, which no C++
-        // type can (TYPE-16), and no temporal bundle (`structs`), which
-        // its uses report.
-        let self_holding = holds_itself(program, (self.module, index));
-        let has_delta = !self_holding && !stored.into_iter().any(|holds| holds);
+        // The ordinary nullable representation and the availability of
+        // the delta layout are independent (TYPE-6, TYPE-16).
+        let self_holding = holds_itself(program, owner);
+        let recursive_properties = recursive_delta(program, owner, &[]);
+        let has_delta = !recursive_properties && !stored.into_iter().any(|holds| holds);
         // Each member: its name, its C++ type, and its delta's property's.
         let value = Declaring {
             queries: &queries,
@@ -1454,7 +1444,7 @@ impl Emitter<'_> {
             }
             members.push((identifier(&member.name), ty, property));
         }
-        let is_abstract = inherited(program, self.module, index);
+        let is_abstract = self.abstract_structs.contains(&owner);
         // An abstract struct reads each field through a function of its
         // name, which C++ does not let a class's own name be.
         if is_abstract && members.iter().any(|(member, _, _)| *member == name) {
@@ -1595,11 +1585,9 @@ impl Emitter<'_> {
         // TYPE-9: what hgraph needs to hold it as a temporal value
         // (`structs`). An abstract struct has no nominal bundle of its own,
         // but `type_named` lets hgraph register it as an atomic value and
-        // lets traces name it (TYPE-3, TYPE-9). TYPE-6: a struct that holds
-        // itself has no bundle, but is still named (`type_named`), so that
-        // the library writes a value of it, and its nullable form is
-        // `recursive` (`nullable_of`, which `result_or_null` of ERR-15 goes
-        // through).
+        // lets traces name it (TYPE-3, TYPE-9). TYPE-6: name even a struct
+        // without a delta. Independently, result_or_null (ERR-15) needs
+        // nullable_of to agree with the ordinary nullable representation.
         if is_abstract {
             traits.push_str(&self.type_named_traits(
                 index,
@@ -1608,12 +1596,6 @@ impl Emitter<'_> {
                 &specialized,
                 &parameters[..read.generics.len()],
             ));
-            if self_holding {
-                traits.push_str(&format!(
-                    "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
-                    ns = runtime::NAMESPACE,
-                ));
-            }
         } else if has_delta {
             let bundle = self.bundle_traits(
                 index,
@@ -1639,8 +1621,13 @@ impl Emitter<'_> {
                 &specialized,
                 &parameters[..read.generics.len()],
             ));
-        } else if self_holding {
-            traits.push_str(&named_scalar(&specialized, &qualified));
+        } else {
+            // As for a self-holding struct, a value whose delta requires
+            // one is still a named scalar. TYPE-18 values only need the
+            // name for ordinary use through any or an abstract struct.
+            if recursive_properties {
+                traits.push_str(&named_scalar(&specialized, &qualified));
+            }
             traits.push_str(&self.type_named_traits(
                 index,
                 &qualified,
@@ -1648,20 +1635,11 @@ impl Emitter<'_> {
                 &specialized,
                 &parameters[..read.generics.len()],
             ));
+        }
+        if self_holding {
             traits.push_str(&format!(
                 "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
                 ns = runtime::NAMESPACE,
-            ));
-        } else {
-            // TYPE-18, TYPE-8, TYPE-9: a struct that holds a `Type` has no
-            // temporal form and no delta, but an `any` or an abstract struct
-            // may hold it, and the library writes its value and its name.
-            traits.push_str(&self.type_named_traits(
-                index,
-                &qualified,
-                None,
-                &specialized,
-                &parameters[..read.generics.len()],
             ));
         }
         layout.traits = traits;

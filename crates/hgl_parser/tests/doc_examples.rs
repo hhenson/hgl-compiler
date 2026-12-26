@@ -4,8 +4,27 @@
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{lex, literal::decode_string};
 use hgl_parser::documentation::{Comment, attached, parse_examples};
-use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, parse};
-use hgl_source::SourceMap;
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, SyntaxNode, parse};
+use hgl_source::{FileId, SourceMap};
+
+fn parse_file(
+    name: &str,
+    input: impl Into<String>,
+) -> (SourceMap, FileId, SyntaxNode, Diagnostics) {
+    let mut sources = SourceMap::new();
+    let file = sources.add(name, input).unwrap();
+    let mut diagnostics = Diagnostics::new();
+    let tokens = lex(&sources, file, &mut diagnostics);
+    let parsed = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::DEFAULT,
+        &mut diagnostics,
+    );
+    (sources, file, parsed.syntax(), diagnostics)
+}
 
 #[test]
 fn runnable_and_shown_fences_keep_their_order_and_code_positions() {
@@ -38,20 +57,7 @@ Notes:
 export const marker: i64 = 1
 "#
     .replace('\n', "\r\n");
-    let mut sources = SourceMap::new();
-    let file = sources.add("docs.hgl", input).unwrap();
-    let mut diagnostics = Diagnostics::new();
-    let limits = Limits::default();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    let parsed = parse(
-        &sources,
-        file,
-        &tokens,
-        Entry::SourceFile,
-        limits,
-        &mut diagnostics,
-    );
-    let root = parsed.syntax();
+    let (sources, file, root, mut diagnostics) = parse_file("docs.hgl", input);
     let owner = root
         .children()
         .find(|node| node.kind() == SyntaxKind::ConstantDecl)
@@ -73,7 +79,7 @@ export const marker: i64 = 1
         ]
     );
 
-    let examples = parse_examples(&sources, file, &root, limits, &mut diagnostics);
+    let examples = parse_examples(&sources, file, &root, Limits::DEFAULT, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{:?}", diagnostics.as_slice());
     let assertions: Vec<_> = examples
         .iter()
@@ -117,21 +123,9 @@ Examples:
 */
 const marker: i64 = 1
 "#;
-    let mut sources = SourceMap::new();
-    let file = sources.add("broken.hgl", input).unwrap();
-    let mut diagnostics = Diagnostics::new();
-    let limits = Limits::default();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    let parsed = parse(
-        &sources,
-        file,
-        &tokens,
-        Entry::SourceFile,
-        limits,
-        &mut diagnostics,
-    );
+    let (sources, file, root, mut diagnostics) = parse_file("broken.hgl", input);
     assert!(diagnostics.is_empty(), "{:?}", diagnostics.as_slice());
-    let examples = parse_examples(&sources, file, &parsed.syntax(), limits, &mut diagnostics);
+    let examples = parse_examples(&sources, file, &root, Limits::DEFAULT, &mut diagnostics);
     assert_eq!(examples.len(), 2);
     assert!(diagnostics.has_errors());
     assert!(
@@ -166,20 +160,8 @@ Examples:
 */
 const marker: i64 = 1
 "#;
-    let mut sources = SourceMap::new();
-    let file = sources.add("early-close.hgl", input).unwrap();
-    let mut diagnostics = Diagnostics::new();
-    let limits = Limits::default();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    let parsed = parse(
-        &sources,
-        file,
-        &tokens,
-        Entry::SourceFile,
-        limits,
-        &mut diagnostics,
-    );
-    let examples = parse_examples(&sources, file, &parsed.syntax(), limits, &mut diagnostics);
+    let (sources, file, root, mut diagnostics) = parse_file("early-close.hgl", input);
+    let examples = parse_examples(&sources, file, &root, Limits::DEFAULT, &mut diagnostics);
     assert_eq!(examples.len(), 1);
     assert_eq!(examples[0].position, 2);
     let [diagnostic] = diagnostics.as_slice() else {

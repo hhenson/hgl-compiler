@@ -52,15 +52,15 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     /// Opens the directory `keep`, or one under the cache for the program's
-    /// source `roots`, and waits for the run that has it.
-    pub(crate) fn open(keep: Option<&Path>, roots: &[SourcePath]) -> Result<Self, String> {
+    /// source paths, and waits for the run that has it.
+    pub(crate) fn open(keep: Option<&Path>, sources: &[SourcePath]) -> Result<Self, String> {
         let directory = match keep {
             Some(directory) => directory.to_path_buf(),
             None => {
                 let mut hash = DefaultHasher::new();
-                for root in roots {
-                    fs::canonicalize(&root.path)
-                        .unwrap_or_else(|_| root.path.clone())
+                for source in sources {
+                    fs::canonicalize(&source.path)
+                        .unwrap_or_else(|_| source.path.clone())
                         .hash(&mut hash);
                 }
                 let program = format!("{:016x}", hash.finish());
