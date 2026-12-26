@@ -1018,7 +1018,9 @@ fn dropped() {
 
 fn bounds() {
     for (name, config, x, expected) in BOUNDS {
-        let bounds = config.bounds(&Given::simulation());
+        let bounds = config
+            .bounds(&Given::simulation())
+            .map_err(|failure| failure.code);
         let gives = bounds.map(|bounds| {
             let mut wiring = Wiring::new();
             let made = each(&mut wiring, x);

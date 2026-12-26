@@ -1,0 +1,250 @@
+=== runs 6
+--- m test 0 `mixed` @0:184..189 line 6
+  @0:196..200 other bind
+  @0:215..219 let seen#0 = run @0:222..242
+  @0:251..256 let saved#1 = seen#0
+  @0:268..291 assert saved#1 != cells i64 [0] @0:284..291
+      [0] cells:
+        [
+          Cell {
+            time: Some(
+              Expr {
+                kind: Literal(Duration(0)),
+                ty: Scalar(Duration),
+                at: @0:285..287,
+                category: Value,
+                widened: false,
+              },
+            ),
+            value: Some(
+              Expr {
+                kind: Literal(Int(7)),
+                ty: Scalar(I64),
+                at: @0:289..290,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  @0:296..339 assert run @0:303..319 == run @0:323..339
+  @0:344..443 raises "numeric.division_by_zero"
+    @0:396..412 bare
+    @0:421..437 bare
+  @0:448..483 other value assertion
+run @0:222..242 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:234..241
+      [0] cells:
+        [
+          Cell {
+            time: Some(
+              Expr {
+                kind: Literal(Duration(0)),
+                ty: Scalar(Duration),
+                at: @0:235..237,
+                category: Value,
+                widened: false,
+              },
+            ),
+            value: Some(
+              Expr {
+                kind: Literal(Int(2)),
+                ty: Scalar(I64),
+                at: @0:239..240,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.divide [0] (p0@0 in#0) @0:222..242
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 2,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+            options: None,
+          }
+  record i64 core.record`i64`
+run @0:303..319 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:315..318
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(3)),
+                ty: Scalar(I64),
+                at: @0:316..317,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.divide [0] (p0@0 in#0) @0:303..319
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 2,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+            options: None,
+          }
+  record i64 core.record`i64`
+run @0:323..339 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:335..338
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(3)),
+                ty: Scalar(I64),
+                at: @0:336..337,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.divide [0] (p0@0 in#0) @0:323..339
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 2,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+            options: None,
+          }
+  record i64 core.record`i64`
+run @0:396..412 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:408..411
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(4)),
+                ty: Scalar(I64),
+                at: @0:409..410,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.divide [0] (p0@0 in#0) @0:396..412
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 2,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+            options: None,
+          }
+  record i64 core.record`i64`
+run @0:421..437 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:433..436
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(0)),
+                ty: Scalar(I64),
+                at: @0:434..435,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.divide [0] (p0@0 in#0) @0:421..437
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 2,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+            options: None,
+          }
+  record i64 core.record`i64`
+run @0:461..477 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:473..476
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Literal(Int(6)),
+                ty: Scalar(I64),
+                at: @0:474..475,
+                category: Value,
+                widened: false,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.divide [0] (p0@0 in#0) @0:461..477
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 2,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+            options: None,
+          }
+  record i64 core.record`i64`
+--- m test 1 `values` @0:491..497 line 18
+  @0:508..509 other value statement
+  @0:518..531 other value assertion

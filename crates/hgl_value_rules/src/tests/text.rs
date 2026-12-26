@@ -1,6 +1,8 @@
 //! The texts by the table of cases that the C++ library's tests read too, and
 //! by examples of what the table leaves out.
 
+use crate::bytes::{self, ByteOrder, IntegerConversionError};
+use crate::compare::CmpResult;
 use crate::format::{Align, Kind, Of, Sign, Spec, format_bool, format_f64, format_i64, format_str};
 use crate::output::put;
 use crate::pattern::{
@@ -8,13 +10,199 @@ use crate::pattern::{
 };
 use crate::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 use crate::text::{
-    civil_datetime_literal, date_literal, date_text, datetime_literal, datetime_text,
+    self, civil_datetime_literal, date_literal, date_text, datetime_literal, datetime_text,
     duration_text, f64_text, i64_text, quoted, time_literal, time_text,
 };
 
 /// The cases shared with `runtime/hgraph/tests/formatting_tests.cpp`. The file
 /// says what a row is.
 const CASES: &str = include_str!("../../../../runtime/hgraph/tests/text_cases.inc");
+
+/// The text and byte operands shared with the C++ native tests.
+const BYTE_CASES: &str = include_str!("../../../../runtime/hgraph/tests/bytes_cases.inc");
+
+/// The octets a row writes in hex.
+fn octets(word: &str) -> Vec<u8> {
+    if word == "-" {
+        return Vec::new();
+    }
+    assert_eq!(word.len() % 2, 0, "odd number of hex digits");
+    (0..word.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&word[at..at + 2], 16).expect("a row's octet"))
+        .collect()
+}
+
+/// A row's UTF-8 text, in hex to allow NUL and whitespace.
+fn utf8(word: &str) -> String {
+    String::from_utf8(octets(word)).expect("a row's UTF-8")
+}
+
+/// The octet order and signedness a row asks for (OPS-8).
+fn mode(word: &str) -> (ByteOrder, bool) {
+    match word {
+        "bu" => (ByteOrder::Big, false),
+        "bs" => (ByteOrder::Big, true),
+        "lu" => (ByteOrder::Little, false),
+        "ls" => (ByteOrder::Little, true),
+        _ => panic!("no byte mode {word}"),
+    }
+}
+
+/// The ordering and equality outcome a row expects (OPS-2, OPS-3, OPS-12).
+fn check_order(order: CmpResult, equal: bool, expected: &str) {
+    let named = match order {
+        CmpResult::Less => "less",
+        CmpResult::Equivalent => "equivalent",
+        CmpResult::Greater => "greater",
+        CmpResult::Unordered => "unordered",
+    };
+    assert_eq!(named, expected);
+    assert_eq!(equal, order == CmpResult::Equivalent);
+}
+
+/// A conversion's exact value or its ordinary error code (OPS-7, OPS-8).
+fn check_integer<T: std::fmt::Debug + PartialEq>(
+    result: Result<T, IntegerConversionError>,
+    expected: &str,
+    parse: impl FnOnce(&str) -> T,
+) {
+    if expected == "convert.invalid" {
+        assert_eq!(result.unwrap_err().code(), expected);
+    } else {
+        assert_eq!(result.unwrap(), parse(expected));
+    }
+}
+
+/// COLL-1, TYPE-1, TYPE-24, OPS-1 to OPS-3, OPS-6 to OPS-8, OPS-12, OPS-16.
+#[test]
+fn the_shared_byte_and_text_operands_hold() {
+    let mut rows = 0;
+    for line in BYTE_CASES.lines() {
+        let words: Vec<_> = line.split_whitespace().collect();
+        match words[..] {
+            [] | ["R\"cases("] | [")cases\""] => continue,
+            [first, ..] if first.starts_with('#') => continue,
+            ["str_len", value, expected] => {
+                assert_eq!(text::len(&utf8(value)), super::whole(expected), "{line}")
+            }
+            ["bytes_len", value, expected] => {
+                assert_eq!(bytes::len(&octets(value)), super::whole(expected), "{line}")
+            }
+            ["str_add", left, right, expected] => assert_eq!(
+                text::concat(&utf8(left), &utf8(right)),
+                utf8(expected),
+                "{line}"
+            ),
+            ["bytes_add", left, right, expected] => assert_eq!(
+                bytes::concat(&octets(left), &octets(right)),
+                octets(expected),
+                "{line}"
+            ),
+            ["str_mul", value, count, expected] => {
+                match text::repeat(&utf8(value), super::whole(count)) {
+                    Ok(value) => assert_eq!(value, utf8(expected), "{line}"),
+                    Err(fault) => assert_eq!(fault.code(), expected, "{line}"),
+                }
+            }
+            ["str_cmp", left, right, expected] => {
+                let (left, right) = (utf8(left), utf8(right));
+                check_order(text::compare(&left, &right), left == right, expected);
+            }
+            ["bytes_cmp", left, right, expected] => {
+                let (left, right) = (octets(left), octets(right));
+                check_order(bytes::compare(&left, &right), left == right, expected);
+            }
+            ["i64_str", value, expected] => {
+                assert_eq!(text::str_of_i64(super::whole(value)), expected, "{line}")
+            }
+            ["f64_str", bits, expected] => {
+                let value =
+                    f64::from_bits(u64::from_str_radix(bits, 16).expect("a row's f64 bits"));
+                assert_eq!(text::str_of_f64(value), expected, "{line}");
+            }
+            ["bool_str", value, expected] => assert_eq!(
+                text::str_of_bool(value.parse().unwrap()),
+                expected,
+                "{line}"
+            ),
+            ["encode", value, expected] => {
+                assert_eq!(bytes::encode_utf8(&utf8(value)), octets(expected), "{line}")
+            }
+            // Both policy rows use this primitive. The emitter controls propagation.
+            ["decode_error" | "decode_fail", value, expected] => {
+                match bytes::decode_utf8(&octets(value)) {
+                    Ok(value) => assert_eq!(value, utf8(expected), "{line}"),
+                    Err(fault) => assert_eq!(fault.code(), expected, "{line}"),
+                }
+            }
+            ["contiguous", value, expected] => {
+                let value = octets(value);
+                let allocation = value.as_ptr();
+                let contiguous = bytes::contiguous(value);
+                assert_eq!(contiguous, octets(expected), "{line}");
+                assert_eq!(contiguous.as_ptr(), allocation, "{line}");
+            }
+            ["int_in_bytes", value, flags, expected] => {
+                let (order, signed) = mode(flags);
+                check_integer(
+                    bytes::int_in_bytes(&octets(value), order, signed),
+                    expected,
+                    super::whole,
+                );
+            }
+            ["bytes_of_int", value, size, flags, expected] => {
+                let (order, signed) = mode(flags);
+                check_integer(
+                    bytes::bytes_of_int(super::whole(value), super::whole(size), order, signed),
+                    expected,
+                    octets,
+                );
+            }
+            _ => panic!("no text or byte case in {line}"),
+        }
+        rows += 1;
+    }
+    assert!(rows > 0);
+    println!("{rows} shared text and byte operands");
+}
+
+/// OPS-7: the message identifies which integer conversion failed and why.
+#[test]
+fn invalid_integer_conversions_name_the_cause() {
+    let big = ByteOrder::Big;
+    for (data, reason) in [(&[][..], "bytes hold 0"), (&[0; 9], "bytes hold 9")] {
+        let error = bytes::int_in_bytes(data, big, false).unwrap_err();
+        assert!(error.message().contains(reason), "{error:?}");
+    }
+    for (value, size, signed, reason) in [
+        (0, -3, false, "size` is -3"),
+        (-1, 1, false, "-1 is below zero"),
+        (256, 1, false, "256 does not fit in a `size` of 1"),
+        (-129, 1, true, "-129 does not fit in a `size` of 1, signed"),
+    ] {
+        let error = bytes::bytes_of_int(value, size, big, signed).unwrap_err();
+        assert!(error.message().contains(reason), "{error:?}");
+    }
+}
+
+/// OPS-7, OPS-8: pinned core's number_bytes cases require this exact message
+/// for an unsigned octet sequence whose value exceeds i64.
+#[test]
+fn unsigned_integer_overflow_has_cores_message() {
+    for (data, order) in [
+        (i64::MIN.to_be_bytes(), ByteOrder::Big),
+        (i64::MIN.to_le_bytes(), ByteOrder::Little),
+        ([0xff; 8], ByteOrder::Big),
+    ] {
+        let error = bytes::int_in_bytes(&data, order, false).unwrap_err();
+        assert_eq!(error.code(), "convert.invalid");
+        assert_eq!(
+            error.message(),
+            "the number in these 8 octets is outside `i64`"
+        );
+    }
+}
 
 /// The number whose bits `text` writes, as `0x` and 16 digits.
 fn real(text: &str) -> f64 {
