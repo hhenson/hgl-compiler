@@ -383,6 +383,25 @@ fn infer_each(
     element
 }
 
+/// GEN-3c: a position where [`infer_value`] can bind a value.
+/// Neither a pack lookup nor `strip_null` supplies its input.
+pub(super) fn value_position(ty: &Type, at: Location) -> bool {
+    fn binds(value: &ConstantValue, at: Location) -> bool {
+        match value {
+            ConstantValue::Parameter { at: slot, .. } => *slot == at,
+            ConstantValue::List(items) | ConstantValue::Tuple(items) => {
+                items.iter().any(|item| binds(item, at))
+            }
+            _ => false,
+        }
+    }
+    ty.any_part_within(
+        &|_| false,
+        &|constant| binds(&constant.value, at),
+        &|part| !matches!(part, Type::PackMember { .. } | Type::StripNull(_)),
+    )
+}
+
 /// [`infer_constant`], for the value `pattern` is, at any depth inside a
 /// list or a tuple: `[N, 1]` given `[2, 1]` says `N` is 2.
 fn infer_value(

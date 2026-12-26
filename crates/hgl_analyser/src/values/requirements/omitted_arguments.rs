@@ -7,7 +7,7 @@ use crate::body::terms::Predicate;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::Declaration;
-use crate::types::{Argument, Constant, GenericKind, GenericParameter, Type};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
 use crate::values::inference::defaulted_argument;
 use crate::values::{SourceUse, Typer, quantifiers};
 use hgl_diagnostics::Location;
@@ -320,21 +320,10 @@ impl Typer<'_> {
                 let default =
                     crate::values::operands::generic_default(program, declaration, generic)?;
                 // A pending view can still bind this slot before a default.
-                if any.iter().any(|term| {
-                    let Some(body) = term.iteration_body().map(|body| body.condition_term()) else {
-                        return false;
-                    };
-                    if body.predicate() == Some(Predicate::Membership) {
-                        return body.predicate_pair().is_some_and(|(_, set)| {
-                            quantifiers::every_alternative_names(program, &set, generic.at)
-                        });
-                    }
-                    body.predicate_pair().is_some_and(|(left, right)| {
-                        self.value_parameter_slot(generics, &left) == Some(index)
-                            || self.value_parameter_slot(generics, &right) == Some(index)
-                            || quantifiers::body_mentions_generic(program, &body, generic.at)
-                    })
-                }) {
+                if any
+                    .iter()
+                    .any(|term| self.witness_can_supply_value(term, generics, index))
+                {
                     return None;
                 }
                 let place = crate::values::inference::generic_value_place(ty, &own, found);
@@ -353,6 +342,40 @@ impl Typer<'_> {
             close,
         );
         taken.then_some(trial)
+    }
+
+    /// GEN-2d, GEN-3c: reserve a default only for a position that
+    /// inference can fill. A computed extent reads its operands, and an
+    /// equality that needs the same slot on both sides only tests it.
+    fn witness_can_supply_value(
+        &self,
+        term: &SourceUse,
+        generics: &[GenericParameter],
+        index: usize,
+    ) -> bool {
+        let Some(body) = term.iteration_body().map(|body| body.condition_term()) else {
+            return false;
+        };
+        let Some((left, right)) = body.predicate_pair() else {
+            return false;
+        };
+        let program = self.env.program;
+        let at = generics[index].at;
+        let pattern = |node: &SourceUse| {
+            program
+                .written_of(node.owner, node.used)
+                .is_some_and(|written| crate::values::unification::value_position(&written.ty, at))
+        };
+        if body.predicate() == Some(Predicate::Membership) {
+            return quantifiers::every_alternative_names(program, &right, at)
+                && right.parts().any(|part| pattern(&part));
+        }
+        let supplies = |lhs: &SourceUse, rhs: &SourceUse| {
+            (self.value_parameter_slot(generics, lhs) == Some(index) || pattern(lhs))
+                && self.value_parameter_slot(generics, rhs) != Some(index)
+                && !rhs.generic_reads(program).any(|read| read == at)
+        };
+        supplies(&left, &right) || supplies(&right, &left)
     }
 
     /// GEN-3c: close only plain equalities here. Quantified equalities
@@ -422,7 +445,19 @@ impl Typer<'_> {
         let GenericKind::Value(ty) = &generics[index].kind else {
             return None;
         };
-        let resolved = super::solving::trial_arguments(generics, found);
+        let mut resolved = super::solving::trial_arguments(generics, found);
+        // GEN-3c.3: retain open references inside lists and tuples.
+        // An unknown placeholder would hide the dependency from value_offer.
+        for ((generic, bound), argument) in generics.iter().zip(found).zip(&mut resolved) {
+            if bound.is_none()
+                && let Argument::Constant(value) = argument
+            {
+                value.value = ConstantValue::Parameter {
+                    at: generic.at,
+                    name: generic.name.clone(),
+                };
+            }
+        }
         let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
         let expected = substitute_within(ty, &map);
         let value = self.value_offer(&constant, &expected, (generics, &resolved), &own, keys);

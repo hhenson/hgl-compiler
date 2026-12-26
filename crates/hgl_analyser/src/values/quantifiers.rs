@@ -31,6 +31,8 @@ struct AnyOffer {
 /// test. In the callback pass, each body must be known false as well.
 struct Offers {
     matches: Vec<AnyOffer>,
+    /// Earliest element and alternative that have not been ruled out.
+    first_possible: Option<Rank>,
     complete: bool,
     refuted: bool,
 }
@@ -74,7 +76,8 @@ pub(super) fn bind(
             // false filters, including an empty view (GEN-10a).
             !binding_any(term) && search.offers(term, state).is_some_and(|o| o.refuted)
         } else {
-            term.relation() && type_relation_refuted(program, term, generics, &types, state, &[])
+            term.relation()
+                && first_possible_alternative(program, term, generics, &types, state, &[]).is_none()
         }
     });
 }
@@ -218,7 +221,7 @@ pub(super) fn pending_pack_generics(
 }
 
 /// A type pattern can contain a value slot even without a direct name read.
-pub(super) fn body_mentions_generic(program: &Program, body: &SourceUse, target: Location) -> bool {
+fn body_mentions_generic(program: &Program, body: &SourceUse, target: Location) -> bool {
     let body = body.condition_term();
     let Some((left, right)) = body.predicate_pair() else {
         return false;
@@ -330,15 +333,8 @@ impl Witnesses<'_, '_> {
             }
         }
         for (n, term) in terms.iter().enumerate() {
-            let reads: Vec<_> = term.generic_reads(self.program).collect();
-            for (i, generic) in open() {
-                if reads.contains(&generic.at)
-                    || term
-                        .iteration_body()
-                        .is_some_and(|body| body_mentions_generic(self.program, &body, generic.at))
-                {
-                    links.union(i, base.len() + n);
-                }
+            for i in self.open_slots(term, base) {
+                links.union(i, base.len() + n);
             }
         }
         // Each union-find representative identifies one connected group.
@@ -380,21 +376,7 @@ impl Witnesses<'_, '_> {
             let filters: Vec<_> = terms
                 .iter()
                 .filter(|term| !binding_any(term))
-                .map(|term| {
-                    let reads: Vec<_> = term.generic_reads(self.program).collect();
-                    let inputs: Vec<_> = self
-                        .generics
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, g)| {
-                            found[*i].is_none()
-                                && !matches!(g.kind, GenericKind::Pack { .. })
-                                && reads.contains(&g.at)
-                        })
-                        .map(|(i, _)| i)
-                        .collect();
-                    (term, inputs)
-                })
+                .map(|term| (term, self.open_slots(term, found)))
                 .collect();
             let prune = |slot: usize, state: &[Option<Argument>]| {
                 filters.iter().any(|(term, inputs)| {
@@ -405,7 +387,7 @@ impl Witnesses<'_, '_> {
             };
             let mut winners = Winners::default();
             let (progress, complete) =
-                self.explore(&anys, found, close, &prune, &mut |state, ranks| {
+                self.explore(&terms, &anys, found, close, &prune, &mut |state, ranks| {
                     if terms.iter().any(|term| refutes(term, state)) {
                         return false;
                     }
@@ -455,6 +437,7 @@ impl Witnesses<'_, '_> {
         let types = PackTypes::new(self.generics, self.packs);
         let mut offers = Vec::new();
         let mut refuted = self.typer.is_none() && complete;
+        let mut first_possible = None;
         for (element, argument) in elements.iter().enumerate() {
             let keys = [(at, argument)];
             let (matches, checked) = if let Some(typer) = self.typer
@@ -462,14 +445,28 @@ impl Witnesses<'_, '_> {
                     typer.value_equality(self.declaration, self.generics, &body, state, &keys)
             {
                 let Some(value) = value else {
+                    first_possible.get_or_insert((element, 0));
                     complete = false;
                     continue;
                 };
-                if state[index].as_ref().is_some_and(|given| given != &value) {
-                    continue;
+                // GEN-3c.4, UNIT-13: a written equality compares numbers.
+                // Keep the original signed zero in the witness state.
+                if let Some(given) = &state[index] {
+                    let (Argument::Constant(left), Argument::Constant(right)) = (given, &value)
+                    else {
+                        continue;
+                    };
+                    match left.value.equals(&right.value) {
+                        Some(true) => {}
+                        Some(false) => continue,
+                        None => {
+                            complete = false;
+                            continue;
+                        }
+                    }
                 }
                 let mut trial = state.to_vec();
-                if !self.held.contains(&self.generics[index].at) {
+                if state[index].is_none() && !self.held.contains(&self.generics[index].at) {
                     trial[index] = Some(value);
                 }
                 (
@@ -490,16 +487,19 @@ impl Witnesses<'_, '_> {
                     state,
                 )
             };
-            if refuted {
-                refuted = matches.is_empty()
-                    && type_relation_refuted(
-                        self.program,
-                        &body,
-                        self.generics,
-                        &types,
-                        state,
-                        &keys,
-                    );
+            // GEN-10b.5: a later exact match does not settle the rank
+            // if an earlier alternative still depends on another slot.
+            if first_possible.is_none() {
+                first_possible = first_possible_alternative(
+                    self.program,
+                    &body,
+                    self.generics,
+                    &types,
+                    state,
+                    &keys,
+                )
+                .map(|alternative| (element, alternative));
+                refuted &= matches.is_empty() && first_possible.is_none();
             }
             complete &= checked;
             for mut offer in matches {
@@ -511,15 +511,53 @@ impl Witnesses<'_, '_> {
         }
         Some(Offers {
             matches: offers,
+            first_possible,
             complete,
             refuted,
         })
+    }
+
+    /// Open slots read by a term, including type patterns that carry
+    /// generic values nested inside a written type (GEN-3c).
+    fn open_slots(&self, term: &SourceUse, state: &[Option<Argument>]) -> Vec<usize> {
+        let reads: Vec<_> = term.generic_reads(self.program).collect();
+        let body = term.iteration_body().unwrap_or_else(|| term.clone());
+        self.generics
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| {
+                state[*i].is_none()
+                    && !matches!(g.kind, GenericKind::Pack { .. })
+                    && (reads.contains(&g.at) || body_mentions_generic(self.program, &body, g.at))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// GEN-10b.3: when just one list can supply a type slot, a
+    /// delayed alternative in it can test a later binding, but cannot
+    /// acquire one by changing the order of unrelated lists.
+    fn sole_sources(&self, terms: &[SourceUse], base: &[Option<Argument>]) -> Vec<bool> {
+        let mut counts = vec![0; base.len()];
+        for term in terms {
+            if binding_any(term) || term.predicate() == Some(Predicate::Equal) {
+                for i in self.open_slots(term, base) {
+                    counts[i] += 1;
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .zip(self.generics)
+            .map(|(n, g)| n == 1 && matches!(g.kind, GenericKind::Plain | GenericKind::Type))
+            .collect()
     }
 
     /// GEN-10b.5: explore in view order and deliver each complete trial
     /// immediately. A strict branch must supply its one unresolved slot.
     fn explore(
         &self,
+        terms: &[SourceUse],
         anys: &[&SourceUse],
         base: &[Option<Argument>],
         close: &dyn Fn(&mut [Option<Argument>]),
@@ -529,20 +567,30 @@ impl Witnesses<'_, '_> {
         let mut work = vec![base.to_vec()];
         let mut exhaustive = true;
         let mut progress = false;
-        let mut first_ranks = Vec::new();
+        let sole = self.sole_sources(terms, base);
+        let mut first_ranks = vec![(0, 0); anys.len()];
+        let mut required = vec![false; base.len()];
+        let mut fixed = vec![false; base.len()];
+        let mut single_strict = false;
+        let mut all_views_known = true;
         'trial: while let Some(state) = work.pop() {
             let mut strict: Option<(usize, Vec<AnyOffer>)> = None;
             let mut other = Vec::new();
             let mut ranks = Vec::new();
             let mut unchanged = true;
-            for any in anys {
+            for (position, any) in anys.iter().enumerate() {
                 let Some(Offers {
                     matches: mut offers,
+                    first_possible,
                     complete,
                     refuted,
                 }) = self.offers(any, &state)
                 else {
                     exhaustive = false;
+                    if !progress {
+                        // A delayed view can still introduce a new binding.
+                        all_views_known = false;
+                    }
                     ranks.push((usize::MAX, usize::MAX));
                     continue;
                 };
@@ -554,46 +602,38 @@ impl Witnesses<'_, '_> {
                 ranks.push(exact.map_or((usize::MAX, usize::MAX), |o| (o.element, o.alternative)));
                 let body = any
                     .iteration_body()
-                    .expect("a quantified condition has a body");
-                let reads: Vec<_> = body.generic_reads(self.program).collect();
-                let open: Vec<_> = self
-                    .generics
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, g)| {
-                        state[*i].is_none()
-                            && !matches!(g.kind, GenericKind::Pack { .. })
-                            && (reads.contains(&g.at)
-                                || body_mentions_generic(self.program, &body, g.at))
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                if !offers.iter().any(|o| extends(&state, &o.state)) {
-                    // GEN-10b.2,5: a set with no common parameter
-                    // cannot supply another slot later. Keep its rank,
-                    // whose absolute minimum is element 0, alternative 0.
-                    if !progress
-                        && body.condition_term().predicate() == Some(Predicate::Membership)
-                        && let Some((_, set)) = body.condition_term().predicate_pair()
-                        && !open.iter().any(|&i| {
+                    .expect("a quantified condition has a body")
+                    .condition_term();
+                let open = self.open_slots(&body, &state);
+                let can_bind = |i: usize| {
+                    body.predicate() != Some(Predicate::Membership)
+                        || body.predicate_pair().is_some_and(|(_, set)| {
                             every_alternative_names(self.program, &set, self.generics[i].at)
                         })
-                    {
-                        first_ranks.push((0, 0));
+                };
+                if !progress {
+                    // Even a delayed equality has a rank. A lower bound
+                    // suffices only if the joint first ranks fix every
+                    // slot that can vary across witnesses (GEN-10b.5).
+                    first_ranks[position] = first_possible.unwrap_or((0, 0));
+                    for &i in &open {
+                        required[i] |= can_bind(i);
                     }
-                    if exact.is_some() && !open.is_empty() {
+                }
+                if !offers.iter().any(|o| extends(&state, &o.state)) {
+                    if exact.is_some() && open.iter().copied().any(can_bind) {
                         exhaustive = false;
                     }
                     continue;
                 }
                 unchanged &= exact.is_some();
-                if complete
-                    && exact.is_none()
+                if exact.is_none()
                     && let [slot] = open.as_slice()
+                    && (complete || sole[*slot])
                 {
-                    // GEN-10b.5: a complete view with just this open
-                    // slot fixes its value uniquely at every rank. Record
-                    // the first attainable rank before branching.
+                    // GEN-10b.5: only a complete view can raise its
+                    // bound past an unavailable alternative. A sole
+                    // source with a pending alternative keeps its bound.
                     if anys.len() > 1 {
                         offers.retain(|offer| !prune(*slot, &offer.state));
                         if offers.is_empty() {
@@ -602,7 +642,12 @@ impl Witnesses<'_, '_> {
                         }
                     }
                     if !progress {
-                        first_ranks.push((offers[0].element, offers[0].alternative));
+                        let first = (offers[0].element, offers[0].alternative);
+                        if complete {
+                            first_ranks[position] = first;
+                            single_strict = anys.len() == 1;
+                        }
+                        fixed[*slot] |= first == first_ranks[position];
                     }
                     if strict
                         .as_ref()
@@ -619,11 +664,13 @@ impl Witnesses<'_, '_> {
                 }
             }
             if strict.is_none() && unchanged {
-                // A single strict list is visited in order. With several,
-                // stop only if every list gave its unique first offer and
-                // the joint trial survived the filters.
-                let best = ranks == first_ranks
-                    || (anys.len() == 1 && first_ranks.len() == 1 && ranks[0].0 != usize::MAX);
+                // A single complete list is visited in order. Otherwise
+                // stop only when all ranks are optimal and together they
+                // determine every slot the witnesses could supply.
+                let best = (single_strict && ranks[0].0 != usize::MAX)
+                    || (all_views_known
+                        && ranks == first_ranks
+                        && required.iter().zip(&fixed).all(|(need, set)| !need || *set));
                 if visit(&state, ranks) && best {
                     break;
                 }
@@ -854,17 +901,20 @@ fn body_offers(
     membership_offers(program, &relation, generics, (packs, held), keys, found)
 }
 
-fn type_relation_refuted(
+/// GEN-3c, GEN-10b.5: return the first written alternative that
+/// could hold. Only a known mismatch can skip a rank. None means
+/// the relation is refuted, even with any remaining slots filled.
+fn first_possible_alternative(
     program: &Program,
     relation: &SourceUse,
     generics: &[GenericParameter],
     packs: &PackTypes<'_>,
     found: &[Option<Argument>],
     keys: &[(Location, &Argument)],
-) -> bool {
+) -> Option<usize> {
     let relation = relation.condition_term();
     let Some((left, right)) = relation.predicate_pair() else {
-        return false;
+        return Some(0);
     };
     let own: Vec<_> = generics
         .iter()
@@ -886,29 +936,24 @@ fn type_relation_refuted(
         .then_some(projected)
     };
     match relation.predicate() {
-        Some(Predicate::Equal) => {
+        Some(predicate @ (Predicate::Equal | Predicate::NotEqual)) => {
             let (Some(l), Some(r)) = (written(&left), written(&right)) else {
-                return false;
+                return Some(0);
             };
-            same_type(&l, &r) == Some(false)
-        }
-        Some(Predicate::NotEqual) => {
-            let (Some(l), Some(r)) = (written(&left), written(&right)) else {
-                return false;
-            };
-            same_type(&l, &r) == Some(true)
+            let expected = predicate == Predicate::Equal;
+            same_type(&l, &r)
+                .is_none_or(|equal| equal == expected)
+                .then_some(0)
         }
         Some(Predicate::Membership) if right.constraint_set() => {
             let Some(l) = written(&left) else {
-                return false;
+                return Some(0);
             };
-            let alts: Option<Vec<_>> = right.parts().map(|part| written(&part)).collect();
-            let Some(alts) = alts else {
-                return false;
-            };
-            alts.iter().all(|alt| same_type(&l, alt) == Some(false))
+            right.parts().position(|part| {
+                written(&part).is_none_or(|alt| same_type(&l, &alt) != Some(false))
+            })
         }
-        _ => false,
+        _ => Some(0),
     }
 }
 
@@ -1039,9 +1084,8 @@ fn membership_offers(
     (offers, complete)
 }
 
-/// GEN-3c.2, GEN-10b.5: count complete tuples on a small (3^4)
-/// connected search, including a rejected prefix and a membership
-/// with no common generic in its alternatives.
+/// GEN-3c.2, GEN-3d, GEN-10b.2–5: count complete tuples in a small
+/// connected search. A genuine rank conflict must stay unresolved.
 #[test]
 fn only_one_complete_joint_witness_is_tested() {
     use crate::Scalar;
@@ -1049,19 +1093,50 @@ fn only_one_complete_joint_witness_is_tested() {
     use std::cell::Cell;
 
     for (extra, first) in [
-        (" && any Y in types(Ts) { Y == A || Y == B }", Scalar::I64),
+        (
+            " && any Y in types(Ts) { Y == A || Y == B }",
+            Some(Scalar::I64),
+        ),
         (
             " && any Y in types(Ts) { Y in {A, B, C, D, i64} }",
-            Scalar::I64,
+            Some(Scalar::I64),
         ),
-        (" && !(A == i64)", Scalar::Str),
+        // The first element is i64, so the best written rank is (0, 1).
+        (
+            " && any Y in types(Ts) { Y in {bool, A, B, C, D, i64} }",
+            Some(Scalar::I64),
+        ),
+        (
+            " && any Y in types(Ts) { Y == strip_null(A) }",
+            Some(Scalar::I64),
+        ),
+        (" && !(A == i64)", Some(Scalar::Str)),
+        // A=str gives the field rank (0, 1), beating (0, 2) for
+        // A=i64. The first pack witness prefers i64, so neither wins.
+        (
+            " && any Y in field_types(Row) { Y in {bool, A, str} }",
+            None,
+        ),
+        // One element and four delayed alternatives give 4! orders.
+        ("", Some(Scalar::I64)),
     ] {
+        let conditions = ('A'..='D')
+            .map(|slot| {
+                let name = if slot == 'A' { "W" } else { "X" };
+                let body = if extra.is_empty() {
+                    format!("{name} in {{{slot}, list<strip_null({slot})>}}")
+                } else {
+                    format!("{name} == {slot}")
+                };
+                format!("any {name} in types(Ts) {{ {body} }}")
+            })
+            .collect::<Vec<_>>()
+            .join(" && ");
         let program = crate::body::tests::analyse_callback(&format!(
             "module m
+             struct Row {{ name: str }}
              const fn pick<A, B, C, D, ...Ts>(xs: ...Ts) -> i64
-                 requires any W in types(Ts) {{ W == A }} && any X in types(Ts) {{ X == B }}
-                       && any X in types(Ts) {{ X == C }} && any X in types(Ts) {{ X == D }}
-                       && (A == B || C == D){extra} => 1",
+                 requires {conditions} && (A == B || C == D){extra} => 1",
         ));
         let module = program.module("m").unwrap();
         let index = module.scope["pick"][0];
@@ -1069,12 +1144,15 @@ fn only_one_complete_joint_witness_is_tested() {
         let Detail::Callable(signature) = &module.details[index] else {
             panic!("expected a function");
         };
-        let types = [Scalar::I64, Scalar::Str, Scalar::Bool].map(Type::Scalar);
+        let mut types = vec![Type::Scalar(Scalar::I64)];
+        if !extra.is_empty() {
+            types.extend([Scalar::Str, Scalar::Bool].map(Type::Scalar));
+        }
         let search = Witnesses {
             program: &program,
             declaration,
             generics: &signature.generics,
-            packs: &[TypePackArgument::positional(4, types.to_vec())],
+            packs: &[TypePackArgument::positional(4, types)],
             held: &[],
             typer: None,
         };
@@ -1083,8 +1161,7 @@ fn only_one_complete_joint_witness_is_tested() {
         let trials = Cell::new(0);
         let int = Some(Argument::Type(Type::Scalar(Scalar::I64)));
         search.settle(&condition, &mut found, &|_| {}, &|term, state| {
-            // W is checked once per complete tuple. Only the last
-            // fixture can refute the first A before the other slots fill.
+            // Count the first binding quantifier once per complete tuple.
             if term
                 .quantifier_name()
                 .is_some_and(|name| name.text.as_ref() == "W")
@@ -1093,6 +1170,10 @@ fn only_one_complete_joint_witness_is_tested() {
             }
             term.predicate() == Some(Predicate::Not) && state[0] == int
         });
+        let Some(first) = first else {
+            assert_eq!(found[0], None);
+            continue;
+        };
         assert_eq!(trials.get(), 1, "{extra}");
         assert_eq!(found[0], Some(Argument::Type(Type::Scalar(first))));
         assert_eq!(found[1..4], vec![int; 3]);
