@@ -1,0 +1,13 @@
+# Add each new core pass in the change that earns it.
+passing = [
+    "conformance.language.accepted::a_body_with_no_node_only_construct_is_a_graph",
+    "conformance.language.accepted::a_graph_may_inject_global_state",
+    "conformance.language.accepted::a_use_before_cache_reads_the_module_constant",
+    "conformance.language.accepted::a_use_before_inject_reads_the_module_constant",
+    "conformance.language.accepted::a_use_before_state_reads_the_module_constant",
+    "conformance.language.accepted::anonymous_function_and_publish_resultless_maps_are_accepted",
+    "conformance.language.accepted::keyed_resultless_map_forms_are_accepted",
+    "conformance.language.accepted::node_only_constructs_make_a_node",
+    "conformance.language.accepted::nullable_parameter_resultless_map_forms_are_accepted",
+    "conformance.language.accepted::positional_resultless_map_forms_are_accepted",
+]
