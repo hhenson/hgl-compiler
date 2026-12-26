@@ -160,6 +160,12 @@ impl Given {
         self.real_time.then(|| self.clock.get().utc())
     }
 
+    /// The default start, before any node can report a clock panic (CRUN-1).
+    pub(crate) fn default_start(&self) -> Result<Time, Failure> {
+        caught(|| self.wall_clock().unwrap_or(crate::NEVER + 1))
+            .map_err(|said| Failure::panicked(said, CLOCK, Phase::Start))
+    }
+
     /// From now on it notes when a cycle begins.
     pub(crate) fn times_cycles(&self) {
         self.timed.set(true);

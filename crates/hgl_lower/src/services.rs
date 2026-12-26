@@ -40,9 +40,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
-use hgl_analyser::hir::{Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value};
+use hgl_analyser::hir::{
+    Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value, ValueCategory,
+};
 use hgl_analyser::monomorphise::{Monomorphised, monomorphise_with};
-use hgl_analyser::{Argument as GenericArgument, CallableLimits, Detail, LocalKind, Program};
+use hgl_analyser::{
+    Argument as GenericArgument, CallableLimits, Detail, LocalKind, Parameter, Program,
+};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use crate::wire::Call;
@@ -549,7 +553,7 @@ fn options(program: &Program, bind: &Bind, locals: &[Local]) -> Vec<(LocalId, Rc
             .map(|argument| argument.value.clone());
         let value = given.or_else(|| match left_out(program, callee, place, parameter)? {
             LeftOut::Default(default) => Some((*default).clone()),
-            LeftOut::Null => None,
+            LeftOut::Null => Some(omitted_null(parameter)),
         });
         let (Some(local), Some(mut value)) = (local, value) else {
             continue;
@@ -563,6 +567,17 @@ fn options(program: &Program, bind: &Bind, locals: &[Local]) -> Vec<(LocalId, Rc
         }
     }
     known
+}
+
+/// The implicit value of an omitted nullable input or option (UNIT-8, GEN-6g).
+fn omitted_null(parameter: &Parameter) -> Expr {
+    Expr {
+        kind: ExprKind::Literal(Value::Null),
+        ty: parameter.ty.omission_removed().clone(),
+        at: parameter.at,
+        category: ValueCategory::Value,
+        widened: false,
+    }
 }
 
 /// The instance that `call` names. `None` for a call of a channel that
