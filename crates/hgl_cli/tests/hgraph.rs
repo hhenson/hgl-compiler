@@ -1231,6 +1231,35 @@ fn block(path: &Path) {
     fs::create_dir(path).unwrap();
 }
 
+/// UNIT-1, FN-6, FN-17: both parts link and run their own callback
+/// despite identical source offsets for the lifts and anonymous functions.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn equal_offsets_in_two_files_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("equal_offsets");
+    let main = write(
+        &root,
+        "m.two.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/m.two.hgl"),
+    );
+    let part = write(
+        &root,
+        "m.two.ex_tra.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/m.two.ex_tra.hgl"),
+    );
+    let output = hgl_in(&["test", &main, &part, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(
+        output.status.success()
+            && stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+}
+
 /// UNIT-13, EXPR-5: module statement-block initializers use their
 /// checked cold scope and retain the constant's one stored value.
 #[test]

@@ -325,6 +325,24 @@ struct Emitter<'a> {
 }
 
 impl Emitter<'_> {
+    /// UNIT-1, UNIT-14: nodes written ahead of a test or run share a
+    /// namespace across parts. Reserve 0 for this unit's unnamed file
+    /// and escape the separators of every other file's name (LEX-1).
+    fn entry_name(&self, kind: &str, at: Location) -> String {
+        let file = self
+            .program
+            .file_name(at.file)
+            .expect("an entry node belongs to a unit");
+        let file = if file == self.program.modules[self.module].path {
+            "0".to_string()
+        } else {
+            file.replace('_', "_1")
+                .replace('.', "_2")
+                .replace('#', "_3")
+        };
+        format!("{kind}_0{file}_{}_", at.span.start)
+    }
+
     /// Writes declaration `index` of the module into the piece.
     fn declaration(&mut self, index: usize) {
         let declared = &self.program.modules[self.module].declarations[index];

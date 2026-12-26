@@ -447,7 +447,7 @@ impl Emitter<'_> {
         // scope of the test's namespace, and named by where it is, as a
         // lifted call's is (`lifting`).
         let name = if self.kind() == Some(Kind::Entry) {
-            format!("selected_0{}_{}_", at.file.index(), at.span.start)
+            self.entry_name("selected", at)
         } else {
             names::temporary("selected", self.temporary())
         };
