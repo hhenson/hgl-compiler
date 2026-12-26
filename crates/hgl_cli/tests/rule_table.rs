@@ -10,7 +10,7 @@
 //!   entries to add;
 //! * every entry names a known stage and state, and no entry is repeated;
 //! * an entry marked `done` or `partial` names a rule that its stage's
-//!   code cites: its crates' Rust, and the C++ of its runtime library;
+//!   code cites in its crates or runtime library;
 //! * the entries of one rule are together and a family's rules are in
 //!   order;
 //! * once both pins participate, their two shared rule-head scripts are
@@ -58,13 +58,11 @@ const STAGES: [(&str, &[&str]); 12] = [
     ("docs", &["hgl_doc"]),
 ];
 
-/// The stages whose runtime library is part of them, each with the
-/// library's directory under the workspace root. Its C++ sources and
-/// tests cite the rules they implement as the crates' Rust does.
-const LIBRARIES: [(&str, &str); 1] = [("hgraph", "runtime/hgraph")];
-
-/// The extensions of the C++ files of a runtime library.
-const CPP: [&str; 2] = ["h", "cpp"];
+/// Each target's runtime directory and the source and test files to scan.
+const LIBRARIES: [(&str, &str, &[&str]); 2] = [
+    ("hgraph", "runtime/hgraph", &["h", "cpp"]),
+    ("hgl-rust", "runtime/rust", &["rs"]),
+];
 
 /// The states an entry may have.
 const STATES: [&str; 4] = ["done", "partial", "planned", "unscheduled"];
@@ -445,12 +443,9 @@ fn a_done_or_partial_row_names_a_rule_its_stage_cites() {
                 cited.extend(rules_mentioned(&read(&file)));
             }
         }
-        let library = LIBRARIES
-            .iter()
-            .find(|(owner, _)| *owner == stage)
-            .map(|(_, directory)| *directory);
-        if let Some(directory) = library {
-            for file in files_under(&root.join(directory), &CPP) {
+        let library = LIBRARIES.iter().find(|(owner, _, _)| *owner == stage);
+        if let Some(&(_, directory, extensions)) = library {
+            for file in files_under(&root.join(directory), extensions) {
                 cited.extend(rules_mentioned(&read(&file)));
             }
         }
