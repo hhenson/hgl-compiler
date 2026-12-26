@@ -22,8 +22,9 @@
 //! | `change == count` of a `delta<i64?>?` and an `i64?` | `(change == ::std::optional<::hglrt::nullable_delta<...>>(count))`: the narrower is made the wider, null where it is null (TYPE-16g) |
 //! | `maybe == 1` of an `i64?` | `(maybe == 1)`: an optional and a value are equal where the optional holds that value |
 //!
-//! A struct that holds itself (TYPE-6) and a pack not last among a struct's
-//! parameters, or used other than as a tuple's position, are not written yet.
+//! A recursive struct can have a value without a delta (TYPE-6, TYPE-16).
+//! A pack not last among a struct's parameters, or used other than as a
+//! tuple's position, is not written yet.
 
 use hgl_analyser::hir::Expr;
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
@@ -40,7 +41,8 @@ use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
 pub(super) use self::layouts::{
-    Keeps, has_delta, indirect_payload, integer_expression, names_pack, struct_type,
+    Keeps, abstract_structs, has_delta, indirect_payload, integer_expression, names_pack,
+    struct_type,
 };
 use self::layouts::{inherits, struct_delta_type};
 

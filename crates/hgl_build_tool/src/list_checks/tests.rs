@@ -18,10 +18,10 @@ fn a_check_that_matches_no_test_is_missing() {
 
 #[test]
 fn each_check_is_named_once_and_in_a_crate_that_is_here() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut seen = BTreeSet::new();
     for check in STATIC.iter().chain(PINS) {
-        let manifest = crates.join(check.krate).join("Cargo.toml");
+        let manifest = crate_dir(&root, check.krate).join("Cargo.toml");
         assert!(manifest.is_file(), "no crate {}", check.krate);
         for test in check.tests {
             assert!(seen.insert((check.krate, test)), "{test} is named twice");

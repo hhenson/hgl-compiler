@@ -1,5 +1,12 @@
 //! [`stored!`](crate::stored!): how generated code gets a struct that may lie in
-//! a frame. What it writes is the one use of `unsafe` outside `memory`.
+//! a frame. `registered!` checks the engine's own types. This file and
+//! `memory` are the only places that write `unsafe` in the engine.
+
+use std::collections::BinaryHeap;
+use std::marker::PhantomData;
+
+use crate::memory::{Link, Slab, Stored};
+use crate::numbers::ByNumber;
 
 /// Writes a struct and its [`Stored`](crate::memory::Stored), and refuses
 /// one with a field that is not `Stored`.
@@ -46,3 +53,81 @@ macro_rules! stored {
         unsafe impl $crate::memory::Stored for $name {}
     };
 }
+
+/// What may be a field of an engine type in a frame.
+///
+/// # Safety
+///
+/// A part must meet the safety requirements of [`Stored`].
+pub(crate) unsafe trait Part: 'static + Send + Sync {}
+
+/// Claims for types whose fields the registration macro cannot check.
+macro_rules! given {
+    ($of:ident: $($name:ty),*) => {$(
+        // SAFETY: these values change only through `&mut`, and any owned
+        // allocation has a destructor.
+        unsafe impl $of for $name {}
+    )*};
+}
+given!(Stored: (), bool, i64, f64);
+given!(Part: u8, u16, u32, u64, usize, Slab);
+
+// SAFETY: the same requirements as `Stored`.
+unsafe impl<T: Stored> Part for T {}
+// SAFETY: the elements lie behind a pointer and are dropped by the collection.
+unsafe impl<T: 'static + Send + Sync> Part for Vec<T> {}
+// SAFETY: as for `Vec`. A downstream crate could implement `Stored` for
+// `Box` of its own type, so a separate `Part` impl would overlap.
+unsafe impl<T: 'static + Send + Sync + ?Sized> Stored for Box<T> {}
+// SAFETY: the elements are owned by a `Vec`.
+unsafe impl<T: 'static + Send + Sync> Part for BinaryHeap<T> {}
+// SAFETY: the entries lie in the map's allocation and are dropped by it.
+// Its hasher is stateless.
+unsafe impl<K: 'static + Send + Sync, V: 'static + Send + Sync> Part for ByNumber<K, V> {}
+// SAFETY: one `Part` or none.
+unsafe impl<T: Part> Part for Option<T> {}
+// SAFETY: both fields are `Part`.
+unsafe impl<A: Part, B: Part> Part for (A, B) {}
+// SAFETY: all elements are `Part`.
+unsafe impl<T: Part, const N: usize> Part for [T; N] {}
+// SAFETY: the marker holds no value of `T`.
+unsafe impl<T: 'static> Part for PhantomData<fn(T) -> T> {}
+// SAFETY: offsets and a marker.
+unsafe impl<T: 'static> Part for Link<T> {}
+
+/// Checks every field of an engine type before implementing [`Stored`].
+/// For example, `registered! { [] Alarm { Self { wakes, drops } } }`.
+/// The brackets hold the generic parameters. The exhaustive match requires
+/// every variant and field, and each field must be a [`Part`].
+macro_rules! registered {
+    ([$($of:tt)*] $name:ty {
+        $(Self $(::$variant:ident)? $(($($at:ident),* $(,)?))? $({ $($field:ident),* $(,)? })?),* $(,)?
+    } $(fn keys_at(&$receiver:ident) -> $time:ty $body:block)?) => {
+        const _: () = {
+            fn part<T: $crate::stored::Part>(_: &T) {}
+
+            #[allow(dead_code, reason = "only the type check is needed")]
+            trait Checked {
+                fn check(&self);
+            }
+
+            impl<$($of)*> Checked for $name {
+                fn check(&self) {
+                    match self {
+                        $(Self $(::$variant)? $(($($at),*))? $({ $($field),* })? => {
+                            $($(part($at);)*)?
+                            $($(part($field);)*)?
+                        })*
+                    }
+                }
+            }
+        };
+
+        // SAFETY: the exhaustive match checks that every field is a `Part`.
+        #[allow(unsafe_code, reason = "each field is checked")]
+        unsafe impl<$($of)*> $crate::memory::Stored for $name {
+            $(fn keys_at(&$receiver) -> $time $body)?
+        }
+    };
+}
+pub(crate) use registered;
