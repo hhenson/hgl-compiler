@@ -955,14 +955,18 @@ impl<'a> Typer<'a> {
         // GEN-2d, GEN-13: a provisional value used to place arguments
         // may still need conversion (EXPR-5). Rebuild ordinary defaults
         // from their fitted dependencies, keeping callback laws (GEN-18).
+        // A graph may not have a whole place yet. Preserve the provisional
+        // arguments for instance replay and for recovery after a mismatch.
+        let mut provisional = Vec::new();
         for &index in defaulted {
             if let Some(default) = generic_default(self.env.program, declaration, &generics[index])
                 && crate::laws::predicate(default.body(), default.used).is_none()
+                && let Some(argument) = found[index].take()
             {
-                found[index] = None;
+                provisional.push((index, argument));
             }
         }
-        loop {
+        'fit: loop {
             let mut changed = false;
             for &index in defaulted {
                 if found[index].is_some() {
@@ -1031,7 +1035,7 @@ impl<'a> Typer<'a> {
                             ),
                             "GEN-13",
                         ));
-                        return;
+                        break 'fit;
                     }
                     None => {}
                 }
@@ -1039,6 +1043,9 @@ impl<'a> Typer<'a> {
             if !changed || self.results.diagnostics.len() != before_reports {
                 break;
             }
+        }
+        for (index, argument) in provisional {
+            found[index].get_or_insert(argument);
         }
     }
 

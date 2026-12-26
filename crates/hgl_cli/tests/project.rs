@@ -1,5 +1,5 @@
 //! CLI project discovery before compilation (LIB-10 to LIB-14).
-//! Each test writes its own manifest, lock and cache without fetching.
+//! Each test uses a private project and cache without network access.
 
 mod common;
 
@@ -126,6 +126,69 @@ fn project_roots_are_relative_to_the_manifest_two_directories_up() {
     assert!(text(&check.stdout).contains("checked 1 file"));
     let test = run(&cwd, &["test"], 2);
     assert!(text(&test.stdout).contains("cases::included"), "{test:?}");
+}
+
+/// LIB-12: a failed lookup stops discovery before the outer project.
+#[cfg(unix)]
+#[test]
+fn check_stops_at_a_manifest_loop_unless_given_a_root() {
+    let dir = tempdir().unwrap();
+    let outer = dir.path().canonicalize().unwrap();
+    let cwd = outer.join("inner/sub");
+    let link = outer.join("inner/hgl.toml");
+    write(&outer, "hgl.toml", SOURCE);
+    write(&outer, "src/app.hgl", "module app\n");
+    write(&cwd, "given.hgl", "module given\n");
+    std::os::unix::fs::symlink("hgl.toml", &link).unwrap();
+
+    let failed = run(&cwd, &["check"], 2);
+    assert!(
+        text(&failed.stderr).contains(&link.display().to_string()),
+        "{failed:?}"
+    );
+    assert!(failed.stdout.is_empty());
+    run(&cwd, &["check", "given.hgl"], 0);
+
+    std::fs::remove_file(link).unwrap();
+    let check = run(&cwd, &["check"], 0);
+    assert!(text(&check.stdout).contains("checked 1 file"));
+}
+
+/// LIB-10, LIB-12: fetching the outer path dependency would create both locks.
+#[cfg(unix)]
+#[test]
+fn fetch_stops_at_a_manifest_loop_before_locking_the_outer_project() {
+    let dir = tempdir().unwrap();
+    let outer = dir.path().canonicalize().unwrap();
+    let cwd = outer.join("inner/sub");
+    let link = outer.join("inner/hgl.toml");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::os::unix::fs::symlink("hgl.toml", &link).unwrap();
+    let manifest = format!("{SOURCE}[dependencies]\npricing = {{ path = 'local' }}\n");
+    write(&outer, "hgl.toml", &manifest);
+    write(
+        &outer,
+        "local/hgl.toml",
+        "source = ['lib']\n[library]\nname = 'pricing'\n",
+    );
+
+    let failed = run(&cwd, &["fetch"], 2);
+    assert!(
+        text(&failed.stderr).contains(&link.display().to_string()),
+        "{failed:?}"
+    );
+    assert!(failed.stdout.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(outer.join("hgl.toml")).unwrap(),
+        manifest
+    );
+    assert!(!outer.join(hgl_fetch::FETCH_LOCK_FILE).try_exists().unwrap());
+    let lock = outer.join(hgl_manifest::LOCK_FILE);
+    assert!(!lock.try_exists().unwrap());
+
+    std::fs::remove_file(link).unwrap();
+    run(&cwd, &["fetch"], 0);
+    assert!(std::fs::read_to_string(lock).unwrap().contains("pricing"));
 }
 
 /// LIB-6: source is required and both lists stay in the manifest's directory.

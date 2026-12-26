@@ -15,6 +15,7 @@ use std::collections::BinaryHeap;
 
 use crate::numbers::ByNumber;
 use crate::sched::InstanceId;
+use crate::stored::registered;
 use crate::views::Time;
 use crate::wakes::Found;
 
@@ -48,6 +49,10 @@ pub(crate) struct Hints {
     /// The first free entry.
     free: u32,
     count: usize,
+}
+
+registered! {
+    [] Hints { Self { times, lists, last, entries, free, count } }
 }
 
 impl Hints {

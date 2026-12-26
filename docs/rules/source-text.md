@@ -38,7 +38,7 @@ parser: done
 
 parser: done
 
-- Two statements on one line rejected; an inject list continues after a comma
+- Two ordinary statements on one line are rejected. A switch label may follow a bare `return` on the same line (CTRL-6, #3464). An inject list continues after a comma.
 
 ## LEX-7
 
@@ -69,7 +69,7 @@ parser: partial
 - `Type` stays an identifier in value, callable, parameter and member names; TYPE-18 reserves it in type names.
 - Contextual names take their meaning by position; `error(...)` is a constructor. `str(value)`, `bytes(value)` and `any(value)` are no expressions: each is `syntax.expected_token`, once, and a note gives `convert<str>(value)` or `convert<bytes>(value)` for the first two (`grammar/expressions.rs`, tested in `tests/rules.rs`)
 - `run` is a hard reserved word, as `eval` is, and names nothing. The contextual `without` awaits #366.
-- `switch` and `raises` are hard reserved words and remain member names under LEX-9. `case` and `default` remain contextual.
+- `switch` and `raises` are hard reserved words and remain member names under LEX-9. `case` and `default` remain contextual, including in return values within switch arms (`grammar/statements.rs`, tested in `tests/rules.rs`).
 - `expect` begins a clause only after a function's signature and its `requires` (FN-20); a function, parameter or local may be named `expect`.
 - `feed`, `subscribe`, `request`, `publish`, `channel` and `adaptor` begin a declaration only where a top-level item begins (after `export` too, `adaptor` after `native` and in a test) and a name follows; `serves` only after an adaptor's head; `bind` only where an item or a test's statement begins and a name follows it or its braces; `at` only after what a `bind` names (SVC-2, SVC-11). Elsewhere each is a name.
 

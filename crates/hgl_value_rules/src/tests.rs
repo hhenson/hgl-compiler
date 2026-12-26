@@ -3,15 +3,64 @@
 
 use super::*;
 
+mod numbers;
 /// Dates, times and durations.
 mod temporal;
+mod tenors;
 /// The texts, and what `write` writes.
 mod text;
+
+/// Check a table shared with the hgraph tests. Each operation takes
+/// two operands unless listed in `unary`, when the right argument is empty.
+fn check_operand_cases(
+    cases: &str,
+    unary: &[&str],
+    evaluate: impl Fn(&str, &str, &str) -> String,
+) -> usize {
+    let mut rows = 0;
+    for line in cases.lines() {
+        // C++ includes the table as a raw string. Rust sees the delimiters too.
+        if line.starts_with('#') || matches!(line, "" | "R\"cases(" | ")cases\"") {
+            continue;
+        }
+        let words: Vec<_> = line.split_whitespace().collect();
+        let (op, left, right, expected) = match words[..] {
+            [op, left, expected] if unary.contains(&op) => (op, left, "", expected),
+            [op, left, right, expected] if !unary.contains(&op) => (op, left, right, expected),
+            _ => panic!("invalid operand row: {line}"),
+        };
+        assert_eq!(evaluate(op, left, right), expected, "{line}");
+        rows += 1;
+    }
+    assert!(rows > 500, "only {rows} rows were read");
+    rows
+}
+
+#[test]
+#[should_panic(expected = "invalid operand row: negate 3 4 -3")]
+fn an_extra_operand_is_rejected() {
+    check_operand_cases("negate 3 4 -3", &["negate"], |_, _, _| unreachable!());
+}
+
+#[test]
+#[should_panic(expected = "invalid operand row: add 1 2")]
+fn a_missing_operand_is_rejected() {
+    check_operand_cases("add 1 2", &[], |_, _, _| unreachable!());
+}
 
 /// The cases shared with `runtime/hgraph/tests/scalar_tests.cpp`. The file
 /// says what a row is. `include_str!` puts its text in the test program,
 /// which then runs with no checkout.
 const CASES: &str = include_str!("../../../runtime/hgraph/tests/scalar_cases.inc");
+
+/// ERR-15, NUM-2, NUM-3, OPS-7 and TEN-2 give these execution error codes.
+#[test]
+fn native_faults_have_catalogued_codes() {
+    assert_eq!(Fault::OutOfRange.code(), "numeric.out_of_range");
+    assert_eq!(Fault::ZeroDivisor.code(), "numeric.division_by_zero");
+    assert_eq!(Fault::InvalidConversion.code(), "convert.invalid");
+    assert_eq!(Fault::MixedTenorUnits.code(), "tenor.mixed_units");
+}
 
 /// An operand or a result of a row that is an `i64`.
 fn whole(text: &str) -> i64 {

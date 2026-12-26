@@ -2719,7 +2719,7 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        self.generic_value_equalities(declaration, generics, &mut found);
+        self.generic_value_equalities(declaration, generics, &[], &mut found);
         let in_instance = !self.env.signature.generics.is_empty();
         let late = |slot: usize| {
             let mut given = arguments

@@ -967,6 +967,10 @@ struct Nest {
 const fn clear(var n: i64) { n = 0 }
 const fn raise(var n: i64) { n = 1 }
 const fn first_of(n: i64, var changed: i64) { changed = n }
+const fn set_flag_valued(var v: bool) -> bool {
+    v = true
+    return v
+}
 const fn unknown() -> i64 {
     var n = 0
     while n < 1_000_000 { n += 1 }
@@ -1137,6 +1141,27 @@ fn a_place_of_a_connection_decides_the_feedback() {
     }
 }
 
+/// EXPR-6, FN-15, SVC-39: a skipped call leaves the value of its
+/// `var` argument known when deciding a cycle (hgl-compiler#3463).
+#[test]
+fn a_short_circuited_call_leaves_its_argument_known() {
+    for left in ["false &&", "true ||", "flag &&"] {
+        let client = |then: &str, otherwise: &str| {
+            format!(
+                "    var flag = false
+    let skipped = {left} set_flag_valued(flag)
+    var x = y
+    if flag {{ x = {then} }} else {{ x = {otherwise} }}
+    return ask(x).request"
+            )
+        };
+        judged(
+            &[&client("echo_sent()", "y")],
+            &[&client("y", "echo_sent()")],
+        );
+    }
+}
+
 /// FN-15, CTRL-1, SVC-39: a call assigns the place given to a `var`
 /// parameter, so a value known before it is not known after it. Nothing
 /// is refused for certain that hangs on one, nor admitted without a word
@@ -1148,6 +1173,17 @@ fn a_value_that_a_call_changes_is_not_known_after_it() {
         ("0", "raise(n)", "n > 0"),
         ("1", "first_of(0, n)", "n > 0"),
         ("Pair(a: 1, b: 1)", "clear(n.a)", "n.a > 0"),
+        // EXPR-6: the call runs, or may run if the left operand is unknown.
+        ("false", "let b = true && set_flag_valued(n)", "n"),
+        ("false", "let b = false || set_flag_valued(n)", "n"),
+        ("false", "let b = set_flag_valued(n) || false", "n"),
+        (
+            "false",
+            "var k = 1
+    clear(k)
+    let b = k == 0 && set_flag_valued(n)",
+            "n",
+        ),
     ] {
         let text = spied(&format!(
             "    var n = {value}
@@ -1240,6 +1276,16 @@ fn read_keyed(x: i64) -> i64 => keyed<N + 1>(x)",
     let (found, _) = timing(&[("m.hgl", &feedback_source)]);
     assert_eq!(found, ["keyed.keys"]);
 
+    // SVC-23, UNIT-8: the implicit null selects the feedback branch.
+    let nullable_feedback = feedback_source
+        .replace("i64> serves keyed<K>", "i64>{deep: bool?} serves keyed<K>")
+        .replace(
+            "keyed = known(count_of(keyed.keys) + K)",
+            "keyed = if deep == null { known(count_of(keyed.keys) + K) } else { known(K) }",
+        );
+    let (found, _) = timing(&[("m.hgl", &nullable_feedback)]);
+    assert_eq!(found, ["keyed.keys"]);
+
     // CTRL-1, SVC-11 item 4: bind options still decide flow for an unmade
     // bound adaptor whose declared body is walked.
     let gated = |bind_spy: &str| {
@@ -1269,6 +1315,22 @@ fn client(y: i64) -> i64 => ask(echo_sent<N + 1>()).request",
         cyclic[0].starts_with(&format!("{CYCLE} `ask(echo_sent<N + 1>())`")),
         "{cyclic:#?}"
     );
+
+    // UNIT-8, SVC-39: an omitted nullable option selects the null branch.
+    // A supplied value takes the other branch.
+    let nullable = |bind_spy: &str| {
+        gated(bind_spy)
+            .replace("deep: bool = false", "deep: bool?")
+            .replace("if deep {", "if deep == null {")
+    };
+    let cyclic = failures(&[("m.hgl", &nullable("spy"))]);
+    assert_eq!(cyclic.len(), 1, "{cyclic:#?}");
+    assert!(
+        cyclic[0].starts_with(&format!("{CYCLE} `ask(echo_sent<N + 1>())`")),
+        "{cyclic:#?}"
+    );
+    let acyclic = reports(&[("m.hgl", &nullable("spy{deep: true}"))]);
+    assert!(acyclic.is_empty(), "{acyclic:#?}");
 
     // SVC-23, SVC-39: known generic value arguments beside an unknown one stay
     // known in the walk and cache for an unmade bound adaptor (PR #3073).
@@ -1563,6 +1625,50 @@ fn wrap_div_pos<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<(
             None => {
                 assert!(reports(&[("m.hgl", &source)]).is_empty(), "{body}");
             }
+        }
+    }
+}
+
+/// SVC-39, EXPR-6, GEN-8, UNIT-8: known inputs still select a branch in
+/// an unmade graph, including after forwarding its generic arguments.
+#[test]
+fn unmade_graphs_keep_known_branch_conditions() {
+    let helpers = "const fn two(on: bool) -> i64 {
+    if on { return 2 }
+    return 3
+}
+const N: i64 = two(true)
+enum Mode { off, on }
+fn pick<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => if ON { x } else { y }
+fn via_or<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => pick<(ON || M > 0), M>(x, y)
+fn via_and<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => pick<(ON && M > 0), M>(x, y)
+fn via_mode<const K: Mode, const M: i64>(x: i64, y: i64) -> i64 => pick<(K == Mode.on), M>(x, y)
+fn via_null<const M: i64>(x: i64, y: i64, const by: i64?) -> i64 => if by == null { x } else { y }
+";
+    for (call, cyclic) in [
+        ("via_or<true, N + 1>(echo_sent(), y)", true),
+        ("via_or<true, N + 1>(y, echo_sent())", false),
+        ("via_and<false, N + 1>(y, echo_sent())", true),
+        ("via_and<false, N + 1>(echo_sent(), y)", false),
+        ("via_mode<Mode.on, N + 1>(echo_sent(), y)", true),
+        ("via_mode<Mode.off, N + 1>(echo_sent(), y)", false),
+        ("via_null<N + 1>(echo_sent(), y)", true),
+        ("via_null<N + 1>(echo_sent(), y, 1)", false),
+    ] {
+        let source = format!(
+            "{}{helpers}",
+            spied(&format!("    return ask({call}).request"))
+        );
+        if cyclic {
+            let found = failures(&[("m.hgl", &source)]);
+            assert_eq!(found.len(), 1, "{call}: {found:#?}");
+            assert!(
+                found[0].starts_with(&format!("{CYCLE} `ask({call})`")),
+                "{found:#?}"
+            );
+        } else {
+            let found = reports(&[("m.hgl", &source)]);
+            assert!(found.is_empty(), "{call}: {found:#?}");
         }
     }
 }

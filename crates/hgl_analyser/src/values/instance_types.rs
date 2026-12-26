@@ -1,7 +1,8 @@
 //! What each instance judges of the types its declaration writes, beside
 //! their sizes ([`super::sizes`]), their keys and their deltas
 //! (`key_types`, `type_values`): a type parameter bound to `signal`
-//! (TYPE-12) and how many arguments a struct application gives (GEN-10c).
+//! (TYPE-12), a `ref` mark on an input or result (FN-16) and how many
+//! arguments a struct application gives (GEN-10c).
 //! In a body these are GEN-7's I11 and I10. A signature and a struct's
 //! declaration are held to the rules themselves, by the types an instance
 //! gives them. Part of the typing pass ([`super`]); the instance walk
@@ -20,7 +21,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::Slot;
 use crate::hir::TypePackArgument;
-use crate::key_types::{APPLICATIONS, DEPTH, struct_packs};
+use crate::key_types::struct_packs;
 use crate::pack_types::PackTypes;
 use crate::program::{Program, Role};
 use crate::signals::is_signal;
@@ -31,21 +32,31 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-/// Declarations that spread a type pack in a struct application: each
-/// instance counts what the pack holds (GEN-7 I10, GEN-10c). Fed to the
-/// instance walk. One that passes its parameters on to another of these
-/// is reached through it.
+/// Limits of the GEN-10c field walk for spread argument counts.
+const DEPTH: usize = 32;
+const APPLICATIONS: usize = 256;
+
+/// The instance walk must count pack spreads in struct applications
+/// (GEN-7 I10, GEN-10c) and check dependent `ref` marks (FN-16) even
+/// when the body reads no endpoint.
 pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
     let mut declarations = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
         for declaration in 0..unit.declarations.len() {
-            let spreads = match unit.details.get(declaration) {
+            let needs_instance = match unit.details.get(declaration) {
                 Some(Detail::Callable(signature)) => {
                     let packs = type_packs(signature);
-                    !packs.is_empty()
+                    let marks = signature.reference
+                        || signature
+                            .parameters
+                            .iter()
+                            .any(|parameter| parameter.reference);
+                    (!packs.is_empty() || (marks && !signature.generics.is_empty()))
                         && written_types(program, (module, declaration), signature)
                             .iter()
-                            .any(|written| spreads_in(written.ty, &packs))
+                            .any(|written| {
+                                written.dependent_ref().is_some() || spreads_in(written.ty, &packs)
+                            })
                 }
                 Some(Detail::Struct(read)) => {
                     let packs = packs_of(&read.generics);
@@ -58,7 +69,7 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
                 }
                 _ => false,
             };
-            if spreads {
+            if needs_instance {
                 declarations.push((module, declaration));
             }
         }
@@ -123,6 +134,22 @@ fn types_stand<'t>(
     diagnostics: &mut Diagnostics,
 ) {
     for written in written {
+        // FN-16, TYPE-11, TYPE-12: only the whole type under the mark
+        // matters. A signal result is already barred by TYPE-12 below.
+        if let Some(target) = written.dependent_ref()
+            && let Some(bound) = project(target)
+            && (matches!(bound.omission_removed(), Type::RollingWindow { .. })
+                || (written.place == Place::RefInput && is_signal(&bound)))
+        {
+            diagnostics.emit(error(
+                Category::FunctionKind,
+                codes::REF_POSITION,
+                written.at,
+                format!("this instance gives `{target}` the type `{bound}`, which cannot be marked `ref`"),
+                "FN-16",
+            ));
+            return;
+        }
         // TYPE-12: a `signal` "is not a result, nested shape, field,
         // const value, local's annotation"; in a body, I11.
         if written.place != Place::ValueInput
@@ -157,13 +184,17 @@ fn types_stand<'t>(
     }
 }
 
-/// Where a written type stands, for what TYPE-12 says of a `signal`.
+/// Where a written type stands for TYPE-12 and FN-16.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     /// The type of a temporal input, which may be `signal` as a whole.
     Input,
-    /// A type of a value function's signature. FN-1 asks an ordinary value
-    /// type of it (`type.not_ordinary`), which is judged of the argument.
+    /// A node's temporal input marked `ref`.
+    RefInput,
+    /// A node's result marked `ref`.
+    RefResult,
+    /// An ordinary input or result of a value function. FN-1 checks the
+    /// argument for `type.not_ordinary` and treats callbacks separately.
     ValueInput,
     /// Any other place.
     Other,
@@ -174,6 +205,21 @@ struct WrittenAt<'t> {
     at: Location,
     ty: &'t Type,
     place: Place,
+}
+
+impl WrittenAt<'_> {
+    /// FN-16, TYPE-14: a mark whose target the instance supplies, under
+    /// an optional input's `?` too. Fixed targets are checked at declaration.
+    fn dependent_ref(&self) -> Option<&Type> {
+        if !matches!(self.place, Place::RefInput | Place::RefResult) {
+            return None;
+        }
+        let ty = match self.ty {
+            Type::Nullable(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        matches!(ty, Type::Parameter { .. } | Type::PackMember { .. }).then_some(ty)
+    }
 }
 
 /// The types `declaration` writes that every instance of it has, each
@@ -196,10 +242,15 @@ fn written_types<'p>(
             .nth(index as usize)
     };
     let input = |parameter: &'p Parameter| {
-        let place = if value {
+        // FN-1, FN-17: the callback's own phase governs its inputs.
+        let place = if matches!(parameter.ty, Type::Function(_)) {
+            Place::Other
+        } else if value {
             Place::ValueInput
         } else if parameter.constant {
             Place::Other
+        } else if parameter.reference {
+            Place::RefInput
         } else {
             Place::Input
         };
@@ -220,6 +271,8 @@ fn written_types<'p>(
             Slot::Result => signature.result.as_ref().map(|ty| {
                 let place = if value {
                     Place::ValueInput
+                } else if signature.reference {
+                    Place::RefResult
                 } else {
                     Place::Other
                 };
@@ -327,17 +380,23 @@ impl<'g> SignalInputs<'g> {
             Type::Nullable(inner) | Type::StripNull(inner) | Type::Endpoint(inner) => {
                 self.misplaced(inner, input)
             }
-            // FN-17: an input of a function type is an input.
+            // FN-1, FN-17, GEN-10: fixed and reflected inputs alike
+            // admit signals only in a temporal function type.
             Type::Function(function) => {
                 let FunctionType {
                     value,
                     parameters,
+                    named_pack,
                     result,
                     ..
                 } = function.as_ref();
                 parameters
                     .iter()
                     .any(|parameter| self.misplaced(parameter.ty(), !value))
+                    || (*value
+                        && named_pack
+                            .as_ref()
+                            .is_some_and(|pack| self.declared.contains(&pack.at)))
                     || result
                         .as_ref()
                         .is_some_and(|result| self.misplaced(result, false))
@@ -618,4 +677,41 @@ fn miscounted(
             declared.name
         ),
     ))
+}
+
+/// FN-1, FN-17, GEN-10, TYPE-12: only a temporal function type admits a
+/// signal in its named input pack, whatever the receiver's phase.
+/// Supply the pack directly so callback matching cannot reject the
+/// argument before the instance check (#3193).
+#[test]
+fn a_signal_in_a_named_pack_requires_a_temporal_function_type() {
+    let program = crate::body::tests::analyse_callback(
+        "module m\n\
+         fn value<...Ts>(f: const fn(...{Ts}) -> bool) -> bool => true\n\
+         fn temporal<...Ts>(f: fn(...{Ts}) -> bool) -> bool => true\n\
+         const fn receiver<...Ts>(f: const fn(...{Ts}) -> bool) -> bool => true\n\
+         const fn accepts<...Ts>(f: fn(...{Ts}) -> bool) -> bool => true\n",
+    );
+    let reports = |declaration, last| {
+        let pack = TypePackArgument::positional(0, vec![Type::Scalar(crate::Scalar::I64), last]);
+        let mut diagnostics = Diagnostics::new();
+        instance_types(
+            &program,
+            (0, declaration),
+            (&[], &[pack]),
+            |_| None,
+            &mut diagnostics,
+        );
+        diagnostics
+    };
+    for (value, temporal) in [(0, 1), (2, 3)] {
+        assert!(reports(value, Type::Scalar(crate::Scalar::I64)).is_empty());
+        assert!(reports(temporal, Type::Signal).is_empty());
+        let rejected = reports(value, Type::Signal);
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(
+            rejected.as_slice()[0].code,
+            hgl_diagnostics::Code::Catalogued(codes::SIGNAL_POSITION)
+        );
+    }
 }

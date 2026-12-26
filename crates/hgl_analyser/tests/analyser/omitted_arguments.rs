@@ -947,15 +947,15 @@ fn operator_candidates_and_instantiate_requests_settle_omitted_generics() {
 fn recursive_arguments_supply_their_own_size() {
     assert_reports(
         concat!(
-            "const fn count<const N: i64>(xs: list<i64, N>, stop: bool) -> i64 {\n",
-            "    if stop { return N }\n",
+            "const fn count<const N: i64>(xs: list<i64, N>, finished: bool) -> i64 {\n",
+            "    if finished { return N }\n",
             "    return count(xs, true)\n",
             "}\n",
-            "const fn size_of<const N: i64 = 3>(xs: Size<N>, stop: bool) -> i64 {\n",
-            "    if stop { return N }\n",
+            "const fn size_of<const N: i64 = 3>(xs: Size<N>, finished: bool) -> i64 {\n",
+            "    if finished { return N }\n",
             "    return size_of(xs, true)\n",
             "}\n",
-            "const fn run(xs: list<i64, 5>, s: Size<5>) -> i64 => count(xs, false) + size_of(s, false)\n",
+            "const fn use_sizes(xs: list<i64, 5>, s: Size<5>) -> i64 => count(xs, false) + size_of(s, false)\n",
         ),
         &[],
     );

@@ -12,53 +12,18 @@
 //! later stage.
 
 mod common;
+mod expectations;
 
 use common::run;
+use expectations::{accepted, declarations, statements};
 use hgl_parser::{Entry, SyntaxKind};
 
-/// Parses `text`, which the grammar accepts, and gives the outline of what
-/// the root holds.
-fn accepted(entry: Entry, text: &str) -> String {
-    let outcome = run(entry, text);
-    assert_eq!(outcome.findings, [], "`{text}`\n{}", outcome.report);
-    assert!(!outcome.has_error_node(), "`{text}`");
-    let outline = outcome.outline();
-    // Drop the root's own `Fragment[` and `]`.
-    let inside = outline.find('[').expect("a root") + 1;
-    outline[inside..outline.len() - 1].to_string()
-}
-
-/// [`accepted`] for statements.
-fn statements(text: &str) -> String {
-    accepted(Entry::Statements, text)
-}
-
-/// [`accepted`] for declarations with no `module` line.
-fn declarations(text: &str) -> String {
-    accepted(Entry::Declarations, text)
-}
-
-/// Parses `text`, which the grammar rejects, and gives each diagnostic as
-/// `rule line:column: message`, with `-` where no rule is cited.
+/// Only the parser's local nesting limit has an uncatalogued code.
 fn rejected(entry: Entry, text: &str) -> Vec<String> {
-    let outcome = run(entry, text);
-    assert!(!outcome.findings.is_empty(), "`{text}` should be rejected");
-    outcome
-        .findings
-        .iter()
-        .map(|finding| {
-            // Every code is the catalogue's but the one for this
-            // compiler's own limit.
-            let limit = finding.code == "syntax.nesting_limit";
-            assert_eq!(finding.catalogued, !limit, "{}", finding.code);
-            format!(
-                "{} {}: {}",
-                finding.rule.unwrap_or("-"),
-                finding.at,
-                finding.message
-            )
-        })
-        .collect()
+    expectations::rejected(entry, text, |finding| {
+        let limit = finding.code == "syntax.nesting_limit";
+        assert_eq!(finding.catalogued, !limit, "{}", finding.code);
+    })
 }
 
 /// Checks that `text` parses to the same tree as `plain`, which is the
@@ -570,6 +535,33 @@ fn two_statements_on_one_line_are_rejected() {
 }
 
 #[test]
+fn a_switch_label_can_follow_a_bare_return_on_the_same_line() {
+    // LEX-6, CTRL-6: the next label delimits the arm without a required NL.
+    for label in [
+        "default",
+        "case 2",
+        "case .sell",
+        "case -1",
+        "case (1 + 2)",
+        "case case",
+    ] {
+        let one_line = format!("switch x {{ case 1: return {label}: return }}");
+        let two_lines = format!("switch x {{ case 1: return\n{label}: return }}");
+        same_tree(Entry::Statements, &two_lines, &one_line);
+        let tree = statements(&one_line);
+        let arms = tree.matches("SwitchCase[").count() + tree.matches("SwitchDefault[").count();
+        assert_eq!(arms, 2, "{tree}");
+        assert_eq!(tree.matches(r#"ReturnStmt["return"]"#).count(), 2, "{tree}");
+    }
+
+    // LEX-6 still separates ordinary statements within an arm.
+    assert_eq!(
+        rejected(Entry::Statements, "switch x { case 1: return x step() }"),
+        ["LEX-6 1:29: expected a line break, found `step`"]
+    );
+}
+
+#[test]
 fn indentation_does_not_join_statements() {
     // LEX-6: "Inside blocks, indentation alone cannot join statements."
     assert_eq!(
@@ -760,6 +752,34 @@ fn a_contextual_name_is_an_ordinary_name_elsewhere() {
         declarations("native type type"),
         "NativeTypeDecl[\"native\" \"type\" \"type\"]"
     );
+}
+
+#[test]
+fn a_return_value_can_start_with_a_contextual_switch_name() {
+    // LEX-10: the label needs its colon. A value can start like a label.
+    for value in ["default", "case", "case.member", "case(2)", "case - 1"] {
+        let returned = statements(&format!("return {value}"));
+        assert!(
+            returned.starts_with(r#"ReturnStmt["return" "#),
+            "{returned}"
+        );
+        let tree = statements(&format!("switch x {{ case 1: return {value} }}"));
+        assert!(tree.contains(&returned), "{tree}");
+    }
+    assert_eq!(
+        statements("return default"),
+        r#"ReturnStmt["return" NameExpr["default"]]"#
+    );
+    // LEX-5: a label on the next line leaves the returned name intact.
+    for label in ["default", "case -1"] {
+        let tree = statements(&format!(
+            "switch x {{ case 1: return case\n{label}: return }}"
+        ));
+        assert!(
+            tree.contains(r#"ReturnStmt["return" NameExpr["case"]]"#),
+            "{tree}"
+        );
+    }
 }
 
 #[test]

@@ -7,7 +7,8 @@
 analyser: partial
 
 - Scalar type identities
-- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
+- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
+- A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 
@@ -28,6 +29,12 @@ hgraph: partial
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
+
+hgl-rust: partial
+
+- Value rules use distinct Unicode text and unsigned octet sequences. Shared
+  cases check their length and order. Engine storage, key operations and
+  in-place append for these types still wait.
 
 ## TYPE-2
 
@@ -140,15 +147,20 @@ hgraph: partial
   payload is `hglrt::recursive<T>`, an indirect value that names the struct
   without needing it complete and copies, compares, hashes and writes as the
   optional it stands for. Its name in a generic application is `T?`.
-  A struct that holds itself has no delta or temporal
-  bundle of its own, which its uses report; it is still named
-  (`hglrt::type_named`), and its nullable form is (`hglrt::nullable_of`,
-  which a result read as its nullable form, ERR-15, goes through).
-- Left: Reports the other recursive struct layouts: an `atomic<Node?>`,
-  `atomic<Node>?` or collection field of one, and a temporal value of one.
-  A struct that holds a recursive struct is reported at the field as the
-  type `delta<Link>`: the field's delta property would need the recursive
-  struct's delta, which does not exist. A generic struct whose field is
+  The library still names the struct (`hglrt::type_named`) and its
+  nullable form (`hglrt::nullable_of`, used by result reads under ERR-15).
+- Writes ordinary values even when a cycle prevents writing a delta
+  (TYPE-16). For example, `struct Link { tail: Link? = null }` would need
+  its own delta as a property. Neither `Link` nor a struct that requires
+  its delta, such as `struct Holder { link: Link }`, gets a delta or
+  temporal bundle. This also applies through a generic field such as
+  `Box<Link>` when `Box<T>` stores a `T`. An ordinary field declared
+  as `delta<Link>?` itself requires the missing delta and is reported.
+  A result publishes whole, and set elements and dictionary keys need
+  only values, so these uses of `Link` preserve the holder's delta.
+- Left: Reports uses of the missing delta or bundle and unsupported
+  recursive layouts such as `atomic<Node?>`, `atomic<Node>?` and
+  `atomic<list<Node>>` fields of `Node`. A generic struct whose field is
   written `T?`, applied to a recursive struct, is reported as that
   application: its template writes the field as an optional of it, where
   the application's is the indirect value.
@@ -480,7 +492,7 @@ analyser: partial
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
-- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. An input of a function type may be one (FN-17, #3113). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
+- An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's `var`, `state`, `cache` or typed `let` holds no struct with a window in a field, its own, a parent's or a nested struct's, but inside the argument of a `delta` (`type.not_ordinary`), in an instance whose input is a bare `T` too (#2528)
 - Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
@@ -519,7 +531,7 @@ parser: done
 analyser: partial
 
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
-- A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340)
+- A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
 - `==` or `!=` of a `null` and a value that is never null, `i == null` for an `i64`, is no presence check: the `null` is an argument of `eq_` or `ne_` (`operator.no_candidate`, #2303). So is one beside an `x: T`, judged where it is declared: a generic parameter is no nullable, whatever a call gives it (UNIT-8, GEN-7). What an operator gives in a generic body is judged in each instance (GEN-7 I3). Tests: `nullable_comparisons`
@@ -672,6 +684,12 @@ hgraph: done
 - Uses the shared SDK tenor scalar and preserves its two forms and checked counts in
   emitted values.
 
+hgl-rust: partial
+
+- The lexer, analyser and Rust value rules share `Tenor` and its two forms
+  with signed 64-bit counts. The Rust target still needs to emit tenor
+  values and calls.
+
 ## TYPE-18
 
 parser: done
@@ -753,3 +771,9 @@ hgraph: done
 
 - One type of the runtime library in one block or several, compared and hashed by its octets (#2823).
 - A constant, and each `bytes` made while its expression is evaluated, is one block. Tests: `bytes_in_blocks`, `demo.octets`.
+
+hgl-rust: partial
+
+- The flat byte value helper preserves both the octets and their allocation
+  through `contiguous`. The shared cases test both. Segmented byte storage,
+  constants and `is_contiguous` emission still wait.

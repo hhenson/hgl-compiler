@@ -171,7 +171,7 @@ impl Typer<'_> {
                 held,
                 state,
             );
-            self.generic_value_equalities_except(declaration, generics, held, state);
+            self.generic_value_equalities(declaration, generics, held, state);
             if state.iter().filter(|argument| argument.is_some()).count() == before {
                 break;
             }
@@ -310,15 +310,6 @@ impl Typer<'_> {
     /// equalities of values of `declaration`, `N == M + 1`, revisiting them
     /// until no more can be resolved (GEN-3c).
     pub(in crate::values) fn generic_value_equalities(
-        &self,
-        declaration: &Declaration,
-        generics: &[GenericParameter],
-        found: &mut [Option<Argument>],
-    ) {
-        self.generic_value_equalities_except(declaration, generics, &[], found);
-    }
-
-    fn generic_value_equalities_except(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],

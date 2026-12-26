@@ -4,6 +4,8 @@
 //! not zero, up to a single word. To find the first node reads one word a
 //! level: 4 of them for a million nodes, where one flat row has 15,625.
 
+use crate::stored::registered;
+
 /// Six levels hold every `u32`: 64 to the sixth is more than 2^32.
 const LEVELS: usize = 6;
 
@@ -20,6 +22,10 @@ pub(crate) struct Levels {
     /// How many levels there are, 0 for a set of nothing.
     depth: u32,
     words: u32,
+}
+
+registered! {
+    [] Levels { Self { begin, depth, words } }
 }
 
 impl Levels {
@@ -118,6 +124,10 @@ pub(crate) struct Due {
     words: Vec<u64>,
     /// How many fit.
     room: usize,
+}
+
+registered! {
+    [] Due { Self { levels, words, room } }
 }
 
 impl Due {

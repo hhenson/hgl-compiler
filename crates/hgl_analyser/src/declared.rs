@@ -2159,7 +2159,7 @@ fn bind(at: Location, argument: Argument, found: &mut Matching<'_>) -> bool {
 /// struct that has the field declares its generic parameters: after the
 /// parents' arguments stand in place, those are the only parameters the
 /// field's type names.
-fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) -> Option<String> {
+pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) -> Option<String> {
     match ty {
         Type::Named {
             module,
