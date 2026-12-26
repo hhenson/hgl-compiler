@@ -524,6 +524,6 @@ TEST_CASE("hglrt::keep keeps an unread switch alive with a passive input (FN-3)"
             wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches), std::nullopt)};
         static_cast<void>(hglrt::keep(wiring, selected));
     };
-    const Recorded<i64> seen = hglrt::testing::evaluate<i64>(entry);
-    CHECK(seen == Recorded<i64>{{start, 10}, {start + 1us, 20}});
+    const auto seen = hglrt::testing::evaluate<i64>(entry);
+    CHECK(seen.entries == Recorded<i64>{{start, 10}, {start + 1us, 20}});
 }
