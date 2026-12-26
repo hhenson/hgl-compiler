@@ -26,7 +26,9 @@
 //! Thus the lower side cannot start a second session while the higher still
 //! uses the first. A retry naming a lost session proves that every earlier
 //! choice has also ended, even if some choices never reached this side.
-//! A retry cannot retire a newer choice.
+//! A retry cannot retire a newer choice. Under hgl_std#134 §3 the first
+//! authenticated open or close conveys retirement even after the retry's
+//! handshake deadline. Expiry prevents using that connection.
 //! The lower side closes competing dials. The higher waits for closure, a
 //! confirmation or the fixed handshake timeout. Repeat answers on the same
 //! attempt without extending that timeout. Silence ends a half-open winner.
@@ -269,6 +271,8 @@ impl Link {
     /// Admit an authenticated incoming dial or complete our outgoing one.
     /// Supply the original local accept time, before authentication. For
     /// an outgoing connection the stored dial time takes precedence.
+    /// Drain actions on success. If an expired retry retired a choice,
+    /// its teardown is followed by [Action::Close] for the expired arrival.
     ///
     /// # Errors
     /// Refuse stale, duplicate, misdirected or excess admissions and undrained
@@ -284,11 +288,20 @@ impl Link {
             self.waiting.remove(index)
         } else {
             let expires = accepted_at.after(self.settings.handshake);
-            if accepted_at > now || now > expires {
+            if accepted_at > now {
                 return Err(Error::Unexpected("accept time"));
             }
             if !self.observe_dial(now, a) {
                 return Err(Error::Unexpected("dial"));
+            }
+            if now > expires {
+                // Errors leave no new actions to drain. When the old path
+                // ended, return both closures in order to the owner.
+                if self.actions.is_empty() {
+                    return Err(Error::Unexpected("accept time"));
+                }
+                self.actions.push_back(Action::Close(a));
+                return Ok(());
             }
             if self.waiting.len() + usize::from(self.choice.is_some())
                 >= self.settings.max_connections

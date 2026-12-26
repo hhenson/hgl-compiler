@@ -13,7 +13,7 @@ pub struct Attempt {
     pub to: ProcessId,
     /// Monotonically increasing, starting at one.
     pub number: u64,
-    /// The exact session this dialler has abandoned, if any.
+    /// The latest session known to have ended, including all earlier choices.
     pub replaces: Option<SessionId>,
 }
 
