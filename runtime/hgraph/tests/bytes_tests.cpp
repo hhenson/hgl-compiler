@@ -1,5 +1,7 @@
 // Unit tests of `bytes` (bytes.h, TYPE-1, hgl-compiler#2823): that equal octets are one value however they are cut into
 // blocks, what its copies and parts share, and how hgraph holds, writes and reads one.
+#include "case_numbers.h"
+
 #include <hglrt/collections.h>
 #include <hglrt/hglrt.h>
 
@@ -15,7 +17,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <charconv>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +25,6 @@
 #include <memory>
 #include <optional>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -35,22 +35,12 @@
 namespace {
 
 using hglrt::bytes;
+using hglrt_test::number_in;
 
 /// The same operands and expectations as in hgl_value_rules.
 constexpr const char* shared_cases =
 #include "bytes_cases.inc"
     ;
-
-template <class Number>
-Number read_number(std::string_view word, int base = 10) {
-    Number value{};
-    const char* end = word.data() + word.size();
-    const auto [stop, error] = std::from_chars(word.data(), end, value, base);
-    if (error != std::errc{} || stop != end) {
-        throw std::invalid_argument("bad operand: " + std::string{word});
-    }
-    return value;
-}
 
 std::string decode_hex(std::string_view word) {
     if (word == "-") {
@@ -59,7 +49,7 @@ std::string decode_hex(std::string_view word) {
     REQUIRE(word.size() % 2 == 0);
     std::string data;
     for (std::size_t at = 0; at < word.size(); at += 2) {
-        data.push_back(static_cast<char>(read_number<unsigned>(word.substr(at, 2), 16)));
+        data.push_back(static_cast<char>(number_in<unsigned>(word.substr(at, 2), 16)));
     }
     return data;
 }
@@ -89,15 +79,15 @@ void check_shared_case(const std::vector<std::string>& row) {
     const auto read_bytes = [&] { return bytes{decode_hex(value)}; };
     try {
         if (op == "str_len") {
-            CHECK(len_str(decode_hex(value)) == read_number<i64>(expected));
+            CHECK(len_str(decode_hex(value)) == number_in<i64>(expected));
         } else if (op == "bytes_len") {
-            CHECK(len_bytes(read_bytes()) == read_number<i64>(expected));
+            CHECK(len_bytes(read_bytes()) == number_in<i64>(expected));
         } else if (op == "str_add") {
             CHECK(add__str_str(decode_hex(value), decode_hex(row.at(2))) == decode_hex(expected));
         } else if (op == "bytes_add") {
             CHECK(add__bytes_bytes(read_bytes(), bytes{decode_hex(row.at(2))}).text() == decode_hex(expected));
         } else if (op == "str_mul") {
-            const auto found = mul__str_i64(decode_hex(value), read_number<i64>(row.at(2)));
+            const auto found = mul__str_i64(decode_hex(value), number_in<i64>(row.at(2)));
             CHECK(found == decode_hex(expected));
         } else if (op == "str_cmp") {
             const auto left = decode_hex(value);
@@ -108,9 +98,9 @@ void check_shared_case(const std::vector<std::string>& row) {
             const auto right = bytes{decode_hex(row.at(2))};
             check_order(compare__bytes_bytes(left, right), eq__T_T(left, right), expected);
         } else if (op == "i64_str") {
-            CHECK(convert_i64<str>(read_number<i64>(value)) == expected);
+            CHECK(convert_i64<str>(number_in<i64>(value)) == expected);
         } else if (op == "f64_str") {
-            CHECK(convert_f64<str>(std::bit_cast<f64>(read_number<std::uint64_t>(value, 16))) == expected);
+            CHECK(convert_f64<str>(std::bit_cast<f64>(number_in<std::uint64_t>(value, 16))) == expected);
         } else if (op == "bool_str") {
             CHECK(convert_bool<str>(value == "true") == expected);
         } else if (op == "encode") {
@@ -146,9 +136,9 @@ void check_shared_case(const std::vector<std::string>& row) {
             };
             if (op == "int_in_bytes") {
                 check(fn_int_in_bytes(read_bytes(), order, signed_value),
-                      [](const auto& word) { return read_number<i64>(word); });
+                      [](const auto& word) { return number_in<i64>(word); });
             } else {
-                check(fn_bytes_of_int(read_number<i64>(value), read_number<i64>(row.at(2)), order, signed_value),
+                check(fn_bytes_of_int(number_in<i64>(value), number_in<i64>(row.at(2)), order, signed_value),
                       [](const auto& word) { return bytes{decode_hex(word)}; });
             }
         } else {

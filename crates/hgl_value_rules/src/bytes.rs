@@ -1,8 +1,7 @@
 //! Operations on byte sequences, shared by the analyser and Rust target.
 
-use std::cmp::Ordering;
-
 use crate::Fault;
+use crate::compare::CmpResult;
 
 /// The order of the octets of an integer (OPS-8).
 #[derive(Debug, Clone, Copy)]
@@ -43,8 +42,8 @@ pub fn concat(left: &[u8], right: &[u8]) -> Vec<u8> {
 
 /// Orders by unsigned octets (TYPE-1, OPS-2, OPS-3).
 /// Core's default equality is the equal outcome (OPS-12).
-pub fn compare(left: &[u8], right: &[u8]) -> Ordering {
-    left.cmp(right)
+pub fn compare(left: &[u8], right: &[u8]) -> CmpResult {
+    CmpResult::from_order(Some(left.cmp(right)))
 }
 
 /// Gives the UTF-8 octets of text (OPS-6).
@@ -98,10 +97,8 @@ pub fn int_in_bytes(
         }
     };
     if !signed && value < 0 {
-        // Interpreting the same bits as u64 gives the offending number.
-        return Err(IntegerConversionError(format!(
-            "the unsigned number {} is outside `i64`",
-            value.cast_unsigned()
+        return Err(IntegerConversionError(String::from(
+            "the number in these 8 octets is outside `i64`",
         )));
     }
     Ok(value)

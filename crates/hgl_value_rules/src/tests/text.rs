@@ -1,9 +1,8 @@
 //! The texts by the table of cases that the C++ library's tests read too, and
 //! by examples of what the table leaves out.
 
-use std::cmp::Ordering;
-
 use crate::bytes::{self, ByteOrder, IntegerConversionError};
+use crate::compare::CmpResult;
 use crate::format::{Align, Kind, Of, Sign, Spec, format_bool, format_f64, format_i64, format_str};
 use crate::output::put;
 use crate::pattern::{
@@ -51,14 +50,15 @@ fn mode(word: &str) -> (ByteOrder, bool) {
 }
 
 /// The ordering and equality outcome a row expects (OPS-2, OPS-3, OPS-12).
-fn check_order(order: Ordering, equal: bool, expected: &str) {
+fn check_order(order: CmpResult, equal: bool, expected: &str) {
     let named = match order {
-        Ordering::Less => "less",
-        Ordering::Equal => "equivalent",
-        Ordering::Greater => "greater",
+        CmpResult::Less => "less",
+        CmpResult::Equivalent => "equivalent",
+        CmpResult::Greater => "greater",
+        CmpResult::Unordered => "unordered",
     };
     assert_eq!(named, expected);
-    assert_eq!(equal, order.is_eq());
+    assert_eq!(equal, order == CmpResult::Equivalent);
 }
 
 /// A conversion's exact value or its ordinary error code (OPS-7, OPS-8).
@@ -171,11 +171,7 @@ fn the_shared_byte_and_text_operands_hold() {
 #[test]
 fn invalid_integer_conversions_name_the_cause() {
     let big = ByteOrder::Big;
-    for (data, reason) in [
-        (&[][..], "bytes hold 0"),
-        (&[0; 9], "bytes hold 9"),
-        (&[0xff; 8], "18446744073709551615 is outside"),
-    ] {
+    for (data, reason) in [(&[][..], "bytes hold 0"), (&[0; 9], "bytes hold 9")] {
         let error = bytes::int_in_bytes(data, big, false).unwrap_err();
         assert!(error.message().contains(reason), "{error:?}");
     }
@@ -187,6 +183,24 @@ fn invalid_integer_conversions_name_the_cause() {
     ] {
         let error = bytes::bytes_of_int(value, size, big, signed).unwrap_err();
         assert!(error.message().contains(reason), "{error:?}");
+    }
+}
+
+/// OPS-7, OPS-8: pinned core's number_bytes cases require this exact message
+/// for an unsigned octet sequence whose value exceeds i64.
+#[test]
+fn unsigned_integer_overflow_has_cores_message() {
+    for (data, order) in [
+        (i64::MIN.to_be_bytes(), ByteOrder::Big),
+        (i64::MIN.to_le_bytes(), ByteOrder::Little),
+        ([0xff; 8], ByteOrder::Big),
+    ] {
+        let error = bytes::int_in_bytes(&data, order, false).unwrap_err();
+        assert_eq!(error.code(), "convert.invalid");
+        assert_eq!(
+            error.message(),
+            "the number in these 8 octets is outside `i64`"
+        );
     }
 }
 

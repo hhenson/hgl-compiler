@@ -4,9 +4,10 @@
 //! The formatting helpers append to a `String`, so a text made of parts,
 //! as `format` makes one, uses a single buffer.
 
-use std::{cmp::Ordering, fmt::Write};
+use std::fmt::Write;
 
 use crate::Fault;
+use crate::compare::CmpResult;
 use crate::temporal::{CivilDateTime, DAY, Date, DateTime, Duration, HOUR, MINUTE, SECOND, Time};
 
 /// Counts Unicode code points (COLL-1, FMT-4).
@@ -34,8 +35,8 @@ pub fn repeat(value: &str, count: i64) -> Result<String, Fault> {
 
 /// Orders text by code point (OPS-2, OPS-3). UTF-8 preserves this order.
 /// Core's default equality is the equal outcome (OPS-12).
-pub fn compare(left: &str, right: &str) -> Ordering {
-    left.cmp(right)
+pub fn compare(left: &str, right: &str) -> CmpResult {
+    CmpResult::from_order(Some(left.cmp(right)))
 }
 
 /// Gives the decimal text of an integer (OPS-6).

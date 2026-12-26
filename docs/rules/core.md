@@ -226,6 +226,11 @@ hgraph: done
 - Writes the selected arithmetic, text, instant, duration and tenor operations through
   core candidates for supported value and temporal forms.
 
+hgl-rust: partial
+
+- The shared text and byte cases check concatenation and text repetition, including
+  the negative-count failure. Text and byte storage and emission still wait.
+
 ## OPS-2
 
 analyser: partial
@@ -260,6 +265,12 @@ hgraph: partial
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
+hgl-rust: partial
+
+- The shared cases check Unicode code-point order for text, unsigned octet order
+  for bytes, and the equivalent outcome for equal values. The emitter still needs
+  text, byte and enum types and the shared generic `compare_` candidate.
+
 ## OPS-3
 
 analyser: done
@@ -269,7 +280,8 @@ analyser: done
 hgl-rust: partial
 
 - The shared numeric and Boolean cases verify the four outcome values and their
-  numbers. The emitter still needs the HGL enum representation.
+  numbers. The text and byte cases verify the three ordered outcomes through the
+  same Rust type. The emitter still needs the HGL enum representation.
 
 ## OPS-4
 
@@ -316,8 +328,9 @@ hgraph: done
 hgl-rust: partial
 
 - Writes the five infallible lifted conversions between `i64`, `f64` and
-  `bool`. The numeric conversion table also tests the string and rounded
-  conversions, whose operand or result types the transpiler still declines.
+  `bool`. Shared cases also test scalar text, UTF-8 conversions, round-tripping
+  integers and octets, and rounded conversions. The emitter still needs text,
+  byte, enum, nullable and result types for these other conversions.
 
 ## OPS-7
 
@@ -336,9 +349,10 @@ hgl-rust: partial
 
 - The value rules round `f64` to `i64`, apply the NaN sentinel, and report
   `convert.invalid` for unrepresentable numbers or invalid numeric and Boolean
-  text. The shared conversion cases exercise these failures. Emission still
-  needs rounding, nullable, string and result types. Byte and enum
-  conversions remain outside this implementation.
+  text. Shared cases also check `convert.invalid` for malformed UTF-8 and
+  invalid integer and byte conversions. Tests check the unsigned overflow
+  message against pinned core. Emission still needs rounding, nullable, text,
+  byte, enum and result types.
 
 ## OPS-8
 
@@ -353,9 +367,10 @@ hgraph: done
 
 hgl-rust: partial
 
-- The numeric table distinguishes `.error` bodies that carry a conversion
-  failure as result data from `.fail` bodies that raise it. Rounding, nullable
-  NaN sentinels, strings and tagged result types still need emission support.
+- The numeric and UTF-8 bodies distinguish `.error` result data from escaping
+  `.fail` failures. The byte helpers honor size, byte order and signedness.
+  Emission still needs rounding, nullable NaN sentinels, text, byte and result
+  types, and the enum and configuration inputs for integer and byte conversions.
 
 ## OPS-9
 
@@ -397,6 +412,11 @@ hgraph: partial
 - Emits core's compiled default candidates for the six Boolean comparisons, which read the outcome through the runtime's native `fn_cmp_outcome_number` (the member's declared number, 0–3), and nothing assumes core's removed native `lt_`, `le_`, `gt_`, `ge_` or `ne_`. The C++ goldens call `::hgl::core::…::lt_…::of_i64` instead of the removed natives, and a module that compares includes core's header.
 - Left: the comparison-default conformance runs and the scalar-node benchmark (#1050).
 
+hgl-rust: partial
+
+- Shared text and byte cases check that equality agrees with the
+  `equivalent` comparison outcome. Emission of core's HGL defaults still waits.
+
 ## OPS-13
 
 analyser: done
@@ -429,6 +449,11 @@ hgraph: planned
 hgraph: done
 
 - `contiguous` is the runtime library's `fn_contiguous` (`text.h`): one block is given back as it is, and more are copied once (#2824).
+
+hgl-rust: partial
+
+- The value helper returns an already contiguous `Vec<u8>` with its existing
+  allocation, as checked by the shared cases. Byte storage and emission still wait.
 
 ## LIST-1
 
@@ -1687,6 +1712,11 @@ hgraph: partial
 hgraph: done
 
 - `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
+
+hgl-rust: partial
+
+- The shared cases check `len` of text in Unicode code points and bytes in
+  octets. Emission for these types and collection length still waits.
 
 ## COLL-2
 

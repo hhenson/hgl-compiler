@@ -1,6 +1,8 @@
 // The text of an `i64`, an `f64`, a `bool`, a `str`, a date, a time and a
 // duration, with a specifier and with none (core's FMT-4, FMT-5 and OPS-6), by a
 // table shared with Rust.
+#include "case_numbers.h"
+
 #include <hglrt/conversions.h>
 #include <hglrt/formatting.h>
 #include <hglrt/value_text.h>
@@ -10,7 +12,6 @@
 #include <fmt/format.h>
 
 #include <bit>
-#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +20,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <vector>
 
 namespace {
@@ -27,24 +27,13 @@ namespace {
 using hglrt::f64;
 using hglrt::i64;
 using hglrt::str;
+using hglrt_test::number_in;
 
 /// The cases shared with the Rust crate `hgl_value_rules`, as strings of whole
 /// lines. The file says what a row is.
 constexpr const char* shared_cases[] = {
 #include "text_cases.inc"
 };
-
-/// The number that is the whole of `text`, in `base`.
-template <class Number>
-Number number_in(std::string_view text, int base) {
-    Number value{};
-    const char* const end = text.data() + text.size();
-    const auto [stopped, problem] = std::from_chars(text.data(), end, value, base);
-    if (problem != std::errc{} || stopped != end) {
-        throw std::invalid_argument("no number: " + std::string{text});
-    }
-    return value;
-}
 
 /// The digits `rest` begins with, as a number, taken off it.
 std::optional<std::size_t> take_number(std::string_view& rest) {

@@ -2,7 +2,7 @@
 
 use super::{Native, Policy::Invalid};
 
-/// The declarations with Rust bodies. Text and byte storage, ByteOrder, and
+/// The declarations with Rust bodies. Text and byte storage, enum and
 /// result emission are needed before the transpiler can use these bodies.
 #[rustfmt::skip]
 pub(super) const WRITTEN: &[Native] = &[
@@ -13,6 +13,8 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("add_", &["str", "str"], "str", "hgl_value_rules::text::concat(&lhs, &rhs)"),
     Native::new("add_", &["bytes", "bytes"], "bytes", "hgl_value_rules::bytes::concat(&lhs, &rhs)"),
     Native::new("mul_", &["str", "i64"], "str", "hgl_value_rules::text::repeat(&lhs, rhs)").raises(),
+    // OPS-2, OPS-3, OPS-12: core derives equality from the comparison outcome.
+    Native::new("compare_", &["bytes", "bytes"], "CmpResult", "hgl_value_rules::bytes::compare(&lhs, &rhs)"),
     // OPS-6: scalar text and UTF-8.
     Native::new("convert", &["i64"], "str", "hgl_value_rules::text::str_of_i64(value)"),
     Native::new("convert", &["f64"], "str", "hgl_value_rules::text::str_of_f64(value)"),
@@ -32,11 +34,7 @@ pub(super) const WRITTEN: &[Native] = &[
         "hgl_value_rules::bytes::bytes_of_int(value, size, order, signed)"),
 ];
 
-/// OPS-2, OPS-3, OPS-12: the value comparator is ready. The native row
-/// needs the shared CmpResult representation. Text uses the shared generic
-/// compare_ declaration in the numbers inventory. Equality is defined in HGL.
+/// All declarations owned by this family have Rust bodies. Text uses the
+/// shared generic `compare_` declaration in the numbers inventory.
 #[cfg(test)]
-pub(super) const DEFERRED: &[super::Deferred] = &[(
-    "native impl const fn compare_(lhs: bytes, rhs: bytes) -> CmpResult",
-    "Shared CmpResult representation (#3278)",
-)];
+pub(super) const DEFERRED: &[super::Deferred] = &[];
