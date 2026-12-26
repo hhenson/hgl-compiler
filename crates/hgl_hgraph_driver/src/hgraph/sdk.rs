@@ -2245,6 +2245,60 @@ mod tests {
     }
 
     #[test]
+    fn debug_fragments_follow_the_hosts_cmake_glob_case_rules() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let fmt = bundle
+            .path()
+            .join("libexec/hgraph-debug/hgraph-deps/lib/cmake/fmt");
+        let original = fmt.join("fmt-targets-debug.cmake");
+        let contents = fs::read(&original).unwrap();
+        fs::remove_file(original).unwrap();
+        for spelling in ["FMT-targets-debug.cmake", "fmt-targets-debug.CMAKE"] {
+            let fragment = fmt.join(spelling);
+            fs::write(&fragment, &contents).unwrap();
+            if cfg!(any(target_os = "macos", windows)) {
+                check_debug_choice(bundle.path(), Ok(""));
+            } else {
+                check_debug_choice(
+                    bundle.path(),
+                    Err("package `fmt` in `hgraph-deps/lib/cmake/fmt` that imports no library"),
+                );
+            }
+            fs::remove_file(fragment).unwrap();
+        }
+    }
+
+    #[test]
+    fn simdjson_checks_the_static_archive_only_when_the_export_is_included() {
+        let bundle = release(Some(HGRAPH_TAG));
+        let lib = bundle.path().join("libexec/hgraph-debug/hgraph-deps/lib");
+        let package = lib.join("cmake/simdjson");
+        fs::write(
+            package.join("simdjson_staticTargets-debug.cmake"),
+            "list(APPEND _cmake_import_check_files_for_simdjson::simdjson_static \
+             \"${_IMPORT_PREFIX}/lib/libsimdjson_static.a\" )\n",
+        )
+        .unwrap();
+        // An orphan fragment is never included by simdjson-config.cmake.
+        check_debug_choice(bundle.path(), Ok(""));
+        fs::write(package.join("simdjson_staticTargets.cmake"), "").unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Err(
+                "lacks `hgraph-deps/lib/libsimdjson_static.a`, which its CMake package `simdjson` imports",
+            ),
+        );
+
+        let mut archive = b"!<arch>\n".to_vec();
+        archive.extend([b' '; 60]);
+        fs::write(lib.join("libsimdjson_static.a"), archive).unwrap();
+        check_debug_choice(
+            bundle.path(),
+            Ok("`hgraph-deps/lib/libsimdjson_static.a` is of a form this check does not read"),
+        );
+    }
+
+    #[test]
     fn debug_fragments_need_their_export_entry_file() {
         let bundle = release(Some(HGRAPH_TAG));
         let debug = bundle.path().join("libexec/hgraph-debug");

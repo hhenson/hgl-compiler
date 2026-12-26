@@ -344,7 +344,7 @@ fn package(
     if !package.join(format!("{export}.cmake")).is_file() {
         return Err(format!("holds no CMake export `{relative}/{export}.cmake`"));
     }
-    let imported = imported(&package, directory, prefix, export);
+    let mut imported = export_imports(&package, directory, prefix, export);
     if imported.is_empty() {
         return Err(format!(
             "holds a CMake package `{name}` in `{relative}` that imports no library"
@@ -372,6 +372,16 @@ fn package(
             "holds a CMake package `hgraph` in `{relative}` that imports no `{missing}`"
         ));
     }
+    // The pinned simdjson-config.cmake also includes this export when
+    // installed. Its fragments alone do not activate it (#3454).
+    if name == "simdjson" && package.join("simdjson_staticTargets.cmake").is_file() {
+        imported.extend(export_imports(
+            &package,
+            directory,
+            prefix,
+            "simdjson_staticTargets",
+        ));
+    }
     for Imported { shown, path, .. } in &imported {
         if !path.is_file() {
             return Err(format!(
@@ -390,10 +400,22 @@ fn package(
     Ok(imported)
 }
 
+/// CMake's `file(GLOB)` folds both the pattern and the name on macOS
+/// and Windows, even on case-sensitive volumes. Export names are ASCII.
+fn matches_fragment(name: &str, prefix: &str, ignore_case: bool) -> bool {
+    let matches = |name: &str, prefix: &str| name.starts_with(prefix) && name.ends_with(".cmake");
+    if ignore_case {
+        matches(&name.to_ascii_lowercase(), &prefix.to_ascii_lowercase())
+    } else {
+        matches(name, prefix)
+    }
+}
+
 /// The installed `<export>.cmake` loads only `<export>-*.cmake`. An
 /// unrelated backup cannot supply an import or invalidate one (#3454).
-fn imported(package: &Path, directory: &Path, prefix: &str, export: &str) -> Vec<Imported> {
+fn export_imports(package: &Path, directory: &Path, prefix: &str, export: &str) -> Vec<Imported> {
     let fragment = format!("{export}-");
+    let ignore_case = cfg!(any(target_os = "macos", windows));
     let mut files: Vec<PathBuf> = fs::read_dir(package)
         .into_iter()
         .flatten()
@@ -401,8 +423,7 @@ fn imported(package: &Path, directory: &Path, prefix: &str, export: &str) -> Vec
         .map(|entry| entry.path())
         .filter(|path| {
             path.file_name().is_some_and(|name| {
-                let name = name.to_string_lossy();
-                name.starts_with(&fragment) && name.ends_with(".cmake")
+                matches_fragment(&name.to_string_lossy(), &fragment, ignore_case)
             })
         })
         .collect();
@@ -562,6 +583,22 @@ mod tests {
     use std::fs;
 
     use super::{Found, Names, Read, check_libraries, read};
+
+    #[test]
+    fn cmake_glob_case_applies_to_both_ends_of_the_fragment_name() {
+        for (name, sensitive, insensitive) in [
+            ("simdjsonTargets-debug.cmake", true, true),
+            ("SIMDJSONtargets-debug.cmake", false, true),
+            ("simdjsonTargets-debug.CMAKE", false, true),
+            ("simdjsonTargets.cmake", false, false),
+            ("simdjsonTargets-debug.cmake.bak", false, false),
+        ] {
+            let matches =
+                |ignore_case| super::matches_fragment(name, "simdjsonTargets-", ignore_case);
+            assert_eq!(matches(false), sensitive, "{name}");
+            assert_eq!(matches(true), insensitive, "{name}");
+        }
+    }
 
     fn needs_problem(shown: &str, names: Names, found: Found) -> Option<String> {
         check_libraries([(shown.to_string(), Read::Whole(names))], found).err()
