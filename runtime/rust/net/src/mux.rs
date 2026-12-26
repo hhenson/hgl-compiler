@@ -33,8 +33,9 @@
 //! all current writes with [Mux::writer_idle]. Neither releases receipt charges.
 //!
 //! Control gets first choice and reserved bytes, even when data is full.
-//! Only records already handed to the writer are irrevocable. Limit consecutive
-//! controls while data is ready so even continuous control allows progress.
+//! Only records already handed to the writer are irrevocable. While ordinary
+//! data waits, urgent turns do not restart the control burst. This keeps the
+//! same control bound even when urgent traffic breaks up a run of controls.
 //!
 //! # Wait through the last byte (#3530.3)
 //!
@@ -138,7 +139,8 @@ pub struct Settings {
     pub queue_bytes: usize,
     /// Part of the queue data may never use.
     pub control_bytes: usize,
-    /// Maximum consecutive controls while data competes.
+    /// Maximum controls before a waiting ordinary turn, or before an
+    /// urgent turn when only urgent data competes.
     pub control_burst: usize,
     /// Zero for local drain. For cumulative receipts divide control_bytes
     /// among this many slots, reserving two for progress (8 for 4 KiB).
@@ -727,7 +729,9 @@ impl Mux {
             } else {
                 self.ready.pop_front();
             }
-            self.streak = 0;
+            if urgent.is_none() || self.ready.is_empty() {
+                self.streak = 0;
+            }
             if written == 0 {
                 continue;
             }

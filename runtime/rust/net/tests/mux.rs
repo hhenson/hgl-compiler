@@ -544,6 +544,77 @@ fn continuous_control_still_allows_a_data_turn() {
     }
 }
 
+// #3530.3, review 14336. A fresh burst after every urgent turn would
+// let four OPENs per period keep an ordinary sender waiting forever.
+#[test]
+fn urgent_turns_preserve_the_ordinary_control_quota() {
+    let s = Settings {
+        queue_bytes: 96,
+        control_bytes: HEADER,
+        control_burst: 8,
+        ..small()
+    };
+    let (mut a, mut b) = pair(s);
+    let ordinary = connect(&mut a, &mut b);
+    let urgent = connect(&mut a, &mut b);
+    let ms = Duration::from_millis;
+    let period = ms(146);
+    let slots = UrgentSlots {
+        drain: ms(s.queue_bytes as u64),
+        ..UrgentSlots::default()
+    };
+    let urgent_bound = slots.admit(&mut a, 1, period, 1).unwrap();
+    for _ in 0..20 {
+        a.open(NOW).unwrap();
+    }
+    a.ready(NOW, ordinary).unwrap();
+    let mut out = [0; HEADER + 8];
+    for _ in 0..2 {
+        assert_eq!(a.poll(NOW, &mut out, |_, _| panic!()), Ok(Some(HEADER)));
+    }
+    let mut opens = 2;
+    let mut sent = 0;
+    let mut last = None;
+    // Drain one byte per ms. The last byte of each submitted record
+    // leaves after exactly the prefix now charged to the writer.
+    let total = 20 * HEADER + 6 * (HEADER + 1);
+    for t in 0..=total {
+        let now = Time(ms(t as u64));
+        if t > 0 {
+            a.drained(now, 1).unwrap();
+        }
+        if sent < 5 && now.0 == period * sent {
+            a.ready_urgent(now, urgent).unwrap();
+        }
+        while let Some(n) = a
+            .poll(now, &mut out, |_, buf| {
+                buf[0] = 1;
+                Fill {
+                    written: 1,
+                    more: false,
+                }
+            })
+            .unwrap()
+        {
+            let end = now.0 + ms(a.queued() as u64);
+            match record_channel(&out[..n]).unwrap() {
+                id if id == urgent => {
+                    assert!(end - period * sent <= urgent_bound);
+                    sent += 1;
+                }
+                id if id == ordinary => last = Some((end, opens)),
+                _ => opens += 1,
+            }
+        }
+    }
+    assert_eq!((opens, sent, a.queued()), (20, 5, 0));
+    let (end, ahead) = last.unwrap();
+    let bound = s.queue_bytes + s.control_burst * (HEADER + 12) + 6 * (HEADER + 1);
+    eprintln!("ordinary last={end:?} bound={bound} ms, {ahead} OPENs ahead");
+    assert!(end <= ms(bound as u64));
+    assert_eq!(ahead, s.control_burst);
+}
+
 // #3530.1–2. Valid serials cannot bypass the limits.
 #[test]
 fn peer_limits_and_malformed_records_are_atomic() {
