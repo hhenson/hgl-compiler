@@ -92,7 +92,7 @@ impl Lock {
             match key.as_str() {
                 "project" => read_project(&mut reader, value, &mut lock)?,
                 "library" => lock.libraries = read_libraries(&mut reader, value)?,
-                _ => reader.unknown(key.clone()),
+                _ => reader.unknown(toml_key(key).into_owned()),
             }
         }
         Ok((lock, reader.warnings))
@@ -229,7 +229,7 @@ fn read_project(reader: &mut Reader, value: &Value, lock: &mut Lock) -> Result<(
         return Err(reader.refuse("project", "must be a table"));
     };
     for (name, value) in table {
-        let full = format!("project.{name}");
+        let full = format!("project.{}", toml_key(name));
         match name.as_str() {
             "dependencies" => lock.dependencies = entries(reader, &full, value)?,
             "test-dependencies" => lock.test_dependencies = entries(reader, &full, value)?,
@@ -267,7 +267,7 @@ fn read_library(reader: &mut Reader, at: &str, value: &Value) -> Result<Library,
     let mut test = false;
     let mut dependencies = None;
     for (name, value) in table {
-        let full = format!("{at}.{name}");
+        let full = format!("{at}.{}", toml_key(name));
         match (name.as_str(), value) {
             ("name" | "release" | "rev" | "git" | "commit" | "path", Value::String(s)) => {
                 text.insert(name, s);

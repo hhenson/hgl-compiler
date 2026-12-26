@@ -190,6 +190,39 @@ fn an_unknown_key_of_a_lock_is_a_warning() {
     assert_eq!(keys, ["future", "library[0].note"]);
 }
 
+#[test]
+fn lock_warnings_distinguish_literal_keys_from_nested_fields() {
+    // LIB-6: the root key spells the entire path of the unknown entry field.
+    let (lock, warnings) = Lock::parse(
+        Path::new("/p/hgl.lock"),
+        r#"
+'project.dependencies.a."x.y"' = 1
+[project]
+"x.y" = 2
+[project.dependencies]
+a = { path = "a", "x.y" = 3 }
+[[library]]
+name = "a"
+path = "a"
+"x.y" = 4
+"#,
+    )
+    .expect("reads");
+    let keys: Vec<_> = warnings.iter().map(|w| w.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            r#"library[0]."x.y""#,
+            r#"project.dependencies.a."x.y""#,
+            r#"project."x.y""#,
+            r#""project.dependencies.a.\"x.y\"""#,
+        ]
+    );
+    // Ignoring the four keys leaves the same project entry and locked path.
+    let project = manifest("[dependencies]\na = { path = 'a' }\n");
+    assert_eq!(lock, lock_of(&project));
+}
+
 fn project_text() -> &'static str {
     "[dependencies]\nstd = \"2026.12.1\"\npricing = { git = \"https://e.org/p\", release = \"2026.11.2\" }\n[test-dependencies]\nt = { path = \"../t\" }\n"
 }
