@@ -227,13 +227,17 @@ TEST_CASE("sibling failures keep their own origins across restart (ERR-4, ERR-8)
         const auto input = replayed(wiring, Dense<i64>{0, 0});
         const auto left = hglrt::capture<CapturedCheck>(wiring, input);
         const auto right = hglrt::capture<CapturedCheck>(wiring, input);
+        const auto* left_host = hglrt::detail::capture_host(left.node());
+        const auto* right_host = hglrt::detail::capture_host(right.node());
+        CHECK(left_host != right_host);
         // Both hosts must finish before either public result is read.
-        wiring.add_rank_dependency(left.node(), hglrt::detail::capture_host(right.node()));
-        wiring.add_rank_dependency(right.node(), hglrt::detail::capture_host(left.node()));
+        wiring.add_rank_dependency(left.node(), right_host);
+        wiring.add_rank_dependency(right.node(), left_host);
         hgraph::wire<KeepPair>(wiring, left, right);
     });
     REQUIRE(errors.size() == 4);
     for (const auto& failure : errors) {
+        CHECK(failure.code == "numeric.division_by_zero");
         REQUIRE(failure.context.has_value());
     }
     CHECK(errors[0].context->node != errors[1].context->node);

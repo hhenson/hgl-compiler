@@ -204,24 +204,16 @@ struct CaptureResult {
     }
 };
 
-// ERR-8: both Live hosts feed the same result. Find its selector by
-// the host output, including for a capture with no connection arguments.
+// ERR-8: both the fixed host and the switch take their own selector
+// first. Check its type before accessing the private lifetime cache.
 hgraph::NodeView selector_of(const hgraph::GraphView& live, hgraph::DateTime now) {
     const auto host = live.as_nested().parent_node();
-    const auto graph = host.graph();
-    for (std::size_t i = host.node_index() + 1; i < graph.node_count(); ++i) {
-        const auto result = graph.node_at(i);
-        const auto* schema = result.schema();
-        if (schema && schema->display_name && std::string_view{schema->display_name} == result_name) {
-            const auto inputs = result.input(now);
-            const auto output = host.output(now).output();
-            if (inputs.indexed_child_at(0).bound_output().output() == output ||
-                inputs.indexed_child_at(2).bound_output().output() == output) {
-                return inputs.indexed_child_at(1).bound_output().owner_node();
-            }
-        }
+    auto selector = host.input(now).indexed_child_at(0).bound_output().owner_node();
+    if (!selector.valid() || !selector.schema() || !selector.schema()->display_name ||
+        std::string_view{selector.schema()->display_name} != selector_name) {
+        throw std::logic_error("capture host has no lifetime selector");
     }
-    throw std::logic_error("capture host has no lifetime selector");
+    return selector;
 }
 
 } // namespace

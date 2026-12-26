@@ -235,6 +235,18 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     };
 
     using Result = typename hgraph::StaticGraphSignature<Live>::output_type;
+    // ERR-8.6: identical calls still own separate lifetimes. Give nested_
+    // the same unique selector input as switch_ so it cannot intern two
+    // initial hosts together. The selector is not an argument of the call.
+    struct Initial {
+        static constexpr auto name = Live::name;
+
+        static Result compose(hgraph::Wiring& wiring, hgraph::Port<CaptureKey>,
+                              typename CaptureArgument<P>::Type... parameters) {
+            return Live::compose(wiring, std::forward<typename CaptureArgument<P>::Type>(parameters)...);
+        }
+    };
+
     struct Ended {
         static Result compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type...) {
             return never<typename Result::schema>(wiring);
@@ -277,7 +289,7 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
     // when a stop or an upstream failure prevents any selector evaluation.
     auto ticks = Branches::ticks(wiring, restart, args...);
     const auto inputs = Branches::inputs(wiring, args...);
-    auto [live, initial] = std::apply([&](const auto&... ports) {
+    auto [live, initial, key] = std::apply([&](const auto&... ports) {
         detail::CaptureWiring scope;
         auto child = compile_shaped_child<typename Branches::Live>(wiring, ports...);
         if (restart) {
@@ -288,11 +300,10 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
         // TIME-2, ERR-8: EndCapture runs inside the fixed host. Find
         // hgraph::nested_ by argument-dependent lookup at instantiation.
         // Only units wiring captures include <hgraph/types/subgraph_wiring.h>.
-        auto first = nested_<typename Branches::Live>(wiring, ports...);
-        return std::pair{std::move(child), first.erased()};
+        const auto selector = detail::capture_key(wiring, ticks);
+        auto first = nested_<typename Branches::Initial>(wiring, selector, ports...);
+        return std::tuple{std::move(child), first.erased(), selector};
     }, inputs);
-    const auto key = detail::capture_key(wiring, ticks);
-    wiring.add_rank_dependency(initial.peered_node(), key.node());
     auto ended = std::apply([&](const auto&... ports) {
         return compile_shaped_child<typename Branches::Ended>(wiring, ports...);
     }, inputs);
