@@ -7,7 +7,7 @@ use super::{
     pack_view, solving::resolved_argument, strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
-use crate::declared::{same_type, substitute_within};
+use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
@@ -18,6 +18,43 @@ use hgl_diagnostics::Location;
 use std::borrow::Cow;
 
 impl Typer<'_> {
+    /// TYPE-9, TYPE-14, GEN-7d: a generic input whose admitted shapes are
+    /// all non-ordinary has an omission marker, including during checking
+    /// of the generic body.
+    pub(in crate::values) fn omission_removed<'t>(&self, ty: &'t Type) -> &'t Type {
+        let ty = ty.omission_removed();
+        let Type::Nullable(payload) = ty else {
+            return ty;
+        };
+        if !payload.any_part(
+            &|part| matches!(part, Type::Atomic(inner) if names_parameter(inner)),
+            &|_| false,
+        ) {
+            return ty;
+        }
+        let domains = self.finite_domains();
+        let memberships: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(at, _)| mentions(payload, &[*at]))
+            .collect();
+        if memberships.is_empty() {
+            return ty;
+        }
+        let trials = self.admitted_trials(&domains, &memberships);
+        if (1..=crate::INSTANCES).contains(&trials.len())
+            && trials.iter().all(|trial| {
+                let map: Vec<_> = trial.iter().map(|(at, argument)| (*at, argument)).collect();
+                let projected = substitute_within(ty, &map);
+                projected.omission_removed() != &projected
+            })
+        {
+            payload
+        } else {
+            ty
+        }
+    }
+
     /// The finite choices that hold throughout this declaration's requirements.
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
         let mut domains = FiniteDomains::default();

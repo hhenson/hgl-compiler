@@ -292,7 +292,8 @@ fn a_struct_with_an_optional_field_is_read_whole_under_all_valid() {
 
 /// TYPE-9, TYPE-14, GEN-7: an unresolved atomic that can become a scalar
 /// does not remove the enclosing list's nullable type. A list of concrete
-/// atomic structs uses the suffix for omission instead.
+/// atomic structs and an atomic known by membership to hold a struct use
+/// the suffix for omission (GEN-7d).
 #[test]
 fn an_atomic_element_only_marks_omission_when_it_stays_atomic() {
     let checked = common::module(concat!(
@@ -313,10 +314,21 @@ fn an_atomic_element_only_marks_omission_when_it_stays_atomic() {
         "        return true\n",
         "    }\n",
         "}\n",
+        "struct Trade { size: i64 }\n",
+        "fn leave_struct<T>(x: atomic<T>?) -> bool requires T in {Quote, Trade} {\n",
+        "    when valid(x) {\n",
+        "        var held = x\n",
+        "        held = null\n",
+        "        return true\n",
+        "    }\n",
+        "}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:15:16 type/type.mismatch TYPE-14"],
+        [
+            "m.hgl:15:16 type/type.mismatch TYPE-14",
+            "m.hgl:23:16 type/type.mismatch TYPE-14",
+        ],
         "{}",
         checked.report
     );

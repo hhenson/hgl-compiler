@@ -771,7 +771,8 @@ fn an_atomic_connection_is_a_key_of_a_dictionary_in_a_graph() {
 }
 
 /// GEN-21a, GEN-7: the same key where a graph's instance settles the
-/// dictionary's type, the key's, or both.
+/// dictionary's type, the key's, or both. An optional atomic key stays
+/// atomic under a membership of structs (TYPE-9, TYPE-14, GEN-7d).
 #[test]
 fn an_atomic_connection_is_a_key_in_a_generic_graphs_instance() {
     let checked = module(concat!(
@@ -785,12 +786,17 @@ fn an_atomic_connection_is_a_key_in_a_generic_graphs_instance() {
         "fn use_dictionary(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => of_dictionary(d, k)\n",
         "fn use_packed(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => packed(d, k)\n",
         "fn use_callback(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => each(fn(p) => d[p], k)\n",
+        "struct Quote { bid: i64 }\n",
+        "struct Trade { size: i64 }\n",
+        "fn optional<K>(d: dict<K, i64>, k: atomic<K>?) -> i64 requires K in {Quote, Trade} => d[k]\n",
+        "fn use_quote(d: dict<Quote, i64>, k: atomic<Quote>) -> i64 => optional(d, k)\n",
+        "fn use_trade(d: dict<Trade, i64>, k: atomic<Trade>) -> i64 => optional(d, k)\n",
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
 /// EXPR-7: an atomic of another type is no key, and no list or tuple takes
-/// one as its index.
+/// one as its index. Omission (TYPE-14) gives no additional key type.
 #[test]
 fn an_atomic_of_another_type_is_no_index() {
     let checked = module(concat!(
@@ -800,6 +806,9 @@ fn an_atomic_of_another_type_is_no_index() {
         "fn at(xs: list<i64>, k: atomic<Pair>) -> i64 => xs[k]\n",
         "fn of_dictionary<D>(d: D, k: atomic<Other>) -> i64 => d[k]\n",
         "fn use_dictionary(d: dict<Pair, i64>, k: atomic<Other>) -> i64 => of_dictionary(d, k)\n",
+        "struct Quote { bid: i64 }\n",
+        "struct Trade { size: i64 }\n",
+        "fn wrong<K>(d: dict<Quote, i64>, k: atomic<K>?) -> i64 requires K in {Quote, Trade} => d[k]\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -807,6 +816,7 @@ fn an_atomic_of_another_type_is_no_index() {
             "m.hgl:5:60 type/type.mismatch EXPR-5",
             "m.hgl:6:52 type/type.mismatch EXPR-5",
             "m.hgl:8:67 type/type.mismatch EXPR-5",
+            "m.hgl:11:90 type/type.mismatch EXPR-5",
         ],
         "{}",
         checked.report
