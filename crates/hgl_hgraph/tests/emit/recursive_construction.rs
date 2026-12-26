@@ -179,25 +179,45 @@ fn non_recursive_structs_emit_no_recursive_wrapper() {
     assert!(!cpp.contains("::hglrt::recursive<"), "{cpp}");
 }
 
-/// TYPE-6, TYPE-3, TYPE-4 (#3172): a zero-field abstract parent whose
-/// inheriting struct holds an optional parent is self-holding under TYPE-6, so
-/// the parent nullable is `::hglrt::recursive<Base>` and one-field construction
-/// wraps the argument explicitly instead of invoking `Wrap`'s copy/move
-/// constructor.
+/// TYPE-3, TYPE-4, TYPE-6, TYPE-8 (#3172): a zero-field abstract parent whose
+/// inheriting struct holds an optional parent keeps `::std::optional<Base>`
+/// (preserving `delta_of<Base>`, `any?` boxing, generic `Slot<Wrap>`, and
+/// `atomic<Base>?` field/result representation alignment), while one-field
+/// construction wraps self-typed arguments explicitly in
+/// `::std::optional<Base>{...}` so C++ `[dcl.init.list]/3.2` does not hijack
+/// to `Wrap`'s copy/move constructor.
 #[test]
-fn zero_field_abstract_parent_is_recursive_and_wraps_one_field_construction() {
+fn zero_field_abstract_parent_keeps_optional_and_wraps_one_field_construction() {
     let emitted = emit(&[(
         "m.hgl",
         concat!(
             "module m\n",
             "abstract struct Base {}\n",
             "struct Wrap: Base { inner: Base? = null }\n",
+            "struct AtomicWrap: Base { inner: atomic<Base>? = null }\n",
+            "struct Slot<T> { x: T? }\n",
+            "struct Holder { b: Base }\n",
+            "abstract struct GenBase<T> { value: T }\n",
+            "struct Other: GenBase<i64> { other: GenBase<str> }\n",
+            "struct OtherHolder { x: Other }\n",
             "const fn direct() -> bool => Wrap(inner: Wrap()).inner != null\n",
             "const fn via_let() -> bool {\n",
             "    let inner = Wrap()\n",
             "    return Wrap(inner: inner).inner != null\n",
             "}\n",
-            "test t { assert direct() && via_let() }\n",
+            "const fn box_it(w: Wrap?) -> any? => w\n",
+            "const fn slot_it(w: Wrap?) -> Slot<Wrap> => Slot<Wrap>(x: w)\n",
+            "const fn read_atomic() -> Base? => AtomicWrap().inner\n",
+            "const fn direct_atomic() -> bool => AtomicWrap(inner: AtomicWrap()).inner != null\n",
+            "const fn holder_delta() -> delta<Holder> => delta<Holder>()\n",
+            "const fn other_delta() -> delta<OtherHolder> => delta<OtherHolder>()\n",
+            "test t {\n",
+            "    assert direct() && via_let()\n",
+            "    assert box_it(null) == null && box_it(Wrap()) != null\n",
+            "    assert slot_it(null).x == null && slot_it(Wrap()).x != null\n",
+            "    assert read_atomic() == null && direct_atomic()\n",
+            "    assert holder_delta().b == null && other_delta().x == null\n",
+            "}\n",
         ),
     )]);
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -209,25 +229,32 @@ fn zero_field_abstract_parent_is_recursive_and_wraps_one_field_construction() {
         .expect("types header");
     let base = "::hgl::m_hgl::m_::Base_hgl";
     let wrap = "::hgl::m_hgl::m_::Wrap_hgl";
+    let atomic_wrap = "::hgl::m_hgl::m_::AtomicWrap_hgl";
+    let other = "::hgl::m_hgl::m_::Other_hgl";
     assert!(
         types
             .text
-            .contains(&format!("::hglrt::recursive<{base}> inner_hgl;")),
-        "expected recursive<Base> field in:\n{}",
+            .contains(&format!("::std::optional<{base}> inner_hgl;")),
+        "expected std::optional<Base> field in:\n{}",
         types.text
     );
     assert!(
         types
             .text
-            .contains(&format!("struct hglrt::nullable_of<{base}>")),
-        "expected nullable_of<Base> in:\n{}",
+            .contains(&format!("struct hglrt::delta_of<{base}>")),
+        "expected delta_of<Base> in:\n{}",
         types.text
     );
     assert!(
         types
             .text
-            .contains(&format!("struct hglrt::nullable_of<{wrap}>")),
-        "expected nullable_of<Wrap> in:\n{}",
+            .contains(&format!("struct hglrt::delta_of<{other}>")),
+        "expected delta_of<Other> in:\n{}",
+        types.text
+    );
+    assert!(
+        !types.text.contains("::hglrt::recursive<"),
+        "non-member-cyclic abstract hierarchy must stay std::optional:\n{}",
         types.text
     );
     let cpp: String = emitted
@@ -238,11 +265,16 @@ fn zero_field_abstract_parent_is_recursive_and_wraps_one_field_construction() {
         .map(|file| file.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let direct =
-        format!("{wrap}{{::hglrt::recursive<{base}>{{{base}({wrap}{{::std::nullopt}})}}}}");
+    let direct = format!("{wrap}{{::std::optional<{base}>{{{wrap}{{::std::nullopt}}}}}}");
     assert!(cpp.contains(&direct), "missing {direct} in:\n{cpp}");
-    let via_let = format!("{wrap}{{::hglrt::recursive<{base}>{{{base}(inner_hgl)}}}}");
+    let via_let = format!("{wrap}{{::std::optional<{base}>{{inner_hgl}}}}");
     assert!(cpp.contains(&via_let), "missing {via_let} in:\n{cpp}");
+    let direct_atomic =
+        format!("{atomic_wrap}{{::std::optional<{base}>{{{atomic_wrap}{{::std::nullopt}}}}}}");
+    assert!(
+        cpp.contains(&direct_atomic),
+        "missing {direct_atomic} in:\n{cpp}"
+    );
 }
 
 /// TYPE-4, TYPE-5, TYPE-8 (#3172): non-recursive one-field `any` and `any?`
@@ -310,13 +342,13 @@ fn one_field_any_structs_wrap_self_typed_arguments_explicitly() {
     assert!(cpp.contains(&nested_gen), "missing {nested_gen} in:\n{cpp}");
 }
 
-/// TYPE-6 (#3172, #1357): `atomic<Link>?` has an inner `Type::Atomic`, which
-/// `indirect_payload` does not lower to `::hglrt::recursive`, so the struct
-/// declaration refuses cleanly with `RECURSIVE_STRUCT` instead of emitting
-/// `::std::optional<Link_hgl>` inside incomplete `struct Link_hgl`.
+/// TYPE-6 (#3172, #1357): `atomic<Link>?` (and `Box<Link>?` where `Box<T>`
+/// stores `T`) require `Link` complete under `std::optional` and refuse cleanly
+/// with `RECURSIVE_STRUCT`, whereas `Tag<Link>?` where `Tag<T>` stores only
+/// `i64` has a complete C++ payload and continues to emit cleanly.
 #[test]
-fn atomic_nullable_self_holding_struct_refuses_cleanly() {
-    let emitted = emit(&[(
+fn atomic_nullable_self_holding_struct_refuses_while_complete_generic_payload_emits() {
+    let atomic = emit(&[(
         "m.hgl",
         concat!(
             "module m\n",
@@ -326,69 +358,121 @@ fn atomic_nullable_self_holding_struct_refuses_cleanly() {
         ),
     )]);
     assert_eq!(
-        emitted.reported,
+        atomic.reported,
         ["m.hgl:2:8 the hgraph target does not write a struct that holds itself yet"]
     );
     assert_eq!(
-        emitted.blocked("t").as_deref(),
+        atomic.blocked("t").as_deref(),
         Some("m.hgl:2:8 the hgraph target does not write a struct that holds itself yet")
     );
     assert!(
-        emitted.output.files.iter().all(|file| !file
+        atomic.output.files.iter().all(|file| !file
             .text
             .contains("::std::optional<::hgl::m_hgl::m_::Link_hgl>")),
         "must not emit optional of incomplete Link_hgl"
+    );
+
+    let stored = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Box<T> { item: T }\n",
+            "struct Link { box_: Box<Link>? = null }\n",
+            "const fn made() -> Link => Link()\n",
+            "test t { assert made().box_ == null }\n",
+        ),
+    )]);
+    assert_eq!(
+        stored.reported,
+        ["m.hgl:3:8 the hgraph target does not write a struct that holds itself yet"]
+    );
+
+    let phantom = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Tag<T> requires T != i64 { n: i64 }\n",
+            "struct Link { tag: Tag<Link>? = null }\n",
+            "const fn made() -> Link => Link(tag: Tag<Link>(n: 7))\n",
+            "test t { assert Link().tag == null && made().tag == Tag<Link>(n: 7) }\n",
+        ),
+    )]);
+    assert_eq!(phantom.reported, Vec::<String>::new());
+    assert_eq!(phantom.blocked("t"), None);
+    let types = phantom
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.ends_with("type-m.h"))
+        .expect("types header");
+    assert!(
+        types.text.contains(
+            "::std::optional<::hgl::m_hgl::m_::Tag_hgl<::hgl::m_hgl::m_::Link_hgl>> tag_hgl;"
+        ),
+        "expected complete Tag<Link> optional field in:\n{}",
+        types.text
     );
 }
 
 /// TYPE-3, TYPE-6, TYPE-14, OPS-2 (#3172): non-field, non-call conversions of
 /// concrete structs, sub-abstract structs, `recursive<S>`, and
-/// `std::optional<S>` to a self-holding abstract parent `Parent?` emit cleanly.
+/// `std::optional<S>` (`Leaf?`) to a self-holding abstract parent `Chain?`
+/// emit cleanly.
 #[test]
 fn recursive_abstract_parent_conversions_emit_cleanly() {
-    let cpp = sources(concat!(
-        "module m\n",
-        "abstract struct Chain { next: Chain? = null }\n",
-        "abstract struct Mid: Chain { mid: Mid? = null }\n",
-        "struct Leaf: Chain {}\n",
-        "struct Ended: Chain { rest: Ended? = null }\n",
-        "struct Sub: Mid { sub: Sub? = null }\n",
-        "abstract struct Base {}\n",
-        "struct Wrap: Base { inner: Base? = null }\n",
-        "struct Plain: Base {}\n",
-        "const GLOBAL_HEAD: Chain? = Ended()\n",
-        "const fn ret_val() -> Chain? => Ended()\n",
-        "const fn ret_mid(m: Mid) -> Chain? => m\n",
-        "const fn ret_rec_opt(e: Ended?) -> Chain? => e\n",
-        "const fn ret_mid_opt(m: Mid?) -> Chain? => m\n",
-        "const fn ret_std_opt(p: Plain?) -> Base? => p\n",
-        "const fn places(flag: bool, e: Ended?, l: Leaf?, p: Plain?) -> bool {\n",
-        "    let a: Chain? = Ended()\n",
-        "    let b: Chain? = e\n",
-        "    let c: Chain? = l\n",
-        "    let bp: Base? = p\n",
-        "    var d: Chain? = null\n",
-        "    d = Ended()\n",
-        "    d = e\n",
-        "    var holder = Ended()\n",
-        "    holder.next = Ended()\n",
-        "    holder.next = e\n",
-        "    let xs: list<Chain?> = [Ended(), e, l]\n",
-        "    let kv: dict<str, Chain?> = [\"a\": Ended(), \"b\": e]\n",
-        "    let tup: tuple<Chain?, Chain?> = (e, l)\n",
-        "    let picked: Chain? = if flag { a } else { e }\n",
-        "    return a == e && a != l && b == e && c == l && bp == p && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",
-        "}\n",
-        "test t { assert GLOBAL_HEAD != null && ret_val() != null && ret_mid(Sub()) != null && ret_rec_opt(Ended()) != null && ret_mid_opt(null) == null && ret_std_opt(Plain()) != null && places(true, Ended(), Leaf(), Plain()) }\n",
-    ));
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Chain { next: Chain? = null }\n",
+            "abstract struct Mid: Chain { mid: Mid? = null }\n",
+            "struct Leaf: Chain {}\n",
+            "struct Ended: Chain { rest: Ended? = null }\n",
+            "struct Sub: Mid { sub: Sub? = null }\n",
+            "const GLOBAL_HEAD: Chain? = Ended()\n",
+            "const fn ret_val() -> Chain? => Ended()\n",
+            "const fn ret_mid(m: Mid) -> Chain? => m\n",
+            "const fn ret_rec_opt(e: Ended?) -> Chain? => e\n",
+            "const fn ret_mid_opt(m: Mid?) -> Chain? => m\n",
+            "const fn ret_std_opt(l: Leaf?) -> Chain? => l\n",
+            "const fn places(flag: bool, e: Ended?, l: Leaf?) -> bool {\n",
+            "    let a: Chain? = Ended()\n",
+            "    let b: Chain? = e\n",
+            "    let c: Chain? = l\n",
+            "    var d: Chain? = null\n",
+            "    d = Ended()\n",
+            "    d = e\n",
+            "    var holder = Ended()\n",
+            "    holder.next = Ended()\n",
+            "    holder.next = e\n",
+            "    let xs: list<Chain?> = [Ended(), e, l]\n",
+            "    let kv: dict<str, Chain?> = [\"a\": Ended(), \"b\": e]\n",
+            "    let tup: tuple<Chain?, Chain?> = (e, l)\n",
+            "    let picked: Chain? = if flag { a } else { e }\n",
+            "    return a == e && a != l && b == e && c == l && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",
+            "}\n",
+            "test t { assert GLOBAL_HEAD != null && ret_val() != null && ret_mid(Sub()) != null && ret_rec_opt(Ended()) != null && ret_mid_opt(null) == null && ret_std_opt(Leaf()) != null && places(true, Ended(), Leaf()) }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let cpp: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(".cpp"))
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     let chain = "::hgl::m_hgl::m_::Chain_hgl";
-    let base = "::hgl::m_hgl::m_::Base_hgl";
+    let ended = "::hgl::m_hgl::m_::Ended_hgl";
+    let leaf = "::hgl::m_hgl::m_::Leaf_hgl";
     assert!(
         cpp.contains(&format!("::hglrt::recursive<{chain}>")),
         "{cpp}"
     );
     assert!(
-        cpp.contains(&format!("::hglrt::recursive<{base}>")),
+        cpp.contains(&format!("::hglrt::recursive<{ended}>")),
         "{cpp}"
     );
+    assert!(cpp.contains(&format!("::std::optional<{leaf}>")), "{cpp}");
 }

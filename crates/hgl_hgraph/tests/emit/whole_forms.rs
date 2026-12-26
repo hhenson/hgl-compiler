@@ -257,8 +257,6 @@ fn delta_less_abstract_atomic_structs_are_refused_while_delta_capable_ones_emit(
         "abstract struct SubChain : Chain { tag: str }\n",
         "abstract struct Parent { child: Descendant? = null }\n",
         "struct Descendant : Parent { tag: str }\n",
-        "abstract struct IndirectBase { id: i64 }\n",
-        "struct IndirectChild : IndirectBase { next: IndirectBase? = null }\n",
         "abstract struct MutualA { b: MutualB? = null }\n",
         "abstract struct MutualB { a: MutualA? = null }\n",
         "abstract struct GenSelf<T> {\n    value: T\n    next: GenSelf<T>? = null\n}\n",
@@ -267,7 +265,6 @@ fn delta_less_abstract_atomic_structs_are_refused_while_delta_capable_ones_emit(
         "struct Wrap { chain: Chain }\n",
         "fn f_sub(s: atomic<SubChain>) -> atomic<SubChain> => s\n",
         "fn f_descendant(p: atomic<Parent>) -> atomic<Parent> => p\n",
-        "fn f_indirect_base(b: atomic<IndirectBase>) -> atomic<IndirectBase> => b\n",
         "fn f_mutual(a: atomic<MutualA>) -> atomic<MutualA> => a\n",
         "fn f_list(xs: list<atomic<Chain>>) -> bool { when { return true } }\n",
         "fn f_dict(xs: dict<str, atomic<Chain>>) -> bool { when { return true } }\n",
@@ -282,7 +279,6 @@ fn delta_less_abstract_atomic_structs_are_refused_while_delta_capable_ones_emit(
     for expected in [
         "temporal value of `atomic<SubChain>`",
         "temporal value of `atomic<Parent>`",
-        "temporal value of `atomic<IndirectBase>`",
         "temporal value of `atomic<MutualA>`",
         "temporal value of `list<atomic<Chain>>`",
         "temporal value of `dict<str, atomic<Chain>>`",
@@ -305,13 +301,12 @@ fn delta_less_abstract_atomic_structs_are_refused_while_delta_capable_ones_emit(
     }
 
     // Positive regression: delta-capable inherited abstract structs (including
-    // generic ones and a parent whose concrete child holds an optional child,
-    // not the parent itself) still emit cleanly with `delta_of<S>` and whole
-    // trace cells.
+    // generic ones and a parent whose concrete child holds an optional parent)
+    // still emit cleanly with `delta_of<S>` and whole trace cells.
     let positive = emit_runtime(concat!(
         "module probe.delta_capable_abstract_atomic\n",
         "abstract struct Base { id: i64 }\n",
-        "struct Child : Base {\n    next: Child? = null\n    tag: str\n}\n",
+        "struct Child : Base {\n    next: Base? = null\n    tag: str\n}\n",
         "abstract struct Box<T> { value: T }\n",
         "struct ConcreteBox<T> : Box<T> { id: i64 }\n",
         "fn echo_base(b: atomic<Base>) -> atomic<Base> => b\n",

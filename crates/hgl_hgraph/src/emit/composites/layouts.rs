@@ -127,9 +127,10 @@ pub(super) fn struct_delta_type(
     keeps: &mut Keeps,
 ) -> Option<String> {
     let declared = &program.modules[module].declarations[declaration];
-    // TYPE-6: a struct that holds itself has no delta of its own
+    // TYPE-6, TYPE-16: a struct that holds itself, or reaches a self-holding
+    // struct outside `atomic<...>`, has no delta of its own
     // (`struct_declaration`), so one is not written.
-    if holds_itself(program, (module, declaration)) {
+    if lacks_delta_for_recursion(program, (module, declaration)) {
         return None;
     }
     if program
@@ -971,9 +972,110 @@ pub(super) fn property_type(field: &Type) -> Type {
     }
 }
 
+/// True where any cycle in the struct member graph is reachable from `of`.
+fn reaches_cycle(program: &Program, of: (usize, usize)) -> bool {
+    // 1 = on the active DFS stack, 2 = fully explored with no reachable cycle.
+    fn dfs(program: &Program, at: (usize, usize), state: &mut HashMap<Decl, u8>) -> bool {
+        state.insert(at, 1);
+        if let Some(Detail::Struct(read)) = program.modules[at.0].details.get(at.1) {
+            for member in &read.members {
+                for named in structs_in(&member.ty) {
+                    match state.get(&named).copied() {
+                        Some(1) => return true,
+                        Some(2) => {}
+                        _ if dfs(program, named, state) => return true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        state.insert(at, 2);
+        false
+    }
+    dfs(program, of, &mut HashMap::new())
+}
+
+/// True where `of` has no delta layout because it holds itself (TYPE-6) or
+/// holds a self-holding struct outside `atomic<...>` whose own delta is not
+/// written (TYPE-16). Acyclic chains exit in one O(V + E) pass; cyclic graphs
+/// then check non-atomic reachability so `atomic<Link>` fields keep their
+/// enclosing struct's delta.
+fn lacks_delta_for_recursion(program: &Program, of: (usize, usize)) -> bool {
+    if !reaches_cycle(program, of) {
+        return false;
+    }
+    if holds_itself(program, of) {
+        return true;
+    }
+    let mut seen = BTreeSet::from([of]);
+    let mut next = vec![of];
+    while let Some(at) = next.pop() {
+        let Some(Detail::Struct(read)) = program.modules[at.0].details.get(at.1) else {
+            continue;
+        };
+        for member in &read.members {
+            for named in non_atomic_structs_in(&member.ty) {
+                if holds_itself(program, named) {
+                    return true;
+                }
+                if seen.insert(named) {
+                    next.push(named);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The structs `ty` names outside `atomic<...>` (TYPE-16: `delta<atomic<T>>`
+/// carries the whole value `T` and does not depend on `delta<T>`).
+fn non_atomic_structs_in(ty: &Type) -> Vec<(usize, usize)> {
+    fn collect(ty: &Type, found: &mut Vec<(usize, usize)>) {
+        match ty {
+            Type::Atomic(_) => {}
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                kind,
+                ..
+            } => {
+                if *kind == NamedKind::Struct {
+                    found.push((*module, *declaration));
+                }
+                for argument in arguments {
+                    if let GenericArgument::Type(argument) = argument {
+                        collect(argument, found);
+                    }
+                }
+            }
+            Type::Nullable(inner)
+            | Type::List { element: inner, .. }
+            | Type::Set(inner)
+            | Type::Delta(inner) => collect(inner, found),
+            Type::Dict { key, value }
+            | Type::Result {
+                value: key,
+                error: value,
+            } => {
+                collect(key, found);
+                collect(value, found);
+            }
+            Type::Tuple(positions) => {
+                for position in positions {
+                    collect(position, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    collect(ty, &mut found);
+    found
+}
+
 /// True where the struct `of` holds itself (TYPE-6): a field of it, or
-/// of a struct it holds, at any depth, names it; an abstract struct holds
-/// every struct that inherits from it.
+/// of a struct it holds, at any depth, names it.
 fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
     let mut seen = BTreeSet::new();
     let mut next: Vec<(usize, usize)> = vec![of];
@@ -991,36 +1093,90 @@ fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
                 }
             }
         }
-        // TYPE-6: "A field whose type is an abstract struct holds every
-        // struct that inherits from it."
-        for (module, module_of) in program.modules.iter().enumerate() {
-            for (declaration, detail) in module_of.details.iter().enumerate() {
-                let Detail::Struct(child) = detail else {
-                    continue;
-                };
-                if child.parents.iter().any(|parent| {
-                    matches!(
-                        parent,
-                        Type::Named {
-                            module: parent_module,
-                            declaration: parent_declaration,
-                            kind: NamedKind::Struct,
-                            ..
-                        } if (*parent_module, *parent_declaration) == at
-                    )
-                }) {
-                    let sub = (module, declaration);
-                    if sub == of {
-                        return true;
-                    }
-                    if seen.insert(sub) {
-                        next.push(sub);
-                    }
-                }
-            }
-        }
     }
     false
+}
+
+/// True where the C++ representation of `ty` requires `of` to be a complete
+/// type (TYPE-6). Used for nullable fields whose payload is lowered to
+/// `std::optional<...>` rather than `hglrt::recursive<...>`: `atomic<Link>?`,
+/// `tuple<Link>?`, and `Box<Link>?` (where `Box<T>` stores `T`) require `Link`
+/// complete, whereas `Tag<Link>?` (where `Tag<T>` stores only `i64`) does not.
+fn requires_complete(
+    program: &Program,
+    of: (usize, usize),
+    ty: &Type,
+    seen: &mut BTreeSet<(usize, usize)>,
+) -> bool {
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        } => {
+            let target = (*module, *declaration);
+            if target == of {
+                return true;
+            }
+            // An abstract struct's C++ layout holds only `shared_held<of_>`
+            // and never embeds a concrete struct or type argument by value.
+            if inherited(program, *module, *declaration) {
+                return false;
+            }
+            if !seen.insert(target) {
+                return false;
+            }
+            let needs = program.modules[*module]
+                .details
+                .get(*declaration)
+                .is_some_and(|detail| {
+                    let Detail::Struct(read) = detail else {
+                        return false;
+                    };
+                    read.members.iter().any(|member| {
+                        match program.checked_struct_type(read, arguments, &member.ty) {
+                            Some(substituted) => requires_complete(program, of, &substituted, seen),
+                            None => arguments.iter().any(|argument| {
+                                matches!(
+                                    argument,
+                                    GenericArgument::Type(arg)
+                                        if requires_complete(program, of, arg, seen)
+                                )
+                            }),
+                        }
+                    })
+                });
+            seen.remove(&target);
+            needs
+        }
+        // `atomic<T>` has the same C++ layout as `T` (TYPE-9).
+        Type::Atomic(inner) => requires_complete(program, of, inner, seen),
+        // `T?` is `hglrt::recursive<T>` (pointer) when indirect, else `std::optional<T>`.
+        Type::Nullable(inner) => {
+            !indirect_payload(program, inner) && requires_complete(program, of, inner, seen)
+        }
+        // Fixed lists (`std::array<T, N>`) embed `T` by value; growing lists
+        // (`std::vector<T>`) allocate on the heap.
+        Type::List { element, size } => {
+            hgl_lower::types::fixed_list_size(size.as_ref()).is_some()
+                && requires_complete(program, of, element, seen)
+        }
+        Type::Set(inner) => requires_complete(program, of, inner, seen),
+        Type::Dict { key, value } => {
+            requires_complete(program, of, key, seen) || requires_complete(program, of, value, seen)
+        }
+        Type::Tuple(positions) => positions
+            .iter()
+            .any(|position| requires_complete(program, of, position, seen)),
+        Type::Result { value, error } => {
+            requires_complete(program, of, value, seen)
+                || requires_complete(program, of, error, seen)
+        }
+        Type::Delta(inner) => requires_complete(program, of, inner, seen),
+        _ => false,
+    }
 }
 
 /// True where the type `ty` of a field of `of` holds `of`: the field
@@ -1395,14 +1551,19 @@ impl Emitter<'_> {
             return;
         };
         // TYPE-6: a struct may hold itself only through a nullable
-        // field, whose payload the target writes indirectly
-        // (`hglrt::recursive`), naming the struct without needing it
-        // complete. A field that holds it any other way — including
-        // `atomic<Self>?`, whose inner payload is not indirected — is one
-        // the target does not write.
-        if read.members.iter().any(|member| {
-            holds_this((self.module, index), &member.ty)
-                && !matches!(&member.ty, Type::Nullable(inner) if indirect_payload(program, inner))
+        // field whose C++ payload does not require this struct complete
+        // (`hglrt::recursive` or a complete payload such as `Tag<Link>` that
+        // stores no `Link`). A field that holds it any other way — including
+        // `atomic<Self>?`, whose inner payload is lowered to `std::optional`
+        // without indirection — is one the target does not write.
+        if read.members.iter().any(|member| match &member.ty {
+            Type::Nullable(_) => requires_complete(
+                program,
+                (self.module, index),
+                &member.ty,
+                &mut BTreeSet::new(),
+            ),
+            ty => holds_this((self.module, index), ty),
         }) {
             self.refuse(at, &reasons::RECURSIVE_STRUCT);
             return;
@@ -1437,12 +1598,12 @@ impl Emitter<'_> {
             self.refuse(at, &reasons::STORED_GENERIC_TYPE_LIMIT);
             return;
         };
-        // TYPE-6: a struct that holds itself has no delta of its own:
-        // its delta's field would hold the delta itself, which no C++
-        // type can (TYPE-16), and no temporal bundle (`structs`), which
-        // its uses report.
+        // TYPE-6, TYPE-16: a struct that holds itself — or reaches a
+        // self-holding struct outside `atomic<...>` — has no delta of its own
+        // and no temporal bundle (`structs`), which its uses report.
         let self_holding = holds_itself(program, (self.module, index));
-        let has_delta = !self_holding && !stored.into_iter().any(|holds| holds);
+        let has_delta = !lacks_delta_for_recursion(program, (self.module, index))
+            && !stored.into_iter().any(|holds| holds);
         // Each member: its name, its C++ type, and its delta's property's.
         let value = Declaring {
             queries: &queries,

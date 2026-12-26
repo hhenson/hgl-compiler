@@ -506,8 +506,8 @@ class recursive {
     [[nodiscard]] const T* operator->() const { return value_.get(); }
 
     /// Two nullables equal where both hold nothing or both hold equal
-    /// values; one compared with its payload equal where it holds it
-    /// (TYPE-14, OPS-2).
+    /// values; one compared with its payload or a widening subtype equal where
+    /// it holds it (TYPE-3, TYPE-14, OPS-2).
     friend bool operator==(const recursive& lhs, const recursive& rhs) {
         return (lhs.value_ && rhs.value_) ? *lhs.value_ == *rhs.value_
                                           : !lhs.value_ && !rhs.value_;
@@ -516,6 +516,49 @@ class recursive {
         return lhs.value_ && *lhs.value_ == rhs;
     }
     friend bool operator==(const T& lhs, const recursive& rhs) { return rhs == lhs; }
+
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    friend bool operator==(const recursive& lhs, const S& rhs) {
+        return lhs.value_ && *lhs.value_ == static_cast<T>(rhs);
+    }
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    friend bool operator==(const S& lhs, const recursive& rhs) {
+        return rhs == lhs;
+    }
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    friend bool operator==(const recursive& lhs, const std::optional<S>& rhs) {
+        return (lhs.value_ && rhs.has_value()) ? *lhs.value_ == static_cast<T>(*rhs)
+                                               : !lhs.value_ && !rhs.has_value();
+    }
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    friend bool operator==(const std::optional<S>& lhs, const recursive& rhs) {
+        return rhs == lhs;
+    }
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    friend bool operator!=(const recursive& lhs, const std::optional<S>& rhs) {
+        return !(lhs == rhs);
+    }
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    friend bool operator!=(const std::optional<S>& lhs, const recursive& rhs) {
+        return !(lhs == rhs);
+    }
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    friend bool operator==(const recursive& lhs, const recursive<S>& rhs) {
+        return (lhs.value_ && rhs.has_value()) ? *lhs.value_ == static_cast<T>(*rhs)
+                                               : !lhs.value_ && !rhs.has_value();
+    }
+    template <class S>
+        requires detail::widens_to<const S&, T>
+    friend bool operator==(const recursive<S>& lhs, const recursive& rhs) {
+        return rhs == lhs;
+    }
 
   private:
     std::unique_ptr<T> value_;

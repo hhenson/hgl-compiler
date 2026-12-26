@@ -170,19 +170,31 @@ fn concrete_subtype_for_abstract_recursive_field_runs_on_the_sdk() {
     );
 }
 
-/// TYPE-6, TYPE-3, TYPE-4 (#3172): a one-field struct holding an optional
-/// zero-field abstract parent keeps its nested value instead of invoking C++'s
-/// copy/move constructor under `[dcl.init.list]/3.2`.
+/// TYPE-6, TYPE-3, TYPE-4, TYPE-8 (#3172): a one-field struct holding an
+/// optional zero-field abstract parent keeps its nested value instead of
+/// invoking C++'s copy/move constructor under `[dcl.init.list]/3.2`, while
+/// keeping `Wrap?` boxable into `any?`, usable in generic `Slot<Wrap>`, and
+/// aligned with `atomic<Base>?`.
 const ZERO_FIELD_ABSTRACT_ONE_FIELD_SOURCE: &str = concat!(
     "module audit.abstract_one_field\n",
     "abstract struct Base {}\n",
     "struct Wrap: Base { inner: Base? = null }\n",
+    "struct AtomicWrap: Base { inner: atomic<Base>? = null }\n",
+    "struct Slot<T> { x: T? }\n",
     "const fn direct() -> bool => Wrap(inner: Wrap()).inner != null\n",
     "const fn via_let() -> bool {\n",
     "    let inner = Wrap()\n",
     "    return Wrap(inner: inner).inner != null\n",
     "}\n",
-    "test lost_nesting { assert direct() && via_let() }\n",
+    "const fn box_it(w: Wrap?) -> any? => w\n",
+    "const fn read_atomic() -> Base? => AtomicWrap().inner\n",
+    "const fn direct_atomic() -> bool => AtomicWrap(inner: AtomicWrap()).inner != null\n",
+    "test lost_nesting {\n",
+    "    assert direct() && via_let()\n",
+    "    assert box_it(null) == null && box_it(Wrap()) != null\n",
+    "    assert Slot<Wrap>(x: null).x == null && Slot<Wrap>(x: Wrap()).x != null\n",
+    "    assert read_atomic() == null && direct_atomic()\n",
+    "}\n",
 );
 
 /// TYPE-6, TYPE-3, TYPE-4 (#3172): runs the zero-field abstract parent
@@ -262,7 +274,7 @@ fn one_field_any_structs_keep_their_nested_values_on_the_sdk() {
 
 /// TYPE-3, TYPE-6, TYPE-14, OPS-2 (#3172): non-field, non-call conversions of
 /// concrete structs, sub-abstract structs, `recursive<S>`, and
-/// `std::optional<S>` to a self-holding abstract parent `Parent?`.
+/// `std::optional<S>` (`Leaf?`) to a self-holding abstract parent `Chain?`.
 const RECURSIVE_PARENT_CONVERSIONS_SOURCE: &str = concat!(
     "module audit.recursive_parent_conversions\n",
     "abstract struct Chain { next: Chain? = null }\n",
@@ -270,20 +282,16 @@ const RECURSIVE_PARENT_CONVERSIONS_SOURCE: &str = concat!(
     "struct Leaf: Chain {}\n",
     "struct Ended: Chain { rest: Ended? = null }\n",
     "struct Sub: Mid { sub: Sub? = null }\n",
-    "abstract struct Base {}\n",
-    "struct Wrap: Base { inner: Base? = null }\n",
-    "struct Plain: Base {}\n",
     "const GLOBAL_HEAD: Chain? = Ended()\n",
     "const fn ret_val() -> Chain? => Ended()\n",
     "const fn ret_mid(m: Mid) -> Chain? => m\n",
     "const fn ret_rec_opt(e: Ended?) -> Chain? => e\n",
     "const fn ret_mid_opt(m: Mid?) -> Chain? => m\n",
-    "const fn ret_std_opt(p: Plain?) -> Base? => p\n",
-    "const fn places_and_expressions(flag: bool, e: Ended?, l: Leaf?, p: Plain?) -> bool {\n",
+    "const fn ret_std_opt(l: Leaf?) -> Chain? => l\n",
+    "const fn places_and_expressions(flag: bool, e: Ended?, l: Leaf?) -> bool {\n",
     "    let a: Chain? = Ended()\n",
     "    let b: Chain? = e\n",
     "    let c: Chain? = l\n",
-    "    let bp: Base? = p\n",
     "    var d: Chain? = null\n",
     "    d = Ended()\n",
     "    d = e\n",
@@ -294,15 +302,15 @@ const RECURSIVE_PARENT_CONVERSIONS_SOURCE: &str = concat!(
     "    let kv: dict<str, Chain?> = [\"a\": Ended(), \"b\": e]\n",
     "    let tup: tuple<Chain?, Chain?> = (e, l)\n",
     "    let picked: Chain? = if flag { a } else { e }\n",
-    "    return a == e && a != l && b == e && c == l && bp == p && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",
+    "    return a == e && a != l && b == e && c == l && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",
     "}\n",
     "test conversions {\n",
     "    assert GLOBAL_HEAD != null && ret_val() != null\n",
     "    assert ret_mid(Sub()) != null && ret_mid_opt(Sub()) != null && ret_mid_opt(null) == null\n",
     "    assert ret_rec_opt(Ended()) != null && ret_rec_opt(null) == null\n",
-    "    assert ret_std_opt(Plain()) != null && ret_std_opt(null) == null\n",
-    "    assert places_and_expressions(true, Ended(), Leaf(), Plain())\n",
-    "    assert places_and_expressions(false, Ended(), null, null)\n",
+    "    assert ret_std_opt(Leaf()) != null && ret_std_opt(null) == null\n",
+    "    assert places_and_expressions(true, Ended(), Leaf())\n",
+    "    assert places_and_expressions(false, Ended(), null)\n",
     "}\n",
 );
 
