@@ -20,7 +20,7 @@ use hgl_source::{SourceFile, SourceMap, Span};
 
 /// UNIT-11: only the exact module path `core` replaces the bundled core.
 /// The source has already lost its leading BOM (LEX-16). LEX-5 allows
-/// any leading breaks, then at most one before the name or a continuing dot.
+/// any leading breaks, then at most one between successive path tokens.
 fn declares_core(source: &SourceFile, tokens: &[Token]) -> bool {
     let mut tokens = tokens.iter();
     let mut next = || {
@@ -41,13 +41,31 @@ fn declares_core(source: &SourceFile, tokens: &[Token]) -> bool {
         }
         None
     };
-    next().is_some_and(|(token, _)| token.kind == TokenKind::KwModule)
-        && next().is_some_and(|(token, breaks)| {
-            breaks < 2
-                && token.kind == TokenKind::Ident
-                && source.slice(token.span) == Program::CORE
-        })
-        && next().is_none_or(|(token, breaks)| breaks >= 2 || token.kind != TokenKind::Dot)
+    if next().is_none_or(|(token, _)| token.kind != TokenKind::KwModule) {
+        return false;
+    }
+
+    // UNIT-1: assembly joins only identifiers in the recovered module path.
+    // A dot permits another name but adds no segment on its own.
+    let mut saw_core = false;
+    let mut expect_name = true;
+    while let Some((token, breaks)) = next() {
+        if breaks >= 2 {
+            break;
+        }
+        match token.kind {
+            TokenKind::Dot => expect_name = true,
+            TokenKind::Ident if expect_name => {
+                if saw_core || source.slice(token.span) != Program::CORE {
+                    return false;
+                }
+                saw_core = true;
+                expect_name = false;
+            }
+            _ => break,
+        }
+    }
+    saw_core
 }
 
 /// Parse one input as the driver does, leaving source attachment to the caller.

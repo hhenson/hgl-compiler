@@ -437,6 +437,7 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         "module core.sub\n",
         "module core/*note*/\n.sub\n",
         "module\ncore/* one\n\nbreak */.sub\n",
+        "module core .\nsub\n",
     ] {
         let files = [probe, ("sub.hgl", header)];
         for (path, sub) in [
@@ -448,18 +449,31 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         }
     }
 
-    // LEX-5, LEX-21: two breaks separate tokens even in a rejected file.
+    // UNIT-1: a trailing dot adds no name. LEX-5, LEX-21: two breaks
+    // separate tokens on either side of a dot even in a rejected file.
     for (header, supplied) in [
         ("module/* first\n*/\ncore part custom\n", true),
         ("module core/** first\n*/\n.sub\n", false),
+        ("module core .\n", false),
+        ("module core ./* first\n*/\nsub\n", false),
     ] {
-        let files = [("broken.hgl", header)];
+        let files = [probe, ("broken.hgl", header)];
         for (path, broken) in [
             ("check", common::check_broken(&files)),
             ("isolated", common::check_broken_isolated(&files, &[])),
         ] {
             assert!(broken.front_end_errors > 0, "{path} {header:?}");
             assert_eq!(broken.core_supplied, supplied, "{path} {header:?}");
+            if !supplied {
+                // UNIT-10: Clock stays unknown without a duplicate core (UNIT-1).
+                assert_eq!(
+                    broken.summary(),
+                    ["probe.hgl:2:22 name/name.unknown UNIT-10"],
+                    "{path} {header:?}\n{}",
+                    broken.report
+                );
+                assert_eq!(broken.findings[0].primary, "Clock", "{path} {header:?}");
+            }
         }
     }
 }
