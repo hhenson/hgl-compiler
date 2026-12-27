@@ -502,6 +502,32 @@ impl Wiring {
         self.globals = std::mem::take(&mut child.globals);
     }
 
+    /// An ended capture has no frame. Keep the parent view of each
+    /// argument too, so only a new publication can start another part.
+    pub(super) fn capture_ports(
+        &mut self,
+        around: &mut Sources<'_>,
+    ) -> Box<[(Source, Tell, Tell)]> {
+        self.outer
+            .as_ref()
+            .expect(NO_OUTER)
+            .ports
+            .iter()
+            .enumerate()
+            .map(|(nth, port)| {
+                let node = &self.graph.nodes[port.node as usize];
+                let Led {
+                    to,
+                    seen: (source, inside),
+                } = (port.lead)(nth, around, &mut self.kinds, node);
+                let (To::Whole(outside) | To::Dict(outside, _)) = to else {
+                    unreachable!("a capture has no splits")
+                };
+                (source, inside, outside)
+            })
+            .collect()
+    }
+
     /// Leads the whole inputs of a branch in the same order as its edges.
     pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
         let ports = self.outer.as_ref().expect(NO_OUTER);
@@ -642,6 +668,17 @@ impl Wiring {
         split: usize,
         by_key: impl Fn(u32) -> bool,
     ) -> (Vec<Edge>, Uses) {
+        self.child_edges(split, None, by_key)
+    }
+
+    /// ERR-8. A restartable capture reads every supplied argument
+    /// itself while ended, even if no live node in the child reads it.
+    pub(super) fn child_edges(
+        &mut self,
+        split: usize,
+        capture: Option<bool>,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
         let result = self.result.as_ref().map(|result| result.node);
         let ends = self.sinks.iter().copied().chain(result);
         let used = plan::used(&self.graph, ends);
@@ -657,6 +694,8 @@ impl Wiring {
         if let Some(result) = result {
             reads[result as usize].any = true;
             reads[result as usize].active = true;
+            // A capture can return a whole dictionary port (MAP-10).
+            reads[result as usize].keys = capture.is_some();
         }
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {
@@ -672,7 +711,7 @@ impl Wiring {
         let ports = self.outer.iter_mut().flat_map(|outer| {
             outer.ports.retain(|port| {
                 nth += 1;
-                nth <= split || reads[port.node as usize].any
+                capture == Some(true) || nth <= split || reads[port.node as usize].any
             });
             &outer.ports
         });

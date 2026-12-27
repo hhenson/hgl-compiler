@@ -110,7 +110,11 @@ pub(crate) fn start(
     let started = started.unwrap_or_else(|said| Err(panicked(plan, said, node, Phase::Start)));
     started.map_err(|first| {
         let ended = end(plan, frame, cx.now(), cx.walk, node, cx.given());
-        Failures::new(*first, ended)
+        let mut failures = Failures::new(*first, ended);
+        if let Some(stop) = cx.rollback.take() {
+            failures.stop = Some(stop);
+        }
+        failures
     })
 }
 
@@ -169,7 +173,12 @@ pub(crate) fn end(
     started: u32,
     given: &Given,
 ) -> Result<(), Failure> {
-    frame.due().fill(0);
+    // No walk can enter this frame again. Retire the root in constant
+    // time, even on failure with an entire subtree due. Start::frame
+    // zeroes every level before the storage can serve a new instance.
+    if let Some(root) = frame.due().first_mut() {
+        *root = 0;
+    }
     let started = plan.stops.partition_point(|seq| *seq < started);
     let mut cx = Cx::ending(now).of(plan, given);
     cx.walk = walk;

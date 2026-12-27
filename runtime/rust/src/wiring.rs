@@ -25,12 +25,14 @@ use crate::store::Store;
 use crate::stored::registered;
 
 mod branch;
+mod capture;
 mod lifted;
 mod map;
 mod reduce;
 mod refs;
 
 pub use branch::{BranchScalar, Cases};
+pub use capture::Captured;
 use map::Outer;
 pub use map::Splits;
 pub use reduce::{ReduceStep, Reduction};
@@ -160,6 +162,8 @@ pub(crate) struct Wired {
 #[derive(Default)]
 pub(crate) struct Graph {
     pub(crate) nodes: Vec<Wired>,
+    /// Captures which can stop hearing their inputs permanently.
+    pub(crate) terminal: Vec<u32>,
     edges: Vec<Edge>,
     refs: References,
 }

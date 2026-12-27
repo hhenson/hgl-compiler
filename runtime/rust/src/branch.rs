@@ -144,13 +144,13 @@ impl State {
 
 /// A fresh graph is on walk zero even if its parent has already walked
 /// at this time. Its stops must see the same walk as its runs (END-4).
-fn child_walk(up: &Up<'_>, cx: &Cx<'_>) -> u64 {
+pub(crate) fn child_walk(up: &Up<'_>, cx: &Cx<'_>) -> u64 {
     if up.started == cx.now() { 0 } else { cx.walk }
 }
 
 /// Branch ports are whole inputs. A split further up still follows its
 /// link through this frame to the map that owns it.
-fn up<'a>(
+pub(crate) fn up<'a>(
     host: Lower<'a>,
     cx: &'a Cx<'_>,
     started: Time,
@@ -175,7 +175,7 @@ fn up<'a>(
 }
 
 /// A hint belongs to the current branch. The queue is emptied on a flip.
-fn find(plan: &Plan, region: &mut Frame, at: Time, hint: Hint) -> Found {
+pub(crate) fn find(plan: &Plan, region: &mut Frame, at: Time, hint: Hint) -> Found {
     let mut found = Found::Nothing;
     plan.records
         .call(hint.node, Job::Find(region.write(), at, &mut found));

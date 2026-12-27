@@ -216,6 +216,54 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
         self.settle();
     }
 
+    /// ERR-8. Copy the first result of a part as one replacement. Later
+    /// turns visit only the slots edited in this walk. Vacant members
+    /// still have keys, including when the last valid member lost its value.
+    pub(crate) fn retain_dict(&mut self, input: In<'_, Dict<K, V>>, replace: bool) -> News
+    where
+        V: Clone,
+    {
+        let Some(source) = input.delta_source() else {
+            self.invalidate();
+            return if self.changed() {
+                News::Value
+            } else {
+                News::None
+            };
+        };
+        let slots = source.slots();
+        let now = self.now();
+        let target = self.edit();
+        if replace {
+            target.table.remove_all();
+        }
+        let mut copy = |at| {
+            let entry = slots.look(at);
+            if !entry.held {
+                target.remove(entry.key);
+            } else if let Some(value) = source.value(at) {
+                target.set(entry.key.clone(), value.clone());
+            } else {
+                let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
+                if target.table.valid(slot) {
+                    target.table.invalidate(slot);
+                }
+            }
+        };
+        if replace {
+            for at in 0..slots.count() {
+                if slots.look(at).held {
+                    copy(at);
+                }
+            }
+        } else {
+            for &at in slots.walked(now) {
+                copy(at);
+            }
+        }
+        self.settle()
+    }
+
     /// Stamps the dictionary with what this evaluation did so far, and gives
     /// what its readers find (MAP-10, END-5).
     pub(crate) fn settle(&mut self) -> News {
@@ -264,7 +312,12 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
     /// readers and reductions still need its entry losses.
     pub(crate) fn delta_source(self) -> Option<&'c Dict<K, V>> {
         let dict = self.place()?.inside();
-        (self.valid() || matches!(dict.store, Store::Members(..))).then_some(dict)
+        // A capture copies mapped entries into owned slots. A whole
+        // invalidation retires all keys, a mapped loss leaves some held.
+        (self.valid()
+            || matches!(dict.store, Store::Members(..))
+            || each!(dict, table => table.held != 0))
+        .then_some(dict)
     }
 
     /// The slots to look at. Without a dictionary there is none.

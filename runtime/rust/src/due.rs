@@ -60,9 +60,20 @@ impl Levels {
         &self.begin[..self.depth as usize]
     }
 
+    /// ERR-8. Only frames with a permanent stop have a bitmap after
+    /// the hierarchy. It dies with the frame, including on member reuse.
+    pub(crate) fn retire(&self, words: &mut [u64], node: u32) {
+        words[self.words as usize + node as usize / 64] |= 1 << (node % 64);
+    }
+
     /// Makes a node due.
     pub(crate) fn add(&self, words: &mut [u64], node: u32) {
         let mut at = node as usize;
+        if words.len() > self.words as usize
+            && words[self.words as usize + at / 64] & (1 << (at % 64)) != 0
+        {
+            return;
+        }
         for level in self.levels() {
             let word = word(words, *level as usize + at / 64);
             let before = *word;

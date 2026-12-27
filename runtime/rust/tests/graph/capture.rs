@@ -1,0 +1,438 @@
+//! ERR-7, ERR-8. Hand-wired counterparts of the capture records in
+//! runtime/hgraph/tests/capture_tests.cpp and probe.captured_function.hgl.
+
+use std::sync::Arc;
+
+use hgl_engine::{
+    CapturedError, Cx, Dict, Failure, Fault, In, Join, NodeDesc, Out, Phase, Piece, Wiring, stored,
+};
+
+use crate::common::members::Act::{Remove, Set};
+use crate::common::members::{Count, Div, MAP, Shown, desc, dict, drive, gives, maybe, said, say};
+use crate::common::{Alone, START};
+use crate::nodes::{Pass, fail, log, panic_in};
+use crate::timed::{AsksAndFails, Breaks, Once, OnceAfter};
+
+const CAP: &NodeDesc = &desc("capture", 1);
+type Book = Dict<i64, i64>;
+
+node! {
+    /// A passive input can restart the part, but cannot run a live node.
+    Attempt, 2, { count: i64 = 0 }, (x: i64, side: i64) -> i64,
+    |own, out, _cx| {
+        if let (Some(&x), Some(&side)) = (x.value(), side.value()) {
+            own.count += 1;
+            if x < 0 && side == 0 {
+                return Err(Fault::new("test.negative", Self::DESC.at));
+            }
+            out.write(own.count);
+        }
+    }
+    const PASSIVE: u64 = 2;
+    const STOPS: bool = true;
+    fn stop(&mut self, _: &(), _: (In<'_, i64>, In<'_, i64>), _: In<'_, i64>, cx: &mut Cx<'_>) -> Result<(), Fault> {
+        say(format!("stop {}", cx.now() - START));
+        Ok(())
+    }
+}
+
+node! {
+    /// One observation even when both fields tick.
+    Observe, 3, {}, (value: i64, error: CapturedError) -> (),
+    |_own, _out, cx| {
+        let when = error.value().map(|e| {
+            assert_eq!(e.failure.phase, Phase::Run);
+            e.evaluation_time - START
+        });
+        say(format!("{} {:?} {} {when:?} {}", cx.now()-START, value.value(), value.modified(), error.modified()));
+    }
+    const SINK: bool = true;
+}
+
+#[test]
+fn passive_publication_restarts_but_a_loss_does_not() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 5), (1, -3), (5, 7)]);
+    let side = maybe(
+        &mut w,
+        vec![(0, Some(0)), (2, None), (3, Some(1)), (4, Some(2))],
+    );
+    let c = w.capture(CAP, |p| {
+        let (x, side) = (p.outer(x), p.outer(side));
+        p.node::<Attempt>((), (x, side))
+    });
+    w.node::<Observe>((), (c.value, c.error));
+    w.result(c.error);
+    said();
+    drive(
+        w,
+        |_| {},
+        |t, e: In<'_, CapturedError>| {
+            if t > 0 {
+                let e = e.value().unwrap();
+                assert_eq!(e.failure.code, "test.negative");
+                assert_eq!(e.failure.node, Attempt::DESC);
+                assert_eq!(e.evaluation_time, START + 1);
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        said(),
+        [
+            "0 Some(1) true None false",
+            "stop 1",
+            "1 Some(1) false Some(1) true",
+            "3 Some(1) true Some(1) false",
+            "5 Some(2) true Some(1) false",
+            "stop 5",
+        ]
+    );
+}
+
+#[test]
+fn a_write_before_failure_and_the_error_arrive_together() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 3), (1, 3), (2, 4)]);
+    let c = w.capture(CAP, |p| {
+        let x = p.outer(x);
+        p.node::<Breaks>(1, (x,))
+    });
+    w.node::<Observe>((), (c.value, c.error));
+    w.result(c.value);
+    fail(&["break 1"]);
+    said();
+    gives::<i64>(w, &["0 3", "1 3", "2 4"]);
+    assert_eq!(
+        said(),
+        [
+            "0 Some(3) true Some(0) true",
+            "1 Some(3) true Some(1) true",
+            "2 Some(4) true Some(1) false",
+        ]
+    );
+}
+
+#[test]
+fn a_failed_sink_leaves_no_timer_or_value_reader() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1_i64), (2, 2)]);
+    let error = w.capture_sink(CAP, true, |p| {
+        let x = p.outer(x);
+        p.node::<AsksAndFails>((), (x,));
+    });
+    w.result(error);
+    let mut times = Vec::new();
+    drive(
+        w,
+        |_| {},
+        |t, e: In<'_, CapturedError>| {
+            times.push(t);
+            assert!(e.modified());
+            assert_eq!(e.value().unwrap().failure.code, "test.fails");
+        },
+    )
+    .unwrap();
+    assert_eq!(times, [0, 2]);
+}
+
+#[test]
+fn starts_and_stops_even_with_no_cycles() {
+    let mut w = Wiring::new();
+    let c = w.capture(CAP, |p| {
+        let x = p.replay::<i64>(vec![]);
+        p.node::<Breaks>(1, (x,))
+    });
+    w.result(c.value);
+    log();
+    gives::<i64>(w, &[]);
+    assert_eq!(log(), ["init 1", "start 1", "stop 1"]);
+}
+
+#[test]
+fn lifecycle_failures_and_panics_escape_both_boundaries() {
+    for (step, phase) in [
+        ("init 1", Phase::Init),
+        ("start 1", Phase::Start),
+        ("stop 1", Phase::Stop),
+        ("panic", Phase::Run),
+    ] {
+        let mut w = Wiring::new();
+        let c = w.capture(CAP, |p| {
+            p.capture(CAP, |q| {
+                let x = q.replay(vec![(0, 3)]);
+                q.node::<Breaks>(1, (x,))
+            })
+            .value
+        });
+        w.result(c.error);
+        fail(&[step, "break 1"]);
+        panic_in(if step == "panic" { &["break 1"] } else { &[] });
+        let failed = drive(w, |_| {}, |_, _: In<'_, CapturedError>| unreachable!()).unwrap_err();
+        assert_eq!(failed.first.phase, phase);
+        assert_eq!(failed.first.node, Breaks::DESC);
+        if step == "panic" {
+            assert_eq!(failed.first.code, Failure::PANIC);
+        }
+        panic_in(&[]);
+    }
+}
+
+#[test]
+fn failed_start_keeps_the_error_of_rollback_too() {
+    let mut w = Wiring::new();
+    let c = w.capture(CAP, |p| {
+        let x = p.replay::<i64>(vec![]);
+        let a = p.node::<Breaks>(1, (x,));
+        p.node::<Breaks>(2, (a,))
+    });
+    w.result(c.error);
+    fail(&["start 2", "stop 1"]);
+    let failed = drive(w, |_| {}, |_, _: In<'_, CapturedError>| unreachable!()).unwrap_err();
+    assert_eq!(failed.first.phase, Phase::Start);
+    assert_eq!(failed.stop.unwrap().phase, Phase::Stop);
+}
+
+#[test]
+fn map_finishes_due_members_and_the_successor_replaces_old_keys() {
+    let mut w = Wiring::new();
+    let book = dict(
+        &mut w,
+        vec![
+            (0, vec![Set(1, 2), Set(2, 4)]),
+            (1, vec![Set(1, 0), Set(2, 6)]),
+            (2, vec![Remove(1), Set(3, 1)]),
+            (3, vec![Set(2, 3)]),
+        ],
+    );
+    let c = w.capture(CAP, |p| {
+        let book = p.outer(book);
+        p.map(MAP, Join::Inner, (book,), |m, (x,)| {
+            let d = m.node::<Div>((), (x,));
+            m.node::<Count>((), (d,))
+        })
+    });
+    w.result(c.value);
+    gives::<Book>(
+        w,
+        &[
+            "0 {1: 106, 2: 103}",
+            "1 {2: 202}",
+            "2 {2: 102, 3: 112} -1",
+            "3 {2: 204}",
+        ],
+    );
+}
+
+#[test]
+fn error_keeps_the_failing_member_and_raise_site() {
+    let mut w = Wiring::new();
+    let book = dict(&mut w, vec![(0, vec![Set(7, 0), Set(9, 2)])]);
+    let c = w.capture(CAP, |p| {
+        let book = p.outer(book);
+        p.map(MAP, Join::Inner, (book,), |m, (x,)| m.node::<Div>((), (x,)))
+    });
+    w.result(c.error);
+    drive(
+        w,
+        |_| {},
+        |_, e: In<'_, CapturedError>| {
+            let failure = &e.value().unwrap().failure;
+            assert_eq!(failure.at, Div::DESC.at);
+            assert_eq!(failure.path.to_string(), "`map`[7]");
+        },
+    )
+    .unwrap();
+}
+
+node! {
+    /// Fail on a negative input, stay silent at zero.
+    Positive, 4, {}, (x: i64) -> i64,
+    |_own, out, _cx| {
+        if let Some(&x) = x.value() {
+            if x < 0 {
+                return Err(Fault::new("test.negative", Self::DESC.at));
+            }
+            if x > 0 {
+                out.write(x);
+            }
+        }
+    }
+}
+
+#[test]
+fn silent_successor_retains_even_vacant_keys_until_first_value() {
+    let mut w = Wiring::new();
+    let book = dict(
+        &mut w,
+        vec![
+            (0, vec![Set(1, 0)]),
+            (1, vec![Set(1, -1)]),
+            (2, vec![Remove(1), Set(2, 0)]),
+            (3, vec![Set(2, 7)]),
+            (4, vec![Set(3, 0)]),
+            (5, vec![Remove(3)]),
+        ],
+    );
+    let c = w.capture(CAP, |p| {
+        let book = p.outer(book);
+        p.map(MAP, Join::Inner, (book,), |m, (x,)| {
+            m.node::<Positive>((), (x,))
+        })
+    });
+    w.result(c.value);
+    let mut seen = Vec::new();
+    drive(
+        w,
+        |_| {},
+        |_, v: In<'_, Book>| seen.push((Book::whole(v), v.modified())),
+    )
+    .unwrap();
+    assert_eq!(
+        seen.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+        [
+            "{1: -}",
+            "{1: -}",
+            "{1: -}",
+            "{2: 7}",
+            "{2: 7, 3: -}",
+            "{2: 7}"
+        ]
+    );
+    assert_eq!(seen.iter().filter(|(_, tick)| *tick).count(), 1);
+}
+
+#[test]
+fn permanent_stop_belongs_to_one_member_lifetime() {
+    let mut w = Wiring::new();
+    let book = dict(
+        &mut w,
+        vec![
+            (0, vec![Set(1, 2), Set(2, 3)]),
+            (1, vec![Set(1, 0)]),
+            (2, vec![Set(1, 6), Set(2, 2)]),
+            (3, vec![Remove(1)]),
+            (4, vec![Set(1, 4)]),
+        ],
+    );
+    let result = w.map(MAP, Join::Inner, (book,), |m, (x,)| {
+        m.capture_with_restart(CAP, false, |p| {
+            let x = p.outer(x);
+            p.node::<Div>((), (x,))
+        })
+        .value
+    });
+    w.result(result);
+    gives::<Book>(w, &["0 {1: 6, 2: 4}", "2 {2: 6}", "3 {} -1", "4 {1: 3}"]);
+}
+
+// L2. The earlier failure cuts off a due map. Neither the old member's
+// timer nor its due bits can reach the fresh member with the same key.
+#[test]
+fn a_due_grandchild_cannot_cross_a_restart() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (2, 3), (4, 2)]);
+    let book = dict(&mut w, vec![(0, vec![Set(1, 10)])]);
+    let c = w.capture(CAP, |p| {
+        let (x, book) = (p.outer(x), p.outer(book));
+        let gate = p.node::<Breaks>(1, (x,));
+        p.node::<Once>(OnceAfter { id: 2, after: 3 }, (gate,));
+        p.map(MAP, Join::Inner, (book,), |m, (v,)| {
+            m.node::<Once>(OnceAfter { id: 3, after: 2 }, (v,));
+            m.node::<Pass>(4, (v,))
+        })
+    });
+    w.result(c.value);
+    fail(&["break 1"]);
+    log();
+    let mut times = Vec::new();
+    drive(w, |_| {}, |t, _: In<'_, Book>| times.push(t)).unwrap();
+    assert_eq!(times, [0, 2, 4, 6, 7]);
+    let runs: Vec<_> = log()
+        .into_iter()
+        .filter(|s| s.starts_with("run 3"))
+        .collect();
+    assert_eq!(runs, [format!("run 3 woken at {}", START + 6)]);
+}
+
+#[test]
+fn a_later_walk_at_the_same_time_samples_held_arguments_once() {
+    let mut w = Wiring::new();
+    let x = maybe(&mut w, vec![(1, Some(-1))]);
+    let side = maybe(&mut w, vec![(1, Some(0)), (2, Some(1)), (3, Some(2))]);
+    let c = w.capture(CAP, |p| {
+        let (x, side) = (p.outer(x), p.outer(side));
+        p.node::<Attempt>((), (x, side))
+    });
+    w.result(c.value);
+    let mut run = Alone::start(&Arc::new(w.plan()), START).unwrap();
+    run.wake(x.node());
+    for expected in [None, Some(1), Some(1)] {
+        run.wake(side.node());
+        run.cycle(START + 1).unwrap();
+        assert_eq!(run.result::<i64>().unwrap().value().copied(), expected);
+    }
+    run.stop().unwrap();
+}
+
+/// ERR-8, ERR-17. Even an unused argument can start a new instance.
+/// A failure of that start escapes at the original hook.
+#[test]
+fn restart_failure_escapes_before_the_new_evaluation() {
+    let mut w = Wiring::new();
+    let trigger = w.replay(vec![(2, 9_i64)]);
+    let c = w.capture(CAP, |p| {
+        p.outer(trigger);
+        let x = p.replay(vec![(0, 3)]);
+        p.node::<Breaks>(1, (x,))
+    });
+    w.result(c.error);
+    fail(&["break 1"]);
+    log();
+    let failed = drive(
+        w,
+        |t| {
+            if t == 2 {
+                fail(&["start 1"]);
+            }
+        },
+        |t, e: In<'_, CapturedError>| {
+            assert_eq!(t, 0);
+            assert!(e.modified());
+        },
+    )
+    .unwrap_err();
+    assert_eq!(failed.first.phase, Phase::Start);
+    assert_eq!(failed.first.at.line, 1);
+    assert_eq!(
+        log(),
+        [
+            "init 1", "start 1", "break 1", "stop 1", "init 1", "start 1"
+        ]
+    );
+}
+
+/// MAP-10, ERR-8. A direct result port must forward key-only news to
+/// splitters even while no valid entry has ever ticked.
+#[test]
+fn a_captured_map_port_forwards_vacant_members() {
+    let mut w = Wiring::new();
+    let book = dict(
+        &mut w,
+        vec![
+            (0, vec![Set(1, 0)]),
+            (1, vec![Set(2, 0)]),
+            (2, vec![Remove(1)]),
+        ],
+    );
+    let silent = w.map(MAP, Join::Inner, (book,), |m, (x,)| {
+        m.node::<Positive>((), (x,))
+    });
+    let c = w.capture(CAP, |p| p.outer(silent));
+    let keys = w.map(MAP, Join::Inner, (c.value,), |m, _| {
+        let key = m.key::<i64>();
+        m.node::<Count>((), (key,))
+    });
+    w.result(keys);
+    gives::<Book>(w, &["0 {1: 101}", "1 {2: 102}", "2 {} -1"]);
+}
