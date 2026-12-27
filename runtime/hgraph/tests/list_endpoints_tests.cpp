@@ -82,6 +82,38 @@ struct EmptiedPositions {
     }
 };
 
+struct RemoveInvalidRow {
+    static constexpr auto name = "test::remove_invalid_row";
+    using Rows = list<list<i64>>;
+    using RowDelta = list_delta<list<i64>>;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<hgraph::TSL<Growing>> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out, Rows{{10, 20}});
+            break;
+        case 1:
+            hglrt::publish(out, list_delta<Rows>{.updated = {{0, RowDelta{.removed = {0, 1}}}}});
+            break;
+        case 2:
+            REQUIRE_FALSE(hglrt::fn_valid(out[0]));
+            hglrt::publish(out, list_delta<Rows>{.removed = {0}});
+            CHECK(out[0].size() == 2);
+            break;
+        default:
+            hglrt::publish(out, list_delta<Rows>{.updated = {{0, RowDelta{.updated = {{0, 99}}}}}});
+            CHECK(out[0].size() == 2);
+        }
+    }
+};
+
+TEST_CASE("removing an invalid list position preserves the inner list's size (TYPE-16h.6)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<Sink<hgraph::TSL<Growing>>>(
+            wiring, hgraph::wire<RemoveInvalidRow>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3})));
+    });
+}
+
 TEST_CASE("a growing list whose every position lost its value keeps its size (TYPE-16)") {
     list_seen.clear();
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
