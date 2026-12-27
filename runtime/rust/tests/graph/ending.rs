@@ -177,6 +177,25 @@ fn a_part_that_ends_stops_its_nodes() {
     assert_eq!((held.0[0].end(sched.given()), log().len()), (Ok(()), 0));
 }
 
+/// CRUN-6. A walk with another scheduler cannot attach that scheduler's
+/// queue to an instance that started without hints.
+#[test]
+fn an_untimed_instance_keeps_its_scheduler_identity() {
+    let mut empty = Sched::new(T0, T0 + 100);
+    let mut timed = Sched::new(T0, T0 + 100);
+    let mut part = Instance::start(&Arc::new(Wiring::new().plan()), T0, &mut empty).unwrap();
+    let other = Instance::start(&other(4), T0, &mut timed).unwrap();
+    assert_eq!(part.id(), other.id());
+    assert_eq!(empty.hints(), 0);
+    let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        part.cycle(T0, &mut timed)
+    }));
+    assert!(walked.is_err());
+    part.end(empty.given()).unwrap();
+    assert_eq!(timed.hints(), 1);
+    drop(other);
+}
+
 /// The cycles are those of the other instance alone, also where a wake of the
 /// part that ended lies between them.
 #[test]

@@ -8,6 +8,7 @@
 //! read as each begins.
 
 use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::failure::{Failure, Phase};
 use crate::given::Given;
@@ -16,6 +17,8 @@ use crate::instance::Instance;
 use crate::plan::Plan;
 use crate::views::{NEVER, Time};
 use crate::wakes::Found;
+
+static IDENTITIES: AtomicU64 = AtomicU64::new(0);
 
 /// The time after every cycle, core's `forever`: 2262-04-11T00:00:00Z.
 pub const FOREVER: Time = 9_223_286_400_000_000;
@@ -122,6 +125,7 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
 /// What the instances of a run share: the time, the hints of all wakes, and what the run
 /// is given.
 pub struct Sched {
+    identity: u64,
     hints: OnceLock<Arc<RunHints>>,
     /// How many instances have a number.
     numbered: u64,
@@ -146,7 +150,11 @@ impl Sched {
         assert!(NEVER < start, "a graph starts at a time above 0");
         assert!(start < FOREVER, "a graph starts before `forever`");
         assert!(end <= FOREVER, "a run ends before `forever`");
+        let identity = IDENTITIES
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("scheduler number overflow");
         Sched {
+            identity,
             hints: OnceLock::new(),
             numbered: 0,
             earliest: start,
@@ -174,6 +182,11 @@ impl Sched {
     /// How many hints it holds. A live timer holds at most one.
     pub fn hints(&self) -> usize {
         self.hints.get().map_or(0, |hints| hints.lock().len())
+    }
+
+    /// Identifies the scheduler even before its first hint.
+    pub(crate) fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// The number of a new instance.

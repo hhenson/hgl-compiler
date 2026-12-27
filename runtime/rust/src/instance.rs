@@ -25,6 +25,7 @@ use crate::wiring::NodeId;
 #[must_use = "an instance that is dropped calls no `stop`"]
 pub struct Instance {
     id: InstanceId,
+    scheduler: u64,
     hints: Option<Weak<RunHints>>,
     plan: Arc<Plan>,
     /// Its values, and which nodes are due.
@@ -95,6 +96,7 @@ impl Instance {
         let begins = first.is_some();
         Ok(Instance {
             id,
+            scheduler: sched.identity(),
             hints: hints.get().map(Arc::downgrade),
             plan: Arc::clone(plan),
             frame,
@@ -180,15 +182,12 @@ impl Instance {
             return Ok(());
         }
         assert!(now >= self.now, "a cycle lies before the last one");
-        let (hints, given) = sched.shared();
-        assert!(
-            self.hints.as_ref().is_none_or(|previous| {
-                hints
-                    .get()
-                    .is_some_and(|queue| std::ptr::eq(queue.as_ref(), previous.as_ptr()))
-            }),
+        assert_eq!(
+            self.scheduler,
+            sched.identity(),
             "an instance uses its own scheduler"
         );
+        let (hints, given) = sched.shared();
         sched.check_end(now);
         if now != self.now {
             self.walk = 0;

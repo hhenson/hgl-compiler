@@ -115,8 +115,9 @@ pub struct Plan { layout: Arc<Layout>, records: Records, levels: Levels, owners:
 pub struct Header { started: Time, due: [u64] }          // head of every frame, the root's too; started == now says "started in this cycle"
 pub struct Slab { layout: Arc<Layout>, image: Option<Block>, blocks: Vec<Block>, made: Vec<bool> }  // the frames of a host's members, by slot
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
-pub struct Cx<'r> { now: Time, node: u32, says: Says /* DROPS and CLOCKED of its type */, woken: bool, in_cycle: bool, run: Option<(InstanceId, &'r mut Hints)> /* None in the end of an instance */,
-                    of: Option<(&'r Plan, &'r Given)> /* None in a test of the engine alone */ }  // the Hints are the run's, or for a member its host's; later: first_start
+enum HintQueue<'r> { Host(&'r mut Hints), Run(&'r OnceLock<Arc<RunHints>>) }
+pub struct Cx<'r> { now: Time, node: u32, says: Says /* DROPS and CLOCKED of its type */, woken: bool, in_cycle: bool, run: Option<(InstanceId, HintQueue<'r>)> /* None in the end of an instance */,
+                    of: Option<(&'r Plan, &'r Given)> /* None in a test of the engine alone */ }
 pub struct Given { real_time: bool, clock: RunClock /* the computer's, or a Box<dyn HostClock> */, timed: Cell<bool>, began: Cell<Option<Time>>, level: Level, log: Option<Box<dyn Fn(&LogRecord) + Send>>, store: Store }
                                                          // what a run is given, in its Sched; every body and every `stop` reaches it, shared
 pub trait HostClock: Send { fn utc(&self) -> Time; fn steady(&self) -> Time; }  // the computer's, or a test's
@@ -137,7 +138,7 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { hints: Hints, numbered: u64, earliest: Time, end: Time, began: Option<Time>, given: Given,  // as built; the rest is later
+pub struct Sched { identity: u64, hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, given: Given,  // as built; the rest is later
                    watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
                    retire: Retire, books: Books, channels: Vec<Channel>, tap: Option<Tap> }
 pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
@@ -285,8 +286,9 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   A time that is not after the cycle is dropped at the call, and what is pending stays (CAP-4).
 - A timer keeps its entry number. Replacing or cancelling a wake unlinks the old entry immediately
   (CAP-4, CRUN-4, #3797). The queue also links hints by instance so retirement unlinks its pending hints before the next lookup (#3824).
-- Hints at one time share a doubly linked list. Only distinct times enter the indexed heap.
-  Empty lists and entries return to free lists. See [the counts](DECISIONS.md#bounded-storage-3797).
+- Hints at one time share a doubly linked list. Distinct times are leaves of a compressed binary radix tree.
+  Removing the last hint at a time splices out the leaf and its parent with a fixed number of link updates.
+  Empty lists, branches and entries return to free lists. See [the counts](DECISIONS.md#bounded-storage-3797).
 - T is one pure function of the driver (`Simulation`, `RealTime` with the clock's time, `Step`), the first live hint, the
   first time allowed and the end. To choose T the engine reads no clock, and it does not sleep: `Next::Wait` tells the caller to.
 - In an instance that starts inside a cycle, a wake that `start` asks for at that time sets the due bit of its node and

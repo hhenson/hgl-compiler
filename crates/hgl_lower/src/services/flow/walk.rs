@@ -486,6 +486,7 @@ impl<'a> Flows<'a> {
             ExprKind::PackedEndpoint { inputs, .. } => self.node(inputs, path),
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }

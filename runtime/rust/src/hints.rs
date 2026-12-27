@@ -1,12 +1,11 @@
 //! Hints for one run or for the members of one host. A timer holds its
 //! entry number so that a replacement can unlink it in constant time.
-//! Only distinct deadlines enter the indexed heap shared with `pending`.
-//! Adding or removing a deadline costs logarithmic time (DESIGN §2).
+//! Distinct deadlines are leaves of a compressed binary radix tree. Removing
+//! a leaf splices out its parent without walking or rebalancing the tree.
 
 use std::sync::{Mutex, MutexGuard};
 
 use crate::numbers::ByNumber;
-use crate::pending::{Heap, Indexed, settle};
 use crate::sched::InstanceId;
 use crate::stored::registered;
 use crate::views::Time;
@@ -35,14 +34,24 @@ struct Entry {
 
 /// A list of hints at one time. When free, first links to the next free list.
 struct List {
+    at: Time,
     first: u32,
-    place: u32,
+    parent: u32,
 }
 
-impl Indexed for List {
-    fn set_place(&mut self, place: u32) {
-        self.place = place;
-    }
+/// An internal node splits at the highest differing bit of its deadlines.
+struct Split {
+    children: [u32; 2],
+    parent: u32,
+    bit: u32,
+}
+
+/// The high bit of a tree link identifies a deadline list.
+const LEAF: u32 = 1 << 31;
+
+fn side(at: Time, bit: u32) -> usize {
+    // Flip the sign bit so left always means earlier, even for signed times.
+    ((((at as u64) ^ (1 << 63)) >> bit) & 1) as usize
 }
 
 /// Kept out of line so hosts keep their frame size.
@@ -54,8 +63,9 @@ struct Owners {
 
 /// The hints of a run, or of the members of one host.
 pub(crate) struct Hints {
-    times: Heap,
-    by_time: ByNumber<Time, u32>,
+    splits: Vec<Split>,
+    root: u32,
+    free_split: u32,
     owners: Option<Box<Owners>>,
     lists: Vec<List>,
     free_list: u32,
@@ -64,14 +74,15 @@ pub(crate) struct Hints {
 }
 
 registered! {
-    [] Hints { Self { times, by_time, owners, lists, free_list, entries, free } }
+    [] Hints { Self { splits, root, free_split, owners, lists, free_list, entries, free } }
 }
 
 impl Hints {
     pub(crate) fn new() -> Self {
         Hints {
-            times: Heap::new(),
-            by_time: ByNumber::default(),
+            splits: Vec::new(),
+            root: NONE,
+            free_split: NONE,
             owners: None,
             lists: Vec::new(),
             free_list: NONE,
@@ -85,11 +96,12 @@ impl Hints {
     }
 
     /// CTRL-2, TIME-11. A start and its first evaluation share one entry.
-    pub(crate) fn reserve_for_flip(&mut self, nodes: usize, starts: usize, frames: usize) {
+    pub(crate) fn reserve_for_flip(&mut self, nodes: usize, frames: usize) {
         let hints = nodes * frames;
         self.entries
             .reserve(hints.saturating_sub(self.entries.len()));
-        self.times.reserve(hints.saturating_sub(self.times.len()));
+        let splits = hints.saturating_sub(1);
+        self.splits.reserve(splits.saturating_sub(self.splits.len()));
         self.lists.reserve(hints.saturating_sub(self.lists.len()));
         // A branch can first ask for a wake on return, once all held inputs
         // look new together. Reserve the owner index with the deadline index.
@@ -100,39 +112,117 @@ impl Hints {
             }
             heads.reserve(frames.saturating_sub(heads.len()));
         }
-        // Replacing a start deadline on the first walk can leave a deleted
-        // bucket. Budget both insertions only in the time index. Draining
-        // an empty index recovers deleted buckets before reserve can grow it.
-        let insertions = (nodes + starts) * frames;
-        if self.by_time.is_empty() && self.by_time.capacity() < insertions {
-            drop(self.by_time.drain());
+    }
+
+    /// Find a leaf, following deadline bits or taking the earliest child.
+    fn leaf(&self, at: Option<Time>) -> Option<u32> {
+        let mut link = self.root;
+        if link == NONE {
+            return None;
         }
-        self.by_time
-            .reserve(insertions.saturating_sub(self.by_time.len()));
+        while link < LEAF {
+            let split = &self.splits[link as usize];
+            link = split.children[at.map_or(0, |at| side(at, split.bit))];
+        }
+        Some(link ^ LEAF)
+    }
+
+    fn set_parent(&mut self, link: u32, parent: u32) {
+        if link < LEAF {
+            self.splits[link as usize].parent = parent;
+        } else {
+            self.lists[(link ^ LEAF) as usize].parent = parent;
+        }
+    }
+
+    fn replace_child(&mut self, parent: u32, old: u32, new: u32) {
+        if parent == NONE {
+            self.root = new;
+        } else {
+            let children = &mut self.splits[parent as usize].children;
+            let index = usize::from(children[1] == old);
+            debug_assert_eq!(children[index], old);
+            children[index] = new;
+        }
+        self.set_parent(new, parent);
     }
 
     /// Create the deadline only for its first hint.
     fn list(&mut self, at: Time) -> u32 {
-        if let Some(&list) = self.by_time.get(&at) {
+        let leaf = self.leaf(Some(at));
+        if let Some(list) = leaf
+            && self.lists[list as usize].at == at
+        {
             return list;
         }
+
+        let value = List {
+            at,
+            first: NONE,
+            parent: NONE,
+        };
         let list = if self.free_list == NONE {
+            assert!(self.lists.len() < (LEAF - 1) as usize, "too many deadlines");
             let index = self.lists.len() as u32;
-            self.lists.push(List {
-                first: NONE,
-                place: 0,
-            });
+            self.lists.push(value);
             index
         } else {
             let index = self.free_list;
-            self.free_list = std::mem::replace(&mut self.lists[index as usize].first, NONE);
+            self.free_list = std::mem::replace(&mut self.lists[index as usize], value).first;
             index
         };
-        self.by_time.insert(at, list);
-        let place = self.times.len();
-        self.times.push((at, list));
-        settle(&mut self.times, &mut self.lists, place);
+        let link = list | LEAF;
+        let Some(leaf) = leaf else {
+            self.root = link;
+            return list;
+        };
+
+        let different = (at ^ self.lists[leaf as usize].at) as u64;
+        let bit = Time::BITS - 1 - different.leading_zeros();
+        let mut parent = NONE;
+        let mut sibling = self.root;
+        // Find the first link below the new branch bit.
+        while sibling < LEAF {
+            let split = &self.splits[sibling as usize];
+            if split.bit <= bit {
+                break;
+            }
+            parent = sibling;
+            sibling = split.children[side(at, split.bit)];
+        }
+        let mut children = [sibling; 2];
+        children[side(at, bit)] = link;
+        let value = Split { children, parent, bit };
+        let branch = if self.free_split == NONE {
+            let index = self.splits.len() as u32;
+            self.splits.push(value);
+            index
+        } else {
+            let index = self.free_split;
+            self.free_split = std::mem::replace(&mut self.splits[index as usize], value).parent;
+            index
+        };
+        self.replace_child(parent, sibling, branch);
+        self.set_parent(sibling, branch);
+        self.set_parent(link, branch);
         list
+    }
+
+    /// An empty deadline and its parent both leave the tree. Its sibling
+    /// takes the parent's place with a fixed number of link updates.
+    fn remove_list(&mut self, list: u32) {
+        let group = &mut self.lists[list as usize];
+        group.first = std::mem::replace(&mut self.free_list, list);
+        let parent = group.parent;
+        if parent == NONE {
+            self.root = NONE;
+            return;
+        }
+        let split = &mut self.splits[parent as usize];
+        let sibling = split.children[usize::from(split.children[0] == (list | LEAF))];
+        let grandparent = split.parent;
+        split.parent = std::mem::replace(&mut self.free_split, parent);
+        self.replace_child(grandparent, parent, sibling);
     }
 
     /// Adds a hint, returning the number held by its timer.
@@ -189,8 +279,7 @@ impl Hints {
         if let Some(index) = old {
             let entry = &self.entries[index as usize];
             debug_assert_eq!((entry.instance, entry.node), (hint.instance, hint.node));
-            let place = self.lists[entry.list as usize].place;
-            if at == Some(self.times[place as usize].0) {
+            if at == Some(self.lists[entry.list as usize].at) {
                 return old;
             }
             self.remove(index);
@@ -225,7 +314,10 @@ impl Hints {
         } else if owner_next == NONE {
             owners.heads.remove(&instance);
         } else {
-            owners.heads.insert(instance, owner_next);
+            *owners
+                .heads
+                .get_mut(&instance)
+                .expect("a live owner has a head") = owner_next;
         }
         if owner_next != NONE {
             self.entries[owner_next as usize].owner_prev = owner_prev;
@@ -242,22 +334,16 @@ impl Hints {
             self.entries[next as usize].prev = prev;
         }
         if group.first == NONE {
-            group.first = std::mem::replace(&mut self.free_list, list);
-            let place = group.place as usize;
-            let (at, _) = self.times.swap_remove(place);
-            self.by_time.remove(&at);
-            if place < self.times.len() {
-                settle(&mut self.times, &mut self.lists, place);
-            }
+            self.remove_list(list);
         }
     }
 
     /// A hint of the earliest time.
     pub(crate) fn first(&self) -> Option<(Time, Hint)> {
-        let &(at, list) = self.times.first()?;
-        let first = self.lists[list as usize].first;
+        let list = &self.lists[self.leaf(None)? as usize];
+        let first = list.first;
         let Entry { instance, node, .. } = self.entries[first as usize];
-        Some((at, Hint { instance, node }))
+        Some((list.at, Hint { instance, node }))
     }
 
     /// A stopped instance or a retired member has no wake.
@@ -299,7 +385,7 @@ impl Hints {
     /// Takes away the hint that [`first`](Self::first) gives.
     #[inline]
     pub(crate) fn drop_first(&mut self) {
-        if let Some(&(_, list)) = self.times.first() {
+        if let Some(list) = self.leaf(None) {
             self.remove(self.lists[list as usize].first);
         }
     }
@@ -379,7 +465,7 @@ mod tests {
     }
 
     /// CAP-4, CRUN-4. Move the middle, head and tail of a shared
-    /// deadline. Removing the last also repairs a non-root heap position.
+    /// deadline. Removing the last splices the deadline out of the tree.
     #[test]
     fn replacements_preserve_other_timers() {
         let mut hints = Hints::new();
@@ -404,7 +490,7 @@ mod tests {
             .collect();
         sorted.sort_unstable();
         assert_eq!(all(&mut hints), sorted);
-        assert!(hints.times.is_empty() && hints.by_time.is_empty());
+        assert_eq!(hints.first(), None);
         assert!(hints.entries.len() <= ids.len());
         assert!(hints.lists.len() <= 11);
     }
@@ -429,6 +515,40 @@ mod tests {
         assert_eq!(hints.update(Some(first), None, hint(0)), None);
         assert_eq!(all(&mut hints), [(40, 1)]);
         assert!(hints.owners.unwrap().heads.is_empty());
+    }
+
+    /// CRUN-6. Retiring the earliest deadline changes only local tree links,
+    /// even when there are many unrelated deadlines at distinct times.
+    #[test]
+    fn retirement_splices_only_the_local_branches() {
+        let size = if cfg!(miri) { 32 } else { 1024 };
+        for count in [2, size] {
+            let mut hints = Hints::new();
+            let retiring = InstanceId(2);
+            hints.push(
+                0,
+                Hint {
+                    instance: retiring,
+                    node: 0,
+                },
+            );
+            for node in (1..=count).rev() {
+                hints.push(Time::from(node), hint(node));
+            }
+            let links = |split: &super::Split| (split.children, split.parent);
+            let before: Vec<_> = hints.splits.iter().map(links).collect();
+            hints.retire(retiring);
+            let changed = hints
+                .splits
+                .iter()
+                .map(links)
+                .zip(before)
+                .filter(|(a, b)| a != b);
+            assert!(changed.count() <= 3);
+            assert_eq!(hints.first(), Some((1, hint(1))));
+            let expected: Vec<_> = (1..=count).map(|node| (Time::from(node), node)).collect();
+            assert_eq!(all(&mut hints), expected);
+        }
     }
 
     /// A hint that is added while those of its time are taken.
