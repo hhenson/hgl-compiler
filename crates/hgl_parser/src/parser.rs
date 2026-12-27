@@ -467,6 +467,26 @@ impl<'a> Parser<'a> {
         self.input.kind(self.position + n)
     }
 
+    /// Offset of the closing brace for the opening brace at `open`,
+    /// counting nested braces. Returns none if the opening brace is absent
+    /// or unclosed.
+    pub(crate) fn matching_brace(&self, open: usize) -> Option<usize> {
+        if self.nth(open) != SyntaxKind::LBrace {
+            return None;
+        }
+        let mut depth = 1;
+        for offset in open + 1.. {
+            match self.nth(offset) {
+                SyntaxKind::LBrace => depth += 1,
+                SyntaxKind::RBrace if depth == 1 => return Some(offset),
+                SyntaxKind::RBrace => depth -= 1,
+                SyntaxKind::Eof => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// True when the token under the cursor is of `kind`.
     pub(crate) fn at(&self, kind: SyntaxKind) -> bool {
         self.current() == kind

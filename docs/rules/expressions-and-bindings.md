@@ -82,6 +82,11 @@ hgraph: partial
   than struct fields and tuple positions (EXPR-15). A connection local must be a
   `var` for whole reassignment.
 
+hgl-rust: partial
+
+- Emits immutable scalar and nullable-scalar locals in supported node handlers.
+- Left: mutable bindings, place assignments and other value types.
+
 ## EXPR-4
 
 analyser: partial
@@ -114,6 +119,12 @@ lowering: partial
 - Records integer literal widening in hook values as `Convert` (#3556).
 - Left: conversions inside still-typed constructions.
 
+hgl-rust: partial
+
+- Emits a lowered integer literal widening to `f64` in a written node. The native probe
+  checks an integer that rounds on conversion.
+- Left: other conversions and target value types outside scalar node emission.
+
 ## EXPR-6
 
 analyser: partial
@@ -138,6 +149,12 @@ hgraph: partial
   guarding a payload read.
 - A Boolean call over connections wires every connected operand as an input (FN-6, FN-11).
 - Left: the forms the `lowering` entry reports.
+
+hgl-rust: partial
+
+- Scalar node handlers evaluate `!`, `&&` and `||` with Rust's short
+  circuiting forms. The generated Boolean case exercises all three.
+- Left: these forms on connections beyond the target's supported lifted calls.
 
 ## EXPR-7
 
@@ -543,9 +560,10 @@ analyser: partial
 - In value code and in a hook, a slice of a `str`, a `bytes` or a list is the call of core's `slice`, and one of a type of a program the call of its candidate (GEN-19f). A tuple's slice is written out as the elements taken, and a fixed list's, where a fixed list is expected, is the loop form over the positions taken (EXPR-17): its ends and its step are constants, and `x` is evaluated once. A fixed list's is a `list<T, M>` too for an operator's candidate whose parameter is one (GEN-5), a branch of an `if` among them, whatever stands in its other branch: each is held to the place (CTRL-10). So is an entry of a tuple, a list or a loop form, `pick((xs[:2], 0))` (EXPR-8, EXPR-9, EXPR-17), and what `ok` or `err` takes (ERR-2). A generic function's parameter written `list<T, 2>` is such a place too, and the list sliced says what T is (GEN-2). Units: `values/slices`, `values/slice_constants`, `values/sliced_operands`, `values/slice_walks`. Tests: `slices`.
 - A constant step of 0 is `slice.step`, whatever the row's length, in an instance too where a generic argument gives it. A constant of a `T?` is read as its value, and a null one is `constant.failure` (ERR-9). A part that decides a tuple's elements and is no constant is `tuple.index`, or `connection.as_constant`.
 - Left: a slice of a tuple whose type is past the bound of a type's size (GEN-10) is `slice.unsupported`.
-- Left: the pinned core declares no `slice` (hgl_core#835), so a slice that calls it is `slice.unsupported`; a slice of a connection, or by one (GEN-21h), is that too (#2936).
+- Left: a slice of a connection, or by one (GEN-21h), is `slice.unsupported` (#3720).
 
 hgraph: partial
 
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
-- Left: a slice that calls core's `slice`, and a slice of a connection (#2936).
+- A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
+- Left: a slice of a connection (#3720).

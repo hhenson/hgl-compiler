@@ -4328,6 +4328,7 @@ fn relations_take_full_additive_operands() {
     for (right, expected) in [
         ("op{step: 1}(2)", "OperatorConfig["),
         ("{ 1 } + 1", "BinaryExpr[Block["),
+        ("{ [1] }[0] + 1", "BinaryExpr[IndexExpr[Block["),
     ] {
         let source = format!("fn f<const N: i64>() requires N == {right} {{}}");
         let tree = declarations(&source);
@@ -4355,6 +4356,11 @@ fn blank_lines_leave_stranded_declaration_prefixes() {
         (
             "@",
             "@timeout(5s)\nintegration_test live {}",
+            SyntaxKind::TestDecl,
+        ),
+        (
+            "@timeout(5s)",
+            "integration_test live {}",
             SyntaxKind::TestDecl,
         ),
         ("export", "integration_test live {}", SyntaxKind::TestDecl),

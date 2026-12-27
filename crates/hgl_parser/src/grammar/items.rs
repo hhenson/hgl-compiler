@@ -1345,11 +1345,21 @@ impl Parser<'_> {
     ///           | [ timeout_annotation, NL ], "integration_test", IDENTIFIER, test_block ;
     /// ```
     fn test_decl(&mut self) {
+        let start = self.at(At).then(|| self.snapshot());
         self.start(TestDecl);
         // TST-17: `@timeout(5s)` stands on the line before an
         // integration test, and before nothing else.
-        if self.at(At) {
+        if let Some(start) = start {
             self.timeout_annotation();
+            if self.cut() {
+                // LEX-5: keep the stranded prefix as an error item.
+                self.rollback(&start);
+                self.start(Error);
+                self.timeout_annotation();
+                self.expected_rule("an integration test on the next line", "TST-17");
+                self.finish();
+                return;
+            }
             if self.at_line_start() {
                 self.begin_entry();
             } else if !self.at(Eof) {
