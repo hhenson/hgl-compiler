@@ -46,27 +46,6 @@ fn empty(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
     );
     assert!(text.contains("::element_port("), "{text}");
     assert!(!text.contains(".push_back("), "{text}");
-
-    let emitted = emit(&[(
-        "m.hgl",
-        "module m
-fn source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
-    return [for v in {
-        if gate { return xs }
-        xs
-    }: v]
-}
-",
-    )]);
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .any(|report| report
-                .contains("a `return` from the enclosing graph in a list comprehension")),
-        "{:?}",
-        emitted.reported
-    );
 }
 
 /// EXPR-17, CTRL-5 (#3833): a nested empty comprehension skips its entry
@@ -91,9 +70,21 @@ fn nested_entry(xs: list<i64, 0>, const gate: bool) -> list<list<i64, 0>, 1> {
     );
     assert!(!text.contains("if (gate_hgl)"), "{text}");
     assert_eq!(text.matches(".push_back(").count(), 1, "{text}");
+}
 
-    let emitted = emit(&[(
-        "m.hgl",
+/// EXPR-17, CTRL-5 (#3833): even an empty comprehension evaluates
+/// its source, including the source of a nested comprehension.
+#[test]
+fn empty_comprehensions_still_report_returns_in_the_source() {
+    for source in [
+        "module m
+fn source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in {
+        if gate { return xs }
+        xs
+    }: v]
+}
+",
         "module m
 fn nested_source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
     return [for v in [for w in {
@@ -102,16 +93,15 @@ fn nested_source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
     }: w]: v]
 }
 ",
-    )]);
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .any(|report| report
+    ] {
+        let emitted = emit(&[("m.hgl", source)]);
+        assert!(
+            emitted.reported.iter().any(|report| report
                 .contains("a `return` from the enclosing graph in a list comprehension")),
-        "{:?}",
-        emitted.reported
-    );
+            "{source}\n{:?}",
+            emitted.reported
+        );
+    }
 }
 
 /// CTRL-5, EXPR-2: a block nested in a call has no statement continuation.
