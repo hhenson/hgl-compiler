@@ -447,10 +447,8 @@ const fn relay(xs: ...f64) -> i64 => real<i64>(...xs)
 const fn rejected() -> i64 => relay(2.0)",
     );
     let summary = checked.summary();
-    assert!(
-        summary.iter().any(|line| line.contains("type/type.mismatch")),
-        "{summary:?}"
-    );
+    let mismatched = summary.iter().any(|line| line.contains("type/type.mismatch"));
+    assert!(mismatched, "{summary:?}");
 }
 
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
