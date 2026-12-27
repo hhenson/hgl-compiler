@@ -266,7 +266,7 @@ fn removing_a_member_retires_its_suspended_source() {
     crate::common::members::drive(
         wiring,
         |t| cycles.push(t),
-        |t, input: In<'_, Dict<i64>>| {
+        |t, input: In<'_, Dict<i64, i64>>| {
             if input.modified() {
                 values.push((t, Dict::change(input)));
             }

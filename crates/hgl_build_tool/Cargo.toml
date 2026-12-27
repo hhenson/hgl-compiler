@@ -14,6 +14,8 @@ workspace = true
 nightly = []
 
 [dependencies]
+hgl_driver.workspace = true
+hgl_runner.workspace = true
 clap.workspace = true
 regex.workspace = true
 serde.workspace = true

@@ -503,12 +503,15 @@ impl Emitter<'_> {
 
 /// The report that the target does not write `what` yet, at `at`.
 fn unsupported(at: Location, what: impl std::fmt::Display) -> Diagnostic {
-    Diagnostic::error(
+    let what = what.to_string();
+    let mut diagnostic = Diagnostic::error(
         Category::Build,
         Code::Local(codes::UNSUPPORTED),
         at,
         format!("the hgraph target does not write {what} yet"),
-    )
+    );
+    diagnostic.unsupported_form = Some(what.into());
+    diagnostic
 }
 
 /// The line written after code that sets the HGL file and line of its
