@@ -28,10 +28,12 @@ pub(crate) struct Owner {
     /// The lines it covers, counted from 0. Items stand on lines of their
     /// own (LEX-5), so the lines of two owners do not overlap.
     pub lines: RangeInclusive<usize>,
-    /// The line it starts on, after any documentation comment, counted
-    /// from 0. For a whole-file owner, this is the `module` or
-    /// `application` line (TST-21).
-    pub start_line: usize,
+    /// First non-trivia byte of the item or header.
+    pub start: u32,
+    /// The path of the unit that contains it.
+    pub module: String,
+    /// Bare name when the item has one.
+    pub name: Option<String>,
     /// A few words for it: `fn invalid`, `use pricing.curves`,
     /// `module examples.shared_part part curves`.
     pub label: String,
@@ -41,8 +43,8 @@ pub(crate) struct Owner {
     pub ends_file: bool,
     /// True when the whole file owns one rejection case (TST-18, TST-19).
     pub whole_file: bool,
-    /// For a named test: its module's path and its name.
-    pub test: Option<(String, String)>,
+    /// Whether this item is a named test.
+    pub test: bool,
     /// Whether the owner is an integration test (TST-17).
     pub integration: bool,
 }
@@ -84,11 +86,13 @@ pub(crate) fn file_owner(
         file,
         span: root.span(),
         lines: 0..=last_line,
-        start_line,
+        start,
+        module: unit_path(root),
+        name: None,
         label: header_label(&header),
         ends_file: true,
         whole_file: true,
-        test: None,
+        test: false,
         integration: false,
     };
     Some((owner, header_lines))
@@ -114,6 +118,16 @@ fn header_label(header: &SyntaxNode) -> String {
     "module".to_string()
 }
 
+/// UNIT-14: an application holds tests as a module does.
+fn unit_path(root: &SyntaxNode) -> String {
+    let tree = SourceFile::cast(root.clone()).expect("source file");
+    tree.module_decl()
+        .and_then(|header| header.path())
+        .or_else(|| tree.application_decl()?.path())
+        .map(|path| path.dotted())
+        .unwrap_or_default()
+}
+
 /// Every item of a file that can own a case, in source order.
 pub(crate) fn owners(
     source: &hgl_source::SourceFile,
@@ -124,15 +138,7 @@ pub(crate) fn owners(
     let Some(tree) = SourceFile::cast(root.clone()) else {
         return found;
     };
-    // The path of the file's unit: a module's, or an application's
-    // (UNIT-14), which holds tests as a module does.
-    let module = match (tree.module_decl(), tree.application_decl()) {
-        (Some(header), _) => header.path(),
-        (None, Some(header)) => header.path(),
-        (None, None) => None,
-    }
-    .map(|path| path.dotted())
-    .unwrap_or_default();
+    let module = unit_path(root);
     // The file's last node, whatever it is.
     let last_node = root.last_child();
     let mut pending: Vec<Item> = tree.items().collect();
@@ -182,23 +188,21 @@ pub(crate) fn owners(
             .filter_map(|element| element.into_token())
             .find(|token| !token.kind().is_trivia())
             .map_or(span.start, |token| token.span().start);
+        let (label, name) = label(&item);
         found.push(Owner {
             file,
             span,
             lines,
-            start_line: source.line_index(start),
-            label: label(&item),
+            test: matches!(item, Item::Test(_)) && name.is_some(),
+            start,
+            module: module.clone(),
+            name,
+            label,
             // A helper or test inside a context is not the file's last
             // node: the context is, and it stands between them and the
             // end of the file.
             ends_file: last_node.as_ref() == Some(node),
             whole_file: false,
-            test: match &item {
-                Item::Test(test) => test
-                    .name()
-                    .map(|name| (module.clone(), name.text().to_string())),
-                _ => None,
-            },
             integration: matches!(&item, Item::Test(test) if test.is_integration()),
         });
     }
@@ -231,14 +235,18 @@ pub(crate) fn owners(
 }
 
 /// A few words for an item: its keywords and its name.
-fn label(item: &Item) -> String {
+fn label(item: &Item) -> (String, Option<String>) {
+    let mut bare = None;
     // The name may be missing from a declaration the parser could not
     // read; the keywords stand alone then.
-    let named = |keywords: &str, name: Option<hgl_parser::SyntaxToken>| match name {
-        Some(name) => format!("{keywords} {}", name.text()),
+    let mut named = |keywords: &str, name: Option<hgl_parser::SyntaxToken>| match name {
+        Some(name) => {
+            bare = Some(name.text().into());
+            format!("{keywords} {}", name.text())
+        }
         None => keywords.to_string(),
     };
-    match item {
+    let label = match item {
         Item::Use(import) => match import.path() {
             Some(path) => format!("use {}", path.dotted()),
             None => "use".to_string(),
@@ -292,7 +300,8 @@ fn label(item: &Item) -> String {
         Item::Adaptor(decl) => named("adaptor", decl.name()),
         Item::NativeAdaptor(decl) => named("native adaptor", decl.name()),
         Item::Bind(_) => "bind statement".to_string(),
-    }
+    };
+    (label, bare)
 }
 
 /// The position in `owners` of the owner of an error of the lexer or

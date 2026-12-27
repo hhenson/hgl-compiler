@@ -855,15 +855,14 @@ cargo build --locked --bin hgl
 cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
 ```
 
-For the rejected language root, discovery and execution both analyse
-every rejection. With `CMAKE_BUILD_PARALLEL_LEVEL` set to at least two,
-one job runs discovery while the remaining jobs run the target. All other
-roots use the full budget after discovery.
-
-`check-core` compares the runner's full discovery and execution lists and prints
-the outcomes and counts for each root under its pack, never added together. A case can be reported as not
-run only for its source-located diagnostic of the target, `the hgraph
-target does not write ... yet`, under the form the list gives it. A
+`check-core` runs `hgl test --target hgraph` once per root and reads its
+[case results](runner.md#case-results). It compares each kind and source
+position with the parsed tests, documentation fences and distinct owners
+of annotations. This inventory shares annotation ownership with the runner
+but uses neither its selected cases nor its outcomes. It needs no second
+analysis or native build. Each root prints its own counts under its pack.
+A case may go unrun only for a target diagnostic at a source location
+that names the listed form. A
 rejection case can fail only by not being rejected, and only where it is
 listed under the file's `[rejections]`, by `module::file::declaration`
 (for example `conformance.language.rejected::references.hgl::name`, the
@@ -876,10 +875,9 @@ failure, a host that did not run a case, a new gap, or a listed case
 that passes, is rejected or disappears fails the check. `--write-list`
 writes the list from a run in place of checking it; read the difference
 before it is committed. `--record DIR` keeps what each run of a test published,
-a file for each root ([the record of a run](runner.md#the-record-of-a-run)). What
-the checks know of a target, its word, its list and its report of a form not
-written, is `CoreTarget` (`crates/hgl_build_tool/src/core_target.rs`). Run the
-build tool's own tests with
+a file for each root ([the record of a run](runner.md#the-record-of-a-run)). `CoreTarget`
+(`crates/hgl_build_tool/src/core_target.rs`) gives each target’s word and
+list. Run the build tool’s own tests with
 `cargo test --locked -p hgl_build_tool`.
 
 ## Pull request checks

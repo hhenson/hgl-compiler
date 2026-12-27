@@ -20,6 +20,7 @@
 //! broke N CODE        the run failed, with its execution code, or `-`
 //! passed N            the test ran to its end
 //! failed N STATEMENT TEXT  it failed at STATEMENT
+//! difference N STATEMENT TEXT  unequal traces (TST-4)
 //! unloaded N TEXT     the program has no test of that name
 //! ```
 //!
@@ -158,14 +159,19 @@ fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<
         // What the test had is dropped, so no half-made value is seen again.
         let ended = catch_unwind(AssertUnwindSafe(|| (test.body)(&mut running)));
         let statement = running.statement;
-        let failed = match ended {
-            Ok(Ok(())) => None,
-            Ok(Err(failures)) => Some(failures.to_string()),
-            Err(said) => Some(format!("panicked: {}", panic_text(&*said))),
-        };
-        results.say(&match failed {
-            None => format!("passed {number}"),
-            Some(said) => format!("failed {number} {statement} {}", escaped(&said)),
+        results.say(&match ended {
+            Ok(Ok(())) => format!("passed {number}"),
+            Ok(Err(TestFailure::Difference(said))) => {
+                format!("difference {number} {statement} {}", escaped(&said))
+            }
+            Ok(Err(failures)) => format!(
+                "failed {number} {statement} {}",
+                escaped(&failures.to_string())
+            ),
+            Err(said) => format!(
+                "failed {number} {statement} panicked: {}",
+                escaped(panic_text(&*said))
+            ),
         });
     }
     if results.whole {
