@@ -118,7 +118,6 @@ jobs:
         env:
           SHARDS: ${{ vars.HGL_TEST_SHARDS }}
           CARGO_PROFILE_DEV_OPT_LEVEL: 1
-          RUST_TEST_THREADS: 4
         shell: bash
         run: |
           case "$SHARDS" in
@@ -173,8 +172,6 @@ jobs:
         with:
           name: programs-${{ matrix.os }}
       - shell: bash
-        env:
-          RUST_TEST_THREADS: 4
         run: |
           tar -xf programs.tar.xz
           ./hgl-tests packed all \

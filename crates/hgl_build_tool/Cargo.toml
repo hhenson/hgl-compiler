@@ -26,6 +26,10 @@ tempfile.workspace = true
 toml.workspace = true
 walkdir.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+ctrlc.workspace = true
+rustix = { workspace = true, features = ["process"] }
+
 # The engine's record is compared with hgraph's (tests/baseline.rs). The tool
 # itself does not use the engine.
 [dev-dependencies]
