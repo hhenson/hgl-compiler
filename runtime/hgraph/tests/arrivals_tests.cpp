@@ -364,6 +364,26 @@ TEST_CASE("CSVC-11, TYPE-16h: a removed list keeps its size where it had no valu
     CHECK(pending.take() == std::vector<ListedD>{empty, removal});
 }
 
+TEST_CASE("CSVC-11, TYPE-16h.6: a list removal sees the value left by earlier offers") {
+    using Nested = Growing<Rows>;
+    using NestedD = Change<Nested>;
+    const NestedD size_only{.updated = {{0, RowsD{.size_modified = 2}}}};
+    const NestedD remove_row{.removed = {0}};
+    const NestedD update_row{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+    const std::vector<NestedD> offers{size_only, remove_row, update_row, remove_row};
+    CHECK(conflated<Nested>(offers) == offers);
+
+    using Listed = hgraph::UnNamedTSB<Field<"_0", Rows>, Field<"_1", Int>>;
+    using Fixed = TSL<Listed, 2>;
+    using FixedD = Change<Fixed>;
+    Change<Listed> clear_scalar;
+    clear_scalar.removed = {1};
+    const FixedD clear_field{.updated = {{0, clear_scalar}}};
+    const FixedD remove_tuple{.removed = {0}};
+    const std::vector<FixedD> nested_offers{clear_field, remove_tuple};
+    CHECK(conflated<Fixed>(nested_offers) == nested_offers);
+}
+
 TEST_CASE("CSVC-11, TYPE-16f: a delta that no list can take merges with none, and fails where it is published") {
     using Two = TSL<Int, 2>;
     using TwoD = Change<Two>;

@@ -7,9 +7,10 @@
 
 use std::any::Any;
 
-use crate::dict::{Dict, Keys};
 use crate::memory::{Link, Lower, Others, Stamped, Stored};
 use crate::publications::Report;
+use crate::table::endpoint::{Dict, Key};
+use crate::table::slots::Slots;
 use crate::views::{In, NEVER, News, Time};
 
 /// In a host's list of slots: the dictionary has not the key.
@@ -76,55 +77,45 @@ pub(crate) struct Up<'c> {
     pub(crate) others: Option<Others<'c>>,
 }
 
-/// A dictionary that a host splits, as the host found it at its turn.
-#[derive(Clone, Copy)]
-pub(crate) struct Split<'c> {
-    /// The `Stamped<Dict<_>>`, or `None` where it was an entry and has left.
-    place: Option<&'c (dyn Any + Send + Sync)>,
-    keys: Option<&'c Keys>,
-    /// Whether it ever had a value or a key.
-    pub(crate) begun: bool,
+/// A dictionary that a host splits, as its members see it. A reader knows the
+/// type of its entry, and not that of the keys.
+pub(crate) trait Divided: Send + Sync {
+    /// Whether the slot holds a key.
+    fn held(&self, at: u32) -> bool;
+    /// The `Stamped<_>` in a slot that does, if it has one.
+    fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)>;
 }
 
 /// The most dictionaries that a host splits.
 pub(crate) const MOST_SPLITS: usize = 2;
 
-/// Those of one host. The ones past its count are empty.
-pub(crate) type Splits<'c> = [Split<'c>; MOST_SPLITS];
+/// Those of one host. It is `None` where one was an entry itself and has left,
+/// and past their count.
+pub(crate) type Splits<'c> = [Option<&'c dyn Divided>; MOST_SPLITS];
 
-impl<'c> Split<'c> {
-    /// No dictionary.
-    pub(crate) const NONE: Self = Split {
-        place: None,
-        keys: None,
-        begun: false,
-    };
+/// The same, as the host that splits it finds it at its turn: with the keys, of
+/// `K`. It is one pointer, so that a turn copies nothing.
+pub(crate) trait Split<K>: Divided {
+    fn keys(&self) -> &dyn Slots<K>;
+    /// Whether it ever had a value or a key.
+    fn begun(&self) -> bool;
+}
 
-    /// The dictionary of an input.
-    pub(crate) fn of<V: Stored>(input: In<'c, Dict<V>>) -> Self {
-        let Some(place) = input.place() else {
-            return Split::NONE;
-        };
-        let keys = &place.inside().keys;
-        Split {
-            place: Some(place),
-            keys: Some(keys),
-            begun: place.stamp() != NEVER || keys.at() != NEVER,
-        }
+impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
+    fn keys(&self) -> &dyn Slots<K> {
+        self.inside().slots()
     }
 
-    /// Its keys, where the dictionary is there.
-    pub(crate) fn keys(&self) -> Option<&'c Keys> {
-        self.keys
+    fn begun(&self) -> bool {
+        self.stamp() != NEVER || self.inside().keys_at() != NEVER
     }
+}
 
-    /// A failure can end the graph before the host sees a replacement.
-    /// Its old slot might now belong to another key or be out of range.
-    pub(crate) fn slot_at_stop(&self, key: i64, valid: bool) -> u32 {
-        self.keys
-            .and_then(|keys| keys.find(key).filter(|at| keys.held(*at)))
-            .unwrap_or(if valid { GONE } else { LEFT })
-    }
+/// A failure can end the graph before the host sees a replacement. Its old slot
+/// might now belong to another key or be out of range.
+pub(crate) fn slot_at_stop<K>(keys: &dyn Slots<K>, key: &K, valid: bool) -> u32 {
+    let gone = if valid { GONE } else { LEFT };
+    keys.member(key).unwrap_or(gone)
 }
 
 impl<'c> Lower<'c> {
@@ -203,16 +194,19 @@ impl<'c> Lower<'c> {
             LEFT => return view(In::left(now)),
             slot => slot,
         };
-        let Split { place, keys, .. } = up.splits[split];
-        let held = keys.is_some_and(|keys| !up.stops || keys.held(slot));
-        let Some(place) = place.filter(|_| held) else {
+        let dict = up.splits[split];
+        let Some(dict) = dict.filter(|dict| !up.stops || dict.held(slot)) else {
             // The host stopped before gather. Loss depends on the previous
             // walk, even when the whole dictionary disappeared (END-5).
             let valid = up.valid & 1 << split != 0;
             return view(if valid { left } else { In::absent() });
         };
-        let place: &'c Stamped<Dict<T>> = place.downcast_ref().expect("the split is of this type");
-        view(In::new(place.inside().entry(slot), now))
+        // An entry that has no value lies nowhere.
+        let Some(entry) = dict.entry(slot) else {
+            return view(In::absent());
+        };
+        let entry: &'c Stamped<T> = entry.downcast_ref().expect("the split is of this type");
+        view(In::new(entry, now))
     }
 }
 

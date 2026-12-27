@@ -30,7 +30,9 @@
 // list which grows. Of one that has no value it takes nothing, and such a list
 // keeps its size (TYPE-16h); of any other it takes the size as well. Where the
 // deltas do not say which it is, what one names of the field and what another
-// removes of it are steps apart.
+// removes of it are steps apart. A list delta that removes a position whose
+// type can hold such a size also stays in its own step: the preceding changes
+// determine whether that position has a value when the removal is applied.
 //
 // And a removal from a nullable struct or tuple, which fails where that has a value
 // (`apply_whole_delta`, structs.h). Unless it is known to be null, the offer is a step of
@@ -561,6 +563,13 @@ class MergedList {
             const i64 removed = change.removed.empty() ? 0 : *change.removed.rbegin();
             if (!within(change.updated, updated, Shape::size) || !within(change.removed, removed, Shape::size) ||
                 (change.size_modified.has_value() && *change.size_modified != static_cast<i64>(Shape::size))) {
+                return false;
+            }
+        }
+        if constexpr (M::keeps_size) {
+            // Publish the removal in order (CSVC-11). An invalid position can
+            // still hold a list's size, including within a tuple (TYPE-16h.6).
+            if (!change.removed.empty()) {
                 return false;
             }
         }

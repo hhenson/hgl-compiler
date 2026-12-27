@@ -101,7 +101,7 @@ impl Piece for Changes {
         at: at(14),
     };
     type Consts = Load;
-    type Out = Dict<i64>;
+    type Out = Dict<i64, i64>;
     source_hooks!(at: 0; |load| assert!(
         !load.moves,
         "only one_key and every_key are baseline sources"
@@ -111,7 +111,7 @@ impl Piece for Changes {
         &mut self,
         load: &Load,
         (): (),
-        out: &mut Out<'_, Dict<i64>>,
+        out: &mut Out<'_, Dict<i64, i64>>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         self.source.resume(

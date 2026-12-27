@@ -92,8 +92,9 @@ pub fn print_cases(
     cases: &[&TestCase],
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
+    json: Option<&Path>,
 ) -> ExitCode {
-    print_cases_with_stop(cases, run, record, None)
+    print_cases_with_stop(cases, run, record, json, None)
 }
 
 /// Like [`print_cases`], with the command's interrupt handler able to stop
@@ -102,6 +103,7 @@ pub fn print_cases_with_stop(
     cases: &[&TestCase],
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
+    json: Option<&Path>,
     stop: Option<&TestRuns>,
 ) -> ExitCode {
     let ran = collect_cases(cases, run, record.is_some(), record.as_ref(), stop);
@@ -114,6 +116,12 @@ pub fn print_cases_with_stop(
         })
         .unzip();
     let shown = print_outcomes(&outcomes);
+    let shown = crate::case_results::write_results(
+        json,
+        cases.iter().map(|case| &case.site),
+        &outcomes,
+        shown,
+    );
     let tests: Vec<_> = records
         .into_iter()
         .filter(|(kind, _)| *kind == CaseKind::Executable)
@@ -407,12 +415,15 @@ fn launch_one(
         .map(|(recorded, (slot, _, test))| {
             let outcome = match recorded.said {
                 Some(Said::Passed) => CaseOutcome::Passed,
-                Some(Said::Failed { line, message }) => {
-                    match line.and_then(|line| test.statement(line)) {
-                        Some(at) => CaseOutcome::Failed(format!("{at}: {message}")),
-                        None => CaseOutcome::Failed(message),
-                    }
-                }
+                Some(Said::Failed {
+                    line,
+                    message,
+                    difference,
+                }) => match line.and_then(|line| test.statement(line)) {
+                    Some(at) if difference => CaseOutcome::Difference(format!("{at}: {message}")),
+                    Some(at) => CaseOutcome::Failed(format!("{at}: {message}")),
+                    None => CaseOutcome::Failed(message),
+                },
                 Some(Said::Unloaded(reason)) => {
                     CaseOutcome::NotRun(format!("its executable could not run it: {reason}"))
                 }

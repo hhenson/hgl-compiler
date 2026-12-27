@@ -987,7 +987,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. Binding the new table to graph references remains open.
+- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
+- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. Tests: `graph::refs`, `table::endpoint`.
+- Left: references to entries by keys of another type (#3724), and generated code.
 
 ## END-11
 
@@ -1595,7 +1597,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired dictionary tracks membership separately from value publication and loss. Connecting the map host to this table remains open.
+- The hand-wired dictionary tracks membership separately from value publication and loss. The hand-wired `map` publishes its result in it, for keys of `i64`, `str` and a struct. Tests: `host::tests`, `graph::keys`, and `keys.hgl` against hgraph's record.
+- Left: generated code.
 
 ## MAP-11
 
@@ -2276,7 +2279,9 @@ hgraph: done
 hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
-- The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f). So is a delta that removes a part of a nullable struct or tuple not known to be null, which fails where that has a value (TYPE-16i), and the removal of a field or a position holding a list that grows, where the offers do not show that the list had a value (TYPE-16h). A nullable's delta that sets no part of it changes nothing, so a null offered before it stands (TIME-7).
+- `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
+- An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
+- A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers (TYPE-16h.6).
 - A delta removing an unknown struct field, or naming an invalid removed part in a nullable struct or tuple, stays separate so publication reports the removal error (TYPE-16i.4–5).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.

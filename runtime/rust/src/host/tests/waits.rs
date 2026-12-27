@@ -38,7 +38,7 @@ fn a_cycle_that_wakes_alone_made_runs_no_resolver() {
     let mut wiring = Wiring::new();
     let made = quiet_by_key(&mut wiring);
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     let made = |nth: usize| {
         let (text, counts) = &cycles[nth];
         (&**text, counts.resolved, counts.members, counts.nodes)

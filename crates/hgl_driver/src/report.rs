@@ -1,5 +1,7 @@
 //! Prints diagnostics and outcomes shared by CLI and target commands.
 
+use crate::case_results::write_results;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
@@ -7,7 +9,7 @@ use hgl_diagnostics::{Diagnostic, Diagnostics, render};
 use hgl_runner::{CaseKind, Problem, Report};
 use hgl_source::SourceMap;
 
-use crate::case_outcome::CaseOutcome;
+use crate::case_outcome::{CaseOutcome, Status};
 use crate::progress;
 use crate::{EXIT_FAILED, EXIT_REJECTED};
 
@@ -99,7 +101,7 @@ pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool
 }
 
 /// Prints the outcome of a checked test selection.
-pub fn print_report(sources: &SourceMap, report: &Report) -> ExitCode {
+pub fn print_report(sources: &SourceMap, report: &Report, json: Option<&Path>) -> ExitCode {
     if report.prevented() {
         return print_test_prevention(sources, report, true);
     }
@@ -114,19 +116,25 @@ pub fn print_report(sources: &SourceMap, report: &Report) -> ExitCode {
             )
         })
         .collect();
-    print_outcomes(&outcomes)
+    let shown = print_outcomes(&outcomes);
+    write_results(
+        json,
+        report.cases.iter().map(|case| &case.site),
+        &outcomes,
+        shown,
+    )
 }
 
 /// Reports an empty selection (TST-15). A path selection also gives the
 /// zero counts consumed by callers that run a file or directory.
-pub fn print_empty_test_selection(path_selected: bool) -> ExitCode {
+pub fn print_empty_test_selection(path_selected: bool, json: Option<&Path>) -> ExitCode {
     progress::end();
     println!("no case was selected: this run shows nothing");
     if path_selected {
         println!("rejection cases: 0 passed, 0 failed");
         println!("executable cases: 0 passed, 0 failed, 0 not run");
     }
-    ExitCode::SUCCESS
+    write_results(json, std::iter::empty(), &[], ExitCode::SUCCESS)
 }
 
 /// Prints current or cached case details and their separate totals (TST-14).
@@ -134,7 +142,7 @@ pub fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
     // The phases' lines come before the outcomes.
     progress::end();
     if cases.is_empty() {
-        return print_empty_test_selection(false);
+        return print_empty_test_selection(false, None);
     }
     show_outcomes(cases, |line| println!("{line}"))
 }
@@ -156,27 +164,28 @@ fn show_outcomes(
         _ => *kind == CaseKind::Rejection,
     });
     for (identity, kind, outcome) in cases {
-        let label = match outcome {
-            CaseOutcome::Passed => "passed",
-            CaseOutcome::Failed(_) => "FAILED",
-            CaseOutcome::NotRun(_) => "not run",
+        let label = match outcome.status() {
+            Status::Passed => "passed",
+            Status::Failed => "FAILED",
+            Status::NotRun => "not run",
         };
         let kind_label = match kind {
             CaseKind::Rejection => "rejection",
             CaseKind::Executable => "executable",
         };
         line(format_args!("{label:<8} {kind_label:<11} {identity}"));
-        match (kind, outcome) {
-            (CaseKind::Rejection, CaseOutcome::Passed) => rejected += 1,
-            (CaseKind::Rejection, CaseOutcome::Failed(_)) => rejection_failures += 1,
-            (CaseKind::Executable, CaseOutcome::Passed) => passed += 1,
-            (CaseKind::Executable, CaseOutcome::Failed(_)) => failed += 1,
-            (_, CaseOutcome::NotRun(_)) => skipped += 1,
+        match (kind, outcome.status()) {
+            (CaseKind::Rejection, Status::Passed) => rejected += 1,
+            (CaseKind::Rejection, Status::Failed) => rejection_failures += 1,
+            (CaseKind::Executable, Status::Passed) => passed += 1,
+            (CaseKind::Executable, Status::Failed) => failed += 1,
+            (_, Status::NotRun) => skipped += 1,
         }
-        let details = match outcome {
-            CaseOutcome::Failed(details) => details,
-            CaseOutcome::NotRun(details) if !all_untargeted => details,
-            _ => continue,
+        if all_untargeted && outcome.status() == Status::NotRun {
+            continue;
+        }
+        let Some(details) = outcome.reason() else {
+            continue;
         };
         for detail in details.lines() {
             line(format_args!("    {detail}"));

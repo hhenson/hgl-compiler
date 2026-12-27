@@ -105,18 +105,10 @@ impl Program {
                             .map(|(line, at)| (*line, place(sources, *at)))
                             .collect(),
                     }),
-                    None => {
-                        Action::Checked(CaseOutcome::NotRun(test.blocked.as_ref().map_or_else(
-                            || "the target gave it no outcome".to_string(),
-                            |diagnostic| {
-                                format!(
-                                    "{}: {}",
-                                    place(sources, diagnostic.primary),
-                                    diagnostic.message
-                                )
-                            },
-                        )))
-                    }
+                    None => Action::Checked(test.blocked.as_ref().map_or_else(
+                        || CaseOutcome::NotRun("the target gave it no outcome".into()),
+                        |diagnostic| CaseOutcome::blocked(diagnostic, sources),
+                    )),
                 },
                 None => Action::Checked(CaseOutcome::NotRun(
                     "the target wrote no such test".to_string(),
@@ -125,7 +117,7 @@ impl Program {
         };
         TestCase {
             identity: case.identity.clone(),
-            file: sources.file(case.file).name().to_string(),
+            site: case.site.clone(),
             kind: case.kind,
             selection: case.selection,
             action,
