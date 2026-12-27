@@ -152,7 +152,7 @@ test defaults {
         panic!("expected two evals")
     };
     assert!(picked.sequenced);
-    let [Given::Replayed(_), Given::Held { value, ty }] = picked.given.as_slice() else {
+    let [Given::Replayed(_), Given::Held { value, ty, .. }] = picked.given.as_slice() else {
         panic!("expected a held default")
     };
     check_pick(value);
