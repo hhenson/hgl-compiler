@@ -434,7 +434,7 @@ impl<K: Key> Template<K> {
                 .filter_map(|split| found[split]?.keys().member(&key))
                 .count();
             if self.wants(sources as u8) {
-                let slot = turn.keys.reserve(key).0 as usize;
+                let slot = turn.keys.reserve(key) as usize;
                 debug_assert!(slot <= old);
                 hosts.swap(old, slot);
             }
@@ -513,14 +513,11 @@ impl<K: Key> Template<K> {
             valid,
             news,
         } = look;
-        let Some((slot, old)) = turn.keys.follow(key, held) else {
+        let Some(slot) = turn.keys.follow(key, held) else {
             // It came and left again.
             return;
         };
         self.make_room(turn.own, slot);
-        if let Some(old) = old {
-            self.follow(turn.own, old, slot);
-        }
         let own = &mut *turn.own;
         let place = &mut own.slots[slot as usize * self.splits.len() + split];
         let had = is_slot(*place);
@@ -723,7 +720,7 @@ impl<K: Key> Template<K> {
                 turn.own.changed = true;
                 match self.start_member(turn, slot) {
                     // From now on it is a key of the result (MAP-10).
-                    Ok(()) => turn.keys.join(slot),
+                    Ok(slot) => turn.keys.join(slot),
                     Err(failure) => turn.own.fail(failure)?,
                 }
             } else if !member.live() && member.sources() == 0 {
@@ -735,11 +732,18 @@ impl<K: Key> Template<K> {
         Ok(())
     }
 
-    /// The key of slot `old`, which has had all its generations, has another slot
-    /// from now on (END-10). Current
-    /// membership and validity follow the key. The cycle history and the change
-    /// bit belong to the old slot.
-    fn follow(&self, own: &mut State<K>, old: u32, new: u32) {
+    /// The slot for a new member of the key that has this slot: another one if
+    /// this one has had its last generation, or if its member stopped in this
+    /// cycle. The values of that one stay until the next cycle (END-10).
+    fn usable(&self, turn: &mut Turn<'_, K>, old: u32) -> u32 {
+        if !turn.keys.retired(old) && !turn.slab.holds(old) {
+            return old;
+        }
+        let new = turn.keys.renew(old);
+        let own = &mut *turn.own;
+        self.make_room(own, new);
+        // Current membership and validity follow the key. The cycle history and
+        // the change bit belong to the old slot.
         let follows = Member::SOURCES | Member::CURRENT;
         let was = &mut own.members[old as usize];
         let flags = was.flags & follows;
@@ -753,27 +757,18 @@ impl<K: Key> Template<K> {
             let at = if is_slot(at) { at } else { ABSENT };
             own.slots[new as usize * splits + split] = at;
         }
+        new
     }
 
-    /// Starts a member for the key that has this slot, and makes it due. It needs
-    /// nothing of the other steps: another member may be in the middle of its
-    /// walk.
+    /// Starts a member for the key that has this slot, and makes it due. Gives its
+    /// slot, which may be [another](Self::usable). It needs nothing of the other
+    /// steps: another member may be in the middle of its walk, and one of this
+    /// key may have stopped in this turn.
     ///
     /// If it fails there is no member, and what had started in it is stopped.
-    fn start_member(&self, turn: &mut Turn<'_, K>, slot: u32) -> Result<(), Box<Failure>> {
+    fn start_member(&self, turn: &mut Turn<'_, K>, slot: u32) -> Result<u32, Box<Failure>> {
         let (plan, now) = (&*self.plan, turn.now);
-        // An earlier member of the key stopped in this cycle. The readers of its
-        // result have seen that, so its values have no use any more. And what it
-        // lost, the new one never had.
-        if turn.slab.holds(slot) {
-            turn.own.clear_member(turn.slab, slot);
-            let width = self.splits.len();
-            for at in &mut turn.own.slots[slot as usize * width..][..width] {
-                if !is_slot(*at) {
-                    *at = ABSENT;
-                }
-            }
-        }
+        let slot = self.usable(turn, slot);
         let key = turn.keys.key(slot);
         let made = graph::make(plan, |inits| {
             turn.slab.start(slot, now, |start| inits.run(start))
@@ -861,7 +856,7 @@ impl<K: Key> Template<K> {
         }
         member.flags |= Member::LIVE;
         own.due.add(slot);
-        Ok(())
+        Ok(slot)
     }
 
     /// Stops the member of a slot. Its values stay until the next turn.
@@ -955,10 +950,8 @@ impl<K: Key> Template<K> {
     #[cfg(test)]
     fn disturb_for_trial(&self, turn: &mut Turn<'_, K>) {
         for key in crate::trial::members_to_start() {
-            let slot = turn
-                .keys
-                .reserve(K::PARSE.unwrap()(&key.to_string()).unwrap())
-                .0;
+            let key = K::PARSE.unwrap()(&key.to_string()).unwrap();
+            let slot = turn.keys.reserve(key);
             self.make_room(turn.own, slot);
             self.start_member(turn, slot).expect("it starts");
         }

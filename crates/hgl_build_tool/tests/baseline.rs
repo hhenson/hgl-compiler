@@ -30,7 +30,7 @@ use hgl_engine::{
     Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Key, Next, NodeDesc,
     Out, Piece, Plan, Run, RunConfig, Stored, Time, Wire, Wiring, stored,
 };
-use hgl_test_host::{published, simulate};
+use hgl_test_host::{escaped, published, simulate};
 
 #[path = "../../../runtime/rust/tests/common/mod.rs"]
 #[macro_use]
@@ -653,7 +653,9 @@ impl Name for Str {
     }
 
     fn name(&self, _: i64) -> String {
-        format!("{:?}", self.as_str())
+        let mut text = String::new();
+        self.write_text(&mut text, true);
+        text
     }
 }
 
@@ -852,7 +854,7 @@ fn record(name: &str, cases: &[Case], record: &mut String) {
         };
         let cycled = |time: Time, run: &Run| {
             for text in published::<i64>(run).into_iter().chain(PUBLISHED.take()) {
-                writeln!(record, "cell {time} {text}").unwrap();
+                writeln!(record, "cell {time} {}", escaped(&text)).unwrap();
             }
         };
         // A node of `given` may read the clock, and that is no computer's here.
@@ -946,6 +948,17 @@ fn the_engine_publishes_what_hgraph_does() {
 }
 
 /// The engine's own tests write the configurations of `given.hgl` by hand.
+/// FMT-6. A text in a cell is quoted as a value is, and the cell then has its own
+/// escapes, as core's `record` writes it.
+#[test]
+fn a_key_in_a_cell_is_escaped_as_text_and_as_a_cell() {
+    let city = Str::from("a\nb\\c\"d");
+    assert_eq!(escaped(&city.name(NUMBER)), r#""a\\nb\\\\c\\"d""#);
+    let desk = Desk { city, floor: 1 };
+    let expected = r#"bench.keys::Desk(city: "a\\nb\\\\c\\"d", floor: 1)"#;
+    assert_eq!(escaped(&desk.name(NUMBER)), expected);
+}
+
 #[test]
 fn the_configurations_are_those_of_the_program() {
     let source = fs::read_to_string(baseline().join("given.hgl")).unwrap();

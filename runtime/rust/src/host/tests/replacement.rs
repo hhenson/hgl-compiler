@@ -257,13 +257,124 @@ impl Piece for StopLoss {
     }
 }
 
+/// The slots of the members that started since the last call.
+fn slots() -> Vec<u32> {
+    let numbers = crate::trial::numbers().into_iter();
+    numbers.map(crate::host::slot_of).collect()
+}
+
+/// MAP-5, TIME-2. Key 1 is in `a` alone. It leaves, and comes back on another walk
+/// at 10. The host still knows its entry in `a`, so its slot goes to no other key
+/// at 11: key 2 would be joined with the entry of key 1.
+#[test]
+fn a_waiting_key_that_comes_back_in_a_cycle_keeps_its_slot() {
+    let mut graph = Wiring::new();
+    let a = vec![
+        (1, vec![Set(1, 10)]),
+        (2, vec![Remove(1)]),
+        (3, vec![Set(1, 11)]),
+    ];
+    let b = vec![(1, vec![Set(2, 20)]), (2, vec![Set(1, 21)])];
+    let (a, b) = (dict(&mut graph, a), dict(&mut graph, b));
+    let result = graph.map(OUTER, Join::Inner, (a, b), |inner, (a, b)| {
+        inner.node::<Pair>((), (a, b))
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 8).unwrap();
+    for (source, now, expected) in [
+        (a, 9, "{}"),
+        (a, 10, "{}"),
+        (a, 10, "{}"),
+        (b, 11, "{}"),
+        (b, 12, "{1: 1121}"),
+    ] {
+        run.wake(source.node());
+        run.cycle(now).unwrap();
+        let made = Dict::<i64, i64>::whole(run.result().unwrap());
+        assert_eq!(made, expected, "at {now}");
+    }
+    run.stop().unwrap();
+}
+
+/// Says when it is dropped.
+struct Token;
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        say("dropped".to_owned());
+    }
+}
+
+/// A node whose state owns memory.
+type Holds = Stamped<Box<Token>>;
+
+impl Piece for Holds {
+    const DESC: &'static NodeDesc = &desc("holds", 3);
+    type Consts = ();
+    type In = (i64,);
+    type Out = i64;
+
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Stamped::never(Box::new(Token)))
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (x,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if let Some(value) = x.value() {
+            out.write(*value);
+        }
+        Ok(())
+    }
+}
+
+/// END-10. Nothing is freed inside a cycle. A key that comes back on another walk
+/// at 10 has another slot, so that what its stopped member held stays until 11,
+/// whether or not the slot could have another member.
+#[test]
+fn what_a_stopped_member_held_stays_for_the_cycle() {
+    for last in [0, u32::MAX] {
+        let _generations = crate::trial::allow_generations(last);
+        let mut graph = Wiring::new();
+        let script = vec![
+            (1, vec![Set(1, 1)]),
+            (2, vec![Remove(1)]),
+            (3, vec![Set(1, 2)]),
+            (4, vec![Set(1, 3)]),
+        ];
+        let source = dict(&mut graph, script);
+        let result = graph.map(OUTER, Join::Inner, (source,), |inner, (x,)| {
+            inner.node::<Holds>((), (x,))
+        });
+        graph.result(result);
+        let mut run = Alone::start(&Arc::new(graph.plan()), 8).unwrap();
+        said();
+        slots();
+        for (now, started, dropped) in [
+            (9, &[0][..], &[][..]),
+            (10, &[], &[]),
+            (10, &[1], &[]),
+            (11, &[], &["dropped"]),
+        ] {
+            run.wake(source.node());
+            run.cycle(now).unwrap();
+            assert_eq!(slots(), started, "at {now}");
+            assert_eq!(said(), dropped, "at {now}");
+        }
+        run.stop().unwrap();
+        assert_eq!(said(), ["dropped"]);
+    }
+}
+
 /// END-4, CTRL-13, MAP-10. Both entries stay in the first map while
 /// their values alternate. At 11 advance_splits checks the queue bound
 /// and the second map must start from the last walk's two empty entries.
 #[test]
 fn repeated_flips_queue_each_member_once() {
-    let starts = crate::trial::numbers;
-    let slot = crate::host::slot_of;
     let mut graph = Wiring::new();
     let both = |value| vec![Set(1, value), Set(2, value)];
     let mut script = vec![(1, both(1))];
@@ -299,8 +410,9 @@ fn repeated_flips_queue_each_member_once() {
         step(9),
         ["start 9", "start 9", "tick held false", "tick held false"]
     );
-    let first = starts();
-    assert_eq!(first.len(), 4);
+    let mut first = slots();
+    first.sort_unstable();
+    assert_eq!(first, [0, 0, 1, 1]);
     for walk in 0..13 {
         let expected = if walk % 2 == 0 {
             "loss held true"
@@ -312,20 +424,15 @@ fn repeated_flips_queue_each_member_once() {
     assert_eq!(step(11), ["tick held false"; 2]);
     assert_eq!(step(11), ["lost true held false"; 2]);
 
-    // A return at 11 is another member in the slot of its key (END-10). At 12
-    // a different key can use the one that the other removal released (MAP-7).
+    // A return at 11 needs a fresh slot in each map, as what the old member held
+    // stays. At 12 a different key can use one that the removals released (MAP-7).
     assert_eq!(step(11), ["start 11", "tick held false"]);
-    let fresh = starts();
-    assert_eq!(fresh.len(), 2);
-    assert!(fresh.iter().all(|number| !first.contains(number)));
-    let first: Vec<_> = first.into_iter().map(slot).collect();
-    assert!(fresh.iter().all(|number| first.contains(&slot(*number))));
+    assert_eq!(slots(), [2, 2]);
     assert_eq!(step(11), ["loss held false"]);
     assert_eq!(step(12), ["start 12", "tick held false", "tick held false"]);
-    let reused = starts();
+    let reused = slots();
     assert_eq!(reused.len(), 2);
-    assert!(reused.iter().all(|number| !fresh.contains(number)));
-    assert!(reused.iter().all(|number| first.contains(&slot(*number))));
+    assert!(reused.iter().all(|slot| first.contains(slot)));
     assert_eq!(step(13), ["loss held true"; 2]);
     run.stop().unwrap();
     assert_eq!(said(), ["lost true held true"; 2]);

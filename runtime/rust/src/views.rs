@@ -384,6 +384,9 @@ impl<'c, T> Out<'c, T> {
     /// The generated code, not this, refuses a write after `invalidate` (TIME-7).
     pub fn write(&mut self, value: T) {
         self.publish();
+        // It would end the evaluation of the value that goes. A later edit begins
+        // one of this value.
+        self.finish = None;
         self.place.value = value;
     }
 

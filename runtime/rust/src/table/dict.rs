@@ -142,7 +142,9 @@ impl<'a, V> Entry<'a, V> {
 
     /// END-5. Did this key hold a value before the cycle?
     pub fn held_before(&self) -> bool {
-        self.stamp.held_before(self.now)
+        // An entry that was never there held nothing, also for one who asks
+        // before the first cycle.
+        self.stamp.time() != NEVER && self.stamp.held_before(self.now)
     }
 
     /// END-4. A loss in this cycle, including loss by removal.
@@ -195,9 +197,9 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
         let (at, retired) = self.table.slot(key);
         let slots = &mut self.table.slots;
         if let Some(old) = retired {
-            // END-10. New identity on a rewalk, same cycle baseline. Nobody can
-            // read the value that left, and no drain comes by that slot again.
-            let stamp = std::mem::take(&mut slots[old].entry).stamp();
+            // END-10. New identity on a rewalk, same cycle baseline. The value
+            // that left stays in the old slot until the drain.
+            let stamp = slots[old].entry.stamp();
             slots[at].entry = Cell(Payload::Empty(stamp));
         }
         at

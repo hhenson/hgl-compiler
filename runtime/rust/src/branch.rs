@@ -443,7 +443,7 @@ mod tests {
 
         let mut keys = Table::<i64>::default();
         keys.begin(10);
-        let slot = keys.reserve(7).0;
+        let slot = keys.reserve(7);
         keys.join(slot);
         let old = keys.id(slot);
         keys.finish();
@@ -459,7 +459,7 @@ mod tests {
         assert!(keys.changes(10).next().is_none());
         assert!(seen.gather(&keys, 10).1.is_empty());
         keys.begin(10);
-        assert_eq!(keys.reserve(7), (slot, None));
+        assert_eq!(keys.reserve(7), slot);
         keys.join(slot);
         assert!(keys.resolve(old).is_none());
         assert!(keys.entered(slot));

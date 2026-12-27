@@ -385,7 +385,8 @@ fn an_unused_stop_in_a_member_is_none() {
 /// that they have a value, which the member finds lost when they leave.
 #[test]
 fn a_key_with_another_slot_keeps_what_is_known_of_it() {
-    let _generations = trial::allow_generations(1);
+    // Each slot has one member.
+    let _generations = trial::allow_generations(0);
     let mut wiring = Wiring::new();
     let a = vec![
         (1, vec![Set(1, 1)]),
@@ -402,7 +403,10 @@ fn a_key_with_another_slot_keeps_what_is_known_of_it() {
     });
     wiring.result(made);
     said();
+    trial::numbers();
     counted::<Dict<i64, i64>>(wiring, |_| {});
+    let slots = trial::numbers().into_iter().map(super::slot_of);
+    assert_eq!(slots.collect::<Vec<_>>(), [0, 1]);
     let expected = [
         "run 1: 1 0 ago new, 3 0 ago new, 3 0 ago new",
         "stop 1: - lost, 3 1 ago, 3 1 ago",

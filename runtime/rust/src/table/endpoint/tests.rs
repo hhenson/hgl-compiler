@@ -1,5 +1,7 @@
 //! The dictionary as nodes write and read it.
 
+use std::sync::Arc;
+
 use super::Dict;
 use crate::memory::Stamped;
 use crate::outer::{ABSENT, GONE, LEFT};
@@ -191,6 +193,55 @@ fn a_rewalk_cannot_reuse_an_exhausted_slot() {
     at(&mut place, 1, &|out| out.set(1, 11));
     at(&mut place, 2, &|out| out.set(2, 12));
     assert_eq!(slots(&place), 3);
+}
+
+/// END-10. Nothing is freed inside a cycle: the value that left stays where it
+/// was, also where the key has another slot by then.
+#[test]
+fn a_value_stays_in_an_exhausted_slot_until_the_next_cycle() {
+    let _generations = crate::trial::allow_generations(0);
+    let value = Arc::new(());
+    let mut place = Stamped::never(Dict::<i64, Box<Arc<()>>>::default());
+    Evaluation::new(&mut place, 1).set(1, Box::new(value.clone()));
+    Evaluation::new(&mut place, 2).remove(1);
+    Evaluation::new(&mut place, 2).set(1, Box::default());
+    assert_eq!(place.inside().slots().count(), 2);
+    assert_eq!(Arc::strong_count(&value), 2);
+    // Any edit of the next cycle drains, even of a key that is not there.
+    Evaluation::new(&mut place, 3).remove(7);
+    assert_eq!(Arc::strong_count(&value), 1);
+}
+
+/// TIME-7, TIME-9, ERR-5. An entry that is set after the whole was written, in
+/// one evaluation, is one of the new dictionary, however the body ends.
+#[test]
+fn an_edit_after_a_whole_write_is_published() {
+    fn body(out: &mut Out<'_, Dict<i64, i64>>, way: u8) -> Result<(), ()> {
+        out.set(1, 10);
+        out.write(Dict::default());
+        out.set(2, 20);
+        match way {
+            0 => Ok(()),
+            1 => Err(()),
+            _ => panic!("the body fails"),
+        }
+    }
+    for way in 0..3 {
+        let mut place = Stamped::never(Dict::default());
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            body(&mut Evaluation::new(&mut place, 4), way)
+        }));
+        assert_eq!(
+            ended.ok(),
+            [Some(Ok(())), Some(Err(())), None][usize::from(way)]
+        );
+        let view = In::new(&place, 4);
+        assert!(view.get(1).is_none());
+        assert_eq!(view.get(2).unwrap().value(), Some(&20));
+        assert_eq!(view.updated().count(), 1);
+        let next = at(&mut place, 5, &|out| out.set(3, 30));
+        assert_eq!(next, (News::Value, vec![(3, 30)], vec![]));
+    }
 }
 
 /// The numbers from [`LEFT`] on are no slots.

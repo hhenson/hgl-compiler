@@ -296,8 +296,8 @@ fn publication<T: Recorded>(run: &Run) -> Option<&T> {
     result.modified().then(|| result.value())?
 }
 
-/// `text` on one line, as the driver reads it back.
-fn escaped(text: &str) -> String {
+/// `text` on one line, as the driver reads it back, and as a cell of a record is.
+pub fn escaped(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('\n', "\\n")
         .replace('\r', "\\r")

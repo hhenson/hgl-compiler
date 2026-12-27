@@ -222,6 +222,9 @@ pub struct Table<K, E = ()> {
     slots: Blocks<Slot<K, E>>,
     index: Index,
     free: u32,
+    /// Slots whose key has [another](Table::relocate) since this cycle, linked as
+    /// the free ones are.
+    vacated: u32,
     held: u32,
     valid: u32,
     open: Time,
@@ -239,7 +242,7 @@ pub struct Table<K, E = ()> {
 registered! {
     [K: 'static + Send + Sync, E: 'static + Send + Sync] Table<K, E> {
         Self {
-            identity, revision, slots, index, free, held, valid, open, keys_at,
+            identity, revision, slots, index, free, vacated, held, valid, open, keys_at,
             entries_at, touched, net, keyed, later, again, wrote, invalidated,
         }
     }
@@ -293,6 +296,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             slots: Blocks::default(),
             index: Index::default(),
             free: NONE,
+            vacated: NONE,
             held: 0,
             valid: 0,
             open: NEVER,
@@ -358,6 +362,18 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             }
         }
         self.touched.clear();
+        let mut at = std::mem::replace(&mut self.vacated, NONE);
+        while at != NONE {
+            let slot = &mut self.slots[at];
+            release(&mut slot.entry, false);
+            slot.key = K::default();
+            let next = slot.word.hash;
+            if slot.word.state & RETIRED == 0 {
+                slot.word.hash = self.free;
+                self.free = at;
+            }
+            at = next;
+        }
         (self.net, self.keyed) = (Net::default(), 0);
     }
 
@@ -495,95 +511,101 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
     // a retired slot. The caller must mark a newly reserved slot.
     fn slot(&mut self, key: K) -> (u32, Option<u32>) {
         let hash = hash(&key);
-        let at = self.locate(&key, hash);
-        self.slot_for(key, hash, at)
-    }
-
-    /// The same, where the index was asked already: the key has the slot `at`
-    /// there, or none.
-    fn slot_for(&mut self, key: K, hash: u32, at: Option<u32>) -> (u32, Option<u32>) {
-        match at {
+        match self.locate(&key, hash) {
             None => (self.allocate(key, hash), None),
             Some(at) if !self.retired(at) => (at, None),
-            Some(old) => {
-                // An exhausted key came back. Carry its cycle baseline to
-                // the new slot so the delta names it once, and in one place.
-                self.index.remove(old, hash);
-                let was = self.slots[old].word.state & (WAS_HELD | WAS_VALID | TOUCHED);
-                self.slots[old].word.state &= !MARKS | RETIRED;
-                self.slots[old].key = K::default();
-                let at = self.allocate(key, hash);
-                self.slots[at].word.state |= was;
-                if was & TOUCHED != 0 {
-                    let lists = [&mut self.touched, &mut self.later.touched];
-                    for slot in lists.into_iter().flatten().filter(|slot| **slot == old) {
-                        *slot = at;
-                    }
-                    if let Some(marks) = self.later.marks.remove(&old) {
-                        self.later.marks.insert(at, marks);
-                    }
-                }
-                (at, Some(old))
-            }
+            Some(old) => (self.relocate(old, key), Some(old)),
         }
     }
 
+    /// Gives the key of a slot that holds none another slot. What lies in the old
+    /// one stays until the cycle is over, as nothing is freed inside a cycle, and
+    /// no key takes that one before. The cycle's changes and those of the walk
+    /// name the key once, in its new slot (TIME-7, END-5).
+    fn relocate(&mut self, old: u32, key: K) -> u32 {
+        debug_assert!(!self.held(old));
+        let word = &mut self.slots[old].word;
+        let hash = word.hash;
+        let was = word.state & (WAS_HELD | WAS_VALID | TOUCHED);
+        self.index.remove(old, hash);
+        word.state &= !MARKS | RETIRED;
+        word.hash = self.vacated;
+        self.vacated = old;
+        let at = self.allocate(key, hash);
+        self.slots[at].word.state |= was;
+        if was & TOUCHED != 0 {
+            let lists = [&mut self.touched, &mut self.later.touched];
+            for slot in lists.into_iter().flatten().filter(|slot| **slot == old) {
+                *slot = at;
+            }
+            if let Some(marks) = self.later.marks.remove(&old) {
+                // The tenure that the removal ends is that of the old slot.
+                self.later.marks.insert(at, marks & !REMOVED);
+            }
+        }
+        at
+    }
+
     /// Whether the slot has had its last key (END-10).
-    fn retired(&self, at: u32) -> bool {
+    pub(crate) fn retired(&self, at: u32) -> bool {
         self.word(at).state & (HELD | RETIRED) == RETIRED
     }
 
     /// Reserves a slot for a key that need not be a member, until the host
-    /// [releases](Self::release) it. Where the key had one that has had its last
-    /// key, that one is given back too, and is no longer kept.
-    ///
-    /// A key that left in this same evaluation may come back for another member
-    /// of the host (#3022). That is a new tenure, though no reader finds a change
-    /// of the keys (END-5).
-    pub(crate) fn reserve(&mut self, key: K) -> (u32, Option<u32>) {
+    /// [releases](Self::release) it.
+    pub(crate) fn reserve(&mut self, key: K) -> u32 {
         let hash = hash(&key);
         let at = self.locate(&key, hash);
-        if let Some(at) = at
-            && self.latest_state(at) & (HELD | REMOVED) == REMOVED
-        {
-            let word = &mut self.slots[at].word;
-            word.end();
-            word.state &= !REMOVED;
-            if let Some(marks) = self.later.marks.get_mut(&at) {
-                *marks &= !REMOVED;
-            }
-        }
-        self.keep(key, hash, at)
+        self.keep(at, hash, || key)
     }
 
-    /// What a host that hears of a key does: gives the slot that this has, and
-    /// [reserves](Self::reserve) one where it has none, or one that had its last
-    /// key. Without `held` nobody has the key now, and it needs no other slot.
-    /// It asks the index once.
-    pub(crate) fn follow(&mut self, key: &K, held: bool) -> Option<(u32, Option<u32>)>
+    /// What a host that hears of a key does: gives the slot that this has. Where a
+    /// dictionary has the key (`held`), it [reserves](Self::reserve) that, or one
+    /// where the key has none. It asks the index once.
+    pub(crate) fn follow(&mut self, key: &K, held: bool) -> Option<u32>
     where
         K: Clone,
     {
         let hash = hash(key);
         let at = self.locate(key, hash);
-        match at {
-            Some(at) if !(held && self.retired(at)) => Some((at, None)),
-            _ if held => Some(self.keep(key.clone(), hash, at)),
-            _ => None,
+        if held {
+            Some(self.keep(at, hash, || key.clone()))
+        } else {
+            at
         }
     }
 
-    fn keep(&mut self, key: K, hash: u32, at: Option<u32>) -> (u32, Option<u32>) {
-        // As in `mark`: a host can reserve many before it marks one.
-        self.index.advance(&self.slots);
-        let (at, old) = self.slot_for(key, hash, at);
+    fn keep(&mut self, at: Option<u32>, hash: u32, key: impl FnOnce() -> K) -> u32 {
+        let at = at.unwrap_or_else(|| {
+            // As in `mark`: a host can reserve many before it marks one.
+            self.index.advance(&self.slots);
+            self.allocate(key(), hash)
+        });
+        // Also one that is in the index already. The host may have released it
+        // earlier in this cycle, and then only the drain takes it out.
         self.slots[at].word.state |= KEPT;
-        (at, old)
+        at
+    }
+
+    /// Another slot for a key that comes back while something of the member that
+    /// it had, or the last generation, is still in this one (END-10). A host asks
+    /// for it before it starts the new member (#3022). The old slot is no longer
+    /// kept.
+    pub(crate) fn renew(&mut self, old: u32) -> u32
+    where
+        K: Clone,
+    {
+        // The key left in this same evaluation, whose end finds the new slot.
+        if self.latest_state(old) & (HELD | REMOVED) == REMOVED {
+            self.slots[old].word.end();
+        }
+        let at = self.relocate(old, self.key(old).clone());
+        self.slots[at].word.state |= KEPT;
+        at
     }
 
     /// The host needs the slot no more. If its key is no member then, the next
-    /// cycle frees it. A slot that [`reserve`](Self::reserve) gave back is free
-    /// already.
+    /// cycle frees it.
     pub(crate) fn release(&mut self, at: u32) {
         if self.word(at).state & KEPT == 0 {
             return;

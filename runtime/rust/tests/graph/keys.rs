@@ -8,7 +8,7 @@ use hgl_engine::types::{Str, Value};
 use hgl_engine::{Cx, Dict, Fault, In, Key, NodeDesc, Out, Piece, Wiring};
 
 use crate::common::keys::{self, Desk, Script, over};
-use crate::common::members::{Random, cells, desc};
+use crate::common::members::{MAP, Random, cells, desc};
 
 /// A key that stands for a number.
 trait Numbered: Key {
@@ -95,7 +95,7 @@ fn cells_of<K: Numbered>(script: &Script<i64>) -> Vec<String> {
         (*time, acts.collect())
     });
     let mut wiring = Wiring::new();
-    let made = over::<K, Box<Seen<K>>>(&mut wiring, steps.collect());
+    let made = over::<K, Box<Seen<K>>>(&mut wiring, MAP, steps.collect());
     wiring.result(made);
     let (cells, ended) = cells(wiring, |input: In<'_, Dict<K, i64>>| {
         let entry = |(key, entry): (K, In<'_, i64>)| (key.number(), entry.value().copied());
@@ -130,6 +130,21 @@ fn members_do_the_same_whatever_the_type_of_their_key() {
         assert!(numbers.len() as i64 > steps / 2, "of seed {seed}");
         assert_eq!(cells_of::<Str>(&script), numbers, "of seed {seed}");
         assert_eq!(cells_of::<Desk>(&script), numbers, "of seed {seed}");
+    }
+}
+
+/// A failure names the place of its `map` in the program.
+#[test]
+fn the_maps_are_at_their_lines() {
+    let source = include_str!("../baseline/keys.hgl");
+    for (map, name) in [
+        (keys::BY_TEXT, "by_text"),
+        (keys::JOINED, "joined"),
+        (keys::BY_DESK, "by_desk"),
+    ] {
+        let line = source.lines().nth(map.at.line as usize - 1).unwrap();
+        assert!(line.starts_with(&format!("export fn {name}(")), "{line}");
+        assert!(line.contains("=> map"), "{line}");
     }
 }
 

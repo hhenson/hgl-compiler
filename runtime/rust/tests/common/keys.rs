@@ -5,9 +5,11 @@
 //! `Box` may lie in a graph whatever it holds, so the nodes that are generic are
 //! boxes of a plain struct.
 
+use std::marker::PhantomData;
+
 use hgl_engine::types::Str;
 use hgl_engine::{
-    Cx, Dict, Fault, In, Join, Key, NodeDesc, Out, Piece, Place, Time, Wakes, Wire, Wiring, stored,
+    Cx, Dict, Fault, In, Join, Key, NodeDesc, Out, Piece, Place, Time, Wire, Wiring, stored,
     value_struct,
 };
 
@@ -24,80 +26,55 @@ stored! {
 }
 value_struct! { impl Desk, 1, bench::keys::Desk { city: Str, floor: i64 } }
 
-const MAP: &NodeDesc = &desc("map", 12);
-const JOINED: &NodeDesc = &desc("map", 20);
+/// The calls of `map` in `by_text`, `joined` and `by_desk`.
+pub const BY_TEXT: &NodeDesc = &desc("map", 12);
+pub const JOINED: &NodeDesc = &desc("map", 21);
+pub const BY_DESK: &NodeDesc = &desc("map", 36);
 
-/// What a source does, and when, in microseconds after the start: an entry is
-/// written, or removed with `None`.
-pub type Script<K> = Vec<(Time, Vec<(K, Option<i64>)>)>;
+/// The edits of one cycle: an entry is written, or removed with `None`.
+type Edits<K> = Vec<(K, Option<i64>)>;
 
-/// A source that plays a script. The script is its `const`.
-pub struct Play {
-    at: usize,
-    from: Time,
-    wakes: Wakes,
-}
+/// What a source does, and when, in microseconds after the start.
+pub type Script<K> = Vec<(Time, Edits<K>)>;
 
-/// The source for keys of `K`: a type of its own, as a node has one output type.
-pub struct PlayOf<K>(Play, std::marker::PhantomData<fn() -> K>);
+/// Applies the edits that it reads. It is a type for each `K`, as a node has one
+/// output type.
+struct Edit<K>(PhantomData<fn() -> K>);
 
-impl<K: Key> PlayOf<K> {
-    /// Asks for the wake of the next step.
-    fn wait(&mut self, script: &Script<K>) {
-        if let Some((time, _)) = script.get(self.0.at) {
-            self.0.wakes.at(self.0.from + time);
-        }
-    }
-}
-
-impl<K: Key> Piece for Box<PlayOf<K>> {
-    const DESC: &'static NodeDesc = &desc("play", 1);
-    const STARTS: bool = true;
-    type Consts = Box<Script<K>>;
-    type In = ();
+impl<K: Key> Piece for Box<Edit<K>> {
+    const DESC: &'static NodeDesc = &desc("edit", 1);
+    type Consts = ();
+    type In = (Box<Edits<K>>,);
     type Out = Dict<K, i64>;
 
-    fn init(_: &Self::Consts) -> Result<Self, Fault> {
-        let play = Play {
-            at: 0,
-            from: 0,
-            wakes: Wakes::new(),
-        };
-        Ok(Box::new(PlayOf(play, std::marker::PhantomData)))
-    }
-
-    fn wakes(&mut self) -> Option<&mut Wakes> {
-        Some(&mut self.0.wakes)
-    }
-
-    fn start(&mut self, script: &Self::Consts, cx: &mut Cx<'_>) -> Result<(), Fault> {
-        self.0.from = cx.now();
-        self.wait(script);
-        Ok(())
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(Box::new(Edit(PhantomData)))
     }
 
     fn run(
         &mut self,
-        script: &Self::Consts,
-        (): (),
+        (): &(),
+        (edits,): (In<'_, Box<Edits<K>>>,),
         out: &mut Out<'_, Self::Out>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        for (key, value) in &script[self.0.at].1 {
+        for (key, value) in edits.value().into_iter().flat_map(|edits| edits.iter()) {
             match value {
                 Some(value) => out.set(key.clone(), *value),
                 None => out.remove(key.clone()),
             }
         }
-        self.0.at += 1;
-        self.wait(script);
         Ok(())
     }
 }
 
 /// Wires a source that plays `script`.
 pub fn play<K: Key>(wiring: &mut Wiring, script: Script<K>) -> Wire<Dict<K, i64>> {
-    wiring.node::<Box<PlayOf<K>>>(Box::new(script), ())
+    let cells = script
+        .into_iter()
+        .map(|(time, edits)| (time, Box::new(edits)));
+    let edits = wiring.replay(cells.collect());
+    wiring.node::<Box<Edit<K>>>((), (edits,))
 }
 
 /// 1 for the key that the programs look for.
@@ -105,101 +82,50 @@ fn is_north(key: &Str) -> i64 {
     i64::from(key.as_str() == "north")
 }
 
-stored! {
+node! {
     /// `tagged` of `keys.hgl`.
-    pub struct Tagged { seen: i64 }
-}
-impl Piece for Tagged {
-    const DESC: &'static NodeDesc = &desc("tagged", 5);
-    type Consts = ();
-    type In = (Str, i64);
-    type Out = i64;
-
-    fn init((): &()) -> Result<Self, Fault> {
-        Ok(Tagged { seen: 0 })
-    }
-
-    fn run(
-        &mut self,
-        (): &(),
-        (key, v): (In<'_, Str>, In<'_, i64>),
-        out: &mut Out<'_, i64>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
+    Tagged, 5, { seen: i64 = 0 },
+    (key: Str, v: i64) -> i64,
+    |own, out, _cx| {
         if let (Some(key), Some(v)) = (key.value(), v.value()) {
-            self.seen += 1;
-            out.write(v * 100 + self.seen * 10 + is_north(key));
+            own.seen += 1;
+            out.write(v * 100 + own.seen * 10 + is_north(key));
         }
-        Ok(())
     }
 }
 
-stored! {
+node! {
     /// `both` of `keys.hgl`.
-    pub struct Both {}
-}
-impl Piece for Both {
-    const DESC: &'static NodeDesc = &desc("both", 14);
-    type Consts = ();
-    type In = (Str, i64, i64);
-    type Out = i64;
-
-    fn init((): &()) -> Result<Self, Fault> {
-        Ok(Both {})
-    }
-
-    fn run(
-        &mut self,
-        (): &(),
-        (key, a, b): (In<'_, Str>, In<'_, i64>, In<'_, i64>),
-        out: &mut Out<'_, i64>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
+    Both, 14, {},
+    (key: Str, a: i64, b: i64) -> i64,
+    |_own, out, _cx| {
         if let Some(key) = key.value() {
-            let or_zero = |side: In<'_, i64>| side.value().copied().unwrap_or(0);
-            out.write(or_zero(a) * 100 + or_zero(b) * 10 + is_north(key));
+            let [a, b] = [a, b].map(|side| side.value().copied().unwrap_or(0));
+            out.write(a * 100 + b * 10 + is_north(key));
         }
-        Ok(())
     }
 }
 
-stored! {
+node! {
     /// `at_desk` of `keys.hgl`.
-    pub struct AtDesk { seen: i64 }
-}
-impl Piece for AtDesk {
-    const DESC: &'static NodeDesc = &desc("at_desk", 29);
-    type Consts = ();
-    type In = (Desk, i64);
-    type Out = i64;
-
-    fn init((): &()) -> Result<Self, Fault> {
-        Ok(AtDesk { seen: 0 })
-    }
-
-    fn run(
-        &mut self,
-        (): &(),
-        (key, v): (In<'_, Desk>, In<'_, i64>),
-        out: &mut Out<'_, i64>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
+    AtDesk, 29, { seen: i64 = 0 },
+    (key: Desk, v: i64) -> i64,
+    |own, out, _cx| {
         if let (Some(key), Some(v)) = (key.value(), v.value()) {
-            self.seen += 1;
-            out.write(v * 1000 + key.floor * 10 + self.seen);
+            own.seen += 1;
+            out.write(v * 1000 + key.floor * 10 + own.seen);
         }
-        Ok(())
     }
 }
 
-/// `map(P, d)`, for a `P` that takes the key and the entry.
-pub fn over<K, P>(wiring: &mut Wiring, d: Script<K>) -> Wire<Dict<K, i64>>
+/// `map(P, d)` at `map`, for a `P` that takes the key and the entry.
+pub fn over<K, P>(wiring: &mut Wiring, map: &'static NodeDesc, d: Script<K>) -> Wire<Dict<K, i64>>
 where
     K: Key,
     P: Piece<Consts = (), In = (K, i64), Out = i64>,
 {
     let d = play(wiring, d);
-    wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+    wiring.map(map, Join::Inner, (d,), |inner, (v,)| {
         let key = inner.key();
         inner.node::<P>((), (key, v))
     })
@@ -227,7 +153,7 @@ pub fn text_keys(wiring: &mut Wiring) -> Wire<Dict<Str, i64>> {
         (3, &[("north", Some(4)), (STREET, Some(5)), ("south", None)]),
         (5, &[("", Some(6)), ("north", None)]),
     ]);
-    over::<Str, Tagged>(wiring, d)
+    over::<Str, Tagged>(wiring, BY_TEXT, d)
 }
 
 /// `text_keys_joined`.
@@ -270,5 +196,5 @@ pub fn struct_keys(wiring: &mut Wiring) -> Wire<Dict<Desk, i64>> {
             ],
         ),
     ];
-    over::<Desk, AtDesk>(wiring, d)
+    over::<Desk, AtDesk>(wiring, BY_DESK, d)
 }

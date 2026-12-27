@@ -221,6 +221,8 @@ fn retirement_rewalk_and_drain() {
     });
     assert_eq!(d.table.slots.len(), slots);
     assert!(!d.entry(&9, 4).held_before());
+    // Nor before the first cycle, of a key that is not there.
+    assert!(!d.entry(&77, NEVER).held_before());
 }
 
 /// TIME-7, END-6. The low bit follows the cycle through a second walk.

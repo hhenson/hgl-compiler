@@ -425,8 +425,8 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
   once at one `now`, noted in the frame with all that a later step needs. `start_member` needs nothing of the others, and may be
   called while another member waits in the middle of its walk.
 - "Has a live member" and "is a key of the result" are two facts. A slot is free where neither holds and no dictionary has
-  the key. One at its last generation gets no member again: the key takes another slot. A key
-  whose member stopped in this turn keeps its slot, and its next member has the next generation.
+  the key. One at its last generation gets no member again: the key takes another slot. So does a key
+  whose member stopped in this turn. The old slot and its values stay until the next cycle, and no key gets it before.
 - The first member is made value by value, and its bytes before any hook are the image. A later one copies it and makes
   only the values that own memory, so `init` gives the same for the same `const`s. The slots are started in any order.
 - There is no drain yet: the values of a member that stopped are dropped at the host's next turn, or with the host.
