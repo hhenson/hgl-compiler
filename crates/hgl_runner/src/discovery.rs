@@ -26,6 +26,58 @@ use crate::annotation::{self, MatchRegion};
 use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
 use crate::{CaseSelection, Expectation, Outcome, Problem, errors, meets};
 
+/// TST-12 to TST-15: the normal suite's source positions, before analysis,
+/// selection or execution. Count owners directly from the annotations,
+/// independently of the list of cases sent for checking.
+pub fn inventory(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    diagnostics: &Diagnostics,
+) -> Vec<(crate::CaseKind, crate::Place)> {
+    use crate::{CaseKind, Place};
+    use hgl_parser::HasSpan;
+    use hgl_parser::ast::{AstNode, TestDecl};
+
+    let parsed = Discovery::of(sources, files, diagnostics);
+    let mut cases = Vec::new();
+    let mut omitted = std::collections::HashSet::new();
+    for (index, _) in &parsed.owned {
+        let owner = &parsed.candidates[*index];
+        if omitted.insert((owner.file, owner.span)) && !owner.integration {
+            cases.push((
+                CaseKind::Rejection,
+                Place::new(sources, owner.file, owner.start),
+            ));
+        }
+    }
+    for file in files.iter().filter(|file| !file.compiler_supplied) {
+        let survives = |span| !omitted.contains(&(file.file, span));
+        if !survives(file.root.span()) {
+            continue; // TST-18: one case for the entire file.
+        }
+        let tests = file
+            .root
+            .descendants()
+            .filter_map(TestDecl::cast)
+            .filter(|test| !test.is_integration() && survives(test.syntax().span()))
+            .filter_map(|test| Some(test.name()?.span()));
+        // SDOC-9: an opening fence identifies its example even when two
+        // declarations share a name.
+        let examples = file
+            .examples
+            .iter()
+            .filter(|example| survives(example.owner.span()))
+            .map(|example| example.at);
+        for at in tests.chain(examples) {
+            cases.push((
+                CaseKind::Executable,
+                Place::new(sources, file.file, at.start),
+            ));
+        }
+    }
+    cases
+}
+
 /// The rejection cases of a program, found before any is checked.
 pub(crate) struct Discovery {
     /// Invalid metadata and annotations nothing can own (TST-14).
@@ -208,14 +260,30 @@ impl Discovery {
     /// starts on and a few words for it otherwise.
     pub fn identity(&self, sources: &SourceMap, owner: usize) -> String {
         let owner = &self.candidates[owner];
-        match &owner.test {
-            Some((module, name)) => format!("{module}::{name}"),
-            None => format!(
+        if owner.test {
+            format!(
+                "{}::{}",
+                owner.module,
+                owner.name.as_deref().expect("named test")
+            )
+        } else {
+            let source = sources.file(owner.file);
+            format!(
                 "{}:{} {}",
-                sources.file(owner.file).name(),
-                owner.start_line + 1,
+                source.name(),
+                source.line_number(owner.start),
                 owner.label
-            ),
+            )
+        }
+    }
+
+    /// The rejection owner before its identity is formatted (TST-15, TST-21).
+    pub fn site(&self, sources: &SourceMap, owner: usize) -> crate::CaseSite {
+        let item = &self.candidates[owner];
+        crate::CaseSite {
+            module: item.module.clone(),
+            name: item.name.as_ref().unwrap_or(&item.label).clone(),
+            place: crate::Place::new(sources, item.file, item.start),
         }
     }
 
@@ -223,7 +291,7 @@ impl Discovery {
     pub fn rejected_tests(&self, sources: &SourceMap) -> Vec<String> {
         self.owning
             .iter()
-            .filter(|&&owner| self.candidates[owner].test.is_some())
+            .filter(|&&owner| self.candidates[owner].test)
             .map(|&owner| self.identity(sources, owner))
             .collect()
     }
@@ -231,11 +299,12 @@ impl Discovery {
     /// How the case `owner` owns is selected (TST-14, TST-17).
     pub fn selection(&self, owner: usize) -> CaseSelection {
         let candidate = &self.candidates[owner];
-        match candidate.test {
-            Some(_) => CaseSelection::Named {
+        if candidate.test {
+            CaseSelection::Named {
                 integration: candidate.integration,
-            },
-            None => CaseSelection::Always,
+            }
+        } else {
+            CaseSelection::Always
         }
     }
 

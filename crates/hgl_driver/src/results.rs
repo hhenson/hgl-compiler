@@ -2,7 +2,7 @@
 //! file the runtime library's test host writes (`hglrt/host.h`).
 //!
 //! Each line is `start N`, `passed N`, `failed N LINE TEXT` or
-//! `unloaded N TEXT`, where `N` is the test's position among those the
+//! `difference N LINE TEXT` (unequal traces, TST-4), or `unloaded N TEXT`, where `N` is the test's position among those the
 //! executable was asked to run; and, where the runs are recorded, one of a
 //! run's, `eval N LINE`, `cell N TIME TEXT`, `ended N` or `broke N CODE`. The
 //! results are a file, and not what the
@@ -32,6 +32,8 @@ pub enum Said {
     Failed {
         /// The line, counted from 1; 0 where the host did not know.
         line: Option<usize>,
+        /// Whether the test compared unequal traces (TST-4).
+        difference: bool,
         /// What the host said, with the protocol's escapes undone.
         message: String,
     },
@@ -74,9 +76,10 @@ pub(crate) fn read_results_bytes(recorded: &[u8], count: usize) -> Vec<Recorded>
                 format!("{what} {rest}")
             }),
             "passed" => read[number].said = Some(Said::Passed),
-            "failed" => {
+            "failed" | "difference" => {
                 let (line, text) = rest.split_once(' ').unwrap_or((rest, ""));
                 read[number].said = Some(Said::Failed {
+                    difference: what == "difference",
                     line: line.parse::<usize>().ok(),
                     message: unescaped(text),
                 });
@@ -136,6 +139,7 @@ mod tests {
                 Recorded {
                     started: true,
                     said: Some(Said::Failed {
+                        difference: false,
                         line: Some(12),
                         message: "a\nb".to_string(),
                     }),
@@ -162,6 +166,7 @@ mod tests {
         assert_eq!(
             expected[1].said,
             Some(Said::Failed {
+                difference: false,
                 line: Some(52),
                 message: "boom".to_string(),
             })
