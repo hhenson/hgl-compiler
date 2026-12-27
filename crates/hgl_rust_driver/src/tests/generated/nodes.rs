@@ -277,8 +277,16 @@ fn sub(x: i64) -> i64 { when { return x - 1 } }
 fn mul(x: i64) -> i64 { when { return x * 2 } }
 fn neg(x: i64) -> i64 { when { return -x } }
 fn rem(x: i64) -> i64 { when { return 12 % x } }
-fn real_over(x: f64) -> f64 { when { return (x + x) - (-x * x) } }
-fn real(x: f64) -> f64 { when { return (12.0 // x) + (12.0 % x) } }
+fn real_over(x: f64) -> bool {
+    when { return ((x + x) - (x * -x)) == (x / 0.5) }
+}
+fn real(x: f64) -> bool {
+    when {
+        let quotient = 12.0 // x
+        let remainder = 12.0 % x
+        return (quotient == (12.0 / x)) && !(remainder == remainder)
+    }
+}
 fn real_equal(x: f64, y: f64) -> bool { when { return x == y } }
 fn bool_equal(x: bool, y: bool) -> bool { when { return x == y } }
 fn lifted_equal(x: i64, y: i64) -> bool => x == y
@@ -289,8 +297,8 @@ test traces {
     assert eval real_equal([1.0, 2.0], [1.0, 3.0]) == [true, false]
     assert eval bool_equal([true, false], [true, true]) == [true, false]
     assert eval lifted_equal([1, 2], [1, 3]) == [true, false]
-    eval real([0.0])
-    eval real_over([1e308])
+    assert eval real([0.0]) == [true]
+    assert eval real_over([1e308]) == [true]
 }
 test graph_failure { eval two_failures([1, 0], [1, 0]) }
 test operand_failure { eval positional([0]) }

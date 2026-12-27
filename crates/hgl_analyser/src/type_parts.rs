@@ -1,6 +1,7 @@
 //! Inspect the parts of types and constant keys for declaration checks
 //! and for the size checks that run during typing (layer 6).
 
+use crate::constant::ConstantSubstitution;
 use std::collections::HashSet;
 
 use hgl_diagnostics::Location;
