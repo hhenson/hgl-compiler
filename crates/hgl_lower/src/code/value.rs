@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Lower, Reads};
+use super::{Block, Call, Calls, Lower, Reads};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -57,7 +57,9 @@ pub enum ValueKind {
     If(Box<Selection>, Flow),
     /// CTRL-5. Statements and the value they precede.
     Do(Block, Option<Box<Value>>, Flow),
-    /// A call, construction, path or another form awaiting its slice.
+    /// EXPR-2, EXPR-13, UNIT-8. An operator, a function or a candidate.
+    Call(Box<Call>),
+    /// A construction, path or another form awaiting its slice.
     Typed(Box<Expr>),
 }
 
@@ -66,6 +68,14 @@ impl Value {
     pub fn local(&self) -> Option<LocalId> {
         match self.kind {
             ValueKind::Read(id) | ValueKind::Proved(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The typed form of a value that lowering keeps as it is written.
+    pub fn expression(&self) -> Option<&Expr> {
+        match &self.kind {
+            ValueKind::Typed(expr) => Some(expr),
             _ => None,
         }
     }
@@ -240,6 +250,8 @@ pub struct Values<'a> {
     pub reads: &'a dyn Reads,
     /// TIME-3. The enclosing handler selects modified([]).
     pub selected_empty: bool,
+    /// What a call is bound with.
+    pub calls: Calls<'a>,
 }
 
 impl Lower<'_> {
@@ -249,6 +261,10 @@ impl Lower<'_> {
             locals: &self.body.locals,
             reads: self,
             selected_empty: self.selected_empty,
+            calls: Calls {
+                copies: self.copies,
+                ..self.calls
+            },
         }
     }
 }
@@ -256,15 +272,19 @@ impl Lower<'_> {
 impl Values<'_> {
     /// Lower a value, retaining one typed leaf where lowering stops.
     pub fn value(&self, expr: &Expr) -> Value {
-        self.lower(expr)
-            .unwrap_or_else(|| self.finish(expr, ValueKind::Typed(Box::new(expr.clone()))))
+        self.lower(expr).unwrap_or_else(|| self.typed(expr))
+    }
+
+    /// `expr` as a typed leaf.
+    pub(super) fn typed(&self, expr: &Expr) -> Value {
+        self.finish(expr, ValueKind::Typed(Box::new(expr.clone())))
     }
 
     fn finish(&self, expr: &Expr, kind: ValueKind) -> Value {
         use ValueKind as K;
-        // EXPR-2, FN-15. Only a typed leaf needs a walk for mutations.
+        // EXPR-2, FN-15. A call may assign, or hold a typed leaf that does.
         let changes = match &kind {
-            K::Typed(_) => {
+            K::Typed(_) | K::Call(_) => {
                 let mut assigns = false;
                 expr.walk(&mut |part| {
                     assigns |= call_assigns(self.program, self.locals, part, |_| true);
@@ -309,8 +329,14 @@ impl Values<'_> {
     /// root in place, without copying its entire subtree.
     pub fn lower(&self, expr: &Expr) -> Option<Value> {
         use ValueKind as K;
+        if self.calls.written == Some(expr) {
+            return None;
+        }
         let part = |expr: &Expr| Box::new(self.value(expr));
         let kind = match &expr.kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => K::Call(Box::new(self.call(expr, callee, arguments)?)),
             ExprKind::Literal(value) => K::Literal(Constant::Written(value.clone())),
             ExprKind::Constant {
                 module,

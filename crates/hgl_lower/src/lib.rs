@@ -171,7 +171,8 @@ pub fn lower<'a>(
     let mut runs = Runs::of(program, &instances, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
     let readers = readers.finish();
-    let nodes = nodes::Nodes::of(program, &instances, &readers);
+    let operations = operations::Operations::of(program);
+    let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
         program,
@@ -181,7 +182,7 @@ pub fn lower<'a>(
         services,
         graphs,
         nodes,
-        operations: operations::Operations::of(program),
+        operations,
     }
 }
 

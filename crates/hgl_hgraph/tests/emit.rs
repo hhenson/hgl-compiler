@@ -5623,6 +5623,116 @@ fn shared_var_places_write_back_in_parameter_order() {
     );
 }
 
+/// EXPR-2, EXPR-13, FN-15, UNIT-8: a list, or an element of one, given to a
+/// call whose later argument changes it is held as a value of its own; named
+/// arguments are given by parameter, with the defaults of those left out; and
+/// a call that copies back, its result dropped, writes each copy back.
+#[test]
+fn arguments_keep_what_a_later_one_changes() {
+    let source = r#"module m
+const fn first_and(items: list<i64>, more: i64) -> i64 => items[0] + more
+const fn sum(a: i64, b: i64) -> i64 => a + b
+const fn less(a: i64, b: i64 = 2, c: i64? = null) -> i64 => a - b
+const fn both(var a: i64, var b: i64) -> i64 {
+    a = 11
+    b = 22
+    return a + b
+}
+fn lent(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x, 2]
+        return first_and(items, {
+            items = [5]
+            5
+        })
+    }
+}
+fn element(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x, 2]
+        return sum(items[0], {
+            items = [5]
+            5
+        })
+    }
+}
+fn named(x: i64, y: i64) -> i64 {
+    when {
+        let all = less(c: y, b: x, a: 1)
+        return all - less(x)
+    }
+}
+fn shared(x: i64) -> i64 {
+    when {
+        var n = x
+        both(b: n, a: n)
+        return n
+    }
+}
+"#;
+    let unit = module(source);
+    let read = "::hglrt::checked_value(x_hgl)";
+    for part in [
+        "const ::hglrt::list<::hgraph::Int> argument_00_ = items_hgl; ",
+        "const ::hgraph::Int argument_00_ = ::hglrt::item(items_hgl, 0); ",
+        "m_::first_and_hgl(argument_00_, argument_01_); }()",
+        "m_::sum_hgl(argument_00_, argument_01_); }()",
+        &format!("m_::less_hgl(1, {read}, ::hglrt::checked_value(y_hgl))"),
+        &format!("m_::less_hgl({read}, 2, ::std::nullopt)"),
+        "static_cast<void>([&] { ::hgraph::Int argument_00_ = n_hgl; \
+         ::hgraph::Int argument_01_ = n_hgl; ",
+        "n_hgl = ::std::move(argument_01_); n_hgl = ::std::move(argument_00_); };",
+    ] {
+        assert!(unit.contains(part), "{part}\n{unit}");
+    }
+}
+
+/// EXPR-2, EXPR-13: of two named arguments that can fail, the one written
+/// first is evaluated first, the index before the division, and each is given
+/// to its own parameter. FN-14: a call of a function written in place assigns
+/// no place, so one argument that can fail stays nested in its call.
+#[test]
+fn named_arguments_are_evaluated_as_written() {
+    let unit = module(
+        r#"module m
+const fn diff(x: i64, y: i64) -> i64 => x - y
+const fn three(a: i64, b: i64, c: i64) -> i64 => a - b * c
+const fn id(v: i64) -> i64 => v
+fn first_failure(xs: list<i64>, z: i64) -> i64 {
+    when all_valid(xs) { return diff(y: xs[0], x: 1 // z) }
+}
+const fn turned(xs: list<i64>, z: i64) -> i64 => three(c: xs[0], a: 1 // z, b: 2 // z)
+fn in_place(x: i64) -> i64 {
+    when {
+        var n = x
+        return id((fn(v: i64) => v)(n))
+    }
+}
+"#,
+    );
+    let divided = |by: &str, value: u8| {
+        format!("::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>({value}, {by}); ")
+    };
+    for part in [
+        &format!(
+            "const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child(xs_hgl, 0)); \
+             const ::hgraph::Int argument_01_ = {}\
+             return ::hgl::m_hgl::m_::diff_hgl(argument_01_, argument_00_); }}()",
+            divided("::hglrt::checked_value(z_hgl)", 1)
+        ),
+        &format!(
+            "const ::hgraph::Int& argument_00_ = ::hglrt::item(xs_hgl, 0); \
+             const ::hgraph::Int argument_01_ = {}const ::hgraph::Int argument_02_ = {}\
+             return ::hgl::m_hgl::m_::three_hgl(argument_01_, argument_02_, argument_00_); }}()",
+            divided("z_hgl", 1),
+            divided("z_hgl", 2)
+        ),
+        "out_.set(::hgl::m_hgl::m_::id_hgl(anonymous_00_(n_hgl)));",
+    ] {
+        assert!(unit.contains(part), "{part}\n{unit}");
+    }
+}
+
 /// FN-15, EXPR-2: a place held for a `var` parameter could be one that a
 /// later argument, running statements of its own, replaces or grows: the
 /// place's index is held in turn, and the place is taken where the call

@@ -688,6 +688,48 @@ fn separate_returns_visit_only_the_returning_members() {
     }
 }
 
+/// TIME-7, END-10. An ordinary batch needs no position index. If the
+/// removals come on a later walk, search each cycle position at most once.
+#[test]
+fn later_removals_share_one_search_across_returns() {
+    let mut t = Table::<i64>::default();
+    let keys = 64_u32;
+    t.begin(1);
+    for key in 0..keys {
+        let at = t.reserve(key.into());
+        t.join(at);
+        t.written(at).unwrap();
+    }
+    t.finish();
+    t.begin(2);
+    for at in 0..keys {
+        t.written(at).unwrap();
+    }
+    t.finish();
+    assert_eq!(t.later.visits.capacity(), 0);
+
+    t.begin(2);
+    for at in 0..keys {
+        t.leave(at);
+    }
+    t.finish();
+    crate::trial::counts();
+    for old in (0..keys).rev() {
+        t.begin(2);
+        let at = t.renew(old);
+        t.join(at);
+        t.written(at).unwrap();
+        t.finish();
+        assert_eq!(t.latest(2), &[at]);
+        assert_eq!(t.touched_at(2)[old as usize], at);
+    }
+    // One search, one replacement and one finish per key.
+    assert_eq!(crate::trial::counts().touches, 3 * keys as usize);
+    t.begin(3);
+    assert!(t.later.visits.is_empty());
+    assert_eq!(t.later.indexed, 0);
+}
+
 /// END-10. A kept slot after its last generation has no other member. The new one
 /// has its place in the change of the cycle and of the walk (TIME-7).
 #[test]

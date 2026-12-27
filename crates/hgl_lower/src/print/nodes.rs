@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use super::{Printer, at};
 use crate::Lowered;
-use crate::code::{Block, Change, StatementKind, Value, ValueKind};
+use crate::code::{Block, Call, Change, Instance, Source, StatementKind, Target, Value, ValueKind};
 use crate::nodes::{Demand, Guard, Node, Role, Selects, Work};
 
 /// Print each node, optionally restricted to one module. Only non-default
@@ -212,6 +212,42 @@ impl Printer<'_> {
         }
     }
 
+    /// The callee of a call and the facts that hold for all its arguments.
+    fn value_call(&self, out: &mut String, call: &Call) {
+        out.push_str("call ");
+        let _ = match &call.target {
+            Ok(Target::Operation(id)) => {
+                let row = id.get();
+                write!(out, "core {}({})", row.name, row.parameters.join(", "))
+            }
+            Ok(Target::Function(module, declaration)) => {
+                let module = &self.program.modules[*module];
+                write!(
+                    out,
+                    "{}.{}",
+                    module.path, module.declarations[*declaration].name
+                )
+            }
+            Ok(Target::Anonymous(_)) => write!(out, "anonymous"),
+            Err(open) => write!(out, "open {open:?}"),
+        };
+        if call.instance != Instance::Single {
+            let _ = write!(out, " {:?}", call.instance);
+        }
+        if call.assigns {
+            out.push_str(" assigns");
+        }
+        // A target takes the arguments in another order than they are
+        // evaluated (EXPR-13, FN-18).
+        if !call.order.iter().copied().eq(0..call.arguments.len()) {
+            let _ = write!(out, " order {:?}", call.order);
+        }
+        if let Some((after, _, stop)) = &call.stop {
+            let _ = write!(out, " stops after {after}: {stop:?}");
+        }
+        let _ = writeln!(out, " hold {:?}", call.hold(false));
+    }
+
     fn site(&self, out: &mut String, value: &Value, indent: usize, values: bool) {
         if !values {
             let _ = writeln!(out, "typed {}", at(value.at));
@@ -232,6 +268,23 @@ impl Printer<'_> {
         use ValueKind as K;
         match &value.kind {
             K::Typed(_) => out.push_str("typed\n"),
+            K::Call(call) => {
+                self.value_call(out, call);
+                for argument in &call.arguments {
+                    let _ = write!(out, "{pad}to {} {:?} ", argument.parameter, argument.pass);
+                    for (set, flag) in [
+                        (matches!(argument.source, Source::Default(_)), "default "),
+                        (matches!(argument.source, Source::Null), "left out "),
+                        (argument.last, "last "),
+                        (argument.key, "key "),
+                    ] {
+                        if set {
+                            out.push_str(flag);
+                        }
+                    }
+                    self.site(out, &argument.value, indent + 2, true);
+                }
+            }
             K::Literal(c) => {
                 let _ = writeln!(out, "literal {c:?}");
             }

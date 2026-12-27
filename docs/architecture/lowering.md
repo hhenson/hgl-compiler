@@ -121,7 +121,7 @@ when bare (TIME-7, FN-7). Both actions keep the return's location.
 A hook’s guards, bindings, conditions and publications carry `code::Value`
 trees (#3556). Each operation records its concrete type, source location
 and conservative failure and change flags (EXPR-2, ERR-17.3). Failure
-uses the same ordering rule as typed calls, including contextual reads.
+includes contextual reads, as the order of a call's arguments does.
 A block with statements or a call that can assign a place counts as a
 change, even inside a conditional operand (FN-15). The C++ writer
 separately checks whether a later exit can move past an earlier read.
@@ -142,8 +142,33 @@ separately checks whether a later exit can move past an earlier read.
   tail. `Flow` distinguishes plain choices, statement runs and exits
   from the enclosing body (CTRL-10).
 
-Calls, constructions, child paths, endpoint bindings, designations,
-partial writes and loops still have typed forms. Typed containers use
+- `Call` binds a call (#3713): what it calls (`Target`, or `Open` with
+  the reason), its instance, and each `Argument` with its parameter,
+  value and `Pass`. The arguments stand in the order they are evaluated:
+  those written, then the defaults of those left out, by parameter
+  (EXPR-2, EXPR-13, UNIT-8). A default has its own scope (`Source`,
+  UNIT-7). `order` is the order the callee takes them in (FN-18).
+
+| `Pass` | What the callee takes |
+| --- | --- |
+| `Value`, `Constant` | A value. A constant holds each `bytes` in one block (TYPE-24, FN-1) |
+| `Refer` | What a local or a constant holds, which outlives the call |
+| `Copy` | A copy, since the call changes the place it is read from (FN-15) |
+| `Entries` | The entries of a fixed list, given as a list (TYPE-10) |
+| `Place` | The place, looked up after the last argument. It says whether its index is evaluated in turn and whether another argument reads its local (FN-15) |
+| `CopyBack` | A copy, written back in the order of the parameters: another `var` argument shares its local (FN-15) |
+| `Endpoint` | An endpoint, lent to a native or captured (TIME-9, FN-14) |
+
+`Call::hold` answers whether a target may nest the arguments (`No`), or
+evaluates each before the next (`InTurn`), kept as a value where a later
+one can change what it read (`AsValue`). It is not stored. A target that
+copies a place for a reason of its own, as C++ does an element of a
+`list<bool>`, tells it so. A call that cannot be bound is data too:
+`stop` says why, and the target reports it.
+
+Constructions, formatted text, places, child paths, endpoint bindings,
+designations, partial writes and loops still have typed forms, as have
+calls in a graph's wiring. Typed containers use
 the same lowering entry for values, bindings and publications. The
 hgraph families still choose the physical view of a local or question.
 
@@ -267,7 +292,8 @@ what lowering gives without a target (#1949, #1942 stage 1).
   table it produces and panics on a broken invariant.
   `check::nodes` checks distinct identities, local roles, selectors,
   timer availability, activity, guard order, branch conditions, binding
-  and publication destinations, and the leave after a publishing return.
+  and publication destinations, the leave after a publishing return, and
+  the order, passes and places of a call's arguments.
   `tests/check.rs` and `tests/runs.rs` exercise the checker by breaking
   run, plan and node invariants.
 
@@ -280,8 +306,8 @@ suffix (`=== graphs`). An anonymous function's follows its call.
 
 The fixture golden test lists the fixtures with full lowering snapshots.
 Each holds `print::lowered`, then the graphs and node headers of module `m`. The
-node code fixture adds guards and actions, and the node values fixture
-includes the lowered value trees. The `golden` filter also selects the
+node code fixture adds guards and actions, and the node values and calls
+fixtures include the lowered value trees. The `golden` filter also selects the
 test-statements snapshot, which records just `=== runs`. Other fixtures
 can be covered by assertions alone.
 [Fixture golden test](../../crates/hgl_lower/src/tests/golden.rs)

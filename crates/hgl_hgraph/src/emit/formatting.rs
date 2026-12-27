@@ -17,7 +17,7 @@ use hgl_analyser::formatting::{self, ChronoPart, Piece};
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, TextCall};
 use hgl_analyser::{Scalar, Signature, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::calls::{LeftOut, left_out};
+use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 
 use super::Emitter;
 use super::names::{self, temporary};
@@ -31,12 +31,27 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         callee: &Callee,
-        renderer: formatting::Renderer<'_>,
         arguments: &[Argument],
         text: Option<&TextCall>,
         whole: &Expr,
     ) -> String {
+        // No call inside it is the whole statement, or the one lifted.
+        scope.statement_call = false;
+        self.pending.selected.take();
+        let Some(renderer) = formatting::renderer(self.program, callee) else {
+            return self.missing_reason(whole.at, &reasons::VALUE_CALL);
+        };
         let signature = renderer.signature;
+        let mut converts = true;
+        for (_, argument) in runtime_arguments(arguments) {
+            let slot = argument.parameter.filter(|_| argument.pack.is_none());
+            if let Some(parameter) = slot.and_then(|slot| signature.parameters.get(slot)) {
+                converts &= self.check_any_conversion(&parameter.ty, &argument.value);
+            }
+        }
+        if !converts {
+            return "0".to_string();
+        }
         let Some(pattern) = formatting::argument(signature, arguments, "fmt_str") else {
             return self.missing_reason(whole.at, &reasons::FORMAT_PATTERN);
         };

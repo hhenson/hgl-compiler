@@ -42,6 +42,7 @@
 use hgl_analyser::{DeclarationKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::body::Graphs;
+use hgl_lower::code::Pending;
 use hgl_lower::instances::Instances;
 use hgl_lower::pieces::Reach;
 use hgl_lower::runs::Runs;
@@ -212,8 +213,7 @@ pub(crate) fn module(
         test: None,
         diagnostics,
         piece: Piece::default(),
-        expanding: Vec::new(),
-        selected: None,
+        pending: Pending::default(),
         temporaries: 0,
         anonymous_number: 0,
         instanced: Vec::new(),
@@ -305,13 +305,10 @@ struct Emitter<'a> {
     diagnostics: &'a mut Diagnostics,
     /// The piece being written.
     piece: Piece,
-    /// The defaults being written, each as the position of its
-    /// function's module, the function's position there and the
-    /// parameter's: one that comes back while it is written is reported.
-    expanding: Vec<(usize, usize, usize)>,
-    /// The position of the instance a lifted helper calls, until its call
-    /// is written (`lifting`): the caller's arguments selected it (GEN-2).
-    selected: Option<usize>,
+    /// The defaults being written, and what the next call lowered takes: the
+    /// instance that a lifted helper calls (`lifting`), and whether it is a
+    /// compound assignment's value (EXPR-18).
+    pending: Pending,
     /// How many names of its own the piece being written has made for
     /// what it holds while a statement runs: each is told apart by its
     /// number (`names::temporary`).

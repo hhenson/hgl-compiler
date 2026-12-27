@@ -87,6 +87,7 @@ lowering: partial
 
 - Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
 - When lowering reads a generic declaration, `call_inputs::left_out` fits aggregate defaults to the selected input type (EXPR-5). A nullable candidate that refuses its operator's default keeps its own null (GEN-6g). A sequenced eval holds the fitted default (EXPR-2, #3175).
+- A value call lists the defaults of what it leaves out after the arguments written, by parameter, each lowered in a scope of its own (UNIT-7, `code::Source`, #3713). Tested in `node_calls`.
 - A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559).
 - Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
 

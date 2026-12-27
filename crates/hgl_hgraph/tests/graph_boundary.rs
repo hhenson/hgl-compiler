@@ -29,12 +29,12 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("nodes.rs", 17, 10),
     ("scheduling.rs", 6, 3),
     // N2 starts at 64ef43f29 (#3296).
-    ("statements.rs", 24, 15),
+    ("statements.rs", 24, 13),
     ("statements/hooks.rs", 0, 0),
-    ("calls.rs", 27, 12),
-    ("expressions.rs", 77, 38),
+    ("calls.rs", 27, 4),
+    ("expressions.rs", 77, 35),
     ("values.rs", 2, 0),
-    ("windows.rs", 25, 17),
+    ("windows.rs", 25, 15),
     ("types.rs", 0, 0),
     ("composites.rs", 0, 0),
     // TYPE-16 starts at 9105421ef (#3585).

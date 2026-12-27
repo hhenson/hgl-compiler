@@ -339,6 +339,7 @@ analyser: partial
 lowering: partial
 
 - The copy rule gives a `var` parameter the place the call gives (`hgl_lower::copies`).
+- A value call says which arguments are places, which are copies written back in the order of the parameters, and which are copies of a place it changes (`code::Pass`, #3713). Tested in `node_calls` and `tests/check.rs`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

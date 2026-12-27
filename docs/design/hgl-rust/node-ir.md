@@ -497,6 +497,11 @@ it and nothing before N1 needs it. `Argument.hold` is not stored. `Origin` comes
 with the first native node), `Work::Source` in 3, `Work::Provided` with the first native node. `Reach::Candidates` and
 `Use::Move` wait for the compiler work that would fill them (#1051; a last-use pass).
 
+**N4b as built (#3713).** `Pass` has three more facts: `Constant` (FN-1, TYPE-24), `Entries` (TYPE-10) and `Refer`, what
+outlives the call. `Call::hold` asks none of them, so `Refer` holds nothing open, which is why N0 had dropped it. `Place` says
+whether its index is evaluated in turn. A default carries its scope (UNIT-7). What cannot be bound is data (`Open`, `stop`),
+since the target reports it. `Call.text` comes with slice 2.
+
 **So that no slice rebuilds an earlier one:**
 1. N1 computes `required` once, as the rule's aggregate with references in (section 2). hgraph's own cases are no part of
    it, so neither #2157 nor slice 4 changes a stored value.

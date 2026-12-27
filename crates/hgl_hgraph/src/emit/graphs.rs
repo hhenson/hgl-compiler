@@ -1119,7 +1119,8 @@ impl<'a> Printer<'a> {
                 } else {
                     ResultForm::Whole
                 };
-                let called = match Target::of(emitter.operations, &call.callee) {
+                let target = Target::of(emitter.operations, &call.callee);
+                let called = match &target {
                     Ok(Target::Anonymous(function)) => {
                         let graph = call.graph.as_deref();
                         Called::Unwritten(function, graph.expect("the call holds its graph"))
