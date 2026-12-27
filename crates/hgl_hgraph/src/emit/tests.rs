@@ -29,12 +29,12 @@
 //! node's (`lifting`), given the replays as its inputs and each default
 //! the call leaves out as configuration, and written ahead of the test.
 
+use hgl_analyser::Type;
 use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Stmt};
-use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
-use hgl_lower::runs::{CoreCall, Given, Mode, Side, TestStatement, TestStep, Trace, TraceKind};
+use hgl_lower::runs::{CoreCall, Given, Mode, Side, TestStatement, Trace, TraceKind};
 use hgl_lower::wire::Operand;
 
 use super::Emitter;
@@ -58,12 +58,10 @@ impl Emitter<'_> {
             self.unsupported(test.at, "a test with no block");
             return;
         };
-        let mut scope = Scope::cold(self.program, body);
-        scope.testing = true;
+        let mut scope = Scope::test(body, &plan.copies);
         let mut text = format!("void {}()\n{{\n", names::test_identifier(test, index));
         text = self.debug_stamp(test.at, text);
-        for step in plan.body(body) {
-            let at = step.at;
+        for (at, statement) in plan.body(body) {
             // ERR-1: preserve the source statement of a runtime failure.
             let directive = self.debug_position(at);
             let line = text.matches('\n').count() + usize::from(directive.is_some());
@@ -75,23 +73,11 @@ impl Emitter<'_> {
             } else {
                 text.push_str(&marker);
             }
-            self.test_step(&mut scope, step, 1, &mut text);
+            self.statement_at(&mut scope, at, statement, 1, &mut text);
         }
         let end = test.span().end;
         text.push_str(&self.debug_end(test.at, end, "}\n".to_string()));
         self.piece.text = text;
-    }
-
-    // TST-3: only ordinary value code needs the typed statement writer.
-    // The prelude and line mapping apply equally inside a raises block.
-    fn test_step(&mut self, scope: &mut Scope, step: TestStep, depth: usize, text: &mut String) {
-        let mut whole = String::new();
-        self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, written| {
-            if !Tests::write(emitter, scope, step, depth, written) {
-                emitter.statement_text(scope, step.source, depth, written);
-            }
-        });
-        self.push_stamped(scope, step.at, &whole, text);
     }
 
     /// The run at `at` and the trace it recorded (TST-5, TST-8, CEVAL-1).
@@ -575,24 +561,7 @@ impl Family for Tests {
         let Some(step) = plan.step_for(statement, &scope.body.locals) else {
             return false;
         };
-        Self::write(emitter, scope, step, depth, text)
-    }
-}
-
-impl Tests {
-    fn write(
-        emitter: &mut Emitter,
-        scope: &mut Scope,
-        step: TestStep,
-        depth: usize,
-        text: &mut String,
-    ) -> bool {
-        let TestStep {
-            plan,
-            action,
-            source: statement,
-            at,
-        } = step;
+        let action = step.action;
         let locals = &scope.body.locals;
         let indent = INDENT.repeat(depth);
         // UNIT-12: the synthetic declaration only provides storage. If
@@ -619,7 +588,7 @@ impl Tests {
         let (left, right, negated) = match action {
             TestStatement::Bare => {
                 scope.acted = true;
-                let run = emitter.eval(scope, at, Node::Statement(statement));
+                let run = emitter.eval(scope, step.at, Node::Statement(statement));
                 text.push_str(&format!("{indent}static_cast<void>({run});\n"));
                 return true;
             }
@@ -655,8 +624,7 @@ impl Tests {
             } => (left, right, negated),
             TestStatement::Assert { holds } => {
                 // TST-4, TYPE-14: use the condition's type and place for a refusal.
-                if emitter.accepts(&Type::Scalar(Scalar::Bool), holds) {
-                    let condition = emitter.code_value(scope, holds);
+                if let Some(condition) = emitter.code_condition(scope, holds) {
                     let check = names::testing("check");
                     text.push_str(&format!("{indent}{check}({condition});\n"));
                 }
@@ -669,8 +637,8 @@ impl Tests {
                     "{indent}{raises}({}, [&] {{\n",
                     names::string(code)
                 ));
-                for inner in step.raised() {
-                    emitter.test_step(scope, inner, depth + 1, text);
+                for (at, inner) in step.raised() {
+                    emitter.statement_at(scope, at, inner, depth + 1, text);
                 }
                 text.push_str(&format!("{indent}}});\n"));
                 return true;

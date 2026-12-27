@@ -201,3 +201,20 @@ test fields {
     }
     assert_eq!(fields.matches("::testing::check(").count(), 3, "{fields}");
 }
+
+/// TST-3, EXPR-3, FN-13, FN-15: the test plan's copy analysis covers
+/// ordinary bindings too. Only the binding before the mutation needs a copy.
+#[test]
+fn a_test_keeps_a_snapshot_across_a_mutation() {
+    let cpp = written(
+        "test snapshot {
+    var items = [1]
+    let saved = items
+    append(items, 2)
+    let view = items
+    assert eval pass([saved[0]]) == [view[0]]
+}",
+    );
+    assert!(cpp.contains("> saved_hgl = items_hgl;"), "{cpp}");
+    assert!(cpp.contains(">& view_hgl = items_hgl;"), "{cpp}");
+}

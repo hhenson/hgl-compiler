@@ -55,6 +55,8 @@ pub struct TestPlan {
     /// TST-3, SVC-11: bindings first, then the body. Look each place up
     /// with [`Self::statement`], as for the body of [`TestStatement::Raises`].
     pub statements: Vec<Location>,
+    /// FN-13, FN-15: shared by assertion lowering and the remaining typed code.
+    pub copies: Copies,
     by_place: HashMap<Location, TestStatement>,
     // CTRL-12, TYPE-18: the analyser unrolls a field loop before lowering.
     // Only additional passes need the typed input to distinguish copies.
@@ -100,8 +102,6 @@ impl TraceKind {
 /// typed value statements. The source distinguishes unrolled copies (CTRL-12).
 #[derive(Clone, Copy)]
 pub struct TestStep<'a> {
-    /// The enclosing test, including its runs.
-    pub plan: &'a TestPlan,
     /// The statement's place (ERR-1).
     pub at: Location,
     /// The action in this copy of the block.
@@ -111,53 +111,43 @@ pub struct TestStep<'a> {
 }
 
 impl<'a> TestStep<'a> {
-    /// TST-10: the actions in a raises block, in execution order.
-    pub fn raised(self) -> impl Iterator<Item = Self> {
+    /// TST-10: the statements of a raises block in execution order.
+    pub fn raised(self) -> impl Iterator<Item = (Location, &'a Stmt)> {
         let (TestStatement::Raises { body: places, .. }, Stmt::AssertRaises { body, .. }) =
             (self.action, self.source)
         else {
             unreachable!("only raises has a nested test block")
         };
-        self.plan.steps(places, body)
+        steps(places, body)
     }
+}
+
+// Pair the planned order with the typed copies. The statement writer
+// resolves the action once, on the same path as a nested statement.
+fn steps<'a>(
+    places: &'a [Location],
+    sources: &'a [Stmt],
+) -> impl Iterator<Item = (Location, &'a Stmt)> {
+    debug_assert_eq!(places.len(), sources.len());
+    places.iter().copied().zip(sources)
 }
 
 impl TestPlan {
     /// TST-3, SVC-11: the executable block follows the service bindings.
-    pub fn body<'a>(&'a self, test: &'a Body) -> impl Iterator<Item = TestStep<'a>> {
+    pub fn body<'a>(&'a self, test: &'a Body) -> impl Iterator<Item = (Location, &'a Stmt)> {
         let start = self.statements.len() - test.statements.len();
-        self.steps(&self.statements[start..], &test.statements)
-    }
-
-    fn steps<'a>(
-        &'a self,
-        places: &'a [Location],
-        sources: &'a [Stmt],
-    ) -> impl Iterator<Item = TestStep<'a>> {
-        debug_assert_eq!(places.len(), sources.len());
-        places
-            .iter()
-            .zip(sources)
-            .map(|(&at, source)| self.step(at, source).expect("a planned test statement"))
+        steps(&self.statements[start..], &test.statements)
     }
 
     /// Resolve a statement inside value code, including a cloned branch
     /// or a hoisted declaration (CTRL-12, UNIT-12).
     pub fn step_for<'a>(&'a self, source: &'a Stmt, locals: &[Local]) -> Option<TestStep<'a>> {
-        self.step(statement_at(source, locals), source)
-    }
-
-    fn step<'a>(&'a self, at: Location, source: &'a Stmt) -> Option<TestStep<'a>> {
+        let at = statement_at(source, locals);
         let action = self
             .pass(at, source)
             .map(|(_, action)| action)
             .or_else(|| self.statement(at))?;
-        Some(TestStep {
-            plan: self,
-            at,
-            action,
-            source,
-        })
+        Some(TestStep { at, action, source })
     }
 
     /// What the test does at `at`, including inside a nested block.
@@ -525,6 +515,7 @@ impl Runs {
                     result: None,
                     passes,
                 };
+                let copies = Copies::of(program, body);
                 let values = Values {
                     program,
                     locals: &body.locals,
@@ -533,7 +524,7 @@ impl Runs {
                     calls: Calls {
                         instances,
                         operations,
-                        copies: &Copies::of(program, body),
+                        copies: &copies,
                         pending: &Pending::default(),
                         recorder: false,
                         graph: false,
@@ -585,6 +576,7 @@ impl Runs {
                     Node::Expression(_) => {}
                 });
                 crate::check::debug_runs(&plan.evals, &site);
+                plan.copies = copies;
                 runs.tests.insert((module, test), plan);
             }
             // UNIT-14, RUN-1: an application's run statement, read with

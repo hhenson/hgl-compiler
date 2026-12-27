@@ -17,6 +17,8 @@
 //!
 //! Contextual reads are written at their expressions (`expressions`).
 
+use std::borrow::Cow;
+
 use hgl_analyser::hir::{BinaryOperator, Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
@@ -43,7 +45,8 @@ pub(super) struct Scope<'b> {
     /// ERR-5. A value lambda shares its enclosing body's failure handler.
     propagation: std::cell::OnceCell<hgl_lower::code::Propagation>,
     /// What its `let`s and loops are bound to (the copy rule).
-    pub(super) copies: Copies,
+    // Cow borrows the test plan's result or owns a typed body's analysis.
+    pub(super) copies: Cow<'b, Copies>,
     /// The body plans for target-independent optimisations.
     optimisations: Optimisations,
     /// True in a named test, where a statement is a test's (TST-3).
@@ -111,10 +114,29 @@ impl<'b> Scope<'b> {
         body: &'b Body,
         local_names: names::LocalNames,
     ) -> Scope<'b> {
+        Self::with_copies(body, local_names, Cow::Owned(Copies::of(program, body)))
+    }
+
+    /// TST-3: a test already has the copy analysis used by its assertions.
+    pub(super) fn test(body: &'b Body, copies: &'b Copies) -> Self {
+        let mut scope = Self::with_copies(
+            body,
+            names::LocalNames::of(&body.locals),
+            Cow::Borrowed(copies),
+        );
+        scope.testing = true;
+        scope
+    }
+
+    fn with_copies(
+        body: &'b Body,
+        local_names: names::LocalNames,
+        copies: Cow<'b, Copies>,
+    ) -> Self {
         Scope {
             body,
             propagation: Default::default(),
-            copies: Copies::of(program, body),
+            copies,
             optimisations: Optimisations::of(body),
             testing: false,
             before: Vec::new(),
@@ -178,11 +200,23 @@ impl Emitter<'_> {
         depth: usize,
         text: &mut String,
     ) {
+        let at = statement_at(statement, &scope.body.locals);
+        self.statement_at(scope, at, statement, depth, text);
+    }
+
+    /// ERR-1: use the plan's place when it accompanies the statement.
+    pub(super) fn statement_at(
+        &mut self,
+        scope: &mut Scope,
+        at: Location,
+        statement: &Stmt,
+        depth: usize,
+        text: &mut String,
+    ) {
         let mut whole = String::new();
         self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, written| {
             emitter.statement_text(scope, statement, depth, written)
         });
-        let at = statement_at(statement, &scope.body.locals);
         self.push_stamped(scope, at, &whole, text);
     }
 
@@ -578,7 +612,12 @@ impl Emitter<'_> {
         text.push_str(&format!("{indent}[[maybe_unused]] {line}\n"));
     }
 
-    fn code_condition(&mut self, scope: &mut Scope, condition: &Value) -> Option<String> {
+    /// CTRL-10, TST-4: check the conversion to bool before writing the condition.
+    pub(super) fn code_condition(
+        &mut self,
+        scope: &mut Scope,
+        condition: &Value,
+    ) -> Option<String> {
         self.accepts(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
             .then(|| self.code_value(scope, condition))
     }
