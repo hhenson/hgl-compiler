@@ -178,12 +178,13 @@ impl Compared {
         }
     }
 
-    fn is_open(self, evidence: &[Evidence]) -> bool {
+    /// True for a parameter that something not read here may yet tell.
+    fn may_be_told(self, evidence: &[Evidence]) -> bool {
         matches!(self, Self::Parameter(index, _) if evidence[index].open)
     }
 
     /// Leaves a parameter open; true when it was not.
-    fn open(self, evidence: &mut [Evidence]) -> bool {
+    fn leave_open(self, evidence: &mut [Evidence]) -> bool {
         let Self::Parameter(index, _) = self else {
             return false;
         };
@@ -1301,9 +1302,9 @@ impl Reader<'_> {
             let mut changed = false;
             for (subject, members) in &relations {
                 let sides = || std::iter::once(subject).chain(members);
-                if sides().any(|side| side.is_open(&self.evidence)) {
+                if sides().any(|side| side.may_be_told(&self.evidence)) {
                     for side in sides() {
-                        changed |= side.open(&mut self.evidence);
+                        changed |= side.leave_open(&mut self.evidence);
                     }
                 }
             }
