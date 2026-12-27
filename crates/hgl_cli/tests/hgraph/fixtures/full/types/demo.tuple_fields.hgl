@@ -86,6 +86,23 @@ fn book_bid(x: Book<i64>) -> i64 {
 
 fn books(price: i64) -> i64 => book_bid(book(price))
 
+# TYPE-11, GEN-10: read the pack's nested field and the live samples
+# when the window fills and after the oldest sample leaves.
+fn packed(price: i64) -> Book<Inner, i64> {
+    when modified(price) {
+        return delta<Book<Inner, i64>>(cells: (delta<Inner>(a: -price, b: "A"), price, price))
+    }
+}
+
+fn read_packed(x: Book<Inner, i64>) -> tuple<i64, i64, list<i64>> {
+    # The tuple checks only its immediate children. A window is valid before it fills.
+    when all_valid(x.cells) && valid(x.cells[0].a) && all_valid(x.cells[2]) {
+        return (x.cells[0].a, x.cells[1], x.cells[2])
+    }
+}
+
+fn packed_samples(price: i64) -> tuple<i64, i64, list<i64>> => read_packed(packed(price))
+
 fn generic_book(price: i64) -> GenericBook<i64> {
     when modified(price) { return delta<GenericBook<i64>>(cells: (-price, price)) }
 }
@@ -201,6 +218,10 @@ test a_window_position_keeps_its_extent {
     assert eval concrete_books(price: [1, 2]) == [-1, -2]
 }
 
+test packed_fields_keep_their_schemas {
+    assert eval packed_samples(price: [1, 2, 3, 4]) == [_, _, (-3, 3, [1, 2, 3]), (-4, 4, [2, 3, 4])]
+}
+
 test a_held_struct_keeps_its_window_extents {
     assert eval held_bounds(price: [1, 2]) == [-1, -2]
 }
@@ -236,4 +257,4 @@ test ordinary_values_are_unchanged {
     let t = Tick<f64, i64>(cells: ("C", 1.0, 7))
     assert t.cells == ("C", 1.0, 7)
 }
-# eval-run: compiler, 14 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815)
+# eval-run: compiler, 15 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815)
