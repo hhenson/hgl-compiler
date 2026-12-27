@@ -176,6 +176,11 @@ impl PreviousBuild {
     /// A changed identity still fails the build, even if a fresh check
     /// allows us to withdraw permission to reuse the previous executable.
     pub(super) fn invalidate(workspace: &Workspace, previous: Option<&Self>) -> Result<(), String> {
+        // A failed production open leaves only a mixed hit to check. SDK,
+        // input and key failures must leave its test stamp active.
+        if workspace.production_error.is_some() {
+            return Ok(());
+        }
         if let Err(reason) = workspace.inputs.validate() {
             Self::withdraw_if_safe(workspace).map_err(|error| format!("{reason} ({error})"))?;
             return Err(reason);

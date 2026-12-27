@@ -366,6 +366,9 @@ pub(super) struct Workspace {
     _lock: fs::File,
     /// The outer workspace stays locked while using its second inventory.
     outer: Option<fs::File>,
+    /// A run can still reuse this locked mixed inventory if opening the
+    /// production child failed. Only a production miss needs the error.
+    pub(super) production_error: Option<String>,
     /// Revisit these roots if discovery or input identity validation fails.
     pub(super) roots: Vec<SourcePath>,
     /// Source identities shared by clean, stamp invalidation and generation.
@@ -409,6 +412,7 @@ impl Workspace {
             cache: cache.to_owned(),
             _lock: lock,
             outer: None,
+            production_error: None,
             roots: roots.to_vec(),
             inputs,
         })
@@ -488,6 +492,7 @@ impl Workspace {
             cache: self.cache.clone(),
             _lock: lock,
             outer,
+            production_error: None,
             roots: self.roots.clone(),
             inputs: self.inputs.clone(),
         }

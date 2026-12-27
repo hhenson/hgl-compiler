@@ -1785,6 +1785,62 @@ fn a_run_ignores_an_unusable_test_inventory() {
     success(tests());
 }
 
+/// #3789: a foreign production child blocks a rebuild, but a run can
+/// still use the verified mixed application under the outer lock.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_run_reuses_mixed_output_beside_a_foreign_production_child() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("foreign-production");
+    write(&root, "src/stamped.hgl", SOURCE);
+    write(&root, "src/app.hgl", APP);
+    let ninja = NinjaTrace::new(&root);
+    let sources = argument(&root.join("src"));
+    let workspace = argument(&ninja.workspace);
+    success(
+        ninja
+            .hgl(&["build", &sources, "--tests", "--out", &workspace])
+            .output()
+            .unwrap(),
+    );
+    let child = write(&ninja.workspace, ".hgl-production", "keep");
+    let run = |path: &str| ninja.hgl(&["run", path, "--target", "hgraph", "--keep", &workspace]);
+    let output = success(run(&sources).output().unwrap());
+    assert!(output.contains("  51\n"), "{output}");
+    let stamp = ninja.workspace.join(".hgl-built.json");
+    let mixed = fs::read(&stamp).unwrap();
+    let application = ninja
+        .workspace
+        .join(format!("run/app-demo-app{}", std::env::consts::EXE_SUFFIX));
+    let built = digest(&application);
+    let missing = root.join("missing");
+    assert!(!run(&argument(&missing)).output().unwrap().status.success());
+    assert!(
+        !run(&sources)
+            .env("HGL_HGRAPH_SDK", &missing)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&stamp).unwrap(), mixed);
+
+    write(&root, "src/app.hgl", &APP.replace("51", "52"));
+    let refused = run(&sources).output().unwrap();
+    assert!(!refused.status.success());
+    let errors = text(&refused.stderr);
+    assert!(
+        errors.contains(".hgl-production is not a build directory"),
+        "{errors}"
+    );
+    assert_eq!(fs::read(&child).unwrap(), b"keep");
+    assert_eq!(digest(&application), built);
+    assert_eq!(fs::read(&stamp).unwrap(), mixed);
+    assert_eq!(ninja.calls(), 1);
+}
+
 /// A default build has no test executable. A test fills that coverage,
 /// reuses it on a hit, and rebuilds for content changes or missing files.
 #[test]

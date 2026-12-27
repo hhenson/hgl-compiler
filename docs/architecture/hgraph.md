@@ -789,8 +789,10 @@ Ninja state, objects, executables and stamps. Both take the outer lock
 first. A child containing more than its lock needs a recognized manifest
 or stamp. A clean clears both, leaves the child's manifest header for
 ownership and builds the requested inventory at the root. A run opens
-production first so an early failure withdraws its stamp. A verified
-mixed build can still supply the application on a production miss.
+production first so an early failure withdraws its stamp. If the
+production child cannot open, the run keeps the outer lock and checks
+the mixed application for reuse. It reports the child error only if
+production needs rebuilding.
 
 The inventory records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
