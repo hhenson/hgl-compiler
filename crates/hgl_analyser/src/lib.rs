@@ -372,6 +372,8 @@ pub mod codes {
     /// A trace stored in a field, or given as a temporal argument
     /// outside an eval (TST-3).
     pub const TRACE_ESCAPE: &str = "trace.escape";
+    /// An inferred `var` declared with a trace (TST-3).
+    pub const TRACE_VARIABLE: &str = "trace.variable";
     /// A statement a source's shape has no place for (SOURCE-1).
     pub const SOURCE_STATEMENT: &str = "source.statement";
     /// `when` in a source (SOURCE-1).

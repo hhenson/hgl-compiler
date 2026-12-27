@@ -1205,6 +1205,53 @@ fn trace_variable_preserves_trace_escape() {
     );
 }
 
+/// TST-3 and TST-13: a field escape is the only report for the
+/// rejection case, including when the recovered struct is read again.
+#[test]
+fn trace_variable_preserves_field_escape_through_aliases() {
+    let checked = module(
+        r#"test escaped {
+    let seen = eval pass(value: [1])
+    # expect-error(type, "trace.escape")
+    let boxed = Boxed(value: seen)
+    var copy = boxed
+    var listed = [boxed]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:34:30 type/trace.escape TST-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-3 and CTRL-10: a block's trace tail and a field escape in one
+/// of its statements are reported at their own sites.
+#[test]
+fn trace_variable_reports_a_trace_tail_after_a_field_escape() {
+    let checked = module(
+        r#"test escaped {
+    let seen = eval pass(value: [1])
+    var copy = {
+        let boxed = Boxed(value: seen)
+        seen
+    }
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:33:9 type/trace.variable TST-3",
+            "m.hgl:34:34 type/trace.escape TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TST-7: distinct timed traces may use relative or absolute keys.
 /// Both are timed, including the expectation of an eval with a relative input.
 #[test]

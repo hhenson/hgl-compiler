@@ -16,7 +16,7 @@ use super::control::{Outcome, ValueUse};
 use super::fit::widen_tail;
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
-use super::held::{held_type, holds_trace, ordinary_place, struct_with_a_window};
+use super::held::{held_type, ordinary_place, struct_with_a_window};
 use super::lifting::{captured_binding, captured_output};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
@@ -857,18 +857,38 @@ impl<'a> Typer<'a> {
         Stmt::Declare { local, value }
     }
 
-    /// TST-3: a trace is bound with `let`. Until #2394 diagnoses trace
-    /// elements and entries, catch those in `var` here too. Keep the
-    /// initializer's diagnostic if it already reported an escape.
+    /// TST-3: a trace is bound with `let`, even if another statement in
+    /// its initializer reported a field escape. Until #2394 diagnoses
+    /// trace elements and entries, check collections here too. A struct's
+    /// type arguments can still name a trace after its field was rejected.
     fn check_trace_variable(&mut self, ty: &Type, at: Location, reports_before: usize) {
-        if holds_trace(ty)
-            && !self.results.diagnostics.as_slice()[reports_before..]
-                .iter()
-                .any(|report| report.code.as_str() == codes::TRACE_ESCAPE)
-        {
+        let rejects = match ty {
+            Type::Trace { .. } => true,
+            _ => {
+                let collection_trace = ty.any_part_within(
+                    &|part| matches!(part, Type::Trace { .. }),
+                    &|_| false,
+                    &|part| {
+                        matches!(
+                            part,
+                            Type::List { .. }
+                                | Type::Tuple(_)
+                                | Type::Set(_)
+                                | Type::Dict { .. }
+                                | Type::Nullable(_)
+                        )
+                    },
+                );
+                collection_trace
+                    && !self.results.diagnostics.as_slice()[reports_before..]
+                        .iter()
+                        .any(|report| report.code.as_str() == codes::TRACE_ESCAPE)
+            }
+        };
+        if rejects {
             self.results.diagnostics.emit(error(
                 Category::Type,
-                "trace.variable",
+                codes::TRACE_VARIABLE,
                 at,
                 "a trace must be bound with `let`".to_string(),
                 "TST-3",
