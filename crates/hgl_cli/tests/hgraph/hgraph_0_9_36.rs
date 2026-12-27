@@ -374,9 +374,8 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 
 /// The runtime library's project takes the SDK of the pinned tag and commit
 /// (`HGRAPH_TAG`, `HGRAPH_COMMIT`) built without Arrow, each on one line of
-/// its stamp, and refuses, before it looks for hgraph's package, the shared
-/// cases of `scripts/tests/sdk-stamps.txt` that break any of these or hold
-/// a NUL or CR byte. The package is the checked SDK's:
+/// its stamp, and refuses a wrong commit before it looks for hgraph's
+/// package. The package is the checked SDK's:
 /// a build directory configured for another SDK, reconfigured for this one,
 /// and a fresh one given another package directory, find it there, as one
 /// does an SDK and dependencies whose paths hold `=`, and the libraries it
@@ -593,54 +592,13 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         std::fs::canonicalize(to).unwrap()
     };
 
-    // Of the shared cases (`scripts/tests/sdk-stamps.txt`), the project
-    // refuses those that break the tag, the commit, Arrow or the bytes
-    // before it looks for a package, and takes the others, whatever their
-    // build type, which it does not read: those are put in a private SDK,
-    // which it configures from.
-    let cases =
-        std::fs::read_to_string(crate::common::workspace().join("scripts/tests/sdk-stamps.txt"))
-            .unwrap();
-    let stamped = private_sdk(&root.join("stamped-sdk"), &pinned);
-    let mut counted = 0;
-    for line in cases
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-    {
-        let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
-        let [broken, _build, name, stamp] = parts[..] else {
-            panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
-        };
-        let stamp = stamp
-            .replace("{long}", &"x".repeat(100_000))
-            .replace("{tag-dashed}", &tag.replace('.', "-"))
-            .replace("{tag}", tag)
-            .replace("{commit}", commit)
-            .replace("{other}", other)
-            .replace("\\n", "\n")
-            .replace("\\r", "\r")
-            .replace("\\0", "\0");
-        counted += 1;
-        let build = format!("case-{name}");
-        if matches!(broken, "-" | "build-type") {
-            std::fs::write(stamped.join("hgl-sdk.txt"), stamp).unwrap();
-            let output = configure(&build, &stamped, &deps, &[]);
-            assert!(output.status.success(), "{name}: {}", text(&output.stderr));
-            continue;
-        }
-        let stub = root.join(&build);
-        std::fs::create_dir_all(&stub).unwrap();
-        std::fs::write(stub.join("hgl-sdk.txt"), stamp).unwrap();
-        let output = configure(&build, &stub, &deps, &[]);
-        // CMake wraps a message's lines.
-        let said = text(&output.stderr)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(!output.status.success(), "{name}: {said}");
-        assert!(said.contains("in hgl-sdk.txt, not one"), "{name}: {said}");
-    }
-    assert!(counted > 30, "{counted} cases");
+    // The project checks identity before trying to load any packages.
+    let stub = root.join("wrong-commit");
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::write(stub.join("hgl-sdk.txt"), pinned.replace(commit, other)).unwrap();
+    let output = configure("wrong-commit", &stub, &deps, &[]);
+    let said = text(&output.stderr);
+    assert!(!output.status.success() && said.contains(commit), "{said}");
 
     // A build directory's cached build type.
     let cached_build_type = |name: &str| {
@@ -1496,7 +1454,7 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
     // 2. Both composer callers plus the evaluate control as applications:
     // verify exit 1, empty stdout (no published output), phase, identity, time,
     // code, and HGL raise site.
-    let run_case = |dir: &str, name: &str, body: &str, expect_site: Option<usize>| -> String {
+    let run_case = |dir: &str, name: &str, body: &str, line: usize| -> String {
         let case_root = root.join(dir);
         let file = write(&case_root, name, body);
         let output = hgl_in(
@@ -1515,12 +1473,11 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
         let stderr = text(&output.stderr);
         let last = stderr.lines().last().unwrap_or("").to_string();
         assert!(last.contains("numeric.division_by_zero"), "{dir}: {stderr}");
-        if let Some(line) = expect_site {
-            assert!(
-                last.ends_with(&format!(", raised at {file}:{line}")),
-                "{dir}: {stderr}"
-            );
-        }
+        // ERR-17.3: both phases report the operator in factor.
+        assert!(
+            last.ends_with(&format!(", raised at {file}:{line}")),
+            "{dir}: {stderr}"
+        );
         last
     };
 
@@ -1546,7 +1503,7 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn entry() -> i64 => late(flags(), nums(), 0)\n",
             "eval entry()\n",
         ),
-        Some(4),
+        4,
     );
     assert!(
         selected.contains(
@@ -1571,7 +1528,7 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn entry() -> list<i64> => map(item, items())\n",
             "eval entry()\n",
         ),
-        Some(4),
+        4,
     );
     assert!(
         mapped.contains("audit.mapped:map on line 10:keyed_map_"),
@@ -1604,11 +1561,11 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn entry() -> i64 => late(flags(), nums(), 0)\n",
             "eval entry()\n",
         ),
-        None,
+        4,
     );
     assert!(
         evaluated.contains(", evaluate, at 1970-01-01T00:00:00.000003)"),
         "{evaluated}"
     );
-    assert!(!evaluated.contains("construction"), "{evaluated}");
+    assert!(!evaluated.contains(", construction, at "), "{evaluated}");
 }

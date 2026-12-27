@@ -774,6 +774,12 @@ TEST_CASE("an error and a result are named, written and hashed as their equality
     const hglrt::error coded = hglrt::make_error("m", "value.unset_read");
     hglrt::error placed = coded;
     placed.context = hgraph::ErrorContext{"test::node@1", "evaluate", start};
+    // ERR-4: the SDK boundary and the HGL value coexist in one registry.
+    const auto* canonical = hgraph::scalar_descriptor<hgraph::CanonicalError>::value_meta();
+    const auto* located = hgraph::scalar_descriptor<hglrt::error>::value_meta();
+    REQUIRE(canonical != nullptr);
+    REQUIRE(located != nullptr);
+    CHECK(canonical != located);
     CHECK(hglrt::type_name<hglrt::error>() == "error");
     CHECK(hglrt::testing::text_of(plain) == R"(error(message: "m"))");
     CHECK(hglrt::testing::text_of(coded) == R"(error(message: "m", code: "value.unset_read"))");

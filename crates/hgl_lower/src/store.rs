@@ -15,6 +15,13 @@ use hgl_diagnostics::Location;
 use crate::calls::{LeftOut, left_out};
 use crate::instances::Instances;
 
+/// Whether a declaration is core's recorder, which writes the run's own key
+/// (CRUN-8).
+pub(crate) fn recorder(program: &Program, module: usize, declaration: usize) -> bool {
+    program.core() == Some(module)
+        && program.modules[module].declarations[declaration].name == "record"
+}
+
 /// Store keys checked when a node attaches (CAP-6, TIME-8).
 pub struct Keys {
     /// Each key expressed in the node's configuration, with its check's
@@ -35,8 +42,7 @@ impl Keys {
         signature: &Signature,
         body: &Body,
     ) -> Self {
-        let recorder = program.core() == Some(module)
-            && program.modules[module].declarations[declaration].name == "record";
+        let recorder = recorder(program, module, declaration);
         let mut keys = Self {
             values: Vec::new(),
             recorder,

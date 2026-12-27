@@ -189,7 +189,7 @@ the job the way the design needs is dropped.
 | `blake3` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse, cleanup of generated Rust sources and stable filenames for long documentation module names |
 | `regex` | `hgl_build_tool` | release path and binary checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
-| `toml` | `hgl_manifest`, `hgl_build_tool`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
+| `toml` | `hgl_manifest`, `hgl_build_tool`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
 | `ctrlc` | `hgl_hgraph_driver` | handles stops during preparation, native builds and application execution |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block a signal and check that a child was reaped |

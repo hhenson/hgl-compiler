@@ -1,4 +1,5 @@
 [package]
+default-run = "hgl_build_tool"
 name = "hgl_build_tool"
 version.workspace = true
 edition.workspace = true

@@ -67,10 +67,6 @@ pub(super) struct Scope<'b> {
     /// C++ place it is: the value reads the place as its left operand,
     /// and reads it where the statement's held indices name it.
     pub(super) read_as: Option<(Expr, String)>,
-    /// While a compound assignment's value is written, until the call it
-    /// is starts: that call's first argument is what the place holds,
-    /// which it reads after its other arguments (EXPR-18).
-    pub(super) updating: bool,
     /// While an assignment's place is written, whether the part of it
     /// still to be written is the whole place of an assignment that is
     /// no compound one: a dictionary's entry there is added where the
@@ -127,7 +123,6 @@ impl<'b> Scope<'b> {
             read: false,
             statement_call: false,
             read_as: None,
-            updating: false,
             assigning: None,
             hoisted: Vec::new(),
             result: None,
@@ -577,9 +572,9 @@ impl Emitter<'_> {
         operator: Option<BinaryOperator>,
         value: &Expr,
     ) -> String {
-        scope.updating = operator.is_some();
+        self.pending.updating.set(operator.is_some());
         let written = self.expression(scope, value);
-        scope.updating = false;
+        self.pending.updating.set(false);
         written
     }
 
@@ -937,17 +932,6 @@ impl Emitter<'_> {
                 self.field_place(&base.ty, written, *member)
             }
             _ => None,
-        }
-    }
-
-    /// True where an index of the place `place`, at any depth, may fail.
-    pub(super) fn indexed_may_fail(&self, place: &Expr) -> bool {
-        match &place.kind {
-            ExprKind::Index { base, index } => {
-                self.may_fail_here(index) || self.indexed_may_fail(base)
-            }
-            ExprKind::Field { base, .. } => self.indexed_may_fail(base),
-            _ => false,
         }
     }
 

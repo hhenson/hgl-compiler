@@ -23,13 +23,11 @@
 //! A form not written yet is reported, and `0` stands in its place: the
 //! piece is left out of the files.
 
-use hgl_analyser::hir::{
-    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, Raise, Tenor, Value,
-};
+use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Tenor, Value};
 use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
 pub(super) use hgl_lower::code::null_only;
-use hgl_lower::code::{Constant, Flow, Taken, Tested, Value as Code, ValueKind, Values};
+use hgl_lower::code::{Calls, Constant, Flow, Taken, Tested, Value as Code, ValueKind, Values};
 use hgl_lower::wire::property;
 
 use super::Emitter;
@@ -51,6 +49,18 @@ impl Emitter<'_> {
                 .temporal
                 .as_ref()
                 .is_some_and(|context| context.selected_empty),
+            calls: Calls {
+                instances: self.instances,
+                operations: self.operations,
+                copies: &scope.copies,
+                pending: &self.pending,
+                recorder: self
+                    .temporal
+                    .as_ref()
+                    .is_some_and(|context| context.run_recorder),
+                graph: self.kind() == Some(super::nodes::Kind::Graph),
+                written: scope.read_as.as_ref().map(|(place, _)| place),
+            },
         }
     }
 
@@ -58,10 +68,6 @@ impl Emitter<'_> {
     /// connection still belongs to the graph's dispatch (FN-3).
     pub(super) fn expression(&mut self, scope: &mut Scope, value: &Expr) -> String {
         if !(value.is_connection() && self.kind() == Some(super::nodes::Kind::Graph))
-            && scope
-                .read_as
-                .as_ref()
-                .is_none_or(|(place, _)| place != value)
             && let Some(lowered) = self.values(scope).lower(value)
         {
             return self.code_value(scope, &lowered);
@@ -77,6 +83,11 @@ impl Emitter<'_> {
         let boolean = Type::Scalar(Scalar::Bool);
         match &value.kind {
             K::Typed(expr) => self.typed_value(scope, expr),
+            K::Call(call) => {
+                let written = self.call(scope, call, at);
+                scope.acted = true;
+                written
+            }
             K::Literal(Constant::Written(literal)) => {
                 scope.acted |= value.fails;
                 self.literal(literal, &value.ty, at)
@@ -354,15 +365,13 @@ impl Emitter<'_> {
             return written;
         }
         match &value.kind {
+            // FMT-3: lowering leaves formatted text as it is written.
             ExprKind::Call {
-                callee, arguments, ..
-            } => {
-                if !self.check_any_call_arguments(callee, arguments) {
-                    return "0".to_string();
-                }
-                let call = self.call(scope, callee, arguments, value);
-                self.lent(callee, arguments, call)
-            }
+                callee,
+                arguments,
+                text,
+                ..
+            } => self.format_call(scope, callee, arguments, text.as_deref(), value),
             ExprKind::Tuple(entries) => {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
@@ -1003,110 +1012,6 @@ impl Emitter<'_> {
             return false;
         }
         true
-    }
-
-    /// Checks runtime arguments (and omitted applied defaults, UNIT-8) of
-    /// `callee` for unsupported `any` / `any?` conversions
-    /// (`check_any_conversion`) without modifying `calls.rs`.
-    fn check_any_call_arguments(&mut self, callee: &Callee, arguments: &[Argument]) -> bool {
-        let program = self.program;
-        let owned_signature;
-        let (signature, instance) = match callee {
-            Callee::Anonymous(function) => {
-                if !function.template.value {
-                    return true;
-                }
-                owned_signature = super::anonymous::anonymous_signature(function);
-                (&owned_signature, None)
-            }
-            Callee::Function {
-                module,
-                declaration,
-                generics,
-                ..
-            }
-            | Callee::Candidate {
-                module,
-                declaration,
-                generics,
-                ..
-            } => {
-                let Some(Detail::Callable(declared)) =
-                    program.modules[*module].details.get(*declaration)
-                else {
-                    return true;
-                };
-                if self.instances.instanced_call(program, callee) {
-                    let Some(instance) =
-                        (self.instances).called(program, callee, arguments, self.selected)
-                    else {
-                        return true;
-                    };
-                    (&instance.signature, Some(instance))
-                } else if !declared.generics.is_empty() && !generics.is_empty() {
-                    // Non-instanced generic calls (native functions and
-                    // candidates) keep `Type::Parameter` in the declared
-                    // signature, so substitute the call's bindings before
-                    // checking `any` / `any?` conversions (TYPE-8, TYPE-14,
-                    // LIST-1, CAP-6).
-                    let map: Vec<(Location, &hgl_analyser::Argument)> = declared
-                        .generics
-                        .iter()
-                        .map(|generic| generic.at)
-                        .zip(generics)
-                        .collect();
-                    let mut specialized = declared.clone();
-                    for parameter in &mut specialized.parameters {
-                        parameter.ty = hgl_analyser::substitute_within(&parameter.ty, &map);
-                    }
-                    owned_signature = specialized;
-                    (&owned_signature, None)
-                } else {
-                    (declared, None)
-                }
-            }
-            _ => return true,
-        };
-        let mut ok = true;
-        let mut written_indices = Vec::new();
-        for (_, argument) in hgl_lower::calls::runtime_arguments(arguments) {
-            let parameter_index = instance.map_or_else(
-                || argument.parameter.filter(|_| argument.pack.is_none()),
-                |instance| instance.parameter(argument),
-            );
-            if let Some(index) = parameter_index {
-                written_indices.push(index);
-                if let Some(parameter) = signature.parameters.get(index)
-                    && !self.check_any_conversion(&parameter.ty, &argument.value)
-                {
-                    ok = false;
-                }
-            }
-        }
-        if callee.declaration().is_some() {
-            for (index, parameter) in signature.parameters.iter().enumerate() {
-                if matches!(parameter.ty, Type::Function(_))
-                    || parameter.pack.is_some()
-                    || written_indices.contains(&index)
-                {
-                    continue;
-                }
-                let declared =
-                    instance.map_or(index, |instance| instance.original_parameter(index));
-                if let Some(hgl_lower::calls::LeftOut::Default(default)) =
-                    hgl_lower::calls::left_out(program, callee, declared, parameter)
-                    && !self.check_any_type(
-                        &parameter.ty,
-                        &default.ty,
-                        null_only(&default),
-                        default.at,
-                    )
-                {
-                    ok = false;
-                }
-            }
-        }
-        ok
     }
 
     /// `left == right` or `left != right` where at least one operand is

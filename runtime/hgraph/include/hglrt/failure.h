@@ -369,7 +369,10 @@ template <>
 struct hgraph::scalar_descriptor<hglrt::error> {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::error>();
+        // The SDK owns "hgl.error" for CanonicalError. ERR-4 adds a
+        // private place to this scalar without changing its HGL type name.
+        return hglrt::detail::named_scalar_meta<hglrt::error>(
+            [] { return std::string{"hgl.error_with_place"}; });
     }
 };
 

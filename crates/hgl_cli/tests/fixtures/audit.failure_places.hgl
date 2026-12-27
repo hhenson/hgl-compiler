@@ -94,3 +94,4 @@ test bounds { eval{start: never, length: 1us} ending(divisor: 0) }  # site bound
 test branch { let r = eval chosen(open: [true, _], x: [7, 8]) }
 test outside_branch { let r = eval flat([7, 8]) }
 test two_members { let r = eval members(xs: [[0, 2]]) }
+# eval-run: compiler, 16 tests: check source locations in hgraph failure reports (ERR-17, #2979)
