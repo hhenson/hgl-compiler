@@ -171,13 +171,14 @@ An operator chooses by the types that the call is written with. A call with an `
    other stay ambiguous. This is for every operator (proposed), as a part of R6 (GEN-5n, GEN-12): it decides only where R5 has left both, so only calls that are
    ambiguous today change. In R5 it could make a call ambiguous that is accepted now, where another argument decides.
 3. **Without a block, every type must be covered** (the owner). Concrete structs are final (TYPE-3), so whoever builds an application knows each one that inherits from
-   `Instrument`, in all its modules, a generic one with each set of arguments that the program uses. The build names each that has no implementation, neither its own nor a
-   parent's, also if nobody ever asks for it. So a struct that a module adds later breaks the application until it is covered. With a block nothing is missing, and a type
-   that somebody forgot takes the block. Two equally good ones are refused at the build in either case.
-   - Only a mesh that the program calls is judged (SVC-11, item 7), each instance by itself. So a library that leaves the implementations to an application can run its other
+   `Instrument`, in all its modules, a generic one with each set of arguments that the program uses. The build names each that no `impl fn` takes, as itself, as a
+   parent or by a type parameter, also if nobody ever asks for it. So a struct that a module adds later breaks the application until it is covered. With a block nothing is
+   missing, and a type that somebody forgot takes the block. Two equally good ones are refused at the build in either case.
+   - Only a mesh that the program calls is judged for this (SVC-11, item 7), each instance by itself. So a library that leaves the implementations to an application can run its other
      tests. A struct that a named test declares must be covered in that test only (TST-1).
    - A type that the build could not know, say from another process, and that nothing covers is a failure that nobody declared. It names the mesh and the type. It comes as
-     the member is made, so no `capture` inside holds it, and the run ends (proposed).
+     the member is made, so no `capture` inside holds it, and the run ends (proposed). Who wants an `err` under that key writes a block that returns one, and gives up
+     the coverage.
 4. **A narrower key.** An operator's candidate takes each parameter as the type that the operator gives it (GEN-6b), so `atomic<Option>` would be refused above. Where
    the key is declared as an abstract struct, an `impl fn` of a mesh takes it as a struct that inherits from that one, or as a type parameter whose `requires` does not hold of
    that one. All else is refused: `any`, a type with a `?`, a struct that does not inherit from `Instrument`. A generic parameter in the declaration is no way round: each type
@@ -186,13 +187,19 @@ An operator chooses by the types that the call is written with. A call with an `
    module could switch off the coverage for all with it. A generic one with no `requires`, or with `T is Instrument`, would do the same, so point 4 refuses it.
    `T is Derivative` and `T in {Share, Option}` stay.
 
+What points 4 and 5 refuse is refused where the `impl fn` is declared, also if nobody calls the mesh (GEN-6b, condition 1): its own text and the declaration of the mesh show it.
+Only what hangs on the whole program waits for the build. Which forms of `requires` point 4 takes, and which calls point 3 counts, is for the rule text (#3793).
+
 - **A `requires` sees the key's own type, and ranks nothing.** `impl fn worth<T>(what: atomic<T>) -> result<f64, error> requires T is Derivative` takes the key as the type it is, so it
   wins over every `impl fn` for a parent, also over a nearer one (GEN-5l; run by the architect with an operator). Two that differ only in their `requires` and
   both hold are ambiguous (run by the architect). So "all derivatives" is written `atomic<Derivative>`, and a `requires` is for what a type cannot say.
 - **No `impl const fn`** (proposed): a value function can ask for nobody and join no service. A block or an `impl fn` calls one in a line. To allow it later breaks no program.
-- **With a `str` for the key the type chooses nothing,** so there is one implementation: the block. Without a block it is a single `impl fn` for the `str` itself, so a library
-  can leave it to an application. That holds of every key that is no abstract struct (proposed). What VOD is stands in its terms, so the `switch` stays. To choose by type, who
-  asks must know what they ask for.
+- **With a `str` for the key its type chooses nothing,** and so with every key that is no abstract struct. What VOD is stands in its terms, so the `switch` stays. To choose by
+  type, who asks must know what they ask for. **Generic arguments and options still choose,** also by a `requires`: `mesh quote<T>(id: str) -> result<T, error>` can have one
+  `impl fn` for `f64` and one for `i64` (run by the architect with an operator).
+  - Without a block there is one implementation for each instance, so a library can leave it to an application. Two that hold for the same instance are refused.
+  - Beside a block, an `impl fn` for some of the generic arguments or options alone is a special case, and wins over the block. One that restricts nothing is the block's, and is
+    refused where it is declared (proposed by the architect).
 - A key holds no `f64` (TYPE-1). Whether that is so for a struct behind an abstract one is hgl_spec#665.
 
 ### A mesh behind a service
@@ -477,7 +484,7 @@ of a mesh never sees the answer "waits".
 | By slot | |
 | --- | --- |
 | key index, generation, handle of the block | As in `map`, with a key index for each instance. The result column is the slab itself (DESIGN.md 9): entry k is the result field of member k |
-| which implementation | Set as the member is made, by the type of its key: a table from each concrete type to an implementation, the block or an `impl fn`, made when the application is built. Each implementation has a frame of its own shape, and all are in one order. The trial has two such functions in one host |
+| which implementation | Set as the member is made, by the type of its key: a table for each instance, from each concrete type to an implementation, the block or an `impl fn`, made when the application is built. Each implementation has a frame of its own shape, and all are in one order. The trial has two such functions in one host |
 | `rank: i32` | Every edge that counts leads from a higher rank to a lower one. The members of a circle share one |
 | `circle` | The circle that it is on, or none. A read of it then gives the `err`, and not the entry (proposed) |
 | `needed: u32` | Who asks: 1 if clients hold the key, and each reader in the mesh that is itself needed. The members of a circle have one count together, without the reads among them (proposed). A member with 0 does not run, and stops at the end of the host's turn |
@@ -506,7 +513,7 @@ once, with no pause. Otherwise it is written to a list, the walk answers "waits"
    else. If not, look for a path from the asked one down to the reader:
    - no path: raise the reader above it, and the reader's readers in turn;
    - a path with an edge from an earlier cycle: set that edge **aside**, of several the one nearest the reader. It orders nothing any
-     more, and its reader looks again when it runs. It asks for the same key, and the edge is new, or for another, and it is gone. Then try again;
+     more, and its reader becomes due, also if nothing it reads has ticked, and looks again. It asks for the same key, and the edge is new, or for another, and it is gone. Then try again;
    - a path of edges all asked for in this cycle: a circle (below).
 3. The reader is due again, at its rank.
 
@@ -542,7 +549,8 @@ member, also if its last other reader lets go in that very cycle.
 The ask that closes one finds it. Edges from earlier cycles on the way have been questioned before (2 above), so each edge on the path is one of this cycle, and case 7
 passes. The trial stops the mesh there. What follows is proposed. The architect ran it over several cycles in a small model of the host, whose members have no state:
 1. **One rank.** The circle is every member on **any** path from the asked one to the reader, not only on the path that was found. An edge from an earlier cycle on one of them
-   is set aside first, and if it is asked for again, the circle grows. All get the highest of their ranks, and their readers outside rise above it. If a circle lies on a
+   is set aside first. Its reader becomes due, also if nothing it reads has ticked, and if it asks for the same key again, the circle grows. Without that the values can be
+   wrong (run by the architect in the model of the host: 1,618 of 170,897 cycles, and none with it). All get the highest of their ranks, and their readers outside rise above it. If a circle lies on a
    path, all of it comes in. Edges inside order nothing. So who reads from outside comes after every member of the circle.
    With the path that was found alone, the ranks can rise without end. A basket has the legs X and F, F is an alias of X, and X one of the basket. If the basket and X make
    the circle, F must lie above it, since it reads X, and below it, since the basket reads F (run: 2,979 of 78,576 cycles do not end, and none of 336,996 with every path).
@@ -718,7 +726,7 @@ of section 5, and the random runs. These shapes must be among them:
   has started and never run; one that is asked for again while it is paused: it goes on from there;
 - a checkpoint in the cycle before a last reader lets go, once of a member that fails when it runs, once of a new circle, and one while a circle lives: the run that starts
   again goes on as the first does; one with a request on its way;
-- a circle: of one member, of two, two that share a member, one inside a `map`; one with two ways round, as the basket in section 3, asked for in one pass and in two; closed in the first cycle and later; one that grows by what a member asks for after it has
+- a circle: of one member, of two, two that share a member, one inside a `map`; one with two ways round, as the basket in section 3, asked for in one pass and in two, and with F steady from an earlier cycle where only X changes; closed in the first cycle and later; one that grows by what a member asks for after it has
   read the `err`; a reader outside that makes a value of the `err`, and is due before and after the circle; a tick of a member on it, which shows nothing and is in its
   state; mended at one read of several; the last one outside lets go, and all of its members stop; none of its nodes runs twice in a cycle;
 - the signature: a plain `f64` and another error type refused at the declaration; the warning where a mesh neither asks in line nor is asked, and none where it asks itself by way of
@@ -732,11 +740,14 @@ of section 5, and the random runs. These shapes must be among them:
 - clients in a `map`, in a branch, in a `capture` that fails, in an adaptor, which share one member with one that another mesh asks for; `map(price, majors)` that nobody reads;
 - a call in line at each depth of an implementation: in a branch, a `map`, a `capture`, and a graph that it calls;
 - the choice of an implementation: the type itself, the nearest parent, the block for the rest, a generic one beside a parent, by `requires`, from another module, a generic struct as the
-  key; a `str` for the key with a block, and without one with its `impl fn` in another module;
-- refused when the application is built: without a block a concrete type that nothing covers, which the message names; one with two equally good ones, with a block and without; an
-  `impl fn` for the declared type itself, with a block and without, and a generic one that would take it; one for `any`, for a type with a `?`,
-  and for a struct that does not inherit from the declared one; two for a `str`. A mesh that the program does not call passes, and a struct of a named test counts in that test only;
-- in a run, a key of a type that the build did not know: with a parent's `impl fn`, with a block, and with neither;
+  key;
+- a `str` for the key: with a block; without one, with its `impl fn` in another module; one `impl fn` for `f64` and one for `i64`, with a block for the rest and without; two by a
+  `requires` on an option;
+- refused where the `impl fn` is declared, also if nobody calls the mesh: one for the declared type itself, with a block and without, and a generic one that would take it; one for
+  `any`, for a type with a `?`, and for a struct that does not inherit from the declared one; with a `str` for the key, one that restricts nothing beside a block;
+- refused when the application is built: without a block a concrete type that nothing covers, which the message names; two equally good ones for a type, with a block and without; two that
+  hold for one instance of a mesh by `str`. What passes: a type that only a generic `impl fn` takes, a mesh that the program does not call, and a struct of a named test outside that test;
+- in a run, a key of a type that the build did not know: with a parent's `impl fn`, with a block, with one that returns an `err`, and with neither;
 - two values of an option and two paths, which share no member; a call in an implementation to its own instance and to another, both in line;
 - instances without end, directly, by way of a helper graph and of another mesh, each refused when the graph is built; a depth that an ordinary `if` ends;
 - an adaptor that serves what a member needs and asks the mesh, which admission refuses; a service that only an implementation calls and nothing binds, once
