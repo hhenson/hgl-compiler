@@ -396,4 +396,40 @@ test a_part_of_an_inner_result_takes_the_other_routes {
     assert eval bids([true, _, _, false], [true, false, false], [Quote(bid: 7, ask: 9)], [{"a": 1}])
         == [{"a": 7}, {"a": 7}, _, {"a": 1}]
 }
-# eval-run: compiler, 16 tests: the routes by which hgraph selections, their references, bundles and nested child graphs carry a branch's sample #2276
+# eval-run: compiler, 18 tests: how hgraph selections sample through references and nested children, and restart when a lost condition returns (#2276, #3524)
+
+# CTRL-2, CTRL-13 (#3524): losing the condition stops the counter. When the
+# same condition returns, the fresh counter sees the held x as modified.
+fn count(x: i64) -> i64 {
+    state n: i64 = 0
+    when modified(x) { n += 1
+        return n }
+}
+fn fresh(side: bool, x: i64) -> i64 => if side { count(x) }
+fn returns(present: bool, side: bool, x: i64) -> i64 => fresh(if present { side }, x)
+
+test selector_returns {
+    assert eval returns([true, _, false, true], [true], [1, 2]) == [1, 2, _, 1]
+}
+
+# CTRL-2 (#3524): a tick in the cycle that loses the condition cannot
+# reach a sink in the old branch.
+const fn checked_sink_input(x: i64) -> result<i64, error> {
+    if x < 0 { return err(error(message: "negative sink input", code: "convert.invalid")) }
+    return ok(x)
+}
+fn check_sink_input(x: i64) {
+    when modified(x) {
+        let checked: i64 = checked_sink_input(x)
+        debug_print("checked {}", checked)
+    }
+}
+fn sink_while_present(present: bool, side: bool, x: i64) -> i64 {
+    let condition = if present { side }
+    if condition { check_sink_input(x) }
+    return x
+}
+test selector_loss_stops_the_sink {
+    assert raises("convert.invalid") { eval sink_while_present([true], [true], [-1]) }
+    assert eval sink_while_present([true, _, false, true], [true], [1, 2, -1, 3]) == [1, 2, -1, 3]
+}
