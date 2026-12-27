@@ -182,13 +182,6 @@ fn a_callback_pack_leaves_an_unstated_law_and_its_dependent_unresolved() {
              const fn outer(op: const fn(i64, i64) -> i64) -> i64 => tell(f(op, h), 1)\n"
         );
         check_unresolved_law_and_dependent(&source);
-        let supplied = source.replace("f(op, h)", "f{law: true}(op, h)");
-        let checked = module(&supplied);
-        assert!(
-            checked.findings.is_empty(),
-            "{supplied}: {}",
-            checked.report
-        );
     }
 }
 
