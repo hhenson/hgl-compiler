@@ -391,7 +391,6 @@ dependencies = [
  "hgl_value_rules",
  "petgraph",
  "proc-macro2",
- "sha2",
  "stacker",
  "syn",
  "toml",

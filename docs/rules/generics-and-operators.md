@@ -113,6 +113,7 @@ parser: partial
 
 analyser: partial
 
+- Left: an `impl fn` may name a `dispatch` (GEN-4a, GEN-39b, #3844).
 - An `impl fn` is a temporal candidate and an `impl const fn` a value candidate; each binds an operator its module declares, its file imports, or the prelude binds, and one that names no operator is `impl.unknown_operator`; a value candidate's body is read as a value function's
 - An operator declared in a named test has that test in its identity. A test-declared candidate binds its operator in the test’s lexical scope and participates in selection throughout its module's test runs (TST-1).
 - An operator's requirement `O in {...}` on its bare result parameter limits its candidates' results
@@ -321,6 +322,7 @@ analyser: partial
 - The borrowed runtime view `schemas(pack)` requires one pack operand even when discarded. A malformed call reports the local `schemas.form` diagnostic. Ordinary value contexts reject the borrowed view.
 - `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. A positive `any` over the view binds an unresolved generic as one over a pack does, once what the call gives or another conjunct resolves `S` (GEN-10b). It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. One that comes back to itself outside the view does not hold that way (GEN-16, #1073), and a generic call's requirement is answered with the same steps it was tested with, so it takes the candidate a direct call selects. Where a requirement tested on the way to such a repeat holds with the repeat left out and does not hold with it counted, the program rejects as under a negation, at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed; GEN-16 checks a repeat through no view alike). `field_types(Row)` and `field_types(alias::Row)` name a struct that takes no generic argument or whose only parameter is a pack that admits none (the empty pack), or an enum or native type, over which neither quantifier holds; no argument, more than one, a labelled one, or one that is no name, parentheses included, reports `field_types.form`, and a name that binds no type, a generic value parameter or a type pack included, `type.not_a_type`; a struct's type pack is expanded in its fields, and `Ts[key]` takes the member at the struct's key; a candidate's options keep their call values beside the view (GEN-6). A positive `each` says `S` is a struct and makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. Across `||`, in the condition or inside the `each` body, only the requirements both alternatives resolve to alike are known, and an `each` speaks for the parameter its subject is bound to, not one of the same name. `field_types` elsewhere is `name.unknown`.
 - One substitution gives a field of a struct with a pack its type with the pack's arguments in place, as `field_types(S)` has it: `Row<str, i64>`'s `tuple<str, ...Ts>` is `tuple<str, str, i64>`. A field read and an atomic check take the one field they name (`specialized_member`); a construction that writes the arguments (TYPE-5), a field left out, a delta's construction and properties (TYPE-16) and `field_types` take every field (`specialized_members`) (#1689). A pack whose arguments a construction has not settled (`Row(cells: ...)`) has no known arity, so the fields that name it stay unknown and the others keep their types (EXPR-5); each tuple that names the pack is charged the sequence's combined weight against the type-size bound (GEN-10).
+- The corpus checks `examples.pack_each_loop` (GEN-10h, GEN-3e, GEN-7b). An `each` over pack types supplies a field access and one over keys supplies an operator call in a loop over the keys.
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292); graph field loops (#373).
 
 lowering: partial
@@ -672,3 +674,41 @@ analyser: done
 analyser: done
 
 - Rejects a `getitem_`, `setitem_` or `slice` candidate outside core declared for a list, a tuple, a `str`, a `bytes`, a window, or their `T?` or `result`, and a `getitem_` or `setitem_` one for a dictionary, which has no slice, with `impl.index` (#1610, #1620, #2935, #2936). Tests: `operator_symbols`, `element_reads`, `slices`.
+
+## GEN-39
+
+parser: planned
+
+- A `dispatch` declaration with or without a default block (GEN-39a, #3844).
+
+analyser: planned
+
+- Check declarations and candidates, including the selector of type `atomic<S>` for an abstract struct `S` (GEN-39a, GEN-39b, #3844).
+- Check choice and coverage per program and generic instance (GEN-39c, GEN-39d, SVC-11, #3845).
+- Check recursive calls on a part of the selector (GEN-39g, FN-3, #3847).
+
+lowering: planned
+
+- A direct call or a switch over the chosen implementation, with a bound on layouts (GEN-39e to GEN-39g, #3846).
+
+hgraph: planned
+
+- Select by the concrete struct (GEN-39e, CTRL-2, #3848) and build a recursive call when chosen (GEN-39g, #3849).
+
+## GEN-40
+
+analyser: unscheduled
+
+- Proposed: choice and coverage for a `mesh` by key. The design is recorded in #3022 and #3754. Implementation issues await the rules for mesh members.
+
+## GEN-41
+
+analyser: planned
+
+- Proposed: prefer the nearer parent at R6 of operator selection (GEN-5n, #3850).
+
+## GEN-42
+
+diagnostics: partial
+
+- The catalogue lists the proposed codes. ERR-16 already reserves both execution codes. Dispatch diagnostics and failures await declarations (#3844), coverage (#3845), recursion checks (#3847) and lowering (#3846). Mesh is unscheduled (GEN-40).

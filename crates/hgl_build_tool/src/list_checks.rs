@@ -109,15 +109,21 @@ const STATIC: &[Check] = &[
         krate: "hgl_build_tool",
         program: Program::Bin,
         tests: &[
+            "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
+            "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::verifiers_match_publish_dependencies",
         ],
     },
     Check {
         krate: "hgl_build_tool",
         program: Program::Test("baseline"),
-        tests: &["the_configurations_are_those_of_the_program"],
+        tests: &[
+            "the_configurations_are_those_of_the_program",
+            "the_engine_publishes_what_hgraph_does",
+        ],
     },
     Check {
         krate: "hgl_cli",
@@ -297,6 +303,15 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
     // A packed tree of sources is no Git checkout: it has no pin to hold the
     // sources to.
     if root.join(".git").exists() {
+        if cfg!(unix)
+            && !Command::new("sh")
+                .arg("scripts/check-python.sh")
+                .current_dir(&root)
+                .status()?
+                .success()
+        {
+            return Ok(false);
+        }
         let unpinned = checkout::unpinned(&root)
             .ok_or("`git submodule status` failed: whether spec/ is at its pins is unknown")?;
         for path in &unpinned {
@@ -382,71 +397,46 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     }
 }
 
-/// Exact libtest passes, private to each packed program.
-type Passes = BTreeMap<String, BTreeSet<String>>;
+/// Exact libtest passes, keyed by packed program.
+pub(crate) type Passes = BTreeMap<String, BTreeSet<String>>;
 
-/// Run the ordinary workspace first, so no list failure can suppress another
-/// harness. The scheduler emits one complete Cargo transcript per program.
-/// Only successful runs can satisfy checks. Unrecognised output costs a
-/// second execution, never a missing check.
-pub(crate) fn workspace(command: &mut Command) -> Result<bool> {
-    let mut child = children::spawn(command.stdout(Stdio::piped()))?;
-    let mut passes = collect_passes(BufReader::new(child.stdout.take().unwrap()))?;
-    let success = children::wait(child)?.success();
+/// Run the outstanding static checks once the ordinary workspace has finished.
+#[cfg(unix)]
+pub(crate) fn finish_workspace(root: &Path, success: bool, mut passes: Passes) -> Result<bool> {
     if !success {
         passes.clear();
     }
-    let lists = run_built(
-        Path::new("."),
-        STATIC,
-        Path::new("target/debug/tests"),
-        &passes,
-    )?;
+    let lists = run_built(root, STATIC, &root.join("target/debug/tests"), &passes)?;
     Ok(success && lists)
 }
 
-fn collect_passes(output: impl BufRead) -> Result<Passes> {
-    let mut passes = Passes::new();
-    let mut program = None;
+/// Replay one harness's output and collect its exact passing names.
+#[cfg(any(unix, test))]
+pub(crate) fn collect_passes(output: impl BufRead) -> Result<BTreeSet<String>> {
+    let mut passes = BTreeSet::new();
     for line in output.split(b'\n') {
         let line = line?;
         let line = String::from_utf8_lossy(&line);
         println!("{line}");
-        let header = line.trim_start();
-        if header.starts_with("Running ") || header.starts_with("Doc-tests ") {
-            program = header
-                .strip_prefix("Running ")
-                .and_then(|s| s.strip_suffix(')'))
-                .and_then(|s| s.rsplit_once(" ("))
-                .and_then(|(_, path)| Path::new(path).file_name())
-                .and_then(|name| name.to_str())
-                .map(str::to_owned);
-        } else if let (Some(program), Some(name)) = (&program, passed_name(&line)) {
-            passes
-                .entry(program.clone())
-                .or_default()
-                .insert(name.into());
+        if let Some(name) = passed_name(&line) {
+            passes.insert(name.into());
         }
     }
     Ok(passes)
 }
 
 #[test]
-fn workspace_passes_belong_only_to_their_harness() {
-    let log = b"     Running tests/a.rs (target/debug/tests/one-test-a)
-test shared ... ok
+fn harness_output_collects_only_passing_names() {
+    let log = b"test shared ... ok
 test slow ... ignored, nightly
-     Running tests/b.rs (target/debug/tests/two-test-b)
-test shared ... FAILED
+     Running nested (target/debug/tests/two-test-b)
+test broken ... FAILED
 test shared_more ... ok
-   Doc-tests two
-test slow ... ok
 ";
     let passes = collect_passes(&log[..]).unwrap();
-    assert_eq!(passes["one-test-a"], BTreeSet::from(["shared".to_owned()]));
     assert_eq!(
-        passes["two-test-b"],
-        BTreeSet::from(["shared_more".to_owned()])
+        passes,
+        BTreeSet::from(["shared".to_owned(), "shared_more".to_owned()])
     );
 }
 

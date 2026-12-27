@@ -9,31 +9,13 @@
 use crate::common;
 
 use std::collections::BTreeMap;
-use std::fs;
-
-use sha2::{Digest, Sha256};
 
 use common::{
     check_broken, check_broken_isolated, example_modules, expected_rejections, hgl_files, spec_hgl,
-    spec_root, split_lines,
+    split_lines,
 };
 
 use common::groups::{header, programs};
-
-/// Identifies the chapter from pin 5f14367558 in source-only checkouts.
-fn has_old_requirement_example() -> bool {
-    let path = spec_root().join("hgl_spec/spec/language/generics-and-operators.md");
-    let chapter = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    Sha256::digest(chapter.as_bytes()).as_slice()
-        == [
-            0x7d, 0x90, 0xbf, 0xb8, 0x4e, 0xdc, 0xe6, 0x7f, 0xa4, 0x6d, 0x31, 0x10, 0xf4, 0x49,
-            0x87, 0xab, 0x20, 0xa5, 0x16, 0x64, 0x0b, 0xe5, 0x10, 0x7c, 0x68, 0x99, 0x04, 0x51,
-            0xa0, 0x2e, 0x82, 0xff,
-        ]
-}
 
 #[test]
 fn expected_rejections_count_cr_and_crlf_line_breaks() {
@@ -126,6 +108,15 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         "examples.requirement_repeat",
         &[(19, "warning/requires.unused")],
     ),
+    (
+        "examples.requirement_matches_body",
+        &[
+            (8, "warning/requires.unused"),
+            (11, "warning/requires.incomplete"),
+            (15, "warning/requires.unused"),
+            (23, "warning/requires.excluded"),
+        ],
+    ),
 ];
 
 /// Named specification examples that still need pending syntax or analysis.
@@ -164,6 +155,41 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.assignment_through",
         "GEN-20g, FN-15: a place reached through a `T?` given to a `var` parameter (#2589)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_basket",
+        "GEN-39g: dispatch on a basket entry (#3844, #3847)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_covered",
+        "GEN-39d: coverage of the program’s structs (#3844, #3845)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_generic",
+        "GEN-39d: coverage per generic instance (#3844, #3845)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_parts",
+        "GEN-39g: recursive dispatch on a part (#3844, #3847)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_state",
+        "GEN-39e: dispatch with state (#3844)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_worth",
+        "GEN-39a, GEN-39b: dispatch declaration and candidates (#3844)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.nearest_parent",
+        "GEN-41: prefer the nearer parent at an operator (#3850)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
@@ -209,11 +235,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_integer_literals",
         "GEN-5h: literals the candidates agree on or that stand in a tuple (#2329), and in a constructor (#2277)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_specificity",
-        "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
@@ -522,29 +543,6 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                     .map(move |(line, code)| format!("{name}:{line} {code}"))
             })
             .collect();
-        if module == "examples.requirement_matches_body" {
-            // GEN-16i: locate each warning within its declaration so these
-            // expectations also work with the specification pin from #3843.
-            let lines = split_lines(first_text);
-            for (name, target, code) in [
-                ("repeated", "add_(", "requires.unused"),
-                ("near", "=={abs:", "requires.incomplete"),
-                ("either", "{i64, bool}", "requires.excluded"),
-                ("near_plain", "eq_(T, T)", "requires.unused"),
-            ] {
-                // Only the old chapter predates near_plain.
-                if name == "near_plain" && has_old_requirement_example() {
-                    continue;
-                }
-                let line = declaration_lines(first_text, name)
-                    .find(|&line| {
-                        let source = lines[line - 1].trim_start();
-                        !source.starts_with('#') && source.contains(target)
-                    })
-                    .unwrap_or_else(|| panic!("{module}: missing {target} in {name}"));
-                expected.push(format!("{first_file}:{line} warning/{code}"));
-            }
-        }
         // A finding is at `file:line:column`; the column is dropped.
         let mut found: Vec<String> = checked
             .findings
