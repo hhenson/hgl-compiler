@@ -487,17 +487,80 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
         return Err("incomplete workspace test build".into());
     }
     let code = run_programs(&source, programs.iter().collect(), false)?;
-    let docs = children::spawn(
-        Command::new("cargo")
-            .args(["test", "--workspace", "--doc"])
-            .args(args),
-    )?;
-    let status = children::wait(docs);
-    if children::stopped() {
-        eprintln!("error: workspace doctests interrupted by SIGTERM");
-    }
-    let docs = exit_code(status?);
+    let docs = cargo_doctests(args)?;
     Ok(if code == 0 { docs } else { code })
+}
+
+fn cargo_doctests(args: &[OsString]) -> Result<u8> {
+    // Cargo writes headers to stderr and test output to stdout. Keep their order.
+    let log = tempfile::tempfile()?;
+    let mut command = Command::new("cargo");
+    command
+        .args(["test", "--workspace", "--doc"])
+        .args(args)
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?);
+    let child = match children::spawn(&mut command) {
+        Ok(child) => child,
+        Err(error) if children::stopped() => return Err(error.into()),
+        Err(error) => {
+            eprintln!("error: could not start cargo test --workspace --doc: {error}");
+            return Ok(1);
+        }
+    };
+    let status = children::wait(child);
+    replay_doctests(
+        BufReader::new(log),
+        io::stdout().lock(),
+        children::stopped(),
+    )?;
+    Ok(exit_code(status?))
+}
+
+fn replay_doctests(
+    mut log: impl BufRead + Seek,
+    mut output: impl Write,
+    stopped: bool,
+) -> io::Result<()> {
+    log.rewind()?;
+    if stopped {
+        // A stop before Cargo's first header still needs a separate test record.
+        let mut has_header = false;
+        for line in log.by_ref().split(b'\n') {
+            if line?.trim_ascii_start().starts_with(b"Doc-tests ") {
+                has_header = true;
+                break;
+            }
+        }
+        if !has_header {
+            writeln!(output, "   Doc-tests workspace")?;
+        }
+        log.rewind()?;
+    }
+    io::copy(&mut log, &mut output)?;
+    if stopped {
+        writeln!(output, "\nerror: workspace doctests interrupted by SIGTERM")?;
+    }
+    output.flush()
+}
+
+#[test]
+fn interrupted_doctests_keep_one_header_and_partial_output() {
+    for header in ["", "   Doc-tests example\n"] {
+        let log = io::Cursor::new(format!("{header}partial"));
+        let mut output = Vec::new();
+        replay_doctests(log, &mut output, true).unwrap();
+        let expected = if header.is_empty() {
+            "   Doc-tests workspace\n"
+        } else {
+            header
+        };
+        assert_eq!(
+            output,
+            format!("{expected}partial\nerror: workspace doctests interrupted by SIGTERM\n")
+                .as_bytes()
+        );
+    }
 }
 
 fn read_pack(tree: &Path) -> Result<Pack> {

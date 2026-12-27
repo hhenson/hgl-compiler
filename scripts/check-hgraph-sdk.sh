@@ -129,7 +129,11 @@ if [[ $mode = --gate ]]; then
         while IFS= read -r name; do names+=("$name"); done < "$results/$batch"
         threads=$cases
         if [[ $batch = first && ${#names[@]} -lt $threads ]]; then threads=${#names[@]}; fi
-        check_run "$results/$batch.log" "$threads" --exact -- "${names[@]}" || status=$?
+        check_run "$results/$batch.log" "$threads" --exact -- "${names[@]}" || {
+            failure=$?
+            [[ $stop -eq 0 ]] || exit "$stop"
+            if [[ $status -eq 0 ]]; then status=$failure; fi
+        }
     done
     [[ $status -eq 0 ]] || exit "$status"
 else
