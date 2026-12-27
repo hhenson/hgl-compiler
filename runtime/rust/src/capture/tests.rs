@@ -15,14 +15,20 @@ fn permanent_failure_retires_the_host() {
     let tick = w.node::<Ticks>(later + 1, ());
     let c = w.capture_with_restart(MAP, false, |p| {
         let x = p.outer(tick);
-        let zero = p.node::<Step>(-31, (x,));
-        p.node::<Div>((), (zero,))
+        // Ticks starts at one. Only the first divisor is zero.
+        let divisor = p.node::<Step>(-1, (x,));
+        p.node::<Div>((), (divisor,))
     });
     w.result(c.error);
     let mut run = Alone::start(&Arc::new(w.plan()), 1).unwrap();
     run.wake(tick.node());
     run.cycle(1).unwrap();
-    assert!(run.result::<CapturedError>().unwrap().modified());
+    let error = run.result::<CapturedError>().unwrap();
+    assert!(error.modified());
+    assert_eq!(
+        error.value().unwrap().failure.code,
+        "numeric.division_by_zero"
+    );
     trial::counts();
     for now in 2..=later + 1 {
         run.wake(tick.node());
