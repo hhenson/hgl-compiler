@@ -367,8 +367,9 @@ To add a program:
    the name is taken off.
 
 The test writes results of type `i64`, and dictionaries of them, also in a
-dictionary. The engine's keys are of `i64` so far, so for a `str` key the test
-wires a number and writes its letter. A node reads the dictionary and writes the
+dictionary. The keys of `keys.hgl` are the texts and structs of the program. The
+modules that the engine's own tests also run with numbers wire a number for a
+`str` key, and the record has its letter. A node reads the dictionary and writes the
 cell, as core's `record` does on hgraph. So where a `map` fails there is no cell
 for that cycle, though its result holds what the other members wrote (MAP-12): a
 node that fails wakes no reader.

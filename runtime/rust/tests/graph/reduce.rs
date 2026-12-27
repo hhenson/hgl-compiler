@@ -682,7 +682,7 @@ fn seed_notifications_belong_to_one_walk() {
 node! {
     /// A fresh dictionary with a given number of unit entries (TYPE-16).
     Replaced, 1, {},
-    (width: i64) -> Dict<i64>,
+    (width: i64) -> Dict<i64, i64>,
     |_own, out, _cx| {
         out.write(Dict::default());
         for key in 0..*width.value().unwrap() {
