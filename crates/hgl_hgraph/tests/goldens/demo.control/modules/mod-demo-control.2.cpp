@@ -184,7 +184,7 @@ struct impl_
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Int>(0)}, ::hgraph::compile_subgraph<branch_00_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 2> inputs_{mode_hgl.erased(), input_hgl.erased()};
-            ::hgraph::compiled::switch_sink_(wiring_, key_.erased(), inputs_, ::std::move(branches_), ::hgraph::SwitchBranchGraph{{}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
+            ::hglrt::switch_<void>(wiring_, key_, inputs_, ::std::move(branches_), ::hgraph::SwitchBranchGraph{{}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
         }
     };
 
