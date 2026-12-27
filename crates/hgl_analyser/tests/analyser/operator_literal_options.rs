@@ -1288,6 +1288,19 @@ fn callback_context_keeps_a_written_sibling_schema() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-2b, TYPE-5, EXPR-9, FN-17: a collection trial keeps a shorthand
+/// schema inferred from another operand, even when masking a tuple literal.
+#[test]
+fn callback_context_keeps_an_inferred_sibling_schema() {
+    let checked = module(concat!(
+        "struct Row { value: i64 }\n",
+        "operator pick<T, U>(f: const fn(T) -> bool, seed: T, x: tuple<T, U, i64>, y: T, row: U) -> bool\n",
+        "impl const fn pick<T>(f: const fn(T) -> bool, seed: any, x: tuple<T, Row, i64>, y: T, row: Row) -> bool requires T == list<f64, 2> => f(y)\n",
+        "const fn run_it(items: list<f64, 2>, row: Row) -> bool => pick(fn(a) => true, [1, 2], (items, {value: 1}, 1), items, row)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-2b, GEN-5, EXPR-9, FN-17: a candidate can type the empty
 /// sibling and take the separate integer argument as any.
 #[test]
