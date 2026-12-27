@@ -33,6 +33,8 @@ pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 use exact::callback_input_from_arguments;
 mod literals;
+mod parent_order;
+use parent_order::parent_order;
 mod public_conditions;
 mod report;
 mod sequence_readings;
@@ -2438,9 +2440,20 @@ impl<'a> Typer<'a> {
             |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
         let structurally_outranks = |left: &Chosen<'_>, right: &Chosen<'_>| {
             selection::outranks(
-                (left.declared, &left.type_packs),
-                (right.declared, &right.type_packs),
+                (left.declared, &left.taken, &left.type_packs),
+                (right.declared, &right.taken, &right.type_packs),
                 public,
+                &|supplied, left, right| parent_order(program, supplied, left, right),
+                |left_index, right_index| {
+                    given.iter().zip(&left.bound).zip(&right.bound).find_map(
+                        |((argument, left_place), right_place)| {
+                            (left_place.parameter() == Some(left_index)
+                                && right_place.parameter() == Some(right_index))
+                            .then(|| selection::Supplied::of(argument.ty(), &argument.value))
+                            .flatten()
+                        },
+                    )
+                },
             )
         };
         let (mut selected, pending) = selection::rank(

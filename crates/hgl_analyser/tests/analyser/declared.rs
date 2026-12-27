@@ -749,15 +749,23 @@ fn inherited_indexed_fields_must_agree_at_the_application() {
         "{definitions}const fn make() -> Child<i64, bool> => Child<i64, bool>(value: true)\n"
     ));
     assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
-    for use_site in [
-        "const fn broken() -> Child<i64, i64> => Child<i64, i64>(value: true)\n",
-        "const fn broken(c: Child<i64, i64>) -> bool => c.value\n",
+    for (use_site, code) in [
+        (
+            "const fn broken() -> Child<i64, i64> => Child<i64, i64>(value: true)\n",
+            "type/field.conflict",
+        ),
+        (
+            "const fn broken(c: Child<i64, i64>) -> bool => c.value\n",
+            "type/field.conflict",
+        ),
+        (
+            "const fn broken() -> Child => Child(value: true)\n",
+            "type/pack.name",
+        ),
     ] {
         let rejected = module(&format!("{definitions}{use_site}"));
         assert!(
-            rejected
-                .judging()
-                .any(|finding| finding.code == "type/field.conflict"),
+            rejected.judging().any(|finding| finding.code == code),
             "{}",
             rejected.report
         );

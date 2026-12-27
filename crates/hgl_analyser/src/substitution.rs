@@ -308,6 +308,16 @@ pub(crate) fn fixed_pack_position(key: &ConstantValue, sequence: &[Type]) -> Opt
     .then_some(position)
 }
 
+/// GEN-17a: an integer key is missing once the sequence has a fixed
+/// length and the key lies outside it.
+pub(crate) fn missing_pack_position(key: &ConstantValue, sequence: &[Type]) -> bool {
+    matches!(key, ConstantValue::Int(index)
+        if crate::hir::resolve_index(*index, sequence.len()).is_none())
+        && !sequence
+            .iter()
+            .any(|ty| matches!(ty, Type::Expansion { .. }))
+}
+
 /// GEN-30: an expansion's `pattern` with its pack's parameter, declared
 /// at `at`, taken as `each`, one type the pack holds, and the rest of
 /// `map` in place. With no `each` the pack's parameter stays as it is:

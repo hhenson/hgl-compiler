@@ -2373,6 +2373,34 @@ pub(crate) fn instance_field_agreements(
             ));
             return;
         }
+        // GEN-17a: a retained lookup with a concrete out-of-range key
+        // cannot agree with another declaration of the field.
+        let missing = |ty: &Type| {
+            ty.any_part_within(
+                &|part| {
+                    matches!(part, Type::PackMember { key, sequence: Some(sequence), .. }
+                if crate::substitution::missing_pack_position(&key.value, sequence))
+                },
+                &|_| false,
+                &|part| !matches!(part, Type::PackMember { .. }),
+            )
+        };
+        if let Some((at, ty)) = [(*first_at, &first), (*second_at, &second)]
+            .into_iter()
+            .find(|(_, ty)| missing(ty))
+        {
+            diagnostics.emit(error(
+                Category::Type,
+                codes::PACK_NAME,
+                at,
+                format!(
+                    "the expanded pack has no member for `{ty}` in inherited field `{}`",
+                    agreement.name
+                ),
+                "GEN-17",
+            ));
+            continue;
+        }
         if !agree_as(&first, &second, Agreement::Possible) {
             diagnostics.emit(error(
                 Category::Type, codes::FIELD_CONFLICT, *second_at,

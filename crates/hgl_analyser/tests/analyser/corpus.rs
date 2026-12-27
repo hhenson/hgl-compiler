@@ -188,11 +188,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.nearest_parent",
-        "GEN-41: prefer the nearer parent at an operator (#3850)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_requires_of_callee",
         "GEN-7c: reject a body that gives its function and pack on and does not state what the callee requires (#2367)",
     ),
@@ -225,11 +220,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.requires_membership",
         "GEN-3b, GEN-7: a listed type or value that the same `requires` rules out (#2404)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_exact_match",
-        "GEN-5l: an `if` with a literal and a `.member` (#2328), and the entries of a tuple written out (#2438)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",

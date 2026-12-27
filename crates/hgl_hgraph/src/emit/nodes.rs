@@ -2040,7 +2040,7 @@ pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &T
     let native = super::configuration::native(program, ty);
     match ty {
         Type::Scalar(hgl_analyser::Scalar::F64) => false,
-        // TYPE-3, NUM-2: an abstract struct field is held as an opaque scalar
+        // TYPE-3, NUM-2: an abstract field may hold a descendant with f64
         // whose `==` treats `-0.0` and `0.0` as equal.
         Type::Named { .. } if super::configuration::bundle(program, ty) => {
             holds_abstract(program, ty)
