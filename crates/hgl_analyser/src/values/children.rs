@@ -268,25 +268,17 @@ impl<'a> Typer<'a> {
     /// TIME-9: a dependent dot needs a struct in at least one permitted
     /// shape. A finite bound containing only atomic values rules it out.
     fn may_have_dependent_field(&self, ty: &Type) -> bool {
-        let Type::Parameter { at, .. } = ty else {
-            return true;
-        };
-        let own = self.env.generic_locations();
-        self.env
-            .declaration
-            .written_condition(self.env.program)
-            .and_then(|condition| self.type_bound(&condition, *at, &own))
-            .is_none_or(|types| {
-                types.iter().any(|ty| {
-                    matches!(
-                        ty,
-                        Type::Named {
-                            kind: NamedKind::Struct,
-                            ..
-                        }
-                    )
-                })
+        self.declared_type_bound(ty).is_none_or(|types| {
+            types.iter().any(|ty| {
+                matches!(
+                    ty,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                )
             })
+        })
     }
 
     /// A dependent field can provisionally start at a generic input.
