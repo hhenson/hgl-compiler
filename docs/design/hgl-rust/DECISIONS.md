@@ -179,6 +179,8 @@ the slot skipped 23, 66 and 1 of 60,000 deliveries respectively. No busy flag re
 across all runs. Check those small sizes on Linux and with bursty quotes before adding
 a latest-only path (#3787). The smallest gaps approach one clock tick (about 42 ns).
 
+Linux: to be measured on a quiet server.
+
 The [bench](../../../runtime/rust/benches/decisions/process.rs) uses the prototype's single
 writer, commit word and spinning readers (`3e6df8586`). It touches the mapped pages before
 timing. No segment changes, sleeping or recovery. One process sends to 1, 4 or 10 others.
