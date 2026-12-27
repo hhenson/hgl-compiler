@@ -28,7 +28,7 @@ use super::inference::{mentions, unsaid};
 use super::operands::generic_default;
 use super::requirements::{conjoined_terms, pack_view};
 use super::selection::{Specific, alternative_specificity};
-use super::unification::{infer, type_pack};
+use super::unification::{infer, same_argument, type_pack};
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_with_packs, substitute_within,
     weight,
@@ -679,14 +679,6 @@ fn shared_bindings_agree(readings: &[Option<&MemberReading<'_>>]) -> bool {
     true
 }
 
-fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
-    match (one, two) {
-        (Argument::Type(one), Argument::Type(two)) => same_type(one, two),
-        (Argument::Constant(one), Argument::Constant(two)) => one.value.same(&two.value),
-        _ => Some(one == two),
-    }
-}
-
 /// Choose a unique best compatible reading of the complete call (GEN-3).
 /// A trial never commits generic bindings to a later trial.
 pub(super) fn select_readings<'a>(
@@ -1272,7 +1264,7 @@ impl<'a> Typer<'a> {
             .all(|&declaration| {
                 matches!(
                     self.env.program.modules[module].declarations[declaration].kind,
-                    DeclarationKind::Function(_)
+                    DeclarationKind::Function(_) | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
                         // SVC-3a: a service is what a function is.

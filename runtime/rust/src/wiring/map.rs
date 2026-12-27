@@ -448,15 +448,7 @@ impl Wiring {
             "the result of a member is a node of its own graph"
         );
 
-        // TIME-2 item 3. Every argument counts for rank. Compute it
-        // before FN-3 drops ports with no live readers, so those ports
-        // still need neither a record nor a subscription.
-        let rank = member
-            .ports()
-            .iter()
-            .map(|port| self.graph.nodes[port.around as usize].rank + 1)
-            .max()
-            .expect("a map has at least one split");
+        let rank = self.child_rank(&member);
         let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
         let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<S::Key, V>>();
         let of_kind = hosts.len() as u32;
@@ -502,8 +494,18 @@ impl Wiring {
         self.globals = std::mem::take(&mut child.globals);
     }
 
-    /// Leads the whole inputs of a branch in the same order as its edges.
-    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
+    /// TIME-2.3 counts every argument before FN-3 prunes unread ports.
+    pub(super) fn child_rank(&self, child: &Wiring) -> u32 {
+        child
+            .ports()
+            .iter()
+            .map(|port| self.graph.nodes[port.around as usize].rank + 1)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Bind whole inputs in edge order, retaining the views each host needs.
+    fn whole_ports<T>(&mut self, around: &mut Sources<'_>, keep: impl Fn(Led) -> T) -> Box<[T]> {
         let ports = self.outer.as_ref().expect(NO_OUTER);
         ports
             .ports
@@ -511,9 +513,32 @@ impl Wiring {
             .enumerate()
             .map(|(nth, port)| {
                 let node = &self.graph.nodes[port.node as usize];
-                (port.lead)(nth, around, &mut self.kinds, node).seen
+                keep((port.lead)(nth, around, &mut self.kinds, node))
             })
             .collect()
+    }
+
+    /// An ended capture has no child frame, so keep the parent view too.
+    pub(super) fn capture_ports(
+        &mut self,
+        around: &mut Sources<'_>,
+    ) -> Box<[(Source, Tell, Tell)]> {
+        self.whole_ports(
+            around,
+            |Led {
+                 to,
+                 seen: (source, inside),
+             }| {
+                let (To::Whole(outside) | To::Dict(outside, _)) = to else {
+                    unreachable!("a capture has no splits")
+                };
+                (source, inside, outside)
+            },
+        )
+    }
+
+    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
+        self.whole_ports(around, |led| led.seen)
     }
 
     /// A value of the graph around, for the nodes of a member or branch (CTRL-2).
@@ -642,6 +667,17 @@ impl Wiring {
         split: usize,
         by_key: impl Fn(u32) -> bool,
     ) -> (Vec<Edge>, Uses) {
+        self.child_edges(split, None, by_key)
+    }
+
+    /// ERR-8. A restartable capture reads every supplied argument
+    /// itself while ended, even if no live node in the child reads it.
+    pub(super) fn child_edges(
+        &mut self,
+        split: usize,
+        capture: Option<bool>,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
         let result = self.result.as_ref().map(|result| result.node);
         let ends = self.sinks.iter().copied().chain(result);
         let used = plan::used(&self.graph, ends);
@@ -657,6 +693,8 @@ impl Wiring {
         if let Some(result) = result {
             reads[result as usize].any = true;
             reads[result as usize].active = true;
+            // A capture can return a whole dictionary port (MAP-10).
+            reads[result as usize].keys = capture.is_some();
         }
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {
@@ -672,7 +710,7 @@ impl Wiring {
         let ports = self.outer.iter_mut().flat_map(|outer| {
             outer.ports.retain(|port| {
                 nth += 1;
-                nth <= split || reads[port.node as usize].any
+                capture == Some(true) || nth <= split || reads[port.node as usize].any
             });
             &outer.ports
         });

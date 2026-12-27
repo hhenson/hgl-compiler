@@ -68,6 +68,26 @@ fn intersect(left: (u64, Option<u64>), right: (u64, Option<u64>)) -> (u64, Optio
     (left.0.max(right.0), left.1.into_iter().chain(right.1).min())
 }
 
+/// GEN-10c, GEN-17: every callback that reflects this pack constrains
+/// its one width, wherever a declaration writes the bounds.
+pub(super) fn reflected_widths(
+    signature: &Signature,
+    pack: Location,
+    declared: (u64, Option<u64>),
+) -> (u64, Option<u64>) {
+    signature
+        .parameters
+        .iter()
+        .filter_map(|parameter| {
+            let Type::Function(function) = &parameter.ty else {
+                return None;
+            };
+            let named = function.named_pack.as_ref()?;
+            (named.at == pack).then_some(named.bounds)
+        })
+        .fold(declared, intersect)
+}
+
 /// What the accepted callbacks contribute before value arguments are fitted.
 pub(super) enum Reflections {
     /// The first complete binding and whether its width has been checked.

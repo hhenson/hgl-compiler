@@ -147,6 +147,20 @@ TEST_CASE("a trace of a nullable has published nulls apart from no publication (
     CHECK(hglrt::testing::publications(written) == recorded.entries);
 }
 
+TEST_CASE("EXPR-8: value and trace text keep the singleton tuple comma") {
+    using Single = std::tuple<i64>;
+    using Delta = hglrt::delta_t<Single>;
+    const Single value{7};
+    const Delta delta{{i64{7}}};
+    CHECK(hglrt::text_of(value) == "(7,)");
+    CHECK(hglrt::text_of(delta) == "delta<tuple<i64>>(updated: (7,))");
+    // A window position uses the trace's own tuple formatter.
+    using WindowTuple = std::tuple<Values>;
+    using WindowDelta = hglrt::tuple_delta<WindowTuple, i64>;
+    CHECK(hglrt::testing::detail::arrival_text<WindowTuple, WindowDelta>(WindowDelta{{i64{7}}}) ==
+          "delta<tuple<rolling_window<i64, ...>>>(updated: (7,))");
+}
+
 TEST_CASE("a tuple's cells are its delta or a whole value (TST-5, TYPE-16)") {
     // core's set_one_part: position 0 on the second cycle, 1 on the fourth.
     const Recording<Pair> recorded{

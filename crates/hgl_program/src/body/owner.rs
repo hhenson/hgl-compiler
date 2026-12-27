@@ -360,6 +360,8 @@ pub struct Descriptor {
     pub(crate) constant: bool,
     /// True for `impl fn` and `native impl fn` (GEN-4, NATIVE-1).
     pub(crate) implementation: bool,
+    /// GEN-39a: a function declared with `dispatch`.
+    pub(crate) dispatch: bool,
     /// True for an `abstract struct` (TYPE-6).
     pub abstract_struct: bool,
     /// True for `integration_test` (TST-17).
