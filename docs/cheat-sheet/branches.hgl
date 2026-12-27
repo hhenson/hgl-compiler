@@ -33,6 +33,13 @@ test in_value_code {
 
 fn either(c: bool, a: i64, b: i64) -> i64 => if c { a } else { b }
 fn gated(c: bool, a: i64) -> i64 => if c { a }
+fn after_block(cond: bool, x: i64, y: i64) -> i64 {
+    let z = {
+        if cond { return y }
+        x
+    }
+    return z + 1
+}
 fn gated_return(open: bool, x: i64) -> i64 {
     if open { return }
     return x
@@ -73,6 +80,8 @@ fn has_value(value: i64) -> bool {
 fn gate_has_value(c: bool, a: i64) -> bool => has_value(gated(c, a))
 
 test in_a_graph {
+    # CTRL-5, CTRL-10: only the continuing path reads the block's value.
+    assert eval after_block([true, false], [10, 20], [99, 99]) == [99, 21]
     assert eval either(c: [true, _, false], a: [1, 2, _], b: [7, _, _]) == [1, 2, 7]
     assert eval gated(c: [true, false, _, true], a: [1, _, 3, _]) == [1, _, _, 3]
     assert eval gate_has_value(c: [true, false], a: [1, _]) == [true, false]

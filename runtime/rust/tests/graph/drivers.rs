@@ -133,3 +133,25 @@ fn no_cycle_runs_at_the_end() {
     let (mut run, _) = waking(&[], 150);
     let _ = run.cycle(150);
 }
+
+/// CRUN-2, CRUN-3. With no stated end, latest_end is still exclusive.
+#[test]
+fn bounded_run_stops_before_latest_end() {
+    use hgl_engine::{Given, RunConfig};
+
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(FOREVER - 3, 1), (FOREVER - 2, 2)]);
+    w.result(x);
+    let given = Given::simulation();
+    let bounds = RunConfig::default().bounds(&given).unwrap();
+    let mut run = Run::start_with(&Arc::new(w.plan()), bounds, given).unwrap();
+    assert_eq!(run.next(Driver::Simulation), Next::Cycle(FOREVER - 2));
+    run.cycle(FOREVER - 2).unwrap();
+    assert_eq!(run.next(Driver::Simulation), Next::End);
+    assert_eq!(run.next(with_arrival(FOREVER - 1)), Next::End);
+    assert_eq!(
+        run.next(Driver::Step { to: FOREVER - 1 }),
+        Next::Refused(Refusal::End)
+    );
+    run.end().unwrap();
+}

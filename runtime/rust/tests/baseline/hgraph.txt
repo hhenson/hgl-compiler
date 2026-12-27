@@ -2795,3 +2795,45 @@ cell 0 delta<dict<i64, i64>>(updated: [1: 1, 2: 2], removed: []), holding [1: 1,
 cell 3 delta<dict<i64, i64>>(updated: [1: 0, 2: -1], removed: []), holding [1: 0, 2: -1]
 ended
 passed
+test bench.windows::displace
+eval 40
+cell 0 200
+cell 1 402
+cell 3 724
+ended
+passed
+test bench.windows::expire
+eval 41
+cell 0 202
+cell 1 402
+cell 3 724
+cell 4 47
+cell 6 70
+ended
+passed
+test bench.windows::member_counts
+eval 42
+cell 0 delta<dict<i64, i64>>(updated: [1: 200], removed: []), holding [1: 200]
+cell 1 delta<dict<i64, i64>>(updated: [2: 600], removed: []), holding [1: 200, 2: 600]
+cell 2 delta<dict<i64, i64>>(updated: [1: 402], removed: []), holding [1: 402, 2: 600]
+cell 3 delta<dict<i64, i64>>(updated: [1: 724, 2: 806], removed: []), holding [1: 724, 2: 806]
+ended
+passed
+test bench.windows::member_times
+eval 43
+cell 0 delta<dict<i64, i64>>(updated: [1: 202], removed: []), holding [1: 202]
+cell 1 delta<dict<i64, i64>>(updated: [2: 606], removed: []), holding [1: 202, 2: 606]
+cell 3 delta<dict<i64, i64>>(updated: [1: 727], removed: []), holding [1: 727, 2: 606]
+cell 4 delta<dict<i64, i64>>(updated: [2: 60], removed: []), holding [1: 727, 2: 60]
+cell 6 delta<dict<i64, i64>>(updated: [1: 70], removed: []), holding [1: 70, 2: 60]
+ended
+passed
+test bench.windows::join_on_exit
+eval 44
+cell 0 delta<dict<i64, i64>>(updated: [1: 2], removed: []), holding [1: 2]
+cell 1 delta<dict<i64, i64>>(updated: [1: 402], removed: []), holding [1: 402]
+cell 3 delta<dict<i64, i64>>(updated: [1: 724, 2: 4], removed: []), holding [1: 724, 2: 4]
+cell 4 delta<dict<i64, i64>>(updated: [1: 47, 2: 47], removed: []), holding [1: 47, 2: 47]
+cell 6 delta<dict<i64, i64>>(updated: [1: 70, 2: 70], removed: []), holding [1: 70, 2: 70]
+ended
+passed

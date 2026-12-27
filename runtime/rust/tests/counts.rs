@@ -1074,3 +1074,48 @@ fn text_shares_one_long_block_and_lends_the_layout() {
     assert_eq!(made, NOTHING);
     assert_eq!(first, Some(s));
 }
+
+/// CAP-4, CRUN-4. Replacing one pending wake must not leave a backlog
+/// for the first next() after cancellation (DESIGN §2).
+#[test]
+fn bounded_timer_replacements() {
+    let n = if cfg!(miri) { 10 } else { 1000 };
+    let mut w = Wiring::new();
+    // At T the delay 3N - 2T asks for the absolute deadline 3N - T.
+    let x = w.replay(
+        (1..=n)
+            .map(|t| (t - 1, 3 * n - 2 * t))
+            .chain([(n, 0)])
+            .collect(),
+    );
+    let asks = w.node::<common::timed::Asks>((), (x,));
+    w.result(asks);
+    let mut sched = Sched::new(1, FOREVER);
+    let instance = Instance::start(&Arc::new(w.plan()), 1, &mut sched).unwrap();
+    let mut held = Held {
+        instances: vec![instance],
+        asked: 0,
+    };
+    let mut peak = 0;
+    let mut warm = counts();
+    for now in 1..=n + 1 {
+        assert_eq!(sched.next(&mut held, Driver::Simulation), Next::Cycle(now));
+        sched.begin(&mut held, now).unwrap();
+        held.instances[0].cycle(now, &mut sched).unwrap();
+        peak = peak.max(sched.hints());
+        if now == 1 {
+            warm = counts();
+        }
+    }
+    held.asked = 0;
+    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
+    let growth = counts() - warm;
+    println!(
+        "{n} replacements, peak {peak}, final lookups {}, growth {growth:?}",
+        held.asked
+    );
+    held.instances[0].end(sched.given()).unwrap();
+    assert_eq!(peak, 2); // Replay and Asks.
+    assert_eq!(held.asked, 0);
+    assert_eq!(growth, NOTHING);
+}

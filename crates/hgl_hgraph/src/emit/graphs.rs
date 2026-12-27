@@ -39,7 +39,7 @@ use hgl_lower::wire::{self, Call, Operand, Parts, Run, Wire, Wired};
 
 use super::Emitter;
 use super::anonymous::anonymous_signature;
-use super::expectations::{Guard, Raising};
+use super::expectations::Guard;
 use super::forms::Family;
 use super::keyed::holds_dictionary;
 use super::names;
@@ -431,14 +431,7 @@ impl Emitter<'_> {
                 &expectations.locals,
             );
             let guards: Vec<Guard> = expectations.lines.iter().map(Guard::always).collect();
-            self.guards(
-                expectations,
-                &guards,
-                &names,
-                Raising::Fails,
-                2,
-                &mut statements,
-            );
+            self.guards(expectations, &guards, &names, None, 2, &mut statements);
         }
         let mut served = Vec::new();
         let mut channels = Vec::new();

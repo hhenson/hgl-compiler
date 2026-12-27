@@ -54,3 +54,24 @@ fn selected(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
 test a_comprehension_reads_a_temporal_case_binding {
     assert eval selected([[2, 4], [6, 8]], [true, false], route: [0, 0]) == [[3, 5], [6, 8]]
 }
+
+# ERR-12, TYPE-9: on the non-null path the leg is still atomic.
+struct Leg { id: str }
+
+struct Held {
+    leg: Leg? = null
+    qty: f64
+}
+
+fn worth(leg: atomic<Leg>, spot: f64) -> f64 => spot
+
+fn tested(what: atomic<Held>, spot: f64) -> f64 {
+    let leg = what.leg
+    if leg != null { return worth(leg, spot) }
+    return 0.0
+}
+
+test an_atomic_leg {
+    assert eval tested(what: [Held(leg: Leg(id: "A"), qty: 1.0), Held(qty: 0.0)],
+                       spot: [2.0, 3.0]) == [2.0, 0.0]
+}
