@@ -279,7 +279,9 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         }
         let up = up(host, cx, cx.now(), cx.walk, false, &[]);
         let mut frame = region.write().inside(&up);
-        own.storage.hints.reserve_for_flip(plan.nodes(), 1);
+        own.storage
+            .hints
+            .reserve_for_flip(plan.nodes(), plan.starts.len(), 1);
         let mut child =
             Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {

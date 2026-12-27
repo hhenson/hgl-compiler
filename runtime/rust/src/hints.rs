@@ -75,19 +75,21 @@ impl Hints {
     }
 
     /// CTRL-2, TIME-11. A start and its first evaluation share one entry.
-    pub(crate) fn reserve_for_flip(&mut self, nodes: usize, frames: usize) {
+    pub(crate) fn reserve_for_flip(&mut self, nodes: usize, starts: usize, frames: usize) {
         let hints = nodes * frames;
         self.entries
             .reserve(hints.saturating_sub(self.entries.len()));
         self.times.reserve(hints.saturating_sub(self.times.len()));
         self.lists.reserve(hints.saturating_sub(self.lists.len()));
-        // Removing deadlines can leave deleted buckets. Restore the capacity
-        // of the empty index before reserve can grow it.
-        if self.by_time.is_empty() && self.by_time.capacity() < hints {
+        // Replacing a start deadline on the first walk can leave a deleted
+        // bucket. Budget both insertions only in the time index. Draining
+        // an empty index recovers deleted buckets before reserve can grow it.
+        let insertions = (nodes + starts) * frames;
+        if self.by_time.is_empty() && self.by_time.capacity() < insertions {
             drop(self.by_time.drain());
         }
         self.by_time
-            .reserve(hints.saturating_sub(self.by_time.len()));
+            .reserve(insertions.saturating_sub(self.by_time.len()));
     }
 
     /// Create the deadline only for its first hint.

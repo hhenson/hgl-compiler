@@ -189,6 +189,10 @@ and clears it at 1,001. Each timer keeps a stable entry number. Unlinking takes 
 time. Adding or removing a distinct deadline repairs the indexed heap in logarithmic time.
 This pays for the change in the requesting cycle and keeps one entry per pending timer.
 
+On a warm return with 28 clustered start deadlines, the first replacement left a deleted
+bucket and grew the time index once (544 B). Reserving that index for both start and
+first-walk insertions reduced return allocations to zero (`branches::clustered_alarms_on_return`).
+
 **Switches (CTRL-2, CTRL-13).** Each arm contains one counter. Bytes include the whole
 cycle's retained storage, excluding the plan. A switch copies its scalar result and stops
 the old arm before the next starts. Reuse one frame sized for the largest arm and run

@@ -829,7 +829,8 @@ impl<K: Key> Template<K> {
             } else {
                 own.members.len()
             };
-            own.hints.reserve_for_flip(plan.nodes(), frames);
+            own.hints
+                .reserve_for_flip(plan.nodes(), plan.starts.len(), frames);
         }
         let member = &mut own.members[slot as usize];
         let number = number(slot, turn.keys.generation(slot));
