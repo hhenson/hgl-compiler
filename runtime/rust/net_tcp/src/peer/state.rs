@@ -98,9 +98,15 @@ impl State {
     }
 
     pub(super) fn accepted(&mut self, now: Time) -> Result<Option<u64>, Error> {
-        // Bound incomplete prefixes independently of the link's admitted set.
-        if self.paths.values().filter(|p| p.attempt.is_none()).count()
-            >= self.settings.link.max_connections
+        // At equality the prefix can still complete. Older prefixes stay
+        // until finish for retirement evidence but no longer occupy a slot.
+        let link = self.settings.link;
+        if self
+            .paths
+            .values()
+            .filter(|p| p.attempt.is_none() && p.started.after(link.handshake) >= now)
+            .count()
+            >= link.max_connections
         {
             return Ok(None);
         }

@@ -100,11 +100,17 @@ fn incomplete_prefix_is_bounded_and_a_late_completion_cannot_revive_it() {
         state.accepted(at(1)).unwrap().unwrap();
     }
     assert_eq!(state.accepted(at(1)).unwrap(), None);
+    assert_eq!(state.accepted(at(3001)).unwrap(), None);
     state.begin(at(3002), 0, &mut log).unwrap();
     assert!(!state.active(out));
+    let fresh = state.accepted(at(3002)).unwrap().unwrap();
     state.connected(out);
-    assert!(state.finish(at(3002), 0, &mut log).unwrap().is_empty());
-    assert!(state.paths.is_empty());
+    let requests = state.finish(at(3002), 0, &mut log).unwrap();
+    assert!(
+        matches!(&requests[..], [Request::Read(tag, buf)] if *tag == fresh && buf.len() == PREFIX)
+    );
+    assert_eq!(state.paths.len(), 1);
+    assert!(state.active(fresh));
     assert_eq!(
         state.deadline(),
         Some(Time(at(3252).0 - Duration::from_nanos(1)))
