@@ -3874,6 +3874,29 @@ fn a_recursive_candidate_requires_still_rejects_unmet_and_unsupplied() {
     );
 }
 
+/// GEN-7c, TYPE-9, TYPE-14: a nullable atomic payload can become the
+/// same nullable type as the other operand.
+#[test]
+fn a_nullable_atomic_payload_can_meet_a_nullable_type() {
+    for (ty, rejects) in [("i64?", true), ("list<i64>?", false)] {
+        for condition in ["A != B?", "B? != A"] {
+            let checked = module(&format!(
+                "const fn keep<A, B>(a: A, b: B) -> i64 requires {condition} => 1\n\
+                 const fn outer<U>(n: {ty}, xs: atomic<U?>) -> i64 => keep(n, xs)\n"
+            ));
+            assert_eq!(
+                checked.findings.len(),
+                if rejects { 1 } else { 0 },
+                "{}",
+                checked.report
+            );
+            if rejects {
+                assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+            }
+        }
+    }
+}
+
 /// GEN-3, GEN-7b, GEN-7c: a set member that names a parameter of the caller
 /// is ruled out for a known type that no instance makes it, `list<U>` for an
 /// `i64`, and is not told for one that an instance can (#3063).
@@ -3890,6 +3913,9 @@ fn a_known_type_is_in_no_set_whose_symbolic_members_it_cannot_be() {
         ("!(A in {B, str})", "list<i64>", "list<U>", false),
         ("!(A in {B, i64})", "i64", "list<U>", false),
         ("A in {B, str}", "i64", "list<U>", false),
+        // TYPE-9, TYPE-14: a second nullable can collapse after substitution.
+        ("!(A in {B?, str})", "i64?", "atomic<U?>", false),
+        ("!(A in {B?, str})", "list<i64>?", "atomic<U?>", true),
         // GEN-3d, GEN-7b: strip_null(U) can be i64. The outer list
         // still rules out i64, and another alternative can settle the set.
         ("!(A in {strip_null(B), str})", "i64", "U", false),

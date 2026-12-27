@@ -153,6 +153,55 @@ fn type_equality_and_keys_use_one_identity() {
     assert_eq!(list("1 + 1").canonical_spelling(), "list<i64, 2>");
 }
 
+/// TYPE-9, TYPE-14, TYPE-18, EXPR-9: a nullable atomic scalar
+/// and the corresponding nullable scalar have one type identity.
+#[test]
+fn nullable_atomic_type_descriptors_share_one_identity() {
+    for (other, repeats) in [("i64?", true), ("i64", false)] {
+        let source = format!(
+            "module m\n\
+             fn repeated(a: atomic<i64?>?, b: {other}) -> i64 {{\n\
+                 let members: set<Type> = [type(a), type(b)]\n\
+                 let keys: dict<Type, i64> = [type(a): 1, type(b): 2]\n\
+                 return 0\n\
+             }}\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let module = checked.program.module("m").unwrap();
+        let declaration = module
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == "repeated")
+            .unwrap();
+        let hgl_analyser::Detail::Callable(signature) = &module.details[declaration] else {
+            panic!("repeated has a signature");
+        };
+        let descriptor =
+            |index: usize| ConstantValue::Type(Box::new(signature.parameters[index].ty.clone()));
+        let (first, second) = (descriptor(0), descriptor(1));
+        assert_eq!(first.equals(&second), Some(repeats));
+        assert_eq!(first.key() == second.key(), repeats);
+        assert_eq!(
+            checked.findings.len(),
+            if repeats { 2 } else { 0 },
+            "{}",
+            checked.report
+        );
+        if repeats {
+            for (finding, code) in checked
+                .findings
+                .iter()
+                .zip(["type/set.duplicate_member", "type/dict.duplicate_key"])
+            {
+                assert_eq!(finding.code, code);
+                assert_eq!(finding.rule, "EXPR-9");
+                assert_eq!(finding.primary, "type(b)");
+            }
+            assert_eq!(checked.report.matches("first written here").count(), 2);
+        }
+    }
+}
+
 /// TYPE-16 and TYPE-18, Proposed: an ordinary Type-containing value is
 /// allowed, but none of these shapes has a delta.
 #[test]

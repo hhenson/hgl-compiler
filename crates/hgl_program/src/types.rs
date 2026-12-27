@@ -562,6 +562,14 @@ impl Type {
         }
     }
 
+    /// TYPE-14: adding null to an already nullable type keeps that type.
+    pub fn nullable(payload: Type) -> Type {
+        match payload {
+            nullable @ Type::Nullable(_) => nullable,
+            other => Type::Nullable(Box::new(other)),
+        }
+    }
+
     /// What `atomic<payload>` is. TYPE-9: "`atomic<V>` stops expansion
     /// at a complete ordinary V. For non-composite S, `atomic<S>`
     /// normalizes to S before matching, recursively. A nullable is
