@@ -95,7 +95,7 @@ impl<'a> Typer<'a> {
         let ReferenceArguments {
             generics,
             type_packs,
-            ..
+            defaulted,
         } = self.reference_arguments(
             (node, name),
             (declared, signature),
@@ -168,13 +168,17 @@ impl<'a> Typer<'a> {
             // still open, as `R` in `const fn(...{Ps}) -> R`.
             if type_packs.is_empty() {
                 if template.types().all(whole) || actual.types().all(whole) {
-                    self.given_on_requires_met(at, target, (&generics, &[]), &[]);
+                    self.with_defaulted(target, &defaulted, |typer| {
+                        typer.given_on_requires_met(at, target, (&generics, &[]), &[]);
+                    });
                     tested = true;
                 }
             } else if actual.types().all(whole)
                 && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
             {
-                self.given_on_requires_met(at, target, (&generics, &type_packs), &[]);
+                self.with_defaulted(target, &defaulted, |typer| {
+                    typer.given_on_requires_met(at, target, (&generics, &type_packs), &[]);
+                });
                 tested = true;
             }
         }
@@ -204,6 +208,7 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
+            defaulted,
             requirements,
             defer_pack_members: false,
             contextual: Vec::new(),
@@ -655,6 +660,7 @@ impl<'a> Typer<'a> {
                 operator_type_packs,
                 module,
                 declaration,
+                defaulted: chosen.defaulted().to_vec(),
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
                 requirements,

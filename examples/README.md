@@ -47,6 +47,10 @@ check that the code shown is the code in its sources
   connection, a node with `state` and a scheduled wake, and a source that
   plays a script.
 
+- [Message frames](message-frames/): messages put together from mixed
+  pieces, up to one cut short. A `bytes` in a list built in place, and an
+  `if` as a value whose branch returns.
+
 ## Services
 
 - [Payments desk](payments-desk/): a desk whose fee, rates and cash come

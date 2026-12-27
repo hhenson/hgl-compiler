@@ -332,7 +332,7 @@ impl<'a> Printer<'a> {
                         at(replayed.at)
                     )
                 }
-                Given::Held { value, ty } => {
+                Given::Held { value, ty, .. } => {
                     let value = self.operand(&mut line, value);
                     format!("in#{index} = held {} {value}", self.ty(ty))
                 }

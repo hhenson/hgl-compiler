@@ -184,7 +184,7 @@ pub(in crate::values) fn branches_left_out(
             result: None,
             reference: false,
         };
-        tables::project_operand(module, &[], false, &[], Clone::clone, |tables| {
+        tables::project_operand(module, &[], false, Clone::clone, Clone::clone, |tables| {
             let mut silent = Diagnostics::new();
             let mut typer = Typer::bare(program, module, &item, &empty, tables, &mut silent);
             for &(slot, argument) in map {

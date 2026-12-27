@@ -326,15 +326,17 @@ pub(super) fn project_instance(
 pub(super) fn field_default<R>(
     owner: &Module,
     initialized: super::Written<'_>,
+    active: bool,
     map: &[(Location, &Argument)],
+    project: impl Fn(&Type) -> Type,
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
     project_operand(
         owner,
         &[initialized],
-        !map.is_empty(),
-        map,
-        |ty| crate::declared::substitute_within(ty, map),
+        active,
+        |argument| crate::substitution::placed_with(argument, map, &project),
+        &project,
         read,
     )
 }
@@ -375,16 +377,14 @@ thread_local! {
     pub(crate) static PROJECTION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// TYPE-18 and TYPE-5: a cold query specializes nested applications,
-/// whereas a field default only substitutes generic parameters. A query
-/// also projects the initializers it replays (GEN-7 D2, I3). Nothing is
-/// projected unless `instance`: the operand is read for an instance.
-/// `map` holds only the bindings a written type or argument can name.
+/// TYPE-18, TYPE-5: project annotations and explicit generic arguments
+/// inside the operand and its replayed initializers (GEN-7 D2, I3).
+/// A field default also expands its enclosing struct's packs (GEN-10).
 pub(super) fn project_operand<R>(
     owner: &Module,
     initialized: &[super::Written<'_>],
     instance: bool,
-    map: &[(Location, &Argument)],
+    project_argument: impl Fn(&Argument) -> Argument,
     project: impl Fn(&Type) -> Type,
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
@@ -410,7 +410,7 @@ pub(super) fn project_operand<R>(
                     arguments: call
                         .arguments
                         .iter()
-                        .map(|(at, argument)| (*at, crate::instance::placed(argument, map)))
+                        .map(|(at, argument)| (*at, project_argument(argument)))
                         .collect(),
                     declined: call.declined.clone(),
                 },

@@ -17,7 +17,7 @@ use super::env::{Env, InstanceArguments};
 use super::modes::Modes;
 use super::operands::SourceUse;
 use super::read_flow::Flow;
-use super::read_results::{Event, ResultsMark, Sinks};
+use super::read_results::{Observations, ResultsMark, Sinks};
 use super::requirement_solver::{SolverContext, SolverFootprint, Tested};
 use super::selection::SelectionMark;
 use super::typer::{CapturedOutput, Fact};
@@ -126,6 +126,12 @@ pub(super) struct LiftedChild {
 pub(super) enum EntryKey {
     Key(PackKey),
     FromEnd(u64),
+    /// GEN-7a: two projections using the same constant parameter select
+    /// the same entry, even though only the instance knows its position.
+    Parameter(Location),
+    /// FN-19d: an entry of a slice of the pack. Only the instance says which
+    /// of the pack's own it is, and it can be any.
+    Sliced,
 }
 
 impl EntryKey {
@@ -136,6 +142,9 @@ impl EntryKey {
             return true;
         }
         let (pos, from_end) = match (self, other) {
+            (Self::Parameter(_) | Self::Sliced, _) | (_, Self::Parameter(_) | Self::Sliced) => {
+                return true;
+            }
             (Self::Key(PackKey::Position(pos)), Self::FromEnd(from_end))
             | (Self::FromEnd(from_end), Self::Key(PackKey::Position(pos))) => {
                 (u64::try_from(*pos).ok(), *from_end)
@@ -460,21 +469,36 @@ pub(super) enum Step {
     /// on generic arguments (`list<T, N>` or a variable-length tuple pack),
     /// where opposite-sign indices can alias in an instance (TIME-4, GEN-7a).
     DependentPosition(i64),
+    /// GEN-7a: two guards count the same position from opposite ends.
+    /// Keep both indices (front, back) so a later read needs the same length.
+    BothEnds(i64, i64),
     /// A dictionary's key of another kind, by its value: a string, a
     /// bool, a float or a member of the key's enum.
     Key(LabelValue),
+    /// A step into a pack's entry that only the instance names, `legs[K]`
+    /// of a guard or a read through a slice (GEN-7a).
+    Awaited,
 }
 
 impl Step {
-    /// True where this guarded step can admit `read`, including opposite-sign
-    /// positions on a generic fixed-length collection whose length can match.
-    /// Whether those of a whole path can at once is for [`LengthConstraints`] to say.
-    pub(super) fn may_match(&self, read: &Self) -> bool {
-        match (self, read) {
-            (Self::DependentPosition(a), Self::DependentPosition(b)) => {
-                a == b || opposite_sign_possible_length(*a, *b)
+    /// TIME-4, GEN-7a: the position two guards can both name. An awaited
+    /// index takes the constraint from the other guard. Lengths shared by
+    /// several steps are checked together by [`LengthConstraints`].
+    pub(super) fn intersection(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Awaited, step) | (step, Self::Awaited) => Some(step.clone()),
+            (Self::DependentPosition(a), Self::DependentPosition(b))
+                if opposite_sign_possible_length(*a, *b) =>
+            {
+                Some(Self::BothEnds(*a.max(b), *a.min(b)))
             }
-            _ => self == read,
+            (Self::BothEnds(a, b), Self::DependentPosition(i))
+            | (Self::DependentPosition(i), Self::BothEnds(a, b))
+                if i == a || i == b =>
+            {
+                Some(Self::BothEnds(*a, *b))
+            }
+            _ => (self == other).then(|| self.clone()),
         }
     }
 }
@@ -531,16 +555,25 @@ impl WrittenStep {
     }
 }
 
-/// TIME-1, GEN-7: true where a guard on the child at `guard` can admit the
-/// read of the one at `read`, both written from one entry: the read begins
-/// with that path. A child known only when the program runs is checked then.
-pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
-    read.contains(&WrittenStep::Runtime)
-        || read.len() >= guard.len()
-            && read
-                .iter()
-                .zip(guard)
-                .all(|(read, guard)| read.may_be(guard))
+/// What a test tells us about a path before fitting (TIME-1, TIME-9).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum DeferredProof {
+    /// The endpoint is valid. Its payload might be atomic (TYPE-9).
+    Valid,
+    /// A guard below this path or its own `all_valid` proves it has children.
+    Collection,
+    /// Its immediate children are all valid.
+    AllValid,
+}
+
+/// GEN-7: a prefix can match even if only the instance says which
+/// member or element a step selects.
+pub(super) fn may_prefix(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
+    guard.len() <= read.len()
+        && read
+            .iter()
+            .zip(guard)
+            .all(|(read, guard)| read.may_be(guard))
 }
 
 /// The input and path captured by an inferred `let` (ERR-14). A path
@@ -549,7 +582,11 @@ pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
 pub(super) struct ChildOrigin {
     pub(super) input: LocalId,
     pub(super) entry: Option<EntryKey>,
+    /// FN-19d: an entry of a slice of the pack, which waits for the instance.
+    pub(super) sliced: bool,
     pub(super) steps: Option<Vec<Step>>,
+    /// GEN-7, ERR-14: a pack child whose steps await the entry's type.
+    pub(super) deferred: Option<Vec<WrittenStep>>,
     /// The steps to the collection the last step is into, where each is
     /// named when the program is compiled, whether or not the last one is:
     /// `xs` of `xs[i]`. `None` for the input itself.
@@ -561,6 +598,19 @@ pub(super) struct ChildOrigin {
 
 // ---- Packs bound to a local ----
 
+/// FN-19d: the pack that a slice of one is. It holds no value: each entry is
+/// the parameter pack's own.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PackSlice {
+    /// The parameter pack sliced, through any slice between.
+    pub(super) origin: LocalId,
+    /// The entries taken of it, in the order of the walk, each by its place
+    /// among the instance's inputs. The slice's own keys are their places
+    /// here, counted from 0. `None` until an instance says how many entries
+    /// the pack has.
+    pub(super) taken: Option<Vec<usize>>,
+}
+
 /// The compile-time shape of a pack bound by `let` (FN-19).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum BoundPack {
@@ -570,6 +620,8 @@ pub(super) enum BoundPack {
     Alias(LocalId),
     /// Each entry is initialized once, in pass order, in its own local.
     Entries(Vec<(PackKey, LocalId)>),
+    /// Entries of a parameter pack that a slice of it takes (FN-19d).
+    Slice(PackSlice),
 }
 
 // ---- The phases of a pair call (FN-4) ----
@@ -860,8 +912,8 @@ pub(super) enum Read {
 
 /// One kept reading.
 pub(super) struct Reading<'a> {
-    // GEN-5 observations follow the HIR without making a pure read impure.
-    pub(super) reports: Box<[Event]>,
+    /// GEN-5, ERR-10: selection and warning facts follow the cached HIR.
+    pub(super) observations: Observations,
     pub(super) expected: Expected,
     pub(super) context: Context<'a>,
     pub(super) read: Read,
@@ -870,7 +922,7 @@ pub(super) struct Reading<'a> {
     pub(super) patterns: Box<[(PatternKey, PendingPattern)]>,
     /// True when it reported nothing.
     pub(super) clean: bool,
-    /// True when it left typing unchanged apart from its deferred calls.
+    /// True when it left typing unchanged and all observations can be replayed.
     pub(super) pure: bool,
 }
 
@@ -898,8 +950,8 @@ pub(super) struct Context<'a> {
     /// Whether the construct's allowance was spent: a reading made then
     /// reads less.
     pub(super) spent: bool,
-    /// First selection observation of this reading.
-    pub(super) reports: usize,
+    /// First observation and journal entry of this reading.
+    pub(super) results: ResultsMark,
     /// First deferred format call made by this reading.
     pub(super) patterns: usize,
     /// What the reading may change besides the flow: compared after it.
@@ -909,7 +961,10 @@ pub(super) struct Context<'a> {
 /// The counts and positions a reading that records something moves.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Footprint {
-    pub(super) results: ResultsMark,
+    /// GEN-16i: evidence of which requirements the body uses.
+    pub(super) requirement_uses: usize,
+    /// OPS-2: direct calls and type queries kept for a later part check.
+    pub(super) deferred_bodies: usize,
     pub(super) type_queries: usize,
     pub(super) immediate_calls: Option<usize>,
     pub(super) graph_immediate_values: Option<usize>,

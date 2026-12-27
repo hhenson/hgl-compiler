@@ -193,8 +193,8 @@ fn parse_input(
 }
 
 /// UNIT-11: the silent front end of the bundled core, shared by checks in
-/// this process. The analyser receives only the parse of each attachment.
-/// The tokens and green trees contain byte spans, independent of file IDs.
+/// this process. The tokens and green trees contain byte spans, independent
+/// of file IDs. The analyser reuses unbound bodies at fixed IDs only.
 pub struct CoreBase {
     files: Vec<(Vec<hgl_lexer::Token>, Arc<hgl_analyser::CoreInput>)>,
 }
@@ -227,7 +227,7 @@ impl CoreBase {
     }
 
     /// Append core after the explicit files, retaining their original IDs.
-    /// Each returned input carries the base for its own verification only.
+    /// Each input carries its own unbound bodies and verification across checks.
     pub fn attach(&self, sources: &mut SourceMap) -> Vec<ParsedFile> {
         hgl_analyser::CORE_FILES
             .iter()
@@ -498,11 +498,7 @@ fn parse_sources_inner(
     // surviving source (TST-18), so it does not supply Core for surviving
     // files (UNIT-11).
     let has_core = files.iter().any(|file| {
-        let is_core = ast::SourceFile::cast(file.root.clone())
-            .and_then(|source| source.module_decl())
-            .and_then(|module| module.path())
-            .is_some_and(|path| path.dotted() == CORE_MODULE);
-        is_core
+        declared_module(file).as_deref() == Some(CORE_MODULE)
             && (!excluding_rejections
                 || !hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root))
     });
@@ -553,17 +549,22 @@ fn parse_sources_inner(
     })
 }
 
+/// UNIT-1, UNIT-11: only a complete path can supply a module to assembly.
+/// In particular, a recovered `core.` still needs the bundled core.
+fn declared_module(file: &ParsedFile) -> Option<String> {
+    ast::SourceFile::cast(file.root.clone())?
+        .module_decl()?
+        .path()
+        .filter(ast::ModulePath::is_complete)
+        .map(|path| path.dotted())
+}
+
 /// How many modules `files` declare by their `module` lines (UNIT-1):
 /// several files of one module count once. For progress only.
 fn declared_modules(files: &[ParsedFile]) -> usize {
     files
         .iter()
-        .filter_map(|file| {
-            ast::SourceFile::cast(file.root.clone())?
-                .module_decl()?
-                .path()
-                .map(|path| path.dotted())
-        })
+        .filter_map(declared_module)
         .collect::<std::collections::BTreeSet<_>>()
         .len()
 }
