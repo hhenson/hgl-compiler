@@ -3360,9 +3360,13 @@ impl<'a> Typer<'a> {
         dependent: &[usize],
     ) -> Option<DependentValues> {
         let call = self.retained_operand(Read::Defaults, at)?.retain();
-        let callee = call.callee().or_else(|| {
-            crate::body::walk::written_callee(call.body(), call.used).map(|used| call.to(used))
-        })?;
+        // EXPR-1: recover the declaration from the same name as the first read.
+        let callee = call
+            .callee()
+            .or_else(|| {
+                crate::body::walk::written_callee(call.body(), call.used).map(|used| call.to(used))
+            })?
+            .ungrouped();
         if !matches!(self.binding(&callee), Some(Binding::Declarations {
             module: bound_module,
             declarations,
