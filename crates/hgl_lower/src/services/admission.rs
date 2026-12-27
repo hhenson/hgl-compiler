@@ -19,6 +19,9 @@
 //! What only evaluating an option shows is left in the plan for the
 //! target ([`Send::compared_at_start`]).
 
+use hgl_analyser::ChannelSiteChecks;
+use hgl_analyser::ConstInputs;
+use hgl_analyser::ServiceInstances;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 

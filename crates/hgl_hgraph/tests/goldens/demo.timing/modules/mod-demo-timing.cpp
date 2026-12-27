@@ -74,86 +74,9 @@ namespace w_
 }
 }  // namespace w_
 
-namespace n_::cause_of_wake_hgl
-{
-// cause_of_wake(value: i64) -> str (node), module demo.timing, line 23
-struct impl_
-{
-    static constexpr auto name = "demo.timing::cause_of_wake";
-
-    // The node's `state` and `cache` (TIME-6).
-    struct state_type_
-    {
-        // The cycle the node started in (CTRL-2).
-        ::hgraph::DateTime start_time_{};
-        // TIME-3, END-4: what is kept of each input as an evaluation ends.
-        ::hglrt::InputRecord input_valid_0_{};
-    };
-
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
-    {
-        state_.set(state_type_{});
-        state_.modify().start_time_ = start_now_;
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start};
-        ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{2}, ::hgraph::Str{"with input"}, false);
-        ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{4}, ::hgraph::Str{"alone"}, false);
-    }
-
-    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
-    {
-        [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation};
-        // TIME-9: what woke the node, read as it is entered.
-        [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
-        [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
-        if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
-        // when, line 29 (TIME-3)
-        if (timer_woke_)
-        {
-            if (::hglrt::fn_modified(value_hgl))
-            {
-                out_.set(::hgraph::Str{"input and scheduler"});
-                return;
-            }
-            out_.set(::hgraph::Str{"scheduler"});
-            return;
-        }
-        // when, line 33 (TIME-3)
-        if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
-        {
-            out_.set(::hgraph::Str{"input"});
-            return;
-        }
-    }
-};
-}  // namespace n_::cause_of_wake_hgl
-}  // namespace hgl::demo_hgl::timing_hgl::m_
-
-// The state of the node, as hgraph holds it (TIME-6).
-template <>
-struct hgraph::scalar_descriptor<::hgl::demo_hgl::timing_hgl::m_::n_::cause_of_wake_hgl::impl_::state_type_>
-{
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta()
-    {
-        return TypeRegistry::instance().register_scalar<::hgl::demo_hgl::timing_hgl::m_::n_::cause_of_wake_hgl::impl_::state_type_>("hgl:demo.timing::cause_of_wake.state");
-    }
-};
-
-namespace hgl::demo_hgl::timing_hgl::m_
-{
-namespace w_
-{
-// cause_of_wake(value: i64) -> str (node), module demo.timing, line 23
-::hgraph::Port<::hgraph::TS<::hgraph::Str>> cause_of_wake_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
-{
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::cause_of_wake_hgl::impl_>(wiring_, value_hgl);
-}
-}  // namespace w_
-
 namespace n_::empty_selected_hgl
 {
-// empty_selected(value: i64) -> bool (node), module demo.timing, line 37
+// empty_selected(value: i64) -> bool (node), module demo.timing, line 22
 struct impl_
 {
     static constexpr auto name = "demo.timing::empty_selected";
@@ -170,7 +93,7 @@ struct impl_
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
-        // when, line 40 (TIME-3)
+        // when, line 25 (TIME-3)
         if (timer_woke_)
         {
             out_.set(true);
@@ -181,7 +104,7 @@ struct impl_
 }  // namespace n_::empty_selected_hgl
 namespace w_
 {
-// empty_selected(value: i64) -> bool (node), module demo.timing, line 37
+// empty_selected(value: i64) -> bool (node), module demo.timing, line 22
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> empty_selected_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::empty_selected_hgl::impl_>(wiring_, value_hgl);
@@ -190,7 +113,7 @@ namespace w_
 
 namespace n_::empty_elsewhere_hgl
 {
-// empty_elsewhere(value: i64) -> bool (node), module demo.timing, line 44
+// empty_elsewhere(value: i64) -> bool (node), module demo.timing, line 29
 struct impl_
 {
     static constexpr auto name = "demo.timing::empty_elsewhere";
@@ -221,7 +144,7 @@ struct impl_
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
         if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
-        // when, line 50 (TIME-3)
+        // when, line 35 (TIME-3)
         if (timer_woke_)
         {
             out_.set(!(::hglrt::fn_modified(value_hgl)));
@@ -247,7 +170,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// empty_elsewhere(value: i64) -> bool (node), module demo.timing, line 44
+// empty_elsewhere(value: i64) -> bool (node), module demo.timing, line 29
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> empty_elsewhere_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::empty_elsewhere_hgl::impl_>(wiring_, value_hgl);
@@ -256,7 +179,7 @@ namespace w_
 
 namespace n_::scheduled_on_input_hgl
 {
-// scheduled_on_input(value: i64) -> bool (node), module demo.timing, line 54
+// scheduled_on_input(value: i64) -> bool (node), module demo.timing, line 39
 struct impl_
 {
     static constexpr auto name = "demo.timing::scheduled_on_input";
@@ -273,7 +196,7 @@ struct impl_
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
-        // when, line 57 (TIME-3)
+        // when, line 42 (TIME-3)
         if (input_woke_)
         {
             out_.set(timer_woke_);
@@ -284,7 +207,7 @@ struct impl_
 }  // namespace n_::scheduled_on_input_hgl
 namespace w_
 {
-// scheduled_on_input(value: i64) -> bool (node), module demo.timing, line 54
+// scheduled_on_input(value: i64) -> bool (node), module demo.timing, line 39
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> scheduled_on_input_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::scheduled_on_input_hgl::impl_>(wiring_, value_hgl);
@@ -293,7 +216,7 @@ namespace w_
 
 namespace n_::pending_hgl
 {
-// pending() -> bool (node), module demo.timing, line 62
+// pending() -> bool (node), module demo.timing, line 47
 struct impl_
 {
     static constexpr auto name = "demo.timing::pending";
@@ -311,7 +234,7 @@ struct impl_
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = false;
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
-        // when, line 68 (TIME-3)
+        // when, line 53 (TIME-3)
         if (timer_woke_)
         {
             out_.set((scheduler_hgl).is_scheduled());
@@ -322,7 +245,7 @@ struct impl_
 }  // namespace n_::pending_hgl
 namespace w_
 {
-// pending() -> bool (node), module demo.timing, line 62
+// pending() -> bool (node), module demo.timing, line 47
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> pending_hgl(::hgraph::Wiring& wiring_)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::pending_hgl::impl_>(wiring_);
@@ -331,7 +254,7 @@ namespace w_
 
 namespace n_::cancel_next_hgl
 {
-// cancel_next() -> bool (node), module demo.timing, line 72
+// cancel_next() -> bool (node), module demo.timing, line 57
 struct impl_
 {
     static constexpr auto name = "demo.timing::cancel_next";
@@ -362,7 +285,7 @@ struct impl_
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = false;
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
-        // when, line 80 (TIME-3)
+        // when, line 65 (TIME-3)
         if (timer_woke_)
         {
             woken_hgl = ::hglrt::add__i64_i64(woken_hgl, 1);
@@ -393,7 +316,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// cancel_next() -> bool (node), module demo.timing, line 72
+// cancel_next() -> bool (node), module demo.timing, line 57
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> cancel_next_hgl(::hgraph::Wiring& wiring_)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::cancel_next_hgl::impl_>(wiring_);
@@ -402,7 +325,7 @@ namespace w_
 
 namespace n_::wake_in_the_past_hgl
 {
-// wake_in_the_past(value: i64) -> str (node), module demo.timing, line 88
+// wake_in_the_past(value: i64) -> str (node), module demo.timing, line 73
 struct impl_
 {
     static constexpr auto name = "demo.timing::wake_in_the_past";
@@ -431,13 +354,13 @@ struct impl_
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
         if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
-        // when, line 90 (TIME-3)
+        // when, line 75 (TIME-3)
         if (timer_woke_)
         {
             out_.set(::hgraph::Str{"woken"});
             return;
         }
-        // when, line 91 (TIME-3)
+        // when, line 76 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
             ::hglrt::schedule_Scheduler_datetime_str__bool(scheduler_hgl, ::hgl::core_hgl::m_::never_hgl(), ::std::nullopt, false);
@@ -469,7 +392,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// wake_in_the_past(value: i64) -> str (node), module demo.timing, line 88
+// wake_in_the_past(value: i64) -> str (node), module demo.timing, line 73
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> wake_in_the_past_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::wake_in_the_past_hgl::impl_>(wiring_, value_hgl);
@@ -478,7 +401,7 @@ namespace w_
 
 namespace n_::wake_after_hgl
 {
-// wake_after(delay: duration) -> bool (node), module demo.timing, line 99
+// wake_after(delay: duration) -> bool (node), module demo.timing, line 84
 struct impl_
 {
     static constexpr auto name = "demo.timing::wake_after";
@@ -489,7 +412,7 @@ struct impl_
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(delay_hgl) && ::hglrt::ticked(delay_hgl));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
-        // when, line 101 (TIME-3)
+        // when, line 86 (TIME-3)
         if (input_woke_ && ::hglrt::fn_modified(delay_hgl))
         {
             ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hglrt::checked_value(delay_hgl), ::std::nullopt, false);
@@ -501,7 +424,7 @@ struct impl_
 }  // namespace n_::wake_after_hgl
 namespace w_
 {
-// wake_after(delay: duration) -> bool (node), module demo.timing, line 99
+// wake_after(delay: duration) -> bool (node), module demo.timing, line 84
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> wake_after_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::TimeDelta>> delay_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::wake_after_hgl::impl_>(wiring_, delay_hgl);
@@ -510,7 +433,7 @@ namespace w_
 
 namespace n_::alarm_or_input_hgl
 {
-// alarm_or_input(value: i64) -> str (node), module demo.timing, line 108
+// alarm_or_input(value: i64) -> str (node), module demo.timing, line 93
 struct impl_
 {
     static constexpr auto name = "demo.timing::alarm_or_input";
@@ -540,13 +463,13 @@ struct impl_
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
-        // when, line 111 (TIME-3)
+        // when, line 96 (TIME-3)
         if (timer_woke_)
         {
             out_.set(::hgraph::Str{"alarm"});
             return;
         }
-        // when, line 112 (TIME-3)
+        // when, line 97 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
             out_.set(::hgraph::Str{"input"});
@@ -572,7 +495,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// alarm_or_input(value: i64) -> str (node), module demo.timing, line 108
+// alarm_or_input(value: i64) -> str (node), module demo.timing, line 93
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> alarm_or_input_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_or_input_hgl::impl_>(wiring_, value_hgl);
@@ -581,7 +504,7 @@ namespace w_
 
 namespace n_::alarmed_hgl
 {
-// alarmed() -> i64 (node), module demo.timing, line 117
+// alarmed() -> i64 (node), module demo.timing, line 102
 struct impl_
 {
     static constexpr auto name = "demo.timing::alarmed";
@@ -610,7 +533,7 @@ struct impl_
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = false;
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
-        // when, line 121 (TIME-3)
+        // when, line 106 (TIME-3)
         if (timer_woke_)
         {
             count_hgl = ::hglrt::add__i64_i64(count_hgl, 1);
@@ -641,7 +564,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// alarmed() -> i64 (node), module demo.timing, line 117
+// alarmed() -> i64 (node), module demo.timing, line 102
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> alarmed_hgl(::hgraph::Wiring& wiring_)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarmed_hgl::impl_>(wiring_);
@@ -650,7 +573,7 @@ namespace w_
 
 namespace n_::alarm_asked_in_start_hgl
 {
-// alarm_asked_in_start(value: i64) -> str (node), module demo.timing, line 131
+// alarm_asked_in_start(value: i64) -> str (node), module demo.timing, line 116
 struct impl_
 {
     static constexpr auto name = "demo.timing::alarm_asked_in_start";
@@ -680,13 +603,13 @@ struct impl_
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
-        // when, line 134 (TIME-3)
+        // when, line 119 (TIME-3)
         if (timer_woke_)
         {
             out_.set(::hgraph::Str{"woke"});
             return;
         }
-        // when, line 135 (TIME-3)
+        // when, line 120 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
             out_.set(::hgraph::Str{"input"});
@@ -712,7 +635,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// alarm_asked_in_start(value: i64) -> str (node), module demo.timing, line 131
+// alarm_asked_in_start(value: i64) -> str (node), module demo.timing, line 116
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> alarm_asked_in_start_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_in_start_hgl::impl_>(wiring_, value_hgl);
@@ -721,7 +644,7 @@ namespace w_
 
 namespace n_::alarm_asked_once_hgl
 {
-// alarm_asked_once(value: i64) -> str (node), module demo.timing, line 138
+// alarm_asked_once(value: i64) -> str (node), module demo.timing, line 123
 struct impl_
 {
     static constexpr auto name = "demo.timing::alarm_asked_once";
@@ -755,13 +678,13 @@ struct impl_
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
-        // when, line 141 (TIME-3)
+        // when, line 126 (TIME-3)
         if (timer_woke_)
         {
             out_.set(::hgraph::Str{"woke"});
             return;
         }
-        // when, line 142 (TIME-3)
+        // when, line 127 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
             if ((!asked_hgl))
@@ -792,7 +715,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// alarm_asked_once(value: i64) -> str (node), module demo.timing, line 138
+// alarm_asked_once(value: i64) -> str (node), module demo.timing, line 123
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> alarm_asked_once_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_once_hgl::impl_>(wiring_, value_hgl);
@@ -801,7 +724,7 @@ namespace w_
 
 namespace n_::alarm_asked_on_each_hgl
 {
-// alarm_asked_on_each(value: i64) -> str (node), module demo.timing, line 151
+// alarm_asked_on_each(value: i64) -> str (node), module demo.timing, line 136
 struct impl_
 {
     static constexpr auto name = "demo.timing::alarm_asked_on_each";
@@ -829,13 +752,13 @@ struct impl_
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
         if (!(timer_woke_ || (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_)))) return;
-        // when, line 153 (TIME-3)
+        // when, line 138 (TIME-3)
         if (timer_woke_)
         {
             out_.set(::hgraph::Str{"woke"});
             return;
         }
-        // when, line 154 (TIME-3)
+        // when, line 139 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
             ::hglrt::schedule_Alarm_duration(alarm_hgl, ::hgraph::TimeDelta{3});
@@ -862,7 +785,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// alarm_asked_on_each(value: i64) -> str (node), module demo.timing, line 151
+// alarm_asked_on_each(value: i64) -> str (node), module demo.timing, line 136
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> alarm_asked_on_each_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_on_each_hgl::impl_>(wiring_, value_hgl);
@@ -871,7 +794,7 @@ namespace w_
 
 namespace n_::alarm_beside_a_passive_input_hgl
 {
-// alarm_beside_a_passive_input(value: i64) -> i64 (node), module demo.timing, line 161
+// alarm_beside_a_passive_input(value: i64) -> i64 (node), module demo.timing, line 146
 struct impl_
 {
     static constexpr auto name = "demo.timing::alarm_beside_a_passive_input";
@@ -900,7 +823,7 @@ struct impl_
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
         [[maybe_unused]] const bool timer_woke_ = alarm_hgl.was_due() && !input_woke_;
-        // when, line 165 (TIME-3)
+        // when, line 150 (TIME-3)
         if (timer_woke_)
         {
             woken_hgl = ::hglrt::add__i64_i64(woken_hgl, 1);
@@ -927,7 +850,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// alarm_beside_a_passive_input(value: i64) -> i64 (node), module demo.timing, line 161
+// alarm_beside_a_passive_input(value: i64) -> i64 (node), module demo.timing, line 146
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> alarm_beside_a_passive_input_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_beside_a_passive_input_hgl::impl_>(wiring_, value_hgl);
@@ -936,7 +859,7 @@ namespace w_
 
 namespace n_::time_before_each_delay_hgl
 {
-// time_before_each_delay() -> datetime (source), module demo.timing, line 172
+// time_before_each_delay() -> datetime (source), module demo.timing, line 157
 struct impl_
 {
     static constexpr auto name = "demo.timing::time_before_each_delay";
@@ -1040,7 +963,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// time_before_each_delay() -> datetime (source), module demo.timing, line 172
+// time_before_each_delay() -> datetime (source), module demo.timing, line 157
 ::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> time_before_each_delay_hgl(::hgraph::Wiring& wiring_)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::time_before_each_delay_hgl::impl_>(wiring_);
@@ -1049,7 +972,7 @@ namespace w_
 
 namespace n_::absolute_yields_hgl
 {
-// absolute_yields(const first: datetime, const second: datetime) -> i64 (source), module demo.timing, line 181
+// absolute_yields(const first: datetime, const second: datetime) -> i64 (source), module demo.timing, line 166
 struct impl_
 {
     static constexpr auto name = "demo.timing::absolute_yields";
@@ -1139,146 +1062,28 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// absolute_yields(const first: datetime, const second: datetime) -> i64 (source), module demo.timing, line 181
+// absolute_yields(const first: datetime, const second: datetime) -> i64 (source), module demo.timing, line 166
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> absolute_yields_hgl(::hgraph::Wiring& wiring_, ::hgraph::DateTime first_hgl, ::hgraph::DateTime second_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::absolute_yields_hgl::impl_>(wiring_, first_hgl, second_hgl);
 }
 }  // namespace w_
 
-// opening_at(at: datetime) -> datetime (`const fn`), module demo.timing, line 187
+// opening_at(at: datetime) -> datetime (`const fn`), module demo.timing, line 172
 ::hgraph::DateTime opening_at_hgl([[maybe_unused]] ::hgraph::DateTime at_hgl)
 {
     return ::hglrt::add__datetime_duration(at_hgl, ::hgraph::TimeDelta{0});
 }
 
-// shortened(at: datetime) -> bool (`const fn`), module demo.timing, line 190
+// shortened(at: datetime) -> bool (`const fn`), module demo.timing, line 175
 ::hgraph::Bool shortened_hgl([[maybe_unused]] ::hgraph::DateTime at_hgl)
 {
     return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d119_::of_datetime_hgl(at_hgl, ::hgl::core_hgl::m_::never_hgl());
 }
 
-namespace n_::finish_or_resume_hgl
-{
-// finish_or_resume(const finish_early: bool) -> i64 (source), module demo.timing, line 193
-struct impl_
-{
-    static constexpr auto name = "demo.timing::finish_or_resume";
-    // SOURCE-2: "The first evaluation begins the body".
-    static constexpr bool schedule_on_start = true;
-    using yielded_type_ = ::hglrt::Yielded<::hgraph::Int>;
-    using body_type_ = ::hglrt::generator<yielded_type_>;
-
-    // What the body reaches beside its configuration (SOURCE-1): its
-    // `state` and `cache`, kept from one `yield` to the next, and each
-    // capability it reads, lent for one resumption (TIME-8).
-    struct slot_type_
-    {
-        ::hglrt::Lent<::hglrt::Clock> clock_hgl{};
-    };
-
-    // The body (SOURCE-1), given its configuration by value.
-    static body_type_ body_([[maybe_unused]] slot_type_& slot_, [[maybe_unused]] ::hgraph::Bool finish_early_hgl)
-    {
-        {
-            [[maybe_unused]] const ::hgraph::DateTime opening_hgl = (slot_.clock_hgl.get()).evaluation_time();
-            {
-                yielded_type_ yielded_{::hgraph::TimeDelta{2}, 10};
-                co_yield ::std::move(yielded_);
-            }
-            if (finish_early_hgl)
-            {
-                co_return;
-            }
-            {
-                yielded_type_ yielded_{::hglrt::add__datetime_duration(opening_hgl, ::hgraph::TimeDelta{4}), 20};
-                co_yield ::std::move(yielded_);
-            }
-        }
-        co_return;
-    }
-
-    // The node's state (TIME-6): the body, where it is, and the
-    // timing of its yields.
-    struct state_type_
-    {
-        ::hglrt::Source<::hgraph::Int> source_{};
-        // What the body reaches, where it does not move.
-        ::std::unique_ptr<slot_type_> slot_{};
-        ::std::optional<body_type_> frame_{};
-        ::std::optional<body_type_::iterator> at_{};
-    };
-
-    static void start(::hgraph::Scalar<"finish_early", ::hgraph::Bool> finish_early_hgl, ::hgraph::State<state_type_> state_)
-    {
-        state_.set(state_type_{});
-        state_type_& kept_ = state_.modify();
-        kept_.slot_ = ::std::make_unique<slot_type_>();
-        kept_.frame_.emplace(body_(*kept_.slot_, finish_early_hgl.value()));
-    }
-
-    // SOURCE-3: what is due now is published, and the node asks for
-    // a wake at the next target.
-    static void eval([[maybe_unused]] ::hgraph::Scalar<"finish_early", ::hgraph::Bool> finish_early_hgl, ::hgraph::State<state_type_> state_, ::hgraph::DateTime now_, ::hgraph::NodeScheduler scheduler_, ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_, ::hgraph::EvaluationClockView capability_01_)
-    {
-        state_type_& kept_ = state_.modify();
-        const ::hglrt::Lending<::hglrt::Clock> lent_01_{kept_.slot_->clock_hgl, ::hglrt::Clock{capability_01_}};
-        ::hglrt::resume(
-            kept_.source_, now_, scheduler_,
-            [&kept_]() -> ::std::optional<yielded_type_> {
-                if (!kept_.at_.has_value())
-                {
-                    kept_.at_.emplace(kept_.frame_->begin());
-                }
-                else
-                {
-                    ++*kept_.at_;
-                }
-                if (*kept_.at_ == ::std::default_sentinel)
-                {
-                    return ::std::nullopt;
-                }
-                return ::std::optional<yielded_type_>{**kept_.at_};
-            },
-            [&out_](::hgraph::Int value_) { out_.set(value_); });
-    }
-
-    // SOURCE-4: the body's frame, and the locals in it, end with the run.
-    static void stop(::hgraph::State<state_type_> state_)
-    {
-        state_type_& kept_ = state_.modify();
-        kept_.at_.reset();
-        kept_.frame_.reset();
-    }
-};
-}  // namespace n_::finish_or_resume_hgl
-}  // namespace hgl::demo_hgl::timing_hgl::m_
-
-// The state of the node, as hgraph holds it (TIME-6).
-template <>
-struct hgraph::scalar_descriptor<::hgl::demo_hgl::timing_hgl::m_::n_::finish_or_resume_hgl::impl_::state_type_>
-{
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta()
-    {
-        return TypeRegistry::instance().register_scalar<::hgl::demo_hgl::timing_hgl::m_::n_::finish_or_resume_hgl::impl_::state_type_>("hgl:demo.timing::finish_or_resume.state");
-    }
-};
-
-namespace hgl::demo_hgl::timing_hgl::m_
-{
-namespace w_
-{
-// finish_or_resume(const finish_early: bool) -> i64 (source), module demo.timing, line 193
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> finish_or_resume_hgl(::hgraph::Wiring& wiring_, ::hgraph::Bool finish_early_hgl)
-{
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::finish_or_resume_hgl::impl_>(wiring_, finish_early_hgl);
-}
-}  // namespace w_
-
 namespace n_::counter_hgl
 {
-// counter(const limit: i64) -> i64 (source), module demo.timing, line 204
+// counter(const limit: i64) -> i64 (source), module demo.timing, line 178
 struct impl_
 {
     static constexpr auto name = "demo.timing::counter";
@@ -1385,7 +1190,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// counter(const limit: i64) -> i64 (source), module demo.timing, line 204
+// counter(const limit: i64) -> i64 (source), module demo.timing, line 178
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counter_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int limit_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::counter_hgl::impl_>(wiring_, limit_hgl);
@@ -1394,7 +1199,7 @@ namespace w_
 
 namespace n_::counting_from_hgl
 {
-// counting_from(const first: i64) -> i64 (source), module demo.timing, line 215
+// counting_from(const first: i64) -> i64 (source), module demo.timing, line 189
 struct impl_
 {
     static constexpr auto name = "demo.timing::counting_from";
@@ -1499,7 +1304,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_
 {
-// counting_from(const first: i64) -> i64 (source), module demo.timing, line 215
+// counting_from(const first: i64) -> i64 (source), module demo.timing, line 189
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counting_from_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int first_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::counting_from_hgl::impl_>(wiring_, first_hgl);
@@ -1508,7 +1313,7 @@ namespace w_
 
 namespace n_::i_::repeated_hgl::of_i64_hgl
 {
-// repeated(const value: i64, const times: i64) -> i64 (source), the instance `i64`, module demo.timing, line 225
+// repeated(const value: i64, const times: i64) -> i64 (source), the instance `i64`, module demo.timing, line 199
 struct impl_
 {
     static constexpr auto name = "demo.timing::repeated[i64]";
@@ -1612,7 +1417,7 @@ namespace hgl::demo_hgl::timing_hgl::m_
 {
 namespace w_::i_::repeated_hgl
 {
-// repeated(const value: i64, const times: i64) -> i64 (source), the instance `i64`, module demo.timing, line 225
+// repeated(const value: i64, const times: i64) -> i64 (source), the instance `i64`, module demo.timing, line 199
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_i64_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int value_hgl, ::hgraph::Int times_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::i_::repeated_hgl::of_i64_hgl::impl_>(wiring_, value_hgl, times_hgl);
@@ -1634,20 +1439,6 @@ void a_scheduler_wakes_a_node_with_no_input_hgl()
     });
         const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, ::std::nullopt, 1, ::std::nullopt, 2, ::std::nullopt, 3};
         ::hglrt::testing::expect_same(left_01_, right_02_);
-    }();
-}
-
-void a_wake_can_coincide_with_an_input_hgl()
-{
-    ::hglrt::testing::statement();
-    [&] {
-        const auto left_02_ = ::hglrt::testing::evaluate<::hgraph::Str>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{7, ::std::nullopt, 9}, start_));
-        const auto port_01_ = ::hgl::demo_hgl::timing_hgl::m_::w_::cause_of_wake_hgl(wiring_, input_00_);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_str_hgl(wiring_, port_01_, ::hgraph::Str{::hglrt::testing::run_output});
-    });
-        const auto right_03_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"input"}, ::std::nullopt, ::hgraph::Str{"input and scheduler"}, ::std::nullopt, ::hgraph::Str{"scheduler"}};
-        ::hglrt::testing::expect_same(left_02_, right_03_);
     }();
 }
 
@@ -1918,28 +1709,6 @@ void absolute_targets_before_at_and_after_the_start_hgl()
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_018_, ::hgraph::Str{::hglrt::testing::run_output});
     }));
     });
-}
-
-void a_resumed_source_keeps_its_locals_until_it_returns_hgl()
-{
-    ::hglrt::testing::statement();
-    [&] {
-        const auto left_01_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const auto port_00_ = ::hgl::demo_hgl::timing_hgl::m_::w_::finish_or_resume_hgl(wiring_, false);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_00_, ::hgraph::Str{::hglrt::testing::run_output});
-    });
-        const auto right_02_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, ::std::nullopt, 10, ::std::nullopt, 20};
-        ::hglrt::testing::expect_same(left_01_, right_02_);
-    }();
-    ::hglrt::testing::statement();
-    [&] {
-        const auto left_04_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
-        const auto port_03_ = ::hgl::demo_hgl::timing_hgl::m_::w_::finish_or_resume_hgl(wiring_, true);
-        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_03_, ::hgraph::Str{::hglrt::testing::run_output});
-    });
-        const auto right_05_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, ::std::nullopt, 10};
-        ::hglrt::testing::expect_same(left_04_, right_05_);
-    }();
 }
 
 void a_source_keeps_its_cache_and_state_hgl()

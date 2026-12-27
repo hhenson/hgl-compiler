@@ -3,6 +3,7 @@
 //! to one type (GEN-10). Part of the `requires` evaluator ([`super`]).
 
 use super::*;
+use crate::values::operands::SourceOperands;
 
 /// GEN-10: the body of a quantifier with its name bound to `ty`, which
 /// is `entry` of a type pack where the quantifier visits one.

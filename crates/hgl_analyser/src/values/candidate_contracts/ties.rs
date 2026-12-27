@@ -7,6 +7,9 @@ use crate::body::{
     terms::{Aggregate, Literal, Operand, Predicate},
 };
 use crate::values::SourceUse;
+use crate::values::call_terms::GivenTerms;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -9,14 +9,20 @@ use crate::program::OperatorRef;
 use crate::program_tables::Given;
 use crate::types::{Argument, Signature, Type};
 use crate::values::Typer;
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
 use crate::values::fit::{not_null, unsized_list};
 use crate::values::forms::{indexed_payload, is_row};
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 
 /// Whether `ty` is a list of a fixed size, or a `T?` of one.
 pub(super) fn fixed_list(ty: &Type) -> bool {
     matches!(not_null(Some(ty)), Some(Type::List { size: Some(_), .. }))
 }
 
+/// What a slice gives a parameter.
+#[ext(GivenSlices)]
 impl Given {
     /// Whether this is a slice of a fixed-size list by constants, or an `if`
     /// or a block that ends in one, not read yet but for its type

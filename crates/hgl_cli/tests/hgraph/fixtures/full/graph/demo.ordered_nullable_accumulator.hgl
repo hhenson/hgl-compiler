@@ -1,0 +1,15 @@
+module demo.ordered_nullable_accumulator
+
+const fn combine(accumulated: i64?, member: i64?) -> i64? {
+    if accumulated == null { return member }
+    if member == null { return accumulated }
+    return accumulated + member
+}
+
+fn fold(values: list<i64?>, seed: i64) -> i64? =>
+    reduce<i64?, i64?, list<i64?>>(combine, values, seed)
+
+test nullable_accumulator_takes_a_plain_seed {
+    assert eval fold(values: [[2]], seed: [1]) == [delta<i64?>(value: 3)]
+}
+# eval-run: compiler, 1 test: RED-5, TYPE-14: the native reduction widens a plain seed to the nullable accumulator

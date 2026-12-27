@@ -107,7 +107,7 @@ fn verify(
     )
     .map_err(|_| "cannot parse core suite")?;
     let mut inventory: HashSet<_> =
-        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics)
+        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
             .into_iter()
             .collect();
     let mut problems = Vec::new();

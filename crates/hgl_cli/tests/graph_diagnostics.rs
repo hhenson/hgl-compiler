@@ -169,7 +169,7 @@ fn ordinary_switch_supplies_the_tail_selection() {
     let source = write(
         &directory,
         "m.hgl",
-        include_str!("../../hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl"),
+        include_str!("hgraph/fixtures/elements/m.hgl"),
     );
     let out = directory.join("out");
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);
