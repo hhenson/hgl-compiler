@@ -79,7 +79,11 @@ fi
 if [ "$1" = -C ] && [ "$2" = "$HGL_TEST_BUILD_WORKSPACE" ] && [ "$3" = -t ] && [ "$4" = compdb ]; then
     printf '%s\n' compdb >>"$HGL_TEST_BUILD_TRACE"
 fi
-if [ "$1" = -C ] && [ "$2" = "$HGL_TEST_BUILD_WORKSPACE" ] && [ "$3" != -t ]; then
+if [ "$1" = -C ] && [ "$3" != -t ] && {
+    [ "$2" = "$HGL_TEST_BUILD_WORKSPACE" ] ||
+    [ "$2" = "$HGL_TEST_BUILD_WORKSPACE/.hgl-production" ] ||
+    [ "$2" = "$HGL_TEST_BUILD_WORKSPACE/.hgl-tests" ]
+}; then
     if [ -n "$HGL_TEST_BUILD_TERM" ]; then
         trap 'exec </dev/null; touch "$HGL_TEST_BUILD_TERM"; exit 130' TERM
     fi
@@ -285,6 +289,21 @@ fn clean_rebuilds_the_workspace_and_removes_retired_units() {
     assert_eq!(build(&[])["reused"], false);
 }
 
+/// Check the replacement stamp itself, before a clean can consult any history.
+fn retained_digest(workspace: &Path, path: &str) -> Option<String> {
+    let stamp: Value =
+        serde_json::from_slice(&fs::read(workspace.join(".hgl-built.json")).unwrap()).unwrap();
+    stamp["retained_artifacts"]
+        .as_array()?
+        .iter()
+        .find(|artifact| artifact["path"] == path)
+        .map(|artifact| artifact["digest"].as_str().unwrap().to_owned())
+}
+
+fn digest(path: &Path) -> String {
+    blake3::hash(&fs::read(path).unwrap()).to_hex().to_string()
+}
+
 /// Clean removes optional files only when unchanged from recorded stamp
 /// provenance, preserving user-created files even in valid host/compdb format.
 #[test]
@@ -379,7 +398,15 @@ fn clean_requires_recorded_provenance_for_optional_workspace_files() {
     // An unmodified compiler-generated database survives an ordinary rebuild
     // and is removed by `--clean` when `--compile-commands` is omitted.
     assert_eq!(build(&["--tests", "--compile-commands"])["reused"], true);
-    assert_eq!(build(&[])["reused"], false);
+    let db_digest = digest(&compdb);
+    assert_eq!(
+        build(&["--tests", "--tree-depth-limit", "501"])["reused"],
+        false
+    );
+    assert_eq!(
+        retained_digest(&ninja.workspace, "compile_commands.json"),
+        Some(db_digest)
+    );
     assert!(compdb.is_file());
     assert_eq!(build(&["--clean", "--tests"])["reused"], false);
     assert!(!compdb.exists());
@@ -412,19 +439,30 @@ fn clean_requires_recorded_provenance_for_optional_workspace_files() {
 
     // Multi-step debug -> ordinary -> ordinary -> clean removes unmodified
     // debug copies while keeping edited copies and handwritten neighbours.
-    assert_eq!(build(&["--debug", "--tests"])["reused"], false);
-    let debug_core = ninja.workspace.join("debug-sources/core.hgl.source");
-    let debug_calendar = ninja.workspace.join("debug-sources/calendar.hgl.source");
+    let debug = build(&["--debug", "--tests"]);
+    assert_eq!(debug["reused"], false);
+    let test_workspace = Path::new(debug["workspace"].as_str().unwrap());
+    assert_eq!(test_workspace, ninja.workspace.join(".hgl-tests"));
+    let debug_core = test_workspace.join("debug-sources/core.hgl.source");
+    let debug_calendar = test_workspace.join("debug-sources/calendar.hgl.source");
     assert!(debug_core.is_file());
     assert!(debug_calendar.is_file());
     fs::write(&debug_calendar, "edited copy").unwrap();
     let neighbor = write(
-        &ninja.workspace,
+        test_workspace,
         "debug-sources/notes.hgl.source",
         "handwritten",
     );
-    assert_eq!(build(&["--tests"])["reused"], false);
-    assert_eq!(build(&[])["reused"], false);
+    let core_digest = digest(&debug_core);
+    for options in [&["--tests"][..], &["--tests", "--tree-depth-limit", "501"]] {
+        let release = build(options);
+        assert_eq!(release["reused"], false);
+        assert_eq!(release["workspace"], debug["workspace"]);
+        assert_eq!(
+            retained_digest(test_workspace, "debug-sources/core.hgl.source").as_ref(),
+            Some(&core_digest)
+        );
+    }
     assert_eq!(build(&["--clean"])["reused"], false);
     assert!(!debug_core.exists());
     assert_eq!(fs::read_to_string(&debug_calendar).unwrap(), "edited copy");
@@ -810,10 +848,16 @@ fn clean_prefers_latest_debug_copy_digest_after_failed_upgrade() {
     let (ws_carry_latest, ws_carry_latest_arg, sources, _) = setup_failed_upgrade("carry-latest");
     success(
         ninja
-            .hgl(&["build", &sources, "--out", &ws_carry_latest_arg])
+            .hgl(&["build", &sources, "--tests", "--out", &ws_carry_latest_arg])
             .env("HGL_TEST_BUILD_WORKSPACE", &ws_carry_latest)
             .output()
             .unwrap(),
+    );
+    assert_eq!(
+        retained_digest(&ws_carry_latest, "debug-sources/core.hgl.source"),
+        Some(digest(
+            &ws_carry_latest.join("debug-sources/core.hgl.source")
+        ))
     );
     success(
         ninja
@@ -836,10 +880,20 @@ fn clean_prefers_latest_debug_copy_digest_after_failed_upgrade() {
     fs::write(&carry_restored_core, &old_bytes).unwrap();
     success(
         ninja
-            .hgl(&["build", &sources, "--out", &ws_carry_restored_arg])
+            .hgl(&[
+                "build",
+                &sources,
+                "--tests",
+                "--out",
+                &ws_carry_restored_arg,
+            ])
             .env("HGL_TEST_BUILD_WORKSPACE", &ws_carry_restored)
             .output()
             .unwrap(),
+    );
+    assert_eq!(
+        retained_digest(&ws_carry_restored, "debug-sources/core.hgl.source"),
+        None
     );
     success(
         ninja
@@ -882,10 +936,11 @@ fn failed_ordinary_build_after_legacy_debug_then_release_preserves_provenance() 
     let setup_legacy_debug_then_release = |name: &str| -> (PathBuf, String) {
         let ws = root.join(name);
         let ws_arg = argument(&ws);
+        // Stay in the production inventory throughout this legacy upgrade.
         // Step 1: debug build writes and stamps debug copies.
         success(
             ninja
-                .hgl(&["build", &sources, "--debug", "--tests", "--out", &ws_arg])
+                .hgl(&["build", &sources, "--debug", "--out", &ws_arg])
                 .env("HGL_TEST_BUILD_WORKSPACE", &ws)
                 .output()
                 .unwrap(),
@@ -1165,6 +1220,95 @@ fn native_times(root: &Path) -> std::collections::BTreeMap<PathBuf, std::time::S
         .collect()
 }
 
+/// GEN-2, TST-5, #3789: each part instantiates Core replay and record.
+/// NATIVE-7: a provider scan through the project sees the workspace too.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn core_pch_follows_generic_instances() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("core-pch");
+    let project = root.join("project");
+    write(&project, "hgl.toml", "source = ['src']\n");
+    fs::create_dir_all(project.join("native/hgraph")).unwrap();
+    std::os::unix::fs::symlink("../..", project.join("native/hgraph/up")).unwrap();
+    let sources = project.join("src");
+    let part = |index: usize, instance: usize, value: usize| {
+        let row = format!("Row{instance}");
+        write(
+            &sources,
+            &format!("p{index}.hgl"),
+            &format!(
+                "module desk part p{index}\n\
+             struct {row} {{ value: i64 }}\n\
+             fn echo{index}(x: atomic<{row}>) -> atomic<{row}> {{ when {{ return x }} }}\n\
+             test echo_row{index} {{\n\
+                 let row = {row}(value: {value})\n\
+                 assert eval echo{index}(x: [row]) == [row]\n\
+             }}\n"
+            ),
+        );
+    };
+    for index in 0..12 {
+        part(index, index, 12);
+    }
+    let mut ninja = NinjaTrace::new(&root);
+    ninja.workspace = project.join("workspace");
+    let run = || {
+        let output = ninja
+            .hgl(&[
+                "test",
+                "--target",
+                "hgraph",
+                "--keep",
+                &argument(&ninja.workspace),
+                "--progress",
+                "json",
+            ])
+            .current_dir(&project)
+            .env("HGL_NO_PCH", "false")
+            .output()
+            .unwrap();
+        let stderr = text(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let summary: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        summary["compiled"].as_u64().unwrap()
+    };
+    let cold = run();
+    let manifest = fs::read_to_string(ninja.workspace.join("build.ninja")).unwrap();
+    assert_eq!(manifest.matches(": precompile ").count(), 1);
+    let commands = success(
+        Command::new(&ninja.native)
+            .arg("-C")
+            .arg(&ninja.workspace)
+            .args(["-t", "commands", "obj/modules/mod-desk.part-p0.o"])
+            .output()
+            .unwrap(),
+    );
+    let reader = commands.lines().last().unwrap();
+    assert!(
+        reader.contains("-include modules/mod-core.pch.h"),
+        "{reader}"
+    );
+    part(0, 0, 13);
+    assert_eq!(run(), 1, "the declarations did not change");
+    part(0, 99, 13);
+    assert_eq!(run(), cold - 1, "all readers but not the entry unit");
+    let core = ninja.workspace.join("modules/mod-core.h");
+    let declarations = fs::read(&core).unwrap();
+    let types = ninja.workspace.join("modules/type-desk.h");
+    let old_types = fs::read(&types).unwrap();
+    let source = sources.join("p0.hgl");
+    let renamed = fs::read_to_string(&source)
+        .unwrap()
+        .replace("value:", "price:");
+    fs::write(source, renamed).unwrap();
+    assert_eq!(run(), cold - 1, "a transitive type header changed");
+    assert_ne!(fs::read(types).unwrap(), old_types);
+    assert_eq!(fs::read(core).unwrap(), declarations);
+}
+
 fn success(output: Output) -> String {
     assert!(
         output.status.success(),
@@ -1305,8 +1449,13 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
             .output()
             .unwrap(),
     );
+    // A check confined to tests leaves the production stamp runnable.
+    assert!(stamp.is_file());
+    let retained: Value =
+        serde_json::from_str(&success(ninja.hgl(&build).output().unwrap())).unwrap();
+    assert_eq!(retained["reused"], true);
+    assert_eq!(artifact_times(), expected);
     assert_eq!(ninja.calls(), calls);
-    recover();
 
     // LIB-6: a manifest's root that is missing, a file or a link out of the
     // tree is a failed discovery too, though no root is given here.
@@ -1531,6 +1680,167 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     assert_eq!(ninja.calls(), 1);
 }
 
+/// #3789: discovery and SDK failures invalidate the production stamp even
+/// when the mixed workspace was created first. A valid run can use either.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn failed_runs_withdraw_only_production_in_either_layout() {
+    if !sdk_named() {
+        return;
+    }
+    for first_tests in [true, false] {
+        let root = scratch(if first_tests {
+            "mixed-first"
+        } else {
+            "production-first"
+        });
+        write(&root, "src/stamped.hgl", SOURCE);
+        write(&root, "src/app.hgl", APP);
+        let ninja = NinjaTrace::new(&root);
+        let sources = argument(&root.join("src"));
+        let workspace = argument(&ninja.workspace);
+        let build = |tests: bool| {
+            let mut command =
+                ninja.hgl(&["build", &sources, "--out", &workspace, "--format", "json"]);
+            if tests {
+                command.arg("--tests");
+            }
+            serde_json::from_str::<Value>(&success(command.output().unwrap())).unwrap()
+        };
+        let run =
+            |path: &str| ninja.hgl(&["run", path, "--target", "hgraph", "--keep", &workspace]);
+        build(first_tests);
+        let other = build(!first_tests);
+        let child = Path::new(other["workspace"].as_str().unwrap());
+        let (production, mixed) = if first_tests {
+            (child, ninja.workspace.as_path())
+        } else {
+            (ninja.workspace.as_path(), child)
+        };
+        for missing in [true, false] {
+            assert!(production.join(".hgl-built.json").is_file());
+            let failed = if missing {
+                run(&argument(&root.join("missing"))).output().unwrap()
+            } else {
+                run(&sources)
+                    .env("HGL_HGRAPH_SDK", root.join("missing"))
+                    .output()
+                    .unwrap()
+            };
+            assert!(!failed.status.success());
+            assert!(!production.join(".hgl-built.json").exists());
+            assert!(mixed.join(".hgl-built.json").is_file());
+            assert_eq!(build(true)["reused"], true);
+            let calls = ninja.calls();
+            success(run(&sources).output().unwrap());
+            assert_eq!(ninja.calls(), calls);
+            assert_eq!(build(false)["reused"], false);
+        }
+    }
+}
+
+/// #3789: a foreign test directory cannot block an ordinary rebuild, and
+/// creating a test inventory there must leave handwritten files intact.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_run_ignores_an_unusable_test_inventory() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("foreign-tests");
+    write(&root, "src/stamped.hgl", SOURCE);
+    write(&root, "src/app.hgl", APP);
+    let ninja = NinjaTrace::new(&root);
+    let sources = argument(&root.join("src"));
+    let workspace = argument(&ninja.workspace);
+    let run = || {
+        success(
+            ninja
+                .hgl(&["run", &sources, "--target", "hgraph", "--keep", &workspace])
+                .output()
+                .unwrap(),
+        )
+    };
+    let tests = || {
+        ninja
+            .hgl(&["build", &sources, "--tests", "--out", &workspace])
+            .output()
+            .unwrap()
+    };
+    let child = ninja.workspace.join(".hgl-tests");
+    write(&ninja.workspace, ".hgl-tests", "keep");
+    run();
+    write(&root, "src/app.hgl", &APP.replace("51", "52"));
+    assert!(run().contains("  52\n"));
+    assert!(!tests().status.success());
+    assert_eq!(fs::read(&child).unwrap(), b"keep");
+    fs::remove_file(&child).unwrap();
+    write(&child, ".hgl-lock", "");
+    write(&child, "build.ninja", "handwritten");
+    write(&root, "src/app.hgl", &APP.replace("51", "53"));
+    assert!(run().contains("  53\n"));
+    assert!(!tests().status.success());
+    assert_eq!(fs::read(child.join("build.ninja")).unwrap(), b"handwritten");
+    fs::remove_file(child.join("build.ninja")).unwrap();
+    success(tests());
+}
+
+/// #3789: a foreign production child blocks a rebuild, but a run can
+/// still use the verified mixed application under the outer lock.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_run_reuses_mixed_output_beside_a_foreign_production_child() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("foreign-production");
+    write(&root, "src/stamped.hgl", SOURCE);
+    write(&root, "src/app.hgl", APP);
+    let ninja = NinjaTrace::new(&root);
+    let sources = argument(&root.join("src"));
+    let workspace = argument(&ninja.workspace);
+    success(
+        ninja
+            .hgl(&["build", &sources, "--tests", "--out", &workspace])
+            .output()
+            .unwrap(),
+    );
+    let child = write(&ninja.workspace, ".hgl-production", "keep");
+    let run = |path: &str| ninja.hgl(&["run", path, "--target", "hgraph", "--keep", &workspace]);
+    let output = success(run(&sources).output().unwrap());
+    assert!(output.contains("  51\n"), "{output}");
+    let stamp = ninja.workspace.join(".hgl-built.json");
+    let mixed = fs::read(&stamp).unwrap();
+    let application = ninja
+        .workspace
+        .join(format!("run/app-demo-app{}", std::env::consts::EXE_SUFFIX));
+    let built = digest(&application);
+    let missing = root.join("missing");
+    assert!(!run(&argument(&missing)).output().unwrap().status.success());
+    assert!(
+        !run(&sources)
+            .env("HGL_HGRAPH_SDK", &missing)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&stamp).unwrap(), mixed);
+
+    write(&root, "src/app.hgl", &APP.replace("51", "52"));
+    let refused = run(&sources).output().unwrap();
+    assert!(!refused.status.success());
+    let errors = text(&refused.stderr);
+    assert!(
+        errors.contains(".hgl-production is not a build directory"),
+        "{errors}"
+    );
+    assert_eq!(fs::read(&child).unwrap(), b"keep");
+    assert_eq!(digest(&application), built);
+    assert_eq!(fs::read(&stamp).unwrap(), mixed);
+    assert_eq!(ninja.calls(), 1);
+}
+
 /// A default build has no test executable. A test fills that coverage,
 /// reuses it on a hit, and rebuilds for content changes or missing files.
 #[test]
@@ -1547,15 +1857,14 @@ fn build_reuse_tracks_test_coverage_and_invalidates_by_content() {
     let tests = [
         "test", &source, "--target", "hgraph", "--keep", &workspace, "--test", "sums",
     ];
-    let executable = ninja.workspace.join(format!(
-        "bin/test-demo-calc{}",
-        std::env::consts::EXE_SUFFIX
-    ));
+    let binary = format!("bin/test-demo-calc{}", std::env::consts::EXE_SUFFIX);
+    let executable = ninja.workspace.join(".hgl-tests").join(&binary);
     let description: Value =
         serde_json::from_str(&success(ninja.hgl(&build).output().unwrap())).unwrap();
     assert_eq!(description["version"], 1);
     assert_eq!(description["workspace"], workspace);
     assert_eq!(description["tests"], serde_json::json!([]));
+    assert!(!ninja.workspace.join(binary).exists());
     assert!(!executable.exists());
     assert_eq!(ninja.calls(), 1);
 
@@ -1563,6 +1872,10 @@ fn build_reuse_tracks_test_coverage_and_invalidates_by_content() {
     assert!(run().starts_with("passed   executable  demo.calc::sums\n"));
     assert!(executable.is_file());
     assert_eq!(ninja.calls(), 2);
+    // #3789: switching back to production and then tests hits both stamps.
+    let production =
+        || serde_json::from_str::<Value>(&success(ninja.hgl(&build).output().unwrap())).unwrap();
+    assert_eq!(production()["reused"], true);
     run();
     assert_eq!(ninja.calls(), 2);
 
@@ -1588,6 +1901,13 @@ fn build_reuse_tracks_test_coverage_and_invalidates_by_content() {
         .unwrap();
     run();
     assert_eq!(ninja.calls(), 3);
+    // A test-only edit changes the source key for both inventories. The
+    // production check runs again, but its generated objects stay intact.
+    let objects = native_times(&ninja.workspace.join("obj"));
+    assert_eq!(production()["reused"], false);
+    assert_eq!(native_times(&ninja.workspace.join("obj")), objects);
+    run();
+    assert_eq!(ninja.calls(), 4);
 
     let flags = std::env::var("HGL_CPP_FLAGS").unwrap_or_default() + " -DHGL_TEST_STAMP_FLAG=1";
     let flagged = || {
@@ -1600,11 +1920,11 @@ fn build_reuse_tracks_test_coverage_and_invalidates_by_content() {
         )
     };
     flagged();
-    assert_eq!(ninja.calls(), 4);
+    assert_eq!(ninja.calls(), 5);
     fs::remove_file(&executable).unwrap();
     flagged();
     assert!(executable.is_file());
-    assert_eq!(ninja.calls(), 5);
+    assert_eq!(ninja.calls(), 6);
 
     #[cfg(target_os = "linux")]
     {
@@ -1633,7 +1953,7 @@ fn build_reuse_tracks_test_coverage_and_invalidates_by_content() {
                 .output()
                 .unwrap(),
         );
-        assert_eq!(ninja.calls(), 6);
+        assert_eq!(ninja.calls(), 7);
     }
 }
 
@@ -2283,8 +2603,16 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
         let stderr = text(&output.stderr);
         assert!(stderr.contains("error[name/annotation.unmet]"), "{stderr}");
         assert!(stderr.contains("error[type/type.mismatch]"), "{stderr}");
-        assert!(!ninja.workspace.join(".hgl-built.json").exists());
+        // TST-13, TST-14: the ordinary failure cannot run the test
+        // inventory or withdraw permission for a subsequent test.
+        assert!(ninja.workspace.join(".hgl-built.json").is_file());
+        assert!(
+            !ninja
+                .workspace
+                .join(".hgl-production/.hgl-built.json")
+                .exists()
+        );
         assert!(!ninja.workspace.join("results").exists());
     }
-    assert_eq!(ninja.calls(), 2);
+    assert_eq!(ninja.calls(), 1);
 }

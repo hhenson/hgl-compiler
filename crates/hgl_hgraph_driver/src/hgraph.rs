@@ -298,6 +298,22 @@ impl BuildSession {
         })
     }
 
+    /// A mixed build is optional for a run. If it cannot be opened or
+    /// verified (including rejection owners, TST-13, TST-14), keep the
+    /// locked production workspace for the rebuild.
+    fn run_inventory(&mut self, key: &str) -> Option<BuiltProgram> {
+        let other = self.workspace.mixed()?.protect(self.inputs.paths()).ok()?;
+        let previous = PreviousBuild::read(&other)?;
+        let production = std::mem::replace(&mut self.workspace, other);
+        let original = self.previous.replace(previous);
+        let reused = self.reused(key, None);
+        if reused.is_none() {
+            self.workspace = production;
+            self.previous = original;
+        }
+        reused
+    }
+
     /// Calls `then` with the built test executables, whose results files the
     /// stamp records for a clean.
     fn hosted<R>(&self, description: &Description, then: impl FnOnce(&Host) -> R) -> R {
@@ -349,6 +365,7 @@ impl BuildSession {
             Some(stems) => BuildPlan::debug_tests(output, stems)?,
             None => BuildPlan::program(output, program.tests.is_some()),
         };
+        let plan = plan.with_core_pch(output, self.toolchain.pch_family());
         self.workspace.check_outputs(output, &plan)?;
         providers.check_headers()?;
         let ninja = self.toolchain.ninja()?;
@@ -503,6 +520,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             && interrupt.check().is_ok()
             // Kept files are optional for cases checked without a native run.
             && session.workspace.check_generated(&output.files).is_ok()
+            && session.workspace.mark_child().is_ok()
         {
             let _ = write(&output.files, &session.workspace.directory);
         }

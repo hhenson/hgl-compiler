@@ -258,7 +258,7 @@ fn cmake_ninja(ninja: &Path, _: &Path) -> Result<PathBuf, String> {
 
 /// A version of what is made for a toolchain: raised when what this
 /// driver makes changes, so that what an older `hgl` made is not used.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 
 /// The family of compilers a platform builds the hgraph target with
 /// (`docs/hgraph-target.md`): GCC on Linux, Apple clang on macOS. Each way
@@ -373,6 +373,15 @@ impl Family {
         self == Family::Gcc
     }
 
+    /// Let the linker discard unused definitions even within one module
+    /// object (#3789). Mach-O already has symbol-level subdivisions.
+    fn section_flags(self) -> &'static [&'static str] {
+        match self {
+            Family::Gcc => &["-ffunction-sections", "-fdata-sections"],
+            Family::AppleClang => &[],
+        }
+    }
+
     /// The flags a link takes beyond those CMake describes.
     fn link_flags(self, lld: bool) -> Vec<String> {
         match self {
@@ -380,23 +389,23 @@ impl Family {
             // what it loads where that has no `RUNPATH` of its own, so
             // that an executable run by hand finds what it can.
             Family::Gcc => {
-                let mut flags = vec!["-Wl,--disable-new-dtags".to_string()];
+                let mut flags = vec![
+                    "-Wl,--disable-new-dtags".to_string(),
+                    "-Wl,--gc-sections".to_string(),
+                ];
                 if lld {
                     flags.push("-fuse-ld=lld".to_string());
                 }
                 flags
             }
-            // None: macOS's loader resolves a library's `@rpath` through
-            // the run paths of every image on the way to it, the
-            // executable's among them, which CMake's `-rpath` flags give.
-            Family::AppleClang => Vec::new(),
+            Family::AppleClang => vec!["-Wl,-dead_strip".to_string()],
         }
     }
 
     /// The extension of a precompiled header beside the header, which
     /// `-include` of the header reads in its place: GCC's `.gch`,
     /// clang's `.pch`.
-    fn precompiled_extension(self) -> &'static str {
+    pub(super) fn precompiled_extension(self) -> &'static str {
         match self {
             Family::Gcc => "h.gch",
             Family::AppleClang => "h.pch",
@@ -626,6 +635,11 @@ impl Toolchain {
             ),
             None => reason,
         }
+    }
+
+    /// Which compiler can precompile generated headers for this build.
+    pub(super) fn pch_family(&self) -> Option<Family> {
+        (!self.no_pch).then_some(self.family)
     }
 
     /// Ninja is needed on a build miss, after reuse has been considered.
@@ -905,6 +919,12 @@ impl Toolchain {
         .map_err(|reason| self.incomplete(reason))?;
         let target = probe_target(&build.join(".cmake/api/v1/reply"))?;
         let mut description = description_of(&target, self.family, &self.compiler)?;
+        description.compile.extend(
+            self.family
+                .section_flags()
+                .iter()
+                .map(|flag| flag.to_string()),
+        );
         description
             .link
             .extend(self.family.link_flags(self.lld.is_some()));
@@ -1623,6 +1643,24 @@ mod tests {
 
     /// The suffix of a shared library on this platform.
     const SUFFIX: &str = std::env::consts::DLL_SUFFIX;
+
+    #[test]
+    fn unused_definitions_can_be_removed_by_each_linker() {
+        assert_eq!(
+            Family::Gcc.section_flags(),
+            ["-ffunction-sections", "-fdata-sections"]
+        );
+        for lld in [false, true] {
+            assert!(
+                Family::Gcc
+                    .link_flags(lld)
+                    .iter()
+                    .any(|flag| flag == "-Wl,--gc-sections")
+            );
+        }
+        assert!(Family::AppleClang.section_flags().is_empty());
+        assert_eq!(Family::AppleClang.link_flags(false), ["-Wl,-dead_strip"]);
+    }
 
     /// Lays out in `directory` an SDK in `hgraph-sdk`, stamped as an
     /// optimised build of `tag`, and a dependency prefix in `hgraph-deps`,
