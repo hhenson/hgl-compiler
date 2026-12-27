@@ -128,6 +128,19 @@ struct Sink final : sink_hgl
     void on_input(const ::hglrt::result<Piece_hgl>&) override {}
 };
 
+struct EmptyResponder final : empty_responder_hgl
+{
+    explicit EmptyResponder(connector& out) : out{out} {}
+    void start() override {}
+    void stop() override {}
+    void on_input(const ::hglrt::list<Empty_hgl>& values) override
+    {
+        if (!values.empty()) { throw ::std::logic_error("expected an empty list"); }
+        offered(out, ::hglrt::set<Empty_hgl>{});
+    }
+    connector& out;
+};
+
 /// Has `out` refuse `offer`, which removes what is no field of its struct
 /// (TYPE-16i, `value.no_field`).
 template <class Out, class Offer>
@@ -218,6 +231,10 @@ void held(holder_hgl::connector& out)
     return ::std::make_unique<Batcher>(out);
 }
 ::std::unique_ptr<sink_hgl> sink_hgl::make(const options&, connector&) { return ::std::make_unique<Sink>(); }
+::std::unique_ptr<empty_responder_hgl> empty_responder_hgl::make(const options&, connector& out)
+{
+    return ::std::make_unique<EmptyResponder>(out);
+}
 ::std::unique_ptr<boarder_hgl> boarder_hgl::make(const options&, connector& out)
 {
     return ::std::make_unique<Offering<boarder_hgl, boards>>(out);
