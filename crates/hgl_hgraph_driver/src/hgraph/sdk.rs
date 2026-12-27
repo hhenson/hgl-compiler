@@ -405,7 +405,7 @@ impl Family {
     /// The extension of a precompiled header beside the header, which
     /// `-include` of the header reads in its place: GCC's `.gch`,
     /// clang's `.pch`.
-    fn precompiled_extension(self) -> &'static str {
+    pub(super) fn precompiled_extension(self) -> &'static str {
         match self {
             Family::Gcc => "h.gch",
             Family::AppleClang => "h.pch",
@@ -635,6 +635,11 @@ impl Toolchain {
             ),
             None => reason,
         }
+    }
+
+    /// Which compiler can precompile generated headers for this build.
+    pub(super) fn pch_family(&self) -> Option<Family> {
+        (!self.no_pch).then_some(self.family)
     }
 
     /// Ninja is needed on a build miss, after reuse has been considered.

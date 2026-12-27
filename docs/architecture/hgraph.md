@@ -717,6 +717,19 @@ run `hgl test spec/hgl_core/tests/core_conformance --target hgraph -j8
   replaying only the link edges with `ninja -j8` took 1.60 → 0.59 s
   (41.98 → 17.02 CPU s). Executables totalled 4,104,323,344 →
   173,534,416 bytes. All 456 results and the recording matched byte for byte.
+- For 147 module objects, 146 including the same 1,060,082-byte Core
+  header, `ninja -j8` on the module objects alone took 30.22 → 26.86 s
+  (233.32 → 204.20 CPU s) including precompilation. All objects matched
+  byte for byte. Remove the objects and workspace PCH before replay.
+
+The driver precompiles Core only for a header of at least 128 KiB with
+at least 32 planned readers. These thresholds limit the serial work on
+small programs. Programs with native providers retain their include
+order. Clang chains the runtime PCH. GCC reads the runtime and Core into
+one PCH. Only existing Core readers use the wrapper. Ninja tracks the
+wrapper, Core declarations (including generic instances, GEN-2) and
+transitive type headers, so an unchanged header survives body edits.
+The PCH is a verified workspace artifact. `--no-pch` disables both levels.
 
 `hgl build --compile-commands` writes `compile_commands.json` in the
 workspace using `ninja -t compdb` for its module, entry and provider rules.

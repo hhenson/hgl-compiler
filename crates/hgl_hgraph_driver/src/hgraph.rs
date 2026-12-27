@@ -349,6 +349,7 @@ impl BuildSession {
             Some(stems) => BuildPlan::debug_tests(output, stems)?,
             None => BuildPlan::program(output, program.tests.is_some()),
         };
+        let plan = plan.with_core_pch(output, self.toolchain.pch_family());
         self.workspace.check_outputs(output, &plan)?;
         providers.check_headers()?;
         let ninja = self.toolchain.ninja()?;

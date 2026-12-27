@@ -1165,6 +1165,65 @@ fn native_times(root: &Path) -> std::collections::BTreeMap<PathBuf, std::time::S
         .collect()
 }
 
+/// GEN-2, TST-5, #3789: each part instantiates Core replay and record.
+/// Long type names exercise the large-header path with few definitions.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn core_pch_follows_generic_instances() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("core-pch");
+    let sources = root.join("src");
+    let part = |index: usize, instance: usize, value: usize| {
+        let row = format!("Row{instance:0320}");
+        write(
+            &sources,
+            &format!("p{index}.hgl"),
+            &format!(
+                "module desk part p{index}\n\
+             struct {row} {{ value: i64 }}\n\
+             fn echo{index}(x: atomic<{row}>) -> atomic<{row}> {{ when {{ return x }} }}\n\
+             test echo_row{index} {{\n\
+                 let row = {row}(value: {value})\n\
+                 assert eval echo{index}(x: [row]) == [row]\n\
+             }}\n"
+            ),
+        );
+    };
+    for index in 0..32 {
+        part(index, index, 12);
+    }
+    let ninja = NinjaTrace::new(&root);
+    let run = || {
+        let output = ninja
+            .hgl(&[
+                "test",
+                &argument(&sources),
+                "--target",
+                "hgraph",
+                "--keep",
+                &argument(&ninja.workspace),
+                "--progress",
+                "json",
+            ])
+            .env("HGL_NO_PCH", "false")
+            .output()
+            .unwrap();
+        let stderr = text(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let summary: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        summary["compiled"].as_u64().unwrap()
+    };
+    let cold = run();
+    let manifest = fs::read_to_string(ninja.workspace.join("build.ninja")).unwrap();
+    assert_eq!(manifest.matches(": precompile ").count(), 1);
+    part(0, 0, 13);
+    assert_eq!(run(), 1, "the declarations did not change");
+    part(0, 99, 13);
+    assert_eq!(run(), cold - 1, "all readers but not the entry unit");
+}
+
 fn success(output: Output) -> String {
     assert!(
         output.status.success(),

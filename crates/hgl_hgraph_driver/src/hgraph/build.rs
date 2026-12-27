@@ -42,7 +42,7 @@ use super::providers::{Files, Providers, inputs_path, provider_source};
 use super::{
     DEBUG_SOURCES,
     application::Stop,
-    sdk::{Description, last_lines},
+    sdk::{Description, Family, last_lines},
     stamp::{Stamp, file_digest},
 };
 
@@ -64,6 +64,12 @@ pub(super) const LOCK: &str = ".hgl-lock";
 
 /// The optional compilation database written by the driver.
 pub(super) const COMPILE_COMMANDS: &str = "compile_commands.json";
+
+// Compile a wrapper so that #pragma once stays in an included header.
+// Only this wrapper has a precompiled neighbour. Plain builds can still
+// include mod-core.h without picking up a previous build's PCH.
+const CORE_WRAPPER: &str = "modules/mod-core.pch.h";
+const MIN_CORE_READERS: usize = 32;
 
 /// Build and dependency logs Ninja maintains next to the manifest.
 pub(super) const NINJA_FILES: [&str; 2] = [".ninja_log", ".ninja_deps"];
@@ -435,6 +441,9 @@ impl Workspace {
                 .check(&self.directory.join(name), "build output")
         };
         self.inputs.check(&self.manifest(), "build manifest")?;
+        if plan.core_pch.is_some() {
+            check(CORE_WRAPPER)?;
+        }
         for provider in &output.providers {
             check(&inputs_path(provider))?;
         }
@@ -484,7 +493,19 @@ impl Workspace {
             }
         }
         providers.write_inputs(&self.directory, files)?;
-        write_if_changed(&self.manifest(), &ninja_file(output, description, tests))?;
+        if plan.core_pch.is_some() {
+            write_if_changed(
+                &self.directory.join(CORE_WRAPPER),
+                &format!(
+                    "{}\n#include \"mod-core.h\"\n",
+                    hgl_hgraph::GENERATED_HEADER
+                ),
+            )?;
+        }
+        write_if_changed(
+            &self.manifest(),
+            &ninja_file(output, description, tests, plan.core_pch.as_deref()),
+        )?;
         hgl_driver::progress::advance(Phase::Generating, units, None);
         Ok(())
     }
@@ -540,6 +561,7 @@ pub(super) struct BuildPlan {
     targets: Vec<String>,
     artifacts: Vec<String>,
     chosen: BTreeSet<usize>,
+    core_pch: Option<String>,
 }
 
 impl BuildPlan {
@@ -584,6 +606,7 @@ impl BuildPlan {
             targets,
             artifacts,
             chosen: (0..output.providers.len()).collect(),
+            core_pch: None,
         }
     }
 
@@ -617,7 +640,35 @@ impl BuildPlan {
             targets,
             artifacts: artifacts.into_iter().collect(),
             chosen,
+            core_pch: None,
         })
+    }
+
+    /// #3789: amortise the extra serial step only for a large shared
+    /// header. Count readers in this plan, including a debugger selection.
+    /// Keep provider headers in their original include order.
+    pub(super) fn with_core_pch(mut self, output: &Output, family: Option<Family>) -> Self {
+        let Some(family) = family else { return self };
+        if !output.providers.is_empty()
+            || !output
+                .files
+                .iter()
+                .any(|file| file.path == "modules/mod-core.h" && file.text.len() >= 128 * 1024)
+        {
+            return self;
+        }
+        let planned: BTreeSet<_> = self.artifacts.iter().collect();
+        let readers = output
+            .units
+            .iter()
+            .filter(|unit| unit.includes_core && planned.contains(&object(&unit.source)));
+        if readers.take(MIN_CORE_READERS).count() == MIN_CORE_READERS {
+            let path = Path::new(CORE_WRAPPER).with_extension(family.precompiled_extension());
+            let path = path.display().to_string();
+            self.artifacts.push(path.clone());
+            self.core_pch = Some(path);
+        }
+        self
     }
 }
 
@@ -643,6 +694,7 @@ impl Workspace {
             targets,
             artifacts,
             chosen,
+            core_pch,
         } = &plan;
         if targets.is_empty() {
             return Ok(plan.artifacts);
@@ -654,7 +706,7 @@ impl Workspace {
             self.inputs
                 .check_native_output(&self.directory.join(name), "Ninja state")?;
         }
-        for artifact in objects(artifacts) {
+        for artifact in objects(artifacts).chain(core_pch) {
             // Every object rule writes its dependency list to $out.d.
             let depfile = self.directory.join(format!("{artifact}.d"));
             self.inputs
@@ -677,6 +729,7 @@ impl Workspace {
             self.build_targets(ninja, targets, counted, jobs, interrupt)
         })();
         let mut written = changed_object_outputs(&self.directory, &prefixes, &before);
+        written.extend(core_pch.iter().cloned());
         // Before Ninja, every planned executable was verified or removed.
         // Record those present now so the final provider scan skips them.
         written.extend(
@@ -845,7 +898,12 @@ pub(crate) fn native_build_child(
 }
 
 /// The `build.ninja` of `output`, built with `description`.
-fn ninja_file(output: &Output, description: &Description, tests: bool) -> String {
+fn ninja_file(
+    output: &Output,
+    description: &Description,
+    tests: bool,
+    core_pch: Option<&str>,
+) -> String {
     let mut text = format!(
         "{MANIFEST_HEADER}\n\
          # It is written again whenever it changes.\n\
@@ -884,12 +942,31 @@ fn ninja_file(output: &Output, description: &Description, tests: bool) -> String
          depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
          rule link\n  command = $cxx -o $out $in $ldflags\n  description = link $out\n\n",
     );
+    if let Some(path) = core_pch {
+        // Clang chains the runtime PCH. GCC accepts one PCH per unit,
+        // so its wrapper reads the runtime through mod-core.h instead.
+        let base = match description.family {
+            Family::AppleClang => include,
+            Family::Gcc => "",
+        };
+        text.push_str(&format!(
+            "rule precompile\n  command = $cxx $cflags{base} -MD -MF $out.d -MT $out -x c++-header $in -o $out\n  \
+             depfile = $out.d\n  deps = gcc\n  description = precompile $in\n\n\
+             build {path}: precompile {CORE_WRAPPER} | modules/mod-core.h\n"
+        ));
+    }
     for unit in &output.units {
         text.push_str(&format!(
-            "build {}: unit {}\n",
+            "build {}: unit {}",
             ninja_path(&object(&unit.source)),
             ninja_path(&unit.source)
         ));
+        if unit.includes_core
+            && let Some(path) = core_pch
+        {
+            text.push_str(&format!(" | {path}\n  pch = {CORE_WRAPPER}"));
+        }
+        text.push('\n');
     }
     for native in &output.providers {
         let [provider, check] = provider_objects(native);
@@ -1215,6 +1292,7 @@ mod tests {
                 test_only: false,
                 source: "modules/mod-demo.cpp".into(),
                 header: "modules/mod-demo.h".into(),
+                includes_core: false,
             }],
             files: vec![],
             executables: vec![],
@@ -1230,14 +1308,14 @@ mod tests {
             header: Some("with space/hgl_pch.h".into()),
             libraries: vec![],
         };
-        let default = super::ninja_file(&output, &description, true);
+        let default = super::ninja_file(&output, &description, true, None);
         let variable = "pch = 'with space/hgl_pch.h'\n";
         let flags = " -Winvalid-pch -include $pch";
         assert!(default.contains(variable));
         assert!(default.contains(&format!("rule unit\n  command = $cxx $cflags{flags} -MD")));
         assert_eq!(default.matches("$pch").count(), 1);
         description.header = None;
-        let plain = super::ninja_file(&output, &description, true);
+        let plain = super::ninja_file(&output, &description, true, None);
         assert!(!plain.contains("pch"));
         assert!(
             plain.contains("rule unit\n  command = $cxx $cflags -MD -MF $out.d -c $in -o $out")

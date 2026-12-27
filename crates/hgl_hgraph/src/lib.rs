@@ -157,6 +157,8 @@ pub struct Unit {
     /// Its header's file, which the units that call into the module
     /// include.
     pub header: String,
+    /// Whether this unit already includes Core's generated declarations.
+    pub includes_core: bool,
 }
 
 /// One executable: the tests of one module, run as its command line

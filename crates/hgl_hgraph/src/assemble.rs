@@ -389,6 +389,8 @@ pub(crate) fn output(
                     test_only: tests_only,
                     source: file.path.clone(),
                     header: module_header.clone(),
+                    includes_core: core
+                        .is_some_and(|core| core == index || included.contains(&core)),
                 });
                 files.push(file);
             }
