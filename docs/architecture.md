@@ -182,6 +182,9 @@ no test depends on a file outside this repository.
 An established tool is preferred to hand-written code. A tool that cannot do
 the job the way the design needs is dropped.
 
+`scripts/test-workspace.sh` uses `jq` to find the runner executable in
+Cargo's JSON output, including when the build uses a custom target directory.
+
 | Crate | Used by | For |
 | --- | --- | --- |
 | `clap` | `hgl_net_tcp` trial, `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text, with `HGL_PROGRESS` read as `--progress` |
