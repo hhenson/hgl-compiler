@@ -241,7 +241,9 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
         let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
             return None;
         };
-        if bundle_generics(&read.generics) {
+        if bundle_generics(&read.generics)
+            && super::composites::nominal_layout(program, (*module, *declaration))
+        {
             if !result.contains(&parent) {
                 result.push(parent);
             }
@@ -1249,13 +1251,13 @@ impl Emitter<'_> {
                 // TYPE-18: a concrete leaf can carry ordinary-only fields
                 // through an atomic parent, without a delta of its own.
                 ty if !read.parents.is_empty() && program.holds_type_value(ty) == Ok(true) => None,
-                // A parent's generic optional collection must keep the
-                // same schema after substitution in a concrete leaf.
+                // TYPE-3: apply the same member mapping to a parent's
+                // optional collection or tuple and its specialization.
                 Type::Nullable(inner)
                     if (is_abstract || !read.parents.is_empty())
                         && matches!(
                             **inner,
-                            Type::List { .. } | Type::Set(_) | Type::Dict { .. }
+                            Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
                         ) =>
                 {
                     generic_field(program, &member.ty, within)

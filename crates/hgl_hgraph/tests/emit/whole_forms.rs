@@ -393,6 +393,10 @@ fn whole_leaves_are_described_independently_of_delta_and_construction() {
         .collect();
     for expected in [
         "::hgraph::value_schema_descriptor<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Unused_hgl>::value_meta()",
+        "::hgraph::value_schema_descriptor<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Absent_hgl<::hgraph::Int>>::value_meta()",
+        "NominalBundle<\"demo.abstract_boundaries\", \"Both\", false, ::hgraph::BundleParents<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Base_hgl>",
+        "Field<\"held\", ::hglrt::bundle_value<::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>>>>",
+        "Field<\"next\", ::hglrt::bundle_value<::hglrt::recursive<",
         "NominalBundle<\"demo.abstract_boundaries\", \"Link\", false, ::hgraph::BundleParents<::hgl::",
         "NominalBundle<\"demo.abstract_boundaries\", \"Typed\", true, ::hgraph::BundleParents<::hgl::",
         "NominalBundle<\"demo.abstract_boundaries\", \"Stamp\", false, ::hgraph::BundleParents<::hgl::",

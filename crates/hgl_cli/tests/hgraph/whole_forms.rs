@@ -130,6 +130,6 @@ fn abstract_bundle_boundaries_run_on_the_sdk() {
     runs(
         "demo.abstract_boundaries",
         include_str!("../fixtures/demo.abstract_boundaries.hgl"),
-        6,
+        9,
     );
 }

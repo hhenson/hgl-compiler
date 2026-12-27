@@ -5,6 +5,8 @@ module demo.abstract_boundaries
 abstract struct Slot<T> { held: T? }
 struct Filled : Slot<list<i64>> { held = [] }
 const fn present(slot: Slot<list<i64>>) -> bool => slot.held != null
+struct PairSlot : Slot<tuple<i64, str>> {}
+const fn has_pair(slot: Slot<tuple<i64, str>>) -> bool => slot.held != null
 
 abstract struct Shape { name: str }
 struct Round : Shape { radius: i64 }
@@ -14,7 +16,10 @@ const fn label_of(shape: Shape) -> str => shape.name
 
 test ordinary_widening {
     assert present(Filled())
+    assert has_pair(PairSlot(held: (1, "a")))
     assert label_of(TaggedShape<Schema>(name: "ok", tag: Schema(item: type(1)))) == "ok"
+    let items = [Schema(item: type(1))]
+    assert label_of(TaggedShape<list<Schema>>(name: "nested", tag: items)) == "nested"
 }
 
 # TYPE-3, TYPE-6, TYPE-9, TYPE-18: whole leaves need no delta.
@@ -22,6 +27,13 @@ abstract struct Base { id: i64 }
 struct Link : Base { next: Link? = null }
 abstract struct Typed : Base { item: Type }
 struct Stamp : Typed { value: i64 }
+abstract struct HasType { kind: Type }
+struct Both : Base, HasType {}
+struct Chain<T> : Base {
+    value: T
+    next: Chain<T>? = null
+}
+const fn kind_of(value: HasType) -> Type => value.kind
 
 fn leaf(x: i64) -> atomic<Base> {
     when {
@@ -33,6 +45,22 @@ fn leaf(x: i64) -> atomic<Base> {
 test whole_without_delta {
     assert eval leaf(x: [1, 2]) == [
         Link(id: 1, next: Link(id: 0)), Stamp(id: 2, item: type(2), value: 7)]
+}
+
+# TYPE-3, TYPE-6, TYPE-18: only Base has a temporal schema. Each leaf
+# still has its complete value, including the ordinary-only fields.
+fn mixed(x: i64) -> atomic<Base> {
+    when {
+        if x == 1 { return Both(id: x, kind: type(x)) }
+        return Chain<i64>(id: x, value: x, next: Chain<i64>(id: 0, value: 8))
+    }
+}
+
+test multiple_parents_and_indirect_fields {
+    let b = Both(id: 1, kind: type(1))
+    assert kind_of(b) == type(1)
+    assert eval mixed(x: [1, 2]) == [
+        b, Chain<i64>(id: 2, value: 2, next: Chain<i64>(id: 0, value: 8))]
 }
 
 # GEN-10, TYPE-9: a value parameter beside a pack has no nominal schema.
@@ -57,6 +85,17 @@ fn empty_box(x: i64) -> atomic<EmptyBox> {
 }
 test only_null {
     assert eval empty_box(x: [1]) == [EmptyBox()]
+}
+
+# TYPE-3, TYPE-9, TYPE-14: the field alone determines the specialization.
+abstract struct GenericParent<T> { id: T }
+struct Absent<T> : GenericParent<T> {}
+struct GenericBox { shape: GenericParent<i64>? = null }
+fn empty_generic(x: i64) -> atomic<GenericBox> {
+    when { return GenericBox() }
+}
+test only_null_generic {
+    assert eval empty_generic(x: [1]) == [GenericBox()]
 }
 
 # TYPE-3, TYPE-9, TYPE-16: both whole and delta dictionary writes.
@@ -94,4 +133,27 @@ test nested_collections {
     assert eval pair(x: [7]) == [(7, r)]
 }
 
-# eval-run: compiler, 6 tests: nominal bundle boundaries on hgraph (#3854)
+# TYPE-9, TYPE-10, TYPE-14, TYPE-16: the destination of each nested
+# collection or optional must hold the whole concrete leaf.
+fn row(x: i64) -> atomic<tuple<i64, list<Shape, 1>>> {
+    when {
+        let r: Shape = Round(name: "row", radius: x)
+        return (x, [r])
+    }
+}
+fn rows(x: i64) -> dict<str, atomic<tuple<i64, Shape>?>> {
+    when {
+        if x == 0 {
+            return delta<dict<str, atomic<tuple<i64, Shape>?>>>(updated: ["r": delta<atomic<tuple<i64, Shape>?>>()])
+        }
+        let r: Shape = Round(name: "row", radius: x)
+        return delta<dict<str, atomic<tuple<i64, Shape>?>>>(updated: ["r": (x, r)])
+    }
+}
+test fixed_and_nullable_positions {
+    let r: Shape = Round(name: "row", radius: 1)
+    assert eval row(x: [1]) == [(1, [r])]
+    assert eval rows(x: [1, 0, 1]) == [["r": (1, r)], ["r": null], ["r": (1, r)]]
+}
+
+# eval-run: compiler, 9 tests: nominal bundle boundaries on hgraph (#3854)

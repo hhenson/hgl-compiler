@@ -301,6 +301,15 @@ impl Emitter<'_> {
                     == DeclarationKind::Struct
                 {
                     self.note_struct(*module, *declaration);
+                    if !arguments.is_empty()
+                        && self.abstract_structs.contains(&(*module, *declaration))
+                        && let Some(key) = ty.identity()
+                    {
+                        self.piece
+                            .applied_parents
+                            .entry(key)
+                            .or_insert_with(|| ty.clone());
+                    }
                 } else {
                     self.note_enum(*module, *declaration);
                     self.note_native_type(*module, *declaration);

@@ -57,6 +57,8 @@ pub(crate) struct Layout {
     pub(crate) traits: String,
     /// Nominal descendants to register once every schema is defined.
     pub(crate) registration: String,
+    /// A concrete generic bundle with one or more nominal parents.
+    pub(crate) generic_leaf: bool,
     /// The module's structs its definition needs defined before it: each
     /// it holds, and for an abstract one each it inherits from.
     pub(crate) holds: BTreeSet<usize>,
@@ -64,6 +66,56 @@ pub(crate) struct Layout {
 
 type Decl = (usize, usize);
 type ApplicationEntry<T> = (Vec<GenericArgument>, T);
+
+/// TYPE-3, GEN-2: recover a leaf's arguments from those it forwards to an
+/// ancestor. Check the entire substituted parent, including repeated
+/// parameters and constants. Never guess a parameter the parent leaves open.
+pub(crate) fn specialized_leaf(program: &Program, owner: Decl, parent: &Type) -> Option<String> {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        ..
+    } = parent
+    else {
+        return None;
+    };
+    let Detail::Struct(read) = program.modules[owner.0].details.get(owner.1)? else {
+        return None;
+    };
+    ancestors(program, owner).iter().find_map(|pattern| {
+        let Type::Named {
+            module: m,
+            declaration: d,
+            arguments: pattern_args,
+            ..
+        } = pattern
+        else {
+            return None;
+        };
+        if (m, d) != (module, declaration) {
+            return None;
+        }
+        let given = read
+            .generics
+            .iter()
+            .map(|parameter| {
+                let slot = pattern_args.iter().position(|argument| match argument {
+                    GenericArgument::Type(Type::Parameter { at, .. }) => *at == parameter.at,
+                    GenericArgument::Constant(c) => {
+                        matches!(c.value, ConstantValue::Parameter { at, .. } if at == parameter.at)
+                    }
+                    _ => false,
+                })?;
+                arguments.get(slot).cloned()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if program.checked_struct_type(read, &given, pattern)? != *parent {
+            return None;
+        }
+        struct_type(program, owner, &given, None, &mut Keeps::default())
+    })
+}
 
 /// Shared memo and cycle-tracking state for [`template_keeps`] across
 /// recursive type checks and delta probes (#2800).
@@ -174,6 +226,30 @@ pub(super) fn struct_delta_type(
             keeps
         )?
     ))
+}
+
+/// TYPE-6, TYPE-18: determine the declaration's layout before applying
+/// generic arguments. Both emission and parent selection must agree.
+fn declares_delta(program: &Program, owner: Decl) -> Option<bool> {
+    let Detail::Struct(read) = program.modules[owner.0].details.get(owner.1)? else {
+        return None;
+    };
+    let mut holds_type = false;
+    for member in &read.members {
+        holds_type |= program.holds_type_value(&member.ty).ok()?;
+    }
+    Some(!holds_type && !recursive_delta(program, owner, &[]))
+}
+
+/// TYPE-3, TYPE-9: a parent needs its own nominal schema when it can be
+/// temporal itself or connects a leaf to a temporal ancestor.
+pub(in crate::emit) fn nominal_layout(program: &Program, owner: Decl) -> bool {
+    declares_delta(program, owner) == Some(true)
+        || has_temporal_ancestor(program, &ancestors(program, owner))
+}
+
+fn has_temporal_ancestor(program: &Program, ancestors: &[Type]) -> bool {
+    ancestors.iter().any(|parent| has_delta(program, parent))
 }
 
 /// True where the struct application `ty` has an emitted C++ delta layout
@@ -1128,20 +1204,13 @@ impl Emitter<'_> {
         let delta = format!("{namespace}::d_::{name}{arguments}");
         // TYPE-18, Proposed: these remain ordinary values, but have
         // no temporal form or auxiliary delta layout (TYPE-16).
-        let stored = read
-            .members
-            .iter()
-            .map(|member| program.holds_type_value(&member.ty))
-            .collect::<Result<Vec<_>, _>>();
-        let Ok(stored) = stored else {
+        let Some(has_delta) = declares_delta(program, owner) else {
             self.refuse(at, &reasons::STORED_GENERIC_TYPE_LIMIT);
             return;
         };
         // The ordinary nullable representation and the availability of
         // the delta layout are independent (TYPE-6, TYPE-16).
         let self_holding = holds_itself(program, owner);
-        let recursive_properties = recursive_delta(program, owner, &[]);
-        let has_delta = !recursive_properties && !stored.into_iter().any(|holds| holds);
         // Each member: its name, its C++ type, and its delta's property's.
         let value = Declaring {
             queries: &queries,
@@ -1329,11 +1398,7 @@ impl Emitter<'_> {
         // nullable_of to agree with the ordinary nullable representation.
         // TYPE-6, TYPE-18: a whole leaf and the intermediate schemas
         // connecting it to a temporal parent need no delta of their own.
-        if has_delta
-            || ancestors
-                .iter()
-                .any(|parent| self::has_delta(program, parent))
-        {
+        if has_delta || has_temporal_ancestor(program, &ancestors) {
             let bundle = self.bundle_traits(
                 index,
                 &qualified,
@@ -1349,14 +1414,19 @@ impl Emitter<'_> {
             }
             // TYPE-3, TYPE-9: a silent input or an all-null field can
             // need the hierarchy before any leaf constructor is used.
-            // Generic leaves register at specialization (structs.h).
-            if !is_abstract && !bundle.is_empty() && parameters.is_empty() && !parents.is_empty() {
-                layout.registration = format!(
-                    "inline const auto* const leaf_{index}_ = ::hgraph::value_schema_descriptor<{qualified}>::value_meta();\n"
-                );
+            // The module header registers generic leaves once the
+            // applications and their type headers are known (assemble).
+            if !is_abstract && !bundle.is_empty() && !parents.is_empty() {
+                if parameters.is_empty() {
+                    layout.registration = format!(
+                        "inline const auto* const leaf_{index}_ = ::hgraph::value_schema_descriptor<{qualified}>::value_meta();\n"
+                    );
+                } else {
+                    layout.generic_leaf = true;
+                }
             }
             traits.push_str(&bundle);
-        } else if recursive_properties && !is_abstract {
+        } else if !is_abstract && recursive_delta(program, owner, &[]) {
             traits.push_str(&named_scalar(&specialized, &qualified));
         }
         // TYPE-3, TYPE-9, TST-4: the name is also needed for a value

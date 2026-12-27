@@ -105,6 +105,27 @@ struct hgraph::native_value_detail::container<std::tuple<E...>>
     }
 };
 
+// TYPE-9, TYPE-10: the SDK's compact list builder already resolves E.
+// Its final copy also needs a fixed-size destination with that layout.
+template <hgraph::NativeMappedValue E, std::size_t N>
+struct hgraph::native_value_detail::container<std::array<E, N>>
+    : hgraph::native_value_detail::list_container<std::array<E, N>, E> {
+    static void resolve(resolved_type& type) {
+        list_container<std::array<E, N>, E>::resolve(type);
+        type.binding = value_type_for_wiring(type.schema);
+    }
+
+    static std::array<E, N> unpack(const ValueView& value) {
+        const auto list = value.as_list();
+        if (list.size() != N) {
+            throw std::logic_error("fixed list extent mismatch");
+        }
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return std::array<E, N>{unbox<E>(list.at(I))...};
+        }(std::make_index_sequence<N>{});
+    }
+};
+
 namespace hglrt {
 
 /// TYPE-3, TYPE-16: HGraph exposes the leaf on a TS read. Its delta and
@@ -1718,23 +1739,47 @@ template <written_struct T>
     requires (!hgraph::NativeBundleValue<T>)
 struct bundle_value<T> { using type = configured<T>; };
 
+// TYPE-6: an indirect edge has an ordinary owner, not a scalar schema.
 template <class T>
-struct bundle_value<std::optional<T>> { using type = hgraph::Optional<typename bundle_value<T>::type>; };
+struct bundle_value<recursive<T>> { using type = configured<recursive<T>>; };
+
+template <>
+struct bundle_value<type_value> { using type = configured<type_value>; };
+
+// TYPE-18: if a member needs the ordinary representation, keep the
+// complete field in that representation. Collection builders otherwise
+// expect each element to have its own native schema.
+template <class Field, class Schema, class... Parts>
+using collection_schema = std::conditional_t<
+    (std::is_same_v<typename bundle_value<Parts>::type, configured<Parts>> || ...), configured<Field>, Schema>;
 
 template <class T>
-struct bundle_value<list<T>> { using type = list_value<typename bundle_value<T>::type>; };
+struct bundle_value<std::optional<T>> {
+    using type = collection_schema<std::optional<T>, hgraph::Optional<typename bundle_value<T>::type>, T>;
+};
+
+template <class T>
+struct bundle_value<list<T>> {
+    using type = collection_schema<list<T>, list_value<typename bundle_value<T>::type>, T>;
+};
 
 template <class T, std::size_t N>
-struct bundle_value<std::array<T, N>> { using type = list_value<typename bundle_value<T>::type, N>; };
+struct bundle_value<std::array<T, N>> {
+    using type = collection_schema<std::array<T, N>, list_value<typename bundle_value<T>::type, N>, T>;
+};
 
 template <class... T>
-struct bundle_value<std::tuple<T...>> { using type = tuple_value<typename bundle_value<T>::type...>; };
+struct bundle_value<std::tuple<T...>> {
+    using type = collection_schema<std::tuple<T...>, tuple_value<typename bundle_value<T>::type...>, T...>;
+};
 
 template <class K>
-struct bundle_value<set<K>> { using type = hgraph::Set<K>; };
+struct bundle_value<set<K>> { using type = collection_schema<set<K>, hgraph::Set<K>, K>; };
 
 template <class K, class V>
-struct bundle_value<dict<K, V>> { using type = hgraph::Map<K, typename bundle_value<V>::type>; };
+struct bundle_value<dict<K, V>> {
+    using type = collection_schema<dict<K, V>, hgraph::Map<K, typename bundle_value<V>::type>, K, V>;
+};
 } // namespace detail
 
 template <class T>
@@ -2313,7 +2358,7 @@ namespace hgraph::native_bundle_detail {
 /// TYPE-3, TYPE-9: an inherited T? specialized to a collection uses the
 /// field's collection schema, even if T alone also has a scalar spelling.
 template <class T, class Schema>
-    requires (::hglrt::detail::list_member<T> || ::hglrt::detail::is_set<T>::value ||
+    requires (::hglrt::detail::list_member<T> || ::hglrt::detail::is_tuple<T>::value || ::hglrt::detail::is_set<T>::value ||
               ::hglrt::detail::is_dict<T>::value)
 struct field_access<std::optional<T>, Optional<Schema>> {
     static void pack(BundleBuilder& builder, std::size_t index, const std::optional<T>& value) {
@@ -2340,7 +2385,8 @@ struct field_access<T, ::hglrt::configured<T>> {
 /// A keyed field across the whole-value boundary. The authored C++
 /// containers are converted by member, using the bundle field's schema.
 template <class Member, class Schema>
-    requires (::hglrt::detail::is_set<Member>::value || ::hglrt::detail::is_dict<Member>::value)
+    requires (!std::is_same_v<Schema, ::hglrt::configured<Member>> &&
+              (::hglrt::detail::is_set<Member>::value || ::hglrt::detail::is_dict<Member>::value))
 struct field_access<Member, Schema> {
     static void pack(BundleBuilder& builder, std::size_t index, const Member& value) {
         const ValueTypeRef field = builder.field_binding(index);

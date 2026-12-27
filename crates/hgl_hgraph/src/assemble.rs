@@ -162,6 +162,21 @@ pub(crate) fn output(
                     .as_ref()
                     .is_some_and(|production| !production.contains(used)))
     };
+    // TYPE-3: only emitted declarations can contribute alternatives.
+    let mut generic_leaves = Vec::new();
+    for (module, contents) in written.iter().enumerate() {
+        for (index, piece) in contents.declarations.iter().enumerate() {
+            if piece
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.generic_leaf)
+                && blocks[module].declarations[index].is_none()
+                && (include_tests || !test_only(&(module, index, None)))
+            {
+                generic_leaves.push((module, index));
+            }
+        }
+    }
     let mut files = Vec::new();
     let mut units = Vec::new();
     let mut units_of = BTreeMap::new();
@@ -247,11 +262,31 @@ pub(crate) fn output(
         // a types header includes only the types headers of the modules
         // its own types name, which its module imports (UNIT-3: "Import
         // cycles are rejected"), so no two headers include each other.
-        let named: BTreeSet<usize> = functions
+        let mut named: BTreeSet<usize> = functions
             .iter()
             .flat_map(|piece| piece.types.iter().map(|(module, _)| *module))
             .filter(|&module| module != index)
             .collect();
+        // TYPE-3, TYPE-14: a nullable or silent endpoint need never
+        // construct a leaf. Register its concrete specializations before
+        // wiring, outside the types header to avoid cyclic includes.
+        let mut leaves = BTreeSet::new();
+        for piece in pieces()
+            .chain(tests.iter().map(|(_, piece)| *piece))
+            .chain(application)
+        {
+            for parent in piece.applied_parents.values() {
+                for &owner in &generic_leaves {
+                    if let Some(leaf) = crate::emit::specialized_leaf(program, owner, parent) {
+                        leaves.insert(leaf);
+                        if owner.0 != index {
+                            named.insert(owner.0);
+                        }
+                        named.extend(piece.types.iter().map(|(module, _)| *module));
+                    }
+                }
+            }
+        }
         let mut header = format!(
             "{GENERATED_HEADER}\n#pragma once\n\n#include <{}>\n",
             runtime::HEADER
@@ -272,6 +307,16 @@ pub(crate) fn output(
             ));
         }
         let namespace = module_namespace(path);
+        if !leaves.is_empty() {
+            let declared = namespace.trim_start_matches("::");
+            header.push_str(&format!("\nnamespace {declared}\n{{\n"));
+            for (slot, leaf) in leaves.iter().enumerate() {
+                header.push_str(&format!(
+                    "inline const auto* const applied_leaf_{slot}_ = ::hgraph::value_schema_descriptor<{leaf}>::value_meta();\n"
+                ));
+            }
+            header.push_str(&format!("}}  // namespace {declared}\n"));
+        }
         header.push_str(&declarations(
             namespace.trim_start_matches("::"),
             &functions,
