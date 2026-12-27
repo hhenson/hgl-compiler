@@ -648,8 +648,8 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2b, FN-17: the peer must type every masked argument that
-    /// supplies this generic. Keep the other bindings from the probe
-    /// so a literal-only U in tuple<T, U> cannot decide T too.
+    /// supplies this generic. Leave sibling type parameters open so
+    /// a provisional U in tuple<T, U> cannot veto the peer's T.
     fn types_callback_literals(
         &mut self,
         public: &Signature,
@@ -659,8 +659,8 @@ impl<'a> Typer<'a> {
         index: usize,
         decided: &Argument,
     ) -> bool {
-        // GEN-2b, FN-17: as in read_operator_arguments, an unbound
-        // sibling type gives no context until a candidate supplies it.
+        // Keep non-type bindings, such as a list extent, for the
+        // collection fit check.
         let unknown = Argument::Type(Type::Unknown);
         let bindings: Vec<_> = public
             .generics
@@ -670,8 +670,8 @@ impl<'a> Typer<'a> {
             .filter_map(|(i, (generic, value))| {
                 let value = match value {
                     _ if i == index => decided,
+                    _ if matches!(generic.kind, GenericKind::Type) => &unknown,
                     Some(value) => value,
-                    None if matches!(generic.kind, GenericKind::Type) => &unknown,
                     None => return None,
                 };
                 Some((generic.at, value))
