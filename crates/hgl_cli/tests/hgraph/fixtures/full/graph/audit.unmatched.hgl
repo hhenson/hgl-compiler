@@ -1,0 +1,38 @@
+module audit.unmatched
+
+const fn value_pick(choice: i64) -> i64 {
+    var selected = 0
+    switch choice {
+        case 1: selected = 10
+    }
+    return selected
+}
+fn wire_pick(const choice: i64) -> i64 {
+    var selected = 0
+    switch choice {
+        case 1: selected = 10
+    }
+    return selected
+}
+fn live_pick(choice: i64) -> i64 {
+    var selected = choice
+    switch choice {
+        case 1: selected = choice + 10
+    }
+    return selected
+}
+fn hook_pick(choice: i64) -> i64 {
+    when {
+        var selected = 0
+        switch choice {
+            case 1: selected = 10
+        }
+        return selected
+    }
+}
+test value_match { assert value_pick(1) == 10 }
+test value_miss { assert raises("switch.unmatched") { value_pick(2) } }
+test hook_miss { assert raises("switch.unmatched") { eval hook_pick([2]) } }
+test wire_miss { assert raises("switch.unmatched") { eval wire_pick(2) } }
+test live_miss { assert raises("switch.unmatched") { eval live_pick([2]) } }
+# eval-run: compiler, 5 tests: CTRL-6: emit switch.unmatched in a value, a hook and both forms of composition

@@ -1454,13 +1454,13 @@ fn deferred_delta_needs_admission_at_the_use() {
 fn missing<...Ts>(items: ...Ts) -> i64 {
     when valid([]) {
         let c = items[0].ask
-        return delta_value(c) #! phase/payload.unguarded TIME-4
+        return delta_value(c) #! phase/payload.unguarded TIME-1
     }
 }
 fn other<...Ts>(items: ...Ts) -> i64 {
     when valid(items[1].ask) && valid([]) {
         let c = items[0].ask
-        return delta_value(c) #! phase/payload.unguarded TIME-4
+        return delta_value(c) #! phase/payload.unguarded TIME-1
     }
 }
 fn seen<...Ts>(items: ...Ts) -> i64 {
@@ -1932,6 +1932,32 @@ fn missing(d: ...Outer) -> Recent {
     for index in ["0", "-1"] {
         common::marked(&[("m.hgl", &source.replace("[0]", &format!("[{index}]")))]);
     }
+}
+
+/// TIME-1, TIME-4 and GEN-7a/l/p: opposite pack positions can guard
+/// the same delta in a one-entry pack. Bounds can rule out that match.
+#[test]
+fn a_deferred_delta_join_checks_opposite_pack_positions() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn read<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[-1].bid) || valid(items[0].bid) { return delta_value(items[0].bid) }
+    }
+}
+fn same(a: Quote) -> i64 => read(a)
+fn apart(a: Quote, b: Quote) -> i64 => read(a, b) #! phase/payload.unguarded TIME-1
+
+fn exact_two<...Ts{2}>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[-1].bid) || valid(items[0].bid) {
+            return delta_value(items[0].bid) #! phase/payload.unguarded TIME-1
+        }
+    }
+}"#,
+    )]);
 }
 
 /// TIME-4 and GEN-7a: each alternative can admit the same concrete

@@ -1,0 +1,31 @@
+module audit.abstract_recursive
+
+# TYPE-3, TYPE-6
+abstract struct Chain { next: Chain? = null }
+abstract struct Mid: Chain { mid: Mid? = null }
+struct Ended: Chain { rest: Ended? = null }
+struct Sub: Mid { sub: Sub? = null }
+struct Holder {
+    head: Chain? = Ended()
+    own: Holder? = null
+}
+const fn ended(chain: Chain) -> bool => chain.next == null
+const fn via_let() -> bool {
+    let inner = Ended()
+    return !ended(Ended(next: inner))
+}
+const fn from_mid(m: Mid) -> bool => !ended(Ended(next: m))
+const fn from_chain_opt(c: Chain?) -> bool => !ended(Ended(next: c))
+const fn from_ended_opt(e: Ended?) -> bool => !ended(Ended(next: e))
+const fn from_mid_opt(m: Mid?) -> bool => !ended(Ended(next: m))
+test concrete_direct { assert ended(Ended()) && !ended(Ended(next: Ended())) && via_let() }
+test sub_abstract { assert from_mid(Sub()) && !ended(Sub(next: Sub())) }
+test optional_forwarding {
+    let chain_val: Chain = Ended()
+    let mid_val: Mid = Sub()
+    assert !from_chain_opt(null) && from_chain_opt(chain_val)
+    assert from_chain_opt(Ended(next: Ended()).next)
+    assert !from_ended_opt(null) && from_ended_opt(Ended())
+    assert !from_mid_opt(null) && from_mid_opt(mid_val)
+    assert Holder().head != null
+}

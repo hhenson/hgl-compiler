@@ -72,6 +72,9 @@ test sink_retention {
         eval unread_branch(price: [2, 0])
     }
     assert eval unread_capture(price: [2, 0]) == [2, 0]
+    assert raises("numeric.division_by_zero") {
+        eval checked(price: [2, 0])
+    }
 }
 
 /** The longest list so far: a `cache` is worked out again on a restart. */
@@ -198,4 +201,12 @@ fn approved_tick(price: i64, open: bool) -> i64 {
 
 test only_open_market_prices_publish {
     assert eval approved_tick([100, _, 102, _, 104], [_, true, _, false]) == [_, _, 102]
+}
+
+@suppress_warning("node.no_activation")
+fn retain<T>(input: T) { when modified([]) { } }
+
+fn checked(price: i64) -> i64 {
+    retain(checked_price(price))
+    return price
 }
