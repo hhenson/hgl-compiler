@@ -66,7 +66,7 @@ parser: done
 
 parser: partial
 
-- Left: contextual `dispatch` at a declaration (GEN-39, #3844).
+- `dispatch` starts a declaration only before a name, including after `export` and in a named test (GEN-39a).
 - `restart` names the single option of `capture` (ERR-8). Elsewhere it remains an identifier.
 - `Type` stays an identifier in value, callable, parameter and member names; TYPE-18 reserves it in type names.
 - Contextual names take their meaning by position; `error(...)` is a constructor. `str(value)`, `bytes(value)` and `any(value)` are no expressions: each is `syntax.expected_token`, once, and a note gives `convert<str>(value)` or `convert<bytes>(value)` for the first two (`grammar/expressions.rs`, tested in `tests/rules.rs`)

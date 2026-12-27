@@ -600,6 +600,7 @@ impl Reader<'_> {
                 matches!(
                     self.program.modules[*module].declarations[index].kind,
                     DeclarationKind::Function(_)
+                        | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
                 )
@@ -890,7 +891,7 @@ impl Reader<'_> {
             .find(|&index| {
                 matches!(
                     self.program.modules[*module].declarations[index].kind,
-                    DeclarationKind::Function(_)
+                    DeclarationKind::Function(_) | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
                         | DeclarationKind::Interface(_)
@@ -943,6 +944,7 @@ impl Reader<'_> {
             matches!(
                 kind(index),
                 DeclarationKind::Function(_)
+                    | DeclarationKind::Dispatch
                     | DeclarationKind::NativeFunction(_)
                     | DeclarationKind::Operator
                     | DeclarationKind::Interface(_)
