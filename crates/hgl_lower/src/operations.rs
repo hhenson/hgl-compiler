@@ -123,7 +123,7 @@ pub struct Operations {
 
 impl Operations {
     /// Finds the row of each native function that `program`'s core declares.
-    /// One with no row is left out, and a target reports a call of it.
+    /// One with no row is left out: the pinned core has none.
     pub fn of(program: &Program) -> Self {
         let mut operations = Self::default();
         let mut taken = vec![false; OPERATIONS.len()];

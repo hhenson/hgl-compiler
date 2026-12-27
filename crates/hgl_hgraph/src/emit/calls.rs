@@ -279,7 +279,14 @@ impl Emitter<'_> {
                     }
                 }
                 DeclarationKind::NativeFunction(Role::Value) => {
-                    let Some((name, first)) = self.provided(operation) else {
+                    // A function of core that the list has no row for is asked
+                    // for by its own name: the runtime given says.
+                    let provided = match operation {
+                        Some(_) => self.provided(operation),
+                        None => Some((names::native_function(&declared.name), Vec::new()))
+                            .filter(|(name, _)| (self.provides)(name)),
+                    };
+                    let Some((name, first)) = provided else {
                         return self.missing_reason(
                             at,
                             reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name, &""]),

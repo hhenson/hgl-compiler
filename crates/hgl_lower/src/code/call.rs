@@ -30,7 +30,7 @@ pub enum Open {
 
 impl<'a> Target<'a> {
     /// What `callee` calls. A native of core that the list has no row for is
-    /// a function with no body, which a target reports.
+    /// a function with no body: a target reports it, or has it by its name.
     pub fn of(operations: &Operations, callee: &'a Callee) -> Result<Self, Open> {
         if let Some((module, declaration)) = callee.declaration() {
             return Ok(operations

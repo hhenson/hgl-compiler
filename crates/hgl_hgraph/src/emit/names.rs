@@ -252,13 +252,19 @@ pub(crate) fn operation(operation: &Operation) -> (String, &'static [&'static st
         // TEN-8, TYPE-7: read the declared number from the generated
         // enum metadata. The provider deduces Rolling from the value.
         (Form::Function, "rolling_number", _) => ("convert_E".into(), &["::hgraph::Int"]),
-        (Form::Function, name, _) => (format!("fn_{name}"), &[]),
+        (Form::Function, name, _) => (native_function(name), &[]),
         (form, name, parameters) => {
             let types: Vec<_> = parameters.iter().map(|ty| mangled(ty)).collect();
             let wiring = if form == Form::Wired { "wire_" } else { "" };
             (format!("{wiring}{name}_{}", types.join("_")), &[])
         }
     }
+}
+
+/// The runtime library's name for the native function `name` of core, where
+/// it binds to no other operation (NATIVE-7).
+pub(super) fn native_function(name: &str) -> String {
+    format!("fn_{name}")
 }
 
 /// The provider's argument order uses ordinary inputs first, then
