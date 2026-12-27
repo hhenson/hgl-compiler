@@ -1,12 +1,12 @@
 //! GEN-39c/d: choose at the program boundary, after typing. Calls keep
 //! the public signature. The program carries the choices for later passes.
 
-use super::InstanceRequests;
 use super::fit::{is_or_inherits, known_same, parents_above};
 use super::instantiations::dispatch_arguments;
 use super::requirements::abstract_struct;
 use super::selection::{Specific, alternative_specificity};
 use super::tables::{BareReaders, BranchTables};
+use super::{CallPackInputs, InstanceRequests};
 use crate::declared::substitute_within;
 use crate::hir::{Body, Expr, ExprKind, Stmt};
 use crate::instance_set::{InstanceInputs, called_or_referenced, walk_nested_calls};
@@ -265,6 +265,7 @@ struct Call {
     body: bool,
     answers: Vec<crate::hir::Answer>,
     packs: Vec<crate::hir::TypePackArgument>,
+    entries: Vec<crate::hir::PackInput>,
 }
 
 impl Call {
@@ -275,6 +276,18 @@ impl Call {
             body: true,
             answers: Vec::new(),
             packs: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    /// CTRL-16, GEN-7j: even an empty shape tells the instance reader
+    /// to select deferred type tests. None leaves their arms unread.
+    fn inputs(&self, scope: Option<TestCandidateScope>) -> InstanceInputs<'_> {
+        InstanceInputs {
+            test_candidates: scope,
+            type_packs: &self.packs,
+            pack_inputs: Some(&self.entries),
+            ..InstanceInputs::default()
         }
     }
 
@@ -287,6 +300,12 @@ impl Call {
         };
         let mut call = Self::body(target);
         call.packs = callee.type_packs().to_vec();
+        if let ExprKind::Call { arguments, .. } = &expr.kind
+            && arguments.iter().any(|argument| argument.pack.is_some())
+            && let Some(sig) = signature(program, id)
+        {
+            call.entries = program.call_pack_inputs(callee, sig, arguments);
+        }
         if let crate::hir::Callee::Function { requirements, .. }
         | crate::hir::Callee::Candidate { requirements, .. } = callee
         {
@@ -472,15 +491,39 @@ impl<'a> Cover<'a> {
         };
         let table = &self.tables[index].table;
         let given = call.selector.as_ref();
+        let implementation = |target: &DispatchTarget| {
+            let mut next = Call::body(target.clone());
+            if target == &call.target {
+                next.packs.clone_from(&call.packs);
+                next.answers.clone_from(&call.answers);
+                next.entries.clone_from(&call.entries);
+            } else if !call.entries.is_empty()
+                && let Some(public) = signature(self.program, call.target.declaration)
+                && let Some(candidate) = signature(self.program, target.declaration)
+            {
+                // FN-18: option order can differ in the implementation.
+                for entry in &call.entries {
+                    if let Some(Some(slot)) =
+                        public.candidate_parameters(candidate).nth(entry.parameter)
+                    {
+                        next.entries.push(crate::hir::PackInput {
+                            parameter: slot,
+                            ..entry.clone()
+                        });
+                    }
+                }
+            }
+            next
+        };
         for (ty, target) in &table.choices {
             if given.is_none_or(|s| is_or_inherits(self.program, ty, s) == Some(true)) {
-                pending.push(Call::body(target.clone()));
+                pending.push(implementation(target));
             }
         }
         if let Some(block) = &table.default
             && given.is_none_or(|s| abstract_struct(self.program, s) != Some(false))
         {
-            pending.push(Call::body(block.clone()));
+            pending.push(implementation(block));
         }
         Some(index)
     }
@@ -519,16 +562,15 @@ impl<'a> Cover<'a> {
             return;
         };
         let instance;
-        let body = if call.target.generics.is_empty() && call.packs.is_empty() {
+        let body = if call.target.generics.is_empty()
+            && call.packs.is_empty()
+            && !super::has_forwarded_calls(body)
+        {
             body
         } else {
             // CTRL-16: use the checked instance, whose type tests have
             // already discarded branches that do not compose.
-            let inputs = InstanceInputs {
-                test_candidates: self.scope,
-                type_packs: &call.packs,
-                ..InstanceInputs::default()
-            };
+            let inputs = call.inputs(self.scope);
             // A dispatch edge has no ordinary call node to supply the
             // candidate's GEN-16 answers. Read them with its own bindings.
             let declared = &module.declarations[id.1];
@@ -560,19 +602,27 @@ impl<'a> Cover<'a> {
 
     fn walk(&mut self, roots: &[Call]) -> BTreeSet<usize> {
         let mut pending = roots.to_vec();
-        let mut visited = BTreeSet::new();
+        let mut visited = std::collections::HashSet::new();
         let mut counts = std::collections::BTreeMap::new();
         let mut reached = BTreeSet::new();
         while let Some(call) = pending.pop() {
             let id = call.target.declaration;
-            let Some(key) = crate::instance_set::bounded_instance_key(
+            if crate::instance_set::bounded_instance_key(
                 id,
                 &call.target.generics,
                 &call.packs,
                 &call.answers,
-            ) else {
+            )
+            .is_none()
+            {
                 continue;
-            };
+            }
+            let key = self.program.instance_key(
+                id,
+                &call.target.generics,
+                &call.answers,
+                call.inputs(self.scope),
+            );
             let selector = call
                 .selector
                 .as_ref()
@@ -676,14 +726,15 @@ fn check_view(
     }
 }
 
-pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
+/// GEN-39c/d: check every program and return its choices for publication.
+pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) -> Vec<DispatchTable> {
     if !program
         .modules
         .iter()
         .flat_map(|module| &module.declarations)
         .any(|decl| decl.kind == DeclarationKind::Dispatch)
     {
-        return;
+        return Vec::new();
     }
     let mut tables = Vec::new();
     for (m, module) in program.modules.iter().enumerate() {
@@ -701,5 +752,5 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
             }
         }
     }
-    program.dispatch_tables = tables;
+    tables
 }

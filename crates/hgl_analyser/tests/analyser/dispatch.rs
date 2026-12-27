@@ -556,7 +556,10 @@ fn crossing_generic_selectors_in_a_chosen_body() {
         "m.hgl",
         r#"module m
 abstract struct Item {}
-struct Entry<X, Y> : Item { first: X, second: Y }
+struct Entry<X, Y> : Item {
+    first: X
+    second: Y
+}
 dispatch inner(x: atomic<Item>) -> str => "other"
 impl fn inner<X>(x: atomic<Entry<X, str>>) -> str => "text"
 impl fn inner<Y>(x: atomic<Entry<i64, Y>>) -> str => "number"

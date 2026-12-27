@@ -221,7 +221,7 @@ fn analyse_store(
     let store_key_uses = values::check(&mut program, diagnostics, reports);
     key_types::check_instantiations(&program, values::branches_left_out, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
-    values::dispatch::check(&mut program, diagnostics);
+    program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
