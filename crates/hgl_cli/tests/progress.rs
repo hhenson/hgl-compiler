@@ -316,12 +316,66 @@ fn an_error_follows_the_line_of_the_phase_it_ended() {
     let output = hgl_with(&["run", &file], &[(PROGRESS, "plain")]);
     assert_eq!(output.status.code(), Some(2));
     let stderr = text(&output.stderr);
-    let lines: Vec<&str> = stderr.lines().collect();
-    let [reading, checking, error, done] = lines.as_slice() else {
-        panic!("{stderr}");
+    assert!(no_application_error_is_ordered(&stderr), "{stderr}");
+}
+
+fn no_application_error_is_ordered(stderr: &str) -> bool {
+    let lines: Vec<String> = stderr.lines().map(timeless).collect();
+    let after_updates = |lines: &[String], prefix: &str| {
+        lines
+            .iter()
+            .take_while(|line| {
+                line.strip_prefix(prefix).is_some_and(|body| {
+                    if prefix == "hgl: checking... " {
+                        body == "(T)"
+                    } else {
+                        body == "(T)" || body.ends_with(" (T)")
+                    }
+                })
+            })
+            .count()
     };
-    assert!(reading.starts_with("hgl: reading: 1 file"), "{stderr}");
-    assert!(checking.starts_with("hgl: checking ("), "{stderr}");
-    assert_eq!(*error, "hgl: the program has no application to run");
-    assert!(done.starts_with("hgl: done: "), "{stderr}");
+    let lines = &lines[after_updates(&lines, "hgl: reading... ")..];
+    let [reading, rest @ ..] = lines else {
+        return false;
+    };
+    let rest = &rest[after_updates(rest, "hgl: checking... ")..];
+    let [checking, error, done] = rest else {
+        return false;
+    };
+    reading.starts_with("hgl: reading: 1 file")
+        && reading.ends_with("(T)")
+        && checking == "hgl: checking (T)"
+        && error == "hgl: the program has no application to run"
+        && done.starts_with("hgl: done: ")
+}
+
+#[test]
+fn the_no_application_assertion_allows_only_updates_inside_their_phase() {
+    let reading = "hgl: reading: 1 file, 1 module (0.01s)";
+    let checking = "hgl: checking (21.00s)";
+    let update = "hgl: checking... (10.00s)";
+    let second = "hgl: checking... (20.00s)";
+    let error = "hgl: the program has no application to run";
+    let done = "hgl: done: 1 file; 21.01s in all";
+    for lines in [
+        &[reading, checking, error, done][..],
+        &[reading, update, checking, error, done],
+        &[reading, update, second, checking, error, done],
+    ] {
+        assert!(no_application_error_is_ordered(&lines.join("\n")));
+    }
+    for lines in [
+        &[reading, update, error, checking, done][..],
+        &[reading, update, error, done],
+        &[
+            reading,
+            checking,
+            "hgl: unexpected... diagnostic",
+            error,
+            done,
+        ],
+    ] {
+        assert!(!no_application_error_is_ordered(&lines.join("\n")));
+    }
 }
