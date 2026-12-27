@@ -624,6 +624,29 @@ struct Outer<N> requires type(N) == i64 { inner: Only<N> }
     );
 }
 
+/// GEN-10, GEN-13a, EXPR-5: a forwarded value fits the slot after its
+/// pack expands, whether the call writes the pack or infers it.
+#[test]
+fn a_forwarded_value_parameter_fits_a_slot_that_spreads_a_pack() {
+    assert_eq!(
+        findings(
+            "\
+struct Many<...Ts> { items: tuple<...Ts> }
+const fn take<const M: tuple<...Ts>, ...Ts>(xs: tuple<...Ts>) -> bool => true
+const fn many<const M: Many<...Ts>, ...Ts>(xs: tuple<...Ts>) -> bool => true
+const fn a<const N: tuple<i64, str>>() -> bool => take<N, i64, str>((1, \"a\"))
+const fn b<const N: tuple<i64, str>>() -> bool => take<N>((1, \"a\"))
+const fn c<const N: Many<i64, str>>() -> bool => many<N, i64, str>((1, \"a\"))
+const fn d<const N: Many<i64, str>>() -> bool => many<N>((1, \"a\"))
+const fn empty<const N: tuple<>>() -> bool => take<N>(())
+const fn wrong_tuple<const N: tuple<str, i64>>() -> bool => take<N, i64, str>((1, \"a\"))
+const fn wrong_struct<const N: Many<str, i64>>() -> bool => many<N>((1, \"a\"))
+"
+        ),
+        ["9:66 type/type.mismatch", "10:66 type/type.mismatch"]
+    );
+}
+
 /// EXPR-5, GEN-13a, GEN-10: a slot of a struct's type is held the same
 /// way in a field, a parameter, a result, a local, a construction and a
 /// written generic argument (#1699).

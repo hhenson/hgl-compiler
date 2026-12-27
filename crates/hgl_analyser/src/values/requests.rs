@@ -153,7 +153,7 @@ pub(super) enum OutputInputs<'a> {
 
 /// An operator's `result` with the arguments of `map` in place, and each
 /// of `packs` expanded where a tuple or a struct names it (GEN-10d).
-fn with_written_packs(
+pub(super) fn with_written_packs(
     result: &Type,
     map: &[(Location, &Argument)],
     packs: &[(Location, Vec<Type>)],

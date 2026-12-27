@@ -75,6 +75,39 @@ pub(super) fn generic_value_place(
     placed(substitute_within(pattern, &map), own)
 }
 
+/// GEN-10, GEN-13: expand the call's packs before substituting fixed
+/// arguments. An undecided pack cannot supply a value parameter's type.
+pub(super) fn packed_value_pattern(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    packs: &[hir::TypePackArgument],
+) -> Type {
+    let mut sequences = Vec::new();
+    for (index, generic) in generics.iter().enumerate() {
+        let at = generic.at;
+        if !matches!(generic.kind, GenericKind::Pack { .. })
+            || !(mentions(pattern, &[at])
+                || pattern.any_part(
+                    &|part| matches!(part, Type::Expansion { pack, .. } if *pack == at),
+                    &|_| false,
+                ))
+        {
+            continue;
+        }
+        let Some(pack) = packs.iter().find(|pack| {
+            pack.parameter == index && !pack.infer_from_arguments && pack.forwarded_from.is_none()
+        }) else {
+            return Type::Unknown;
+        };
+        sequences.push((at, pack.types.clone()));
+    }
+    if sequences.is_empty() {
+        pattern.clone()
+    } else {
+        super::requests::with_written_packs(pattern, &[], &sequences)
+    }
+}
+
 impl<'a> Typer<'a> {
     /// FN-17 and GEN-2: the type of the function given can complete its
     /// receiving template, including a result the template leaves open.
@@ -614,6 +647,7 @@ impl<'a> Typer<'a> {
         declaration: &Declaration,
         generics: &[GenericParameter],
         (named, defaulted): (&[(usize, SourceUse)], &[usize]),
+        packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) {
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
@@ -632,7 +666,8 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let place = format!("the generic value parameter `{}`", generics[*index].name);
-            let expected = generic_value_place(pattern, &own, found);
+            let expanded = packed_value_pattern(pattern, generics, packs);
+            let expected = generic_value_place(&expanded, &own, found);
             if self
                 .env
                 .program
@@ -658,8 +693,8 @@ impl<'a> Typer<'a> {
                 // Its type names a parameter nothing has said anything
                 // of: what it is given says.
                 let value = self.read_source(node, Some(&Type::Unknown));
-                infer(pattern, &value.ty, generics, found);
-                let expected = generic_value_place(pattern, &own, found);
+                infer(&expanded, &value.ty, generics, found);
+                let expected = generic_value_place(&expanded, &own, found);
                 self.fit(value, &expected, &place);
                 expected
             };
