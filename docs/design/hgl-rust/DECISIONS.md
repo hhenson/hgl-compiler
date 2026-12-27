@@ -4,16 +4,23 @@
 These comparisons inform the design (#3758). They change no engine behaviour.
 
 Run `cargo bench -p hgl_engine --bench decisions` from the repository root for D1–D3.
-Each row gives current and [recorded](../../../runtime/rust/benches/decisions/macos.txt) nanoseconds
-per publication, copy first. `REVISIT` names the decision and case when the chosen path takes over
+Each row gives current, macOS and loaded Linux times in ns per publication, copy first in each pair.
+`REVISIT` names the decision and case when the current run's chosen path takes over
 1.2 times the alternative. The 20% margin is a review aid. Repeat a flagged case before acting.
 No time gates a build.
 
-**27 December 2026**, macOS, Apple M5 Ultra (36 cores), Rust 1.100.0, [bench](../../../runtime/rust/benches/decisions.rs)
-at `20d27aeea539`. Median of seven after warm-up, alternating order. `idle` means no added work
-(73–78% CPU idle just before the run on a shared machine). `busy` adds 18 CPU workers, half the available
-parallelism rounded up. The earlier results below cite the commits that recorded the studies.
-Their prototypes have no revision in this repository.
+**27 December 2026.** The [bench](../../../runtime/rust/benches/decisions.rs) used Rust 1.100.0
+and the median of seven runs after warm-up, alternating order. `idle` means no added work.
+`busy` adds CPU workers to the existing load.
+
+| Recorded run | Machine | Starting conditions | Added workers |
+|---|---|---|---|
+| [macOS](../../../runtime/rust/benches/decisions/macos.txt) `20d27aeea539` | Apple M5 Ultra, 36 cores | 73–78% CPU idle | 18 |
+| [Linux, loaded](../../../runtime/rust/benches/decisions/linux-loaded.txt) `e438fdad1878` | AMD Threadripper 9980X, 64 cores, 128 threads | Load average 163 | 64 |
+
+Both Linux passes ran under load (#3758, comment 199413). The 1 MiB results were noisy.
+Keep this run when adding a quiet Linux repeat. The 25 December citations identify the study
+commits. Their prototypes have no revision in this repository.
 
 ## D1. Keep a value past the cycle on one thread
 
@@ -23,11 +30,13 @@ allocate a new block. `Rc` is only a local comparison. Shared text still needs a
 ([DESIGN §19](DESIGN.md), ruling 170601).
 
 **Revisit copying when it costs over 1.2 times sharing, including the next write** (#3759).
-With one holder, full replacement crossed that line at 4 KiB and stayed over it at 1 MiB
-under both loads. A partial write never did. At 4 KiB idle, copy vs share took 73.69 vs 54.10 ns
-for replacement and 38.11 vs 57.24 ns for a one-byte edit. With four or ten holders, even partial
-writes crossed at 4 KiB. For ten holders a full replacement stayed over the line from 256 B.
-Smaller sizes varied. All three writes crossed at 32 B and none at 64 B.
+Both machines crossed that line at 4 KiB for four or ten holders, even with a one-byte edit.
+For ten holders a full replacement stayed over the line from 256 B on both machines.
+For one holder at 4 KiB both favoured copying a one-byte edit. Full replacement reversed the
+result only on the Mac. Without added workers, copy vs share took 73.69 vs 54.10 ns on macOS and
+51.48 vs 74.95 ns on Linux. At 1 MiB the Mac still flagged full replacement for one holder
+while Linux was within 3%. Repeat quietly to locate the single-holder crossover and check
+whether four holders still benefit from sharing partial writes at 1 MiB as they did on the Mac.
 
 On 25 December 2026, [memory-types §§3,5,9](memory-types.md) (`7d8c8070f`, 128 cores, load 137–175)
 measured 10–11 ns per tick for inline text up to 22 B and 3.8–4.1 ns for longer, already shared text
@@ -40,10 +49,13 @@ threads. Its readers update the same atomic count, but the next snapshot needs j
 however many threads kept the last one.
 
 **Revisit copying when it costs over 1.2 times sharing across threads** (#3759).
-Only full replacements at 1 MiB crossed that line in the recorded run, for all reader counts
-under both loads. For one reader, copy vs share took 39.47 vs 20.91 µs idle and 48.44 vs 25.87 µs
-busy. With a one-byte change, idle times were 18.59 vs 35.82 µs. A repeat also flagged one busy
-half-write case. Check on the deployment machine.
+Both machines flagged a full 1 MiB replacement for one reader in both passes. Without added
+workers, copy vs share took 39.47 vs 20.91 µs on macOS and 296.50 vs 77.64 µs on Linux.
+The Mac flagged full replacement at that size for all reader counts and nothing else. With four
+Linux readers the full write favoured copying before adding workers and sharing afterwards.
+With ten readers and added workers Linux also flagged full 16 B and 64 B writes. Repeat
+quietly to check whether those small cases recur and whether sharing wins full 1 MiB writes
+for four and ten readers.
 
 ### How to read D1 and D2
 
@@ -66,9 +78,11 @@ every supported `T: Copy`. The bench isolates the proposed cutoff after selectio
 the first eight bytes, directly or via the selected candidate number.
 
 **Revisit the limit if the chosen path costs over 1.2 times the alternative** (#3760).
-With one reader at 16 B the field lost, 0.84 vs 0.50 ns idle and 0.91 vs 0.63 ns busy.
-With ten at 16 B it won narrowly, 3.69 vs 4.22 ns idle. Check the single-reader case in a graph
-before changing the cutoff.
+Both machines favoured the link at 16 B with one reader and the field with ten. Only the Mac
+flagged the single reader. Without added workers the field vs link took 0.84 vs 0.50 ns on macOS
+and 1.01 vs 0.97 ns on Linux. With ten readers and added workers Linux alone flagged the link
+at 32 B (5.78 vs 7.11 ns). Repeat quietly to test both sides of the cutoff and recheck the
+576.96 ns Linux link outlier at 16 B with ten readers. Confirm the result in a graph.
 
 On 25 December 2026, [engine-core §5](engine-core.md) and [references §6](references.md)
 (`7d8c8070f`, 128 cores, load 226–246) measured the whole resolver. At 1,000 readers it took

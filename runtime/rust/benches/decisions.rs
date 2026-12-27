@@ -192,11 +192,17 @@ fn compare(key: &str, prefer_copy: bool, measure: impl Fn(bool) -> f64) {
         ""
     };
     let prefix = format!("{key} ");
-    let recorded = include_str!("decisions/macos.txt")
-        .lines()
-        .find_map(|line| line.strip_prefix(&prefix))
-        .expect("missing macOS measurement for this case");
-    println!("{key} {copy:.2} {other:.2}    {recorded}{flag}");
+    let [mac, linux] = [
+        include_str!("decisions/macos.txt"),
+        include_str!("decisions/linux-loaded.txt"),
+    ]
+    .map(|table| {
+        table
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing recorded measurement for {key}"))
+    });
+    println!("{key} {copy:.2} {other:.2}    {mac}    {linux}{flag}");
 }
 
 fn matrix(load: &str) {
@@ -228,7 +234,9 @@ fn main() {
         return;
     }
     println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
-    println!("id load bytes readers changed copy other    macOS copy other");
+    println!(
+        "id load bytes readers changed copy other    macOS copy other    Linux (loaded) copy other"
+    );
     matrix("idle");
 
     let jobs = thread::available_parallelism().unwrap().get().div_ceil(2);
