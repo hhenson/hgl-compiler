@@ -6,7 +6,8 @@
 # with the packed SDK, and `hgl-tests` chooses the test programs (both in recipe.toml).
 #
 # `needs` are v2's but for these: a test step cannot need a build step or a source, the SDK
-# is an artifact, and python3 runs `hgl-tests`. `cxx_cache` needs a source, so it is gone.
+# is an artifact, and the pack ships the Rust `hgl-tests` executable. `cxx_cache` needs a
+# source, so it is gone.
 repo = "hgl-compiler"
 unit = "repository"
 env = { CARGO_TERM_COLOR = "never", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }

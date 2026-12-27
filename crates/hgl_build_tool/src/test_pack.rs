@@ -313,28 +313,42 @@ fn test(tree: &Path, program: &Program, passes: Option<&mut list_checks::Passes>
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
     command.current_dir(tree.join(&program.crate_dir));
-    let header = if program.kind == "doc" {
+    if program.kind == "doc" {
         command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
-        format!("   {}", program.label)
+        println!("   {}", program.label);
     } else {
-        format!("     Running {} ({})", program.label, path.display())
+        println!("     Running {} ({})", program.label, path.display());
+    }
+    let credit = if program.kind == "doc" {
+        None
+    } else {
+        passes.zip(program.path.file_name().and_then(|name| name.to_str()))
     };
     // Buffer at most one harness when collecting passes. A failed harness
     // cannot strand a reader by leaving a descendant's stdout open.
-    let log = if passes.is_some() {
-        let mut log = tempfile::tempfile()?;
-        writeln!(log, "{header}")?;
+    let log = if credit.is_some() {
+        let log = tempfile::tempfile()?;
         command.stdout(log.try_clone()?);
         Some(log)
     } else {
-        println!("{header}");
         None
     };
 
-    let status = children::wait(children::spawn(&mut command)?);
-    if let Some((mut log, passes)) = log.zip(passes) {
+    let child = match children::spawn(&mut command) {
+        Ok(child) => child,
+        Err(error) if children::stopped() => return Err(error.into()),
+        Err(error) => {
+            eprintln!("error: could not start {}: {error}", path.display());
+            return Ok(false);
+        }
+    };
+    let status = children::wait(child);
+    if let Some((mut log, (passes, harness))) = log.zip(credit) {
         log.rewind()?;
-        passes.extend(list_checks::collect_passes(BufReader::new(log))?);
+        passes.insert(
+            harness.into(),
+            list_checks::collect_passes(BufReader::new(log))?,
+        );
     }
     let success = status?.success();
     if !success {

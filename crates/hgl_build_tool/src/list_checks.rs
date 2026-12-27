@@ -409,50 +409,33 @@ pub(crate) fn finish_workspace(root: &Path, success: bool, mut passes: Passes) -
     Ok(success && lists)
 }
 
-/// Replay a Cargo transcript and record each passing name under its harness.
+/// Replay one harness's output and collect its exact passing names.
 #[cfg(any(unix, test))]
-pub(crate) fn collect_passes(output: impl BufRead) -> Result<Passes> {
-    let mut passes = Passes::new();
-    let mut program = None;
+pub(crate) fn collect_passes(output: impl BufRead) -> Result<BTreeSet<String>> {
+    let mut passes = BTreeSet::new();
     for line in output.split(b'\n') {
         let line = line?;
         let line = String::from_utf8_lossy(&line);
         println!("{line}");
-        let header = line.trim_start();
-        if header.starts_with("Running ") || header.starts_with("Doc-tests ") {
-            program = header
-                .strip_prefix("Running ")
-                .and_then(|s| s.strip_suffix(')'))
-                .and_then(|s| s.rsplit_once(" ("))
-                .and_then(|(_, path)| Path::new(path).file_name())
-                .and_then(|name| name.to_str())
-                .map(str::to_owned);
-        } else if let (Some(program), Some(name)) = (&program, passed_name(&line)) {
-            passes
-                .entry(program.clone())
-                .or_default()
-                .insert(name.into());
+        if let Some(name) = passed_name(&line) {
+            passes.insert(name.into());
         }
     }
     Ok(passes)
 }
 
 #[test]
-fn workspace_passes_belong_only_to_their_harness() {
-    let log = b"     Running tests/a.rs (target/debug/tests/one-test-a)
-test shared ... ok
+fn harness_output_collects_only_passing_names() {
+    let log = b"test shared ... ok
 test slow ... ignored, nightly
-     Running tests/b.rs (target/debug/tests/two-test-b)
-test shared ... FAILED
+     Running nested (target/debug/tests/two-test-b)
+test broken ... FAILED
 test shared_more ... ok
-   Doc-tests two
-test slow ... ok
 ";
     let passes = collect_passes(&log[..]).unwrap();
-    assert_eq!(passes["one-test-a"], BTreeSet::from(["shared".to_owned()]));
     assert_eq!(
-        passes["two-test-b"],
-        BTreeSet::from(["shared_more".to_owned()])
+        passes,
+        BTreeSet::from(["shared".to_owned(), "shared_more".to_owned()])
     );
 }
 
