@@ -2613,6 +2613,23 @@ test t { assert relay((10,), a: 20) == 1 }
     }
 }
 
+/// FN-19, GEN-17c: excluding the keys that other slots could consume
+/// proves whole forwarding even if the caller leaves a name unspecified.
+#[test]
+fn a_whole_named_spread_uses_absent_key_facts() {
+    accepts(
+        r#"module m
+const fn need<...Ts>(rest: tuple<...Ts>, extra: i64 = 0, named: ...{Ts}) -> i64
+    requires "a" in arg_keys(Ts) => 1
+const fn relay<...Us{2}>(rest: tuple<...Us>, named: ...{Us}) -> i64
+    requires "a" in arg_keys(Us) && !("extra" in arg_keys(Us))
+        && !(0 in arg_keys(Us)) && !(1 in arg_keys(Us))
+=> need(rest, ...named)
+test t { assert relay((10, 20), a: 30, b: 40) == 1 }
+"#,
+    );
+}
+
 /// GEN-10, GEN-17c, GEN-32: positional arguments can give a named
 /// pack its complete key list before the tuple splice is expanded.
 #[test]

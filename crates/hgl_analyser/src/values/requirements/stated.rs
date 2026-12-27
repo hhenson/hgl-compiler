@@ -45,6 +45,64 @@ struct Given<'g> {
     names: Vec<(Location, Argument)>,
 }
 
+/// GEN-7c, GEN-39b.7: match the Boolean structure and relations of two
+/// requirements. The caller supplies the scope of calls and operands.
+pub(in crate::values) fn matching_condition(
+    left: &SourceUse,
+    right: &SourceUse,
+    leaf: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    let (left, right) = (&left.condition_term(), &right.condition_term());
+    if left.quantifier().is_some() || right.quantifier().is_some() {
+        return left.quantifier() == right.quantifier() && leaf(left, right);
+    }
+    if left.predicate() != right.predicate() {
+        return false;
+    }
+    let sides = |side| {
+        left.operand(side)
+            .zip(right.operand(side))
+            .is_some_and(|(a, b)| matching_condition(&a, &b, leaf, term))
+    };
+    match left.predicate() {
+        Some(Predicate::Not) => sides(Operand::Sole),
+        Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
+        None | Some(Predicate::Call) => leaf(left, right),
+        Some(relation) => {
+            let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair())
+            else {
+                return false;
+            };
+            let same = |left: &SourceUse, right: &SourceUse| matching_term(left, right, term);
+            same(&a, &c) && same(&b, &d)
+                || matches!(relation, Predicate::Equal | Predicate::NotEqual)
+                    && same(&a, &d)
+                    && same(&b, &c)
+        }
+    }
+}
+
+/// Sets match member by member. Categories do not depend on bindings.
+fn matching_term(
+    callee: &SourceUse,
+    own: &SourceUse,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    if callee.constraint_set() && own.constraint_set() {
+        let (members, own): (Vec<_>, Vec<_>) = (callee.parts().collect(), own.parts().collect());
+        return members.len() == own.len()
+            && members
+                .iter()
+                .zip(&own)
+                .all(|(member, own)| matching_term(member, own, term));
+    }
+    if callee.category_operand() && own.category_operand() {
+        return super::Categories::written(callee) == super::Categories::written(own);
+    }
+    term(callee, own)
+}
+
 impl Given<'_> {
     fn map(&self) -> Vec<(Location, &Argument)> {
         let names = self.names.iter().map(|(at, name)| (*at, name));
@@ -263,44 +321,21 @@ impl Typer<'_> {
     /// body's, by what the names, types and constants in them stand for.
     /// A named operator requirement is answered by the body's own (GEN-16).
     fn same_condition(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
-        let (callee, own) = (&callee.condition_term(), &own.condition_term());
-        if callee.quantifier().is_some() || own.quantifier().is_some() {
-            return callee.quantifier() == own.quantifier()
-                && (self.same_field_test(callee, own, given))
+        let same_leaf = |callee: &SourceUse, own: &SourceUse| {
+            if callee.quantifier().is_some() {
+                return self
+                    .same_field_test(callee, own, given)
                     .or_else(|| self.same_pack_test(callee, own, given))
                     .unwrap_or(false);
-        }
-        if callee.predicate() != own.predicate() {
-            return false;
-        }
-        let sides = |slot| {
-            callee
-                .operand(slot)
-                .zip(own.operand(slot))
-                .is_some_and(|(callee, own)| self.same_condition(&callee, &own, given))
-        };
-        match callee.predicate() {
-            Some(Predicate::Not) => sides(Operand::Sole),
-            Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
+            }
             // The pass of a quantifier over a pack has no answer to record:
             // an instance answers it for the types it has (GEN-7e).
-            Some(Predicate::Call) => {
-                !given.names.is_empty() && self.same_requirement(callee, own, given)
+            if callee.predicate() == Some(Predicate::Call) {
+                return !given.names.is_empty() && self.same_requirement(callee, own, given);
             }
-            Some(relation) => {
-                let (Some((left, right)), Some((own_left, own_right))) =
-                    (callee.predicate_pair(), own.predicate_pair())
-                else {
-                    return false;
-                };
-                let same = |callee: &SourceUse, own: &SourceUse| self.same_term(callee, own, given);
-                same(&left, &own_left) && same(&right, &own_right)
-                    || matches!(relation, Predicate::Equal | Predicate::NotEqual)
-                        && same(&left, &own_right)
-                        && same(&right, &own_left)
-            }
-            None => self.same_value(callee, own, given).unwrap_or(false),
-        }
+            self.same_value(callee, own, given).unwrap_or(false)
+        };
+        matching_condition(callee, own, &same_leaf, &|a, b| self.same_term(a, b, given))
     }
 
     /// GEN-10: two quantifiers over the fields of one type whose bodies are
@@ -425,21 +460,8 @@ impl Typer<'_> {
         })
     }
 
-    /// Whether two operands of a relation are one: sets member by member as
-    /// written, categories, types and constants.
+    /// Compare the types and constants in the two scopes of a relation.
     fn same_term(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
-        if callee.constraint_set() && own.constraint_set() {
-            let (members, own): (Vec<_>, Vec<_>) =
-                (callee.parts().collect(), own.parts().collect());
-            return members.len() == own.len()
-                && members
-                    .iter()
-                    .zip(&own)
-                    .all(|(member, own)| self.same_term(member, own, given));
-        }
-        if callee.category_operand() && own.category_operand() {
-            return super::Categories::written(callee) == super::Categories::written(own);
-        }
         // GEN-13: `type(N)` of one value is one type.
         if let (Some(callee), Some(own)) = (callee.queried_name(), own.queried_name()) {
             return self.same_value(&callee, &own, given).unwrap_or(false);

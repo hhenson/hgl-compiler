@@ -36,7 +36,8 @@ hgl-rust: partial
 
 - Emits a piece and wiring function from the lowered node interface for
   scalar nodes, including generic instances and nodes with no result.
-- Left: other interfaces, hooks, storage and operations in handlers.
+- Written handlers emit supported scalar native operations and Boolean equality.
+- Left: other interfaces, hooks, storage and general HGL value calls in handlers.
 
 ## FN-3
 

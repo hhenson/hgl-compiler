@@ -1282,9 +1282,8 @@ pub enum ExprKind {
         /// the delta of.
         member: usize,
     },
-    /// A member read awaiting a selected instance: the base type of a
-    /// graph's, or the name of one in a hook that a generic value
-    /// parameter gives (GEN-8c).
+    /// A member read awaiting the base type (GEN-7) or a name supplied
+    /// by a generic value parameter (GEN-8c).
     DeferredMember {
         /// What the member is read from.
         base: Box<Expr>,
@@ -3215,11 +3214,13 @@ impl Expr {
         conjuncts
     }
 
-    /// The root of a place, such as `book` in `book.orders[0]`.
+    /// The root of a place, such as `book` in `book.orders[0]`, even when
+    /// a field's position awaits its instance (GEN-7, FN-15).
     /// A struct proof preserves the binding's place (EXPR-34, FN-15).
     pub fn place_root(&self) -> &Expr {
         let mut root = self;
         while let ExprKind::Field { base, .. }
+        | ExprKind::DeferredMember { base, .. }
         | ExprKind::Index { base, .. }
         | ExprKind::ProvedStruct(base) = &root.kind
         {

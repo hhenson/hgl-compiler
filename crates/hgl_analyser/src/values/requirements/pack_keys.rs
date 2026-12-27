@@ -14,6 +14,7 @@ use crate::values::dependent_packs::reads_names;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
+use crate::values::shared_packs::reflected_widths;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
 
@@ -38,16 +39,6 @@ fn pack_key(value: &ConstantValue) -> Option<PackKey> {
         ConstantValue::Int(position) => usize::try_from(*position).ok().map(PackKey::Position),
         _ => None,
     }
-}
-
-/// The bounds that a parameter's function type gives `pack`, which it reads
-/// as its named pack, `const fn(...{Us}{1:*})` (GEN-10, GEN-17).
-fn reflected_bounds(ty: &Type, pack: Location) -> Option<(u64, Option<u64>)> {
-    let Type::Function(function) = ty else {
-        return None;
-    };
-    let named = function.named_pack.as_ref()?;
-    (named.at == pack).then_some(named.bounds)
 }
 
 /// GEN-17a: whether a call of `signature` may give the type pack at `pack`
@@ -148,18 +139,32 @@ impl Typer<'_> {
             .filter(|key| matches!(key, PackKey::Name(_)))
             .count() as u64;
         let all_named = source.most.is_some_and(|most| known_names >= most);
+        // GEN-17a: the position of an unnamed entry is below the width.
+        // Count distinct exclusions instead of walking a potentially large bound.
+        let no_positions = all_named
+            || source.most.is_some_and(|most| {
+                let excluded: std::collections::HashSet<_> = source
+                    .keys
+                    .iter()
+                    .filter_map(|(key, has)| match key {
+                        PackKey::Position(at) if !has && (*at as u64) < most => Some(*at),
+                        _ => None,
+                    })
+                    .collect();
+                excluded.len() as u64 == most
+            });
         slots
             .iter()
             .enumerate()
             .all(|(index, slot)| match slot.pack {
                 Some(Pack::Named) => index == receiver,
-                Some(Pack::Positional) => all_named,
+                Some(Pack::Positional) => no_positions,
                 None if assigned.iter().any(|entry| entry.slot == Some(index)) => true,
                 None => {
                     let has_name = source.keys.iter().find_map(|(key, has)| {
                         matches!(key, PackKey::Name(name) if name == slot.name).then_some(*has)
                     });
-                    (all_named || slot.configuration) && !has_name.unwrap_or(!all_named)
+                    (no_positions || slot.configuration) && !has_name.unwrap_or(!all_named)
                 }
             })
     }
@@ -277,18 +282,14 @@ impl Typer<'_> {
     pub(super) fn stated_pack(&self, pack: Location) -> StatedPack {
         let program = self.env.program;
         let signature = self.env.signature;
-        let (fewest, most) = pack_lengths(program, pack).unwrap_or((0, None));
+        let declared = pack_lengths(program, pack).unwrap_or((0, None));
+        let (fewest, most) = reflected_widths(signature, pack, declared);
         let mut stated = StatedPack {
             fewest,
             most,
             named: takes_names(signature, pack),
             keys: Vec::new(),
         };
-        let parameters = signature.parameters.iter();
-        for (low, high) in parameters.filter_map(|given| reflected_bounds(&given.ty, pack)) {
-            stated.fewest = stated.fewest.max(low);
-            stated.most = stated.most.into_iter().chain(high).min();
-        }
         let Some(own) = self.env.declaration.written_condition(program) else {
             return stated;
         };
