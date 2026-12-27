@@ -14,9 +14,14 @@ test a_struct {
 
 const GREETING: bytes = convert<bytes>("hello")
 
+fn single_block(const data: bytes) -> bool {
+    yield 1us: data.is_contiguous
+}
+
 test a_bytes_in_one_block {
     let data = GREETING
     assert data.is_contiguous
+    assert eval single_block(GREETING + GREETING) == [1us: true]
 }
 
 struct Packed { is_contiguous: bool }

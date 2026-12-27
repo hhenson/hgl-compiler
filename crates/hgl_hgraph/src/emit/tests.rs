@@ -197,8 +197,13 @@ impl Emitter<'_> {
                 // arguments written, as its HGL type, so that a later part
                 // does not change it through a proxy
                 // (`graphs::temporal_call`).
-                Given::Held { value, ty, .. } => {
-                    let written = match value {
+                Given::Held {
+                    value,
+                    ty,
+                    constant,
+                    ..
+                } => {
+                    let mut written = match value {
                         Operand::Default { value, .. } => {
                             let Some(written) = self.write_default(&DefaultValue::Declared(value))
                             else {
@@ -214,6 +219,12 @@ impl Emitter<'_> {
                             written
                         }
                     };
+                    if *constant {
+                        let Some(argument) = self.constant_operand(value, written) else {
+                            return "0".to_string();
+                        };
+                        written = argument;
+                    }
                     let name = names::temporary("argument", self.temporary());
                     let Some(ty) = self.written_type(ty, held_at(value, plan.at)) else {
                         return "0".to_string();
