@@ -32,6 +32,7 @@ use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
+use super::slice_constants::Part;
 use super::slots::{Takes, null_is_omission};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
@@ -111,6 +112,13 @@ struct OperatorCall<'c, 'a> {
     replay: Option<ReplayedCall<'c>>,
 }
 
+/// Expansion settings and the constant step found while binding arguments.
+struct OperatorSpread<'a> {
+    before_spread: bool,
+    supposed: Option<&'a [(SourceUse, Expr)]>,
+    zero_step: &'a mut Option<Location>,
+}
+
 /// What a named call asks of an operator before its arguments are read.
 struct PublicRequest<'c, 'a> {
     /// The call, its place as the public signature takes it.
@@ -129,6 +137,8 @@ struct PublicRequest<'c, 'a> {
     pack: Option<hir::TypePackArgument>,
     /// The arguments as written, each with the reading it already has.
     operands: Vec<(Key, SourceUse, Option<Expr>)>,
+    /// A computed spread supplies a constant zero to the public step slot.
+    zero_step: Option<Location>,
     /// True where a named argument gives a generic parameter (GEN-8).
     named_generics: bool,
     /// The generic arguments the call writes.
@@ -332,6 +342,11 @@ impl<'a> Typer<'a> {
         if faulty || unknown {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
+        if list.spreads().next().is_some()
+            && self.reject_expanded_slice_step(operator, public, &given, request.zero_step)
+        {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
         if !self.written_operator_inputs_fit(public, &request.explicit, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
@@ -369,6 +384,35 @@ impl<'a> Typer<'a> {
             return (ExprKind::ParentList(Box::new(value)), ty);
         }
         self.resolve_operator_call(request, given, dictionary_fallback)
+    }
+
+    /// EXPR-35 and FN-19: once a spread is expanded, check the operand
+    /// bound to step. The written-slice reader handles calls without spreads.
+    fn reject_expanded_slice_step(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        given: &[Given],
+        zero_step: Option<Location>,
+    ) -> bool {
+        if !self.slices_a_row(operator, public, given) {
+            return false;
+        }
+        if let Some(at) = zero_step {
+            return matches!(self.stepped(0, at), Part::Rejected);
+        }
+        let Some(step) = public
+            .parameters
+            .iter()
+            .position(|parameter| parameter.name == "step")
+        else {
+            return false;
+        };
+        given
+            .iter()
+            .find(|argument| argument.key.public_parameter(public) == Some(step))
+            .and_then(|argument| argument.node.as_ref())
+            .is_some_and(|source| matches!(self.constant_step(source.view()), Part::Rejected))
     }
 
     /// The public request of a named call: the generic arguments it
@@ -435,6 +479,7 @@ impl<'a> Typer<'a> {
                         .is_empty()
                 });
         let lambda_kinds = lambda_kinds(public, &candidates);
+        let mut zero_step = None;
         let mut written = self.operator_arguments(
             name,
             list,
@@ -444,7 +489,11 @@ impl<'a> Typer<'a> {
             ),
             &options,
             pack.as_ref(),
-            (call.before_spread, call.supposed),
+            OperatorSpread {
+                before_spread: call.before_spread,
+                supposed: call.supposed,
+                zero_step: &mut zero_step,
+            },
         );
         if self.declined_specialization(&written) {
             return None;
@@ -484,6 +533,7 @@ impl<'a> Typer<'a> {
             lambda_kinds,
             pack,
             operands: written,
+            zero_step,
             named_generics,
             explicit,
             said_public,
@@ -2592,7 +2642,11 @@ impl<'a> Typer<'a> {
         (public, dependent): (&Signature, Option<(usize, Option<usize>)>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
-        (before_spread, supposed): (bool, Option<&[(SourceUse, Expr)]>),
+        OperatorSpread {
+            before_spread,
+            supposed,
+            zero_step,
+        }: OperatorSpread<'_>,
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
         let (dependent, function) = dependent.unzip();
         let function = function.flatten();
@@ -2622,6 +2676,7 @@ impl<'a> Typer<'a> {
                         input: None,
                         source: source.clone(),
                         value: value.clone(),
+                        constant_zero: false,
                     },
                 )
                 .collect()
@@ -2637,7 +2692,7 @@ impl<'a> Typer<'a> {
                 false,
                 None,
                 entry.source,
-                Some((entry.key, entry.value, entry.input)),
+                Some((entry.key, entry.value, entry.input, entry.constant_zero)),
             )
         });
         for (brace, name, value, forwarded) in explicit.chain(expanded) {
@@ -2800,7 +2855,10 @@ impl<'a> Typer<'a> {
             // FN-19, TIME-4: an operator's argument reads a forwarded
             // temporal entry's payload under the same checks as a
             // function's (`bind_arguments`).
-            let forwarded = forwarded.map(|(entry_key, entry, input)| {
+            let forwarded = forwarded.map(|(entry_key, entry, input, constant_zero)| {
+                if constant_zero && own.is_some_and(|slot| public.parameters[slot].name == "step") {
+                    *zero_step = Some(at);
+                }
                 if let Some(input) = &input {
                     self.read_forwarded_entry(input, &entry_key, &entry, &value);
                 }

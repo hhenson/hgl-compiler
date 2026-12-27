@@ -612,6 +612,13 @@ impl Emitter<'_> {
             ExprKind::Delta { arguments } => self.delta(scope, value, arguments),
             ExprKind::Sequence(entries) => self.set_literal(scope, value, entries),
             ExprKind::Pairs(entries) => self.dict_literal(scope, value, entries),
+            ExprKind::NullableValue(inner) => {
+                let Some(ty) = self.written_type(&value.ty, value.at) else {
+                    return "0".to_string();
+                };
+                let inner = self.expression(scope, inner);
+                format!("{ty}({inner})")
+            }
             ExprKind::ParentList(inner) => self.parent_list(scope, value, inner),
             // TYPE-7: `Side(1)`, `Side("buy")`.
             ExprKind::EnumFrom {

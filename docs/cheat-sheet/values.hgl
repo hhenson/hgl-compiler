@@ -51,6 +51,24 @@ test brackets_say_the_types {
     assert prices["a"] == 1.0
 }
 
+# EXPR-9, GEN-2: the nonempty branch supplies the nested collection types.
+const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
+
+const fn maybe_levels(empty: bool) -> bool =>
+    accepts_levels(if empty { [] } else { ["bid": [1, 2]] })
+
+test empty_brackets_beside_nested_collections {
+    assert maybe_levels(true)
+    assert maybe_levels(false)
+}
+
+# GEN-1a, TYPE-16: a window publishes a single arrival as its delta.
+const fn arrival<T>(change: delta<T>) -> delta<T> => change
+
+test window_arrival {
+    assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }
@@ -383,6 +401,14 @@ impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
 test a_value_after_the_name {
     assert priced<3>(5) == 15.0
     assert priced(5, rate: 3) == 15.0
+}
+
+# GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.
+const fn has_limit<const limit: i64?>() -> bool => limit != null
+
+test a_nullable_generic_value {
+    assert has_limit<3>()
+    assert has_limit<null>() == false
 }
 
 test collections_in_value_code {

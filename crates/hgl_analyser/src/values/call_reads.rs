@@ -550,9 +550,6 @@ impl<'a> Typer<'a> {
         if let Some(read) = self.written_index_read(call, name, found, generics) {
             return read;
         }
-        if let Some(read) = self.written_slice_read(call, name, found, expected, generics) {
-            return read;
-        }
         self.call_named(name, list, found, expected, generics)
     }
 
@@ -567,6 +564,10 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
+        let call = self.env.program.operand_use(list.owner, list.used);
+        if let Some(read) = self.written_slice_read(call, name, found, expected, generics) {
+            return read;
+        }
         self.with_witness_limit(list.at(), |typer| {
             typer.read_named_call(name, list, found, expected, generics)
         })

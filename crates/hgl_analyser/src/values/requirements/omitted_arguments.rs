@@ -507,7 +507,7 @@ impl Typer<'_> {
         self.instance_value_with_keys(constant.view(), expected, bindings, keys)
             .ok()
             .filter(|value| {
-                !matches!(value, crate::types::ConstantValue::Unknown)
+                !crate::constant::contains_unknown(value)
                     && crate::constant::worked_out(value)
                     && !value.names_one_of(own)
             })

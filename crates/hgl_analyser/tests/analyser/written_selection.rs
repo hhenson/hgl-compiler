@@ -282,9 +282,9 @@ impl const fn rates(x: any) -> i64 => 2
 operator side<const s: Side>(x: bool) -> i64
 impl const fn side<const s: Side = .buy>(x: bool) -> i64 => 1
 impl const fn side(x: any) -> i64 => 2
-operator typed<T, const v: T>(x: bool) -> i64
-impl const fn typed<T, const v: T>(x: bool) -> i64 requires T == f64 => 1
-impl const fn typed(x: any) -> i64 => 2
+operator typed<T, const v: T>{flag: bool = true}(x: bool) -> i64
+impl const fn typed<T, const v: T>{flag: bool}(x: bool) -> i64 requires T == f64 => 1
+impl const fn typed{flag: bool}(x: any) -> i64 => 2
 const fn whole() -> i64 => score<1>(true)
 const fn real() -> i64 => score<1.0>(true)
 const fn named_whole() -> i64 => score(true, rate: 1)
@@ -308,8 +308,9 @@ const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
     }
     assert_eq!(selected(&checked, "listed"), ["rates(bool)"]);
     assert_eq!(selected(&checked, "member"), ["side(bool)"]);
-    assert_eq!(selected(&checked, "dependent"), ["typed(bool)"]);
-    assert_eq!(selected(&checked, "named_dependent"), ["typed(bool)"]);
+    assert_eq!(selected(&checked, "dependent"), ["typed(bool, bool)"]);
+    assert_eq!(selected(&checked, "named_dependent"), ["typed(bool, bool)"]);
+    // GEN-6g: the public configuration default keeps the call's bindings.
     let call = returned(&checked, "named_dependent");
     let ExprKind::Call { callee, .. } = &call.kind else {
         panic!("expected an operator call");
@@ -320,7 +321,7 @@ const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
         } => operator_generics,
         _ => panic!("expected a selected operator candidate"),
     };
-    let Argument::Constant(constant) = &generics[1] else {
+    let Some(Argument::Constant(constant)) = generics.get(1) else {
         panic!("expected a generic constant");
     };
     assert!(matches!(constant.value, ConstantValue::Float(2.0)));

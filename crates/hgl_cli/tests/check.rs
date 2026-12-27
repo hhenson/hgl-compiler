@@ -631,7 +631,8 @@ fn json_clean_warning_and_invocation_failure() {
 }
 
 /// CORE-11: `--open-calls` lists the calls a program could redirect, in place
-/// of the summary. Diagnostics and the exit status are those of `hgl check`.
+/// of the summary. Findings give exit status 1 and ordinary diagnostics
+/// still go to standard error.
 #[test]
 fn open_calls_are_listed_beside_the_ordinary_check() {
     use serde_json::{Value, json};
@@ -653,7 +654,7 @@ fn open_calls_are_listed_beside_the_ordinary_check() {
 
     let generic = "impl const fn plus_one<T>(value: T) -> i64 => 1\n";
     let output = check(&format!("{generic}{call}"));
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stderr), "");
     let at = |line: u32, from: u32, to: u32| place(&argument(&file), (line, from), (line, to));
     let reason = "the candidate is generic: one for these types alone outranks it (GEN-5n)";
@@ -700,10 +701,57 @@ export operator merged<T>(x: T, y: T) -> T
         .collect();
     assert_eq!(rules, [&json!(null), &json!("FMT-5")], "{calls}");
 
+    // GEN-19f: a client can redirect either spelling for a dictionary.
+    // A list uses core's candidates, which clients cannot replace.
+    let output = check(
+        "impl const fn slice<T>{closed: ClosedEnds = .begin}(sequence: T, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
+export const fn bracket(x: dict<str, i64>) -> i64 => x[1:]
+export const fn named(x: dict<str, i64>) -> i64 => slice(x, 1)
+export const fn tail(xs: list<i64>) -> list<i64> => slice(xs, 1)
+export const fn tail_bracket(xs: list<i64>) -> list<i64> => xs[1:]
+",
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let calls = read(&output.stdout)["calls"].take();
+    assert_eq!(calls.as_array().unwrap().len(), 2, "{calls}");
+    for call in calls.as_array().unwrap() {
+        assert_eq!(call["operator"], "slice");
+        assert_eq!(call["finding"], "open");
+    }
+    assert_eq!(calls[0]["location"], at(3, 53, 58));
+    assert_eq!(calls[1]["location"], at(4, 51, 62));
+
+    let output = check("export const fn tail(xs: list<i64>) -> list<i64> => slice(xs, 1)\n");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(read(&output.stdout), json!({"version": 1, "calls": []}));
+
+    // GEN-7j, GEN-19f: a client can choose the receiver of a bracket slice.
+    let output = check("export const fn generic_tail<T>(x: T) -> T => x[1:]\n");
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let calls = read(&output.stdout)["calls"].take();
+    assert_eq!(calls.as_array().unwrap().len(), 1, "{calls}");
+    assert_eq!(calls[0]["operator"], "slice");
+    assert_eq!(calls[0]["finding"], "undecided");
+
+    // GEN-5o, FN-6: the instance determines whether the operand is live.
+    let output = check(
+        "export operator both<T>(a: T, b: T) -> i64
+impl fn both(a: i64, b: i64) -> i64 { when { return 1 } }
+operator either<T>(const x: T) -> i64
+impl const fn either<T>(const x: T) -> i64 requires T != i64 => 5
+impl fn either<T>(const x: T) -> i64 requires T == i64 { yield 0us: 10 }
+export fn uncertain<X>(x: i64, const y: X) -> i64 requires X in {i64, str} => both(either(y), either(y))
+",
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let calls = read(&output.stdout)["calls"].take();
+    assert_eq!(calls.as_array().unwrap().len(), 1, "{calls}");
+    assert_eq!(calls[0]["finding"], "undecided");
+
     // A warning goes to standard error, beside the list.
     let warned = "fn dormant(a: f64) -> f64 {\n    when modified([]) { return a }\n}\n";
     let output = check(&format!("{generic}{call}{warned}"));
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stderr).contains("node.no_activation"));
     assert_eq!(read(&output.stdout)["calls"].as_array().unwrap().len(), 1);
 
