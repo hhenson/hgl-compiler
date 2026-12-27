@@ -131,22 +131,33 @@ void publish_part(const E& view, const V& value, std::source_location where);
 template <std::size_t I, class D>
 inline constexpr std::string_view field_name = type_named<D>::fields[I];
 
-/// Fails where `change`, a struct's delta, names in `removed` what is no field
-/// of the struct (TYPE-16i, `value.no_field`).
-template <struct_change D>
-void check_removed(const D& change, std::source_location where) {
+/// Calls `visit` with the removed parts and their allowed names or bounds (TYPE-16i).
+template <struct_change D, class Visit>
+decltype(auto) visit_removed(const D& change, const Visit& visit) {
+    std::span<const std::string_view> fields;
     if constexpr (requires { type_named<D>::fields; }) {
-        no_strangers(change.removed_, type_named<D>::fields, where);
-    } else {
-        no_strangers(change.removed_, {}, where);
+        fields = type_named<D>::fields;
     }
+    return visit(change.removed_, fields);
 }
 
-/// The same of a tuple's delta: a position that the tuple does not have
-/// (TYPE-16i, `value.index_out_of_range`).
-template <class T, class... D>
-void check_removed(const tuple_delta<T, D...>& change, std::source_location where) {
-    no_strangers(change.removed, sizeof...(D), where);
+template <class T, class... D, class Visit>
+decltype(auto) visit_removed(const tuple_delta<T, D...>& change, const Visit& visit) {
+    return visit(change.removed, sizeof...(D));
+}
+
+/// Reports an unknown removed part at publication (TYPE-16i.4–5).
+template <class D>
+void check_removed(const D& change, std::source_location where) {
+    visit_removed(change, [&](const auto& removed, auto allowed) { no_strangers(removed, allowed, where); });
+}
+
+/// Whether a delta names an unknown removed part (TYPE-16i.4–5).
+template <class D>
+bool has_unknown_removed(const D& change) {
+    return visit_removed(change, [](const auto& removed, auto allowed) {
+        return first_stranger(removed, allowed) != nullptr;
+    });
 }
 
 /// The `I`-th part of `change`, the delta of a struct or of a tuple with
@@ -806,28 +817,33 @@ inline constexpr std::size_t part_count = [] {
     }
 }();
 
-/// Fails where `property`, a delta of a value of `F`, or a delta that it holds at
-/// any depth, names in `removed` what is no part of its type (TYPE-16i.4,
-/// TYPE-16i.5), whether or not what it is applied to has a value.
+/// Visits struct and tuple deltas within a delta of `F`, stopping when the
+/// visitor returns true. A nullable payload is visited even if its target is null
+/// (TYPE-16i.4–5).
+template <class F, class P, class Visit>
+bool any_removed_part(const P& property, const Visit& visit) {
+    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
+        return property.value.has_value() && any_removed_part<typename F::value_type>(*property.value, visit);
+    } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+        return visit(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return ([&] {
+                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                const auto& given = part_of<I>(property);
+                return given.has_value() && any_removed_part<Part>(*given, visit);
+            }() || ...);
+        }(std::make_index_sequence<part_count<F>>{});
+    } else {
+        return false;
+    }
+}
+
+/// Reports an unknown removed part at any depth, including from a null (TYPE-16i.4–5).
 template <class F, class P>
 void check_every_removed(const P& property, std::source_location where) {
-    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        if (property.value.has_value()) {
-            check_every_removed<typename F::value_type>(*property.value, where);
-        }
-    } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
-        check_removed(property, where);
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (
-                [&] {
-                    using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
-                    if (const auto& given = part_of<I>(property); given.has_value()) {
-                        check_every_removed<Part>(*given, where);
-                    }
-                }(),
-                ...);
-        }(std::make_index_sequence<part_count<F>>{});
-    }
+    any_removed_part<F>(property, [&](const auto& change) {
+        check_removed(change, where);
+        return false;
+    });
 }
 
 /// `delta`, the delta of a struct or a tuple, applied to `value`: each part it
