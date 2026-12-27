@@ -552,8 +552,11 @@ fn a_key_has_another_slot_for_each_member_in_a_cycle() {
         t.begin(2);
         let id = t.id(at);
         t.leave(at);
-        let fresh = t.renew(at);
-        assert_eq!(fresh, walk);
+        let brief = t.renew(at);
+        t.join(brief);
+        t.leave(brief);
+        let fresh = t.renew(brief);
+        assert_eq!((brief, fresh), (2 * walk - 1, 2 * walk));
         t.join(fresh);
         assert_eq!(t.finish(), Net::default());
         assert_eq!((t.generation(at), t.resolve(id)), (1, None));
@@ -563,9 +566,73 @@ fn a_key_has_another_slot_for_each_member_in_a_cycle() {
         at = fresh;
     }
     t.begin(3);
-    let mut free: Vec<_> = (10..13).map(|key| t.enter(key).unwrap()).collect();
+    let mut free: Vec<_> = (10..16).map(|key| t.enter(key).unwrap()).collect();
     free.sort_unstable();
-    assert_eq!((free, t.slots()), (vec![0, 1, 2], 4));
+    assert_eq!((free, t.slots()), ((0..6).collect(), 7));
+}
+
+/// END-10. The slot of a key that is only kept moves too, though no list of the
+/// cycle names it. It is free in the next one.
+#[test]
+fn a_slot_that_nothing_touched_can_move() {
+    let mut t = Table::<i64>::default();
+    t.begin(1);
+    let at = t.reserve(1);
+    t.finish();
+    t.begin(2);
+    let fresh = t.renew(at);
+    t.finish();
+    assert!(t.touched_at(2).is_empty());
+    assert_eq!(t.follow(&1, false), Some(fresh));
+    t.begin(3);
+    assert_eq!(t.enter(2), Ok(at));
+}
+
+/// END-10, TIME-7. All keys leave, and come back for other members on a second walk
+/// at the same time. Each move costs the same, however many there are, and the
+/// lists name each key once. Every third key moves twice.
+#[test]
+fn a_batch_that_returns_is_followed_in_one_pass() {
+    for keys in [8_u32, 64, 512] {
+        let mut t = Table::<i64>::default();
+        t.begin(1);
+        for key in 0..keys {
+            let at = t.reserve(key.into());
+            t.join(at);
+        }
+        t.finish();
+        t.begin(2);
+        (0..keys).for_each(|at| t.leave(at));
+        t.finish();
+        crate::trial::counts();
+        t.begin(2);
+        let mut there: Vec<_> = (0..keys)
+            .map(|old| {
+                let mut at = t.renew(old);
+                t.join(at);
+                if old % 3 == 0 {
+                    t.leave(at);
+                    at = t.renew(at);
+                    t.join(at);
+                }
+                at
+            })
+            .collect();
+        assert_eq!(t.finish().keys, keys);
+        // Once in the cycle's list and twice in that of the walk.
+        assert_eq!(crate::trial::counts().touches, 3 * keys as usize);
+        assert_eq!(t.net(2), Net::default());
+        assert_eq!(t.touched_at(2), there);
+        assert_eq!(t.latest(2), there);
+        let named = there.iter().map(|at| *t.key(*at));
+        assert!(named.eq(0..i64::from(keys)));
+        // The next cycle gives each old slot out once.
+        t.begin(3);
+        let more = t.slots() - keys;
+        there.extend((0..more).map(|key| t.enter(1_000 + i64::from(key)).unwrap()));
+        there.sort_unstable();
+        assert!(there.into_iter().eq(0..t.slots()));
+    }
 }
 
 /// END-10. A kept slot after its last generation has no other member. The new one

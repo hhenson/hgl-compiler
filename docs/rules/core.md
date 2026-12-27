@@ -983,7 +983,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry, and what the old one held stays until the next cycle.
+- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
 - Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. Tests: `graph::refs`, `table::endpoint`.
 - Left: references to entries by keys of another type (#3724), and generated code.
 

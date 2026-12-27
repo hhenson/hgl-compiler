@@ -296,6 +296,39 @@ fn a_waiting_key_that_comes_back_in_a_cycle_keeps_its_slot() {
     run.stop().unwrap();
 }
 
+/// MAP-5, END-10. All members stop on one walk, and their keys come back on another
+/// at the same time. The work for a key is the same, however many there are.
+#[test]
+fn a_batch_of_members_that_comes_back_is_linear_work() {
+    let visited = |keys: i64| {
+        let mut graph = Wiring::new();
+        let set = |value| (0..keys).map(|key| Set(key, value)).collect();
+        let gone = (0..keys).map(Remove).collect();
+        let script = vec![(1, set(1)), (2, gone), (3, set(2))];
+        let source = dict(&mut graph, script);
+        let result = graph.map(OUTER, Join::Inner, (source,), |inner, (x,)| {
+            inner.node::<Holds>((), (x,))
+        });
+        graph.result(result);
+        let mut run = Alone::start(&Arc::new(graph.plan()), 8).unwrap();
+        let mut counts = [9, 10, 10].map(|now| {
+            run.wake(source.node());
+            crate::trial::counts();
+            run.cycle(now).unwrap();
+            crate::trial::counts().touches
+        });
+        let made = run.result::<Dict<i64, i64>>().unwrap();
+        assert_eq!(made.keys().count() as i64, keys);
+        assert_eq!(made.updated().count() as i64, keys);
+        run.stop().unwrap();
+        counts.sort_unstable();
+        counts[2]
+    };
+    let [few, many] = [16, 256].map(visited);
+    assert_eq!(many, 16 * few);
+    assert!(few <= 16 * 8, "{few} visits");
+}
+
 /// Says when it is dropped.
 struct Token;
 

@@ -54,7 +54,9 @@ const GENERATION: u32 = 512;
 const MARKS: u32 = GENERATION - 1;
 
 /// One word beside each key. The high 23 bits of state are the generation.
-/// A free slot uses the hash field as the link to the next free slot.
+/// A free slot uses the hash field as the link to the next free slot. One whose
+/// key has [another](Table::relocate) has the number of that there while the
+/// evaluation runs, and then the link to the next such one.
 #[derive(Clone, Copy)]
 struct Word {
     state: u32,
@@ -225,6 +227,9 @@ pub struct Table<K, E = ()> {
     /// Slots whose key has [another](Table::relocate) since this cycle, linked as
     /// the free ones are.
     vacated: u32,
+    /// Whether this evaluation made some of them, so that the lists of touched
+    /// slots may name the old ones until it ends.
+    moved: bool,
     held: u32,
     valid: u32,
     open: Time,
@@ -242,7 +247,7 @@ pub struct Table<K, E = ()> {
 registered! {
     [K: 'static + Send + Sync, E: 'static + Send + Sync] Table<K, E> {
         Self {
-            identity, revision, slots, index, free, vacated, held, valid, open, keys_at,
+            identity, revision, slots, index, free, vacated, moved, held, valid, open, keys_at,
             entries_at, touched, net, keyed, later, again, wrote, invalidated,
         }
     }
@@ -297,6 +302,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             index: Index::default(),
             free: NONE,
             vacated: NONE,
+            moved: false,
             held: 0,
             valid: 0,
             open: NEVER,
@@ -320,6 +326,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
 
     fn begin_with(&mut self, now: Time, release: impl FnMut(&mut E, bool)) {
         assert!(now > NEVER && now >= self.open);
+        debug_assert!(!self.moved, "the last evaluation has ended");
         self.revision = self
             .revision
             .checked_add(1)
@@ -385,6 +392,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
 
     // Give the entry owner its stamp work on the same pass as END-10.
     fn finish_with(&mut self, mut publish: impl FnMut(&mut E, bool)) -> Net {
+        self.follow_moves();
         let (touched, net) = if self.again {
             (&self.later.touched, self.later.net)
         } else {
@@ -521,7 +529,8 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
     /// Gives the key of a slot that holds none another slot. What lies in the old
     /// one stays until the cycle is over, as nothing is freed inside a cycle, and
     /// no key takes that one before. The cycle's changes and those of the walk
-    /// name the key once, in its new slot (TIME-7, END-5).
+    /// name the key once, in its new slot (TIME-7, END-5), as soon as the
+    /// evaluation [ends](Self::follow_moves).
     fn relocate(&mut self, old: u32, key: K) -> u32 {
         debug_assert!(!self.held(old));
         let word = &mut self.slots[old].word;
@@ -529,21 +538,53 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         let was = word.state & (WAS_HELD | WAS_VALID | TOUCHED);
         self.index.remove(old, hash);
         word.state &= !MARKS | RETIRED;
-        word.hash = self.vacated;
-        self.vacated = old;
         let at = self.allocate(key, hash);
         self.slots[at].word.state |= was;
-        if was & TOUCHED != 0 {
-            let lists = [&mut self.touched, &mut self.later.touched];
-            for slot in lists.into_iter().flatten().filter(|slot| **slot == old) {
-                *slot = at;
-            }
+        if was & TOUCHED == 0 {
+            // No list names it.
+            self.vacate(old);
+        } else {
+            self.moved = true;
+            self.slots[old].word.hash = at;
             if let Some(marks) = self.later.marks.remove(&old) {
                 // The tenure that the removal ends is that of the old slot.
                 self.later.marks.insert(at, marks & !REMOVED);
             }
         }
         at
+    }
+
+    /// Puts the new slots in the place of those that this evaluation
+    /// [vacated](Self::relocate) in the lists of touched slots. It is one pass
+    /// before a reader comes, as many keys can return in one evaluation.
+    fn follow_moves(&mut self) {
+        if !std::mem::take(&mut self.moved) {
+            return;
+        }
+        // Of the slots that the lists name only a vacated one lacks the mark. A
+        // key can move more than once.
+        for at in &mut self.later.touched {
+            record(Field::Touched, at);
+            while self.slots[*at].word.state & TOUCHED == 0 {
+                *at = self.slots[*at].word.hash;
+            }
+        }
+        // The cycle's list has each of them once, so here they are linked.
+        for nth in 0..self.touched.len() {
+            let mut at = self.touched[nth];
+            record(Field::Touched, &self.touched[nth]);
+            while self.slots[at].word.state & TOUCHED == 0 {
+                let next = self.slots[at].word.hash;
+                self.vacate(at);
+                at = next;
+            }
+            self.touched[nth] = at;
+        }
+    }
+
+    /// Notes a slot that the drain gives back.
+    fn vacate(&mut self, at: u32) {
+        self.slots[at].word.hash = std::mem::replace(&mut self.vacated, at);
     }
 
     /// Whether the slot has had its last key (END-10).

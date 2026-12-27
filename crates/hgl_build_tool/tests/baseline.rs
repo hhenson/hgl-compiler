@@ -947,7 +947,6 @@ fn the_engine_publishes_what_hgraph_does() {
     assert_eq!(said.trim_end(), counts);
 }
 
-/// The engine's own tests write the configurations of `given.hgl` by hand.
 /// FMT-6. A text in a cell is quoted as a value is, and the cell then has its own
 /// escapes, as core's `record` writes it.
 #[test]
@@ -959,6 +958,7 @@ fn a_key_in_a_cell_is_escaped_as_text_and_as_a_cell() {
     assert_eq!(escaped(&desk.name(NUMBER)), expected);
 }
 
+/// The engine's own tests write the configurations of `given.hgl` by hand.
 #[test]
 fn the_configurations_are_those_of_the_program() {
     let source = fs::read_to_string(baseline().join("given.hgl")).unwrap();
