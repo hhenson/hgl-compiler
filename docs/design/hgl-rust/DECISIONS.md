@@ -4,7 +4,8 @@
 These comparisons inform the design (#3758). They change no engine behaviour.
 
 Run `cargo bench -p hgl_engine --bench decisions` from the root for D1–D3. Each row gives ns per
-publication, copy first. The current result and flag precede the recorded v2 and original v1 pairs.
+publication, copy first. The current result and flag precede the recorded Mac result and flag
+(v2 for D1 and D2, v3 for D3), then the original v1 pairs.
 The [bench](../../../runtime/rust/benches/decisions.rs) warms both paths, alternates their order
 and reports the median of seven samples each. `pairs` counts how often the chosen path took over
 1.2 times the alternative. `REVISIT` requires both a median ratio above 1.2 and at least five
@@ -16,13 +17,15 @@ Rust 1.100.0. `idle` means no added work. `busy` adds workers to the existing lo
 
 | Recorded run | Machine | Starting conditions | Added workers |
 |---|---|---|---|
+| [v3 macOS, D3](../../../runtime/rust/benches/decisions/macos-d3-v3.txt) `350bdc56ab15` | Apple M5 Ultra, 36 cores | 74–78% CPU idle | 18 |
 | [v2 macOS](../../../runtime/rust/benches/decisions/macos-v2.txt) `f7d54d836d3c` | Apple M5 Ultra, 36 cores | 93% CPU idle | 18 |
 | [v1 macOS](../../../runtime/rust/benches/decisions/macos.txt) `20d27aeea539` | Apple M5 Ultra, 36 cores | 73–78% CPU idle | 18 |
 | [v1 Linux, loaded](../../../runtime/rust/benches/decisions/linux-loaded.txt) `e438fdad1878` | AMD Threadripper 9980X, 64 cores, 128 threads | Load average 163 | 64 |
 
 Both v1 Linux passes ran under load (#3758, comment 199413). The 1 MiB results were noisy.
 Compare machines within v1 only. It flagged on the median ratio alone. Keep both originals
-when adding a quiet Linux v2 repeat. The 25 December citations identify the study commits.
+when adding a quiet Linux repeat of D1–D2 v2 and D3 v3. The 25 December citations identify
+the study commits.
 
 ## D1. Keep a value past the cycle on one thread
 
@@ -80,19 +83,35 @@ still interrupt timed work. This estimates work on the critical path, excluding 
 
 **Copy up to 16 B once into the resolver field and follow the link above that** ([design](DESIGN.md)).
 Revisit this limit where the other path wins by the margin above (#3760). The engine currently
-copies every supported `T: Copy`. After selection, v2 writes either the value or the candidate
-number into a heap slot. Each reader uses all of an 8 B value or a 16 B bid and ask. For larger
-records it reads just the first 16 B.
+copies every supported `T: Copy`. After selection, v3 writes the whole value or the candidate
+number. The two sources, field and index occupy separate 128 B aligned heap slots. Both paths
+read the first 8 B for an 8 B value and the first 16 B otherwise. All sizes from 16 B up
+share one compiled link loop.
 
-**v2 macOS.** No flag in three runs. With one reader and no added work, field vs link took
-1.43 vs 5.44 ns at 8 B and 1.30 vs 4.15 ns at 16 B. The link dropped to 0.90 ns at 32 B.
-Check these differences in a graph before changing the cutoff.
+**v3 macOS.** All three runs flagged copying 8 and 16 B with one reader and no added work.
+Field vs link took 0.88 vs 0.73 ns and 0.91 vs 0.73 ns respectively. Neither flagged with added workers.
+At 32 B with ten readers and added workers the link flagged once (4.60 vs 6.11 ns), then
+gave `MIXED`, then no flag. No other cases flagged. Repeat on quiet Linux and include
+selection and watches in a graph before changing the cutoff.
+
+**Control for the superseded v2 Mac result.** In v2 the idle link took 5.44 ns at 8 B with
+one reader and 4.53 with four. At 16 vs 32 B it took 4.15 vs 0.90 ns with one reader.
+The generated code differed despite equal read widths. At 16 B it reloaded the index and
+destination together from the stack. At 32 B it loaded them separately. The original heap
+addresses are unknown.
+
+In a separate one-reader probe, moving both sources from offsets 16 and 48 within the index
+line to offsets 128 and 256 left the 8 B link at 3.98 ns in both layouts (median of 15 batches
+of 200,000). Removing `black_box` on the write destination alone gave 0.72 and 0.71 ns.
+The probe shows sensitivity to the timing code even with separate lines. In v3 both writers
+store directly and each reader still sees an opaque slot. The idle 8 B link now takes 0.73 ns
+with one reader and 2.18 with four. At 16 vs 32 B it takes 0.73 vs 0.70 ns with one reader,
+2.21 vs 2.22 with four and 5.25 vs 4.91 with ten. Discard the v2 no-flag conclusion for D3.
 
 **v1 comparison.** The link used a local index and readers took only eight bytes. Both machines
 favoured the link at 8 and 16 B with one reader. Only the Mac flagged those cases without added
 work (0.74 vs 0.51 ns and 0.84 vs 0.50 ns). At 16 B with ten readers both favoured the field.
-Linux alone flagged the link at 32 B with ten readers and added workers. Repeat quietly with
-equivalent slots to check the single-reader reversal and the 16–32 B boundary at ten readers.
+Linux alone flagged the link at 32 B with ten readers and added workers.
 
 On 25 December 2026, [engine-core §5](engine-core.md) and [references §6](references.md)
 (`7d8c8070f`, 128 cores, load 226–246) measured the whole resolver. At 1,000 readers it took

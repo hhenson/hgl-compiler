@@ -244,8 +244,13 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
         _ => "-",
     };
     let prefix = format!("{key} ");
+    let recorded = if key.starts_with("D3 ") {
+        include_str!("decisions/macos-d3-v3.txt")
+    } else {
+        include_str!("decisions/macos-v2.txt")
+    };
     let [revised, mac, linux] = [
-        include_str!("decisions/macos-v2.txt"),
+        recorded,
         include_str!("decisions/macos.txt"),
         include_str!("decisions/linux-loaded.txt"),
     ]
@@ -291,9 +296,10 @@ fn main() {
         return;
     }
     println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
+    println!("Recorded macOS = v2 for D1 and D2, v3 for D3");
     println!(
         "id load bytes readers changed current_copy current_other pairs current_flag    \
-         v2_macOS_copy other pairs recorded_flag    v1_macOS_copy other    v1_Linux_loaded_copy other"
+         recorded_macOS_copy other pairs recorded_flag    v1_macOS_copy other    v1_Linux_loaded_copy other"
     );
     matrix("idle");
 
