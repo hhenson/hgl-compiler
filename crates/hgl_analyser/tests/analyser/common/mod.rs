@@ -70,6 +70,29 @@ pub fn files_with_core(
     parsed
 }
 
+/// Runs an analysis that observes calls beside the ordinary one, from the
+/// diagnostics so far, and holds the two to one another: the same reports
+/// and the same typed program. Gives what the observing one gives.
+pub fn beside_ordinary<T>(
+    diagnostics: &mut Diagnostics,
+    ordinary: impl FnOnce(&mut Diagnostics) -> Program,
+    observing: impl FnOnce(&mut Diagnostics) -> (Program, T),
+) -> (Program, T) {
+    let mut plain = diagnostics.clone();
+    let ordinary = ordinary(&mut plain);
+    let (program, observed) = observing(diagnostics);
+    assert_eq!(*diagnostics, plain);
+    assert_eq!(ordinary.modules.len(), program.modules.len());
+    for (before, after) in ordinary.modules.iter().zip(&program.modules) {
+        assert_eq!(before.bodies, after.bodies);
+        assert_eq!(before.constants, after.constants);
+        assert_eq!(before.test_bodies, after.test_bodies);
+        assert_eq!(before.defaults, after.defaults);
+        assert_eq!(before.expectations, after.expectations);
+    }
+    (program, observed)
+}
+
 fn inputs(
     sources: &mut SourceMap,
     files: &[(&str, &str)],

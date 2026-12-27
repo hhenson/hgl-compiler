@@ -1085,9 +1085,13 @@ observes generic bodies, once and as written, and the calls the report above
 has no site for: `x += y`, a function given by name, an `expect`, an enum's
 numbers, generic defaults and law identities. `Call::basis` says what settles a
 call that is not decided once (GEN-7): the body's `requires`, a constant of a
-pass (CTRL-16), or a few cases, each with its decision in `Call::members`
-(`values/open_cases.rs`). `open_calls.rs` then asks of each decision which step
-of GEN-5 could prefer another candidate. A candidate's parameter may have any
+pass (CTRL-16), or its cases, each with its request and decision in
+`Call::members`: the passes over a struct's fields, the domains of a law, the
+types of a membership, and the pack keys and spread lengths that
+`values/open_cases.rs` tries. A trial has a reader of its own
+(`Typer::observed_apart`) and spends nothing of the body's allowances.
+`open_calls.rs` then asks of each decision which step of GEN-5 could prefer
+another candidate. A candidate's parameter may have any
 type (GEN-6b is not enforced), so an operator's own concrete type closes no
 call; it does settle whether brackets are a list, a set or a dictionary.
 

@@ -370,6 +370,7 @@ where it is not empty.
   "finding": "open",
   "reason": "the candidate is generic: one for these types alone outranks it (GEN-5n)",
   "operator": "plus_one",
+  "rule": null,
   "location": {"file": "lib.hgl", "start": {"line": 3, "character": 41}, "end": {"line": 3, "character": 52}},
   "operands": ["i64"],
   "requested": "i64",
@@ -383,9 +384,14 @@ where it is not empty.
 - Entries are in source order. Places are as in
   [`check --json`](analyser.md), zero-based, with UTF-16
   characters.
+- `rule` is `null` for a call written by a name, a symbol or a literal, and
+  `FMT-5` for the `convert` of a placeholder's argument, whose `location` is
+  the argument's.
 - `operands` are the types given to `candidate`, in its parameters' order.
   `requested` is the result type the place asks for. It and `candidate` are
-  `null`, and `operands` is empty, where there is none.
+  `null`, and `operands` is empty, where there is none. Where a call has
+  several cases, such as the domains of a law, all three are of the case the
+  finding is of.
 - Asked are the calls of bodies, defaults, enum numbers and law identities of
   every module but the core supplied with the compiler. Tests, documentation
   examples and applications select for themselves and are not asked.

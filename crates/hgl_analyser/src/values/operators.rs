@@ -1242,7 +1242,7 @@ impl<'a> Typer<'a> {
         let formal_law = self.selection_asks_formal_law(candidates, given);
         if formal_law {
             let at = Location::new(self.env.file, call.name.span);
-            self.report_decision(at, call.operator, report, given, selected, excluded);
+            self.report_decision((at, None), call.operator, report, given, selected, excluded);
             self.report_branch_admission(self.no_one_candidate(
                 (call.name.text.as_ref(), at),
                 call.public,
@@ -1292,7 +1292,7 @@ impl<'a> Typer<'a> {
         let at = Location::new(self.env.file, name.span);
         // GEN-8: retain a real selection before any diagnostic-only retry.
         if selected.len() == 1 {
-            self.report_decision(at, operator, report, given, &selected, excluded);
+            self.report_decision((at, None), operator, report, given, &selected, excluded);
         }
         if selected.is_empty() && function_errors.is_empty() && nullable_place {
             // A nonfallible bare candidate may have no place-based
@@ -1313,7 +1313,7 @@ impl<'a> Typer<'a> {
                 self.report_failure(function_errors);
                 return None;
             }
-            self.report_decision(at, operator, report, given, &selected, excluded);
+            self.report_decision((at, None), operator, report, given, &selected, excluded);
             let diagnostic = self.no_one_candidate(
                 (name.text.as_ref(), at),
                 public,

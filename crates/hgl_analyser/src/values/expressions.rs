@@ -1337,13 +1337,20 @@ impl<'a> Typer<'a> {
             .map(|(position, (entry, value))| Given::read(position, entry, value))
             .collect();
         let place = expected.filter(|place| !open(place));
+        let named = crate::selections::Form::Named;
         if observed {
-            let mark = self.mark();
-            let named = crate::selections::Form::Named;
-            self.report_site(operator, node.at(), node.at(), named, place);
-            self.call_of_literal(name, operator, given, node.at(), &literal.1, place);
-            self.take_back_observed(mark);
+            let seen = self.observed_apart(|typer| {
+                typer.report_site(operator, node.at(), node.at(), named, place);
+                typer.call_of_literal(name, operator, given, node.at(), &literal.1, place);
+            });
+            if let Some(reports) = self.results.reports() {
+                reports.replay(&seen);
+            }
             return literal;
+        }
+        // The ordinary report has no site for a literal's call.
+        if self.observes_every_call() {
+            self.report_site(operator, node.at(), node.at(), named, place);
         }
         let (kind, ty) = self.call_of_literal(name, operator, given, node.at(), &literal.1, place);
         // GEN-7: a type of a generic declaration's own is known in an

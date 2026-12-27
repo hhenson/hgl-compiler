@@ -30,8 +30,19 @@ pub struct Call {
     /// What settles the call where no one candidate does. Only an
     /// analysis for [`crate::open_calls`] fills it in, and `members`.
     pub basis: Option<Basis>,
-    /// The decision for each of the cases of [`Basis::Listed`].
-    pub members: Vec<Outcome>,
+    /// Each of the cases of [`Basis::Listed`].
+    pub members: Vec<Case>,
+}
+
+/// One of the cases of a call that is not decided once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Case {
+    /// What settles this case where no one candidate does.
+    pub basis: Option<Basis>,
+    /// The type this case asks for, if known.
+    pub requested: Option<Requested>,
+    /// The decision for it.
+    pub outcome: Outcome,
 }
 
 /// What settles a call that is not decided once: most often one of a
@@ -43,9 +54,10 @@ pub enum Basis {
     /// A comparison in the condition that selects the branch of a pass over
     /// a pack: a constant expression, which calls no candidate (CTRL-16).
     Constant,
-    /// The cases are few and known: the types of a membership (GEN-3), the
-    /// kinds of a pack key (GEN-17), the number of a spread's entries
-    /// (FN-19), or the domains of a law (GEN-9).
+    /// The cases are known: the types of a membership (GEN-3), the kinds of
+    /// a pack key (GEN-17), the number of a spread's entries (FN-19), the
+    /// domains of a law (GEN-9), or the passes over a struct's fields
+    /// (CTRL-12).
     Listed,
 }
 
@@ -191,6 +203,9 @@ pub struct Selected {
     pub candidate: Candidate,
     /// The value candidate operates on connections (FN-6).
     pub lifted: bool,
+    /// The role GEN-5o prefers for these operands. `None` where only an
+    /// instance says whether one is a connection (FN-6).
+    pub preferred: Option<Role>,
     /// Candidate bindings in declaration order.
     pub generics: Vec<Generic>,
     /// Result and subsequent reads.
@@ -208,6 +223,9 @@ pub struct Generic {
     pub name: String,
     /// Value at this call.
     pub bound: Binding,
+    /// The declared type of a value option, and the argument given to it
+    /// (GEN-8).
+    pub given: Option<(Type, Argument)>,
 }
 
 /// A generic binding with its kind.
@@ -292,8 +310,6 @@ pub struct Argument {
     pub reads: Vec<Read>,
     /// Interpretation of a written collection or tuple.
     pub reading: Option<Reading>,
-    /// False where only an instance says whether it is a connection (FN-6).
-    pub settled: bool,
     /// The parameter takes it as the type it has on its own: a literal
     /// written out as the one EXPR-9 reads with nothing expected of it.
     pub as_it_is: bool,

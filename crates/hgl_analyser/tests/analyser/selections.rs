@@ -17,16 +17,11 @@ fn checked_program(text: &str, errors: &[&str]) -> (hgl_analyser::Program, Vec<C
         file.compiler_supplied = true;
     }
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let mut plain = diagnostics.clone();
-    let ordinary = analyse(&files, &mut plain);
-    let (program, calls) = analyse_with_selections(&files, &mut diagnostics);
-    assert_eq!(diagnostics, plain);
-    for (before, after) in ordinary.modules.iter().zip(&program.modules) {
-        assert_eq!(before.bodies, after.bodies);
-        assert_eq!(before.constants, after.constants);
-        assert_eq!(before.test_bodies, after.test_bodies);
-        assert_eq!(before.defaults, after.defaults);
-    }
+    let (program, calls) = crate::common::beside_ordinary(
+        &mut diagnostics,
+        |diagnostics| analyse(&files, diagnostics),
+        |diagnostics| analyse_with_selections(&files, diagnostics),
+    );
     let codes: Vec<_> = diagnostics
         .as_slice()
         .iter()

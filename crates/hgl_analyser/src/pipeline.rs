@@ -48,7 +48,8 @@ pub fn analyse_open_calls(
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<open_calls::OpenCall>) {
     let (program, calls) = analyse_every_call(files, diagnostics);
-    (program, open_calls::open_calls(calls))
+    let calls = open_calls::open_calls(&program, calls);
+    (program, calls)
 }
 
 /// Every operator call [`analyse_open_calls`] judges, the closed ones too:

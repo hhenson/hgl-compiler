@@ -852,6 +852,7 @@ fn open_calls_are_listed_beside_the_ordinary_check() {
         "finding": "open",
         "reason": reason,
         "operator": "plus_one",
+        "rule": null,
         "location": at(3, 41, 52),
         "operands": ["i64"],
         "requested": "i64",
@@ -861,6 +862,34 @@ fn open_calls_are_listed_beside_the_ordinary_check() {
         read(&output.stdout),
         json!({"version": 1, "calls": [entry]})
     );
+
+    // GEN-9: the request shown is that of the domain the finding is of,
+    // whichever comes last.
+    for domains in ["f64, i64", "i64, f64"] {
+        let law = format!(
+            "export operator unit_of<T>(by: str) -> T
+impl const fn unit_of(by: str) -> i64 => 0
+impl const fn unit_of(by: any) -> f64 => 0.0
+export operator merged<T>(x: T, y: T) -> T
+    properties<{domains}> {{ identity = unit_of(\"0\") }}
+"
+        );
+        let calls = read(&check(&law).stdout)["calls"].take();
+        assert_eq!(calls.as_array().unwrap().len(), 1, "{calls}");
+        assert_eq!(calls[0]["requested"], "f64");
+        assert_eq!(calls[0]["candidate"], at(4, 14, 21));
+    }
+
+    // FMT-5: a call no name shows says which rule makes it.
+    let output = check("export const fn text(xs: list<i64>) -> str => format(\"{}\", xs)\n");
+    let calls = read(&output.stdout)["calls"].take();
+    let rules: Vec<_> = calls
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| &call["rule"])
+        .collect();
+    assert_eq!(rules, [&json!(null), &json!("FMT-5")], "{calls}");
 
     // A warning goes to standard error, beside the list.
     let warned = "fn dormant(a: f64) -> f64 {\n    when modified([]) { return a }\n}\n";

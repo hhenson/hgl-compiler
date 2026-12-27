@@ -194,9 +194,9 @@ pub(crate) use operator_defaults::{
 mod nullable_ties;
 // What a condition proves (ERR-3, ERR-12, TIME-4).
 mod null_tests;
-// A call of an operator: its requested output, arguments and candidates (GEN-5, GEN-6).
 // The cases of a call that instances alone select, tried for CORE-11 (GEN-17, FN-19).
 mod open_cases;
+// A call of an operator: its requested output, arguments and candidates (GEN-5, GEN-6).
 mod operators;
 // What `==` selects for each part a structural `==` compares (OPS-2).
 pub(crate) mod part_equalities;

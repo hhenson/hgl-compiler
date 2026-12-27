@@ -2383,7 +2383,14 @@ impl<'a> Typer<'a> {
             // GEN-8: this binding only explains the unresolved result.
             selected.push(provisional);
         } else {
-            self.report_decision(symbol.at, operator, &wanted, &given, &selected, excluded);
+            self.report_decision(
+                (symbol.at, None),
+                operator,
+                &wanted,
+                &given,
+                &selected,
+                excluded,
+            );
         }
         if selected.len() == 1
             && let Some(chosen) = selected.pop()

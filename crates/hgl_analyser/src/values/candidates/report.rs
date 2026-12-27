@@ -5,6 +5,7 @@ use super::*;
 use crate::selections as out;
 use crate::values::Written;
 use crate::values::forms::Taken;
+use crate::values::lifting::join_categories;
 use crate::values::read_results::Event;
 use crate::values::reports::identity;
 use std::rc::Rc;
@@ -105,7 +106,7 @@ impl<'a> Typer<'a> {
     /// Called after deferrals, before post-selection checks such as call.role.
     pub(in crate::values) fn report_decision(
         &self,
-        at: Location,
+        (at, role): (Location, Option<Role>),
         operator: OperatorRef,
         wanted: &Wanted,
         given: &[Given],
@@ -122,7 +123,7 @@ impl<'a> Typer<'a> {
                 ty: ty.clone(),
                 written: wanted.explicit_result,
             });
-        let outcome = self.report_outcome(operator, given, choices, excluded);
+        let outcome = self.report_outcome(operator, given, choices, excluded, role);
         reports.push(Event::Decision(
             at,
             self.env.test_candidates,
@@ -130,12 +131,15 @@ impl<'a> Typer<'a> {
         ));
     }
 
+    /// `role` is the one a template or a rule fixes for the call (FN-17,
+    /// FMT-5); the operands say it elsewhere (GEN-5o).
     pub(in crate::values) fn report_outcome(
         &self,
         operator: OperatorRef,
         given: &[Given],
         choices: &[Chosen],
         excluded: usize,
+        role: Option<Role>,
     ) -> out::Outcome {
         // A tie is one whether or not a default of the tied fails (GEN-2d).
         let fails = matches!(choices, [chosen] if chosen.default.failed.is_some());
@@ -145,7 +149,7 @@ impl<'a> Typer<'a> {
             && !fails
         {
             return out::Outcome::Selected(Box::new(
-                self.selected_report(operator, given, chosen, excluded),
+                self.selected_report(operator, given, chosen, excluded, role),
             ));
         }
         out::Outcome::Rejected {
@@ -170,6 +174,7 @@ impl<'a> Typer<'a> {
         given: &[Given],
         chosen: &Chosen,
         not_admitted: usize,
+        role: Option<Role>,
     ) -> out::Selected {
         let program = self.env.program;
         let Detail::Callable(public) =
@@ -191,7 +196,7 @@ impl<'a> Typer<'a> {
             .map(|(position, slot)| {
                 let parameter = &declared.parameters[slot];
                 let public = public.parameters.get(position);
-                let same = public.is_some_and(|public| {
+                let known = public.is_some_and(|public| {
                     public.ty == parameter.ty && !names_parameter(&public.ty)
                 });
                 let arguments: Vec<_> = given
@@ -202,7 +207,13 @@ impl<'a> Typer<'a> {
                             return None;
                         }
                         let expected = parameter_type(&chosen.taken, &chosen.type_packs, place)?;
-                        Some(self.argument_report(chosen, given, (slot, same), argument, expected))
+                        Some(self.argument_report(
+                            chosen,
+                            given,
+                            (place, known),
+                            argument,
+                            expected,
+                        ))
                     })
                     .collect();
                 let pack = parameter
@@ -242,7 +253,8 @@ impl<'a> Typer<'a> {
         out::Selected {
             candidate,
             lifted,
-            generics: generics(chosen),
+            preferred: role.or_else(|| self.preferred_role(given)),
+            generics: self.generics_report(given, chosen),
             result: out::Output {
                 declared: declared.result.clone(),
                 given: chosen.taken.result.clone(),
@@ -257,9 +269,9 @@ impl<'a> Typer<'a> {
         &self,
         chosen: &Chosen,
         given: &[Given],
-        // The candidate's parameter, and whether the operator itself
-        // declares it with the same concrete type.
-        (slot, same): (usize, bool),
+        // What the candidate gives it to, and whether the operator itself
+        // declares that with the same concrete type.
+        (place, known): (Place, bool),
         argument: &Given,
         expected: &Type,
     ) -> out::Argument {
@@ -321,9 +333,11 @@ impl<'a> Typer<'a> {
                 && matches!(actual, Type::Function(f) if f.result.is_some())
             {
                 Some(FunctionResult)
-            } else if widened_callback_input(chosen, given, slot, template)
+            } else if place
+                .parameter()
+                .is_some_and(|slot| widened_callback_input(chosen, given, slot, template))
                 || chosen.inferred_inputs.as_ref().is_some_and(|inputs| {
-                    inputs.slot == slot
+                    Some(inputs.slot) == place.parameter()
                         && inputs
                             .supplied
                             .iter()
@@ -365,9 +379,80 @@ impl<'a> Typer<'a> {
             taken: widening.map_or(out::Taken::Exact, out::Taken::Widened),
             reads,
             reading,
-            settled: !self.modes.graph() || self.category(value) != hir::ValueCategory::Unsettled,
-            as_it_is: self.taken_as_it_is(argument, expected, same),
+            as_it_is: self.taken_as_it_is(argument, expected, known),
         }
+    }
+
+    /// GEN-5o: the role the ranking prefers for these operands, where an
+    /// unsettled one cannot change it.
+    fn preferred_role(&self, given: &[Given]) -> Option<Role> {
+        let operands = given
+            .iter()
+            .map(|given| self.category(&given.value))
+            .fold(hir::ValueCategory::Value, join_categories);
+        let composing = self.modes.graph();
+        (!composing || operands != hir::ValueCategory::Unsettled)
+            .then(|| preferred_call_role(composing, [operands]))
+    }
+
+    /// Each generic parameter with what it is bound to. The argument of a value
+    /// option is judged as a parameter's is (GEN-5e, GEN-5h, GEN-5l).
+    fn generics_report(&self, given: &[Given], chosen: &Chosen) -> Vec<out::Generic> {
+        chosen
+            .declared
+            .generics
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                let bound = if let Some(pack) = chosen
+                    .type_packs
+                    .iter()
+                    .find(|pack| pack.parameter == index)
+                {
+                    out::Binding::Pack(
+                        pack.types
+                            .iter()
+                            .enumerate()
+                            .map(|(i, ty)| {
+                                let key = match pack.keys.get(i) {
+                                    Some(hir::PackKey::Name(name)) => Some(name.clone()),
+                                    _ => None,
+                                };
+                                (key, ty.clone())
+                            })
+                            .collect(),
+                    )
+                } else if matches!(parameter.kind, GenericKind::Pack { .. }) {
+                    out::Binding::Pack(Vec::new())
+                } else {
+                    match chosen.generics.get(index) {
+                        Some(Argument::Type(ty)) => out::Binding::Type(Some(ty.clone())),
+                        Some(Argument::Constant(value)) => out::Binding::Value(value.text.clone()),
+                        Some(Argument::NoResult) | None => out::Binding::Type(None),
+                    }
+                };
+                let place = Place::Generic(index);
+                let argument = given
+                    .iter()
+                    .zip(&chosen.bound)
+                    .find(|(_, bound)| **bound == place)
+                    .and_then(|(argument, _)| {
+                        let expected =
+                            argument_place_type(&chosen.taken, &chosen.type_packs, place)?;
+                        let report =
+                            self.argument_report(chosen, given, (place, false), argument, expected);
+                        let GenericKind::Value(declared) = &parameter.kind else {
+                            return None;
+                        };
+                        Some((declared.clone(), report))
+                    });
+                out::Generic {
+                    name: parameter.name.clone(),
+                    bound,
+                    given: argument,
+                }
+            })
+            .collect()
     }
 }
 
@@ -376,10 +461,10 @@ impl Typer<'_> {
     /// read, is the type it has on its own. A candidate for another could
     /// outrank the one that takes it so: a list before a set (GEN-5g), an
     /// `i64` before an `f64` in a literal (GEN-5h), the size a list has
-    /// (GEN-5n). Where the operator declares the type itself, `public`, its
-    /// collections are what brackets are read as for every candidate
-    /// (EXPR-9). Only [`crate::open_calls`] asks.
-    fn taken_as_it_is(&self, argument: &Given, expected: &Type, public: bool) -> bool {
+    /// (GEN-5n). Where the call or the operator declares the type itself,
+    /// `known`, its collections are what brackets are read as for every
+    /// candidate (EXPR-9). Only [`crate::open_calls`] asks.
+    fn taken_as_it_is(&self, argument: &Given, expected: &Type, known: bool) -> bool {
         let Some(node) = argument.operand(self.env.program) else {
             return true;
         };
@@ -390,6 +475,7 @@ impl Typer<'_> {
             let ty = argument.ty();
             return !whole(ty) || ty == expected;
         }
+        let known = known || argument.explicit.as_ref().is_some_and(whole);
         // A private reader: the literal's parts are read with nothing
         // expected of them, and nothing of that stays.
         let selecting = RefCell::default();
@@ -397,14 +483,14 @@ impl Typer<'_> {
         let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
         reader.flow = self.flow.clone();
         reader.modes = self.modes.clone();
-        reader.reads_alone_as(node, expected, public)
+        reader.reads_alone_as(node, expected, known)
     }
 
     /// EXPR-8, EXPR-9: whether `node`, with nothing expected of it, is of
-    /// the type `ty`, or brackets of the collection `public` says. A part
+    /// the type `ty`, or brackets of the collection that is `known`. A part
     /// that takes its type from its place, `null` or `.member`, is of any:
     /// candidates for two of them tie.
-    fn reads_alone_as(&mut self, node: Written<'_>, ty: &Type, public: bool) -> bool {
+    fn reads_alone_as(&mut self, node: Written<'_>, ty: &Type, known: bool) -> bool {
         use crate::body::terms::Aggregate::{Braces, Product, Sequence};
         let node = node.ungrouped();
         let Some(written) = node.aggregate() else {
@@ -419,17 +505,20 @@ impl Typer<'_> {
         let mut parts = |node: Written<'_>, types: &[&Type]| {
             node.entries()
                 .zip(types)
-                .all(|(part, ty)| self.reads_alone_as(part, ty, public))
+                .all(|(part, ty)| self.reads_alone_as(part, ty, known))
         };
         match (written, ty) {
+            // TYPE-5: only a schema known apart from the candidates makes
+            // braces a construction, so it is the same for each of them.
+            (Braces, Type::Named { .. }) => true,
             (Product, Type::Tuple(types)) => parts(node, &types.iter().collect::<Vec<_>>()),
             (Sequence, Type::List { element, size }) if size.is_some() => node
                 .entries()
-                .all(|part| self.reads_alone_as(part, element, public)),
-            (Sequence | Braces, Type::Set(element)) if public || written == Braces => node
+                .all(|part| self.reads_alone_as(part, element, known)),
+            (Sequence | Braces, Type::Set(element)) if known || written == Braces => node
                 .entries()
-                .all(|part| self.reads_alone_as(part, element, public)),
-            (Sequence | Braces, Type::Dict { key, value }) if public || written == Braces => {
+                .all(|part| self.reads_alone_as(part, element, known)),
+            (Sequence | Braces, Type::Dict { key, value }) if known || written == Braces => {
                 node.entries().all(|entry| parts(entry, &[key, value]))
             }
             _ => false,
@@ -470,46 +559,4 @@ fn candidate(program: &Program, chosen: &Chosen) -> out::Candidate {
             crate::DeclarationKind::NativeCandidate(..)
         ),
     }
-}
-
-fn generics(chosen: &Chosen) -> Vec<out::Generic> {
-    chosen
-        .declared
-        .generics
-        .iter()
-        .enumerate()
-        .map(|(index, parameter)| {
-            let bound = if let Some(pack) = chosen
-                .type_packs
-                .iter()
-                .find(|pack| pack.parameter == index)
-            {
-                out::Binding::Pack(
-                    pack.types
-                        .iter()
-                        .enumerate()
-                        .map(|(i, ty)| {
-                            let key = match pack.keys.get(i) {
-                                Some(hir::PackKey::Name(name)) => Some(name.clone()),
-                                _ => None,
-                            };
-                            (key, ty.clone())
-                        })
-                        .collect(),
-                )
-            } else if matches!(parameter.kind, GenericKind::Pack { .. }) {
-                out::Binding::Pack(Vec::new())
-            } else {
-                match chosen.generics.get(index) {
-                    Some(Argument::Type(ty)) => out::Binding::Type(Some(ty.clone())),
-                    Some(Argument::Constant(value)) => out::Binding::Value(value.text.clone()),
-                    Some(Argument::NoResult) | None => out::Binding::Type(None),
-                }
-            };
-            out::Generic {
-                name: parameter.name.clone(),
-                bound,
-            }
-        })
-        .collect()
 }

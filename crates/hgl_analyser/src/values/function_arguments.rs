@@ -405,7 +405,6 @@ impl<'a> Typer<'a> {
             crate::selections::Form::Bare,
             template.result.as_ref(),
         );
-        self.report_bare_setting(operator, node.at(), token, template);
         // FN-17, GEN-7: the receiving template is evidence for the
         // selection. A generic input or result can change the winner.
         if self.results.reports().is_some() && !self.env.signature.generics.is_empty() {
@@ -829,7 +828,14 @@ impl<'a> Typer<'a> {
                     explicit_result: destination.is_some(),
                     ..wanted
                 };
-                typer.report_decision(token, operator, &report, given, &selected, excluded);
+                typer.report_decision(
+                    (token, Some(role)),
+                    operator,
+                    &report,
+                    given,
+                    &selected,
+                    excluded,
+                );
             }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).

@@ -12,10 +12,11 @@
 //! values (GEN-5, GEN-7) --[selections::Call]--> open_calls --[OpenCall]--> hgl check --open-calls
 //! ```
 
-use crate::Role;
+use crate::declared::names_parameter;
 use crate::selections::{
-    Argument, Basis, Call, Form, Kind, Origin, Outcome, Selected, Setting, Taken, Through,
+    Argument, Basis, Call, Case, Kind, Origin, Outcome, Selected, Taken, Through,
 };
+use crate::{Program, Role};
 
 /// A call that is not shown to be closed.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,9 +25,19 @@ pub struct OpenCall {
     pub call: Call,
     /// What is known of it, with the reason.
     pub finding: Finding,
-    /// The candidate the finding is of: the one the call selects, or the
-    /// one it selects in the case that is not closed ([`Basis::Listed`]).
-    pub selected: Option<Box<Selected>>,
+    /// The case the finding is of: the call itself, or the first of its
+    /// cases that is not closed ([`Basis::Listed`]).
+    pub case: Case,
+}
+
+impl OpenCall {
+    /// The candidate the case selects now.
+    pub fn selected(&self) -> Option<&Selected> {
+        match &self.case.outcome {
+            Outcome::Selected(selected) => Some(selected),
+            Outcome::Rejected { .. } | Outcome::NotJudged { .. } => None,
+        }
+    }
 }
 
 /// Why a call is not shown to be closed, in a sentence for the reader.
@@ -40,110 +51,117 @@ pub enum Finding {
 
 /// The calls of `calls` that are not closed, in their order.
 ///
-/// Only what a library gives its users is asked: a test and an
-/// application select for themselves (TST-1, UNIT-14). An OPS-12 comparison
-/// is asked where the default that makes it is written.
-pub(crate) fn open_calls(calls: Vec<Call>) -> Vec<OpenCall> {
+/// Only what a library gives its users is asked: a test and an application,
+/// its private functions among it, select for themselves (TST-1, UNIT-14).
+/// An OPS-12 comparison is asked where the default that makes it is written.
+pub(crate) fn open_calls(program: &Program, calls: Vec<Call>) -> Vec<OpenCall> {
+    let applications: Vec<_> = program
+        .modules
+        .iter()
+        .filter(|module| module.application)
+        .map(|module| module.path.as_str())
+        .collect();
     calls
         .into_iter()
         .filter(|call| {
             !matches!(call.enclosing.kind, Kind::Test | Kind::Application)
                 && call.enclosing.identity.test.is_none()
-                && call.origin == Origin::Written
+                && !applications.contains(&call.enclosing.identity.module.as_str())
+                && call.origin != Origin::Implied("OPS-12")
                 // CORE-11, way 2: no other module names a private operator.
                 && call.exported
         })
         .filter_map(|call| {
-            let (finding, selected) = finding(&call)?;
+            let (finding, case) = finding(&call)?;
             Some(OpenCall {
                 finding,
-                selected: selected.cloned().map(Box::new),
+                case,
                 call,
             })
         })
         .collect()
 }
 
-/// What keeps `call` from being closed, and the selection it is of. `None`
-/// for a closed call.
-fn finding(call: &Call) -> Option<(Finding, Option<&Selected>)> {
-    match call.basis {
-        // CORE-11, way 4: the body asks for the candidate the instance
-        // selects, a program's included.
-        Some(Basis::Stated) => None,
-        // CTRL-16: worked out where the program is compiled.
-        Some(Basis::Constant) => None,
-        Some(Basis::Listed) if call.members.is_empty() => Some((
-            Finding::Undecided("each instance selects its own candidate"),
-            None,
-        )),
-        // GEN-7b: each case is a call of its own. An open one says more
-        // than an undecided one.
-        Some(Basis::Listed) => call
-            .members
-            .iter()
-            .filter_map(|member| decision(call, member))
-            .min_by_key(|(finding, _)| matches!(finding, Finding::Undecided(_))),
-        None => decision(call, &call.outcome),
+/// What keeps `call` from being closed, and the case it is of. `None` for a
+/// closed call.
+fn finding(call: &Call) -> Option<(Finding, Case)> {
+    let whole = Case {
+        basis: call.basis,
+        requested: call.requested.clone(),
+        outcome: call.outcome.clone(),
+    };
+    if call.members.is_empty() {
+        return Some((decision(&whole)?, whole));
     }
+    // GEN-7b: each case is a call of its own. An open one says more than an
+    // undecided one.
+    call.members
+        .iter()
+        .filter_map(|case| Some((decision(case)?, case.clone())))
+        .min_by_key(|(finding, _)| matches!(finding, Finding::Undecided(_)))
 }
 
 /// [`finding`] for one decision of GEN-5.
-fn decision<'c>(call: &Call, outcome: &'c Outcome) -> Option<(Finding, Option<&'c Selected>)> {
-    let selected = match outcome {
-        Outcome::Selected(selected) => selected.as_ref(),
-        Outcome::Rejected { .. } => {
-            let reason = "no one candidate takes this call";
-            return Some((Finding::Undecided(reason), None));
+fn decision(case: &Case) -> Option<Finding> {
+    match case.basis {
+        // CORE-11, way 4: the body asks for the candidate the instance
+        // selects, a program's included.
+        Some(Basis::Stated) => return None,
+        // CTRL-16: worked out where the program is compiled.
+        Some(Basis::Constant) => return None,
+        Some(Basis::Listed) => {
+            return Some(Finding::Undecided(
+                "each instance selects its own candidate",
+            ));
         }
-        Outcome::NotJudged { reason } => return Some((Finding::Undecided(reason), None)),
-    };
-    outranked(call, selected).map(|finding| (finding, Some(selected)))
+        None => {}
+    }
+    match &case.outcome {
+        Outcome::Selected(selected) => outranked(selected),
+        Outcome::Rejected { .. } => Some(Finding::Undecided("no one candidate takes this call")),
+        Outcome::NotJudged { reason } => Some(Finding::Undecided(reason)),
+    }
 }
 
 /// CORE-11, way 3: a concrete candidate of the call's setting that takes
 /// each operand as the type it is ties with a program's equal one, and none
 /// outranks it. Which step of GEN-5 would prefer another to `selected`?
-fn outranked(call: &Call, selected: &Selected) -> Option<Finding> {
-    let arguments = || {
+fn outranked(selected: &Selected) -> Option<Finding> {
+    let options = || {
         selected
-            .parameters
+            .generics
             .iter()
-            .flat_map(|parameter| &parameter.arguments)
+            .filter_map(|one| one.given.as_ref())
     };
     if selected
         .parameters
         .iter()
         .any(|parameter| parameter.through != Through::Concrete)
+        || options().any(|(declared, _)| names_parameter(declared))
     {
         return Some(Finding::Open(
             "the candidate is generic: one for these types alone outranks it (GEN-5n)",
         ));
     }
-    if let Some(reason) = arguments().find_map(refitted) {
+    let inputs = selected.parameters.iter().flat_map(|one| &one.arguments);
+    let options = options().map(|(_, argument)| argument);
+    if let Some(reason) = inputs.chain(options).find_map(refitted) {
         return Some(Finding::Open(reason));
     }
-    if arguments().any(|given| !given.settled) {
-        return Some(Finding::Undecided(
+    // GEN-5o: where the candidates' types are the same, the one of the
+    // preferred role is selected.
+    match selected.preferred {
+        None => Some(Finding::Undecided(
             "an instance settles whether an operand is a connection (FN-6)",
-        ));
+        )),
+        Some(preferred) if preferred == selected.candidate.role => None,
+        Some(Role::Temporal) => Some(Finding::Open(
+            "the value candidate is lifted: a temporal one outranks it (GEN-5o)",
+        )),
+        Some(_) => Some(Finding::Open(
+            "no operand is a connection: a value candidate outranks this one (GEN-5o)",
+        )),
     }
-    // GEN-5o: in composition a temporal candidate is preferred where an
-    // operand is a connection, and a value candidate anywhere else. A
-    // function given to a parameter has the operands of its template.
-    let connected = match call.form {
-        Form::Bare => true,
-        Form::Named | Form::Binary | Form::Unary => arguments().any(|given| given.connection),
-    };
-    let preferred = if call.setting == Setting::Composition && connected {
-        Role::Temporal
-    } else {
-        Role::Value
-    };
-    (selected.candidate.role != preferred).then_some(Finding::Open(match preferred {
-        Role::Temporal => "the value candidate is lifted: a temporal one outranks it (GEN-5o)",
-        _ => "no operand is a connection: a value candidate outranks this one (GEN-5o)",
-    }))
 }
 
 /// Why a candidate that takes `given` as another type would outrank the one

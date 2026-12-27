@@ -6,12 +6,12 @@
 
 use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
 use hgl_analyser::open_calls::{Finding, OpenCall};
-use hgl_analyser::selections::{Basis, Call, Outcome};
+use hgl_analyser::selections::{Basis, Call, Origin, Outcome};
 use hgl_analyser::{analyse, analyse_every_call, analyse_open_calls};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_source::SourceMap;
 
-use crate::common::files_with_core;
+use crate::common::{beside_ordinary, files_with_core};
 
 /// What the call selects once the program declares its rival.
 #[derive(Debug, PartialEq)]
@@ -45,12 +45,19 @@ fn case(call: impl Into<String>, open: bool, beside: Beside, of: &str) -> Case<'
     }
 }
 
-/// Every call written in the first of `files`.
-fn every_call(files: &[(&str, &str)]) -> Vec<Call> {
+/// Every call written in the first of `files`, and the errors of the program.
+fn every_call(files: &[(&str, &str)]) -> (Vec<Call>, Vec<String>) {
     let parsed = files_with_core(&mut SourceMap::new(), files, &mut Diagnostics::new());
-    let (_, mut calls) = analyse_every_call(&parsed, &mut Diagnostics::new());
+    let mut diagnostics = Diagnostics::new();
+    let (_, mut calls) = analyse_every_call(&parsed, &mut diagnostics);
     calls.retain(|call| call.call.file == parsed[0].file);
-    calls
+    let errors = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|found| found.severity == Severity::Error)
+        .map(|found| found.code.as_str().to_string())
+        .collect();
+    (calls, errors)
 }
 
 /// The open and undecided calls of the library `text`, which has no error.
@@ -58,7 +65,11 @@ fn open_calls(text: &str) -> Vec<OpenCall> {
     let mut diagnostics = Diagnostics::new();
     let library = [("lib.hgl", text)];
     let files = files_with_core(&mut SourceMap::new(), &library, &mut diagnostics);
-    let (_, calls) = analyse_open_calls(&files, &mut diagnostics);
+    let (_, calls) = beside_ordinary(
+        &mut diagnostics,
+        |diagnostics| analyse(&files, diagnostics),
+        |diagnostics| analyse_open_calls(&files, diagnostics),
+    );
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     calls
 }
@@ -67,13 +78,51 @@ fn written<'t>(text: &'t str, call: &Call) -> &'t str {
     &text[call.call.span.start as usize..call.call.span.end as usize]
 }
 
+/// Each call of the library `text` that is not closed, and whether it is
+/// open. The others are undecided.
+fn rows(text: &str) -> Vec<(String, bool)> {
+    open_calls(text)
+        .iter()
+        .map(|open| {
+            let is_open = matches!(open.finding, Finding::Open(_));
+            (written(text, &open.call).to_string(), is_open)
+        })
+        .collect()
+}
+
+fn is_open(call: &str) -> (String, bool) {
+    (call.to_string(), true)
+}
+
+fn is_undecided(call: &str) -> (String, bool) {
+    (call.to_string(), false)
+}
+
+/// The decision for a call, or for each of its cases.
+fn outcomes(call: &Call) -> Vec<Outcome> {
+    match call.members.as_slice() {
+        [] => vec![call.outcome.clone()],
+        members => members.iter().map(|case| case.outcome.clone()).collect(),
+    }
+}
+
 /// Holds the answer for each of `cases`, calls of the library `text`,
-/// against what the call selects beside a program with the `rivals`.
+/// against what the call selects beside a program with the `rivals`. That
+/// program has no error, but for the one of each case that ties: cases that
+/// tie are therefore given apart from the others.
 fn judged(text: &str, rivals: &str, cases: &[Case<'_>]) {
     let open = open_calls(text);
     let program = format!("module app\n{rivals}\n");
-    let alone = every_call(&[("lib.hgl", text)]);
-    let beside = every_call(&[("lib.hgl", text), ("app.hgl", &program)]);
+    let (alone, errors) = every_call(&[("lib.hgl", text)]);
+    assert_eq!(errors, [""; 0]);
+    let (beside, errors) = every_call(&[("lib.hgl", text), ("app.hgl", &program)]);
+    let ties = cases.iter().filter(|case| case.beside == Beside::Tie);
+    let ties = vec!["operator.ambiguous"; ties.count()];
+    assert!(
+        ties.is_empty() || ties.len() == cases.len(),
+        "give ties apart"
+    );
+    assert_eq!(errors, ties, "{program}");
     for Case {
         call,
         open: expected,
@@ -87,28 +136,33 @@ fn judged(text: &str, rivals: &str, cases: &[Case<'_>]) {
         if let Some(open) = finding {
             assert!(matches!(open.finding, Finding::Open(_)), "{what}: {open:?}");
         }
-        let outcome = |calls: &[Call]| {
+        let outcomes = |calls: &[Call]| {
             let mut found = calls.iter().filter(|other| written(text, other) == call);
-            let outcome = found.next().map(|call| call.outcome.clone());
+            let outcomes = found.next().map(outcomes);
             assert!(found.next().is_none(), "{what}: written more than once");
-            outcome.unwrap_or_else(|| panic!("{what}: no record"))
+            outcomes.unwrap_or_else(|| panic!("{what}: no record"))
         };
-        let now = match (outcome(&alone), outcome(&beside)) {
-            (Outcome::Selected(_), Outcome::Selected(after))
-                if after.candidate.identity.module == "app" =>
-            {
-                Beside::Rival
-            }
-            (Outcome::Selected(before), Outcome::Selected(after)) => {
-                assert_eq!(before.candidate, after.candidate, "{what}");
-                Beside::Same
-            }
-            (Outcome::Selected(_), Outcome::Rejected { code, .. }) => {
-                assert_eq!(code, "operator.ambiguous", "{what}");
-                Beside::Tie
-            }
-            (before, after) => panic!("{what}: {before:?}, {after:?}"),
-        };
+        let (before, after) = (outcomes(&alone), outcomes(&beside));
+        assert_eq!(before.len(), after.len(), "{what}");
+        let now = before
+            .iter()
+            .zip(&after)
+            .fold(Beside::Same, |now, pair| match pair {
+                (Outcome::Selected(_), Outcome::Selected(after))
+                    if after.candidate.identity.module == "app" =>
+                {
+                    Beside::Rival
+                }
+                (Outcome::Selected(before), Outcome::Selected(after)) => {
+                    assert_eq!(before.candidate, after.candidate, "{what}");
+                    now
+                }
+                (Outcome::Selected(_), Outcome::Rejected { code, .. }) => {
+                    assert_eq!(*code, "operator.ambiguous", "{what}");
+                    Beside::Tie
+                }
+                (before, after) => panic!("{what}: {before:?}, {after:?}"),
+            });
         assert_eq!(now, *selects, "{what}");
     }
 }
@@ -136,18 +190,13 @@ export fn grow(x: i64) -> i64 {
 ";
     let library = [("lib.hgl", text)];
     let files = files_with_core(&mut SourceMap::new(), &library, &mut Diagnostics::new());
-    let (mut plain, mut asked) = (Diagnostics::new(), Diagnostics::new());
-    let ordinary = analyse(&files, &mut plain);
-    let (program, _) = analyse_open_calls(&files, &mut asked);
-    assert!(plain.has_errors(), "`wrong` is rejected");
-    assert_eq!(asked, plain);
-    for (before, after) in ordinary.modules.iter().zip(&program.modules) {
-        assert_eq!(before.bodies, after.bodies);
-        assert_eq!(before.constants, after.constants);
-        assert_eq!(before.test_bodies, after.test_bodies);
-        assert_eq!(before.defaults, after.defaults);
-        assert_eq!(before.expectations, after.expectations);
-    }
+    let mut diagnostics = Diagnostics::new();
+    beside_ordinary(
+        &mut diagnostics,
+        |diagnostics| analyse(&files, diagnostics),
+        |diagnostics| analyse_open_calls(&files, diagnostics),
+    );
+    assert!(diagnostics.has_errors(), "`wrong` is rejected");
 }
 
 /// GEN-5, FN-6: an operand that is an ordinary value in every selection
@@ -248,10 +297,7 @@ const TEXT: str = told(CmpResult.greater)
     let open = |call| case(call, true, Beside::Rival, "GEN-5o: no connection");
     judged(
         text,
-        "use lib::{snk, live, told}
-impl const fn snk(x: i64) -> i64 => 0
-impl fn live(x: i64) -> i64 { when { return 0 } }
-impl const fn told(o: CmpResult) -> str => \"\"",
+        "use lib::{snk}\nimpl const fn snk(x: i64) -> i64 => 0",
         &[
             open("snk(b)"),
             open("snk(xs[0])"),
@@ -260,6 +306,14 @@ impl const fn told(o: CmpResult) -> str => \"\"",
             open("snk(x)"),
             open("snk(one(a))"),
             open("snk(1)"),
+        ],
+    );
+    judged(
+        text,
+        "use lib::{live, told}
+impl fn live(x: i64) -> i64 { when { return 0 } }
+impl const fn told(o: CmpResult) -> str => \"\"",
+        &[
             case("live(x)", false, Beside::Tie, "GEN-5o: a connection"),
             case("told(CmpResult.greater)", false, Beside::Tie, "GEN-5c"),
         ],
@@ -273,8 +327,8 @@ impl const fn told(o: CmpResult) -> str => \"\"",
 #[test]
 fn an_operand_taken_as_another_type_is_open() {
     let mut text = "module lib\n".to_string();
-    let mut rivals = Vec::new();
-    let mut cases = Vec::new();
+    // Those that select, and those that tie.
+    let mut programs = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
     for (index, (public, parameter, given, rival, beside)) in [
         (
             "list<tuple<str, i64>>",
@@ -340,6 +394,7 @@ export const fn use{index}(k: str, x: i64, pair: list<i64, 2>, maybe: i64?) -> i
     take{index}({given})
 "
         );
+        let (rivals, cases) = &mut programs[usize::from(beside == Beside::Tie)];
         rivals.push(format!(
             "use lib::{{take{index}}}\nimpl const fn take{index}(value: {rival}) -> i64 => 0"
         ));
@@ -351,12 +406,14 @@ export const fn use{index}(k: str, x: i64, pair: list<i64, 2>, maybe: i64?) -> i
             parameter,
         ));
     }
-    // Imports come first in a module (UNIT-5).
-    let (uses, impls): (Vec<_>, Vec<_>) = rivals
-        .iter()
-        .flat_map(|rival| rival.lines())
-        .partition(|line| line.starts_with("use"));
-    judged(&text, &[uses, impls].concat().join("\n"), &cases);
+    for (rivals, cases) in &programs {
+        // Imports come first in a module (UNIT-5).
+        let (uses, impls): (Vec<_>, Vec<_>) = rivals
+            .iter()
+            .flat_map(|rival| rival.lines())
+            .partition(|line| line.starts_with("use"));
+        judged(&text, &[uses, impls].concat().join("\n"), cases);
+    }
 }
 
 /// CORE-11: a generic candidate and a lifted one are outranked. A private
@@ -404,9 +461,10 @@ export const fn listed<T>(b: T) -> i64 requires T in {i64, f64} => take(b)
 export const fn widened<T>(c: T) -> i64 requires T in {i64, f64} => wide(c)
 export const fn plain<T>(value: T, d: i64) -> i64 => take(d)
 ";
-    let rows: Vec<_> = open_calls(text)
-        .into_iter()
-        .map(|open| (written(text, &open.call), open.finding, open.selected))
+    let open = open_calls(text);
+    let rows: Vec<_> = open
+        .iter()
+        .map(|open| (written(text, &open.call), open.finding, open.selected()))
         .collect();
     let [(call, Finding::Open(_), Some(selected))] = rows.as_slice() else {
         panic!("{rows:?}");
@@ -414,7 +472,7 @@ export const fn plain<T>(value: T, d: i64) -> i64 => take(d)
     assert_eq!(*call, "wide(c)");
     // The case that is not closed is the one shown.
     assert_eq!(selected.parameters[0].arguments[0].ty.to_string(), "f64");
-    let calls = every_call(&[("lib.hgl", text)]);
+    let (calls, _) = every_call(&[("lib.hgl", text)]);
     let bases: Vec<_> = calls
         .iter()
         .map(|call| (call.basis, call.members.len()))
@@ -448,25 +506,22 @@ export const fn on(rest: ...{parameter}) -> i64 => place(...rest)
 "
         )
     };
-    let rows = |text: &str| -> Vec<(String, bool)> {
-        open_calls(text)
-            .iter()
-            .map(|open| {
-                (
-                    written(text, &open.call).to_string(),
-                    matches!(open.finding, Finding::Open(_)),
-                )
-            })
-            .collect()
-    };
     assert_eq!(rows(&library("str", "")), []);
     // Two entries select a candidate that widens them.
     let pair = "impl const fn place(parts: ...any{2}) -> i64 => 2";
     assert_eq!(rows(&library("str", pair)), []);
-    assert_eq!(
-        rows(&library("i64", pair)),
-        [("place(...rest)".to_string(), true)]
-    );
+    assert_eq!(rows(&library("i64", pair)), [is_open("place(...rest)")]);
+    // One entry is all an instance has, and `any` takes two.
+    let one = "impl const fn place(parts: ...i64{1}) -> i64 => 3\n";
+    let bounded = library("i64{1}", &format!("{one}{pair}"));
+    assert_eq!(rows(&bounded), []);
+    // An argument written before the spread is an entry too.
+    let after = bounded.replace("place(...rest)", "place(1, ...rest)");
+    assert_eq!(rows(&after), [is_open("place(1, ...rest)")]);
+    // A length is tried because a candidate starts at it, however long.
+    let twenty = "impl const fn place(parts: ...any{20}) -> i64 => 2";
+    let unbounded = library("i64{1:*}", &format!("{one}{twenty}"));
+    assert_eq!(rows(&unbounded), [is_open("place(...rest)")]);
 }
 
 /// CTRL-16, GEN-17: `arg == key` that selects the branch of a pass is a
@@ -486,7 +541,7 @@ export const fn use_it<...Ps, const key: str = \"key\">(args: ...{{Ps}}) -> i64 
     };
     let branch = library("if arg == key { 1 } else { told(args[arg]) }");
     assert_eq!(open_calls(&branch), []);
-    let calls = every_call(&[("lib.hgl", &branch)]);
+    let (calls, _) = every_call(&[("lib.hgl", &branch)]);
     let compared = calls
         .iter()
         .find(|call| call.operator.name == "eq_")
@@ -570,7 +625,7 @@ export const fn plain_members(a: i64, b: i64) -> set<i64> => {a, b}
         ("{k: v}", "make_dict_"),
     ];
     assert_eq!(rows, expected);
-    let calls = every_call(&[("lib.hgl", text)]);
+    let (calls, _) = every_call(&[("lib.hgl", text)]);
     let compound = calls
         .iter()
         .find(|call| written(text, call) == "total += b");
@@ -616,4 +671,182 @@ fn every_call_of_core_has_a_record() {
         }
     }
     assert!(seen > 200, "{seen}");
+}
+
+/// GEN-5e, GEN-5l, GEN-8: a value option is ranked as an operand is.
+#[test]
+fn a_generic_option_is_judged_as_an_operand() {
+    let text = "module lib
+export operator paced(v: i64) -> i64
+impl const fn paced<const step: i64?>(v: i64) -> i64 => v
+export operator even(v: i64) -> i64
+impl const fn even<const step: i64>(v: i64) -> i64 => v
+export operator widened(v: i64) -> i64
+impl const fn widened<const step: f64>(v: i64) -> i64 => v
+export const fn one() -> i64 => paced{step: 1}(1)
+export const fn two() -> i64 => even{step: 1}(1)
+export const fn three() -> i64 => widened{step: 1}(1)
+";
+    judged(
+        text,
+        "use lib::{paced, widened}
+impl const fn paced<const step: i64>(v: i64) -> i64 => 0
+impl const fn widened<const step: i64>(v: i64) -> i64 => 0",
+        &[
+            case("paced{step: 1}(1)", true, Beside::Rival, "GEN-5l"),
+            case("widened{step: 1}(1)", true, Beside::Rival, "GEN-5h"),
+        ],
+    );
+    judged(
+        text,
+        "use lib::{even}\nimpl const fn even<const step: i64>(v: i64) -> i64 => 0",
+        &[case("even{step: 1}(1)", false, Beside::Tie, "GEN-5c")],
+    );
+}
+
+/// CTRL-12, GEN-7j: each pass over a struct's fields has its own call.
+#[test]
+fn each_field_pass_is_a_case() {
+    let text = "module lib
+export operator take<T>(value: T) -> i64
+impl const fn take<T>(value: T) -> i64 => 1
+impl const fn take(value: i64) -> i64 => 2
+struct Row {
+    a: str
+    b: i64
+}
+export const fn total(row: Row) -> i64 {
+    var out = 0
+    for name, item in row { out = take(item) }
+    return out
+}
+";
+    judged(
+        text,
+        "use lib::{take}\nimpl const fn take(value: str) -> i64 => 0",
+        &[case("take(item)", true, Beside::Rival, "the first pass")],
+    );
+    let guarded = "module lib
+export operator take<T>(value: T) -> i64
+impl const fn take<T>(value: T) -> i64 => 1
+const FIRST: i64 = 0
+struct Row {
+    a: str
+    b: i64
+}
+export const fn total<...Ps>(row: Row, rest: tuple<...Ps>) -> i64 {
+    for name, item in row { if FIRST in arg_keys(Ps) { let y = take(\"x\") } }
+    return 1
+}
+";
+    assert_eq!(rows(guarded), [is_open("take(\"x\")")]);
+}
+
+/// EXPR-33: a literal's call is asked whether or not a program's candidate
+/// is there to be selected.
+#[test]
+fn a_literal_is_asked_beside_another_candidate() {
+    let text = "module lib
+impl const fn make_set_(entries: ...str) -> set<str> => [\"a\"]
+impl const fn make_dict_(entries: ...tuple<str, str>) -> dict<str, str> => [\"a\": \"b\"]
+export fn members(a: i64, b: i64) -> set<i64> => {a, b}
+export fn entries(k: i64, v: i64) -> dict<i64, i64> => {k: v}
+";
+    assert_eq!(rows(text), [is_open("{a, b}"), is_open("{k: v}")]);
+}
+
+/// FMT-5: a placeholder converts its argument by a call of `convert`.
+#[test]
+fn a_format_conversion_is_asked() {
+    let text = "module lib
+export const fn listed(xs: list<i64>) -> str => format(\"{}\", xs)
+export const fn plain(count: i64) -> str => format(\"{}\", count)
+";
+    let open = open_calls(text);
+    // Core's `format` is generic itself; its `convert` of an `i64` is not.
+    let expected = [
+        is_open("format(\"{}\", xs)"),
+        is_open("xs"),
+        is_open("format(\"{}\", count)"),
+    ];
+    assert_eq!(rows(text), expected);
+    assert_eq!(open[1].call.origin, Origin::Implied("FMT-5"));
+    judged(
+        text,
+        "impl const fn convert(value: list<i64>) -> str => \"\"",
+        &[case("xs", true, Beside::Rival, "FMT-5")],
+    );
+}
+
+/// GEN-17: the keys of a pack of positions are numbers. Compared with a
+/// `str` constant one is never equal, and no candidate is called.
+#[test]
+fn a_position_is_compared_with_a_number_alone() {
+    let library = |entry: &str| {
+        format!(
+            "module lib
+const fn each_of<...Ps>(rest: ...Ps) -> i64 => 1
+const fn told<T>(value: T) -> i64 => 1
+export const fn use_it<...Ts>(values: tuple<...Ts>, k: str) -> i64 =>
+    each_of(...{{for i in arg_keys(Ts): told({entry})}})
+"
+        )
+    };
+    assert_eq!(rows(&library("i == \"x\"")), []);
+    assert_eq!(rows(&library("i == 1")), []);
+    // No candidate takes a number and a `str` that is no constant.
+    assert_eq!(rows(&library("i == k")), [is_undecided("i == k")]);
+}
+
+/// TYPE-5: the operator's struct is what the braces construct for every
+/// candidate, so an equal one ties.
+#[test]
+fn a_struct_written_out_is_of_the_operators_type() {
+    let text = "module lib
+export struct Point { x: i64 }
+export operator read_x(p: Point) -> i64
+impl const fn read_x(p: Point) -> i64 => p.x
+export const fn use_it() -> i64 => read_x({x: 10})
+";
+    judged(
+        text,
+        "use lib::{Point, read_x}\nimpl const fn read_x(p: Point) -> i64 => 0",
+        &[case("read_x({x: 10})", false, Beside::Tie, "GEN-5c")],
+    );
+}
+
+/// GEN-5o, FN-6: one operand that is a connection fixes the preferred role,
+/// whatever an instance makes of another. With none it is undecided.
+#[test]
+fn a_known_connection_settles_the_role() {
+    let text = "module lib
+export operator both<T>(a: T, b: T) -> i64
+impl fn both(a: i64, b: i64) -> i64 { when { return 1 } }
+operator either<T>(const x: T) -> i64
+impl const fn either<T>(const x: T) -> i64 requires T != i64 => 5
+impl fn either<T>(const x: T) -> i64 requires T == i64 { yield 0us: 10 }
+export fn known<X>(x: i64, const y: X) -> i64 requires X in {i64, str} => both(x, either(y))
+";
+    assert_eq!(rows(text), []);
+    let neither = text.replace("both(x, either(y))", "both(either(y), either(y))");
+    assert_eq!(rows(&neither), [is_undecided("both(either(y), either(y))")]);
+}
+
+/// UNIT-14: an application selects for itself, in its functions too.
+#[test]
+fn an_applications_functions_are_not_asked() {
+    let library = "module lib
+export operator take<T>(value: T) -> i64
+impl const fn take<T>(value: T) -> i64 => 1
+";
+    let application = "application app
+use lib::{take}
+const fn inner(x: i64) -> i64 => take(x)
+fn main() { let y = inner(1) }
+";
+    let files = [("app.hgl", application), ("lib.hgl", library)];
+    let mut diagnostics = Diagnostics::new();
+    let files = files_with_core(&mut SourceMap::new(), &files, &mut diagnostics);
+    let (_, open) = analyse_open_calls(&files, &mut diagnostics);
+    assert_eq!(open, []);
 }

@@ -191,6 +191,14 @@ impl Typer<'_> {
     }
 }
 
+impl crate::Program {
+    /// Forget the instances rejected since there were `kept` of them: a read
+    /// whose reports do not stand made them.
+    pub(in crate::values) fn keep_rejected(&self, kept: usize) {
+        self.rejected_instances.borrow_mut().truncate(kept);
+    }
+}
+
 impl Naming {
     fn of(ty: &Type) -> Self {
         match ty {
@@ -311,17 +319,13 @@ impl Typer<'_> {
                         .cloned(),
                 );
             }
-            if admit {
-                self.take_back(mark, false);
-            } else {
-                self.take_back_observed(mark);
-            }
+            self.take_back_observed(mark);
             if !admit {
                 // A read for test names does not spend the program's allowance (EXPR-5).
                 (self.rereads, self.spent) = allowance;
                 self.results.drop_diagnostics(reports);
             }
-            program.rejected_instances.borrow_mut().truncate(rejected);
+            program.keep_rejected(rejected);
             for report in kept {
                 if !self.results.diagnostics.as_slice().contains(&report) {
                     self.report_branch_admission(report);

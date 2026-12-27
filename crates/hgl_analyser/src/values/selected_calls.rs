@@ -21,10 +21,11 @@ use super::unification::{infer, type_pack};
 use crate::constant::Fault;
 use crate::declared::{same_type, substitute_with_members, substitute_within, weight};
 use crate::hir::{Callee, Expr, ExprKind, Form};
+use crate::instance_set::Decision;
 use crate::pack_types::MemberFault;
 use crate::program::{OperatorRef, Role};
 use crate::program_tables::{Given, Selecting};
-use crate::selections::Basis;
+use crate::selections::{Basis, Requested};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Parameter, Signature, Type,
 };
@@ -1007,6 +1008,36 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// GEN-7b: the request and the decision of `record` for one
+    /// `combination` of the types its body admits, where
+    /// [`crate::open_calls`] asks.
+    fn listed_decision(
+        &self,
+        record: &Selecting,
+        combination: &[(Location, Argument)],
+        selected: &AtInstance<'_>,
+    ) -> Option<Decision> {
+        let AtInstance::Selected(chosen, given) = selected else {
+            return None;
+        };
+        if !self.observes_every_call() {
+            return None;
+        }
+        let bindings: Vec<_> = combination.iter().map(|(at, arg)| (*at, arg)).collect();
+        let requested = record
+            .place
+            .as_ref()
+            .map(|ty| substitute_within(ty, &bindings))
+            .filter(whole)
+            .map(|ty| Requested {
+                ty,
+                written: record.explicit_result,
+            });
+        let chosen = std::slice::from_ref(&**chosen);
+        let outcome = self.report_outcome(record.operator, given, chosen, 0, None);
+        Some((requested, outcome))
+    }
+
     /// [`Typer::select_per_instance`] for a call that names a generic
     /// parameter of the declaration, by what its `requires` states beside
     /// named operator requirements.
@@ -1232,13 +1263,7 @@ impl<'a> Typer<'a> {
                                 )
                             })
                         };
-                        let member = match &selected {
-                            AtInstance::Selected(chosen, given) if typer.observes_every_call() => {
-                                let chosen = std::slice::from_ref(&**chosen);
-                                Some(typer.report_outcome(operator, given, chosen, 0))
-                            }
-                            _ => None,
-                        };
+                        let member = typer.listed_decision(&record, combination, &selected);
                         let outcome = match selected {
                             // What a call is held to once its candidate is selected
                             // (`Typer::called`): a `var` parameter's place among them.

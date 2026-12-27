@@ -12,7 +12,7 @@ use crate::body::TermKey;
 use crate::hir;
 use crate::instance_set::Decision;
 use crate::program::{DirectAnonymous, WarningRead};
-use crate::selections::{Basis, Call, Identity, Outcome, Read, Selected};
+use crate::selections::{Basis, Call, Case, Identity, Origin, Read, Selected};
 use crate::types::Type;
 
 #[derive(Clone)]
@@ -23,8 +23,8 @@ pub(super) enum Event {
     Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
     /// GEN-7: how a generic body settles this call.
     Basis(Location, Basis),
-    /// The decision for one of the cases of [`Basis::Listed`].
-    Member(Location, Rc<Outcome>),
+    /// One of the cases of the call of this origin here ([`Basis::Listed`]).
+    Member(Location, Origin, Rc<Case>),
     /// GEN-7: this default's call depends on an enclosing parameter.
     PerInstance(Location),
     /// GEN-7: the destination depends on an enclosing type unless GEN-8 fixes it.

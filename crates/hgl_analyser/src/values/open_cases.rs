@@ -1,30 +1,30 @@
-//! The cases of a call that only an instance selects, where they are few
-//! and known, each tried for `hgl check --open-calls` (CORE-11): the kinds
-//! of a pack key (GEN-17) and the number of a spread's entries (FN-19).
-//! Layer 10: it selects the symbol or the named call again and takes it
-//! back, so nothing but the observation stays ([`super::reports`]).
+//! The cases of a call that only an instance selects, where what the body
+//! writes says which they are, each tried for `hgl check --open-calls`
+//! (CORE-11): the kinds of a pack key (GEN-17) and the number of a spread's
+//! entries (FN-19). Layer 10: it selects the symbol or the named call again
+//! in a reader of its own, so nothing but the observation stays
+//! ([`super::reports`]).
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use hgl_diagnostics::Location;
 
 use super::inference::pack_bounds;
 use super::operators::OperatorRead;
 use super::pack_entries::{pack_operand, spread_operands};
+use super::pack_lengths::{keyed_by_name, pack_lengths};
+use super::typer::allowance;
 use super::{SourceUse, Typer};
-use crate::body::terms::{CoreName, Head, Operand, Predicate};
+use crate::body::terms::{CoreName, Head, Operand};
 use crate::body::{Term, TokenSite};
 use crate::declared::names_parameter;
 use crate::hir::{BinaryOperator, Expr, ExprKind, ValueCategory};
-use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef};
+use crate::program::{Binding, LocalKind, OperatorRef};
 use crate::program_tables::Given;
 use crate::selections::Basis;
-use crate::types::{CallArguments, Detail, Scalar, Type};
+use crate::types::{CallArguments, Detail, Pack, Scalar, Type};
 use crate::values::fit::whole;
-
-/// The most entries of a spread that are tried. A candidate whose pack is
-/// for more leaves the call undecided.
-const MOST_ENTRIES: u64 = 8;
 
 /// Whether `node` is a symbol with its operands, grouping aside.
 fn is_operation(node: &SourceUse) -> bool {
@@ -40,10 +40,8 @@ fn is_operation(node: &SourceUse) -> bool {
 impl Typer<'_> {
     /// A comparison with the key of a pass over a pack. In the condition
     /// that selects the pass's branch it is part of a constant expression
-    /// (CTRL-16). Elsewhere the key is an `i64` for a positional entry and a
-    /// `str` for a named one (GEN-17), and the comparison is the call for
-    /// each: but where the other operand is of the other kind, which is a
-    /// constant again.
+    /// (CTRL-16). Elsewhere it is the call for each kind of key the pack has
+    /// (GEN-17), but where it compares keys of two kinds: a constant again.
     pub(super) fn report_key_comparison(
         &mut self,
         node: &SourceUse,
@@ -51,39 +49,58 @@ impl Typer<'_> {
         identity: OperatorRef,
         (left, right): (&Given, &Given),
     ) {
-        let key =
-            |given: &Given| given.value.ty == Type::Unknown && self.names_pass_key(given.source());
-        let keys = [key(left), key(right)];
-        if !self.observes_every_call() || keys == [false, false] {
+        if !self.observes_every_call() {
+            return;
+        }
+        let pack = |given: &Given| {
+            (given.value.ty == Type::Unknown)
+                .then(|| self.pass_pack(given.source()))
+                .flatten()
+        };
+        let packs = [pack(left), pack(right)];
+        if packs == [None, None] {
             return;
         }
         if self.selects_pass_branch(node) {
             self.report_basis(at, Basis::Constant);
             return;
         }
-        for kind in [Type::Scalar(Scalar::I64), Type::Scalar(Scalar::Str)] {
-            let [left, right] = [(left, keys[0]), (right, keys[1])].map(|(given, key)| {
+        let program = self.env.program;
+        let named = (packs.iter().flatten())
+            .any(|pack| pack.is_none_or(|pack| keyed_by_name(program, pack)));
+        let compares = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+        let kinds = [Type::Scalar(Scalar::I64), Type::Scalar(Scalar::Str)];
+        let mut called = false;
+        for kind in kinds.iter().take(if named { 2 } else { 1 }) {
+            // GEN-17: `pack_pass_key_comparison` of an instance, which has
+            // the key itself.
+            let folds = |given: &Given, key: &Option<_>| {
+                key.is_none()
+                    && (self.typed_value(given.source().view(), None).ok()).is_some_and(|read| {
+                        read.ty().is_some_and(|ty| ty != kind && kinds.contains(ty))
+                    })
+            };
+            if compares && (folds(left, &packs[0]) || folds(right, &packs[1])) {
+                continue;
+            }
+            let of_kind = |given: &Given, key: &Option<_>| {
                 let mut given = given.clone();
-                if key {
+                if key.is_some() {
                     given.value.ty = kind.clone();
                     given.retried = false;
                 }
                 given
-            });
-            let other = |given: &Given| {
-                whole(&given.value.ty)
-                    && given.value.ty != kind
-                    && matches!(given.value.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
             };
-            if other(&left) || other(&right) {
-                continue;
-            }
+            let sides = (of_kind(left, &packs[0]), of_kind(right, &packs[1]));
             self.report_case(at, |typer| {
                 let written = (Vec::new(), false, false);
-                typer.symbol((operator, at), Some(identity), (left, right), written, None);
+                typer.symbol((operator, at), Some(identity), sides, written, None);
             });
+            called = true;
         }
-        self.report_basis(at, Basis::Listed);
+        if !called {
+            self.report_basis(at, Basis::Constant);
+        }
     }
 
     /// CTRL-16: whether `node` stands in the condition of an `if` that is a
@@ -100,52 +117,54 @@ impl Typer<'_> {
         guards && self.constant_in_pass(&condition)
     }
 
-    /// CTRL-16: an expression "of such a name, generic value parameters,
-    /// constants (UNIT-13) and literals", or a test of a pack's keys.
+    /// CTRL-16: whether the constant reader takes `node`, with the keys of
+    /// the passes around it still to come. It reads a pack's membership only
+    /// in an instance.
     fn constant_in_pass(&self, node: &SourceUse) -> bool {
         let node = node.ungrouped();
-        if is_operation(&node) {
+        if Self::holds_pack_membership(&node) && is_operation(&node) {
             return [Operand::Left, Operand::Right, Operand::Sole]
                 .into_iter()
                 .filter_map(|slot| node.operand(slot))
                 .all(|operand| self.constant_in_pass(&operand));
         }
-        if node.predicate() == Some(Predicate::Membership) {
-            return node
-                .operand(Operand::Domain)
-                .is_some_and(|domain| pack_operand(&domain).is_some());
-        }
-        match self.binding(&node) {
-            Some(Binding::Local { kind, .. }) => matches!(
-                kind,
-                LocalKind::PackIterationKey | LocalKind::PackKey | LocalKind::GenericParameter
-            ),
-            Some(Binding::Declarations {
-                module,
-                declarations,
-            }) => declarations.iter().all(|&position| {
-                let module = &self.env.program.modules[*module];
-                module.declarations[position].kind == DeclarationKind::Constant
-            }),
-            None => matches!(node.term(), Term::Atom(_)),
-        }
+        Self::holds_pack_membership(&node) || self.source_constant(&node, None).is_ok()
     }
 
-    fn names_pass_key(&self, node: &SourceUse) -> bool {
+    /// For the name of a pack's key in a pass, the pack: `Some(None)` where
+    /// the pass does not say which.
+    fn pass_pack(&self, node: &SourceUse) -> Option<Option<Location>> {
         let node = node.ungrouped();
-        node.is_name()
-            && matches!(
-                self.binding(&node),
-                Some(Binding::Local {
-                    kind: LocalKind::PackIterationKey,
-                    ..
-                })
-            )
+        let Some(Binding::Local {
+            at,
+            kind: LocalKind::PackIterationKey,
+        }) = node.is_name().then(|| self.binding(&node)).flatten()
+        else {
+            return None;
+        };
+        let pass = std::iter::successors(node.parent(), SourceUse::parent).find(|pass| {
+            pass.iteration_domain().is_some()
+                && (pass.name()).is_some_and(|name| Location::new(self.env.file, name.span) == *at)
+        });
+        Some(pass.and_then(|pass| self.pass_domain(&pass)))
+    }
+
+    /// GEN-17: the type pack whose keys `pass` reads.
+    fn pass_domain(&self, pass: &SourceUse) -> Option<Location> {
+        let pack = pack_operand(&pass.iteration_domain()?)?;
+        match self.binding(&pack)? {
+            Binding::Local {
+                at,
+                kind: LocalKind::GenericParameter,
+            } => Some(*at),
+            _ => None,
+        }
     }
 
     /// FN-19: a call with a spread whose entries are all of one known type
-    /// differs between instances in their number alone. Every number that a
-    /// candidate's pack tells apart is tried.
+    /// and have no names differs between instances in their number alone.
+    /// Each number an instance can have from which another candidate admits
+    /// the call is tried.
     pub(super) fn report_spread_call(
         &mut self,
         name: &TokenSite,
@@ -165,12 +184,12 @@ impl Typer<'_> {
         if types.any(|other| other.as_ref() != Some(&ty)) {
             return;
         }
-        let Some((least, most)) = self.spread_counts(operator) else {
+        let Some(counts) = self.spread_counts(&spreads, list, operator) else {
             return;
         };
         let at = Location::new(self.env.file, name.span);
         let spread = &spreads[0];
-        for count in least..=most {
+        for count in counts {
             let entries: Vec<_> = (0..count)
                 .map(|_| {
                     let value = Expr {
@@ -188,7 +207,6 @@ impl Typer<'_> {
                 typer.call_operator_with(name, list, operator, expected, generics, read);
             });
         }
-        self.report_basis(at, Basis::Listed);
     }
 
     /// The type every entry of `spread` has, whatever the instance.
@@ -240,32 +258,86 @@ impl Typer<'_> {
             .filter(|ty| !matches!(ty, Type::Result { .. }))
     }
 
-    /// The least and the most entries to try: one more than any bound a
-    /// candidate's pack has, within those of the operator (GEN-10).
-    fn spread_counts(&mut self, operator: OperatorRef) -> Option<(u64, u64)> {
+    /// The fewest and the most entries of `spread` in an instance. `None`
+    /// where they can have names, or the pack does not say how many.
+    fn spread_length(&self, spread: &SourceUse) -> Option<(u64, Option<u64>)> {
+        let spread = spread.ungrouped();
+        let program = self.env.program;
+        if spread.pack_comprehension() {
+            let pack = self.pass_domain(&spread)?;
+            let (least, most) =
+                pack_lengths(program, pack).filter(|_| !keyed_by_name(program, pack))?;
+            // CTRL-16: an `if` with no `else` leaves an entry out.
+            let mut entry = spread.iteration_body()?.ungrouped();
+            while entry.conditional() {
+                match entry.branch(false) {
+                    Some(otherwise) => entry = otherwise.ungrouped(),
+                    None => return Some((0, most)),
+                }
+            }
+            return Some((least, most));
+        }
+        if self.sliced_pack(spread.view()).is_some() {
+            return None;
+        }
+        let pack = self.pack_origin(self.pack_named(spread.view())?);
+        let parameter = self.parameter_pack(pack)?;
+        (parameter.pack == Some(Pack::Positional))
+            .then(|| pack_bounds(parameter, &self.env.signature.generics, None))
+    }
+
+    /// The numbers of entries to try: the least an instance can have, and
+    /// each at which a candidate starts or stops taking the call (GEN-10).
+    /// `None` where one of them is more than a call's own rereads would read.
+    fn spread_counts(
+        &mut self,
+        spreads: &[SourceUse],
+        list: &SourceUse,
+        operator: OperatorRef,
+    ) -> Option<BTreeSet<u64>> {
+        let (mut least, mut most) = (0, Some(0));
+        for spread in spreads {
+            let (fewest, limit) = self.spread_length(spread)?;
+            least += fewest;
+            most = most.zip(limit).map(|(most, limit)| most + limit);
+        }
         let program = self.env.program;
         let Detail::Callable(public) =
             &program.modules[operator.module].details[operator.declaration]
         else {
             return None;
         };
-        let bounds = |signature: &crate::Signature| {
-            signature
-                .parameters
-                .iter()
-                .filter(|parameter| parameter.pack.is_some())
-                .map(|parameter| pack_bounds(parameter, &signature.generics, None))
-                .collect::<Vec<_>>()
-        };
-        let (least, limit) = *bounds(public).first()?;
-        let most = self
-            .value_candidates(operator)
-            .iter()
-            .flat_map(|(.., signature)| bounds(signature))
-            .map(|(least, most)| least.max(most.unwrap_or(0)))
-            .max()?
-            + 1;
-        let most = limit.map_or(most, |limit| most.min(limit)).max(least);
-        (most <= MOST_ENTRIES).then_some((least, most))
+        // The parameters the spread's first entries are given to: those
+        // before the pack that no written argument takes (EXPR-10).
+        let mut fixed = 0;
+        for (label, _) in list.view().arguments() {
+            fixed -= i64::from(label.is_none());
+        }
+        let named: Vec<_> = (list.view().arguments())
+            .filter_map(|(label, _)| Some(label?.text.to_string()))
+            .collect();
+        fixed += (public.parameters.iter())
+            .take_while(|parameter| parameter.pack.is_none())
+            .filter(|parameter| !named.contains(&parameter.name))
+            .count() as i64;
+        let mut turns = vec![0, 1];
+        for (.., signature) in self.value_candidates(operator) {
+            for parameter in signature.parameters.iter().filter(|one| one.pack.is_some()) {
+                let (fewest, limit) = pack_bounds(parameter, &signature.generics, None);
+                turns.push(fewest);
+                turns.extend(limit.map(|limit| limit + 1));
+            }
+        }
+        let counts: BTreeSet<_> = turns
+            .into_iter()
+            .filter_map(|turn| u64::try_from(i64::try_from(turn).ok()? + fixed).ok())
+            .filter(|count| *count > least && most.is_none_or(|most| *count <= most))
+            .chain([least])
+            .collect();
+        let allowed = allowance(self.env.tree().origin(list.site()).written_node_count);
+        counts
+            .last()
+            .is_none_or(|most| *most <= u64::from(allowed))
+            .then_some(counts)
     }
 }
