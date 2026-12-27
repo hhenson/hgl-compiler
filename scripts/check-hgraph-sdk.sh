@@ -30,6 +30,13 @@ else
     command=(cargo test --locked -p hgl_cli --test hgraph "$@" --)
 fi
 
+ticks_per_second=$(getconf CLK_TCK)
+if [[ ! $ticks_per_second =~ ^[1-9][0-9]*$ ]]; then
+    echo 'SDK needs a positive host CLK_TCK' >&2
+    exit 2
+fi
+poll_interval=$(LC_ALL=C awk -v ticks="$ticks_per_second" 'BEGIN { printf "%.9f", 1 / ticks }')
+
 # Each job gets a process group. A regular log file can be read after the
 # group exits even if the worker dies before it opens stdout.
 set -m
@@ -46,7 +53,7 @@ drain_group() {
     # Waiting for the leader and delivering KILL do not wait for its descendants.
     while kill -0 -- "-$worker" 2>/dev/null; do
         kill -KILL -- "-$worker" 2>/dev/null || :
-        sleep 0.1
+        sleep "$poll_interval"
     done
 }
 
