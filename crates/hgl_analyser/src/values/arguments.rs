@@ -9,6 +9,7 @@ use crate::body::{Site, TokenSite};
 use crate::hir::{self, Expr, ExprKind, Value, ValueCategory};
 use crate::program::Program;
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
 use std::borrow::Cow;
 use std::collections::HashSet;
 

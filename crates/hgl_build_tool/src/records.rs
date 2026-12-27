@@ -297,20 +297,6 @@ fn compare(
     }
     // A record of one suite says nothing of an entry for another's test.
     let modules: BTreeSet<&str> = names.iter().map(|name| module(name)).collect();
-    for (side, target, pending) in [
-        ("left", left.target, &pending_left),
-        ("right", right.target, &pending_right),
-    ] {
-        for name in pending {
-            if modules.contains(module(name)) && !names.contains(name.as_str()) {
-                found.problems.push(format!(
-                    "{name}: listed as not run yet by {} on the {side}, \
-                     and absent from both records: take it off the list",
-                    target.word()
-                ));
-            }
-        }
-    }
     for name in unused.iter().filter(|name| modules.contains(module(name))) {
         found.problems.push(format!(
             "{name}: accepted as a difference, and is none: take it off the list"

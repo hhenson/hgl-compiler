@@ -14,6 +14,7 @@
 //! that `if`'s child, as [`crate::graphs::continued`] has it (CTRL-14), so
 //! a client there stands in the child too.
 
+use hgl_analyser::ConstInputs;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hgl_analyser::hir::{

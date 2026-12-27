@@ -2,6 +2,7 @@
 //! EXPR-5). Part of [`super`].
 
 use super::*;
+use crate::values::call_terms::SelectingTerms;
 
 /// How deep a membership trial follows calls of selected operators given
 /// as arguments to one another ([`Typer::trial_values`]).

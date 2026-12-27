@@ -3,6 +3,7 @@
 //! specification's own examples, with the bodies it leaves out written
 //! short.
 
+use hgl_analyser::ServiceInstances;
 use std::path::PathBuf;
 
 use hgl_analyser::hir::{Expr, ExprKind, ServiceMember, walk_statements};

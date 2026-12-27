@@ -1,7 +1,7 @@
 //! Compare RUN-6 sites with the driver's own parsed input on every
 //! replacement fixture, including applications without an injection.
 
-use hgl_analyser::written::{ConfigEntry, RunConfig};
+use hgl_analyser::written::{ConfigEntry, RunConfig, WrittenView};
 use hgl_parser::HasSpan;
 
 use super::*;

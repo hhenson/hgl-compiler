@@ -2,6 +2,7 @@
 //! FMT-7 and FMT-9). The formatter consumes the resulting places and
 //! typed specifiers.
 
+use crate::values::SelectingTerms;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
