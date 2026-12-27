@@ -53,6 +53,35 @@ impl<'a> Node<'a> {
     }
 }
 
+/// A failure in one message. The offset travels with the cause so callers
+/// can discard the cursor without losing the location (#3614).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadError {
+    /// Zero-based position in the message, as defined by [Reader::error_offset].
+    pub offset: usize,
+    /// The protocol, codec or target error at that position.
+    pub cause: Error,
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} at byte {}", self.cause, self.offset)
+    }
+}
+
+impl std::error::Error for ReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+// Callers that only propagate protocol errors can still use `?`.
+impl From<ReadError> for Error {
+    fn from(error: ReadError) -> Self {
+        error.cause
+    }
+}
+
 /// Reads one complete message, in any number of slices. A failure is
 /// terminal for this message. Reset both the reader and the staging area
 /// before starting another.
@@ -96,27 +125,48 @@ impl<'a> Reader<'a> {
     }
 
     /// Require an exact message boundary before publishing the result.
-    pub fn finish(&mut self) -> Result<(), Error> {
-        if self.error_offset.is_some() {
-            return Err(Error::Malformed("failed read"));
+    pub fn finish(&mut self) -> Result<(), ReadError> {
+        if let Some(offset) = self.error_offset {
+            return Err(ReadError {
+                offset,
+                cause: Error::Malformed("failed read"),
+            });
         }
         if self.work.stack.is_empty() {
             Ok(())
         } else {
             self.error_offset = Some(self.work.total);
-            Err(Error::Short)
+            Err(ReadError {
+                offset: self.work.total,
+                cause: Error::Short,
+            })
         }
     }
 
     /// Accept the whole fragment. Reject excess bytes even in a later call.
-    pub fn read(&mut self, bytes: &[u8], target: &mut dyn Target) -> Result<Progress, Error> {
-        if self.error_offset.is_some() {
-            return Err(Error::Unexpected("failed read"));
+    pub fn read(&mut self, bytes: &[u8], target: &mut dyn Target) -> Result<Progress, ReadError> {
+        if let Some(offset) = self.error_offset {
+            return Err(ReadError {
+                offset,
+                cause: Error::Unexpected("failed read"),
+            });
         }
+        let mut offset = self.schema.settings.message_bytes;
+        self.consume(bytes, target, &mut offset).map_err(|cause| {
+            self.error_offset = Some(offset);
+            ReadError { offset, cause }
+        })
+    }
+
+    // Set the location before each fallible step. The initial position
+    // is the first byte outside the message budget.
+    fn consume(
+        &mut self,
+        bytes: &[u8],
+        target: &mut dyn Target,
+        offset: &mut usize,
+    ) -> Result<Progress, Error> {
         let settings = self.schema.settings;
-        // Set the location before each fallible step so even an early
-        // return through `?` leaves the original error and its place intact.
-        self.error_offset = Some(settings.message_bytes);
         limit(
             self.work.total.saturating_add(bytes.len()),
             settings.message_bytes,
@@ -126,12 +176,12 @@ impl<'a> Reader<'a> {
             let i = self.work.stack.len() - 1;
             let node = &mut self.work.stack[i];
             let at = self.work.total;
-            self.error_offset = Some(match node.state {
+            *offset = match node.state {
                 State::Custom(start) => start,
                 State::Header(_) | State::Index(_) => at - self.have,
                 State::Key(_) | State::End => at.saturating_sub(1),
                 _ => at,
-            });
+            };
             match node.state {
                 State::End => {
                     target.event(Event::End)?;
@@ -196,9 +246,8 @@ impl<'a> Reader<'a> {
                     let left = left - chunk.len();
                     if node.ty == Type::Text {
                         let start = at - self.have;
-                        if let Err(offset) = utf8(chunk, &mut self.head, &mut self.have, left == 0)
-                        {
-                            self.error_offset = Some(start + offset);
+                        if let Err(bad) = utf8(chunk, &mut self.head, &mut self.have, left == 0) {
+                            *offset = start + bad;
                             return Err(Error::Malformed("text"));
                         }
                     }
@@ -231,10 +280,9 @@ impl<'a> Reader<'a> {
             }
         }
         if !input.is_empty() {
-            self.error_offset = Some(self.work.total);
+            *offset = self.work.total;
             return Err(Error::Malformed("trailing bytes"));
         }
-        self.error_offset = None;
         Ok(Progress {
             used: bytes.len(),
             done: self.work.stack.is_empty(),
