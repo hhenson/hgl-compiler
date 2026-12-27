@@ -19,6 +19,7 @@
 //! `channels`'s, and a `bind` is typed by `values::binds`.
 
 use crate::key_types::UnstableFloats;
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -174,9 +175,28 @@ fn generic_value_type(program: &Program, signature: &Signature, place: usize) ->
     signature_placed_value_type(program, signature, generic.at)
 }
 
+/// GEN-13a: a callable's signature can give a bare value parameter
+/// its type through a struct argument.
+pub(crate) fn callable_value_pattern<'s>(
+    program: &Program,
+    signature: &'s Signature,
+    index: usize,
+) -> Option<Cow<'s, Type>> {
+    let generic = &signature.generics[index];
+    let GenericKind::Value(ty) = &generic.kind else {
+        return None;
+    };
+    if *ty == Type::Unknown
+        && let Some(inferred) = signature_placed_value_type(program, signature, generic.at)
+    {
+        return Some(Cow::Owned(inferred));
+    }
+    Some(Cow::Borrowed(ty))
+}
+
 /// GEN-13a: the type a generic struct in the callable's signature gives
 /// the value parameter declared at `at`.
-pub(crate) fn signature_placed_value_type(
+fn signature_placed_value_type(
     program: &Program,
     signature: &Signature,
     at: Location,

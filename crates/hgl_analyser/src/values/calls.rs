@@ -32,9 +32,9 @@ use super::fit::{
 };
 use super::held::trace_input_type;
 use super::inference::{
-    ExplicitGenerics, Inferred, Places, callable_value_pattern, generic_value_place,
-    has_tuple_equation, infer_complete, infer_from_place, known_arguments, may_widen, mentions,
-    pack_bounds, revisit_tuple_inputs, tuple_pack_bindings, widenable_parameter, widening_input,
+    ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
+    infer_from_place, known_arguments, may_widen, mentions, pack_bounds, revisit_tuple_inputs,
+    tuple_pack_bindings, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, settle_type};
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
@@ -43,6 +43,7 @@ use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program, Role};
+use crate::services::callable_value_pattern;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,

@@ -45,6 +45,7 @@ pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
+use crate::services::callable_value_pattern;
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionParameter, FunctionType,
@@ -57,26 +58,6 @@ enum CallbackOrder {
     Read,
     Defer,
     Shared { index: usize, input: SourceUse },
-}
-
-/// GEN-13a: a callable's signature can give a bare value parameter
-/// its type through a struct argument.
-pub(super) fn callable_value_pattern<'s>(
-    program: &Program,
-    signature: &'s Signature,
-    index: usize,
-) -> Option<Cow<'s, Type>> {
-    let generic = &signature.generics[index];
-    let GenericKind::Value(ty) = &generic.kind else {
-        return None;
-    };
-    if *ty == Type::Unknown
-        && let Some(inferred) =
-            crate::services::signature_placed_value_type(program, signature, generic.at)
-    {
-        return Some(Cow::Owned(inferred));
-    }
-    Some(Cow::Borrowed(ty))
 }
 
 /// GEN-13: substitute known generics into a value parameter's declared
