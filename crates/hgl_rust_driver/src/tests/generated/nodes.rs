@@ -93,7 +93,10 @@ fn written_nodes_test_compound_nulls() {
     let source = include_str!(
         "../../../../hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl"
     );
-    record(scratch().path(), &[("demo.compound_null_tests.hgl", source)]);
+    record(
+        scratch().path(),
+        &[("demo.compound_null_tests.hgl", source)],
+    );
 }
 
 /// CTRL-5, CTRL-10, FN-7. An unreachable tail contributes no type, and

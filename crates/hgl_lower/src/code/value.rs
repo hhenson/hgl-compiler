@@ -396,9 +396,8 @@ impl Values<'_> {
                         return None;
                     };
                     let tested = part(tested);
-                    let test = tested.tested_as(|id| {
-                        matches!(self.locals[id].ty, Type::Nullable(_))
-                    });
+                    let test =
+                        tested.tested_as(|id| matches!(self.locals[id].ty, Type::Nullable(_)));
                     K::TestNull(tested, equal, test)
                 }
                 _ => return None,

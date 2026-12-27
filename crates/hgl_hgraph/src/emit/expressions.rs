@@ -662,7 +662,13 @@ impl Emitter<'_> {
     /// own, as a lambda called where it is written, which runs them and
     /// gives the value. One whose statements may return from the
     /// function stands before the statement instead ([`Self::hoisted`]).
-    fn evaluated(&mut self, scope: &mut Scope, value: &Code, flow: Flow, expected: &Type) -> String {
+    fn evaluated(
+        &mut self,
+        scope: &mut Scope,
+        value: &Code,
+        flow: Flow,
+        expected: &Type,
+    ) -> String {
         if let Flow::Returning(outside) = flow {
             return self.hoisted(scope, value, outside, expected);
         }
@@ -700,7 +706,13 @@ impl Emitter<'_> {
     /// evaluated there, so one that runs only sometimes, or after something
     /// that may fail, act or read what it changes (EXPR-2), is not written
     /// yet, nor is a graph's, whose `return` is a connection.
-    fn hoisted(&mut self, scope: &mut Scope, value: &Code, outside: bool, expected: &Type) -> String {
+    fn hoisted(
+        &mut self,
+        scope: &mut Scope,
+        value: &Code,
+        outside: bool,
+        expected: &Type,
+    ) -> String {
         if self.kind() == Some(super::nodes::Kind::Graph)
             || scope.conditional > 0
             || scope.acted
