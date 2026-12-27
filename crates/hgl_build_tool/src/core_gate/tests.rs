@@ -247,7 +247,7 @@ fn member_examples_survive_only_outside_rejected_items_in_their_file() -> Result
         true,
     )
     .unwrap();
-    let cases = hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    let cases = hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false);
     let at = |file: &str, line| {
         cases
             .iter()

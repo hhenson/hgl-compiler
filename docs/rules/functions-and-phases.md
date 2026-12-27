@@ -17,6 +17,7 @@ analyser: partial
 
 lowering: done
 
+- A value function with a body, each instance of a generic one and an HGL value candidate has its statements in `hgl_lower::code::Functions` (GEN-2, GEN-4, #3782). Tested in the golden `functions` and `tests/check.rs`.
 - Graph and lifted inputs and the arguments held for a run retain the parameter's `const` mark, including on defaults (FN-6, EXPR-2). A `capture` or `map` parent reads that mark by the child's input position (ERR-7, MAP-1).
 
 hgraph: partial
@@ -34,7 +35,7 @@ analyser: done
 hgl-rust: partial
 
 - Emits a piece and wiring function from the lowered node interface for
-  non-generic scalar result-bearing nodes.
+  scalar nodes, including generic instances and nodes with no result.
 - Left: other interfaces, hooks, storage and operations in handlers.
 
 ## FN-3
@@ -90,9 +91,12 @@ hgl-rust: partial
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
-- Equal written scalar calls share by declaration, endpoints and all scalar
+- Equal written scalar calls share by concrete declaration or instance, endpoints and scalar
   settings. Tested with equal calls and with differences in endpoint order
   and individual settings.
+- A resultless node stays in the plan, including through a direct graph call
+  whose result is unread. Its inputs stay live. An unused result-bearing node
+  has no plan record (hgl_spec#643).
 - Left: other node kinds, non-scalar configuration and ordinary values wired
   as constant connections.
 
@@ -171,6 +175,8 @@ analyser: partial
 lowering: partial
 
 - A written handler leaves after a publishing return. A bare return leaves without publishing (#3296).
+- A value function's `return` is `Give`, with its value or none (#3782). Tested in the golden `functions` and `tests/check.rs`.
+- Left: a `return` inside a value function's loop, `switch` or bare block, and the body of a function written in place, stay typed (#3782).
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
 - Left: a `return` with a value where a graph gives none is reported (`WIRE_RETURN`).
 
@@ -570,11 +576,12 @@ analyser: partial
 lowering: partial
 
 - Gives an instance's `expect` lines with its arguments in place, and stores each node check with its inputs, empty for a start check (`hgl_lower::nodes::Check`).
+- A value function's lines have their conditions lowered, with the function's own way to fail (`hgl_lower::code::Check`, `Raises`, ERR-5, #3782). Tested in the golden `functions` and `tests/check.rs`. Those of a node, a source and a graph stay typed.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
-- hgraph writes each line as a guard, in the order written, whose false condition raises its code with the message `expect` and the condition as written, at the line: a value function's before its body, at each call and so at each evaluation of its lifted call; one that gives `result<U, error>` returns the error as its `err(...)`; a graph's at the top of `compose`, where it is built, a graph with a line counting as fallible composition, so one in a temporal branch is built where the branch is selected (CTRL-2); a source's, and a node's that reads no input, in `start` after the state and caches are initialised and before the hook's own statements; a node's that reads an input in `eval` before the first `when`, after active-`ref` startup callback filtering (TIME-3, TIME-10, #2050), which a start-cycle initial designation passes through the designation prologue and failure-watched wake guards too (#2098), where each input it reads is valid, and one with children is `all_valid` where it is a struct, a tuple, a fixed list or a window, and holds no such child, however deep, that is valid and not all valid (`hglrt/admitted.h`, `fn_admitted`, core's LIFT-11). The line then reads each input's value whole, as a lifted argument is passed (FN-12), an input given through a reader (a `result`, or a nullable for a required parameter) converted once by it (ERR-12, ERR-15): a key the dictionary does not hold fails with `value.missing_key`, and a position of an unsized list that holds no value does not hold the line back but is read as TIME-1's table has it: NaN for an `f64`, null for a `T?`, and for any other element type the whole read fails with `value.unset_read`. A condition's grouping is kept in the message (EXPR-1), its block's bindings follow the copy rule (EXPR-3), and a contextual failure in a result function's condition is its `err` (ERR-5). Such a line subscribes to nothing, and node-wide validity counts it by the inputs it reads, the inputs a function it calls captures among them (TIME-4, FN-17, `hgl_lower::nodes::Input::required`). A condition's calls are finished as a body's are, callback captures given as arguments, and asked for instances (`values.rs`, `monomorphise`). An instance of a generic declaration, and one written by instance for a function or pack parameter, writes its lines with its arguments in place, in a value function, a node, a graph and a source (GEN-2, FN-17, FN-8, #1871) (`emit/expectations.rs`, tested in `tests/emit/expectations.rs` and on the SDK in `hgl_cli`'s `hgraph/expect_guards.rs`).
+- hgraph writes each line as a guard, in the order written, whose false condition raises its code with the message `expect` and the condition as written, at the line: a value function's before its body, at each call and so at each evaluation of its lifted call; one that gives `result<U, error>` returns the error as its `err(...)`; a graph's at the top of `compose`, where it is built, a graph with a line counting as fallible composition, so one in a temporal branch is built where the branch is selected (CTRL-2); a source's, and a node's that reads no input, in `start` after the state and caches are initialised and before the hook's own statements; a node's that reads an input in `eval` before the first `when`, after active-`ref` startup callback filtering (TIME-3, TIME-10, #2050), which a start-cycle initial designation passes through the designation prologue and failure-watched wake guards too (#2098), where each input it reads is valid, and one with children is `all_valid` where it is a struct, a tuple, a fixed list or a window, and holds no such child, however deep, that is valid and not all valid (`hglrt/admitted.h`, `fn_admitted`, core's LIFT-11). The line then reads each input's value whole, as a lifted argument is passed (FN-12), an input given through a reader (a `result`, or a nullable for a required parameter) converted once by it (ERR-12, ERR-15): a key the dictionary does not hold fails with `value.missing_key`, and a position of an unsized list that holds no value does not hold the line back but is read as TIME-1's table has it: NaN for an `f64`, null for a `T?`, and for any other element type the whole read fails with `value.unset_read`. A condition's grouping is kept in the message (EXPR-1), its block's bindings follow the copy rule (EXPR-3), and a contextual failure in a result function's condition is its `err` (ERR-5). Such a line subscribes to nothing, and node-wide validity counts it by the inputs it reads, the inputs a function it calls captures among them (TIME-4, FN-17, `hgl_lower::nodes::Input::required`). A condition's calls are finished as a body's are, callback captures given as arguments, and asked for instances (`values.rs`, `monomorphise`). An instance of a generic declaration, and one written by instance for a function or pack parameter, writes its lines with its arguments in place, in a value function, a node, a graph and a source (GEN-2, FN-17, FN-8, #1871) (`emit/expectations.rs`, tested in `tests/emit/expectations.rs` and on the SDK in `hgl_cli`'s `hgraph/fixtures/calls_and_types/audit.expect_instances.hgl`).
 - A condition may call a native value function of the program's own that has a provider (NATIVE-7, tested on the SDK in `hgl_cli`'s `hgraph/providers.rs`).
 - Left: an instance whose line does not read in it is declined (`EXPECT_INSTANCE`), so no line is left unchecked; the analyser reports why. A condition that calls a native with no provider runs nowhere (NATIVE-7, #519).
 

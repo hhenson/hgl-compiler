@@ -6,7 +6,8 @@
 //! application's run statement among it (`runs`, #1950), then the body of each
 //! graph of module `m`, whole, and its written node headers (#1657, #3002).
 //! The code fixture adds the guards and executable blocks (#3296), and those of
-//! values and calls the lowered values (#3556, #3713). Lowering's
+//! values and calls the lowered values (#3556, #3713). The function fixture
+//! adds the value functions, with a count of what they keep typed (#3782). Lowering's
 //! checker runs on each of them ([`crate::check`]).
 //!
 //! Renew them with
@@ -36,7 +37,7 @@ const LIMITS: CallableLimits = CallableLimits {
 };
 
 /// Each fixture and the name of its golden.
-const FIXTURES: [(&str, &str, &str); 17] = [
+const FIXTURES: [(&str, &str, &str); 18] = [
     (
         "bindings/m.hgl",
         include_str!("fixtures/bindings/m.hgl"),
@@ -59,7 +60,7 @@ const FIXTURES: [(&str, &str, &str); 17] = [
     ),
     (
         "comprehension/switch/m.hgl",
-        include_str!("fixtures/comprehension/switch/m.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/elements/m.hgl"),
         "comprehension_switch",
     ),
     (
@@ -101,6 +102,12 @@ const FIXTURES: [(&str, &str, &str); 17] = [
         "nodes/calls/m.hgl",
         include_str!("fixtures/nodes/calls/m.hgl"),
         "node_calls",
+    ),
+    // FN-1, FN-7, FN-20, CTRL-10, ERR-5, GEN-2 and GEN-4 (#3782).
+    (
+        "functions/m.hgl",
+        include_str!("fixtures/functions/m.hgl"),
+        "functions",
     ),
     ("runs/m.hgl", include_str!("fixtures/runs/m.hgl"), "runs"),
     (
@@ -171,6 +178,9 @@ fn printed(path: &str, text: &str) -> String {
         out.push_str(&print::nodes(&lowered, module));
     } else {
         out.push_str(&print::node_headers(&lowered, module));
+    }
+    if path.starts_with("functions/") {
+        out.push_str(&print::functions(&lowered, module));
     }
     out
 }

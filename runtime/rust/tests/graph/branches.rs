@@ -515,7 +515,13 @@ fn flips_run_the_hooks_in_order() {
     assert!(run.walk(12, &[key], &[(1, Write(2))]).is_empty());
     assert_eq!(
         run.walk(13, &[key], &[(1, Write(3))]),
-        ["stop 4 at 13, out 11", "start 4 at 13", "run 4 7 new"]
+        // The region holds no image. Rebuild even the default's plain values.
+        [
+            "stop 4 at 13, out 11",
+            "init 4",
+            "start 4 at 13",
+            "run 4 7 new"
+        ]
     );
     assert_eq!(run.walk(14, &[key], &[(1, Lose)]), ["stop 4 at 14, out 13"]);
     assert_eq!(run.result(), None);

@@ -21,7 +21,7 @@ mod common;
 use common::{corpus, entry_for, hgl_blocks, run};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{TokenKind, lex};
-use hgl_parser::documentation::documented_lines;
+use hgl_parser::documentation::{documented_comment_spans, documented_lines};
 use hgl_parser::{Entry, SyntaxNode};
 use hgl_source::SourceMap;
 
@@ -180,9 +180,8 @@ fn matched_line(text: &str, root: &SyntaxNode, line: usize, column: usize) -> us
                 return start.0;
             }
             // The lines of the pairs are counted from 0.
-            return documented_lines(source, root)
-                .iter()
-                .find(|(comment, _)| comment + 1 == start.0)
+            return documented_comment_spans(source, root)
+                .find(|(comment, _)| *comment == token.span)
                 .map_or(start.0, |(_, declaration)| declaration + 1);
         }
     }
@@ -227,6 +226,9 @@ fn an_error_in_an_unclosed_token_is_matched_where_the_token_begins() {
     let documented = "module m\n/** Says\nwhat it is. */\nconst A: i64 = 1\n";
     assert_eq!(matched(documented, 3, 1), 4, "the declaration's line");
     assert_eq!(matched(documented, 4, 1), 4);
+    let same_line = "module m\n# annotation\n/** A */ /* gap */ /** B */\nconst X: i64 = 1\n";
+    assert_eq!(matched(same_line, 3, 1), 3);
+    assert_eq!(matched(same_line, 3, 20), 4);
 }
 
 #[test]

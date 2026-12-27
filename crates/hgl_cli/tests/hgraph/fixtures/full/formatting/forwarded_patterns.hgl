@@ -1,0 +1,31 @@
+module forwarded_patterns
+
+# FN-19, FMT-3
+const fn both<...As, ...Ks>(const p: str, args: ...As, kwargs: ...{Ks}) -> str
+    => format(p, ...args, ...kwargs)
+const fn positional<...As>(const p: str, args: ...As) -> str => format(p, ...args)
+const fn named<...Ks>(const p: str, kwargs: ...{Ks}) -> str => format(p, ...kwargs)
+const fn outer<...As, ...Ks>(const p: str, args: ...As, kwargs: ...{Ks}) -> str
+    => both(p, ...args, ...kwargs)
+const fn typed<T>(const q: str, v: T) -> str => outer(q, v)
+const fn helper<T>(const p: str, v: T) -> str => format(p, v)
+const fn entry<...As>(const p: str, args: ...As) -> str => helper(p, args[0])
+test both_packs { assert both("{} {name}", 1, name: "a") == "1 a" }
+test positional_pack {
+    assert positional("{:x}|{:>4}|{:.2f}", 255, "ab", 1.5)
+        == format("{:x}|{:>4}|{:.2f}", 255, "ab", 1.5)
+}
+test named_pack { assert named("{b}-{a:>3}", a: 1, b: "x") == format("{b}-{a:>3}", a: 1, b: "x") }
+test empty_packs { assert both("plain {{x}}") == "plain {x}" }
+test twice {
+    assert outer("{} {name}", 1, name: "a") == "1 a"
+    assert outer("[{:.2f}]", 1.5) == "[1.50]"
+}
+test patterns_apart {
+    assert positional("{:x}", 255) == "ff"
+    assert positional("{:.1f}", 1.5) == "1.5"
+    assert positional("{:x}", true) == format("{:x}", true)
+    assert positional("<{}>", "s") == "<s>"
+}
+test through_generic { assert typed("{:x}", 255) == "ff" }
+test pack_entry { assert entry("<{:.1f}>", 2.5) == "<2.5>" }

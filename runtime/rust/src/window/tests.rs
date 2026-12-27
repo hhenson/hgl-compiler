@@ -223,3 +223,27 @@ fn random_writes_silences_and_skipped_exits() {
         }
     }
 }
+
+/// END-3, END-9, TYPE-16, ERR-14. Null is a value, including on
+/// displacement. A sample sees neither change, and silence forgets both.
+#[test]
+fn checked_count_reads_distinguish_null_from_an_unset_read() {
+    use crate::{Fault, Place};
+    let at = Place {
+        file: "nullable.hgl",
+        line: 7,
+    };
+    let unset = Fault::new("value.unset_read", at);
+    let mut place = Stamped::never(CountWindow::<Option<i64>, 1>::default());
+    Out::new(&mut place, 1).arrive(None);
+    assert_eq!(In::new(&place, 1).delta_value(at), Ok(&None));
+    Out::new(&mut place, 2).arrive(Some(4));
+    let input = In::new(&place, 2);
+    assert_eq!(input.removed_value(at), Ok(&None));
+    assert_eq!(input.delta_value(at), Ok(&Some(4)));
+    for reader in [In::outside(&place, 2, 2), In::new(&place, 3)] {
+        assert_eq!(reader.removed_value(at), Err(unset));
+        assert_eq!(reader.delta_value(at), Err(unset));
+        assert!(reader.read(at).unwrap().eq([&Some(4)]));
+    }
+}

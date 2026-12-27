@@ -1,0 +1,20 @@
+module audit.one_field_recursive
+
+# TYPE-6, TYPE-4
+struct Link { tail: Link? = null }
+const fn direct() -> bool => Link(tail: Link()).tail != null
+const fn via_let() -> bool {
+    let inner = Link()
+    return Link(tail: inner).tail != null
+}
+const fn nested_depth() -> bool {
+    let two = Link(tail: Link(tail: Link()))
+    let first = two.tail
+    if first == null { return false }
+    let second = first.tail
+    if second == null { return false }
+    return second.tail == null
+}
+const fn forward(maybe: Link?) -> bool => Link(tail: maybe).tail != null
+test single { assert direct() && via_let() && nested_depth() }
+test forwarding { assert !forward(null) && forward(Link()) && Link(tail: null).tail == null }
