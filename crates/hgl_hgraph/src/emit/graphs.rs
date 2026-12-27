@@ -26,7 +26,9 @@ mod children;
 pub(super) use children::Slot;
 
 use hgl_analyser::hir::{AnonymousFunction, Body, Expr, LocalId, ValueCategory};
-use hgl_analyser::{DeclarationKind, LocalKind, NamedKind, Role as Phase, Signature, Type};
+use hgl_analyser::{
+    DeclarationKind, LocalKind, NamedKind, Phase, Role as CallableRole, Signature, Type,
+};
 use hgl_diagnostics::Location;
 use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
@@ -605,7 +607,7 @@ impl Emitter<'_> {
     pub(super) fn native_wiring_name(&self, module: usize, index: usize) -> Option<String> {
         if !matches!(
             self.program.modules[module].declarations[index].kind,
-            DeclarationKind::NativeCandidate(Phase::Temporal, _)
+            DeclarationKind::NativeCandidate(CallableRole::Temporal, _)
         ) {
             return None;
         }
