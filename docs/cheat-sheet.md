@@ -131,7 +131,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A node's result cleared, after a write or alone.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
-| `data.is_contiguous` | Of a `bytes`: its octets are in one block of memory, as a constant's are. No part of its value | [TYPE-24][types] |
+| `data.is_contiguous`<br>`eval single_block(GREETING + GREETING)` | Whether the octets of a `bytes` are in one block. True for a constant and for a constant expression that reads no parameter and supplies a `const` argument, including a default | [TYPE-24][types], [FN-1][fn] |
 | `requires T in {bytes, Packed}`<br>`=> getattr_(x, "is_contiguous")` | The same read by name, where the types listed are `bytes` and structs that have the field | [GEN-19][gen], [TYPE-24][types] |
 | `day.year` | A part of a date; its run is **not yet** ([2499][i2499]) | [IDX-8][idx] |
 
@@ -295,6 +295,8 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
 | `application sheet.backtest` | A file that is a program: a run statement at its end, before it `bind`, `inject run_config` and `put` | `evaluate_graph` | [UNIT-14][unit] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
+| `fn measured(reading: f64) -> f64 => calibrated(reading)` | The lifted candidate takes the operator’s default `[1]` as a `list<f64>` for its omitted `factors: list<U>` | none | [GEN-6g][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
+| `const offset: tuple<...Ts> = (0, 0)`, `origin(point)` | When `point` binds `Ts` to two `f64` types, the lifted call takes `(0.0, 0.0)` for `offset` | none | [GEN-10d][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |

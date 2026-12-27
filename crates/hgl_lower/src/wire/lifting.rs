@@ -8,7 +8,7 @@ use super::{
     Builder, Call, Input, Operand, Read, ReadKind, Run, Unwritten, Wired, anonymous_arguments,
     anonymous_signature, reader_inner, reader_operand,
 };
-use crate::calls::{LeftOut, left_out, may_fail};
+use crate::calls::{LeftOut, left_out_with_parameter, may_fail};
 use crate::instances::NativePack;
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
@@ -17,7 +17,7 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
     ValueCategory,
 };
-use hgl_analyser::{Detail, LocalKind, Parameter, Program, Type};
+use hgl_analyser::{Detail, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;
 
@@ -157,13 +157,6 @@ impl Builder<'_, '_> {
             || concrete.map_or(declared, |item| &item.signature),
             |pack| &pack.signature,
         );
-        // GEN-2: what this call gives each generic parameter.
-        let generics: Vec<_> = declared
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(callee.generics())
-            .collect();
         let mut inputs = vec![None; signature.parameters.len()];
         let mut order = Order::default();
         let mut locals: Vec<Local> = Vec::new();
@@ -227,17 +220,12 @@ impl Builder<'_, '_> {
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
-                let taken = Parameter {
-                    ty: program.checked_layout_type(&parameter.ty, &generics),
-                    ..parameter.clone()
-                };
-                let fallback =
-                    left_out(program, callee, original(index), &taken).map(
-                        |omitted| match omitted {
-                            LeftOut::Default(default) => default_operand(original(index), default),
-                            LeftOut::Null => Operand::Null {},
-                        },
-                    );
+                let (taken, omitted) =
+                    left_out_with_parameter(program, callee, original(index), parameter);
+                let fallback = omitted.map(|omitted| match omitted {
+                    LeftOut::Default(default) => default_operand(original(index), default),
+                    LeftOut::Null => Operand::Null {},
+                });
                 let mut entries = None;
                 let local = if fallback.is_some() {
                     if !input.reads.is_empty() {
@@ -315,7 +303,8 @@ impl Builder<'_, '_> {
                 return Err(Unwritten::new(at, &reasons::LIFT_PACK));
             }
             let declared = original(index);
-            let default = match left_out(program, callee, declared, parameter) {
+            let (taken, omitted) = left_out_with_parameter(program, callee, declared, parameter);
+            let default = match omitted {
                 Some(LeftOut::Null) => continue,
                 Some(LeftOut::Default(default))
                     if matches!(default.ty, Type::Nullable(_)) && !may_fail(&default) =>
@@ -339,7 +328,9 @@ impl Builder<'_, '_> {
                 order.failing += usize::from(may_fail(&default));
                 default_operand(declared, default)
             };
-            inputs[index] = Some(Input::new(index, parameter, Ok(from), None));
+            // FN-6: hold a const input as the selected parameter type.
+            // The default itself may still need widening to that type.
+            inputs[index] = Some(Input::new(index, &taken, Ok(from), None));
             admits.push(None);
             synthetic.push(Argument {
                 parameter: Some(declared),

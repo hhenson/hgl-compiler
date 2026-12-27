@@ -12,6 +12,8 @@ use crate::selection::{Output, Step};
 use crate::services::BodyId;
 use crate::wire::Wired;
 
+mod omitted;
+
 const SOURCE: &str = r"module m
 struct Pair {
     a: f64
