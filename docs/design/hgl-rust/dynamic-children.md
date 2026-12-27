@@ -11,7 +11,7 @@ nested two deep, with three randomised tests. They pass; the last section has th
 
 ## 0. Decided by the owner (25 Dec), and what follows
 - A nested graph (branch, map member, reduce step, captured graph) runs inside its host node, at that node's rank. It is a
-  graph of its own; its ranks are not seen outside.
+  graph of its own; its ranks are not seen outside. The one exception is a `mesh` that is entered again (27 December; section 5).
 - The order between a map's members is the implementation's and never promised. Members may run in parallel, so none may
   rely on another's effects in the same cycle. HGL gets no context.
 
@@ -169,7 +169,7 @@ What `mesh` adds, as a host kind of its own; `map` and the other hosts pay nothi
 | Who reads whom | Per selection an edge: the key, slot and generation that it reads, a weak designation (`references.md` 4.2), listed at both members. A new edge puts the asked member below the reader where that moves nothing else, or raises the reader and its readers. An edge that closes a circle is the failure of the mesh, at once, also where nobody would need it at the end of the cycle (`mesh.md` 2 and 3) |
 | A pause | One more answer of a piece beside `Idle`, `Ran` and `Fail`: "waits for slot s". Only the resolver of a selection in a mesh gives it, and only the walk and the host read it, so generated code does not change |
 | A key that is absent | The wanted key starts a member in this cycle; it stops at the end of the cycle in which nobody asks for it any more |
-| A reader outside | A `map` or the graph around may ask a mesh called without `keys` by key too. Its host answers "waits", and the walk runs the mesh's piece again and then the reader's. The whole of such a result is closed after all who ask it. This is an exception to section 0: the mesh, and each host whose child returns one, does not run whole before every node of a higher rank, and what its members send is gathered after the last ask (`mesh.md` 1, proposed) |
+| A reader outside | A `map` or the graph around may ask a mesh called without `keys` by key too. Its host answers "waits", and the walk runs the mesh's piece again and then the reader's. The whole of such a result is closed after all who ask it. This is an exception to section 0: the mesh, and each host whose child returns one, does not run whole before every node of a higher rank, and what its members send is gathered after the last ask and the last `keys` (the owner, 27 December: the same cycle; `mesh.md` 1) |
 | Two frames at once | The member that runs is exclusive, and all others are shared: a result of any size is read where it lies, and nothing is copied. Where each frame is an allocation of its own (#3018), the host takes the running one out of its table, and no new view is needed. The slab needs one function of the unsafe core, with its own Miri tests: this slot to write, all others to read, the same slot refused |
 
 - To keep from version 1 (PLAN.md section 4): the one routine that picks the next member, bits cleared piece by piece, and no

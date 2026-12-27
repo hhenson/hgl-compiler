@@ -8,7 +8,7 @@ results".
 
 | Standing | What |
 | --- | --- |
-| Decided by the owner, 25 and 27 December, on the issue | The spelling, and that a mesh takes no input, only the function ("In HGL"). Which keys a result shows, that equal calls are one mesh, that a result is a `mesh<K, V>`, which is a `dict<K, V>`, and who can extend it (section 1). Circles and errors (section 2). **Where nothing else is said, a `mesh` behaves as a `map`** |
+| Decided by the owner, 25 and 27 December, on the issue | The spelling, and that a mesh takes no input, only the function ("In HGL"). Which keys a result shows, that equal calls are one mesh, that a result is a `mesh<K, V>`, which is a `dict<K, V>`, and who can extend it (section 1). That what is asked from outside is there in the same cycle, with the exception to TIME-2 that this needs (section 1). Circles and errors (section 2). **Where nothing else is said, a `mesh` behaves as a `map`** |
 | Proposed, in no rule yet | What is reported when a whole reader stands before one who asks (section 1). The draft of the rule text is on the issue |
 | Where `mesh` departs from a rule that stands | MAP-7: a member can have run in the cycle in which its last reader lets go. MAP-9: the key goes to the first parameter, whatever its name. MAP-10: a member that only another member asked for is not in the result. FN-3, "What is not shared": two equal calls share their members. TIME-10: a missing key asks, where it would give the empty designation. TIME-2, items 2 to 4: a mesh, and each host whose child returns one, can be entered again after a node of a higher rank has run (section 1). MAP-1 to MAP-6 and MAP-8 are about inputs, and a mesh has none |
 
@@ -190,20 +190,21 @@ set)", and "mesh<K,V> is dict<K,V> (i.e. it is subclass of dict)".
 - **`mesh<K, V>` goes wherever a `dict<K, V>` goes,** with no conversion, and stays a mesh there: through a binding, a parameter, also one of
   `dict<K, V>`, the result of a graph, and a temporal `if` or `switch`. A node that hands it on as a `ref`, a field of a struct, a list or a
   service gives a plain dictionary, which no place declared `mesh<K, V>` takes.
+- **All of it happens in one cycle.** The owner, 27 December, on what is asked from outside: "Same cycle calculations". So a mesh is entered again
+  for a key that a reader asks for, and for `keys` that are worked out from the result of an equal call.
 - **A mesh that a child returns** is asked in that child: `books["eu"]["VOD"]` for a member of a `map`, and the same for a branch of a temporal `if`
-  or `switch`, or a `capture`, at any depth. Each host on the way is then entered again (proposed, not run). What it settled when it was first
-  entered stays for that cycle: its keys, or its branch, and which mesh each entry is. So in `books["eu"][k]`, `k` may be worked out from
-  `keys(books)`. Entered again, it runs only that mesh, and after the last ask what reads there what is in it.
-- **Whatever leaves a mesh that is entered again comes after the last ask,** and after `keys` that come late (proposed, not run). Who asks may
-  depend on none of it: that is the circle of "The whole of a result" below.
-  - The result as a whole. Of `books`: what is in its meshes, but not `keys(books)`.
-  - What its members send or publish. So `spot_of.keys` is gathered after the last ask, and not only after the hosts that hold clients
-    (`services.md`, "Order").
-  - `.error` of a `capture` around it.
-- **To be entered again departs from TIME-2, items 2 to 4,** and from `dynamic-children.md` 0: a child runs whole at the rank of its host, before
-  every node of a higher rank. It holds for each mesh that is asked from outside, or gets keys, after its first turn, and for each host whose child
-  returns one. Each node inside still runs at most once a cycle, and in the order above nothing that ran before depends on what comes later. The
-  rule text needs this exception.
+  or `switch`, or a `capture`, at any depth. Each host on the way is then entered again (not run). What it settled when it was first entered
+  stays for that cycle: its keys, or its branch, and which mesh each entry is. So in `books["eu"][k]`, `k` may be worked out from `keys(books)`.
+- **This is an exception to TIME-2, items 2 to 4,** and to `dynamic-children.md` 0, by which a child runs whole at the rank of its host, before every
+  node of a higher rank. It holds for each mesh that is entered again, and for each host whose child returns one. Each node inside still runs at
+  most once a cycle, and nothing that ran before depends on what comes later, since what leaves the mesh has an order:
+  - **The whole of a call without `keys`** comes after all who ask that call by key ("The whole of a result" below). Of `books`: what is in such
+    meshes, but not `keys(books)`. A call with `keys` is complete when its members have run, so `tokyo_ids` may be worked out from `london`.
+  - **What members send or publish** comes after the last ask of any call of the mesh, and after its last `keys` (not run). So `spot_of.keys` is
+    gathered then, and not only after the hosts that hold clients (`services.md`, "Order").
+  - **`.error` of a `capture` around the mesh** comes then too (not run).
+- **What closes a circle:** an ask that depends on the whole of the call that it asks, and an ask or late `keys` that depend on what the members send,
+  or on that `.error`. It is refused before the program runs; one through a service where SVC-39 judges cycles, with the adaptors bound.
 - **So a read asks the mesh that is chosen while the program runs.** With `a` and `b` called without `keys`:
   ```hgl
   let chosen = if live { a } else { b }
@@ -533,8 +534,8 @@ live { a } else { b }`.
 It is compared after every cycle with a model of about 60 lines that works everything out by recursion: values, ticks, losses,
 which members live, how often each node ran, and that nobody publishes twice. For circles the model has two bounds. One among the members
 that are needed in the end must fail. And a failure needs a circle in today's reads, followed from all who lived at the start and from all who are
-asked for from outside in this cycle, late ones too, through every member that they reach. So a new member that reads itself must fail by
-the first, and may by the second. This is the run under the rules of 27 December. No difference is left:
+asked for from outside in this cycle, late ones too, through every member that they reach. So a new member that reads itself, and is still
+needed at the end, must fail by the first, and may by the second. This is the run under the rules of 27 December. No difference is left:
 
 | Random run | Cycles | What was in them |
 | --- | --- | --- |
@@ -660,8 +661,9 @@ random runs. These shapes must be among them:
   the error where that cannot be, also by way of a second mesh;
 - a mesh as the adaptor of a `subscribe`, after 6a: a key that comes one cycle later, and one whose member already lives for another;
 - a chain of new members that learn their links from a `subscribe`: one level in a cycle, and no value before;
-- a late ask whose new member subscribes: its key is in the `keys` of that cycle, gathered once; one whose new member fails under a `capture` around
-  the mesh: who reads `.error` sees it in that cycle;
+- a late ask, and `keys` that come late, whose new member subscribes: where no output of the adaptor depends on its keys, the key is in the `keys` of
+  that cycle, gathered once; where one does, in those of the next (SVC-23, item 3);
+- a late ask whose new member fails under a `capture` around the mesh: who reads `.error` sees it in that cycle;
 - a reader several levels below the graph of the mesh, one that asks two meshes at different levels, and one that asks a mesh inside a
   member of a `map` (not run in the trial). Expected: a walk
   that gets "waits" goes on while a mesh of its own graph has an ask, and otherwise answers "waits" itself.
