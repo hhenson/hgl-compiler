@@ -910,17 +910,11 @@ fn generic_body_concrete_calls_with_literals_do_not_fix_public_output() {
         let checked = module(&format!("{declared}{text}\n"));
         assert_eq!(checked.summary(), expected, "{text}: {}", checked.report);
     };
-    // GEN-5h, RED-3: with hgl_core#911 an untyped callback beside an
-    // integer zero is rejected in these two reduce calls (#3745).
-    let pending_reduce = ["m.hgl:10:9 operator/operator.no_candidate GEN-5"];
-    for (callback, reduce_opts, reduce_findings) in [
-        ("add_", "", NONE.as_slice()),
-        ("plus", "{associative: true}", NONE.as_slice()),
-        (
-            "fn(a, b) => a + b",
-            "{associative: true}",
-            pending_reduce.as_slice(),
-        ),
+    // GEN-5h, RED-3: both integer literals take the list's element type.
+    for (callback, reduce_opts) in [
+        ("add_", ""),
+        ("plus", "{associative: true}"),
+        ("fn(a, b) => a + b", "{associative: true}"),
     ] {
         // Reproducer 1a: core::reduce inside a generic temporal function.
         one(
@@ -930,7 +924,7 @@ fn generic_body_concrete_calls_with_literals_do_not_fix_public_output() {
                      return r\n\
                  }}"
             ),
-            reduce_findings,
+            &NONE,
         );
         // Negative integer literal in generic body too.
         one(
@@ -940,7 +934,7 @@ fn generic_body_concrete_calls_with_literals_do_not_fix_public_output() {
                      return r\n\
                  }}"
             ),
-            reduce_findings,
+            &NONE,
         );
         // Reproducer 1b: const fn wrapper<T> with defaulted public generic value parameter.
         one(

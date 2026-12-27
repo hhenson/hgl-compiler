@@ -73,17 +73,19 @@ hgl-rust: partial
 
 ## SVC-5
 
-analyser: done
+analyser: partial
 
 - Types a `subscribe` call as a connection of its result type, its key a temporal argument (SVC-42).
+- The key types that name parts remain pending (TYPE-25, #3884).
 
 lowering: done
 
 - Joins every client of an instance to the one graph that serves it (`ServicePlan`).
 
-hgraph: done
+hgraph: partial
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
+- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3884).
 
 hgl-rust: partial
 

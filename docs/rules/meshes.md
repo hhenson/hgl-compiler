@@ -33,7 +33,7 @@ lowering: planned
 
 hgl-rust: planned
 
-- Deliver inline asks in the same cycle and outside asks in a later cycle (#3904, #3905).
+- Answer inline asks in the same cycle. An outside request reaches the mesh one cycle after it is sent, and an outside reader of a live member reads its value immediately (conditions 2–4, #3904, #3905).
 
 ## MESH-4
 
@@ -55,7 +55,7 @@ hgl-rust: planned
 
 hgl-rust: planned
 
-- Publish `mesh.circle` for each member on a circle, resume computation when it breaks, and support capture of a member read (#3903, #3904, #3905).
+- A member's graph keeps computing on a circle. Its result publishes an `err` with code `mesh.circle` when it enters the circle and returns to what the graph holds when the circle breaks (conditions 3–4). A member read that raises the error in a `capture` can release asks and break the circle (condition 6, #3903, #3904, #3905).
 
 ## MESH-7
 

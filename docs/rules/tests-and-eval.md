@@ -4,14 +4,16 @@
 
 ## TST-1
 
-parser: done
+parser: partial
 
 - An unnamed test context holds functions, structs, enums and named tests only
 - A named test, including an integration test, admits private functions, constants, structs, enums, operators, dispatches, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
+- Mesh declarations in a named test remain pending (MESH-1, #3899).
 
 analyser: partial
 
 - Dispatches bind in their named test. Left: choosing their candidates across tests (#3845).
+- Binding meshes declared in a named test remains pending (MESH-1, #3899).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
@@ -87,7 +89,7 @@ parser: done
 
 - `eval_expression`: `eval`, a configuration in braces where one is written, and a call of a name (`run_target`); no call after the word is `syntax.expected_token`
 
-analyser: done
+analyser: partial
 
 - An eval calls a module function or a helper of the named test where it stands, the temporal definition where there are both (`eval.target`: an operator, a struct)
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
@@ -102,6 +104,7 @@ analyser: done
 - A typed struct cell, a growing-list cell or a dictionary cell written as pairs
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
+- Rejecting whole expected cells of types containing a plain abstract struct remains pending. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
 
 lowering: partial
 

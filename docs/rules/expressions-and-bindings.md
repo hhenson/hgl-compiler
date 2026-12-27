@@ -320,16 +320,18 @@ analyser: partial
 analyser: partial
 
 - The configuration of `&&` and `||` is read between the operands, and that of `!` before its operand, in value code and a graph (#1280). Tests: `operator_symbols`, `selections`.
+- Configured `&&` and `||` still need eager operand checking (EXPR-20, #3886).
 
 lowering: partial
 
 - A value call keeps the order written apart from the order of its parameters (`code::Call::order`, #3713). Tested in `node_calls`.
 - Left: the forms the `hgraph` entry of EXPR-2 lists.
 
-hgraph: done
+hgraph: partial
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
   and of eval configuration before target arguments and defaults.
+- Eager evaluation of both operands of configured `&&` and `||` in written order remains pending (EXPR-20, #3886).
 
 ## EXPR-14
 
@@ -560,14 +562,15 @@ hgraph: done
 
 ## EXPR-34
 
-parser: planned
+parser: partial
 
-- The cast `x as S` at comparison precedence (#3868).
+- Parses `x is S` at comparison precedence, checked by `a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type`.
+- The cast `x as S` at the same precedence remains pending (#3868).
 
-analyser: planned
+analyser: partial
 
-- `x is S` of a value and `T is S` of a type, each a `bool` (#2779).
-- The cast `x as S` returns `S?`. Graph casts and tests use the connection's retained shape (TIME-9a, #3868).
+- Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
+- In the pending cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections, including an atomic struct connection, give a connection of `atomic<S?>` (condition 9, TIME-9a, #3868).
 
 ## EXPR-35
 
