@@ -81,6 +81,11 @@ hgraph: partial
   than struct fields and tuple positions (EXPR-15). A connection local must be a
   `var` for whole reassignment.
 
+hgl-rust: partial
+
+- Emits immutable scalar and nullable-scalar locals in supported node handlers.
+- Left: mutable bindings, place assignments and other value types.
+
 ## EXPR-4
 
 analyser: partial
@@ -113,6 +118,12 @@ lowering: partial
 - Records integer literal widening in hook values as `Convert` (#3556).
 - Left: conversions inside still-typed calls and constructions.
 
+hgl-rust: partial
+
+- Emits a lowered integer literal widening to `f64` in a written node. The native probe
+  checks an integer that rounds on conversion.
+- Left: other conversions and target value types outside scalar node emission.
+
 ## EXPR-6
 
 analyser: partial
@@ -137,6 +148,12 @@ hgraph: partial
   guarding a payload read.
 - A Boolean call over connections wires every connected operand as an input (FN-6, FN-11).
 - Left: the forms the `lowering` entry reports.
+
+hgl-rust: partial
+
+- Scalar node handlers evaluate `!`, `&&` and `||` with Rust's short
+  circuiting forms. The generated Boolean case exercises all three.
+- Left: these forms on connections beyond the target's supported lifted calls.
 
 ## EXPR-7
 

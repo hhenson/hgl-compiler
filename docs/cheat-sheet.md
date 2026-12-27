@@ -276,6 +276,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | --- | --- | --- | --- |
 | `fn cost(price: i64, lots: i64) -> i64 => nodes::costed(price, lots)` | A graph: no `when`, `state` or `yield` | `@graph` | [FN-2][fn] |
 | `when modified(price) && valid(lots) { return price * lots }` | A node: a tick of `price` alone wakes it | `@compute_node`, `active=`, `valid=` | [TIME-3][time] |
+| `when modified(price) && valid(price, open) { if open { return price } }` | The open flag must be valid and true for a price tick to publish. The flag itself is passive. Works on hgraph and hgl-rust | `@compute_node`, `active=`, `valid=` | [TIME-3][time], [TIME-4][time] |
 | `when valid([])` | Runs whatever is valid; with no `valid` there, each input must be | `valid=()` | [TIME-4][time] |
 | `let c = items[0].bid`, `if valid(c) { return c }` | Hold a pack entry's child and read it under its guard | `valid` on the child | [TIME-4][time], [ERR-14][err] |
 | `fn told(price: i64)` | A node with no result (a sink). Stays live even in an unread branch, `capture` or `map`, where what a kept child returns also runs (and can fail), while an unread node with a result is wired out | `@sink_node` | [FN-2][fn], [FN-3][fn] |

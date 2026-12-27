@@ -294,6 +294,12 @@ hgraph: partial
   proves (#2779).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
 
+hgl-rust: partial
+
+- Written nodes test nullable scalar locals for null and read the narrowed
+  binding only in the selected branch.
+- Left: nullable connections, reference and composite payloads, and shape tests.
+
 ## ERR-13
 
 parser: done

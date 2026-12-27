@@ -1,6 +1,6 @@
 //! The wiring of a graph: which nodes there are, and what each one reads.
 //!
-//! Generated code calls [`Wiring::node`] or [`Wiring::lifted`], sources first,
+//! Generated code calls [`Wiring::written`] or [`Wiring::lifted`], sources first,
 //! and [`Wiring::plan`] at the end. Until then nothing is placed: what the
 //! graph uses, its order and its layout are known only when it is complete.
 //!
@@ -541,6 +541,8 @@ pub struct Wiring {
     pub(crate) kinds: Kinds,
     /// FN-3: the first node of each lifted call, used only while wiring.
     lifted: HashMap<lifted::Call, u32>,
+    /// FN-3: a table of scalar bindings for each generated piece type.
+    written: HashMap<TypeId, Box<dyn Any>>,
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
@@ -573,6 +575,7 @@ impl Wiring {
             graph: Graph::default(),
             kinds: Kinds::default(),
             lifted: HashMap::new(),
+            written: HashMap::new(),
             sinks: Vec::new(),
             result: None,
             storage: Storage::default(),

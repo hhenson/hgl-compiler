@@ -23,6 +23,7 @@ use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refusal, unsupported};
 use crate::names::{Names, ProgramNames};
+use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
 use crate::{Crate, File, Output, PROGRAM, Test, directory};
 
@@ -171,14 +172,25 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
     }
 }
 
-/// The piece of one declaration: the function of a graph. Every other one is
-/// left out, by its kind and name.
+/// The piece of one declaration: the function of a graph or a node.
 fn declared(lowered: &Lowered, names: &ProgramNames, module: usize, declaration: usize) -> Piece {
     let unit = &lowered.program.modules[module];
     let written = &unit.declarations[declaration];
     let named = |kind: &str| Piece::left_out(written.at, format!("the {kind} `{}`", written.name));
     match (written.kind, unit.phases[declaration]) {
-        (DeclarationKind::Function(Role::Temporal), Some(Phase::Node)) => return named("node"),
+        (DeclarationKind::Function(Role::Temporal), Some(Phase::Node)) => {
+            let Some(node) = lowered.nodes.declared((module, declaration), None).first() else {
+                return if lowered
+                    .instances
+                    .instanced(lowered.program, module, declaration)
+                {
+                    named("generic or specialized node")
+                } else {
+                    named("node")
+                };
+            };
+            return nodes::write(lowered, names, node);
+        }
         (DeclarationKind::Function(Role::Temporal), Some(Phase::Graph)) => {}
         (kind, _) => return named(&kind.describe()),
     }

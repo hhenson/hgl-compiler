@@ -64,6 +64,11 @@ hgraph: done
 - Lowers numeric arithmetic to the selected core candidate, retaining result type, floor
   division, modulo and floating-point special cases.
 
+hgl-rust: partial
+
+- Written scalar handlers widen fitted integer literals to `f64`.
+- Left: operations in written handlers.
+
 ## NUM-2
 
 hgraph: done

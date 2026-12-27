@@ -167,7 +167,7 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         [
             "5: the node `ticks`",
             "14: the value function `mixed`",
-            "17: the node `check`",
+            "18: the `state` cell `sum`",
             "6: the value function `step`",
             "10: the lifted call of `step`",
         ]
@@ -792,4 +792,76 @@ fn a_trace_of_another_form_is_named() {
         .map(|((_, what), line)| format!("{line}: {what}"))
         .collect();
     assert_eq!(said, expected.iter().collect::<Vec<_>>());
+}
+
+/// TIME-3, TIME-4. Only the common requirements are tested before the
+/// handlers, and an explicitly selected input wakes the node by itself.
+#[test]
+fn written_nodes_use_lowered_wakes_and_requirements() {
+    let (text, said) = module(
+        "module m
+fn pick(side: bool, a: f64, b: f64) -> f64 {
+    when modified(side) && valid(b, a) {
+        if side { return a }
+        return b
+    }
+}
+fn choose(a: i64, b: i64, gate: bool) -> i64 {
+    when modified(a) && valid(a, gate) { return a }
+    when modified(b) && valid(b, gate) { return b }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains("const PASSIVE: u64 = 0b110;"), "{text}");
+    assert!(text.contains("    if !(a.valid() && b.valid())"), "{text}");
+    assert!(text.contains("    if side.modified() {"), "{text}");
+    assert!(text.contains("const PASSIVE: u64 = 0b100;"), "{text}");
+    assert!(text.contains("    if !(gate.valid())"), "{text}");
+    assert!(
+        text.contains("    if a.valid() && a.modified() {"),
+        "{text}"
+    );
+    assert!(
+        text.contains("    if b.valid() && b.modified() {"),
+        "{text}"
+    );
+}
+
+/// A refusal names the first unsupported form, and reaches a test through
+/// calls of the node. FN-16 and TYPE-14 are outside scalar node emission.
+#[test]
+fn written_nodes_name_their_first_unsupported_form() {
+    let source = "module m
+fn optional(maybe: i64?) -> bool {
+    when { return maybe != null }
+}
+fn pick(side: bool, a: f64, b: f64) -> ref f64 {
+    when modified(side) && valid(b, a) {
+        if side { return a }
+        return b
+    }
+}
+fn with_math(x: i64) -> i64 {
+    when { return x + 1 }
+    stop { }
+}
+fn calls_math(x: i64) -> i64 => with_math(x)
+test uses_math { eval calls_math([1]) }
+";
+    let (output, said) = written(&[("m.hgl", source)]);
+    assert_eq!(
+        said,
+        [
+            "2: the type `i64?` of the input `maybe`",
+            "5: a `ref` result",
+            "12: a `Typed` expression",
+        ]
+    );
+    let report = output.tests[0].blocked.as_ref().unwrap();
+    assert_eq!(
+        report.unsupported_form.as_deref(),
+        Some("a `Typed` expression")
+    );
+    assert!(output.files.is_empty());
 }
