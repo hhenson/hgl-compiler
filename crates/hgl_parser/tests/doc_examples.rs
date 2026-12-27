@@ -312,3 +312,28 @@ const marker: i64 = 1
         6
     );
 }
+
+#[test]
+fn implicit_fence_maps_missing_brace_to_the_end_of_code() {
+    // SDOC-7/9: the synthetic test's EOF follows the last code character.
+    for label in ["café", "cafe"] {
+        for close in ["", "\n    }"] {
+            let code = format!("assert true # {label}");
+            let input = format!(
+                "module m\n/**\nExamples:\n    ~~~hgl\n    if true {{\n        {code}{close}\n*/\nconst X: i64 = 1"
+            );
+            let end = (input.find(&code).unwrap() + code.len()) as u32;
+            let (sources, file, root, mut diagnostics) = parse_file("docs.hgl", input);
+            parse_examples(&sources, file, &root, Limits::DEFAULT, &mut diagnostics);
+            if close.is_empty() {
+                let [report] = diagnostics.as_slice() else {
+                    panic!("expected one missing-brace diagnostic");
+                };
+                assert_eq!(report.primary.span, hgl_source::Span::empty(end));
+                assert_eq!(sources.file(file).slice(report.primary.span), "");
+            } else {
+                assert!(!diagnostics.has_errors());
+            }
+        }
+    }
+}

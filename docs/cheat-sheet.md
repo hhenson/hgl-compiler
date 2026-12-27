@@ -149,7 +149,9 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
+| `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
+| `let leg = what.leg`<br>`if leg != null { return worth(leg, spot) }` | The guard narrows `atomic<Leg?>` to `atomic<Leg>` in the call. This graph checks but does **not yet** run on hgraph ([#3826][i3826]) | [ERR-12][err], [TYPE-9][types] |
 | `fn ack(x: tuple<>?) -> bool => x != null` | A presence-only nullable connection: `()` is present, `null` is absent | [TYPE-14][types] |
 | `if open { return }`<br>`return x` | In a graph with a result, a bare `return` publishes nothing while that path runs; reaching the end with no value is `return.missing` | [CTRL-14][ctrl], [FN-7][fn] |
 | `switch side { case .buy: { return a } default: { return b } }` | The matching arm runs. If a temporal selector loses its value, the arm stops. Even the same value starts a fresh arm when it returns. | [CTRL-2][ctrl], [CTRL-6][ctrl] |
@@ -284,6 +286,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `when valid([])` | Runs whatever is valid; with no `valid` there, each input must be | `valid=()` | [TIME-4][time] |
 | `let c = items[0].bid`, `if valid(c) { return c }` | Hold a pack entry's child and read it under its guard | `valid` on the child | [TIME-4][time], [ERR-14][err] |
 | `fn told(price: i64)` | A node with no result (a sink). Stays live even in an unread branch, `capture` or `map`, where what a kept child returns also runs (and can fail), while an unread node with a result is wired out | `@sink_node` | [FN-2][fn], [FN-3][fn] |
+| `fn retain<T>(input: T) { when modified([]) { } }` | A generic sink keeps its input live without waking. It works on hgl-rust for `i64`, `f64` and `bool`, including through a direct graph call whose result is unread | `@sink_node`, `active=()` | [GEN-2][gen], [FN-3][fn], [TIME-3][time] |
 | `yield 1s: 1` | A source: a value, so long after the last | `@generator` | [SOURCE-1][ctrl], [SOURCE-2][ctrl] |
 | `start { append(seen, 0) }`, `stop { write("done\n", .err) }` | Run once, as the node starts and as it stops | `@f.start`, `@f.stop` | [TIME-5][time] |
 | `valid()`, `modified()` | Select every temporal input. In `start` they reject with `input.lifecycle` if the node has a temporal input. `valid([])` and `modified([])` select none | `valid`, `modified` | [TIME-3][time], [TIME-5][time] |
@@ -421,5 +424,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
+[i3826]: https://github.com/hhenson/hgl-compiler/issues/3826
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

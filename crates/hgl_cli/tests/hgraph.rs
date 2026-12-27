@@ -67,6 +67,27 @@ mod empty_tuples;
 #[cfg(unix)]
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+/// Installs a test-specific Ninja wrapper and prepares a CLI command to use it.
+#[cfg(unix)]
+fn hgl_with_ninja_wrapper(root: &std::path::Path, script: &str) -> Command {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let ninja = which::which("ninja").expect("the SDK uses Ninja");
+    let bin = root.join("bin");
+    executable::publish_executable(
+        &bin.join("ninja"),
+        script.as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    command.env("PATH", path).env("HGL_TEST_REAL_NINJA", ninja);
+    command
+}
+
 #[path = "hgraph/expect_guards.rs"]
 mod expect_guards;
 #[path = "hgraph/fixed_list_parameters.rs"]
@@ -2445,6 +2466,8 @@ eval present(values: [via(7)])
 
     let mixed = build(&workspace, &["--tests"]);
     let mixed_manifest = manifest(&workspace);
+    let mixed_db = fs::read_to_string(mixed["compileCommands"].as_str().unwrap()).unwrap();
+    assert!(mixed_db.contains("test-mod-"));
     let units = mixed["units"].as_array().unwrap();
     for unit in [
         "p21.a",
@@ -2529,12 +2552,18 @@ eval present(values: [via(7)])
     let rebuilt = build(&workspace, &[]);
     assert_eq!(rebuilt["units"], built["units"]);
     assert_eq!(rebuilt["tests"], serde_json::json!([]));
-    let rebuilt_manifest = manifest(&workspace);
+    let rebuilt_manifest = manifest(rebuilt["workspace"].as_str().unwrap());
     assert!(
         !rebuilt_manifest.contains("test-mod-"),
         "{rebuilt_manifest}"
     );
-    let compile_commands = fs::read_to_string(root.join("mixed/compile_commands.json")).unwrap();
+    assert_eq!(manifest(&workspace), mixed_manifest);
+    assert_eq!(
+        fs::read_to_string(mixed["compileCommands"].as_str().unwrap()).unwrap(),
+        mixed_db
+    );
+    let compile_commands =
+        fs::read_to_string(rebuilt["compileCommands"].as_str().unwrap()).unwrap();
     assert!(
         !compile_commands.contains("test-mod-"),
         "{compile_commands}"
@@ -6223,6 +6252,7 @@ fn applications_with_extension_like_names_run_on_the_sdk() {
     assert!(
         text(&tests.stdout).contains("passed   executable  demo.pricing.app::artifact_identity")
     );
+    let kept = kept.join(".hgl-tests");
     assert!(kept.join("tests/test-demo-pricing-app.cpp").is_file());
     assert!(
         kept.join(format!("bin/test-demo-pricing-app{suffix}"))

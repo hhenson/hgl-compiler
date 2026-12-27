@@ -16,6 +16,7 @@ such pairs. `MIXED` means only one condition held. No timing gates a build.
 
 For each load, consider switching where all three runs on that machine reported `REVISIT`
 for the same case. A lower median alone can be too close or too variable to justify a change.
+The [typed D1 and D2 rows](#typed-lists-and-text-3759) show the current run and three Mac runs.
 
 ## Runs on 27 December 2026
 
@@ -27,6 +28,7 @@ Rust 1.100.0. `idle` means no added work. `busy` adds workers to the existing lo
 | [v2/v3 Linux, runs 1–3](../../../runtime/rust/benches/decisions/linux-v2-v3.txt) `a7c0a1e4b9c9` | AMD Threadripper 9980X, 64 cores, 128 threads | Load averages 64.29, 78.02, 90.22 | 64 |
 | [v3 macOS, D3](../../../runtime/rust/benches/decisions/macos-d3-v3.txt) `350bdc56ab15` | Apple M5 Ultra, 36 cores | 74–78% CPU idle | 18 |
 | [v2 macOS](../../../runtime/rust/benches/decisions/macos-v2.txt) `f7d54d836d3c` | Apple M5 Ultra, 36 cores | 93% CPU idle | 18 |
+| [Typed D1 and D2 macOS, runs 1–3](../../../runtime/rust/benches/decisions/macos-typed.txt) `dfac34466178` | Apple M5 Ultra, 36 cores | Load averages 29.71, 32.63, 45.18 | 18 |
 | [v1 macOS](../../../runtime/rust/benches/decisions/macos.txt) `20d27aeea539` | Apple M5 Ultra, 36 cores | 73–78% CPU idle | 18 |
 | [v1 Linux, loaded](../../../runtime/rust/benches/decisions/linux-loaded.txt) `e438fdad1878` | AMD Threadripper 9980X, 64 cores, 128 threads | Load average 163 | 64 |
 
@@ -39,8 +41,8 @@ ran under heavy load (163, comment 199413). The 25 December citations identify t
 
 **Copy into each holder and let the writer reuse its buffer.** A window keeping the last book
 must still see it after the next update. Sharing with `Rc` saves copies but makes the writer
-allocate. Revisit copying where sharing wins by the margin above (#3759). D1 times only
-non-atomic sharing. Shared text needs an atomic count ([DESIGN §19](DESIGN.md), ruling 170601).
+allocate. Revisit copying where sharing wins by the margin above (#3759). Only the byte
+comparison uses `Rc`. Shared text needs an atomic count ([DESIGN §19](DESIGN.md), ruling 170601).
 
 **v2 macOS.** Copy through 256 B. At 4 KiB and 1 MiB, switch to sharing for full replacements
 and, with four or ten holders, both partial writes (28 cases across both loads). At 4 KiB with
@@ -107,6 +109,49 @@ It adds the longest reader's copy or clone time to the writer's update time, exc
 acquisition and barrier waits. Each sample takes the median of 31 such rounds divided by
 the batch size (1,024 outputs through 256 B, 128 at 4 KiB, one at 1 MiB). Scheduling can
 still interrupt timed work. This estimates work on the critical path, excluding delivery latency.
+
+### Typed lists and text (#3759)
+
+**Keep the one-cycle rule and existing representations.** Full 1 MiB replacements warrant
+testing a new shared block at every holder count on both paths. Smaller writes depend on
+how many holders keep the old value and where they run. The operator will measure these
+rows on quiet Linux with the same command before we choose a threshold.
+
+The [typed workloads](../../../runtime/rust/benches/decisions/typed.rs) use the same timing
+and version checks as v2. Both paths require `Send + Sync`, even on one thread. Sizes and
+changes count payload bytes. Each flag tests the cost of copying against atomic sharing.
+
+- `-list` compares the engine's `Vec<i64>` with `Arc<[i64]>`. The writer changes the first
+  price, half the history or all of it. A shared partial write uses `Arc::make_mut`.
+- `-str` compares a reusable `String` with the engine's long `Str` (`Arc<str>`). The writer
+  replaces the last byte, half or all of an ASCII string. It truncates and appends in place
+  for `String`. For a partial `Str` write it assembles the prefix and replacement in reusable
+  scratch. A full write constructs `Str` directly. Short inline text is outside this comparison.
+
+**macOS.** Counts include each case that flagged in all three runs at a given load.
+Rows apply to both loads unless specified. No case through 256 B qualified. Both loads
+had competing work.
+
+| Path | 4 KiB | 1 MiB |
+|---|---|---|
+| D1 list (27) | All writes with 4 or 10 holders. Full with 1 only without added workers. | Full at every count. Both partial writes with 4 or 10. |
+| D1 text (25) | Same as list. | Full at every count. Both partial writes with 10. With 4, half without added workers and one byte with them. |
+| D2 list (10) | None | Full at every count. Both partial writes with 10. |
+| D2 text (7) | None | Full at every count. Half with 10 only without added workers. |
+
+In run 1 without added workers, one local holder replacing a 4 KiB list took 72.76 vs
+52.73 ns (copy vs share). Editing one price reversed it to 38.19 vs 55.36 ns. With four
+holders that edit took 148.03 vs 56.99 ns. Across threads, one reader replacing 1 MiB of
+text took 29.13 vs 16.04 µs, against 13.00 vs 39.46 µs for one byte.
+
+A verification run after adding the table (`793bec10b537`) still flagged every full
+1 MiB replacement. With ten D2 list readers the one-price edit failed to repeat under
+either load, as did the half-write with added workers. Recheck these partial writes.
+
+The edit method matters. In three preliminary runs (`88d9ed7a078f`), replacing the first half
+of a 4 KiB `String` with `replace_range` cost 775–794 ns per publication with one local holder
+and no added workers. Replacing the last half by truncating and appending took 54–55 ns.
+Only the latter measurements enter the table.
 
 ## D3. Read through a reference during the cycle
 
@@ -202,3 +247,32 @@ On 25 December 2026, [shared-memory §§1,7](shared-memory.md) (`986a8f045`, Lin
 128 threads, load 42–188) reported a 34 ns median append and 25.9 million 64 B messages/s on tmpfs.
 One-way p50/p99 in µs were 0.11/7.65 spinning, 0.12/0.35 spinning with pages reserved and
 2.46/1,177 sleeping. The slot was unmeasured.
+
+## Bounded storage (#3797)
+
+Run `cargo test -p hgl_engine --test counts bounded_ -- --nocapture`.
+The counts below compare the same tests before and after the change.
+
+| Workload | Before | After |
+|---|---:|---:|
+| 1,000 timer requests, peak hints including replay | 1,001 | 2 |
+| Instance lookups on the final `next` after cancellation | 1,000 | 0 |
+| Growth after the first cycle | 25 allocations, 67,388 B | 0 |
+| First cycle of one map member, 1 scalar arm | 2,292 B | 2,332 B |
+| First cycle of one map member, 100 equal scalar arms | 12,588 B | 2,332 B |
+| Visiting the other 99 arms | 495 allocations, 31,680 B | 0 |
+
+**Timers (CAP-4, CRUN-4).** Replay sets the wake to `3000 - T` at T = 1 through 1,000
+and clears it at 1,001. Each timer keeps a stable entry number. Unlinking takes constant
+time. Adding or removing a distinct deadline repairs the indexed heap in logarithmic time.
+This pays for the change in the requesting cycle and keeps one entry per pending timer.
+
+On a warm return with 28 clustered start deadlines, the first replacement left a deleted
+bucket and grew the time index once (544 B). Reserving that index for both start and
+first-walk insertions reduced return allocations to zero (`branches::clustered_alarms_on_return`).
+
+**Switches (CTRL-2, CTRL-13).** Each arm contains one counter. Bytes include the whole
+cycle's retained storage, excluding the plan. A switch copies its scalar result and stops
+the old arm before the next starts. Reuse one frame sized for the largest arm and run
+initializers on every entry. This avoids a four-slot slab and an image per visited arm.
+Nested hosts still save their own buffers by arm because their typed offsets differ.

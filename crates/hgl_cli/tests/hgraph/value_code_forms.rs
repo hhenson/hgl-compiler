@@ -35,7 +35,7 @@ fn values_with_an_arm_that_returns_run_on_the_sdk() {
     runs(
         "returning_values",
         include_str!("../fixtures/demo.returning_values.hgl"),
-        5,
+        7,
     );
 }
 

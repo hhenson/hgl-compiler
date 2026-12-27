@@ -65,8 +65,8 @@ instantiate typed_local<Round, Wrap, "z">
 # expect-error(type, "key.unstable")
 instantiate typed_local<Round, Wrap, "x">
 
-# GEN-17: a call supplies named entries, including an entry read by a
-# literal key. Both the parameter slot and the entry key must match.
+# CTRL-16, GEN-17, TYPE-18: a literal key supplies the same entry type in
+# every pass. The body reader checks the nested type test only for MATCH.
 const fn named_query<T, ...Ps>(prefix: i64, args: ...{Ps}) -> i64 {
     for k in arg_keys(Ps) {
         if type(args["a"]) == type("") { if T is Shape { let s: set<T>? = null } }
@@ -74,8 +74,7 @@ const fn named_query<T, ...Ps>(prefix: i64, args: ...{Ps}) -> i64 {
     return 0
 }
 
-# The body reader checks the false arm for T = Round too (#3493).
-const OTHER: i64 = named_query<i64>(0, b: "", a: 1)
+const OTHER: i64 = named_query<Round>(0, b: "", a: 1)
 # expect-error(type, "key.unstable")
 const MATCH: i64 = named_query<Round>(0, b: 1, a: "")
 

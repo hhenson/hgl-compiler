@@ -361,6 +361,92 @@ fn parts_share_a_header_and_link_without_shadowing_a_sibling_module() {
     assert_eq!(output.tests[0].identity(), "desk::passes");
 }
 
+/// #3790, GEN-2, TST-1, TST-15: the two tests share a unit. Follow the
+/// selected test's generic call across parts, leaving its neighbour's
+/// callee out. Registration changes without moving either statement map.
+#[test]
+fn a_named_link_follows_definitions_instead_of_whole_modules() {
+    use hgl_hgraph::provider::{Committed, ProviderFiles, no_provider};
+    use hgl_hgraph::{Entries, transpile_entries};
+
+    let inputs = [
+        (
+            "desk.hgl",
+            "module desk\n\
+            test first { assert keep(yes()) }\n\
+            test second { assert other() }\n",
+        ),
+        (
+            "generic.hgl",
+            "module desk part generic\n\
+            const fn keep<T>(value: T) -> T => value\n\
+            const fn yes() -> bool => nested()\n",
+        ),
+        (
+            "nested.hgl",
+            "module desk part nested\nconst fn nested() -> bool => true\n",
+        ),
+        (
+            "other.hgl",
+            "module desk part other\nconst fn other() -> bool => true\n",
+        ),
+    ];
+    let (sources, program, mut diagnostics) = analysed(&inputs);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let mut write = |entries| {
+        transpile_entries(
+            &lowered,
+            &|at, line| Some((sources.file(at.file).name().to_string(), line)),
+            ProviderFiles {
+                root: &no_provider,
+                header: &|_| Committed::Missing,
+            },
+            entries,
+            &mut diagnostics,
+        )
+    };
+    let all = write(Entries::All);
+    let names = ["desk::first".to_string()].into();
+    let selected = write(Entries::Named(&names));
+    assert!(
+        !diagnostics.has_errors(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let executable = &selected.executables[0];
+    let linked: Vec<_> = executable
+        .units
+        .iter()
+        .map(|&unit| selected.units[unit].source.as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            "modules/mod-desk.cpp",
+            "modules/mod-desk.part-generic.cpp",
+            "modules/mod-desk.part-nested.cpp"
+        ]
+    );
+    assert_eq!(selected.tests.len(), 2);
+    for (before, after) in all.tests.iter().zip(&selected.tests) {
+        assert_eq!(before.executable, after.executable);
+        assert_eq!(before.statements(), after.statements());
+    }
+    for (before, after) in all.files.iter().zip(&selected.files) {
+        if after.path == executable.source {
+            assert!(after.text.contains("desk::first"));
+            assert!(!after.text.contains("desk::second"));
+        } else {
+            assert_eq!(before, after);
+        }
+    }
+}
+
 /// UNIT-1, UNIT-6. A part declaring only types contributes to the
 /// shared header without adding an object to the test executable.
 #[test]
@@ -5123,9 +5209,8 @@ integration_test live_helper {
     }
 }
 
-/// A unit holds every function of its module that is written, and is
-/// linked whole. The test has a separate entry (TST-2) and links every
-/// unit its own calls into, even for callees the test never uses.
+/// The test has a separate entry (TST-2) and supplies every unit its
+/// own calls into, even for callees the linker may discard.
 #[test]
 fn an_executable_links_what_its_units_call() {
     let emitted = emit(&[

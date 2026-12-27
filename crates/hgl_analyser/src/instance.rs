@@ -627,7 +627,8 @@ impl Program {
                 self.place_tuple_index(base, index);
             }
             if let ExprKind::Narrowed(local) = expression.kind
-                && !matches!(&locals[local].ty, Type::Nullable(payload) if **payload == expression.ty)
+                && crate::values::non_null_read(&locals[local].ty).as_deref()
+                    != Some(&expression.ty)
             {
                 expression.kind = ExprKind::Local(local);
             }

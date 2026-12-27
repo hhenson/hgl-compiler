@@ -10,9 +10,8 @@
 //! | time of the start | due words | node | node | ...
 //! ```
 //!
-//! The frame of a graph that is in no other is a `Frame`. The members of a `map`
-//! lie in a `Slab`. The rest of the engine sees either as a `FrameMut`. A plan
-//! keeps the records of its nodes in a block of a second kind, `Records`.
+//! A root or switch uses a `Frame`, a map a `Slab`. Both give a `FrameMut`.
+//! A plan keeps its nodes' records in a separate block, `Records`.
 //!
 //! The code that interprets bytes rests on these rules:
 //!
@@ -360,47 +359,69 @@ impl Drop for Start<'_> {
     }
 }
 
-/// The values of a graph that is in no other, all of them made.
+/// A root or switch frame. Only a live frame has a layout (CTRL-2).
 pub(crate) struct Frame {
     block: Block,
-    layout: Arc<Layout>,
+    layout: Option<Arc<Layout>>,
 }
 
 impl Frame {
-    /// Makes a frame: see [`Start::frame`].
-    pub(crate) fn start<E>(
+    /// Room for one frame, reusable across mutually exclusive layouts.
+    pub(crate) fn empty(size: u64) -> Self {
+        Self {
+            block: Block::new(size),
+            layout: None,
+        }
+    }
+
+    /// CTRL-2. Rebuild every value, even on a return to the same layout.
+    pub(crate) fn make<E>(
+        &mut self,
         layout: &Arc<Layout>,
         now: Time,
         inits: impl FnOnce(&mut Start<'_>) -> Result<(), E>,
-    ) -> Result<Frame, E> {
-        let block = Block::new(layout.size);
-        // SAFETY: a new block of that size.
-        unsafe { Start::frame(block.bytes, layout, None, now, inits)? }
-        let layout = Arc::clone(layout);
-        Ok(Frame { block, layout })
+    ) -> Result<(), E> {
+        assert!(self.layout.is_none(), "a frame is already live");
+        assert!(layout.size <= self.block.units as u64 * BLOCK_ALIGN as u64);
+        // SAFETY: this aligned block has room and holds no live values.
+        // Start drops partial values on failure. Only success installs the layout.
+        unsafe { Start::frame(self.block.bytes, layout, None, now, inits)? }
+        self.layout = Some(Arc::clone(layout));
+        Ok(())
+    }
+
+    /// Take the layout before dropping values so a panic cannot drop them twice.
+    pub(crate) fn clear(&mut self) {
+        if let Some(layout) = self.layout.take() {
+            // SAFETY: make completed for this layout and no view survives.
+            unsafe { self.block.bytes.drop_values(&layout.drops) }
+        }
+    }
+
+    fn live(&self) -> &Layout {
+        self.layout.as_deref().expect("the frame is live")
     }
 
     /// The exclusive view of all of it.
     pub(crate) fn write(&mut self) -> FrameMut<'_> {
-        FrameMut::new(self.block.bytes, &self.layout, None)
+        FrameMut::new(self.block.bytes, self.live(), None)
     }
 
     /// A shared view of the whole frame, between evaluations.
     pub(crate) fn read(&self) -> Lower<'_> {
-        Lower::whole(self.block.bytes, &self.layout, None)
+        Lower::whole(self.block.bytes, self.live(), None)
     }
 
     /// Its due words.
     pub(crate) fn due(&self) -> &[u64] {
         // SAFETY: they lie in every frame, and it is borrowed.
-        unsafe { slice::from_raw_parts(words(self.block.bytes), self.layout.words as usize) }
+        unsafe { slice::from_raw_parts(words(self.block.bytes), self.live().words as usize) }
     }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        // SAFETY: a frame has all its values, and no view outlives it.
-        unsafe { self.block.bytes.drop_values(&self.layout.drops) }
+        self.clear();
     }
 }
 
