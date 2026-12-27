@@ -200,6 +200,37 @@ operator pick<T, P>(s: T, pair: P) -> i64";
     }
 }
 
+/// GEN-5l.2 and GEN-5e.3: a dictionary value can widen in the opposite
+/// direction from an entry in a sibling list.
+#[test]
+fn crossed_list_and_dictionary_widenings_are_ambiguous() {
+    let operator = "operator pick<P>(pair: P) -> i64";
+    let left = "impl const fn pick(pair: tuple<list<i64?>, dict<i64, i64>>) -> i64 => 1";
+    let right = "impl const fn pick(pair: tuple<list<i64>, dict<i64, i64?>>) -> i64 => 2";
+    let call = "const fn call() -> i64 => pick(([1], [2: 3]))";
+    for [first, second] in [[left, right], [right, left]] {
+        let checked = module(&[operator, first, second, call].join("\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+    }
+}
+
+/// GEN-5l.2, GEN-5l.6 and GEN-5e.3: a contextual member in a list
+/// compares its nullable and nonnullable places like a direct argument.
+#[test]
+fn crossed_list_and_contextual_member_widenings_are_ambiguous() {
+    let declarations = "enum Color { red, green }
+operator shade<P>(pair: P) -> i64";
+    let left = "impl const fn shade(pair: tuple<list<i64?>, list<Color>>) -> i64 => 1";
+    let right = "impl const fn shade(pair: tuple<list<i64>, list<Color?>>) -> i64 => 2";
+    let call = "const fn colors() -> i64 => shade(([1], [.red]))";
+    for [first, second] in [[left, right], [right, left]] {
+        let checked = module(&[declarations, first, second, call].join("\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+    }
+}
+
 /// GEN-41 and TYPE-14: contextual literals with no struct to widen
 /// give neither candidate a nearer parent.
 #[test]
