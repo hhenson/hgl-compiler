@@ -377,6 +377,14 @@ test a_value_after_the_name {
     assert priced(5, rate: 3) == 15
 }
 
+# GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.
+const fn has_limit<const limit: i64?>() -> bool => limit != null
+
+test a_nullable_generic_value {
+    assert has_limit<3>()
+    assert has_limit<null>() == false
+}
+
 test collections_in_value_code {
     let sizes = [1, 2]
     let more = [3]

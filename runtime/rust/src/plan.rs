@@ -58,6 +58,7 @@ pub struct Plan {
     /// What the wiring put in the store, that of the graphs in it too (FN-9). Each run
     /// begins with a copy.
     pub(crate) globals: Entries,
+    pub(crate) services: Box<[crate::services::Service]>,
 }
 
 /// The nodes that hear what happens at one port, by `seq`.
@@ -320,6 +321,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         begins,
         clocked,
         globals,
+        services,
         ..
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
@@ -407,6 +409,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         key,
         clocked,
         globals: globals.into_entries(),
+        services: services
+            .into_iter()
+            .map(|s| s.expect("finished service"))
+            .collect(),
     }
 }
 
