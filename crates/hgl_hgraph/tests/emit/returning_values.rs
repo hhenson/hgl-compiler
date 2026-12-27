@@ -31,6 +31,44 @@ test early {
     );
 }
 
+/// CTRL-5, EXPR-17 (#3833): at zero extent only the source runs.
+#[test]
+fn an_empty_comprehension_checks_only_the_source_for_returns() {
+    let text = super::module(
+        "module m
+fn empty(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in xs: {
+        if gate { return xs }
+        v
+    }]
+}
+",
+    );
+    assert!(text.contains("::element_port("), "{text}");
+    assert!(!text.contains(".push_back("), "{text}");
+
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+fn source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in {
+        if gate { return xs }
+        xs
+    }: v]
+}
+",
+    )]);
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|report| report
+                .contains("a `return` from the enclosing graph in a list comprehension")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// CTRL-5, EXPR-2: a block nested in a call has no statement continuation.
 /// A return in a nested tail must not escape through its outer block either.
 #[test]

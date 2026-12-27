@@ -259,7 +259,7 @@ impl Builder<'_, '_> {
     /// CTRL-10: a block with statements, whose value is a connection.
     pub(crate) fn block(&mut self, value: &Expr, statements: &[Stmt], tail: &Expr) -> Operand {
         // CTRL-5: only statement lowering has the enclosing continuation.
-        if may_return(statements) || returning(Some(tail)) {
+        if crate::graphs::temporal_return_in_block(statements, Some(tail)) {
             return self.refused(value, Unwritten::new(value.at, &reasons::BLOCK_RETURN));
         }
         let (body, from) = gives(&self.here(), value, statements, Some(tail));

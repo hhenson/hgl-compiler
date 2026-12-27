@@ -213,7 +213,7 @@ pub(crate) fn block_arm(statement: &Stmt) -> Option<(Location, Vec<Stmt>)> {
     else {
         return None;
     };
-    if !block.is_connection() || !returning(Some(block)) {
+    if !block.is_connection() || !temporal_return_in_block(statements, Some(tail)) {
         return None;
     }
     let mut arm = statements.clone();
@@ -364,19 +364,28 @@ fn with_argument(statement: &Stmt, path: &[usize], by: Expr) -> Stmt {
 
 /// CTRL-5, CTRL-14: a selection over a connection can return from inside this body.
 pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
+    temporal_return_in_block(body, None)
+}
+
+/// CTRL-5, CTRL-10: only a temporal exit needs a copy of the continuation.
+/// A wiring-time exit can return directly before the block's consumer.
+pub(crate) fn temporal_return_in_block(body: &[Stmt], tail: Option<&Expr>) -> bool {
     let mut found = false;
-    walk_statement_nodes(body, &mut |node| match node {
-        Node::Expression(expr) => found |= returning_temporal_if(expr),
-        Node::Statement(Stmt::Switch {
-            selector,
-            cases,
-            default,
-            ..
-        }) if selector.is_connection() => {
-            found |= cases.iter().any(|case| may_return(&case.body))
-                || default.as_deref().is_some_and(may_return);
-        }
-        _ => {}
+    walk_block_nodes_if(body, tail, &mut |node| {
+        found |= match node {
+            Node::Expression(expr) => returning_temporal_if(expr),
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            }) if selector.is_connection() => {
+                cases.iter().any(|case| may_return(&case.body))
+                    || default.as_deref().is_some_and(may_return)
+            }
+            _ => false,
+        };
+        !found
     });
     found
 }

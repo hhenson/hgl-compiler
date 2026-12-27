@@ -8,6 +8,7 @@ use crate::Lowered;
 use crate::instances::CallableLimits;
 use crate::selection::{Graph, Step};
 use crate::services::BodyId;
+use crate::statement::Statement;
 use crate::wire::Wired;
 
 const LIMITS: CallableLimits = CallableLimits {
@@ -33,6 +34,19 @@ fn graph<'a>(lowered: &'a Lowered, name: &str) -> &'a Graph {
         .as_ref()
         .expect("lowered graph")
         .graph
+}
+
+// CTRL-10: the binding and its continuation can have separate block scopes.
+fn calls_in_blocks(body: &[Statement], target: BodyId) -> usize {
+    body.iter()
+        .flat_map(|statement| &statement.steps)
+        .map(|step| match step {
+            Step::Block(block) => calls_in_blocks(&block.body, target),
+            Step::Wire(wire) => usize::from(matches!(&wire.what, Wired::Call { call }
+                if call.callee.declaration().map(BodyId::Declared) == Some(target))),
+            _ => 0,
+        })
+        .sum()
 }
 
 fn with_lowered(source: &str, check: impl FnOnce(&Lowered)) {
@@ -223,11 +237,21 @@ fn switched_pure(x: i64) -> i64 {
         let [Step::Block(block)] = statement.steps.as_slice() else {
             panic!("a statement block")
         };
-        let [Step::Selection(selection)] = block.body[0].steps.as_slice() else {
+        let [only] = block.body.as_slice() else {
+            panic!("only the selection belongs in the block")
+        };
+        let [Step::Selection(selection)] = only.steps.as_slice() else {
             panic!("a returning selection")
         };
-        assert!(!selection.branches[0].body.holds_sink);
-        assert!(selection.branches[1].body.holds_sink);
+        let [early, continuing] = selection.branches.as_slice() else {
+            panic!("two branches")
+        };
+        assert!(!early.body.holds_sink);
+        assert!(continuing.body.holds_sink);
+        assert_eq!(
+            calls_in_blocks(&continuing.body.body, body_id(lowered, "receipt")),
+            1
+        );
 
         // Verify `cap_sink` child holds a sink while `cap_pure` child does not.
         let cap_child = |name: &str| {

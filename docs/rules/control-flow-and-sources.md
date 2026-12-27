@@ -156,11 +156,12 @@ analyser: done
 
 lowering: partial
 
-- A connection block used directly in a declaration, assignment to a local or
-  return takes its consumer and the remaining graph into the continuing path
-  (#3833, CTRL-10). An anonymous graph, including a `map` callback, owns its
-  own returns (FN-14).
-- Left: a returning connection block nested in another operand (`BLOCK_RETURN`)
+- A connection block with a temporal exit used directly in a declaration,
+  assignment to a local or return takes its consumer and the remaining graph
+  into the continuing path (#3833, CTRL-10). An anonymous graph, including
+  a `map` callback, owns its own returns (FN-14).
+- A wiring-time exit in an operand returns before the call runs.
+- Left: a temporal exit in a nested connection block (`BLOCK_RETURN`)
   and a return from the graph in a composed comprehension (`COMPREHENSION_RETURN`)
   are reported where lowering cannot carry the continuation.
 - A temporal return in a fixed-position or resolved constant-range loop selects the

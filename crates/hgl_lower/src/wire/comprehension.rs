@@ -29,20 +29,21 @@ impl Builder<'_, '_> {
         value: &Expr,
         names: &[LocalId],
         sequence: &Expr,
-        mut entry: &Expr,
+        entry: &Expr,
     ) -> Operand {
-        // CTRL-5, EXPR-17: a pass has no continuation for a return from
-        // the enclosing graph. Check before stripping the entry's blocks.
-        if crate::graphs::returning(Some(value)) {
+        let Some((element, count)) = extent(&value.ty) else {
+            let refusal = Unwritten::new(value.at, &reasons::COMPOSED_LIST_SIZE);
+            return self.refused(value, refusal);
+        };
+        // CTRL-5, EXPR-17: the source always runs. At zero extent the
+        // entry never runs, so even its leading statements are absent.
+        let mut tail = (count != Some(0)).then_some(entry);
+        if crate::graphs::returning(Some(sequence)) || crate::graphs::returning(tail) {
             return self.refused(
                 value,
                 Unwritten::new(value.at, &reasons::COMPREHENSION_RETURN),
             );
         }
-        let Some((element, count)) = extent(&value.ty) else {
-            let refusal = Unwritten::new(value.at, &reasons::COMPOSED_LIST_SIZE);
-            return self.refused(value, refusal);
-        };
         let over = if sequence.category == ValueCategory::Value {
             crate::each::ordinary(&self.here(), names, sequence)
         } else if let (ValueCategory::Connection, [_], Some((_, Some(count)))) =
@@ -60,15 +61,15 @@ impl Builder<'_, '_> {
         };
 
         // The leading statements of the entry and its tail are one pass.
-        let rebound = crate::graphs::assigned_outside(&[], Some(entry));
+        let rebound = crate::graphs::assigned_outside(&[], tail);
         let mut leading = Vec::new();
-        while let ExprKind::Block {
+        while let Some(ExprKind::Block {
             statements,
-            value: Some(tail),
-        } = &entry.kind
+            value: Some(next),
+        }) = tail.map(|expr| &expr.kind)
         {
             leading.extend_from_slice(statements);
-            entry = tail;
+            tail = Some(next);
         }
         // CTRL-7, CTRL-10: the pass shares outer locals. A temporal
         // alternative in the tail can also capture a binding of this pass.
@@ -79,19 +80,22 @@ impl Builder<'_, '_> {
             unrolled: true,
             ..*self.site
         };
-        let (mut pass, bound) = statement::run_with_tail(&site, &leading, Some(entry), true);
+        let (mut pass, bound) = statement::run_with_tail(&site, &leading, tail, true);
         let site = Site {
             bound: &bound,
             ..site
         };
         let mut last = Builder::new(&site);
-        let from = if statement::result_after_case_refusal(&mut pass) {
-            last.silent(entry.at, element)
-        } else {
-            last.taken(entry, element)
+        // Each requires a result slot even when no pass will take it.
+        let at = tail.unwrap_or(entry).at;
+        let from = match tail {
+            Some(expr) if !statement::result_after_case_refusal(&mut pass) => {
+                last.taken(expr, element)
+            }
+            _ => last.silent(at, element),
         };
         pass.push(Statement {
-            at: entry.at,
+            at,
             steps: last.steps,
             ends: false,
         });
