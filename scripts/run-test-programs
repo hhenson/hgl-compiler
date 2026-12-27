@@ -153,7 +153,7 @@ class Children:
             return status(code), log.read()
 
 
-def run(program, threads, cargo, children, passed=()):
+def run(program, threads, cargo, children):
     """Collect both streams together. Cargo itself prints the doc-test headers."""
     if children.interrupted:
         return None
@@ -163,11 +163,6 @@ def run(program, threads, cargo, children, passed=()):
         if program.kind == "doc":
             env["RUSTDOC_DOCTEST_BIN_PATH"] = path
         command = [path]
-        if passed:
-            # --exact applies to --skip too. A longer name must still run.
-            command.append("--exact")
-            for name in passed:
-                command.extend(["--skip", name])
         header = os.fsencode(program.header())
     else:
         command = [*cargo, "--doc"]
@@ -246,7 +241,6 @@ def arguments(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--packed", type=Path, help="run programs listed in programs.json")
     mode.add_argument("--archive", type=Path, help="run docs here and pack executables for hosted shards")
-    parser.add_argument("--check-lists", action="store_true", help="run packed list checks first")
     parser.add_argument("--shard", type=positive, default=1, help="one-based packed shard number")
     parser.add_argument("--shards", type=positive, default=1, help="number of packed shards")
     parser.add_argument("--message-format", choices=["json"], help="keep Cargo build JSON for the farm")
@@ -258,8 +252,6 @@ def arguments(argv=None):
     args.target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
     if args.archive and args.target != Path.cwd() / "target":
         parser.error("--archive requires the workspace target directory")
-    if args.check_lists and (not args.packed or args.shards != 1):
-        parser.error("--check-lists requires an unsharded pack")
     if args.shard > args.shards or (args.shards > 1 and not args.packed):
         parser.error("shards require --packed and 1 <= shard <= shards")
     try:
@@ -280,20 +272,6 @@ def packed(path, shard, shards):
     return programs
 
 
-def check_lists(programs):
-    """The build tool checks membership, including the ignored Core cases (#3791)."""
-    report = Path("target/tmp/list-passes.json")
-    result = subprocess.run(["target/debug/hgl_build_tool", "check-lists", "--no-pins",
-                             "--programs", "target/debug/tests", "--passed", report])
-    if result.returncode:
-        sys.exit(status(result.returncode))
-    passed = json.loads(report.read_text(encoding="utf-8"))
-    by_key = {p.key: passed.pop(Path(p.program).name, ()) for p in programs}
-    if passed:
-        sys.exit(f"list checks missing from packed workspace: {sorted(passed)}")
-    return by_key
-
-
 def main():
     args = arguments()
     target = Path("target") if args.packed else args.target
@@ -306,11 +284,8 @@ def main():
         cargo.extend(["--features", args.features])
     for config in args.config:
         cargo.extend(["--config", config])
-    passed = {}
     if args.packed:
         programs = packed(args.packed, args.shard, args.shards)
-        if args.check_lists:
-            passed = check_lists(programs)
     else:
         os.environ["CARGO_BUILD_JOBS"] = str(args.jobs)
         # Tests repeatedly analyse core. Keep the faster profile here so
@@ -329,8 +304,7 @@ def main():
     try:
         result, elapsed = schedule(
             programs, set(args.serial.split(",")), args.slots, args.threads,
-            args.test_threads or args.jobs, lambda p, n: run(p, n, cargo, children, passed.get(p.key)),
-            sys.stdout.buffer,
+            args.test_threads or args.jobs, lambda p, n: run(p, n, cargo, children), sys.stdout.buffer,
         )
     finally:
         signal.signal(signal.SIGTERM, previous)

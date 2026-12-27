@@ -2698,11 +2698,10 @@ mod tests {
         let root = cache.path();
         let mut tool = toolchain(root, Build::Optimised, false);
         tool.no_pch = true;
-        let key = |contents: &[u8]| {
-            tool.key_with_runtime(root, &[("include/hglrt.h", contents)])
-                .unwrap()
-        };
-        let directory = super::toolchain_directory(root, &key(b"original"));
+        let key = tool.try_key(root).unwrap();
+        let mut files = hgl_hgraph::runtime::FILES.to_vec();
+        assert_eq!(key, tool.key_with_runtime(root, &files).unwrap());
+        let directory = super::toolchain_directory(root, &key);
         fs::create_dir_all(&directory).unwrap();
         let description = read_description(
             r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
@@ -2711,8 +2710,21 @@ mod tests {
         description
             .save(&directory.join(super::DESCRIPTION))
             .unwrap();
-        assert_eq!(tool.prepared(root, &key(b"original")), Some(description));
-        assert!(tool.prepared(root, &key(b"edited")).is_none());
+        assert_eq!(
+            tool.prepared(root, &tool.try_key(root).unwrap()),
+            Some(description)
+        );
+
+        // Change one byte of the actual embedded header, keeping its name and size.
+        let (_, header) = files
+            .iter_mut()
+            .find(|(path, _)| *path == "include/hglrt/hglrt.h")
+            .unwrap();
+        let mut edited = header.to_vec();
+        edited[0] ^= 1;
+        *header = &edited;
+        let changed = tool.key_with_runtime(root, &files).unwrap();
+        assert!(tool.prepared(root, &changed).is_none());
     }
 
     #[test]

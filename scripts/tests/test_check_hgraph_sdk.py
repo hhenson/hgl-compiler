@@ -105,44 +105,6 @@ class Sdk(unittest.TestCase):
                     sdk.runner["read_times"].assert_called_once_with(times)
                     self.assertEqual(write.call_args.args[0], times)
 
-    def test_plain_pool_shares_one_install_and_does_not_lose_a_failed_command(self):
-        hgl = Path("target/debug/hgl").resolve()
-        core = Path("spec/hgl_core").resolve()
-        seen = {}
-
-        def launch(command, case, cwd, env, stdout, stderr):
-            self.assertEqual(env["HGL_NATIVE_CACHE"], "shared")
-            self.assertEqual(env["HGL_HGRAPH_SDK"], "sdk")
-            self.assertNotIn(case, seen)
-            seen[case] = cwd
-            if case == "core-cases":
-                self.assertEqual(command, [hgl.with_name("hgl_build_tool"), "check-core", hgl, core])
-                self.assertEqual(env["TMPDIR"], cwd)
-                return 2
-            if case == "core-doc-examples":
-                self.assertEqual(command, [hgl, "test", core / "hgl", "--target", "hgraph"])
-                self.assertEqual(env["TMPDIR"], cwd)
-                stdout.write(b"passed  executable  example\n")
-            else:
-                self.assertEqual(case, "sdk_test")
-                self.assertEqual(cwd, sdk.crate)
-                stdout.write(b"test sdk_test ... ok\ntest result: ok. 1 passed;\n")
-            return 0
-
-        self.children.run.side_effect = launch
-        for platform in ("linux", "darwin"):
-            seen.clear()
-            with patch.object(sys, "platform", platform), patch("sys.stdout", buffer=BytesIO()) as out, \
-                    patch.dict(os.environ, HGL_CPP_FLAGS="", HGL_NATIVE_CACHE="shared", HGL_HGRAPH_SDK="sdk"), \
-                    patch.object(Path, "write_text"), patch.object(sdk, "discover", return_value=("p", ["sdk_test"])):
-                code = sdk.main(self.children, 1, 1, ["--gate", "--with-core", "--packed", "p"])
-                self.assertEqual(code, 2)
-                self.assertEqual(set(seen), {"sdk_test", *sdk.core_commands()})
-                self.assertEqual(len(set(seen.values())), len(seen))
-                self.assertIn(b"test core-cases ... FAILED", out.buffer.getvalue())
-                self.assertIn(b"test sdk_test ... ok", out.buffer.getvalue())
-                self.assertEqual(b"test executable example ... ok" in out.buffer.getvalue(), platform == "linux")
-
     def test_cargo_failure_renders_or_preserves_json_before_exit(self):
         diagnostic = "error: cannot compile\n"
         message = json.dumps({"reason": "compiler-message", "message": {"rendered": diagnostic}})

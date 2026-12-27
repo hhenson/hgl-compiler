@@ -121,27 +121,6 @@ class Programs(unittest.TestCase):
         for name in ("RUST_TEST_THREADS", "CARGO_BUILD_JOBS"):
             self.assertEqual(options["env"][name], "3")
 
-    def test_checked_names_are_exact_and_local_to_the_packed_program(self):
-        a, b = harness("a"), harness("b")
-        with patch.object(runner.subprocess, "run") as check, patch.object(Path, "read_text") as report:
-            check.return_value.returncode = 0
-            report.return_value = json.dumps({"a": ["prefix", "ignored::corpus"]})
-            passed = runner.check_lists([a, b])
-            self.assertEqual(passed[b.key], ())
-            with patch.object(runner.subprocess, "Popen") as popen:
-                write_output(popen, b"test prefix_longer ... ok\n")
-                runner.run(a, 2, [], runner.Children(), passed[a.key])
-                self.assertEqual(popen.call_args.args[0][1:],
-                                 ["--exact", "--skip", "prefix", "--skip", "ignored::corpus"])
-            with self.assertRaisesRegex(SystemExit, "missing from packed workspace"):
-                runner.check_lists([b])
-            check.return_value.returncode = 1
-            report.reset_mock()
-            with self.assertRaises(SystemExit) as error:
-                runner.check_lists([a, b])
-            self.assertEqual(error.exception.code, 1)
-            report.assert_not_called()
-
     def test_documentation_and_signals(self):
         cargo = ["cargo", "test", "--workspace", "--no-fail-fast", "--locked"]
         docs = runner.Program(".", "doc", "workspace", "Doc-tests", "")

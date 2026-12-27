@@ -13,6 +13,7 @@ mod core_target;
 mod file_length;
 mod launch;
 mod list_checks;
+mod packed;
 mod records;
 mod release;
 mod sdk_stamp;
@@ -47,6 +48,10 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Run the packed workspace and account for Linux's static list checks.
+    PackedWorkspace,
+    /// Run the plain SDK and Core checks in one relocated pack.
+    PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
@@ -88,9 +93,6 @@ enum Mode {
         /// Run the test programs built into this directory, without Cargo.
         #[arg(long, conflicts_with = "cargo_options")]
         programs: Option<PathBuf>,
-        /// Record successful static checks by packed program for the workspace runner.
-        #[arg(long, requires_all = ["no_pins", "programs"])]
-        passed: Option<PathBuf>,
         /// Further options of `cargo test`, after `--`.
         #[arg(last = true)]
         cargo_options: Vec<OsString>,
@@ -177,6 +179,8 @@ enum Mode {
 
 fn run(mode: Mode) -> Result<bool> {
     match mode {
+        Mode::PackedWorkspace => return packed::workspace(),
+        Mode::PackedSdk { suite } => return packed::sdk(suite),
         Mode::CheckCore {
             hgl,
             core,
@@ -196,7 +200,6 @@ fn run(mode: Mode) -> Result<bool> {
             no_pins,
             base,
             programs,
-            passed,
             cargo_options,
         } => {
             let selection = match (pins, no_pins) {
@@ -205,7 +208,7 @@ fn run(mode: Mode) -> Result<bool> {
                 _ => list_checks::Selection::Auto,
             };
             let source = match programs {
-                Some(directory) => list_checks::Source::Built { directory, passed },
+                Some(directory) => list_checks::Source::Built(directory),
                 None => list_checks::Source::Cargo(cargo_options),
             };
             return list_checks::check(selection, &base, &source);

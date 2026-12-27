@@ -221,44 +221,10 @@ def ordered(names, times):
     return sorted(names, key=lambda name: (-times.get(name, -1), name != long_case, name))
 
 
-def core_commands():
-    """Use the same packed hgl, SDK prefix and native cache as the SDK harness."""
-    hgl = Path("target/debug/hgl").resolve()
-    core = Path("spec/hgl_core").resolve()
-    commands = {"core-cases": [hgl.with_name("hgl_build_tool"), "check-core", hgl, core]}
-    if sys.platform == "linux":
-        commands["core-doc-examples"] = [hgl, "test", core / "hgl", "--target", "hgraph"]
-    return commands
-
-
-def run_core(children, name, command, env):
-    """One implicit Ninja slot per command. Keep its scratch outside the SDK crate."""
-    start = monotonic()
-    with TemporaryDirectory(prefix=name) as work, TemporaryFile() as log:
-        code = children.run(command, case=name, cwd=work, env=dict(env, TMPDIR=work),
-                            stdout=log, stderr=subprocess.STDOUT)
-        log.seek(0)
-        transcript = log.read()
-    # Prefix the transcript so "Running the ... pack" cannot change
-    # Cargo's harness name for subsequent SDK results. Keep doc cases
-    # visible. Only check-core judges the expected gaps in its four suites.
-    output = [name.encode() + b" | " + line for line in transcript.splitlines()]
-    if name == "core-doc-examples":
-        verdicts = {b"passed": b"ok", b"FAILED": b"FAILED", b"not run": b"ignored"}
-        row = rb"^(passed|FAILED|not run) +(rejection|executable) +(.+)$"
-        for result, kind, case in re.findall(row, transcript, re.MULTILINE):
-            output.append(b"test " + kind + b" " + case + b" ... " + verdicts[result])
-    verdict = b"FAILED" if code else b"ok"
-    output.append(b"test " + name.encode() + b" ... " + verdict)
-    return name, code, b"\n".join(output) + b"\n", monotonic() - start
-
-
-def schedule(children, path, names, slots, env, fd, commands=None):
+def schedule(children, path, names, slots, env, fd):
     """Each case runs at most one native build at once. Reuse its implicit
     slot for the next queued case, then donate it to the remaining builds."""
     def run(name):
-        if commands and name in commands:
-            return run_core(children, name, commands[name], env)
         start = monotonic()
         with TemporaryFile() as log:
             code = children.run([path, "--ignored", "--exact", name, "--test-threads=1",
@@ -308,12 +274,6 @@ def main(children, jobs, cases, options):
     gate = not sanitized
     if options[:1] in (["--gate"], ["--full"]):
         gate = options.pop(0) == "--gate"
-    commands = {}
-    if options[:1] == ["--with-core"]:
-        options.pop(0)
-        if sanitized or options[:1] != ["--packed"]:
-            sys.exit("--with-core requires a plain packed SDK")
-        commands = core_commands()
     path, names = discover(children, options, gate)
     target = Path(os.environ.get("CARGO_TARGET_DIR") or "target").resolve()
     mode = "sanitize" if sanitized else "plain"
@@ -323,13 +283,10 @@ def main(children, jobs, cases, options):
     if "CARGO_TARGET_DIR" in os.environ and target != Path("target").resolve():
         timings = target.with_name(f"{target.name}.sdk-{mode}-times.json")
     times = runner["read_times"](timings)
-    # Start the long Core commands first. Even a one-job grant runs
-    # every command and SDK case, donating idle slots as usual.
-    names = [*commands, *ordered(names, times)]
     slots = min(len(names), cases)
     print(f"\nrunning {len(names)} tests", flush=True)
     with budget(children, jobs, cases, slots) as (env, fd):
-        results = schedule(children, path, names, slots, env, fd, commands)
+        results = schedule(children, path, ordered(names, times), slots, env, fd)
     if results.keys() != set(names):
         sys.exit("incomplete SDK test run")
     times.update({name: elapsed for name, (code, elapsed) in results.items() if not code})

@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::{Result, analyser_layers};
+use crate::{Result, analyser_layers, packed::children};
 
 mod checkout;
 
@@ -292,10 +292,7 @@ pub(crate) enum Source {
     Cargo(Vec<OsString>),
     /// They are built: this directory holds each as `crate-kind-target`, the
     /// names that `recipe.toml` packs them under.
-    Built {
-        directory: PathBuf,
-        passed: Option<PathBuf>,
-    },
+    Built(PathBuf),
 }
 
 /// Runs the selected checks and says whether every one of them passed.
@@ -319,9 +316,7 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
     }
     let run_group = |checks| match source {
         Source::Cargo(options) => run_cargo(&root, checks, options),
-        Source::Built { directory, passed } => {
-            run_built(&root, checks, directory, passed.as_deref())
-        }
+        Source::Built(directory) => run_built(&root, checks, directory, &Passes::new()),
     };
     match selection {
         Selection::Static => run_group(STATIC),
@@ -373,7 +368,14 @@ fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool
         command.args(["--test", name]);
     }
     command.args(options).arg("--");
-    run(command, checks)
+    run(
+        command,
+        checks
+            .iter()
+            .flat_map(|check| check.tests)
+            .copied()
+            .collect(),
+    )
 }
 
 /// Finds a check's crate in the workspace, including the Rust runtime.
@@ -385,14 +387,83 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     }
 }
 
-/// Runs each program of `checks`, built already, from its crate.
-fn run_built(
-    root: &Path,
-    checks: &[Check],
-    directory: &Path,
-    report: Option<&Path>,
-) -> Result<bool> {
-    let mut names = BTreeMap::<_, Vec<_>>::new();
+/// Exact libtest passes, private to each packed program.
+type Passes = BTreeMap<String, BTreeSet<String>>;
+
+/// Run the ordinary workspace first, so no list failure can suppress another
+/// harness. The scheduler emits one complete Cargo transcript per program.
+/// Only successful runs can satisfy checks. Unrecognised output costs a
+/// second execution, never a missing check.
+pub(crate) fn workspace(command: &mut Command) -> Result<bool> {
+    let mut child = children::spawn(command.stdout(Stdio::piped()))?;
+    let mut passes = collect_passes(BufReader::new(child.stdout.take().unwrap()))?;
+    let success = children::wait(child)?.success();
+    if !success {
+        passes.clear();
+    }
+    let lists = run_built(
+        Path::new("."),
+        STATIC,
+        Path::new("target/debug/tests"),
+        &passes,
+    )?;
+    Ok(success && lists)
+}
+
+fn collect_passes(output: impl BufRead) -> Result<Passes> {
+    let mut passes = Passes::new();
+    let mut program = None;
+    for line in output.split(b'\n') {
+        let line = line?;
+        let line = String::from_utf8_lossy(&line);
+        println!("{line}");
+        let header = line.trim_start();
+        if header.starts_with("Running ") || header.starts_with("Doc-tests ") {
+            program = header
+                .strip_prefix("Running ")
+                .and_then(|s| s.strip_suffix(')'))
+                .and_then(|s| s.rsplit_once(" ("))
+                .and_then(|(_, path)| Path::new(path).file_name())
+                .and_then(|name| name.to_str())
+                .map(str::to_owned);
+        } else if let (Some(program), Some(name)) = (&program, passed_name(&line)) {
+            passes
+                .entry(program.clone())
+                .or_default()
+                .insert(name.into());
+        }
+    }
+    Ok(passes)
+}
+
+#[test]
+fn workspace_passes_belong_only_to_their_harness() {
+    let log = b"     Running tests/a.rs (target/debug/tests/one-test-a)
+test shared ... ok
+test slow ... ignored, nightly
+     Running tests/b.rs (target/debug/tests/two-test-b)
+test shared ... FAILED
+test shared_more ... ok
+   Doc-tests two
+test slow ... ok
+";
+    let passes = collect_passes(&log[..]).unwrap();
+    assert_eq!(passes["one-test-a"], BTreeSet::from(["shared".to_owned()]));
+    assert_eq!(
+        passes["two-test-b"],
+        BTreeSet::from(["shared_more".to_owned()])
+    );
+}
+
+fn passed_name(line: &str) -> Option<&str> {
+    line.trim_end()
+        .strip_prefix("test ")?
+        .strip_suffix(" ... ok")
+}
+
+/// Run every check not already passed in its own packed harness. In
+/// particular the ordinary workspace ignores two corpus tests (#3791).
+fn run_built(root: &Path, checks: &[Check], directory: &Path, passes: &Passes) -> Result<bool> {
     let directory = std::path::absolute(directory)?;
     let mut passed = true;
     for check in checks {
@@ -404,36 +475,31 @@ fn run_built(
         let crate_dir = crate_dir(root, check.krate);
         let packed_name = crate_dir.file_name().unwrap().to_string_lossy();
         let program = format!("{packed_name}-{kind}-{target}");
+        let remaining: Vec<_> = check
+            .tests
+            .iter()
+            .copied()
+            .filter(|name| !passes.get(&program).is_some_and(|p| p.contains(*name)))
+            .collect();
+        if remaining.is_empty() {
+            continue;
+        }
+        println!("     Running check-lists ({program})");
         let mut command = Command::new(directory.join(&program));
-        names
-            .entry(program)
-            .or_default()
-            .extend_from_slice(check.tests);
         command.current_dir(crate_dir);
-        passed &= run(command, std::slice::from_ref(check))?;
-    }
-    // Only publish after every exact name passed in its own harness.
-    if passed && let Some(path) = report {
-        std::fs::write(path, serde_json::to_vec(&names)?)?;
+        passed &= run(command, remaining)?;
     }
     Ok(passed)
 }
 
-/// Runs `command`, which takes libtest's arguments from here on, with the
-/// tests of `checks`. It passes when the command does and each of them is
-/// reported as passing: libtest passes a name that matches no test, so a
-/// renamed check would else drop out unseen.
-fn run(mut command: Command, checks: &[Check]) -> Result<bool> {
-    let mut missing: Vec<_> = checks
-        .iter()
-        .flat_map(|check| check.tests)
-        .copied()
-        .collect();
+/// Require each exact pass because libtest accepts a filter that
+/// matches nothing. A renamed check must still fail the gate.
+fn run(mut command: Command, mut missing: Vec<&str>) -> Result<bool> {
     command
         .args(["--exact", "--include-ignored"])
         .args(&missing)
         .stdout(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| {
+    let mut child = children::spawn(&mut command).map_err(|error| {
         format!(
             "could not start {}: {error}",
             command.get_program().to_string_lossy()
@@ -444,16 +510,13 @@ fn run(mut command: Command, checks: &[Check]) -> Result<bool> {
         let line = String::from_utf8_lossy(&line?).into_owned();
         println!("{line}");
         // Consume one occurrence, even if two programs share a test name.
-        if let Some(name) = line
-            .trim_end()
-            .strip_prefix("test ")
-            .and_then(|s| s.strip_suffix(" ... ok"))
+        if let Some(name) = passed_name(&line)
             && let Some(i) = missing.iter().position(|&wanted| wanted == name)
         {
             missing.swap_remove(i);
         }
     }
-    let status = child.wait()?;
+    let status = children::wait(child)?;
     for name in &missing {
         eprintln!("check-lists: `{name}` did not pass");
     }
@@ -492,6 +555,8 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
                     "HGRAPH_COMMIT",
                     "HGRAPH_SOURCE_TREE",
                     "crates/hgl_build_tool/check-sdk-stamp",
+                    "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+                    "crates/hgl_build_tool/src/sdk_stamp.rs",
                 ] {
                     assert!(
                         paths.iter().any(|p| p.as_str() == Some(required)),

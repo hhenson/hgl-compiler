@@ -152,9 +152,6 @@ needs = ["tool:git"]
 # whose path has that length and writes it into the programs, until #2548.
 [[step]]
 name = "test-programs"
-# At similar Mac load, 4 to 8 jobs cut median packing time from 212 to
-# 182 seconds. The highest 8-job peak was 4,380 MiB (#3791).
-jobs = 8
 run = '''
 set -eu
 python3 -B scripts/tests/test_run_test_programs.py
@@ -243,7 +240,8 @@ needs = ["sdk:hgraph-sdks", "tool:tar"]
 name = "runtime-plain"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
-    "crates/hgl_build_tool/check-sdk-stamp", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "plain" }
@@ -273,7 +271,8 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 name = "runtime-sanitize"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
-    "crates/hgl_build_tool/check-sdk-stamp", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "sanitize" }
@@ -304,7 +303,8 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 name = "macos-runtime-plain"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
-    "crates/hgl_build_tool/check-sdk-stamp", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "plain" }
@@ -334,7 +334,8 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 name = "macos-runtime-sanitize"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
-    "crates/hgl_build_tool/check-sdk-stamp", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "sanitize" }

@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Runs the packed test programs on a host with no checkout and no Cargo.
 
-hgl-tests workspace       Linux checks the lists first, then the remaining workspace
 hgl-tests all             every test program, as `cargo test --workspace`
 hgl-tests crate NAME      those of one crate, as `cargo test -p NAME`
-hgl-tests sdk-core gate|full  the plain SDK pool with Core and Linux doc examples
 hgl-tests sdk gate|full   the SDK cases of hgl_cli: those of gate.txt, or every one
 hgl-tests pool PROGRAM... a sequential native build command with one implicit job
 hgl-tests run PROGRAM...  a command from the root of the sources
@@ -68,22 +66,19 @@ def pool(*arguments):
 
 # No `match`: Apple's Python is 3.9.
 command, *arguments = sys.argv[1:] or [None]
-if command in ("all", "workspace") and not arguments:
+if command == "all" and not arguments:
     # The tracked sources include the same scheduler as the builder and CI use.
     os.chdir(tree)
-    args = ["--packed", "target/debug/programs.json"]
-    if command == "workspace" and sys.platform == "linux":
-        args.append("--check-lists")
-    os.execv(sys.executable, [sys.executable, "scripts/run-test-programs", *args])
+    os.execv(sys.executable, [sys.executable, "scripts/run-test-programs",
+                              "--packed", "target/debug/programs.json"])
 elif command == "crate" and len(arguments) == 1:
     chosen = [p for p in pack["programs"] if p["crate"] == f"crates/{arguments[0]}"]
-elif command in ("sdk", "sdk-core") and arguments in (["gate"], ["full"]):
+elif command == "sdk" and arguments in (["gate"], ["full"]):
     jobs = int(os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "1"))
     # Keep the existing case limits (hgl-ai#2035). The pool shares spare jobs.
     cases = jobs if sys.platform == "darwin" else min(jobs, 8)
     [program] = [p for p in pack["programs"] if p["program"].endswith("/hgl_cli-test-hgraph")]
-    extra = ["--with-core"] if command == "sdk-core" else []
-    pool(str(jobs), str(cases), "--" + arguments[0], *extra, "--packed", program["program"])
+    pool(str(jobs), str(cases), "--" + arguments[0], "--packed", program["program"])
 elif command == "pool" and arguments:
     pool(os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "1"), "1", "--command", *arguments)
 elif command == "run" and arguments:
