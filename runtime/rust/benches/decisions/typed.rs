@@ -1,11 +1,9 @@
 //! D1 and D2 with the engine's list and long text representations (#3759).
 //! Both comparisons count atomically, even on the publishing thread.
 
-use std::sync::Arc;
-
 use hgl_engine::types::Str;
 
-use super::{check, compare, measure};
+use super::{check, compare, measure, shared_slice};
 
 // A price history. Patch a whole number of samples, or replace the series.
 // TYPE-1 lists use Vec in the engine. The alternative shares a single slice.
@@ -14,20 +12,7 @@ fn list(bytes: usize, changed: usize, readers: usize, threaded: bool, share: boo
     let count = changed / size_of::<i64>();
     let changes = [vec![101_i64; count], vec![102; count]];
     if share {
-        measure(
-            threaded,
-            readers,
-            bytes,
-            || Arc::<[i64]>::from(vec![0; len]),
-            |v, i| {
-                if count == len {
-                    *v = Arc::from(&changes[i][..]);
-                } else {
-                    Arc::make_mut(v)[..count].copy_from_slice(&changes[i]);
-                }
-            },
-            |v, version| check(v, &changes, version),
-        )
+        shared_slice(threaded, readers, len, &changes)
     } else {
         measure(
             threaded,

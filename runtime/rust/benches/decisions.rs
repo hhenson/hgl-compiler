@@ -129,8 +129,30 @@ fn across<T: Clone + Send + Sync>(
     measured[measured.len() / 2].as_secs_f64() * 1e9 / batch as f64
 }
 
-// A complete replacement can skip copying the old bytes. For a patch,
-// make_mut preserves them by cloning the shared block before the write.
+// Use the same atomic write for byte buffers and price lists. A complete
+// replacement skips the old slice. For a patch, make_mut preserves its tail.
+fn shared_slice<T>(threaded: bool, readers: usize, len: usize, changes: &[Vec<T>; 2]) -> f64
+where
+    T: Copy + Default + PartialEq + std::fmt::Debug + Send + Sync,
+{
+    measure(
+        threaded,
+        readers,
+        len * size_of::<T>(),
+        || Arc::<[T]>::from(vec![T::default(); len]),
+        |v, i| {
+            let patch = changes[i].as_slice();
+            if patch.len() == len {
+                *v = Arc::from(patch);
+            } else {
+                Arc::make_mut(v)[..patch.len()].copy_from_slice(patch);
+            }
+        },
+        |v, version| check(v, changes, version),
+    )
+}
+
+// Only the single-thread byte control uses a non-atomic count.
 fn retain<const N: usize>(n: usize, changed: usize, threaded: bool, share: bool) -> f64 {
     let changes = [vec![1; changed], vec![2; changed]];
     if !share && N <= 256 {
@@ -157,19 +179,7 @@ fn retain<const N: usize>(n: usize, changed: usize, threaded: bool, share: bool)
             |v, version| check(v, &changes, version),
         )
     } else if threaded {
-        across(
-            || Arc::<[u8]>::from(empty()),
-            n,
-            N,
-            |v, i| {
-                if changed == N {
-                    *v = Arc::from(&changes[i][..]);
-                } else {
-                    Arc::make_mut(v)[..changed].copy_from_slice(&changes[i]);
-                }
-            },
-            |v, version| check(v, &changes, version),
-        )
+        shared_slice(threaded, n, N, &changes)
     } else {
         local(
             Rc::<[u8]>::from(empty()),
