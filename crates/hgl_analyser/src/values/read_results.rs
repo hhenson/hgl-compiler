@@ -44,6 +44,27 @@ impl Reports {
         self.0.borrow_mut().truncate(len);
     }
 
+    /// GEN-5, GEN-10b: leave the written site unjudged if its search
+    /// exhausted. Keep decisions for independent calls in its operands.
+    pub(super) fn discard_decision(&self, start: usize, at: Location) {
+        let mut events = self.0.borrow_mut();
+        // Named calls enter at the whole expression, symbols at their token.
+        let token = events[start..]
+            .iter()
+            .find_map(|event| match event {
+                Event::Site(site) if site.call == at => Some(site.operator_at),
+                _ => None,
+            })
+            .unwrap_or(at);
+        events
+            .extract_if(start.., |event| {
+                matches!(event,
+                    Event::Decision(site, ..) | Event::Comparison(site, ..) if *site == token
+                )
+            })
+            .for_each(drop);
+    }
+
     pub(super) fn since(&self, start: usize) -> Box<[Event]> {
         self.0.borrow()[start..].into()
     }
@@ -470,6 +491,17 @@ impl<'a> Results<'a> {
             self.diagnostics.emit(diagnostic);
         }
         clean
+    }
+
+    /// Drops what a trial has reported since `reported` where all of it has
+    /// the code `code`. True where it had reported that, and nothing else.
+    pub(super) fn drop_reports_of(&mut self, code: &str, reported: usize) -> bool {
+        let found = &self.diagnostics.as_slice()[reported..];
+        let only = !found.is_empty() && found.iter().all(|found| found.code.as_str() == code);
+        if only {
+            self.diagnostics.truncate(reported);
+        }
+        only
     }
 
     /// Keeps the cold read's reports and other results, dropping its runtime selections.

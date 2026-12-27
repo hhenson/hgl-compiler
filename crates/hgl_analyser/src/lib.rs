@@ -108,6 +108,7 @@ mod laws;
 mod lookup;
 pub mod monomorphise;
 pub mod obligations;
+pub mod octets;
 mod ordinary;
 pub mod pack_slots;
 mod pack_types;
@@ -372,6 +373,8 @@ pub mod codes {
     /// A trace stored in a field, or given as a temporal argument
     /// outside an eval (TST-3).
     pub const TRACE_ESCAPE: &str = "trace.escape";
+    /// An inferred `var` declared with a trace (TST-3).
+    pub const TRACE_VARIABLE: &str = "trace.variable";
     /// A statement a source's shape has no place for (SOURCE-1).
     pub const SOURCE_STATEMENT: &str = "source.statement";
     /// `when` in a source (SOURCE-1).
@@ -682,6 +685,8 @@ pub mod codes {
     /// A tuple's index is no constant, or is outside the tuple
     /// (EXPR-7).
     pub const TUPLE_INDEX: &str = "tuple.index";
+    /// A slice whose step is a compile-time constant 0 (EXPR-35, condition 4).
+    pub const SLICE_STEP: &str = "slice.step";
     /// A constant index is outside a fixed list or its atomic payload
     /// (EXPR-7, GEN-33).
     pub const LIST_INDEX: &str = "list.index";
@@ -831,8 +836,9 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
-        /// A slice, `x[a:b:c]`, which this compiler parses and does not
-        /// type yet (EXPR-35, #2936).
+        /// A slice, `x[a:b:c]`, which this compiler does not read yet
+        /// (EXPR-35, #2936): one of a connection (GEN-21h), and one that
+        /// calls core's `slice` where core declares none (hgl_core#835).
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
         /// Every local code of this stage.

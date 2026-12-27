@@ -1526,7 +1526,9 @@ fn an_application_writes_what_sets_its_runs_store() {
         ),
         ["LEX-5 2:20: expected a line break, found `+`"]
     );
-    assert!(!rejected(Entry::SourceFile, "application a\nlet limit = 3\n").is_empty());
+    // UNIT-14: the analyser reports application.statement at the let.
+    let local = accepted(Entry::SourceFile, "application a\nlet limit = 3\n");
+    assert!(local.contains("StoreStmt[LocalDecl["), "{local}");
     assert!(!rejected(Entry::SourceFile, "application a\n1 + 2\n").is_empty());
     // TST-1: a test context holds none.
     assert_eq!(

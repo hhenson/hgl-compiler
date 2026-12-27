@@ -156,19 +156,26 @@ impl<'a> Typer<'a> {
                 name,
                 key,
                 by_position,
-            } => Type::PackMember {
-                pack: *pack,
-                name: name.clone(),
-                key: if crate::constant::has_deferred_type_query(&key.value) {
-                    Constant {
-                        text: key.text.clone(),
-                        value: self.resolve_deferred_value(at, &key.value, None, None),
-                    }
-                } else {
-                    key.clone()
-                },
-                by_position: *by_position,
-            },
+            } => {
+                let mut resolved = Type::PackMember {
+                    pack: *pack,
+                    name: name.clone(),
+                    key: if crate::constant::has_deferred_type_query(&key.value) {
+                        Constant {
+                            text: key.text.clone(),
+                            value: self.resolve_deferred_value(at, &key.value, None, None),
+                        }
+                    } else {
+                        key.clone()
+                    },
+                    by_position: *by_position,
+                };
+                crate::values::pack_lengths::normalize_pack_members(
+                    self.env.program,
+                    &mut resolved,
+                );
+                resolved
+            }
             Type::Tuple(elements) => Type::Tuple(
                 elements
                     .iter()

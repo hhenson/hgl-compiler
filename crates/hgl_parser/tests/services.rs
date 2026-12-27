@@ -352,13 +352,10 @@ fn a_test_declares_no_native_or_exported_adaptor() {
         ),
         ["TST-1 2:5: a named test admits no imports or native declarations"]
     );
-    assert_eq!(
-        rejected(
-            Entry::Declarations,
-            "test t {\n    export adaptor echo serves wire {\n        wire = 1\n    }\n}"
-        ),
-        ["TST-1 2:5: a test declaration cannot be exported"]
-    );
+    // SVC-2 item 7: keep the export mark for the analyser's test.export.
+    let exported =
+        declarations("test t {\n    export adaptor echo serves wire {\n        wire = 1\n    }\n}");
+    assert!(exported.contains("AdaptorDecl[\"export\""), "{exported}");
     // An unnamed test context holds no adaptor (TST-1's `test_item`).
     assert_eq!(
         rejected(

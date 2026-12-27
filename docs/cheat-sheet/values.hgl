@@ -95,8 +95,15 @@ fn last_side(sides: atomic<tuple<i64, i64>>?) -> i64 => sides[-1]
 fn first_size(sizes: atomic<list<i64>>) -> i64 => sizes[0]
 
 test a_position_of_an_atomic {
+    impl const fn getitem_<C>(container: C, key: i64) -> i64 => 0
+    const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)
+    fn wired<C>(xs: C) -> i64 => getitem_(xs, 1)
+    fn second_size(xs: list<i64, 2>) -> i64 => wired(xs)
     let sizes: list<i64> = [4, 5]
     let quote = Quote(bid: 1, ask: 2)
+    assert second(sizes) == 5
+    assert second(quote) == 0
+    assert eval second_size(xs: [[4, 5]]) == [5]
     assert getitem_<list<i64>, i64, i64>(sizes, 0) == 4
     assert getitem_<dict<str, i64>, str, i64>(["bid": 4], "bid") == 4
     assert getitem_<tuple<f64, i64>, i64, f64>((1, 2), 0) == 1.0
@@ -108,6 +115,7 @@ test a_position_of_an_atomic {
 }
 
 const fn first_octet(data: bytes) -> i64 => data[0]
+const fn held<const n: i64>() -> i64 => n
 fn first_letter(word: str) -> str => word[0]
 fn last_letter(word: str) -> str => word[-1]
 fn letter(word: str, i: i64) -> str => word[i]
@@ -115,10 +123,26 @@ fn letter(word: str, i: i64) -> str => word[i]
 test a_character_and_an_octet {
     assert "né"[-1] == "é"
     assert first_octet(convert<bytes>("PING")) == 80
+    assert held<GREETING[0]>() == 104 && held<GREETING[-1]>() == 111
     assert raises("value.index_out_of_range") { let lost = "né"[2] }
     assert eval first_letter(word: ["né", "é"]) == ["n", "é"]
     assert eval last_letter(word: ["né", "é"]) == ["é", "é"]
     assert eval letter(word: ["ab", "cb", _], i: [-1, _, 0]) == ["b", "b", "c"]
+}
+
+const fn after(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
+const fn turned(row: tuple<i64, str, f64>) -> tuple<f64, str, i64> => row[::-1]
+const fn first_of_pair(pair: list<i64, 2>) -> list<i64, 1> => pair[:1]
+fn name_of(row: tuple<i64, str>) -> str {
+    when all_valid(row) { return row[1:][0] }
+}
+
+test slices {
+    assert after((1, "a", 2.0)) == ("a", 2.0)
+    assert turned((1, "a", 2.0)) == (2.0, "a", 1)
+    assert first_of_pair([1, 2]) == [1]
+    assert (1, "a")[5:] == ()
+    assert eval name_of(row: [(1, "a"), (2, "b")]) == ["a", "b"]
 }
 
 struct Desk {

@@ -230,6 +230,7 @@ impl<'p> PackTypes<'p> {
                 | ConstantValue::Unevaluated
                 | ConstantValue::Parameter { .. }
                 | ConstantValue::Named { .. }
+                | ConstantValue::Octets { .. }
                 | ConstantValue::Constructed { .. }
                 | ConstantValue::Field(..)
                 | ConstantValue::Entry(..)
@@ -386,4 +387,136 @@ pub(crate) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, 
         return Some((minimum, maximum));
     }
     None
+}
+
+/// GEN-17a: whether the type pack declared at `at` can carry named entries
+/// (`...{As}` or a reflected `fn(...{Ps})`).
+pub(crate) fn pack_is_keyed_by_name(program: &Program, at: Location) -> bool {
+    for detail in program.modules.iter().flat_map(|module| &module.details) {
+        let Detail::Callable(signature) = detail else {
+            continue;
+        };
+        if let Some(generic) = signature.generics.iter().find(|generic| generic.at == at) {
+            return generic.keyed_by_name;
+        }
+    }
+    false
+}
+
+/// Normalize pack members in an argument using each pack's key mode
+/// and its length when fixed (GEN-17a).
+pub(crate) fn normalize_argument_pack_members(
+    argument: &mut GenericArgument,
+    lookup: &dyn Fn(Location) -> Option<(bool, Option<usize>)>,
+) {
+    match argument {
+        GenericArgument::Type(ty) => normalize_type_pack_members(ty, lookup),
+        GenericArgument::Constant(constant) => {
+            normalize_constant_pack_members(&mut constant.value, lookup);
+        }
+        GenericArgument::NoResult => {}
+    }
+}
+
+fn normalize_constant_pack_members(
+    value: &mut ConstantValue,
+    lookup: &dyn Fn(Location) -> Option<(bool, Option<usize>)>,
+) {
+    if let ConstantValue::Type(inner) = value {
+        normalize_type_pack_members(inner, lookup);
+    }
+}
+
+/// Canonicalizes `Type::PackMember` nodes inside `ty`:
+/// - On a positional type pack (`!keyed_by_name`), `by_position` is canonically `false`
+///   so `t[k]` on `tuple<...Ts>` and written `Ts[k]` compare equal (EXPR-7, GEN-10, GEN-17a).
+/// - When negative indexing applies (`by_position || !keyed_by_name`) and the pack has an
+///   exact fixed length `len`, an in-range negative integer key `k < 0` normalizes to
+///   `len + k` while keeping its written `text` for diagnostics.
+pub(crate) fn normalize_type_pack_members(
+    ty: &mut Type,
+    lookup: &dyn Fn(Location) -> Option<(bool, Option<usize>)>,
+) {
+    match ty {
+        Type::PackMember {
+            pack,
+            key,
+            by_position,
+            ..
+        } => {
+            normalize_constant_pack_members(&mut key.value, lookup);
+            if let Some((keyed_by_name, fixed_len)) = lookup(*pack) {
+                if !keyed_by_name {
+                    *by_position = false;
+                }
+                if (*by_position || !keyed_by_name)
+                    && let Some(len) = fixed_len
+                    && let ConstantValue::Int(index) = key.value
+                    && index < 0
+                    && let Some(resolved) = crate::hir::resolve_index(index, len)
+                    && let Ok(resolved) = i64::try_from(resolved)
+                {
+                    key.value = ConstantValue::Int(resolved);
+                }
+            }
+        }
+        Type::Named { arguments, .. } => {
+            for argument in arguments {
+                normalize_argument_pack_members(argument, lookup);
+            }
+        }
+        Type::Tuple(elements) => {
+            for element in elements {
+                normalize_type_pack_members(element, lookup);
+            }
+        }
+        Type::Expansion { pattern, .. } => normalize_type_pack_members(pattern, lookup),
+        Type::List { element, size } => {
+            normalize_type_pack_members(element, lookup);
+            if let Some(size) = size {
+                normalize_constant_pack_members(&mut size.value, lookup);
+            }
+        }
+        Type::RollingWindow {
+            value,
+            maximum,
+            minimum,
+        } => {
+            normalize_type_pack_members(value, lookup);
+            normalize_constant_pack_members(&mut maximum.value, lookup);
+            if let Some(minimum) = minimum {
+                normalize_constant_pack_members(&mut minimum.value, lookup);
+            }
+        }
+        Type::Set(inner)
+        | Type::Endpoint(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Nullable(inner)
+        | Type::StripNull(inner)
+        | Type::Trace { cell: inner, .. } => normalize_type_pack_members(inner, lookup),
+        Type::Dict { key, value }
+        | Type::Result {
+            value: key,
+            error: value,
+        } => {
+            normalize_type_pack_members(key, lookup);
+            normalize_type_pack_members(value, lookup);
+        }
+        Type::Function(function) => {
+            for parameter in &mut function.parameters {
+                normalize_type_pack_members(parameter.ty_mut(), lookup);
+            }
+            if let Some(result) = &mut function.result {
+                normalize_type_pack_members(result, lookup);
+            }
+        }
+        Type::TypeValue
+        | Type::Scalar(_)
+        | Type::Parameter { .. }
+        | Type::Signal
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Unknown => {}
+    }
 }

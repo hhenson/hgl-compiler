@@ -538,7 +538,7 @@ fn an_equality_can_take_its_value_from_the_quantifier_key() {
 }
 
 /// GEN-3c.3, GEN-10b.1: key zero can supply n, but only key one
-/// satisfies the whole condition. GEN-2d takes defaults last.
+/// satisfies the whole condition, including with a default (GEN-2d).
 #[test]
 fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
     let offer = "any p in arg_keys(Ts) { n == p }";
@@ -546,6 +546,17 @@ fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
         ("", format!("{offer} && !(n == 0)")),
         ("", format!("!(n == 0) && {offer}")),
         ("const m: i64, ", format!("{offer} && m == n && !(m == 0)")),
+        // GEN-2d.3: read the default with each trial's n.
+        ("const m: i64 = n, ", format!("{offer} && !(m == 0)")),
+        (
+            "const m: i64 = 1, ",
+            format!("{offer} && !(n == 0 && m == 1)"),
+        ),
+        // GEN-3c.2: a disjunction tests m but cannot supply it.
+        (
+            "const m: i64 = 1, ",
+            format!("{offer} && any q in arg_keys(Ts) {{ n != 0 || m != 1 }}"),
+        ),
     ] {
         let source = [" = 1", " = 0", ""]
             .iter()
@@ -558,28 +569,79 @@ fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
                 )
             })
             .collect::<String>();
-        let checked = module(&source);
-        assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
-        for i in 0..3 {
-            let caller = body(&checked, &format!("key{i}"));
-            let values = constant_arguments(&checked, caller, &format!("first{i}"));
-            assert_eq!(values.len(), if extra.is_empty() { 1 } else { 2 });
+        check_key_calls(&source, 3, if extra.is_empty() { &[1] } else { &[1, 1] });
+    }
+}
+
+/// GEN-2d.2, GEN-10b.1: a matching default does not outrank key zero.
+/// A sibling can still rule out that first key.
+#[test]
+fn a_key_binds_before_a_satisfying_default() {
+    let checked = module(
+        "const fn first<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } => n\n\
+         const fn later<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } && n != 0 => n\n\
+         const fn key() -> i64 => first(7, 8) + later(7, 8)\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let caller = body(&checked, "key");
+    for (name, expected) in [("first", 0), ("later", 1)] {
+        let values = constant_arguments(&checked, caller, name);
+        assert!(
+            matches!(values.as_slice(), [ConstantValue::Int(n)] if *n == expected),
+            "{name}: {values:?}"
+        );
+    }
+}
+
+/// GEN-2d, GEN-3c.3, GEN-10b.1,5: neither key is decided in isolation.
+/// The same pair wins with matching, conflicting or absent defaults.
+#[test]
+fn two_key_witnesses_satisfy_the_whole_condition_in_either_order() {
+    let n = "any p in arg_keys(Ts) { n == p }";
+    let m = "any q in arg_keys(Ts) { m == q }";
+    for (first, second) in [(n, m), (m, n)] {
+        let cases = [(" = 1", " = 0"), (" = 0", " = 1"), (" = 0", ""), ("", "")];
+        let source = cases
+            .into_iter()
+            .enumerate()
+            .map(|(i, (a, b))| {
+                format!(
+                    "const fn first{i}<const n: i64{a}, const m: i64{b}, ...Ts>(xs: ...Ts) -> i64 \
+                     requires {first} && {second} && !(n == 0 && m == 0) && !(m == 1) => n\n\
+                     const fn key{i}() -> i64 => first{i}(7, 8)\n"
+                )
+            })
+            .collect::<String>();
+        check_key_calls(&source, cases.len(), &[1, 0]);
+    }
+}
+
+/// GEN-3c.3: inspect the selected arguments, then remove the only
+/// satisfying key and check that each call rejects.
+fn check_key_calls(source: &str, calls: usize, expected: &[i64]) {
+    let checked = module(source);
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    for i in 0..calls {
+        let caller = body(&checked, &format!("key{i}"));
+        let values = constant_arguments(&checked, caller, &format!("first{i}"));
+        assert_eq!(values.len(), expected.len(), "{source}: {values:?}");
+        for (value, &wanted) in values.iter().zip(expected) {
             assert!(
-                values
-                    .iter()
-                    .all(|value| matches!(value, ConstantValue::Int(1))),
+                matches!(value, ConstantValue::Int(n) if *n == wanted),
                 "{source}: {values:?}"
             );
         }
-        let rejected = module(&source.replace("7, 8", "7"));
-        assert_eq!(rejected.findings.len(), 3, "{}", rejected.report);
-        for finding in &rejected.findings {
-            assert_eq!(
-                finding.code, "constraint/requires.unmet",
-                "{source}: {}",
-                rejected.report
-            );
-        }
+    }
+    let rejected = module(&source.replace("7, 8", "7"));
+    assert_eq!(rejected.findings.len(), calls, "{}", rejected.report);
+    for finding in &rejected.findings {
+        assert_eq!(
+            finding.code, "constraint/requires.unmet",
+            "{source}: {}",
+            rejected.report
+        );
     }
 }
 
@@ -1140,6 +1202,272 @@ fn a_law_and_a_cyclic_or_blocked_default_are_both_unresolved() {
             checked.report.contains("leaves `law`, `k` unresolved"),
             "{source}: {}",
             checked.report
+        );
+    }
+}
+
+/// GEN-2d.2, GEN-3c.2: membership, negation and a self-comparison
+/// only read m. Its default rules out the first key for n.
+#[test]
+fn a_filter_only_reads_the_sibling_default() {
+    let offer = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
+    for test in ["m in {q}", "!(q == m)", "m == m"] {
+        let filter = format!("any q in arg_keys(Ts) {{ {test} }}");
+        for condition in [
+            format!("{offer} && {filter}"),
+            format!("{filter} && {offer}"),
+        ] {
+            let source = format!(
+                "const fn first0<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+                 requires {condition} => n\n\
+                 const fn key0() -> i64 => first0(7, 8)\n"
+            );
+            check_key_calls(&source, 1, &[1, 1]);
+            let explicit = module(&source.replace("first0(7", "first0<1>(7"));
+            assert!(explicit.findings.is_empty(), "{}", explicit.report);
+        }
+    }
+}
+
+/// GEN-3c.3: the only key is refuted, even with an independent
+/// positive category test that offers no binding.
+#[test]
+fn an_independent_category_does_not_hide_a_refuted_key() {
+    let checked = module(
+        "struct Tag { v: i64 }\n\
+         const fn first<const n: i64, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } && !(n == 0) \
+               && any T in types(Ts) { T in struct } => n\n\
+         const fn key(tag: Tag) -> i64 => first(tag)\n",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+}
+
+/// GEN-3c.3: a membership with a plain alternative only tests A.
+/// It cannot turn a refuted witness into an unresolved generic.
+#[test]
+fn a_plain_alternative_preserves_a_complete_refutation() {
+    for test in [
+        "any Y in types(Ts) { Y in {i64, A} }",
+        "any Y in types(Ts) { Y in {i64, list<strip_null(A)>} }",
+    ] {
+        let bind = "any X in types(Ts) { X == A }";
+        for (a, b) in [(test, bind), (bind, test)] {
+            let checked = module(&format!(
+                "const fn pick<A, ...Ts>(xs: ...Ts) -> i64 requires {a} && {b} && !(A == i64) => 1\n\
+                 const fn key() -> i64 => pick(7)\n"
+            ));
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+        }
+    }
+}
+
+/// GEN-3c.3: an aggregate equality waits for the reference inside it.
+#[test]
+fn aggregate_witnesses_wait_for_their_elements() {
+    for (ty, value, expected) in [
+        (
+            "list<i64>",
+            "[n]",
+            ConstantValue::List(vec![ConstantValue::Int(1)]),
+        ),
+        (
+            "tuple<i64, i64>",
+            "(n, 1)",
+            ConstantValue::Tuple(vec![ConstantValue::Int(1); 2]),
+        ),
+    ] {
+        let aggregate = format!("xs == {value}");
+        for (a, b) in [
+            (aggregate.as_str(), "n == 1"),
+            ("n == 1", aggregate.as_str()),
+        ] {
+            let checked = module(&format!(
+                "const fn pick<const xs: {ty}, const n: i64>() -> i64 \
+                 requires {a} && {b} => 1\n\
+                 const fn key() -> i64 => pick()\n"
+            ));
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+            let values = constant_arguments(&checked, body(&checked, "key"), "pick");
+            assert!(
+                matches!(values.as_slice(),
+                [xs, ConstantValue::Int(1)] if xs.same(&expected) == Some(true)),
+                "{values:?}"
+            );
+        }
+    }
+}
+
+/// GEN-3c.3, GEN-10b.1: a partial key offer must leave the earlier
+/// key available when a plain equality can settle its condition.
+#[test]
+fn a_partial_key_leaves_the_zero_equality_available() {
+    let tuple = "any T in types(Ts) { T == tuple<A, Scaled<f>> }";
+    let key = "any p in arg_keys(Ts) { accepted == (p == 0 && flag) }";
+    for (a, b) in [(tuple, key), (key, tuple)] {
+        let checked = module(&format!(
+            "struct Scaled<const k: f64> {{ value: f64 }}\n\
+             const fn pick<A, const f: f64, const flag: bool, const accepted: bool, ...Ts>(xs: ...Ts) -> f64 \
+             requires f == 0.0 && flag == (f == 0.0) && {a} && {b} && accepted => f\n\
+             const fn key(y: tuple<i64, Scaled<0.0>>, z: i64) -> f64 => pick(y, z)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let values = constant_arguments(&checked, body(&checked, "key"), "pick");
+        assert!(
+            matches!(
+                values.as_slice(),
+                [
+                    ConstantValue::Float(0.0),
+                    ConstantValue::Bool(true),
+                    ConstantValue::Bool(true)
+                ]
+            ),
+            "{values:?}"
+        );
+    }
+}
+
+/// GEN-3c.3, GEN-10b.1,5: the first tuple wins both rankings even
+/// when the list offers a different size before f is settled.
+#[test]
+fn a_partial_membership_keeps_the_first_tuple() {
+    let tuple = "any T in types(Ts) { T == tuple<Size<n>, Scaled<f>> }";
+    let member = "any U in types(Ts) { U in {list<Size<n>>, tuple<Size<n>, Scaled<f>>} }";
+    for (a, b) in [(tuple, member), (member, tuple)] {
+        let checked = module(&format!(
+            "struct Size<const n: i64> {{ v: i64 }}\n\
+             struct Scaled<const k: f64> {{ value: f64 }}\n\
+             const fn pick<const n: i64, const f: f64, ...Ts>(xs: ...Ts) -> i64 \
+             requires {a} && {b} && f == 0.0 => n\n\
+             const fn both(y: tuple<Size<1>, Scaled<0.0>>, z: list<Size<2>>, w: tuple<Size<2>, Scaled<0.0>>) -> i64 => pick(y, z, w)\n\
+             const fn only(y: tuple<Size<1>, Scaled<0.0>>, z: list<Size<2>>) -> i64 => pick(y, z)\n"
+        ));
+        for name in ["both", "only"] {
+            let values = constant_arguments(&checked, body(&checked, name), "pick");
+            assert!(
+                matches!(
+                    values.as_slice(),
+                    [ConstantValue::Int(1), ConstantValue::Float(0.0)]
+                ),
+                "{values:?}"
+            );
+        }
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
+/// GEN-3c.2–3: a short-circuit read of flag cannot bind it or hide
+/// the complete refutation of the only flag offered by q.
+#[test]
+fn a_quantified_value_read_preserves_a_complete_refutation() {
+    let bind = "any q in arg_keys(Ts) { flag == (q == 2) }";
+    let mut failures = Vec::new();
+    for key in [0, 2] {
+        let read = format!("any p in arg_keys(Ts) {{ accepted == (p == {key} || flag) }}");
+        for fixed in ["accepted == true && ", "accepted == false && ", ""] {
+            for (a, b) in [(read.as_str(), bind), (bind, read.as_str())] {
+                let checked = module(&format!(
+                    "const fn pick<const accepted: bool, const flag: bool, ...Ts>(xs: ...Ts) -> i64 \
+                     requires {fixed}{a} && {b} && !(flag == false) => 1\n\
+                     const fn key() -> i64 => pick(7, 8)\n"
+                ));
+                if checked.findings.len() != 1
+                    || checked.findings[0].code != "constraint/requires.unmet"
+                {
+                    failures.push(format!("{fixed}{a} && {b}: {}", checked.report));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// GEN-3c.4, UNIT-13: the value predicate accepts both zeros. The
+/// selected type witness keeps the sign of the first constant.
+#[test]
+fn equal_zeros_keep_the_first_type_witness() {
+    let mut source = String::from("struct Scaled<const k: f64> { value: f64 }\n");
+    let mut cases = Vec::new();
+    let bind = "any T in types(Ts) { T == Scaled<f> }";
+    let literals = ["f == 0.0", "f == -0.0"];
+    let quantified = literals
+        .into_iter()
+        .chain(["f == f + 0.0"])
+        .map(|test| format!("any p in arg_keys(Ts) {{ {test} }}"));
+    for test in literals.map(String::from).into_iter().chain(quantified) {
+        for (a, b) in [(bind, test.as_str()), (test.as_str(), bind)] {
+            let pick = format!("pick{}", cases.len());
+            source.push_str(&format!(
+                "const fn {pick}<const f: f64, ...Ts>(xs: ...Ts) -> i64 requires {a} && {b} => 1\n"
+            ));
+            for (args, expected) in [("x, y", -0.0_f64), ("x", -0.0), ("y, x", 0.0), ("y", 0.0)] {
+                let caller = format!("key{}", cases.len());
+                source.push_str(&format!(
+                    "const fn {caller}(x: Scaled<-0.0>, y: Scaled<0.0>) -> i64 => {pick}({args})\n"
+                ));
+                cases.push((caller, pick.clone(), expected));
+            }
+        }
+    }
+    // GEN-2d.2, GEN-3c.3: the tuple needs one of its two slots
+    // before it can bind the other. A default must not choose the sign.
+    let pair = "any T in types(Ts) { T == tuple<A, Scaled<f>> }";
+    let zero = "f == 0.0";
+    for (a, b) in [(pair, zero), (zero, pair)] {
+        for (default, extra, args, sibling, expected) in [
+            ("", "", "y", "", 0.0),
+            (" = -0.0", ", x: tuple<str, Scaled<-0.0>>", "y, x", "", 0.0),
+            // If another witness supplies A, the tuple can bind f directly.
+            (
+                "",
+                ", x: tuple<str, Scaled<-0.0>>, z: list<str>",
+                "y, x, z",
+                " && any U in types(Ts) { U == list<A> }",
+                -0.0,
+            ),
+        ] {
+            let pick = format!("pick{}", cases.len());
+            let caller = format!("key{}", cases.len());
+            source.push_str(&format!(
+                "const fn {pick}<A, const f: f64{default}, ...Ts>(xs: ...Ts) -> f64 \
+                 requires {a} && {b}{sibling} => f\n\
+                 const fn {caller}(y: tuple<i64, Scaled<0.0>>{extra}) -> f64 => {pick}({args})\n"
+            ));
+            cases.push((caller, pick, expected));
+        }
+    }
+    let checked = module(&source);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, pick, expected) in cases {
+        let values = constant_arguments(&checked, body(&checked, &caller), &pick);
+        assert!(
+            matches!(values.as_slice(), [ConstantValue::Float(f)] if f.to_bits() == expected.to_bits()),
+            "{caller} expected {expected:?}, got {values:?}"
+        );
+    }
+}
+
+/// GEN-2d, GEN-3c: a computed extent consumes m without inferring it.
+#[test]
+fn a_computed_extent_does_not_reserve_a_default() {
+    let offer = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
+    let test = "any T in types(Ts) { T == list<i64, m + 1> }";
+    for (a, b) in [(offer, test), (test, offer)] {
+        let checked = module(&format!(
+            "const fn first<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+             requires {a} && {b} => n\n\
+             const fn key(xs: list<i64, 2>) -> i64 => first(xs, 8)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let values = constant_arguments(&checked, body(&checked, "key"), "first");
+        assert!(
+            matches!(
+                values.as_slice(),
+                [ConstantValue::Int(1), ConstantValue::Int(1)]
+            ),
+            "{values:?}"
         );
     }
 }

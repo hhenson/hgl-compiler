@@ -1,19 +1,7 @@
 //! TYPE-5, UNIT-8, ERR-15: the parts of a connection made of connections
 //! that are left out, or that take the nullable form of what they are given.
 
-use super::emit;
-
-/// The C++ of module `m`, whose source is `text`.
-pub(super) fn module(text: &str) -> String {
-    let emitted = emit(&[("m.hgl", text)]);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let file = emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp");
-    file.expect("the module is written").text.clone()
-}
+use super::module;
 
 /// TYPE-5, UNIT-8: whether a default that no literal shows is null is known
 /// when the graph is built. One of a type that has no null is its constant.

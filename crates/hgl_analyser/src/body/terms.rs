@@ -252,6 +252,8 @@ pub(crate) enum CoreName {
     GetItem,
     /// The member projection, `getattr_`.
     GetAttr,
+    /// A slice, `slice` (EXPR-35, GEN-19f).
+    Slice,
 }
 
 impl CoreName {
@@ -262,6 +264,7 @@ impl CoreName {
             Self::Unary(operator) => operator.identity(),
             Self::GetItem => "getitem_",
             Self::GetAttr => "getattr_",
+            Self::Slice => "slice",
         }
     }
 }
@@ -493,6 +496,13 @@ pub(crate) enum Operand {
     For,
     /// A key a pack's `for f without key` clause excludes.
     Excluded,
+    /// The position a slice begins at (EXPR-35). Each of its three is left
+    /// out where the brackets leave it out.
+    Begin,
+    /// The position a slice stops before.
+    End,
+    /// The step of a slice.
+    Step,
 }
 
 impl Operand {
@@ -520,6 +530,9 @@ impl Operand {
             Operand::ElementType => "element_type",
             Operand::For => "for",
             Operand::Excluded => "without",
+            Operand::Begin => "begin",
+            Operand::End => "end",
+            Operand::Step => "step",
         }
     }
 }

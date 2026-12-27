@@ -528,20 +528,27 @@ impl<'a> Typer<'a> {
         let name = called.name.clone();
         // TST-5: the call an eval takes is composition's: "Composition
         // and eval choose the temporal definition if one exists" (FN-4).
-        let (kind, ty) = self.with_position(Modes::GRAPH, true, |typer| {
+        let read = self.with_position(Modes::GRAPH, true, |typer| {
             // Starting a new target call consumes any pending eval, as the
             // target calls themselves do when they begin reading arguments.
             typer.modes.take_eval();
             typer.with_position(Modes::EVALUATING, true, |typer| {
-                typer.call_function(
-                    &called.name,
-                    &called.arguments,
-                    (module, declaration),
-                    None,
-                    called.generics,
-                )
+                typer.with_witness_limit(target.at(), |typer| {
+                    typer.call_function(
+                        &called.name,
+                        &called.arguments,
+                        (module, declaration),
+                        None,
+                        called.generics,
+                    )
+                })
             })
         });
+        // TST-5, GEN-10b: the target bypasses call_named. Exhaustion
+        // leaves no result to lift to a trace, even if defaults fit.
+        let Some((kind, ty)) = read else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
         self.constants_of(&kind);
@@ -815,13 +822,16 @@ impl<'a> Typer<'a> {
         let (kind, ty) = match (&called, entry) {
             (Some(called), Some(_)) if called.declined() => self.unread_call(&called.arguments),
             (Some(called), Some(entry)) => {
-                let read = self.call_function(
-                    &called.name,
-                    &called.arguments,
-                    entry,
-                    None,
-                    called.generics,
-                );
+                // RUN-1, GEN-10b: one allowance across all entry trials.
+                let read = self.with_witness_limit(target.at(), |typer| {
+                    typer.call_function(
+                        &called.name,
+                        &called.arguments,
+                        entry,
+                        None,
+                        called.generics,
+                    )
+                })?;
                 // The call is held to what any call in a graph is: a
                 // `const` parameter is given no connection (FN-3).
                 self.constants_of(&read.0);

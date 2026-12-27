@@ -151,10 +151,12 @@ impl<'a> Typer<'a> {
                     .with_note("write the type: `let outcome: result<i64, error> = ok(1)`"),
                 );
             }
-            if let Some(argument) = argument {
-                self.expression_use(argument, Some(&Type::Unknown));
-            }
-            return (ExprKind::Unread, Type::Unknown);
+            // What the payload assigns is known all the same (CTRL-11).
+            let kind = argument.map_or(ExprKind::Unread, |argument| ExprKind::Tagged {
+                success,
+                payload: Box::new(self.expression_use(argument, Some(&Type::Unknown))),
+            });
+            return (kind, Type::Unknown);
         };
         let complete = whole(result);
         let ty = if complete {

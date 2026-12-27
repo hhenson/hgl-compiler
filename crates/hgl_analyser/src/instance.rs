@@ -192,6 +192,8 @@ impl Program {
         // once the selected parameter supplies a concrete context.
         // GEN-7l: a default that names a generic value parameter is read
         // again too, since the argument can decide what a rule asks of it.
+        // EXPR-7: keep settled packs even when placing the default without
+        // a second reading. They supply the length for a tuple index.
         // GEN-16: a call that the declaration's `requires` answers keeps
         // that answer, which a second reading would select anew.
         let named = |given: &dyn Fn(&crate::GenericParameter) -> bool| -> Vec<Location> {
@@ -213,10 +215,18 @@ impl Program {
                     && use_.at.span.end <= at.span.end
             })
         };
+        let packs = named(&|generic| matches!(generic.kind, crate::GenericKind::Pack { .. }));
+        let settled = crate::values::default_arguments_settled(default, &own, generics, type_packs);
+        let names_packs = settled && default.names_generic_parameter(&packs);
         let reread = default.needs_contextual_specialization(&parameter.ty)
-            || (uses.is_empty() && default.names_generic_parameter(&values) || deferred())
-                && crate::values::default_arguments_settled(default, &own, generics, type_packs);
-        let type_packs = if reread { type_packs } else { &[] };
+            || settled
+                && (uses.is_empty() && (default.names_generic_parameter(&values) || names_packs)
+                    || deferred());
+        let type_packs = if reread || names_packs {
+            type_packs
+        } else {
+            &[]
+        };
         let reports = RefCell::new(Diagnostics::new());
         let requirements = if uses.is_empty() {
             Vec::new()
@@ -595,6 +605,11 @@ impl Program {
         // nothing and the read is the local's.
         let locals = &body.locals;
         walk_statements_mut(&mut body.statements, &mut |expression| {
+            // EXPR-7, GEN-13: the first walk visits an index before its
+            // operands. Only now has a generic position become a literal.
+            if let ExprKind::Index { base, index } = &mut expression.kind {
+                self.place_tuple_index(base, index);
+            }
             if let ExprKind::Narrowed(local) = expression.kind
                 && !matches!(&locals[local].ty, Type::Nullable(payload) if **payload == expression.ty)
             {
@@ -789,6 +804,28 @@ impl Program {
                 self.place_path(callee, instance, functions);
             }
             _ => {}
+        }
+    }
+
+    /// EXPR-7: normalize a negative constant tuple index once specialization
+    /// fixes the tuple's element count (including in defaults with `GEN-16`
+    /// required calls that are placed without rereading).
+    fn place_tuple_index(&self, base: &Expr, index: &mut Expr) {
+        let ExprKind::Literal(Value::Int(position)) = &mut index.kind else {
+            return;
+        };
+        if *position >= 0 {
+            return;
+        }
+        let payload = match &base.ty {
+            Type::Atomic(inner) => inner.as_ref(),
+            other => other,
+        };
+        if let Type::Tuple(elements) = payload
+            && let Some(resolved) =
+                crate::values::resolved_tuple_position(self, elements, *position)
+        {
+            *position = resolved;
         }
     }
 
@@ -1064,9 +1101,12 @@ impl Program {
                     .map(ExprKind::Tuple)
             }
             // UNIT-13: one held by its name is read from its declaration,
-            // and a field of one from what declares it. The read is of the
+            // and a field or an entry of one from what declares it. The read is of the
             // declared type, so a `T` is no reading of a `T?` (TYPE-14).
-            ConstantValue::Named { .. } | ConstantValue::Field(..) => {
+            ConstantValue::Named { .. }
+            | ConstantValue::Field(..)
+            | ConstantValue::Entry(..)
+            | ConstantValue::Octets { .. } => {
                 let read = self.declared_constant(value, at)?;
                 (read.ty == *ty).then_some(read.kind)
             }
@@ -1076,10 +1116,12 @@ impl Program {
     }
 
     /// The expression, at `at`, that reads a constant held by its name
-    /// (UNIT-13) or a field of one: `settings`, `outer.inner`. `None` for
-    /// any other, and for one that is no compile-time constant (LEX-12).
+    /// (UNIT-13), or a field or an entry of one: `settings`, `outer.inner`,
+    /// `DATA[0]`. `None` for any other, and for one that is no compile-time
+    /// constant (LEX-12).
     fn declared_constant(&self, value: &ConstantValue, at: Location) -> Option<Expr> {
         let (kind, ty) = match value {
+            ConstantValue::Octets { read, .. } => return self.declared_constant(read, at),
             ConstantValue::Named {
                 module,
                 declaration,
@@ -1117,6 +1159,14 @@ impl Program {
                 let base = Box::new(base);
                 (ExprKind::Field { base, member }, ty)
             }
+            // EXPR-7: the value it is read from is not worked out, so an
+            // index outside it fails where the read is evaluated.
+            ConstantValue::Entry(of, key) => {
+                let base = self.declared_constant(of, at)?;
+                let (index, ty) = self.declared_entry(&base.ty, key, at)?;
+                let (base, index) = (Box::new(base), Box::new(index));
+                (ExprKind::Index { base, index }, ty)
+            }
             _ => return None,
         };
         Some(Expr {
@@ -1126,6 +1176,40 @@ impl Program {
             category: ValueCategory::Unsettled,
             widened: false,
         })
+    }
+
+    /// The index or key `key` of a constant of type `of`, written at `at`,
+    /// and the type of the entry there (EXPR-7). A position of a tuple is
+    /// given from its start.
+    fn declared_entry(&self, of: &Type, key: &ConstantValue, at: Location) -> Option<(Expr, Type)> {
+        let whole = Type::Scalar(Scalar::I64);
+        let from_start;
+        let mut key = key;
+        let (key_type, entry) = match of {
+            Type::List { element, .. } => (&whole, (**element).clone()),
+            Type::Scalar(Scalar::Str) => (&whole, of.clone()),
+            Type::Scalar(Scalar::Bytes) => (&whole, whole.clone()),
+            Type::Dict { key, value } => (key.as_ref(), (**value).clone()),
+            // The position selects the element's type.
+            Type::Tuple(elements) => {
+                let ConstantValue::Int(index) = *key else {
+                    return None;
+                };
+                let position = crate::constant::position(index, elements.len())?;
+                from_start = ConstantValue::Int(i64::try_from(position).ok()?);
+                key = &from_start;
+                (&whole, elements[position].clone())
+            }
+            _ => return None,
+        };
+        let key = Expr {
+            kind: self.constant(key, key_type, at)?,
+            ty: key_type.clone(),
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        };
+        Some((key, entry))
     }
 }
 
@@ -1597,6 +1681,7 @@ fn place_callee(
                     declaration: *declaration,
                     generics: generics.clone(),
                     type_packs: type_packs.clone(),
+                    defaulted: Vec::new(),
                     requirements: requirements.clone(),
                     test_candidates: instance.test_candidates,
                 };

@@ -1006,6 +1006,7 @@ fn is_instantiation_signature_error(diagnostic: &hgl_diagnostics::Diagnostic) ->
             | codes::GENERIC_ARGUMENT_KIND
             | codes::TYPE_MISMATCH
             | codes::GENERIC_ARGUMENT_CONSTANT
+            | codes::CONSTANT_FAILURE
             | codes::MEMBER_UNKNOWN
             | codes::ENUM_CONTEXT
             | codes::SET_DUPLICATE_MEMBER

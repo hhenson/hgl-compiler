@@ -737,6 +737,8 @@ impl<'a> Typer<'a> {
             self.note_written_pack(public, pack, &mut given);
         }
         self.type_written_sequences(public, &request.explicit, &mut given);
+        let sequence = request.explicit.first().and_then(Option::as_ref);
+        self.read_sliced_row(request.signature.0, public, sequence, &mut given);
         given
     }
 
@@ -923,15 +925,34 @@ impl<'a> Typer<'a> {
             callback.call = trial_call.clone();
         }
 
+        let unit = &self.env.program.modules[operator.module];
         let Requested {
             place: mut requested,
             among,
             origins,
-            generics: operator_generics,
             call_generics,
-            type_packs: mut operator_type_packs,
+            type_packs: operator_type_packs,
             unfit,
-        } = self.argument_output_requested(operator, public, found, given, said);
+            ..
+        } = if !dependent_callback && reflects(unit, public) {
+            match self.reflected_operator_call(
+                (operator, public, request.dependent),
+                (name, list),
+                (found, said),
+                given,
+            ) {
+                Ok(reflected) => {
+                    reflected.guard_arguments(&mut request.said_public);
+                    reflected
+                }
+                Err(fitting) => {
+                    self.reject_reflected_callbacks(public, given, &fitting);
+                    return None;
+                }
+            }
+        } else {
+            self.argument_output_requested(operator, public, found, given, said)
+        };
         // IDX-4: the fallback form gives the payload type a caller
         // writes. ERR-6: a plain read still requests the whole result of
         // that payload.
@@ -952,26 +973,6 @@ impl<'a> Typer<'a> {
             }
             None => None,
         };
-        let unit = &self.env.program.modules[operator.module];
-        if !dependent_callback && pending_default.is_none() && reflects(unit, public) {
-            match self.reflected_operator_call(
-                (operator, public, request.dependent),
-                (name, list),
-                &operator_generics,
-                given,
-            ) {
-                Ok(reflected) => {
-                    if let Some(projected) = reflected.projected {
-                        requested = Some(projected);
-                    }
-                    operator_type_packs = reflected.packs;
-                }
-                Err(fitting) => {
-                    self.reject_reflected_callbacks(public, given, &fitting);
-                    return None;
-                }
-            }
-        }
         Some(OperatorOutput {
             requested,
             among,
@@ -2196,6 +2197,11 @@ impl<'a> Typer<'a> {
     }
 
     fn give_in(&mut self, key: Key, node: SourceUse, schema: Option<&Type>) -> Given {
+        if schema.is_none()
+            && let Some(given) = self.sliced_operand(&key, &node)
+        {
+            return given;
+        }
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = match schema {
@@ -2791,15 +2797,9 @@ impl<'a> Typer<'a> {
                 )
             {
                 self.results.diagnostics.emit(report);
-            } else if let Some(why) = self.not_constant(&read, node.view()) {
-                let name = &generic.name;
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    node.at(),
-                    format!("`{name}` is a generic value parameter, and this is no compile-time constant: {why}"),
-                    "GEN-8",
-                ));
+            } else if let Some(why) = self.not_constant(&read, node.view(), expected) {
+                let report = why.report(node.at(), &format!("`{}`", generic.name));
+                self.results.diagnostics.emit(report);
             }
             found[index] = Some(Argument::Constant(Constant {
                 text: super::operands::constant_text(node),

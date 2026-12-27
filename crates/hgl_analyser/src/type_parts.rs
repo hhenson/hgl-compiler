@@ -41,6 +41,7 @@ fn value_parts(value: &ConstantValue) -> usize {
         ConstantValue::Str(text) => text.len(),
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
+        | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => value_parts(operand),
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             value_parts(left).saturating_add(value_parts(right))

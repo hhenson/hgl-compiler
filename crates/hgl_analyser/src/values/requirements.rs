@@ -39,7 +39,7 @@ use of_callee::ToldOfCallee;
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
-pub(super) use omitted_arguments::{Omitted, resolve_option_defaults};
+pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
@@ -973,7 +973,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         let raw_generics = generics;
-        let generics: Vec<_> = generics
+        let generics: Vec<_> = raw_generics
             .iter()
             .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
@@ -982,17 +982,21 @@ impl<'a> Typer<'a> {
             self.requires_told_with_packs(callee, &generics, type_packs, None),
             Some((_, Some(false), _))
         );
+        if self.solver.cycles() > cycles_before {
+            return false;
+        }
         if !direct_false {
             let declared = &self.env.program.modules[callee.0].declarations[callee.1];
             let mut trial = raw_generics.to_vec();
-            if !self.bind_value_conjuncts(declared, parameters, type_packs, &mut trial, true) {
+            if !self.offered_requirement_bindings(
+                declared,
+                parameters,
+                (type_packs, &[]),
+                type_packs,
+                &mut trial,
+            ) {
                 return false;
             }
-        }
-        // GEN-16: a cycle found under the test is its rejection,
-        // already reported where the test began.
-        if self.solver.cycles() > cycles_before {
-            return false;
         }
         if unmet_reported(self.results.diagnostics, at) {
             // A repeat is not reported, but is rejected all the same.
@@ -1017,19 +1021,34 @@ impl<'a> Typer<'a> {
         found: &[Option<Argument>],
     ) -> Option<bool> {
         let program = self.env.program;
-        let arguments: Vec<Argument> = generics
-            .iter()
-            .zip(found)
-            .map(|(parameter, bound)| {
-                bound.clone().unwrap_or_else(|| match parameter.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
-            })
-            .map(solving::resolved_argument)
-            .collect();
-        // Leave named calls to admission. A trial only discards a
-        // witness that the known arguments already rule out.
+        let arguments = solving::trial_arguments(generics, found);
+        let arguments = solving::resolved_arguments(&arguments);
+        // GEN-16: decide named calls using this witness, including calls
+        // under negation and inside quantifiers. Keep the active chain so
+        // a recursive trial still sees the enclosing GEN-15b cycle.
+        let mut calls = false;
+        condition.visit(|part| {
+            calls |= part.condition_term().predicate() == Some(Predicate::Call);
+            !calls
+        });
+        if calls {
+            let selecting = RefCell::default();
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut trial = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
+            trial.flow = self.flow.clone();
+            trial.modes = self.modes.clone();
+            trial.solver = self.solver.clone();
+            let mark = trial.mark();
+            let cycles = trial.solver.cycles();
+            let held =
+                trial.condition_part_holds(target, (&arguments, packs), (&[], &[]), condition);
+            let cycled = trial.solver.cycles() != cycles;
+            return if trial.take_back(mark, false) && !cycled {
+                held
+            } else {
+                None
+            };
+        }
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             self.source_constant(node, ty).ok()
         };
@@ -1146,6 +1165,26 @@ impl<'a> Typer<'a> {
         ordinary
     }
 
+    /// `judge`, with which generic parameters of `callee` the call it is of
+    /// leaves to their own defaults, `slots`, for the reports of them.
+    pub(super) fn with_defaulted<R>(
+        &mut self,
+        callee: (usize, usize),
+        slots: &[usize],
+        judge: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = self.defaulted.replace((callee, slots.to_vec()));
+        let judged = judge(self);
+        self.defaulted = outer;
+        judged
+    }
+
+    /// What [`Self::with_defaulted`] says of `callee`.
+    fn defaulted_of(&self, callee: (usize, usize)) -> Vec<usize> {
+        let judged = self.defaulted.iter().filter(|(of, _)| *of == callee);
+        judged.flat_map(|(_, slots)| slots).copied().collect()
+    }
+
     fn check_requirement_trials(
         &mut self,
         at: Location,
@@ -1254,6 +1293,7 @@ impl<'a> Typer<'a> {
                 callee,
                 generics: generics.to_vec(),
                 type_packs: type_packs.to_vec(),
+                defaulted: self.defaulted_of(callee),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
                 test_candidates: self.env.test_candidates,
@@ -1261,7 +1301,7 @@ impl<'a> Typer<'a> {
                 at,
                 via: None,
             };
-            if let Some(report) = argument_fails(program, &made, &given, &own) {
+            if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
                 self.results.diagnostics.emit(if combination.is_empty() {
                     report
                 } else {
