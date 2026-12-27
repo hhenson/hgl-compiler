@@ -7,7 +7,7 @@
 //! node's configuration as `hgraph::Scalar<"name", T>`, and needs a scalar
 //! of its type registry for T, with `std::hash` and `==`, which its
 //! interning of identical nodes asks of it. It has one for its own
-//! scalars, `error` (`hglrt::error`), and any struct hgraph holds
+//! scalars and any struct hgraph holds
 //! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`) that
 //! holds no `result`, which has no `std::hash` (`bundle`); the
 //! runtime library registers an enum, an unsized list of a value it names,
@@ -57,7 +57,7 @@ use crate::runtime;
 
 /// True where hgraph holds a value of `ty` as configuration as the value
 /// itself, a scalar or native value of its own or a scalar the runtime
-/// library registers: a scalar, `error`, an enum, a struct hgraph holds as a
+/// library registers: a scalar, an enum, a struct hgraph holds as a
 /// nominal bundle and can hash (`bundle`, hgraph#1834), a native tuple or fixed
 /// list (`native`) and a nullable of one, an unsized list of a value the
 /// library names (`named`), and a nullable of one that `std::hash` also
@@ -66,7 +66,8 @@ use crate::runtime;
 pub(super) fn direct(program: &Program, ty: &Type) -> bool {
     match ty {
         Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
-        Type::Error => true,
+        // ERR-4: configured<error> also distinguishes provenance.
+        Type::Error => false,
         Type::Named { .. } => is_enum(program, ty) || bundle(program, ty),
         Type::List { element, size } if fixed_list_size(size.as_ref()).is_none() => {
             named(program, element)
@@ -106,6 +107,7 @@ fn part(program: &Program, ty: &Type) -> bool {
     tests::visited();
     match ty {
         Type::Scalar(Scalar::Any | Scalar::Timezone | Scalar::ZonedTime) => false,
+        Type::Error => true,
         Type::Atomic(payload) => part(program, payload),
         // `direct` asks `native` of a tuple or fixed list itself: asking
         // again would walk a rejected part twice at every level.

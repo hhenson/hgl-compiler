@@ -545,17 +545,17 @@ struct impl_
 {
     static constexpr auto name = "demo.configurations::failed_label";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"failure", ::hglrt::error> failure_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"failure", ::hglrt::configured<::hglrt::error>> failure_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
     {
         // when, line 122 (TIME-3)
         {
-            [[maybe_unused]] const ::std::optional<::hgraph::Str> code_hgl = (failure_hgl.value()).code;
+            [[maybe_unused]] const ::std::optional<::hgraph::Str> code_hgl = (failure_hgl.value().held).code;
             if ((!code_hgl.has_value()))
             {
-                out_.set((failure_hgl.value()).message);
+                out_.set((failure_hgl.value().held).message);
                 return;
             }
-            out_.set([&] { const ::hgraph::Str argument_00_ = ::hglrt::add__str_str((*code_hgl), ::hgraph::Str{":"}); const ::hgraph::Str argument_01_ = (failure_hgl.value()).message; return ::hglrt::add__str_str(argument_00_, argument_01_); }());
+            out_.set([&] { const ::hgraph::Str argument_00_ = ::hglrt::add__str_str((*code_hgl), ::hgraph::Str{":"}); const ::hgraph::Str argument_01_ = (failure_hgl.value().held).message; return ::hglrt::add__str_str(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -566,7 +566,7 @@ namespace w_
 // failed_label(x: i64, const failure: error) -> str (node), module demo.configurations, line 121
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> failed_label_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::hglrt::error& failure_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::failed_label_hgl::impl_>(wiring_, x_hgl, failure_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::failed_label_hgl::impl_>(wiring_, x_hgl, ::hglrt::configured<::hglrt::error>{failure_hgl});
 }
 }  // namespace w_
 

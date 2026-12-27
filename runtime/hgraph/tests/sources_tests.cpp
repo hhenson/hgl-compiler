@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -139,14 +140,13 @@ hglrt::str signs_after(std::vector<T> before, const T& value) {
     return std::get<1>(entries[0]);
 }
 
-/// Configured directly with `hglrt::error` (FN-1,
-/// ERR-4, hgraph#1880).
+/// The configuration distinguishes provenance (FN-1, ERR-4).
 struct ErrorLabel {
     static constexpr auto name = "test::error_label";
 
-    static void eval(hgraph::In<"x", hgraph::TS<i64>>, hgraph::Scalar<"failure", hglrt::error> failure,
+    static void eval(hgraph::In<"x", hgraph::TS<i64>>, hgraph::Scalar<"failure", hglrt::configured<hglrt::error>> failure,
                      hgraph::Out<hgraph::TS<hglrt::str>> out) {
-        const hglrt::error& err = failure.value();
+        const hglrt::error& err = failure.value().held;
         hglrt::str text = err.code.has_value() ? *err.code + ":" + err.message : err.message;
         if (err.context.has_value()) {
             text += "@" + err.context->node;
@@ -386,20 +386,25 @@ TEST_CASE("a configuration hgraph has no scalar of its own for is held whole (FN
           hglrt::hash_of(Pair{1, 2}));
 }
 
-TEST_CASE("an error configuration is held directly as hgraph::Scalar (FN-1, ERR-4)") {
+TEST_CASE("error configurations retain provenance (FN-1, ERR-4)") {
     const hglrt::error first = hglrt::make_error("bad", "a");
     const hglrt::error second = hglrt::make_error("bad", "b");
     hglrt::error placed = first;
     placed.context = hgraph::ErrorContext{"m::f@1", "evaluate", start};
     const hglrt::testing::Entry entry = [&](hgraph::Wiring& wiring, datetime) {
         auto value = hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::Recorded<i64>{{start, 1}});
-        auto a = hgraph::wire<ErrorLabel>(wiring, value, first);
-        auto b = hgraph::wire<ErrorLabel>(wiring, value, second);
-        auto exact = hgraph::wire<ErrorLabel>(wiring, value, first);
-        auto with_context = hgraph::wire<ErrorLabel>(wiring, value, placed);
+        auto a = hgraph::wire<ErrorLabel>(wiring, value, hglrt::configured<hglrt::error>{first});
+        auto b = hgraph::wire<ErrorLabel>(wiring, value, hglrt::configured<hglrt::error>{second});
+        auto exact = hgraph::wire<ErrorLabel>(wiring, value, hglrt::configured<hglrt::error>{first});
+        auto with_context = hgraph::wire<ErrorLabel>(wiring, value, hglrt::configured<hglrt::error>{placed});
         CHECK(a.erased().peered_node() == exact.erased().peered_node());
         CHECK(a.erased().peered_node() != b.erased().peered_node());
         CHECK(a.erased().peered_node() != with_context.erased().peered_node());
+        auto raised = placed;
+        raised.place.where = std::source_location::current();
+        CHECK(raised == placed);
+        auto elsewhere = hgraph::wire<ErrorLabel>(wiring, value, hglrt::configured<hglrt::error>{raised});
+        CHECK(elsewhere.erased().peered_node() != with_context.erased().peered_node());
         auto combined = hgraph::wire<Joined>(wiring, hgraph::wire<Joined>(wiring, a, b), with_context);
         hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, combined,
                                                        hglrt::str{hglrt::testing::run_output});

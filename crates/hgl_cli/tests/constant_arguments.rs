@@ -88,12 +88,10 @@ test callbacks {
             .unwrap()
             .1;
         let body = graph.split_once("}  // namespace n_::").unwrap().0;
-        let line = body
-            .lines()
-            .find(|s| s.contains("add__bytes_bytes"))
-            .unwrap();
+        // ERR-17: a call's source directive spans multiple lines.
+        let (before_add, _) = body.split_once("add__bytes_bytes").unwrap();
         assert_eq!(
-            line.contains("constant_value<::hglrt::bytes>"),
+            before_add.contains("constant_value<::hglrt::bytes>"),
             !matches!(name, "ordinary" | "whole"),
             "{name}"
         );
@@ -130,7 +128,13 @@ test defaults {
             .count(),
         2
     );
-    assert!(unit.contains("flag_hgl(wiring_, x_hgl, ::hgl_native::probe_hgl::n_::echo_hgl(true))"));
+    let (before_echo, _) = unit
+        .split_once("::hgl_native::probe_hgl::n_::echo_hgl(true)")
+        .unwrap();
+    let (_, argument) = before_echo
+        .rsplit_once("flag_hgl(wiring_, x_hgl, ")
+        .unwrap();
+    assert!(!argument.contains("constant_value"), "{argument}");
 }
 
 /// TYPE-24, conditions 3 and 5. Each side of BIG + BIG exceeds a block.

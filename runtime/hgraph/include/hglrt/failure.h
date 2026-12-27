@@ -60,6 +60,26 @@ struct error {
     }
 };
 
+/// FN-1, ERR-4: two configurations can compare equal in HGL but give
+/// different contexts or locations on a later raise. Keep those nodes apart.
+template <>
+struct configured<error> {
+    error held;
+
+    bool operator==(const configured& other) const {
+        const auto same_site = [](std::source_location a, std::source_location b) {
+            return a.line() == b.line() && a.column() == b.column() &&
+                   std::string_view{a.file_name()} == b.file_name();
+        };
+        const auto& a = held.context;
+        const auto& b = other.held.context;
+        return held == other.held && a.has_value() == b.has_value() &&
+               (!a || (a->node == b->node && a->phase == b->phase && a->evaluation_time == b->evaluation_time)) &&
+               same_site(held.place.where, other.held.place.where) &&
+               same_site(held.place.expectation, other.held.place.expectation);
+    }
+};
+
 /// FN-3, ERR-17.5: hgraph keeps the first configuration of an interned
 /// node. Its call location never distinguishes otherwise equal calls.
 struct Caller {
@@ -365,14 +385,19 @@ struct std::hash<hglrt::error> {
     std::size_t operator()(const hglrt::error& value) const { return hglrt::hash_of(value); }
 };
 
+// The SDK owns "hgl.error" for CanonicalError. Give the located
+// scalar its own name, including when packed into a bundle (CAP-6).
+template <>
+struct hgraph::static_schema_detail::scalar_name<hglrt::error> {
+    static constexpr std::string_view value{"hgl.error_with_place"};
+};
+
 template <>
 struct hgraph::scalar_descriptor<hglrt::error> {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        // The SDK owns "hgl.error" for CanonicalError. ERR-4 adds a
-        // private place to this scalar without changing its HGL type name.
-        return hglrt::detail::named_scalar_meta<hglrt::error>(
-            [] { return std::string{"hgl.error_with_place"}; });
+        return TypeRegistry::instance().register_scalar<hglrt::error>(
+            static_schema_detail::scalar_name<hglrt::error>::value);
     }
 };
 

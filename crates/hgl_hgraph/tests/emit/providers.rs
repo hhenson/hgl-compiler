@@ -1883,7 +1883,17 @@ fn a_property_that_may_fail_is_read_in_order() {
         assert!(body.contains(" argument_00_ = "), "{body}");
         assert!(body.contains("(argument_00_, argument_01_)"), "{body}");
     }
-    assert!(!body("plain").contains("argument_00_"), "{text}");
+    // ERR-17: even the single fallible index precedes the call site.
+    // The plain field can still be borrowed.
+    let plain = body("plain");
+    assert!(
+        plain.contains("& argument_00_ = (p_hgl).side_hgl;"),
+        "{plain}"
+    );
+    assert!(
+        plain.find("::hglrt::item(").unwrap() < plain.find("CallSite call_site_").unwrap(),
+        "{plain}"
+    );
 }
 
 /// EXPR-2, FN-15, EXPR-18, NATIVE-6: a property that is a place's key is held
@@ -1909,9 +1919,9 @@ fn a_property_that_is_a_key_is_held_before_the_value() {
         let read = body.find("::p_::Wire_hgl::side_hgl(w_hgl)");
         let value = body.find("::hglrt::floordiv__i64_i64");
         assert!(Some(key) < read && read < value, "{body}");
-        assert!(body.contains("(d_hgl, key_00_)"), "{body}");
+        assert!(body.contains("(d_hgl, key_00_, [] {"), "{body}");
         if name != "assigned" {
-            let lookup = body.rfind("::hglrt::entry_at(d_hgl, key_00_)");
+            let lookup = body.rfind("::hglrt::entry_at(d_hgl, key_00_, [] {");
             assert!(value < lookup, "{body}");
         }
     }

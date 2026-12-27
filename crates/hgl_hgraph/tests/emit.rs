@@ -980,16 +980,14 @@ fn configurations_are_written() {
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_)",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_)",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts_hgl",
-        // `error` (`hglrt::error`) is a direct hgraph scalar
-        // (hgraph#1880), and so are `error?` and `list<error>`.
-        "::hgraph::Scalar<\"failure\", ::hglrt::error> failure_hgl",
+        // ERR-4: error configurations distinguish provenance.
+        "::hgraph::Scalar<\"failure\", ::hglrt::configured<::hglrt::error>> failure_hgl",
         "::hgraph::Scalar<\"failure\", ::std::optional<::hglrt::error>> failure_hgl",
         "::hgraph::Scalar<\"failures\", ::hglrt::list<::hglrt::error>> failures_hgl",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
     for absent in [
-        "::hglrt::configured<::hglrt::error>",
         "::hglrt::configured<::std::optional<::hglrt::error>>",
         "::hglrt::configured<::hglrt::list<::hglrt::error>>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl>",
@@ -5830,7 +5828,15 @@ fn temporal_structs_and_nullables_are_written() {
         ),
         "{types}"
     );
-    let unit = file("modules/mod-demo-structs.cpp");
+    let unit: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| {
+            file.path.starts_with("modules/mod-demo-structs.") && file.path.ends_with(".cpp")
+        })
+        .map(|file| file.text.as_str())
+        .collect();
     assert!(
         unit.contains(
             "::hgraph::Out<::hgraph::NativeTSB<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> out_"
