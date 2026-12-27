@@ -92,6 +92,8 @@ sdk_tests! {
 const UNIX_GATE_TESTS: &[&str] = &[
     "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
+    "build_reuse::named_tests_extend_partial_builds",
+    "build_reuse::runs_extend_the_application_inventory",
     "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
     "providers::a_projects_own_provider_is_built_reused_and_built_again",
 ];

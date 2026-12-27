@@ -1,0 +1,18 @@
+target hgraph
+test bench.sinks::unused
+eval 40
+cell 0 1
+cell 1 0
+ended
+passed
+test bench.sinks::kept
+eval 41
+cell 0 1
+broke numeric.division_by_zero
+failed 41
+test bench.sinks::direct
+eval 42
+cell 0 1
+cell 1 0
+ended
+passed

@@ -742,3 +742,32 @@ fn owner_timer_shares_one_wait() {
     drop(turns);
     run.end().unwrap();
 }
+
+/// CSVC-1. The shared source publishes only what the walk admits.
+#[test]
+fn shared_source_collects_both_completions_after_the_walk() {
+    let s = Script::default();
+    s.state().now = 100;
+    s.state().arrivals.extend([(110, 1), (110, 2)]);
+    let mut wiring = Wiring::new();
+    let (node, inbox, seen) = hgl_io::Admitted::wire(&mut wiring);
+    let mut run = Run::start_with(
+        &Arc::new(wiring.plan()),
+        Bounds {
+            start: 100,
+            end: 160,
+        },
+        Given::real_time().clock(s.clone()),
+    )
+    .unwrap();
+    let mut turns = s.drive(&mut run, node, inbox, 2);
+    assert!(seen.take().is_empty());
+    assert_eq!(turns.turn().unwrap(), Next::Cycle(110));
+    assert_eq!(
+        seen.take().iter().map(|c| c.tag).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(seen.take().is_empty());
+    drop(turns);
+    run.end().unwrap();
+}

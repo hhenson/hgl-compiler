@@ -1,0 +1,32 @@
+module demo.colliding_hash
+# TYPE-1: a user hash_of must not interfere with generated set or dictionary operations
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+const fn hash_of(point: Point) -> str => "user"
+
+const fn has_point(points: set<Point>, target: Point) -> bool {
+    for point in points {
+        if point == target {
+            return true
+        }
+    }
+    return false
+}
+
+test constructs_hits_and_misses_with_colliding_hash_of {
+    assert hash_of(Point(x: 1, y: 2)) == "user"
+    let points: set<Point> = [Point(x: 1, y: 2), Point(x: 3, y: 4)]
+    assert points == [Point(x: 3, y: 4), Point(x: 1, y: 2)]
+    assert points != [Point(x: 1, y: 2), Point(x: 5, y: 6)]
+    assert has_point(points, Point(x: 1, y: 2))
+    assert !has_point(points, Point(x: 5, y: 6))
+    var book: dict<Point, i64> = []
+    book[Point(x: 1, y: 2)] = 10
+    book[Point(x: 3, y: 4)] = 20
+    assert get(book, Point(x: 1, y: 2)) == 10
+    assert get(book, Point(x: 5, y: 6)) == null
+}

@@ -1,0 +1,5 @@
+module audit.parent_order part rejected
+
+# OPS-14
+# expect-error(operator, "operator.no_candidate")
+const fn timed_below(lhs: Timed, rhs: Timed) -> bool => lhs < rhs

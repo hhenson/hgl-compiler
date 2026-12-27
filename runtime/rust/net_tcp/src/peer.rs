@@ -20,7 +20,7 @@ use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 
 mod state;
-use state::{Request, State};
+use state::{Report, Request, State};
 
 /// Channel owner on the same thread. Errors stop the run.
 pub trait Channels {
@@ -86,7 +86,7 @@ impl Peer {
             .begin(now, sample, app)
             .map_err(io::Error::other)?;
         for c in batch {
-            self.complete(now, c, app)?;
+            self.complete(now, c)?;
         }
         let requests = self
             .state
@@ -124,9 +124,9 @@ impl Peer {
         Ok(())
     }
 
-    fn complete(&mut self, now: Time, c: Completion, app: &mut impl Channels) -> io::Result<()> {
+    fn complete(&mut self, now: Time, c: Completion) -> io::Result<()> {
         let tag = c.tag;
-        let result = match c.done {
+        match c.done {
             Done::Accepted(listener, result) => {
                 self.listener = Some(listener);
                 if let Some(error) = c.cleanup_error {
@@ -151,20 +151,18 @@ impl Peer {
                     Driver::configure(&stream)?;
                     self.sockets.insert(tag, stream);
                     self.state.connected(tag);
-                    Ok(())
                 } else {
-                    self.state.broken(now, tag, app)
+                    self.state.queue(Report::Lost(tag));
                 }
             }
-            Done::Received(_, buf, Ok(n)) => self.state.received(now, tag, buf, n, app),
-            Done::Sent(_, buf, Ok(n)) => self.state.sent(now, tag, buf, n, app),
-            Done::Received(..) | Done::Sent(..) => self.state.broken(now, tag, app),
+            Done::Received(_, buf, Ok(n)) => self.state.queue(Report::Read(tag, buf, n)),
+            Done::Sent(_, buf, Ok(n)) => self.state.queue(Report::Written(tag, buf, n)),
+            Done::Received(..) | Done::Sent(..) => self.state.queue(Report::Lost(tag)),
             Done::Closed => return Err(io::Error::other("unexpected close completion")),
         };
-        result.map_err(io::Error::other)?;
         // A failed deregistration cannot undo a successful prefix.
         if c.cleanup_error.is_some() {
-            self.state.broken(now, tag, app).map_err(io::Error::other)?;
+            self.state.queue(Report::Lost(tag));
         }
         Ok(())
     }

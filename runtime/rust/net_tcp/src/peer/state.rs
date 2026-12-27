@@ -4,7 +4,7 @@ use super::{BLOCK, Channels};
 use hgl_net::link::Attempt;
 use hgl_net::session::{Event, Session, Settings};
 use hgl_net::{Error, ProcessId, Time};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -15,6 +15,13 @@ pub(super) enum Request {
     Dial(u64),
     Read(u64, Vec<u8>),
     Write(u64, Vec<u8>, Range<usize>),
+}
+
+// Preserve completion order after the batch's simultaneous admissions.
+pub(super) enum Report {
+    Read(u64, Vec<u8>, usize),
+    Written(u64, Vec<u8>, usize),
+    Lost(u64),
 }
 
 struct Path {
@@ -52,6 +59,7 @@ pub(super) struct State {
     paths: BTreeMap<u64, Path>,
     // Open completions in a single batch are simultaneous (#3528).
     opens: Vec<(Attempt, u64)>,
+    reports: VecDeque<Report>,
     dials: Vec<u64>,
 }
 
@@ -71,6 +79,7 @@ impl State {
             next: 1,
             paths: BTreeMap::new(),
             opens: Vec::new(),
+            reports: VecDeque::new(),
             dials: Vec::new(),
         })
     }
@@ -132,7 +141,30 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn received(
+    // Discover every complete dial before dispatching any traffic. A
+    // cleanup failure follows its successful transfer as a separate Lost.
+    pub(super) fn queue(&mut self, report: Report) {
+        match report {
+            Report::Read(tag, buf, n)
+                if n != 0 && self.paths.get(&tag).is_some_and(|p| p.attempt.is_none()) =>
+            {
+                let p = self.paths.get_mut(&tag).unwrap();
+                p.prefix.extend_from_slice(&buf[..n]);
+                p.input = Some(buf);
+                if p.prefix.len() == PREFIX {
+                    match Attempt::decode(&p.prefix) {
+                        Ok(a) if a.from == self.remote => self.opens.push((a, tag)),
+                        _ => {
+                            self.paths.remove(&tag);
+                        }
+                    }
+                }
+            }
+            other => self.reports.push_back(other),
+        }
+    }
+
+    fn received(
         &mut self,
         now: Time,
         tag: u64,
@@ -140,25 +172,7 @@ impl State {
         n: usize,
         app: &mut impl Channels,
     ) -> Result<(), Error> {
-        let Some(p) = self.paths.get_mut(&tag) else {
-            return Ok(());
-        };
-        if n == 0 {
-            return self.broken(now, tag, app);
-        }
-        let Some(a) = p.attempt else {
-            // Read exactly the missing prefix. A frame already in the TCP
-            // stream stays there until the sorted admission pass.
-            p.prefix.extend_from_slice(&buf[..n]);
-            p.input = Some(buf);
-            if p.prefix.len() == PREFIX {
-                match Attempt::decode(&p.prefix) {
-                    Ok(a) if a.from == self.remote => self.opens.push((a, tag)),
-                    _ => {
-                        self.paths.remove(&tag);
-                    }
-                }
-            }
+        let Some(a) = self.paths.get(&tag).and_then(|p| p.attempt) else {
             return Ok(());
         };
         let mut bytes = &buf[..n];
@@ -184,7 +198,7 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn sent(
+    fn sent(
         &mut self,
         now: Time,
         tag: u64,
@@ -195,9 +209,6 @@ impl State {
         let Some(p) = self.paths.get_mut(&tag) else {
             return Ok(());
         };
-        if n == 0 {
-            return self.broken(now, tag, app);
-        }
         p.due.start += n;
         p.output = Some(buf);
         if p.sending_prefix {
@@ -235,9 +246,6 @@ impl State {
     }
 
     fn tick(&mut self, now: Time, sample: u32, app: &mut impl Channels) -> Result<(), Error> {
-        self.paths.retain(|_, p| {
-            p.attempt.is_some() || p.started.after(self.settings.link.handshake) > now
-        });
         if self.session.deadline().is_some_and(|t| t <= now) {
             self.session.tick(now, sample)?;
             self.events(now, app)?;
@@ -268,6 +276,20 @@ impl State {
                 p.due = 0..PREFIX;
             }
             self.events(now, app)?;
+        }
+        // hgl_std#134 §3. Even a late final prefix can retire a
+        // predecessor. Expire only the prefixes still incomplete now.
+        self.paths.retain(|_, p| {
+            p.attempt.is_some() || p.started.after(self.settings.link.handshake) > now
+        });
+        while let Some(report) = self.reports.pop_front() {
+            match report {
+                Report::Lost(tag) | Report::Read(tag, _, 0) | Report::Written(tag, _, 0) => {
+                    self.broken(now, tag, app)?
+                }
+                Report::Read(tag, buf, n) => self.received(now, tag, buf, n, app)?,
+                Report::Written(tag, buf, n) => self.sent(now, tag, buf, n, app)?,
+            }
         }
         self.tick(now, sample, app)?;
         if self.session.live().is_some() {

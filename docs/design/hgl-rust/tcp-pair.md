@@ -14,7 +14,9 @@ attempt and session. A second dial or live event fails the program.
 Each side sends 4 MiB on one channel and 32 bytes each on 16 others.
 The receiver checks every byte and counts each small transfer once, after
 the first bulk bytes and before the last. An ordered close and its reply
-finish the exchange. Times and engine turns are printed for comparison.
+finish the exchange. Three incoming heartbeats without exchange progress
+fail the check and print the channel and transfer counts. Credit alone
+does not reset the count. Times and engine turns are printed for comparison.
 The program reports the configured heartbeat (2 s), death threshold
 (6.25 s) and block size (16 KiB). A busy exchange need not send a heartbeat.
 

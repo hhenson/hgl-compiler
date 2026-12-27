@@ -76,9 +76,7 @@ fn sorted_opens_and_duplicate_prefix_keep_the_same_winner() {
         ..a
     };
     // The accepted side arrives first in the batch. The lower dial wins.
-    state
-        .received(at(1), incoming, other.encode(), PREFIX, &mut log)
-        .unwrap();
+    state.queue(Report::Read(incoming, other.encode(), PREFIX));
     state.connected(out);
     let requests = state.finish(at(1), 0, &mut log).unwrap();
     assert_eq!(log.events, [Event::Dial(a), Event::Close(other)]);
@@ -89,9 +87,7 @@ fn sorted_opens_and_duplicate_prefix_keep_the_same_winner() {
     assert_eq!(*tag, out);
     assert_eq!(&buf[range.clone()], a.encode());
     let duplicate = state.accepted(at(2)).unwrap().unwrap();
-    state
-        .received(at(2), duplicate, other.encode(), PREFIX, &mut log)
-        .unwrap();
+    state.queue(Report::Read(duplicate, other.encode(), PREFIX));
     state.finish(at(2), 0, &mut log).unwrap();
     assert!(!state.active(duplicate));
     assert!(state.active(out));
@@ -105,9 +101,10 @@ fn incomplete_prefix_is_bounded_and_a_late_completion_cannot_revive_it() {
     }
     assert_eq!(state.accepted(at(1)).unwrap(), None);
     state.begin(at(3002), 0, &mut log).unwrap();
-    assert!(state.paths.is_empty());
+    assert!(!state.active(out));
     state.connected(out);
     assert!(state.finish(at(3002), 0, &mut log).unwrap().is_empty());
+    assert!(state.paths.is_empty());
     assert_eq!(
         state.deadline(),
         Some(Time(at(3252).0 - Duration::from_nanos(1)))
@@ -151,12 +148,8 @@ impl End {
         let last = range.end - 1;
         let mut input = to.read.take().unwrap();
         input[..last].copy_from_slice(&buf[..last]);
-        to.state
-            .received(now, to.tag, input, last, &mut to.log)
-            .unwrap();
-        self.state
-            .sent(now, self.tag, buf, last, &mut self.log)
-            .unwrap();
+        to.state.queue(Report::Read(to.tag, input, last));
+        self.state.queue(Report::Written(self.tag, buf, last));
         self.submit(now);
         to.submit(now);
         let (buf, range) = self.write.take().unwrap();
@@ -167,18 +160,14 @@ impl End {
         }
         let mut input = to.read.take().unwrap();
         input[0] = buf[last];
-        self.state
-            .sent(now, self.tag, buf, 1, &mut self.log)
-            .unwrap();
-        to.state
-            .received(now, to.tag, input, 1, &mut to.log)
-            .unwrap();
+        self.state.queue(Report::Written(self.tag, buf, 1));
+        to.state.queue(Report::Read(to.tag, input, 1));
         self.submit(now);
         to.submit(now);
     }
 }
 
-fn joined() -> (End, End, Attempt) {
+fn confirming() -> (End, End, Attempt) {
     let (mut state, log, tag, a) = start(1);
     state.connected(tag);
     let mut low = End {
@@ -204,6 +193,11 @@ fn joined() -> (End, End, Attempt) {
     low.deliver(&mut high, at(2)); // Choose
     high.deliver(&mut low, at(3)); // Accept
     low.deliver(&mut high, at(4)); // Confirm
+    (low, high, a)
+}
+
+fn joined() -> (End, End, Attempt) {
+    let (mut low, mut high, a) = confirming();
     high.deliver(&mut low, at(5)); // Confirmed
     for end in [&low, &high] {
         assert_eq!(end.state.session.live(), Some((a, SessionId(1))));
@@ -256,15 +250,97 @@ fn one_read_can_complete_two_channels_and_return_both_credits() {
         let n = range.len();
         input[used..used + n].copy_from_slice(&buf[range]);
         used += n;
-        low.state.sent(now, low.tag, buf, n, &mut low.log).unwrap();
+        low.state.queue(Report::Written(low.tag, buf, n));
     }
-    high.state
-        .received(now, high.tag, input, used, &mut high.log)
-        .unwrap();
-    assert_eq!(high.log.data, ids.map(|id| (id, vec![id.0 as u8; 32])));
+    high.state.queue(Report::Read(high.tag, input, used));
     high.submit(now);
+    assert_eq!(high.log.data, ids.map(|id| (id, vec![id.0 as u8; 32])));
     for _ in ids {
         high.deliver(&mut low, now);
     }
     assert_eq!(low.log.credits, ids);
+}
+
+fn retry(a: Attempt) -> Attempt {
+    Attempt {
+        number: 2,
+        replaces: Some(SessionId(1)),
+        ..a
+    }
+}
+
+// hgl_std#134 §3. A final byte just after expiry proves retirement but
+// cannot make the expired retry usable. Ignore old traffic in this batch.
+#[test]
+fn expired_prefix_still_retires_the_live_path() {
+    let (mut low, mut high, old) = joined();
+    let tag = high.state.accepted(at(6)).unwrap().unwrap();
+    let replacement = retry(old);
+    let prefix = replacement.encode();
+    high.state
+        .queue(Report::Read(tag, prefix.clone(), PREFIX - 1));
+    let requests = high.state.finish(at(6), 0, &mut high.log).unwrap();
+    assert!(matches!(&requests[..], [Request::Read(t, buf)] if *t == tag && buf.len() == 1));
+
+    low.submit(at(2005));
+    let (buf, range) = low.write.take().unwrap();
+    let now = at(3007);
+    high.state.begin(now, 0, &mut high.log).unwrap();
+    high.state
+        .queue(Report::Read(tag, vec![prefix[PREFIX - 1]], 1));
+    high.state.queue(Report::Read(high.tag, buf, range.len()));
+    high.state.finish(now, 0, &mut high.log).unwrap();
+    assert_eq!(high.log.beats, 0);
+    assert!(high.log.events.ends_with(&[
+        Event::Dead(old, SessionId(1)),
+        Event::Close(old),
+        Event::Close(replacement)
+    ]));
+    assert!(high.state.paths.is_empty());
+}
+
+#[test]
+fn cleanup_after_prefix_respects_admission_and_duplicate_rejection() {
+    let (_, mut high, old) = joined();
+    for a in [old, retry(old)] {
+        let tag = high.state.accepted(at(6)).unwrap().unwrap();
+        high.state.queue(Report::Read(tag, a.encode(), PREFIX));
+        high.state.queue(Report::Lost(tag));
+        high.state.finish(at(6), 0, &mut high.log).unwrap();
+        assert!(!high.state.active(tag));
+        assert_eq!(high.state.active(high.tag), a == old);
+    }
+    assert!(high.log.events.ends_with(&[
+        Event::Dead(old, SessionId(1)),
+        Event::Close(old),
+        Event::Close(retry(old))
+    ]));
+}
+
+#[test]
+fn simultaneous_retry_prevents_even_a_transient_live_event() {
+    for retry_first in [true, false] {
+        let (_, mut high, old) = confirming();
+        let (buf, range) = high.write.take().unwrap();
+        let last = range.end - 1;
+        high.state.queue(Report::Written(high.tag, buf, last));
+        high.submit(at(5));
+        let (buf, range) = high.write.take().unwrap();
+        assert_eq!(range.len(), 1);
+        let tag = high.state.accepted(at(5)).unwrap().unwrap();
+        let prefix = Report::Read(tag, retry(old).encode(), PREFIX);
+        let written = Report::Written(high.tag, buf, 1);
+        let batch = if retry_first {
+            [prefix, written]
+        } else {
+            [written, prefix]
+        };
+        for report in batch {
+            high.state.queue(report);
+        }
+        high.state.finish(at(5), 0, &mut high.log).unwrap();
+        assert!(high.state.active(tag));
+        assert!(!high.state.active(high.tag));
+        assert!(!high.log.events.iter().any(|e| matches!(e, Event::Live(..))));
+    }
 }

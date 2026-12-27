@@ -28,6 +28,7 @@ pub(super) struct Exchange {
     credit: Option<(ChannelId, usize)>,
     closing: bool,
     closed: bool,
+    idle_beats: usize,
 }
 
 impl Exchange {
@@ -56,7 +57,27 @@ impl Channels for Exchange {
     }
 
     fn receive(&mut self, _: Time, event: mux::Event<'_>) -> Result<(), Error> {
+        // A healthy link can outlive a stalled exchange indefinitely.
+        // Credit alone is no proof that the sender resumed.
         match event {
+            mux::Event::Heartbeat => {
+                self.idle_beats += 1;
+                if self.idle_beats >= 3 {
+                    eprintln!(
+                        "stalled after {} heartbeats, {} channels, {} bulk bytes staged, {} received, {} small transfers received, closing {}, closed {}",
+                        self.idle_beats,
+                        self.channels,
+                        self.sent,
+                        self.received,
+                        self.small.iter().filter(|&&seen| seen).count(),
+                        self.closing,
+                        self.closed
+                    );
+                    return Err(Error::Unexpected("stalled exchange"));
+                }
+                return Ok(());
+            }
+            mux::Event::Credit(_) => return Ok(()),
             mux::Event::Opened(_) | mux::Event::Accepted(_) => self.channels += 1,
             mux::Event::Data(id, bytes) => {
                 let start = if id == BULK {
@@ -85,9 +106,9 @@ impl Channels for Exchange {
                 self.closed = true;
                 self.done = self.lower;
             }
-            mux::Event::Credit(_) | mux::Event::Heartbeat => {}
             _ => return Err(Error::Unexpected("channel event")),
         }
+        self.idle_beats = 0;
         Ok(())
     }
 
@@ -111,11 +132,13 @@ impl Channels for Exchange {
         if self.lower && !self.closing && self.sent == LARGE && self.received == LARGE {
             session.close(now, BULK)?;
             self.closing = true;
+            self.idle_beats = 0;
         }
         Ok(())
     }
 
     fn fill(&mut self, _: Time, id: ChannelId, out: &mut [u8]) -> mux::Fill {
+        self.idle_beats = 0;
         let (start, n) = if id == BULK {
             let start = self.sent;
             self.sent += out.len().min(LARGE - start);
@@ -131,4 +154,22 @@ impl Channels for Exchange {
             more: id == BULK && self.sent < LARGE,
         }
     }
+}
+
+#[test]
+fn only_exchange_progress_resets_the_heartbeat_bound() {
+    let mut app = Exchange::new(true);
+    let now = Time::default();
+    for _ in 0..2 {
+        app.receive(now, mux::Event::Heartbeat).unwrap();
+    }
+    app.receive(now, mux::Event::Accepted(BULK)).unwrap();
+    for _ in 0..2 {
+        app.receive(now, mux::Event::Heartbeat).unwrap();
+        app.receive(now, mux::Event::Credit(BULK)).unwrap();
+    }
+    assert_eq!(
+        app.receive(now, mux::Event::Heartbeat),
+        Err(Error::Unexpected("stalled exchange"))
+    );
 }
