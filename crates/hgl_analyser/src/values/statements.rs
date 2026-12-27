@@ -845,9 +845,19 @@ impl<'a> Typer<'a> {
             let output = captured_output(self.env.program, self.flow.locals(), call);
             self.flow.record_capture(local, output);
         }
-        // EXPR-3: "Initialization fixes a binding's value/connection
-        // category".
-        let category = match &value {
+        self.settle_local_category(local, value.as_ref());
+        if kind == LocalKind::Let
+            && let Some(value) = &value
+        {
+            self.remember_immediate_local(local, value);
+        }
+        Stmt::Declare { local, value }
+    }
+
+    /// EXPR-3: "Initialization fixes a binding's value/connection
+    /// category".
+    fn settle_local_category(&mut self, local: LocalId, value: Option<&Expr>) {
+        let category = match value {
             Some(value) if self.modes.graph() => self.category(value),
             // A `var` of a graph declared with no value: its first
             // assignment says what it is.
@@ -855,12 +865,6 @@ impl<'a> Typer<'a> {
             _ => ValueCategory::Value,
         };
         self.flow.settle_category(local, category);
-        if kind == LocalKind::Let
-            && let Some(value) = &value
-        {
-            self.remember_immediate_local(local, value);
-        }
-        Stmt::Declare { local, value }
     }
 
     /// TST-3: a trace is bound with `let`, even if another statement in
