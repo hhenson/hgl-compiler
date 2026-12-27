@@ -55,6 +55,68 @@ fn module_text(text: &str) -> Checked {
     module(text)
 }
 
+/// TYPE-9, TST-5, TST-6: a dense publication constructs a struct from
+/// ordinary collection entries, just as a constructor outside the trace does.
+#[test]
+fn trace_constructors_take_ordinary_collection_fields() {
+    let checked = common::module(
+        r#"struct Share { id: str }
+struct Basket {
+    legs: dict<str, atomic<Share>>
+    row: list<atomic<Share>>
+}
+fn seen(what: atomic<Basket>) -> str => "a"
+fn structural(what: Basket) -> str {
+    when { return "a" }
+}
+test publications {
+    let share = Share(id: "a")
+    let legs: dict<str, Share> = {"x": share}
+    let row: list<Share> = [share]
+    let basket = Basket(legs: legs, row: row)
+    assert eval seen(what: [basket]) == ["a"]
+    assert eval seen(what: [Basket(legs: {"x": Share(id: "a")}, row: [Share(id: "a")])]) == ["a"]
+    assert eval seen(what: [Basket(legs: ["x": share], row: [share])]) == ["a"]
+    assert eval seen(what: [Basket(legs: legs, row: row)]) == ["a"]
+    assert eval structural(what: [Basket(legs: legs, row: row)]) == ["a"]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-9, TST-5: the held field type still checks each collection entry.
+#[test]
+fn trace_constructors_reject_wrong_collection_entries() {
+    for (fields, place) in [
+        (r#"legs: {"x": "wrong"}, row: []"#, "a dictionary's value"),
+        (r#"legs: {:}, row: ["wrong"]"#, "an element"),
+    ] {
+        let checked = common::module(&format!(
+            r#"struct Share {{ id: str }}
+struct Basket {{
+    legs: dict<str, atomic<Share>>
+    row: list<atomic<Share>>
+}}
+fn seen(what: atomic<Basket>) -> str => "a"
+test wrong {{
+    assert eval seen(what: [Basket({fields})]) == ["a"]
+}}
+"#,
+        ));
+        assert!(checked.rejected, "{}", checked.report);
+        assert!(
+            checked
+                .summary()
+                .iter()
+                .any(|line| line.contains("type/type.mismatch"))
+                && checked.report.contains(place),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// The locals of the test `name`, as `local: type`.
 fn locals(checked: &Checked, name: &str) -> Vec<String> {
     let module = checked.program.module("m").expect("module m exists");
