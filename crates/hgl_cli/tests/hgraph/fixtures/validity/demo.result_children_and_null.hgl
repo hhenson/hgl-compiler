@@ -1,0 +1,27 @@
+module demo.result_children_and_null
+
+# eval-run: compiler, 8 tests: comparing a checked result read with null
+# ERR-14, TIME-1, TIME-9
+# ERR-15: a checked child that is a result is compared with `null` for its
+# read. A held failure is a value that is there.
+
+fn held(a: i64) -> result<i64, error> { when { return err(error(message: "no")) } }
+fn at(xs: list<result<i64, error>>, i: i64) -> bool { when valid(xs) && valid(i) { return xs[i] == null } }
+fn at_not(xs: list<result<i64, error>>, i: i64) -> bool { when valid(xs) && valid(i) { return xs[i] != null } }
+fn entry(d: dict<str, result<i64, error>>, k: str) -> bool { when valid(d) && valid(k) { return d[k] == null } }
+fn bound(xs: list<result<i64, error>>, i: i64) -> bool { when valid(xs) && valid(i) {
+    let x = xs[i]
+    return x == null } }
+fn input(x: result<i64, error>) -> bool { when { return x == null } }
+fn input_after(a: i64) -> bool => input(held(a))
+test t_at { assert eval at(xs: [[err(error(message: "no"))]], i: [0, 1]) == [false, true] }
+test t_at_not { assert eval at_not(xs: [[err(error(message: "no"))]], i: [0, 1]) == [true, false] }
+test t_entry { assert eval entry(d: [["a": err(error(message: "no"))]], k: ["a", "b"]) == [false, true] }
+test t_bound { assert eval bound(xs: [[err(error(message: "no"))]], i: [0, 1]) == [false, true] }
+test t_input { assert eval input_after(a: [1]) == [true] }
+fn constant(xs: list<result<i64, error>>) -> bool { when all_valid(xs) { return xs[0] == null } }
+fn constant_past(xs: list<result<i64, error>>) -> bool { when all_valid(xs) { return xs[1] == null } }
+fn guarded(xs: list<result<i64, error>>) -> bool { when valid(xs[0]) { return xs[0] == null } }
+test t_constant { assert eval constant(xs: [[err(error(message: "no"))]]) == [false] }
+test t_constant_past { assert eval constant_past(xs: [[err(error(message: "no"))]]) == [true] }
+test t_guarded { assert eval guarded(xs: [[err(error(message: "no"))]]) == [true] }

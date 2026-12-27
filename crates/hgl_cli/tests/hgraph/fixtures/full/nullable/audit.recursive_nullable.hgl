@@ -1,0 +1,25 @@
+module audit.recursive_nullable
+
+# TYPE-6, ERR-15
+struct Link {
+    value: i64
+    tail: Link? = null
+}
+const fn has_end() -> bool => Link(value: 1).tail == null
+const fn second(link: Link) -> i64 {
+    let tail = link.tail
+    if tail == null { return 0 } else { return tail.value }
+}
+const fn made() -> Link {
+    var link = Link(value: 1)
+    link.tail = Link(value: 7)
+    return link
+}
+const fn deep(link: Link) -> i64 => link.tail.value
+const fn two() -> bool => Link(value: 1, tail: Link(value: 2)).tail == Link(value: 2)
+const fn made_result() -> result<Link, error> => ok(Link(value: 3, tail: Link(value: 8)))
+const fn as_nullable() -> Link? => made_result()
+const fn is_end() -> bool => as_nullable() == null
+test native_case { assert has_end() }
+test finite { assert second(Link(value: 1)) == 0 && second(made()) == 7 && deep(made()) == 7 && two() && made().tail != null }
+test result_form { assert is_end() == false && as_nullable() == Link(value: 3, tail: Link(value: 8)) }

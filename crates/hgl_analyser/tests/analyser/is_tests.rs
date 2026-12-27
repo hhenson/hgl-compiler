@@ -42,7 +42,7 @@ fn a_connection_is_tested_and_not_proved() {
 fn a_test_of_a_type_selects_one_branch() {
     as_annotated(
         "is_tests.types.hgl",
-        include_str!("fixtures/is_tests.types.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.types.hgl"),
     );
 }
 
@@ -52,7 +52,7 @@ fn a_test_of_a_type_selects_one_branch() {
 fn a_test_of_a_type_selects_in_any_body() {
     as_annotated(
         "is_tests.bodies.hgl",
-        include_str!("fixtures/is_tests.bodies.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.bodies.hgl"),
     );
 }
 
@@ -74,7 +74,7 @@ fn the_selected_branch_is_judged_in_the_instance() {
 fn a_condition_selects_where_it_is_a_constant_expression() {
     as_annotated(
         "is_tests.conditions.hgl",
-        include_str!("fixtures/is_tests.conditions.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.conditions.hgl"),
     );
 }
 
