@@ -30,6 +30,13 @@ pub(super) struct StatedPack {
     keys: Vec<(PackKey, bool)>,
 }
 
+impl StatedPack {
+    /// Whether the declaration admits only an empty pack.
+    pub(super) fn is_empty(&self) -> bool {
+        self.most == Some(0)
+    }
+}
+
 /// The key that a constant is: a `str`, or an `i64` that is no less than 0
 /// (GEN-17a).
 fn pack_key(value: &ConstantValue) -> Option<PackKey> {
@@ -268,11 +275,13 @@ impl Typer<'_> {
             &mut conjuncts,
         );
         for node in &conjuncts {
-            // GEN-10: an `any` over no entry does not hold.
-            if node.quantifier() == Some(CollectionMode::Any)
+            if let Some(key) = self.quantified_key(node, pack) {
+                stated.keys.push(key);
+            } else if node.quantifier() == Some(CollectionMode::Any)
                 && let Some(domain) = node.iteration_domain()
                 && self.view_of(domain, pack).is_some()
             {
+                // GEN-10: an `any` over no entry does not hold.
                 stated.fewest = stated.fewest.max(1);
             } else if node.predicate() == Some(Predicate::Not) {
                 let absent = node.operand(Operand::Sole);
@@ -301,6 +310,17 @@ impl Typer<'_> {
         stated
     }
 
+    /// GEN-10a, GEN-17c: a singleton key test supplies membership evidence.
+    fn quantified_key(&self, node: &SourceUse, pack: Location) -> Option<(PackKey, bool)> {
+        let view = self.view_of(node.iteration_domain()?, pack)?;
+        if view.bare_name() != Some("arg_keys") {
+            return None;
+        }
+        let (operand, present) = quantified_operand(node)?;
+        let key = pack_key(&self.source_constant(&operand, None).ok()?)?;
+        Some((key, present))
+    }
+
     /// The key that `node` says is in `arg_keys` of the pack at `pack`.
     fn stated_key(&self, node: &SourceUse, pack: Location) -> Option<PackKey> {
         pack_key(&self.tested_key(node, pack)?)
@@ -325,4 +345,45 @@ impl Typer<'_> {
         let binding = self.env.program.binding_of(name.owner, name.used)?;
         matches!(binding, Binding::Local { at, .. } if *at == pack).then_some(view)
     }
+}
+
+/// GEN-10a, GEN-17c: `any k { k == x }` asks for membership and
+/// `each k { k != x }` asks for absence, including over an empty pack.
+pub(super) fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> {
+    let present = match node.quantifier()? {
+        CollectionMode::Any => true,
+        CollectionMode::All => false,
+        _ => return None,
+    };
+    let bound = node.quantifier_name()?;
+    let name = bound.text.as_ref();
+    let body = node.iteration_body()?.condition_term();
+    let compared = if body.predicate() == Some(Predicate::Not) {
+        body.operand(Operand::Sole)?.condition_term()
+    } else {
+        body.clone()
+    };
+    let equal = present != (body.predicate() == Some(Predicate::Not));
+    let predicate = if equal {
+        Predicate::Equal
+    } else {
+        Predicate::NotEqual
+    };
+    if compared.predicate() != Some(predicate) {
+        return None;
+    }
+    let (left, right) = compared.predicate_pair()?;
+    let (left, right) = (left.ungrouped(), right.ungrouped());
+    let operand = match (left.bare_name() == Some(name), right.bare_name() == Some(name)) {
+        (true, false) => right,
+        (false, true) => left,
+        _ => return None,
+    };
+    if operand
+        .operations()
+        .any(|part| part.bare_name() == Some(name))
+    {
+        return None;
+    }
+    Some((operand, present))
 }

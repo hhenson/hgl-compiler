@@ -1907,6 +1907,43 @@ fn a_key_of_a_tuple_capture_is_judged_by_the_lengths_the_body_admits() {
 }
 
 #[test]
+fn quantified_keys_of_a_forwarded_tuple_pack_use_its_admitted_lengths() {
+    // GEN-7c, GEN-10a, GEN-17c: the caller's marker has no key of its own.
+    let source = |pack: &str, asked: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires {asked} => 1\n\
+             const fn relay<{pack}>(rest: tuple<...Us>) -> i64 {stated} => need(rest)\n"
+        )
+    };
+    for (pack, asked, stated) in [
+        (
+            "...Us",
+            "any k in arg_keys(Ts) { k == 1 }",
+            "requires any j in arg_keys(Us) { j == 1 }",
+        ),
+        ("...Us{2}", "any k in arg_keys(Ts) { 1 == k }", ""),
+        ("...Us{0}", "each k in arg_keys(Ts) { k != 0 }", ""),
+    ] {
+        let accepted = check(&[("m.hgl", &source(pack, asked, stated))]);
+        assert!(!accepted.rejected, "{asked}: {}", accepted.report);
+    }
+    for (pack, asked) in [
+        ("...Us", "any k in arg_keys(Ts) { k == 0 }"),
+        ("...Us{0}", "any k in arg_keys(Ts) { k == 0 }"),
+        ("...Us", "each k in arg_keys(Ts) { k != 1 }"),
+    ] {
+        let rejected = check(&[("m.hgl", &source(pack, asked, ""))]);
+        assert_eq!(
+            codes(&rejected),
+            ["constraint/requires.unmet"],
+            "{asked}: {}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
 fn a_position_a_named_pack_has_not_bounds_no_length() {
     // GEN-17a, GEN-17c: entries under names have no position, and a tuple of
     // the pack's types has one for each of them (#2786).

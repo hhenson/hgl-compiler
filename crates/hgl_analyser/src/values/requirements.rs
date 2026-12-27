@@ -4713,9 +4713,6 @@ struct ConstraintKey<'a> {
     argument: Argument,
     /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
     entry: Option<PackEntry>,
-    /// Whether the pack of the pass has no entry that stands for a pack of
-    /// the caller's, so that its keys are known.
-    exact: bool,
 }
 
 impl ConstraintKey<'_> {
@@ -4945,13 +4942,6 @@ fn holds_with_packs(
                     return None;
                 }
                 let pack = (scope.pack)(&view, &pack)?;
-                // The key of a pass over a pack that holds the caller's is
-                // not known to be the entry's (#2989).
-                let bound =
-                    option(left).and_then(|name| keys.iter().rev().find(|key| key.name == name));
-                if bound.is_some_and(|key| !key.exact) {
-                    return Some(pack.member(&left_key).is_some());
-                }
                 let names = (scope.takes_names)(pack);
                 return pack_keys::has_key(pack, &left_key, names, scope.caller_pack);
             }
@@ -5241,8 +5231,38 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let exact = pack_keys::exact(pack);
+        if !exact
+            && let Some((operand, present)) = pack_keys::quantified_operand(node)
+            && let Some(value @ (ConstantValue::Int(_) | ConstantValue::Str(_))) = operand
+                .bare_name()
+                .and_then(|name| {
+                    keys.iter()
+                        .rev()
+                        .find(|key| key.name == name)
+                        .and_then(ConstraintKey::value)
+                        .cloned()
+                        .or_else(|| (of.value_of)(name))
+                })
+                .or_else(|| (scope.constant)(&operand, None))
+        {
+            let names = (scope.takes_names)(pack);
+            return pack_keys::has_key(pack, &value, names, scope.caller_pack)
+                .map(|has| has == present);
+        }
         let mut nested = keys.to_vec();
-        for (position, key) in pack.keys.iter().enumerate() {
+        for (position, (key, ty)) in pack.keys.iter().zip(&pack.types).enumerate() {
+            // A splice has no single key, and the positions after it
+            // may change when the caller supplies its entries.
+            if pack.element_source(ty).0.is_some() {
+                if pack.types[position..].iter().all(|ty| {
+                    pack.element_source(ty)
+                        .0
+                        .is_some_and(|source| (scope.caller_pack)(source).is_empty())
+                }) {
+                    return held;
+                }
+                return None;
+            }
             let value = match key {
                 hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
                 hir::PackKey::Position(position) => {
@@ -5264,7 +5284,6 @@ fn each_holds(
                     position,
                     key: Some(key.clone()),
                 }),
-                exact,
             });
             // GEN-17: written operands such as Field<key> take this
             // pass's key before falling back to an enclosing type binding.
