@@ -191,10 +191,14 @@ fn has_word_before(parent: &SyntaxNode, word: &str, before: SyntaxKind) -> bool 
 // ---- Files ----
 
 impl SourceFile {
-    /// The `module` line. A file has one, first (UNIT-1); `None` for a
-    /// file that does not start with it.
+    /// The `module` line (UNIT-1). When the header is missing, a later
+    /// module declaration still identifies the file during recovery.
+    /// An application header already identifies its file (UNIT-14).
     pub fn module_decl(&self) -> Option<ModuleDecl> {
-        ModuleDecl::cast(self.syntax.children().next()?)
+        if self.application_decl().is_some() {
+            return None;
+        }
+        child(&self.syntax)
     }
 
     /// The `application` line, for the file of an application

@@ -401,6 +401,32 @@ fn a_turn_of_a_map_allocates_nothing_once_it_has_grown() {
     }
 }
 
+/// G2, END-10. Stopping several members without a return needs no index
+/// of cycle positions. A single prior stop gives the host room in its list
+/// of stopped frames without warming the table for a batch of removals.
+#[test]
+fn stopping_two_members_without_a_return_allocates_nothing() {
+    use common::keyed::mapped;
+    use common::members::Act::{Remove, Set};
+    use common::members::dict;
+
+    let mut wiring = Wiring::new();
+    let script = vec![
+        (1, vec![Set(1, 1), Set(2, 2), Set(3, 3)]),
+        (2, vec![Remove(1)]),
+        (3, vec![Remove(2), Remove(3)]),
+    ];
+    let input = dict(&mut wiring, script);
+    let result = mapped(&mut wiring, input);
+    wiring.result(result);
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+    walk(&mut run, 2);
+    assert_eq!(counted(|| walk(&mut run, 1)), ((), NOTHING));
+    let result = run.root().result::<hgl_engine::Dict<i64, i64>>().unwrap();
+    assert_eq!(result.removed().count(), 2);
+    run.end().unwrap();
+}
+
 /// Keys that come and go in one of two dictionaries, and never have a member. The
 /// host gives their places to the next ones.
 #[test]

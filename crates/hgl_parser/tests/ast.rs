@@ -385,7 +385,7 @@ fn services_are_items_with_their_names() {
 }
 
 #[test]
-fn the_file_header_is_the_first_declaration() {
+fn an_application_header_takes_precedence_over_a_recovered_module() {
     // UNIT-1, UNIT-14: a misplaced module does not replace the header.
     let outcome = run(Entry::SourceFile, "application app\nmodule core\n");
     assert!(!outcome.findings.is_empty());
@@ -401,7 +401,8 @@ fn the_file_header_is_the_first_declaration() {
         "app"
     );
     assert!(root.module_decl().is_none());
-    assert!(file("fn f() {}\nmodule core\n").module_decl().is_none());
+    // UNIT-1 recovery also identifies a module whose header came too late.
+    assert!(file("fn f() {}\nmodule core\n").module_decl().is_some());
 }
 
 #[test]
