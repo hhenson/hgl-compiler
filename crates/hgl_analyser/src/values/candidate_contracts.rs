@@ -51,13 +51,18 @@ pub(crate) fn check_candidate_contracts(
                 continue;
             }
             let dispatch = declared.kind == DeclarationKind::Dispatch;
-            if dispatch
-                && let Some(problem) =
-                    dispatch::candidate(program, index, candidate, signature, operator, public)
-            {
-                diagnostics.emit(problem.with_related(declared.at, "the dispatch declaration"));
-                continue;
-            }
+            let parent = if dispatch {
+                match dispatch::candidate(program, index, candidate, signature, operator, public) {
+                    Ok(parent) => Some(parent),
+                    Err(problem) => {
+                        diagnostics
+                            .emit(problem.with_related(declared.at, "the dispatch declaration"));
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             if let Some((parameter, given, mode)) = missing_modifier(public, signature) {
                 // GEN-23: candidate parameter omits the operator's `const` or `var`.
                 diagnostics.emit(
@@ -92,14 +97,17 @@ pub(crate) fn check_candidate_contracts(
                 );
                 continue;
             }
-            let Some(mut parameters) = parameter_types(public, signature, role) else {
-                if dispatch {
-                    diagnostics.emit(dispatch::parameter_error(
-                        candidate.at,
-                        "inconsistent bindings for the dispatch parameters",
-                    ));
+            let mut parameters = match parameter_types(public, signature, role, parent.as_ref()) {
+                Ok(parameters) => parameters,
+                Err(at) => {
+                    if dispatch {
+                        diagnostics.emit(dispatch::parameter_error(
+                            at,
+                            "inconsistent bindings for the dispatch parameters",
+                        ));
+                    }
+                    continue;
                 }
-                continue;
             };
             // GEN-6: the candidate's own result can settle an otherwise
             // unbound result-only parameter.
@@ -123,7 +131,8 @@ pub(crate) fn check_candidate_contracts(
                 .map(|(parameter, argument)| (parameter.at, argument))
                 .collect();
             if dispatch
-                && let Some(problem) = dispatch::parameter_types(public, signature, &bindings)
+                && let Some(problem) =
+                    dispatch::parameter_types(public, signature, &bindings, &parameters)
             {
                 diagnostics.emit(problem.with_related(declared.at, "the dispatch declaration"));
                 continue;
@@ -175,7 +184,7 @@ fn shadowed(
 ) -> bool {
     candidate.test_owner.is_some()
         && module.declarations.iter().any(|other| {
-            other.kind.takes_candidates()
+            other.kind.takes_candidate(candidate.kind)
                 && other.test_owner == candidate.test_owner
                 && other.name == candidate.name
                 && diagnostics.as_slice().iter().any(|diagnostic| {

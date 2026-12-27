@@ -1276,9 +1276,11 @@ pub enum DeclarationKind {
 }
 
 impl DeclarationKind {
-    /// GEN-4a: declarations an `impl fn` can name.
-    pub fn takes_candidates(self) -> bool {
-        matches!(self, Self::Operator | Self::Dispatch)
+    /// GEN-4a.4 extends HGL implementations to dispatch. NATIVE-1
+    /// still gives a native candidate an operator as its target.
+    pub fn takes_candidate(self, candidate: Self) -> bool {
+        self == Self::Operator
+            || self == Self::Dispatch && matches!(candidate, Self::Implementation(..))
     }
 
     /// The kind of an interface (SVC-2), or `None` for what is none.
