@@ -10,7 +10,13 @@ use super::Written;
 use super::inference::mentions;
 use crate::body::terms::Predicate;
 use crate::body::{Slot, walk};
+use crate::constant::ConstantSubstitution;
 use crate::declared::same_type;
+use crate::layout_queries::LayoutChecks;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
@@ -526,10 +532,12 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// The defaults of a struct's fields.
+#[ext(FieldDefaults)]
 impl Program {
     /// TYPE-5: true where the arguments a struct is applied to can decide
     /// something of the default of `field`: its type, or its value.
-    pub(super) fn field_default_depends(&self, field: FieldRef) -> bool {
+    pub(crate) fn field_default_depends(&self, field: FieldRef) -> bool {
         let Some(Detail::Struct(read)) = self
             .modules
             .get(field.module)

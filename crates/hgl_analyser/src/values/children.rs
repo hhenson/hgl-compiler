@@ -30,6 +30,9 @@ use crate::body::{
     walk::{self, Edge},
 };
 use crate::hir;
+use crate::layout_queries::LayoutChecks;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};

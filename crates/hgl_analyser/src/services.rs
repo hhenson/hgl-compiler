@@ -18,6 +18,7 @@
 //! What a channel and a native adaptor have of their own is
 //! `channels`'s, and a `bind` is typed by `values::binds`.
 
+use crate::key_types::UnstableFloats;
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};

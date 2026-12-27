@@ -18,6 +18,9 @@ use crate::wakes::Found;
 /// The time after every cycle, core's `forever`: 2262-04-11T00:00:00Z.
 pub const FOREVER: Time = 9_223_286_400_000_000;
 
+/// CRUN-2, CRUN-3. The exclusive ceiling even without an explicit end.
+const LATEST_END: Time = FOREVER - 1;
+
 /// The number of an instance. A run never gives one twice, so what was meant
 /// for an instance that ended does not reach the one in its place. The members
 /// of a `map` have numbers of their own, which only their host knows.
@@ -84,10 +87,12 @@ pub enum Refusal {
 /// `earliest` the first time that a cycle may have (CRUN-3), and `end` the
 /// first that none may have (CRUN-2).
 fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next {
+    // Keep FOREVER as the real-time driver's "wait for an arrival" sentinel.
+    let limit = end.min(LATEST_END);
     // A wake that is late comes as soon as it can.
     let hint = hint
         .map(|hint| hint.max(earliest))
-        .filter(|hint| *hint < end);
+        .filter(|hint| *hint < limit);
     match driver {
         Driver::Simulation => hint.map_or(Next::End, Next::Cycle),
         Driver::RealTime { clock, arrival } => {
@@ -97,7 +102,7 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
             let now = clock.max(earliest);
             match hint {
                 Some(hint) if hint <= clock => Next::Cycle(hint),
-                _ if now >= end => Next::End,
+                _ if now >= limit => Next::End,
                 _ if arrival && now <= clock => Next::Cycle(now),
                 _ if arrival => Next::Wait(now),
                 _ => Next::Wait(hint.unwrap_or(end)),
@@ -105,7 +110,7 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
         }
         Driver::Step { to } => match hint {
             _ if to < earliest => Next::Refused(Refusal::Past),
-            _ if to >= end => Next::Refused(Refusal::End),
+            _ if to >= limit => Next::Refused(Refusal::End),
             Some(hint) if hint < to => Next::Refused(Refusal::WakeBefore(hint)),
             _ => Next::Cycle(to),
         },
@@ -164,8 +169,8 @@ impl Sched {
         }
     }
 
-    /// How many hints it holds. A node has at most one that counts. One that
-    /// is out of date is still held here until its time comes.
+    /// How many hints it holds. A live timer holds at most one. A stopped
+    /// instance's hints may remain until they reach the front.
     pub fn hints(&self) -> usize {
         self.hints.len()
     }
@@ -224,6 +229,14 @@ impl Sched {
         choose(driver, hint, self.earliest, self.end)
     }
 
+    /// CRUN-2, CRUN-3. The same exclusive ceiling applies to a direct walk.
+    pub(crate) fn check_end(&self, now: Time) {
+        assert!(
+            now < self.end.min(LATEST_END),
+            "a cycle lies at the end of the run or after"
+        );
+    }
+
     /// Begins the cycle at `now`: makes each node due whose wake has come. The
     /// caller then walks the instances. Panics if a cycle may not be then.
     ///
@@ -232,10 +245,7 @@ impl Sched {
     #[inline]
     pub fn begin(&mut self, held: &mut impl Instances, now: Time) -> Result<(), Failure> {
         assert!(self.earliest <= now, "a cycle lies before the last one");
-        assert!(
-            now < self.end,
-            "a cycle lies at the end of the run or after"
-        );
+        self.check_end(now);
         self.earliest = now + 1;
         self.began = Some(now);
         self.given.begins(Phase::Run)?;

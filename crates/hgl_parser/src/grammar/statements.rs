@@ -124,7 +124,7 @@ impl Parser<'_> {
                 self.start(ReturnStmt);
                 self.bump();
                 if !(self.nl()
-                    || matches!(self.current(), RBrace | Eof | Semicolon)
+                    || matches!(self.current(), RBrace | Eof | Semicolon | KwLet | KwVar)
                     || switch_arm && self.label_after_return())
                 {
                     self.expression();

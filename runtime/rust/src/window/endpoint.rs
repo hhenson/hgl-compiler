@@ -1,23 +1,83 @@
-//! A tick-count window in the graph. The ordinary output stamp wakes
-//! readers on each arrival, even before they can read the whole list.
+//! Window endpoints in a graph. The stamp wakes readers on every tick,
+//! even below the minimum. Only followers see arrivals and departures.
 
 use super::{Value, Window};
 use crate::stored::registered;
-use crate::{In, Out};
+use crate::{Fault, In, Out, Place, Time};
 
-/// TYPE-11. The resolved bounds are part of the wire's type. A box keeps
-/// the graph frame small regardless of the size of the ring.
-pub struct CountWindow<T: Value, const MAX: usize, const MIN: usize = MAX>(Box<Window<T>>);
+// TYPE-11. Keep the two kinds and their resolved bounds in the wire's
+// type. Counts are usize and durations are signed microseconds.
+macro_rules! endpoint {
+    ($(#[$doc:meta])* $name:ident, $size:ty, $make:ident) => {
+        $(#[$doc])*
+        pub struct $name<T: Value, const MAX: $size, const MIN: $size = MAX>(Box<Window<T>>);
 
-registered! {
-    [T: Value + Send + Sync, const MAX: usize, const MIN: usize]
-    CountWindow<T, MAX, MIN> { Self(window) }
+        registered! {
+            [T: Value + Send + Sync, const MAX: $size, const MIN: $size]
+            $name<T, MAX, MIN> { Self(window) }
+        }
+
+        impl<T: Value, const MAX: $size, const MIN: $size> Default for $name<T, MAX, MIN> {
+            fn default() -> Self {
+                Self(Box::new(Window::$make(MAX, MIN)))
+            }
+        }
+
+        impl<'c, T: Value, const MAX: $size, const MIN: $size> In<'c, $name<T, MAX, MIN>> {
+            fn ready(self) -> Option<&'c Window<T>> {
+                self.value().map(|w| w.0.as_ref()).filter(|w| w.all_valid())
+            }
+
+            /// TIME-9, END-9. Do the held arrivals meet the minimum?
+            pub fn all_valid(self) -> bool {
+                self.ready().is_some()
+            }
+
+            /// TYPE-11, END-9. Borrow the values oldest first, only when all valid.
+            pub fn values(self) -> Option<impl Iterator<Item = &'c T>> {
+                self.ready().map(Window::values)
+            }
+
+            /// END-9, ERR-14. The checked form of the held list.
+            pub fn read(self, at: Place) -> Result<impl Iterator<Item = &'c T>, Fault> {
+                self.values().ok_or_else(|| unset(at))
+            }
+
+            /// END-3, END-9. A sample includes this cycle's arrival in
+            /// the list but has no delta, even on the first arrival.
+            pub fn delta_value(self, at: Place) -> Result<&'c T, Fault> {
+                self.following()
+                    .and_then(|w| w.arrived(self.now()))
+                    .ok_or_else(|| unset(at))
+            }
+
+            /// END-9, ERR-14. Only a follower sees the value displaced
+            /// or aged out this cycle, even on a simultaneous arrival.
+            pub fn removed_value(self, at: Place) -> Result<&'c T, Fault> {
+                self.following()
+                    .and_then(|w| w.left(self.now()).next())
+                    .ok_or_else(|| unset(at))
+            }
+
+            fn following(self) -> Option<&'c Window<T>> {
+                self.value().filter(|_| !self.first_seen()).map(|w| w.0.as_ref())
+            }
+        }
+    };
 }
 
-impl<T: Value, const MAX: usize, const MIN: usize> Default for CountWindow<T, MAX, MIN> {
-    fn default() -> Self {
-        Self(Box::new(Window::by_count(MAX, MIN)))
-    }
+fn unset(at: Place) -> Fault {
+    Fault::new("value.unset_read", at)
+}
+
+endpoint! {
+    /// TYPE-11. A window bounded by number of arrivals.
+    CountWindow, usize, by_count
+}
+endpoint! {
+    /// TYPE-11. A window bounded by age in microseconds, made by
+    /// [`Wiring::time_window`](crate::Wiring::time_window).
+    TimeWindow, Time, by_time
 }
 
 impl<T: Value, const MAX: usize, const MIN: usize> Out<'_, CountWindow<T, MAX, MIN>> {
@@ -36,18 +96,20 @@ impl<T: Value, const MAX: usize, const MIN: usize> Out<'_, CountWindow<T, MAX, M
     }
 }
 
-impl<'c, T: Value, const MAX: usize, const MIN: usize> In<'c, CountWindow<T, MAX, MIN>> {
-    fn ready(self) -> Option<&'c Window<T>> {
-        self.value().map(|w| w.0.as_ref()).filter(|w| w.all_valid())
+impl<T: Value, const MAX: Time, const MIN: Time> Out<'_, TimeWindow<T, MAX, MIN>> {
+    /// END-5, END-9. A single publication for an arrival, an exit or both.
+    pub(super) fn advance(&mut self, arrival: Option<T>) -> Option<Time> {
+        let now = self.now();
+        let window = self.inside().0.as_mut();
+        window.advance(now, arrival);
+        let next = window.next_exit();
+        self.publish();
+        next
     }
 
-    /// TIME-9, END-9. Has the window reached its minimum count?
-    pub fn all_valid(self) -> bool {
-        self.ready().is_some()
-    }
-
-    /// TYPE-11, END-9. Borrow the values oldest first, only when all valid.
-    pub fn values(self) -> Option<impl Iterator<Item = &'c T>> {
-        self.ready().map(Window::values)
+    /// END-4. Forget the history, including any departure due now.
+    pub(super) fn clear_window(&mut self) {
+        self.invalidate();
+        *self.inside().0 = Window::by_time(MAX, MIN);
     }
 }

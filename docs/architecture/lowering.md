@@ -165,6 +165,7 @@ one can change what it read (`AsValue`). It is not stored. A target that
 copies a place for a reason of its own, as C++ does an element of a
 `list<bool>`, tells it so. A call that cannot be bound is data too:
 `stop` says why, and the target reports it.
+`exits` says that an argument so dropped returns (CTRL-10).
 
 Constructions, formatted text, places, child paths, endpoint bindings,
 designations, partial writes and loops still have typed forms, as have
@@ -180,6 +181,29 @@ only under explicit validity (TIME-10). Each check keeps the typed line
 and its inputs. With none it runs at start. Only infallible conversions
 belong to `Input::reads`. The failure watches for #2157, startup filter,
 loss records, designation and fixed-list observers stay in hgraph.
+
+## Value functions
+
+`Lowered::functions` holds one `code::Function` per value function with a
+body, HGL value candidate (GEN-4) and instance (GEN-2). It has the same
+value code as a hook. A `return` is `Give`, with its value or none (FN-7).
+Its parameters are ordinary values, so no read of one is checked.
+
+Each `expect` line is a `code::Check`: its condition, code and text as
+written (FN-20). The conditions number their locals apart from the body's.
+`raises` says whether a false one fails the call or is the function's own
+`err` (ERR-5). `propagates` says which contextual reads in the checks and
+the body end the function with its error. The C++ writer takes it for both
+and does not walk the typed body for it.
+
+`Instances::concrete` gives the bodies to lower of a declaration, its own
+or its instances', to functions and nodes alike.
+
+What has not moved is `Typed`: `var`, assignments, loops, `switch`, bare
+blocks and dropped values, as in a hook. `hgl dump-lowered` counts these
+statements and values after `=== functions`. The body of a function
+written in place stays typed in its call. The C++ writer prints both with
+the block writer of the hooks (#3782).
 
 ## Admission of a run's services
 

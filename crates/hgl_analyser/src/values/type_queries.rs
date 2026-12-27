@@ -7,7 +7,11 @@
 
 use crate::body::Site;
 use crate::body::terms::Operand;
+use crate::substitution::Specialization;
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -1202,10 +1206,15 @@ fn evaluate_deferred_declared(
     }
 }
 
+/// The type of a `type(e)` for an instance.
+#[ext(InstanceQueries)]
 impl Program {
     /// The declaration of a deferred value, when it has one. A test
     /// or an instantiate item is read only under its own owner.
-    fn declared_query(&self, at: Location) -> Option<(&crate::Module, usize, SourceUse)> {
+    pub(crate) fn declared_query(
+        &self,
+        at: Location,
+    ) -> Option<(&crate::Module, usize, SourceUse)> {
         let source = self.retained_operand(at).and_then(|site| {
             let index = self
                 .module_of(site.owner)?
@@ -1386,7 +1395,7 @@ impl<'a> Typer<'a> {
                 let read = declared.map(|id| self.flow.local_read_type(id));
                 // ERR-12: a guard at the query may postdate the local whose
                 // initializer reads this binding. Replay reads it unrefined.
-                if in_initializer && read.is_some_and(|(_, present)| present) {
+                if in_initializer && read.as_ref().is_some_and(|(_, present)| *present) {
                     return deferred();
                 }
                 // A generic parameter is recorded as used, and has no local.
@@ -1450,8 +1459,8 @@ impl<'a> Typer<'a> {
             .map(query_binding)
             .chain(
                 locals
-                    .iter()
-                    .map(|&(at, ty)| (at, Argument::Type(ty.clone()))),
+                    .into_iter()
+                    .map(|(at, ty)| (at, Argument::Type(ty.into_owned()))),
             )
             .chain(replays.into_iter().map(replayed))
             .collect()
@@ -1625,7 +1634,7 @@ impl<'a> Typer<'a> {
 #[test]
 fn compound_places_visit_one_outer_query() {
     use crate::body::{OwnerId, Slot};
-    let tree = crate::body::tests::store(concat!(
+    let tree = crate::tests::store(concat!(
         "module m\nconst fn f() {\n",
         "    var cells = [1, 2]\n",
         "    cells[{ cells[{ let t = type(type(1))\n",
@@ -1659,7 +1668,7 @@ fn member_queries_keep_their_declaration_level() {
         let source = format!(
             "module m\nconst fn f<const T: Type>() -> i64 => 1\nconst x: i64 = 1\n{declaration}\n"
         );
-        let program = crate::body::tests::analyse_callback(&source);
+        let program = crate::tests::analyse_callback(&source);
         let start = source.find("type(x)").unwrap() as u32;
         let at = Location::new(
             program.modules[0].files[0].file,
@@ -1735,7 +1744,7 @@ const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>{unused}) -> bool
 #[test]
 fn an_alias_chain_walks_its_owner_once_per_read() {
     let walks = |length: usize| {
-        let (diagnostics, walks) = crate::body::tests::analyse_with_core(
+        let (diagnostics, walks) = crate::tests::analyse_with_core(
             &alias_chain(length),
             || INITIALIZER_WALKS.set(0),
             || INITIALIZER_WALKS.get(),
@@ -1776,7 +1785,7 @@ const fn probe<T>(v: T) -> bool requires T in {{i64, str}} {{
 #[test]
 fn a_failed_replay_is_not_repeated() {
     let replays = |length: usize| {
-        crate::body::tests::analyse_with_core(
+        crate::tests::analyse_with_core(
             &nullable_chain(length),
             || REPLAYS.set(0),
             || REPLAYS.get(),
@@ -1796,7 +1805,7 @@ fn a_failed_replay_is_not_repeated() {
 #[test]
 fn a_projection_searches_its_roots_once_per_term() {
     let probes = |length: usize| {
-        let (diagnostics, probes) = crate::body::tests::analyse_with_core(
+        let (diagnostics, probes) = crate::tests::analyse_with_core(
             &alias_chain(length),
             || super::tables::PROJECTION_PROBES.set(0),
             || super::tables::PROJECTION_PROBES.get(),
@@ -1817,7 +1826,7 @@ fn a_projection_searches_its_roots_once_per_term() {
 #[test]
 fn a_capture_indexes_the_parameters_once() {
     let probes = |length: usize| {
-        let (diagnostics, probes) = crate::body::tests::analyse_with_core(
+        let (diagnostics, probes) = crate::tests::analyse_with_core(
             &alias_chain_with(length, length),
             || PARAMETER_PROBES.set(0),
             || PARAMETER_PROBES.get(),
@@ -1839,7 +1848,7 @@ fn a_capture_indexes_the_parameters_once() {
 #[test]
 fn parameters_are_typed_without_the_replay_markers() {
     let scans = |length: usize| {
-        let (diagnostics, scans) = crate::body::tests::analyse_with_core(
+        let (diagnostics, scans) = crate::tests::analyse_with_core(
             &alias_chain_with(length, length),
             || crate::declared::MENTION_SCANS.set(0),
             || crate::declared::MENTION_SCANS.get(),
@@ -1862,7 +1871,7 @@ fn parameters_are_typed_without_the_replay_markers() {
 #[test]
 fn parameters_are_typed_without_the_captured_locals() {
     let scans = |length: usize| {
-        let (diagnostics, scans) = crate::body::tests::analyse_with_core(
+        let (diagnostics, scans) = crate::tests::analyse_with_core(
             &alias_chain_capturing(1, length, length),
             || crate::declared::MENTION_SCANS.set(0),
             || crate::declared::MENTION_SCANS.get(),

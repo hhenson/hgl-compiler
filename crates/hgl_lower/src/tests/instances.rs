@@ -1,5 +1,6 @@
 //! The identity of an instance requested by a call with captured arguments.
 
+use hgl_analyser::LayoutChecks;
 use std::ptr;
 
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
@@ -875,7 +876,9 @@ test calls {
 
 /// FN-17: [`crate::lower`] applies the limits it is given. A call that
 /// passes a function makes an instance under generous limits and none
-/// under tight ones, which decline it.
+/// under tight ones, which decline it. The declined call drops its
+/// arguments, and still says that one returns (CTRL-10): the target
+/// reports the limit, and the check of the function's flow holds.
 #[test]
 fn lower_applies_the_limits_it_is_given() {
     let program = crate::tests::program(&[(
@@ -884,11 +887,19 @@ fn lower_applies_the_limits_it_is_given() {
 const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
 const fn outer(f: const fn(i64) -> i64, value: i64) -> i64 => apply(f, value)
 const fn identity(value: i64) -> i64 => value
-const fn first() -> i64 => outer(identity, 1)
+const fn first(a: bool, b: bool) -> i64 => if a { outer(identity, if b { return 1 } else { 2 }) } else { 3 }
 "#,
     )]);
     let module = program.module_index("m").expect("fixture module");
     let outer = declaration(&program.modules[module], "outer");
+    let first = declaration(&program.modules[module], "first");
+    // What `first` keeps of its call of `outer`.
+    let printed = |lowered: &crate::Lowered| {
+        assert!(lowered.functions.get((module, first), None).is_some());
+        let text = crate::print::functions(lowered, Some(module));
+        let start = text.find("`first`").expect("the function's heading");
+        text[start..].to_owned()
+    };
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let generous = CallableLimits {
         size: 1000,
@@ -898,8 +909,14 @@ const fn first() -> i64 => outer(identity, 1)
     let lowered = crate::lower(&program, generous, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(lowered.instances.declared(module, outer).len(), 1);
+    let text = printed(&lowered);
+    assert!(text.contains(" instance `"), "{text}");
+    assert!(!text.contains(" exits"), "{text}");
     let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, PASSES, &mut diagnostics);
     assert!(lowered.instances.declared(module, outer).is_empty());
+    let text = printed(&lowered);
+    assert!(text.contains(" missing "), "{text}");
+    assert!(text.contains(" exits"), "{text}");
 }
 
 /// GEN-2 (#1500): each instance of a declaration has a suffix of its own.

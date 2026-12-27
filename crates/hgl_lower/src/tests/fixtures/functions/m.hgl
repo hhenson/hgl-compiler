@@ -1,0 +1,80 @@
+module m
+
+errors { "order.price" }
+
+struct Order {
+    price: f64
+    size: i64
+    note: str
+}
+
+# FN-1, FN-7. One value, and two paths that give one.
+const fn twice(x: i64) -> i64 => x + x
+const fn larger(a: i64, b: i64) -> i64 {
+    if a > b { return a }
+    return b
+}
+
+# EXPR-3, FN-13. A part of a parameter is referred to, a computed value owned.
+const fn noted(order: Order) -> str {
+    let note = order.note
+    let label = note + "!"
+    return label
+}
+
+# CTRL-10. An else-if, a choice of values, and a branch that returns.
+const fn graded(x: i64) -> str {
+    let sign = if x < 0 { "minus" } else { "plus" }
+    let kept = if x == 0 { return "none" } else { x }
+    if kept > 100 {
+        return "large"
+    } else if kept > 10 {
+        return sign
+    } else {
+        let short = sign + "."
+        return short
+    }
+}
+
+# FN-7. No result.
+const fn nothing(x: i64) {
+    if x > 0 { return }
+}
+
+# FN-20, ERR-5. A false check fails the call, or is the function's own err.
+const fn priced(order: Order) -> f64
+    expect order.price > 0.0 raises "order.price"
+    expect { let least = 1
+        order.size >= least } raises "order.price"
+=> order.price * 2.0
+const fn tried(order: Order) -> result<f64, error>
+    expect order.price > 0.0 raises "order.price"
+{
+    return ok(order.price)
+}
+
+# ERR-5, ERR-15. The error of what it reads ends the function.
+const fn doubled(order: Order) -> result<f64, error> {
+    let price: f64 = tried(order)
+    return ok(price * 2.0)
+}
+
+# GEN-2, GEN-4. Each instance and a candidate have code of their own.
+const fn first_of<T>(left: T, right: T) -> T {
+    let kept = left
+    return kept
+}
+const fn uses() -> i64 => first_of(1, 2) + twice(first_of(3, 4))
+const fn named() -> str => first_of("a", "b")
+impl const fn add_(lhs: Order, rhs: Order) -> Order => lhs
+
+# CTRL-12, FN-15, EXPR-3. Places and loops still have their typed form.
+const fn summed(items: list<i64>) -> i64 {
+    var total = 0
+    for item in items { total += item }
+    return total
+}
+const fn raised(var x: i64) -> i64 {
+    x = x + 1
+    return x
+}

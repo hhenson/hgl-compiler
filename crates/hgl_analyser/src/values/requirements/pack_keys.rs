@@ -11,6 +11,8 @@ use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
 use crate::types::{ConstantValue, Pack, Signature, Type};
 use crate::values::dependent_packs::reads_names;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::keyed_by_name;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
