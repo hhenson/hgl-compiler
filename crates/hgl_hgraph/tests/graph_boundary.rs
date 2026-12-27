@@ -44,10 +44,10 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("endpoints.rs", 38, 16),
 ];
 
-// N5 at f9069c4ce8 (#3781). The two declarations in tests.rs distinguish
-// hoisted storage from its initializer (UNIT-12). statements.rs still
-// refuses assertions outside a test.
-const STATEMENT_FORMS: &[(&str, usize, usize)] = &[("tests.rs", 2, 2), ("statements.rs", 25, 23)];
+// N5 at f9069c4ce8 (#3781). Stmt paths in statements.rs fell from 25
+// to 23. Track just assertions so value code can move independently.
+// Only the two refusals outside a test remain.
+const ASSERTIONS: &[(&str, usize, usize)] = &[("tests.rs", 0, 0), ("statements.rs", 4, 2)];
 
 // At 063d53667 hooks already had no expression paths. Count the
 // remaining escapes to a typed value in both hook writers too (#3556).
@@ -70,6 +70,7 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
 enum Access {
     Path(&'static [&'static str]),
     TypedValue,
+    Assertion,
 }
 
 fn reads(stream: TokenStream, access: Access) -> usize {
@@ -83,8 +84,13 @@ fn reads(stream: TokenStream, access: Access) -> usize {
         .sum();
     nested
         + tokens
-            .windows(3)
+            .windows(if matches!(access, Access::Assertion) { 4 } else { 3 })
             .filter(|path| match access {
+                Access::Assertion => matches!(path,
+                    [TokenTree::Ident(name), TokenTree::Punct(first), TokenTree::Punct(second), TokenTree::Ident(kind)]
+                        if name == "Stmt" && first.as_char() == ':' && first.spacing() == Spacing::Joint
+                            && second.as_char() == ':' && (kind == "Assert" || kind == "AssertRaises")
+                ),
                 Access::TypedValue => matches!(path,
                     [TokenTree::Punct(dot), TokenTree::Ident(method), TokenTree::Group(args)]
                         if dot.as_char() == '.' && method == "typed" && args.stream().is_empty()
@@ -104,7 +110,7 @@ fn graph_form_reads_match_the_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit");
     for (forms, access) in [
         (TYPED_VALUES, Access::TypedValue),
-        (STATEMENT_FORMS, Access::Path(&["Stmt"])),
+        (ASSERTIONS, Access::Assertion),
         (GRAPH_FORMS, Access::Path(&["ExprKind", "Callee"])),
         (
             TYPE_FORMS,
@@ -131,6 +137,8 @@ fn paths_in_groups_count_but_prose_and_single_colons_do_not() {
             let message = "ExprKind::Local";
         }
     "#;
+    let actions = "(Stmt::Assert, Stmt::AssertRaises, Stmt::Expr, TestStatement::Assert)";
+    assert_eq!(reads(actions.parse().unwrap(), Access::Assertion), 2);
     let uses = "value.typed(); handler.typed(body); f(value.typed());";
     assert_eq!(reads(uses.parse().unwrap(), Access::TypedValue), 2);
     assert_eq!(
