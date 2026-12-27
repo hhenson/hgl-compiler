@@ -356,7 +356,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `# expect-error(type, "for.sequence")` | The next line must be refused with this code, and the module still tests | none | [TST-12][tst] |
 | `@suppress_warning("name.hides_declaration")` | No such warning for this function | none | [ERR-10][err] |
 | `test {` | With no name: functions, types and tests that no program has | none | [TST-2][tst] |
-| `integration_test live {`, `@timeout(5s)` | A test in real time, run when asked for, and its limit | none | [TST-17][tst] |
+| `integration_test live {`, `@timeout(5s)` | A real-time test run on request, with a five-second limit. An interrupt of `hgl test --target hgraph` while test executables run stops them all and exits 130 | none | [TST-17][tst] |
 
 ## Also not yet
 
