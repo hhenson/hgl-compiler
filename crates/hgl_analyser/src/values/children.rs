@@ -238,6 +238,57 @@ impl<'a> Typer<'a> {
         self.projection_steps(value, false)
     }
 
+    /// GEN-7 D1: a singleton requirement supplies the shape for
+    /// declaration-time checks while the HIR still awaits specialization.
+    fn declaration_child_type(&self, value: &Expr) -> Type {
+        let ty = match &value.kind {
+            ExprKind::DeferredMember { base, name, .. } if dependent_projection(value) => {
+                let ty = self.declaration_child_type(base);
+                self.field_at(&ty, name)
+                    .and_then(|member| self.stepped_type(&ty, &Step::Field(member)))
+                    .unwrap_or(Type::Unknown)
+            }
+            ExprKind::Index { base, index } if dependent_projection(base) => {
+                let ty = self.declaration_child_type(base);
+                match &ty {
+                    Type::List { element, .. } | Type::Dict { value: element, .. } => {
+                        element.as_ref().clone()
+                    }
+                    _ => self
+                        .step(&ty, index)
+                        .and_then(|step| self.stepped_type(&ty, &step))
+                        .unwrap_or(Type::Unknown),
+                }
+            }
+            _ => value.ty.clone(),
+        };
+        self.singleton_type_bound(&ty).unwrap_or(ty)
+    }
+
+    /// TIME-9: a dependent dot needs a struct in at least one permitted
+    /// shape. A finite bound containing only atomic values rules it out.
+    fn may_have_dependent_field(&self, ty: &Type) -> bool {
+        let Type::Parameter { at, .. } = ty else {
+            return true;
+        };
+        let own = self.env.generic_locations();
+        self.env
+            .declaration
+            .written_condition(self.env.program)
+            .and_then(|condition| self.type_bound(&condition, *at, &own))
+            .is_none_or(|types| {
+                types.iter().any(|ty| {
+                    matches!(
+                        ty,
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        }
+                    )
+                })
+            })
+    }
+
     /// A dependent field can provisionally start at a generic input.
     fn projection_steps(&self, value: &Expr, dependent: bool) -> Option<(ChildOrigin, Location)> {
         match &value.kind {
@@ -286,7 +337,7 @@ impl<'a> Typer<'a> {
             }
             // GEN-7, GEN-8c: the instance gives the field's position,
             // from the base type or from a generic field name.
-            ExprKind::DeferredMember { base, .. }
+            ExprKind::DeferredMember { base, name, .. }
                 if (matches!(
                     base.ty,
                     Type::Named {
@@ -298,16 +349,41 @@ impl<'a> Typer<'a> {
             {
                 let (mut origin, at) =
                     self.projection_steps(base, dependent_child_type(&base.ty))?;
-                let parent = origin.steps.take();
-                if parent.is_some() || !dependent_projection(value) {
-                    origin.parent = parent;
+                if !self.may_have_dependent_field(&base.ty) {
+                    return None;
                 }
+                let dependent = dependent_projection(value);
+                if origin.steps.is_some() || !dependent {
+                    origin.parent.clone_from(&origin.steps);
+                }
+                let field = dependent
+                    .then(|| self.field_at(&self.declaration_child_type(base), name))
+                    .flatten();
+                origin.steps = origin.steps.zip(field).map(|(mut steps, member)| {
+                    steps.push(Step::Field(member));
+                    steps
+                });
                 origin.may_be_absent = false;
                 Some((origin, at))
             }
             // GEN-7: the instance checks the index and whether its base
             // has temporal children. Preserve the known prefix.
-            ExprKind::Index { base, .. } if dependent_projection(base) => self.steps_of(base),
+            ExprKind::Index { base, index } if dependent_projection(base) => {
+                let (mut origin, at) = self.steps_of(base)?;
+                let ty = self.declaration_child_type(base);
+                if ty != Type::Unknown && !collection(&ty) {
+                    return None;
+                }
+                if origin.steps.is_some() {
+                    origin.parent.clone_from(&origin.steps);
+                }
+                let step = collection(&ty).then(|| self.step(&ty, index)).flatten();
+                origin.steps = origin.steps.zip(step).map(|(mut steps, step)| {
+                    steps.push(step);
+                    steps
+                });
+                Some((origin, at))
+            }
             // A window or atomic child is no collection (TIME-9, TYPE-9):
             // its value is read as its ordinary payload, and a position
             // of that payload is no temporal child.
@@ -716,7 +792,7 @@ impl<'a> Typer<'a> {
             }
             // The member's name is the last token (LEX-9).
             Some(CoreName::GetAttr) => {
-                dependent_child_type(ty)
+                (dependent_child_type(ty) && self.may_have_dependent_field(ty))
                     || walk::tokens(parent.body(), parent.used)
                         .last()
                         .is_some_and(|name| {
@@ -724,7 +800,9 @@ impl<'a> Typer<'a> {
                         })
             }
             _ => self.member_call(parent).is_some_and(|(_, name)| {
-                (dependent_child_type(ty) && matches!(name, MemberName::Field(_)))
+                (dependent_child_type(ty)
+                    && matches!(name, MemberName::Field(_))
+                    && self.may_have_dependent_field(ty))
                     || self.struct_member(ty, &name)
             }),
         }
@@ -848,11 +926,6 @@ impl<'a> Typer<'a> {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
-        // GEN-7: the instance checks admission once the projection
-        // has a concrete path, including whether it has a child at all.
-        if dependent_projection(&value) {
-            return value;
-        }
         // ERR-14: the alias selects the same entry and child as its
         // initializer. Judge the full projection once, at its use.
         if let ExprKind::BoundChild(local) = value.kind
@@ -882,6 +955,9 @@ impl<'a> Typer<'a> {
         if self.names_child(&value) {
             return value;
         }
+        if dependent_projection(&value) && self.following_read(node).is_some() {
+            return value;
+        }
         // FN-16: "A `ref` parameter and its children, `xs[i]` and
         // `quote.bid`, are endpoints, not values ... A read of the value
         // ... of one rejects". EXPR-7: "A structural projection of a
@@ -894,6 +970,15 @@ impl<'a> Typer<'a> {
         {
             let written = node.text().to_string();
             self.ref_read(input, Some(&written), RefRead::Value, value.at);
+            return value;
+        }
+        // GEN-7 D1: a known field path is checked here. The instance
+        // still supplies the actual HIR projection and checks open paths.
+        if dependent_projection(&value) {
+            if let Some(Child::Named(path)) = self.child_of(&value) {
+                let whole = read_whole_all_valid(&self.declaration_child_type(&value));
+                self.admit_child(path, node, value.at, whole);
+            }
             return value;
         }
         // TYPE-11: a window's value, "read in a hook ... is a `list<V>` of
@@ -1243,6 +1328,7 @@ impl<'a> Typer<'a> {
         let Type::Named {
             module,
             declaration,
+            kind: NamedKind::Struct,
             ..
         } = ty
         else {

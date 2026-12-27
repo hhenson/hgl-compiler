@@ -16,10 +16,17 @@ fn first_bid<...Ts>(items: ...Ts) -> i64 {
     }
 }
 
+# GEN-7, TIME-1, TIME-9. A constraint lets the hook name a field endpoint.
+fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
+    when valid(q.bid) && valid([]) { return q.bid }
+}
+
 fn bid_of(q: Quote) -> i64 => first_bid(q)
+fn constrained_bid_of(q: Quote) -> i64 => constrained_bid<Quote>(q)
 
 test guarded_bid {
     assert eval bid_of(q: [Quote(bid: 7)]) == [7]
+    assert eval constrained_bid_of(q: [Quote(bid: 7)]) == [7]
 }
 
 fn told(price: i64) {

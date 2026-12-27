@@ -1978,7 +1978,7 @@ fn pick_apart(a: i64, b: i64) -> i64 => pick<0>(a, b) #! phase/payload.unguarded
 }
 
 /// GEN-7, EXPR-7, TIME-1, TIME-9, FN-16: a dependent dot path can name
-/// an endpoint. Each instance checks admission for the concrete field.
+/// an endpoint. A concrete constraint permits checking admission at declaration.
 #[test]
 fn dependent_dot_members_name_child_endpoints() {
     common::marked(&[(
@@ -2002,12 +2002,20 @@ fn designated<T>(ref quote: T) -> ref i64 requires T in {Quote} {
     when { return quote.bid }
 }
 fn sibling<T>(quote: T) -> i64 requires T == Quote {
-    when valid(quote.bid) && valid([]) { return quote.ask }
+    when valid(quote.bid) && valid([]) { return quote.ask } #! phase/payload.unguarded TIME-1
+}
+fn unguarded<T>(quote: T) -> i64 requires T == Quote {
+    when valid([]) { return quote.bid } #! phase/payload.unguarded TIME-1
+}
+fn ref_payload<T>(ref quote: T) -> i64 requires T == Quote {
+    when { return quote.bid } #! phase/ref.read FN-16
+}
+fn atomic_property<T>(data: T) -> bool requires T in {bytes} {
+    when { return valid(data.is_contiguous) } #! phase/endpoint.argument TIME-9
 }
 
 fn observe(book: Book) -> i64 => observed<Book>(book)
 fn designate(quote: Quote) -> i64 => designated<Quote>(quote)
-fn invalid(quote: Quote) -> i64 => sibling<Quote>(quote) #! phase/payload.unguarded TIME-1
 "#,
     )]);
 }
