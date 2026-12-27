@@ -17,6 +17,9 @@
 //! tuple or `delta_value` of it, is judged by reading the body again
 //! ([`Need::Signal`](crate::obligations::Need::Signal)).
 
+use crate::substitution::Specialization;
+use crate::values::tables::BranchTables;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::Slot;
@@ -685,7 +688,7 @@ fn miscounted(
 /// argument before the instance check (#3193).
 #[test]
 fn a_signal_in_a_named_pack_requires_a_temporal_function_type() {
-    let program = crate::body::tests::analyse_callback(
+    let program = crate::tests::analyse_callback(
         "module m\n\
          fn value<...Ts>(f: const fn(...{Ts}) -> bool) -> bool => true\n\
          fn temporal<...Ts>(f: fn(...{Ts}) -> bool) -> bool => true\n\

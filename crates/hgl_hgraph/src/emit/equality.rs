@@ -28,6 +28,7 @@
 //! Where no part at any depth has one, C++'s `==` is OPS-2's, and the
 //! comparison is written as before.
 
+use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Answer, Callee, ExprKind};
 use hgl_analyser::{
     DeclarationKind, Detail, PartEquality, Program, Role, TestCandidateScope, Type,

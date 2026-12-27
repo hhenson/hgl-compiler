@@ -665,7 +665,8 @@ channel spread_first<...Ts{1}>(send: Twice<atomic<Pair>, ...Ts>?)
 fn symbolic_pack_keys_need_a_selectable_member() {
     channels(
         r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
-struct Padded<Head, const k: i64, ...Us, Tail> { value: Us[k] }
+struct Padded<Head, const k: i64, ...Us, Tail> { value: Us[k]
+ padding: delta<tuple<Head, Tail>> }
 struct TimedPick<const k: i64, ...Us> { value: delta<Us[k]> }
 channel member_param<const k: i64, ...Ts>(send: tuple<Ts[k], ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
 channel win_param<const k: i64, ...Ts>(send: Ts[k]) -> tuple<...tuple<Ts, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41

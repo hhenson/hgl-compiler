@@ -5,6 +5,8 @@
 
 use super::Written;
 use crate::body::terms::Aggregate;
+use crate::declared::MemberTypes;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
@@ -16,6 +18,8 @@ use crate::program::Program;
 use crate::types::{ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
+/// What a delta literal may write.
+#[ext(DeltaProperties)]
 impl Program {
     /// The properties of the delta of `of`, each with its type, in
     /// the order TYPE-16 has them. `None` for a type whose delta is no

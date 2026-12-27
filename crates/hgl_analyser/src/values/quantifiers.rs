@@ -5,6 +5,9 @@
 //! both sides are known equal, so a failed earlier pack entry cannot leak
 //! its tentative inference into the entry that follows.
 
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::requirements::RequirementSource;
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -1412,7 +1415,7 @@ fn only_one_complete_joint_witness_is_tested() {
             })
             .collect::<Vec<_>>()
             .join(" && ");
-        let program = crate::body::tests::analyse_callback(&format!(
+        let program = crate::tests::analyse_callback(&format!(
             "module m
              struct Row {{ name: str }}
              const fn pick<A, B, C, D, ...Ts>(xs: ...Ts) -> i64
@@ -1501,10 +1504,10 @@ fn read_at_two_paths(
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let old = TEST_WITNESS_LIMIT.replace(2);
     let (program, calls) = if observe {
-        crate::body::tests::analyse_files_with_selections(&sources, &files, &mut diagnostics)
+        crate::tests::analyse_files_with_selections(&sources, &files, &mut diagnostics)
     } else {
         (
-            crate::body::tests::analyse_files(&sources, &files, &mut diagnostics),
+            crate::tests::analyse_files(&sources, &files, &mut diagnostics),
             Vec::new(),
         )
     };
@@ -1804,7 +1807,7 @@ fn eval_exhaustion_cannot_select_defaults() {
 fn last_slot_filters_spend_the_witness_allowance() {
     use crate::Scalar;
 
-    let program = crate::body::tests::analyse_callback(
+    let program = crate::tests::analyse_callback(
         "module m
         const fn pick<A, ...Ts>(xs: ...Ts) -> i64
             requires any X in types(Ts) { X == A }

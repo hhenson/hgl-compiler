@@ -33,6 +33,7 @@
 //! ```
 
 use hgl_analyser::hir::{Argument, ExprKind};
+use hgl_analyser::written::WrittenView;
 use hgl_analyser::{Argument as GenericArgument, Detail, ParsedFile, Program, RUN_CONFIG, Type};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{lex, literal};

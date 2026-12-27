@@ -6,6 +6,8 @@
 //! in a reader of its own, so nothing but the observation stays
 //! ([`super::reports`]).
 
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
