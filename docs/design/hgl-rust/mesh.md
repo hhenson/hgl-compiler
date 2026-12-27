@@ -70,8 +70,8 @@ fn book(positions: dict<str, f64>) -> dict<str, f64> =>
     map(mul_, map(price, keys(positions)), positions)
 ```
 
-- **`price(k)` in an implementation of `price` is in line:** the member is made if it is absent, and the reader sees its result of this cycle. That holds in
-  all that stands in the implementation, a branch, a `map` or a `capture`, and in the graphs that it calls.
+- **`price(k)` in an implementation of `price` is in line:** the member is made if it is absent, and the reader sees its result of this cycle. That holds for the
+  same options and path (below), and in all that stands in the implementation, a branch, a `map` or a `capture`, and in the graphs that it calls.
 - **`price(k)` anywhere else is a request,** as of a `subscribe` (section 1). Which of the two a call is, is known when the graph is built.
 - **`map(price, wanted)` makes a collection** (the owner), for a `wanted` of `set<str>`. It has an entry for each key of `wanted` and no other, from the cycle in which
   the key enters, and the entry has a value once the price is there (MAP-7, MAP-10). What only a member asked for is not in it: a total must not
@@ -84,10 +84,16 @@ fn book(positions: dict<str, f64>) -> dict<str, f64> =>
 A member gets its own data by its key, from services. The owner: "These could be obtained through subscription or reference services."
 - **`terms_of(id)` and `spot_of(id)`:** a member is a client. It joins when it starts and leaves when it stops (SVC-9). Only the arm `.share` joins `spot_of`.
 - **What all members share,** a rate that ticks or a shift, comes from a `feed`. A mesh takes nothing by capture, since it stands in no graph.
-- **A constant is an option** (proposed), as an operator has it: `mesh price{rate: f64 = 0.01}(id: str) -> f64`, asked as `price{rate: 0.05}("VOD")`. Each
-  value has members of its own. An implementation hands it on by its name, `price{rate: rate}(terms.near)`; one that does not asks for the default.
-- **A path** (the owner; the details are proposed): `price{path: "b"}("VOD")` is another set of members, as an instance of a service is (SVC-3). In an implementation
-  a call without a path stays at its own, as SVC-12 has it for a channel. Nothing reports a path that is mistyped: no `bind` names it.
+- **A constant is an option** (proposed), as an operator has it: `mesh price{rate: f64 = 0.01}(id: str) -> f64`, asked as `price{rate: 0.05}("VOD")`.
+- **A path** (the owner; the details are proposed): `price{path: "b"}("VOD")` is another set of members, as an instance of a service is (SVC-3). Nothing reports a
+  path that is mistyped: no `bind` names it.
+- **Each set of options, generic arguments and path is an instance, with members of its own** (proposed). Two values of an option are the same where they are
+  identical (FN-3). In an implementation:
+  - A call to its own instance is in line. A call without a path stays at its own path, as SVC-12 has it for a channel.
+  - Any other call is a request, as to another mesh. One that leaves an option out asks for the default, so an implementation hands its own on by name:
+    `price{rate: rate}(terms.near)`.
+  - An option is given there as one's own, by name, or as a compile-time constant, and nothing else: `price{depth: depth + 1}(id)` is refused. So the instances are
+    finite, and known when the graph is built.
 - **A test** binds adaptors to `terms_of` and `spot_of` (SVC-11). The mesh itself needs no `bind`.
 
 **What a subscription costs.** A tick reaches the member in its cycle (SVC-22). A new key reaches an adaptor one cycle later where the adaptor works
@@ -110,7 +116,7 @@ fn whole_sum(parts: dict<str, f64>, wanted: set<str>) -> f64 {
 ```
 
 ### Implementations, and the key's actual type
-An implementation is an ordinary `impl fn`. As with an operator there can be several, in any module that imports the mesh (GEN-4b), with a `requires` or without:
+An implementation is an `impl fn`. As with an operator there can be several, in any module that imports the mesh (GEN-4b), with a `requires` or without:
 ```hgl
 abstract struct Instrument { id: str }
 
@@ -131,12 +137,20 @@ An operator chooses by the types that the call is written with. A call with an `
 A mesh needs four things more:
 1. **When.** The steps of GEN-5 run as the member is built, with the type that its key has: `atomic<Option>`. The key of a member never changes, so once is
    enough. For other operators the value behind a connection can change its type while the program runs, so this is for `mesh` alone.
-2. **Most specific.** The type itself wins over a parent, as now (GEN-5l). Of two parents that both fit, one that inherits from the other wins. Today that is
-   `operator.ambiguous` (run). Two that have nothing to do with each other stay ambiguous.
-3. **Errors come when the application is built.** Concrete structs are final (TYPE-3), so the program knows all that inherit from `Instrument`. One with no
-   implementation, or with two equally good ones, is refused there, and never in a run. An implementation for `Instrument` itself takes the rest.
-4. **`requires` sees that type too:** `requires T is Derivative` holds for a `T` that is the key's own type (GEN-3e).
+2. **The nearest parent.** The type itself wins over a parent, as now (GEN-5l). Of two implementations that take the key as a parent, `atomic<Instrument>` and
+   `atomic<Derivative>`, the one whose parent inherits from the other's wins. Today that is `operator.ambiguous` (run). Two parents that have nothing to do with each
+   other stay ambiguous. This is for every operator (proposed): there is one GEN-5, and only calls that are ambiguous today change.
+3. **Errors come when the application is built.** Concrete structs are final (TYPE-3), so the program knows each one that inherits from `Instrument`, a generic one with
+   each set of arguments that the program uses. One with no implementation, or with two equally good ones, is refused there, and never in a run. The price: a struct
+   that any module adds later breaks the application, also if nobody ever asks for it. Where the family is open, an implementation for `Instrument` itself takes the rest.
+4. **A narrower key.** An operator's candidate takes each parameter as the type that the operator gives it (GEN-6b), so `atomic<Share>` would be refused above. An
+   implementation of a mesh may take the key as a struct that inherits from the declared one, or as a type parameter for such structs. A generic parameter in the declaration is no way round: each type
+   would be an instance of its own, and an option could not ask for its share in line.
 
+- **A `requires` sees the key's own type, and ranks nothing.** `impl fn worth<T>(what: atomic<T>) -> f64 requires T is Derivative` takes the key as the type it is, so it
+  wins over every implementation for a parent, also over a nearer one (GEN-5l; run by the architect with an operator). Two that differ only in their `requires` and
+  both hold are ambiguous (run by the architect). So "all derivatives" is written `atomic<Derivative>`, and a `requires` is for what a type cannot say.
+- **No `impl const fn`** (proposed): a value function can ask for nobody and join no service. An `impl fn` calls one in a line. To allow it later breaks no program.
 - **With a `str` for the key there is one implementation,** since the type is always `str`. What VOD is stands in its terms, so the `switch` stays. To
   choose by type, who asks must know what they ask for.
 - A key holds no `f64` (TYPE-1). Whether that is so for a struct behind an abstract one is hgl_spec#665.
@@ -158,20 +172,25 @@ adaptor prices serves quotes {
 | A new key | One cycle later | Two: the feedback of the service and that of the mesh (run, with a second `subscribe` in place of the mesh) |
 | Another adaptor in its place, for a test or for another process | No | Yes, by a `bind`. The adaptor for another process is not written (#3527) |
 
-An implementation of `price` asks by `price`, never by `quotes`: with that the adaptor would reach the service that it serves itself (SVC-39, item 4).
+An implementation of `price` asks by `price`, never by `quotes`: the adaptor calls `price`, so that would be a circle of calls (SVC-39, item 4).
 
 ### What the rules need
 | Rule | What |
 | --- | --- |
+| LEX-10 | `mesh` as a contextual name where a top-level item begins, as `subscribe` is |
 | GEN-4, GEN-4a | `mesh` as a declaration beside `operator`; an `impl fn` names an operator or a mesh |
-| GEN-5 | The choice as the member is built, and the nearest parent (above) |
-| SVC-5, SVC-9, SVC-23, SVC-37 | They hold for a request to a mesh too. A call in an implementation of the same mesh is no request |
-| SVC-39, item 4 | Refuses a call of what one serves oneself. Members of one mesh may ask each other |
+| GEN-5 | The nearest parent. For a mesh the choice is made as the member is built |
+| GEN-6b | An implementation of a mesh may take the key as a struct that inherits from the declared one, or as a type parameter for such structs |
+| SVC-3, SVC-3a, SVC-3b | An instance by path, options and generic arguments. A call stands in composition only (`call.role`). A mesh is given where a function is taken |
+| SVC-42 | The key is one atomic argument with no `?`, of a type that a set is written with |
+| SVC-5, SVC-9, SVC-23, SVC-37 | They hold for a request to a mesh too. A call in line is no request |
+| SVC-11, item 7 | A service that only an implementation calls counts as called, so admission asks for its `bind` |
+| SVC-39, item 4 | A mesh counts as an adaptor that calls what its implementations call. So an adaptor that serves `terms_of` and asks `price` is refused: the host would have no place, after `terms_of` and before who asks. Calls in line are the exception |
 | TIME-2 | Members are child graphs of a host in the run's graph. A feedback lies under each request |
-| FN-3 | A mesh that is called in its own implementation is no graph that calls itself (`graph.recursive`) |
-| MAP-1, MAP-3, MAP-4 | `map` over a `set`: a child for each member, which gets it as its argument |
+| FN-3 | A call in line is no graph that calls itself (`graph.recursive`). A call to another instance is no exception |
+| MAP-1 to MAP-4, MAP-9 | `map` over a `set`: a child for each member, which gets it as its argument. The argument that is split may be a set. A mesh whose parameter is named `key` leaves no place for it, as with a service (SVC-3a, item 2) |
 
-The programs of this page were checked with the compiler 2026.12.14, which knows no `mesh`: with a `subscribe` for the declaration, a plain `fn` for each implementation
+The programs of this page were checked with the compiler 2026.12.14, which knows no `mesh`: with a `subscribe` for the declaration, a plain `fn` for each implementation,
 a dictionary for the set that `map` takes, and a count in place of `len`, which that build lacks, they pass.
 
 ## 1. Shared members: the first requirement
@@ -188,7 +207,7 @@ The random runs of section 5 assert rule 1 for each member in each cycle. In a c
 an edge that was set aside (section 3); in 2.4 million cycles 12 members ran for that reason alone.
 
 ### What identifies a member
-**The mesh, with its options and its path, and the value of the key. Nothing else**, so not who asks, nor where. What makes two results differ belongs in the
+**The instance of the mesh, and the value of the key. Nothing else**, so not who asks, nor where. What makes two results differ belongs in the
 key: the curve of a scenario has the key `{ccy, scenario}`, and a price for each book `{book, id}`. A key that comes back after its member has stopped is a new member.
 
 | Who needs the same result | hgraph | Here |
@@ -240,14 +259,14 @@ place of the mesh, so with its feedback):
 - A change in what is held gives a cycle of its own, one smallest step later (core's CSVC-5).
 
 ### Two meshes
-`price` may ask `curve`. That is a request like any other from outside: a new curve is there one cycle later.
+`price` may ask `curve`. That is a request like any other from outside: a new curve is there one cycle later. Two instances of one mesh are two meshes here.
 
 **Open with the owner: may `curve` ask `price` back?**
 
 | | What it means |
 | --- | --- |
 | Refused, when the run is admitted | As for two `subscribe`s today (SVC-39, item 4). Allowing it later breaks no program, so this page advises it for the start |
-| By requests, each a cycle later | A circle is never found: the two answer each other in every cycle, without end |
+| By requests, with the answers a cycle later too | Each host would have to run before the other, so the answers need a feedback as well, as those of a `request` do (SVC-24). Between these two a member that lives is then not read at once either. A circle is never found: the two answer each other in every cycle, without end |
 | In line, as if they were one mesh | One order over both. The trial does it: its prices and curves are two functions with results of different types in one host, and curves read prices (section 5) |
 
 ### A member whose result is another member's result
@@ -391,7 +410,7 @@ For the second and the fourth the host must run the members again when the data 
 
 ## 3. The engine
 ### What the host holds
-There is one host for each mesh, with its options and its path, in the graph of the run, as there is one graph for a bound adaptor. It ranks after what its members take
+There is one host for each instance of a mesh, in the graph of the run, as there is one graph for a bound adaptor. It ranks after what its members take
 from services and before all who request (proposed; the trial has one graph).
 
 The mesh is a host kind of its own. `map` and the others keep their code and pay nothing: a host whose members hold no selection
@@ -400,7 +419,7 @@ of a mesh never sees the answer "waits".
 | By slot | |
 | --- | --- |
 | key index, generation, handle of the block | As in `map`. The result column is the slab itself (DESIGN.md 9): entry k is the result field of member k |
-| which implementation | Set as the member is made, by the type of its key: a table from each concrete type to an implementation, made when the program is built. Each implementation has a frame of its own shape, and all are in one order. The trial has two such functions in one host |
+| which implementation | Set as the member is made, by the type of its key: a table from each concrete type to an implementation, made when the application is built. Each implementation has a frame of its own shape, and all are in one order. The trial has two such functions in one host |
 | `rank: i32` | Every edge that counts leads from a higher rank to a lower one |
 | `needed: u32` | Who asks: 1 if clients hold the key, and each reader in the mesh that is itself needed. A member with 0 does not run, and stops at the end of the host's turn |
 | two list heads | The edges to its readers and to what it reads |
@@ -631,9 +650,11 @@ of section 5, and the random runs. These shapes must be among them:
   that section, `whole_sum` among them; the last other reader lets go as the request arrives: the member stays, with its state;
 - clients in a `map`, in a branch, in a `capture` that fails, in an adaptor and in another mesh, which share one member; `map(price, majors)` that nobody reads;
 - a call in line at each depth of an implementation: in a branch, a `map`, a `capture`, and a graph that it calls;
-- the choice of an implementation: the type itself, the nearest parent, by `requires`, from another module; refused when the application is built: a concrete type
-  with none, and one with two;
-- two values of an option and two paths, which share no member, and a call in an implementation that stays at its own path;
+- the choice of an implementation: the type itself, the nearest parent, a generic one beside a parent, by `requires`, from another module, a generic struct as the
+  key; refused when the application is built: a concrete type with none, and one with two;
+- two values of an option and two paths, which share no member; a call in an implementation to its own instance, which is in line, and to another, which is a request;
+  an option that is worked out there, which is refused;
+- an adaptor that serves what a member needs and asks the mesh, which admission refuses; a service that only an implementation calls and nothing binds;
 - a new member that subscribes, asked for from outside at T: it is made at T+1, and its key is in the adaptor's `keys` at T+1 where no output depends
   on them, and at T+2 where one does (SVC-23, item 3);
 - a mesh behind a `subscribe`, after 6a: a new key at T+2, and one that lives at T+1 or at once, as the table in "In HGL" has it;
