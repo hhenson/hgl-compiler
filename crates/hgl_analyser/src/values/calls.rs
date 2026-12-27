@@ -1006,7 +1006,8 @@ impl<'a> Typer<'a> {
         }
         let omitted = settle(self, &defaults, found);
         if !read.unstated.is_empty() {
-            // A pack may have supplied another binding before defaults.
+            // GEN-10b: dependencies must use the bindings from the
+            // reflected packs, before any law default is taken.
             read.bound = before_defaults(found, &omitted.fallback);
         }
         let mut defaulted = omitted.defaults();
@@ -1024,7 +1025,7 @@ impl<'a> Typer<'a> {
         for (value, &resolved) in found.iter_mut().zip(&omitted.resolved) {
             if resolved
                 && matches!(value, Some(Argument::Constant(constant))
-                    if matches!(constant.value, ConstantValue::Unknown))
+                    if crate::constant::contains_unknown(&constant.value))
             {
                 *value = None;
             }
