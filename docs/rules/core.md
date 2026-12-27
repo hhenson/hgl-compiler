@@ -629,6 +629,17 @@ analyser: done
 
 - Reads `is_contiguous` of a `bytes`, by `getattr_` too, and lifts it for a connection; it is never assigned (#2824). Tests: `bytes_members`.
 
+## IDX-10
+
+analyser: partial
+
+- A slice of a `str`, a `bytes`, a list or a window selects core's candidate of `slice`, and one of a tuple is written out (EXPR-35, GEN-19f). A call by name on connections waits as FN-11 says. Tests: `slices`, and core's `slices`.
+- Left: brackets in a graph (GEN-21h, #3720).
+
+hgraph: done
+
+- Calls the natives of `slices.h` through core's candidates. Tests: `slices_tests.cpp`, `demo.called_slices`.
+
 ## TEN-1
 
 analyser: done
@@ -1593,6 +1604,12 @@ hgraph: planned
 
 - `map` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
 
+## MAP-12
+
+hgraph: planned
+
+- The members of a `map` run in the order hgraph has them, which is one of those the rule leaves open. No test of this stage cites it yet.
+
 ## RED-1
 
 hgraph: partial
@@ -1700,6 +1717,12 @@ hgl-rust: partial
 hgraph: planned
 
 - `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+
+## RED-9
+
+hgraph: planned
+
+- A step runs after the steps whose result it takes. No test of this stage cites it yet.
 
 ## SET-1
 

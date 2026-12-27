@@ -2,37 +2,34 @@
 //! hgl_spec#634, hgl-compiler#2936): its type, what it is made of, and what
 //! is refused. `pack_slices` has those of a pack (FN-19d).
 //!
-//! The pinned core declares no `slice` yet (hgl_core#835), so these are read
-//! with [`CORE_SLICE`] beside it. A source with `#!` comments says what is
-//! reported of each line, and nothing else is (`common::marked`).
+//! A source with `#!` comments says what is reported of each line, and nothing
+//! else is (`common::marked`).
 
 use hgl_analyser::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Node, Value, walk_statement_nodes,
 };
 
-use super::common::{Checked, body, marked, module};
+use super::common::{Checked, body, check, marked, module};
 
-/// `slice` and `ClosedEnds` as hgl_core#835 declares them, with a candidate
-/// for each type whose slices core computes. The bodies stand in.
-const CORE_SLICE: &str = "module core part slices
-
-export enum ClosedEnds { begin, end, both, neither }
-
-export operator slice<S, R>{closed: ClosedEnds = .begin}(sequence: S, begin: i64? = null, end: i64? = null, step: i64 = 1) -> R
-
-impl const fn slice{closed: ClosedEnds = .begin}(sequence: str, begin: i64? = null, end: i64? = null, step: i64 = 1) -> str => sequence
-
-impl const fn slice{closed: ClosedEnds = .begin}(sequence: bytes, begin: i64? = null, end: i64? = null, step: i64 = 1) -> bytes => sequence
-
-impl const fn slice<T>{closed: ClosedEnds = .begin}(sequence: list<T>, begin: i64? = null, end: i64? = null, step: i64 = 1) -> list<T> => sequence
-";
-
-/// Checks `text`, module `m`, against its marks, with core's `slice`.
+/// Checks `text`, module `m`, against its marks.
 #[track_caller]
 pub fn sliced(text: &str) -> Checked {
-    let mut files = vec![("m.hgl", text), ("<core>/slice.hgl", CORE_SLICE)];
+    let mut files = vec![("m.hgl", text)];
     files.extend(hgl_analyser::CORE_FILES);
     marked(&files)
+}
+
+/// `text`, the module `m`, read with a core that declares no `slice`, as one
+/// from before hgl_core#835 that a program holds itself (UNIT-11).
+fn without_cores_slice(text: &str) -> Checked {
+    let text = format!("module m\n{text}");
+    let mut files = vec![("m.hgl", text.as_str())];
+    files.extend(
+        hgl_analyser::CORE_FILES
+            .into_iter()
+            .filter(|(name, _)| !name.ends_with("/slices.hgl")),
+    );
+    check(&files)
 }
 
 /// The constant positions the function `name` of module `m` reads, in order:
@@ -457,7 +454,7 @@ fn the_specifications_module_is_read_as_it_says() {
 /// what else is wrong in it.
 #[test]
 fn a_slice_that_calls_waits_for_cores_operator() {
-    let checked = module(concat!(
+    let checked = without_cores_slice(concat!(
         "const fn row(row: tuple<i64, str>) -> tuple<str> => row[1:]\n",
         "const fn fixed(xs: list<i64, 3>) -> list<i64, 2> => xs[1:]\n",
         "const fn text(text: str) -> str => text[1:]\n",
@@ -494,7 +491,9 @@ fn a_slice_that_calls_waits_for_cores_operator() {
 /// reports.
 #[test]
 fn a_default_and_its_body_each_report_their_slice() {
-    let checked = module("const fn head(text: str, n: i64 = [1, 2][1:][0]) -> str => text[:n]\n");
+    let checked = without_cores_slice(
+        "const fn head(text: str, n: i64 = [1, 2][1:][0]) -> str => text[:n]\n",
+    );
     assert_eq!(
         checked.summary(),
         [
@@ -510,7 +509,7 @@ fn a_default_and_its_body_each_report_their_slice() {
 /// is reported for the reading taken alone, once.
 #[test]
 fn a_slice_of_an_undecided_run_is_reported_once() {
-    let checked = module(concat!(
+    let checked = without_cores_slice(concat!(
         "struct Box<T> { rows: list<T> }\n",
         "const fn built(c: list<i64>) -> bool => Box<Box>(c)[1:3] == c\n",
         "const fn compared(a: i64, b: i64, c: list<i64>) -> bool => a<b>(c)[1:3]\n",
@@ -626,7 +625,7 @@ fn unguarded(xs: list<i64, 3>) -> i64 {
 /// The same with the core this compiler has: a fixed-size slice calls nothing.
 #[test]
 fn a_fixed_list_slice_for_a_candidate_needs_no_operator_of_cores() {
-    let checked = module(concat!(
+    let checked = without_cores_slice(concat!(
         "operator take(xs: list<i64, 2>) -> i64\n",
         "impl const fn take(xs: list<i64, 2>) -> i64 => xs[0]\n",
         "operator all(xs: list<i64>) -> i64\n",
@@ -834,14 +833,10 @@ const fn grouped(xs: list<i64, 3>) -> i64 => pick(((xs[1:]), 0))
          const fn unsized(xs: list<i64, 3>) -> i64 => every((xs[:2], 0))\n\
          const fn fewer(xs: list<i64, 3>) -> i64 => pick((xs[2:], 0))\n"
     ));
-    // Only the slice is refused where the candidate takes a `list<T>`.
+    // Where the candidate takes a `list<T>` the slice is one.
     assert_eq!(
         refused.summary(),
-        [
-            "m.hgl:23:53 local:type/slice.unsupported GEN-19",
-            "m.hgl:24:44 operator/operator.no_candidate GEN-5",
-            "m.hgl:24:50 local:type/slice.unsupported GEN-19",
-        ],
+        ["m.hgl:24:44 operator/operator.no_candidate GEN-5"],
         "{}",
         refused.report
     );

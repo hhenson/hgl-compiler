@@ -1,0 +1,115 @@
+# `x[a:b:c]` of a `str`, a `bytes`, a list and a window, which call core's `slice`, on the SDK
+# (EXPR-35, GEN-19f, IDX-10; #3720).
+# eval-run: compiler, 5 tests: the calls that this compiler makes of brackets
+module demo.called_slices
+
+const LEAST: i64 = -9223372036854775807 - 1
+const MOST: i64 = 9223372036854775807
+const WORD: str = "née"
+const TAIL: str = WORD[1:]
+const PART: bytes = convert<bytes>("PING")[1:3]
+const TABLE: list<i64> = [1, 2, 3, 4]
+const ODD: list<i64> = TABLE[::2]
+
+struct Line {
+    text: str
+    row: list<f64>
+}
+struct Track {
+    points: list<f64>
+}
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track =>
+    Track(points: slice{closed: closed}(sequence.points, begin, end, step))
+
+# One number for the slices of rows of 0 to 5 entries, 10 and on. The tests'
+# numbers are what this gives with Python 3's own slices.
+const fn number_of(ends: list<i64?>, steps: list<i64>) -> i64 {
+    var number = 7
+    for size in 0..<6 {
+        let row = [for index in 0..<size: 10 + index]
+        for begin in ends { for end in ends { for step in steps {
+            let taken = row[begin:end:step]
+            number = (number * 31 + len(taken) + 1) % 1000003
+            for value in taken { number = (number * 31 + value) % 1000003 }
+        } } }
+    }
+    return number
+}
+
+const fn maybe(text: str?, end: i64?) -> str => text[:end]
+const fn held(row: result<list<i64>, error>) -> list<i64> => row[1:]
+const fn of_fixed(row: list<i64, 3>, n: i64) -> list<i64> => row[n:]
+const fn points(line: Line) -> list<f64> => line.row[1:]
+const fn after<T>(row: list<T>, n: i64) -> list<T> => row[n:]
+const fn closed_as(row: list<i64>, ends: ClosedEnds) -> list<i64> => slice{closed: ends}(row, 1, 3)
+const fn tail(track: Track) -> Track => track[1:]
+
+fn latest(window: rolling_window<f64, 3>) -> list<f64> {
+    when all_valid(window) { return window[-2:] }
+}
+fn texts(text: str, n: i64) -> str {
+    when { return text[n:] + "abc"[:n] }
+}
+fn entries(row: list<i64>, n: i64?) -> list<i64> {
+    when { return row[:n] }
+}
+fn whole(row: atomic<list<i64>>) -> list<i64> {
+    when { return row[1:] }
+}
+fn octets(data: bytes) -> bytes {
+    when { return data[::2] }
+}
+fn last_two(value: i64) -> list<i64> {
+    state seen: list<i64> = []
+    when {
+        seen = (seen + value)[-2:]
+        return seen[::-1]
+    }
+}
+fn plus(price: i64, const row: list<i64>) -> i64 {
+    when { return price + row[1:][0] }
+}
+fn configured(price: i64, const row: list<i64>) -> i64 => plus{row: row[1:]}(price)
+
+test as_in_python {
+    var ends: list<i64?> = [null]
+    for end in -6..<7 { append(ends, end) }
+    assert number_of(ends, [-3, -2, -1, 1, 2, 3]) == 824143
+}
+
+test at_the_limits_of_an_i64 {
+    let ends: list<i64?> = [null, LEAST, LEAST + 1, -1, 0, 2, MOST - 1, MOST]
+    assert number_of(ends, [LEAST, LEAST + 1, -1, 1, MOST - 1, MOST]) == 704836
+    assert "abc"[LEAST:MOST] == "abc" && "abc"[::LEAST] == "c"
+    assert convert<bytes>("abc")[::MOST] == convert<bytes>("a")
+}
+
+test a_step_of_zero {
+    let none: list<i64> = []
+    let zero = len(none)
+    assert raises("numeric.out_of_range") { let taken = none[::zero] }
+    assert raises("numeric.out_of_range") { let taken = ""[::zero] }
+    assert raises("numeric.out_of_range") { let taken = convert<bytes>("")[::zero] }
+}
+
+test values {
+    assert TAIL == "ée" && PART == convert<bytes>("IN") && ODD == [1, 3]
+    assert maybe("abc", null) == "abc" && maybe("abc", 2) == "ab"
+    assert raises("value.null") { let lost = maybe(null, 2) }
+    assert held(ok([1, 2])) == [2] && of_fixed([1, 2, 3], 1) == [2, 3]
+    assert points(Line(text: "a", row: [1.0, 2.0])) == [2.0]
+    assert after(["a", "b"], 1) == ["b"] && after([true, false], 1) == [false]
+    assert closed_as([0, 1, 2, 3, 4], .end) == [2, 3] && closed_as([0, 1, 2, 3, 4], .both) == [1, 2, 3]
+    assert "a€b"[::-1] == "b€a" && ""[1:] == ""
+    assert tail(Track(points: [1.0, 2.0])) == Track(points: [2.0])
+}
+
+test nodes {
+    assert eval latest(window: [1.0, 2.0, 3.0]) == [_, _, [2.0, 3.0]]
+    assert eval texts(text: ["xyz"], n: [1]) == ["yza"]
+    assert eval entries(row: [[1, 2, 3], _], n: [null, 1]) == [[1, 2, 3], [1]]
+    assert eval whole(row: [[1, 2]]) == [[2]]
+    assert eval octets(data: [convert<bytes>("PING")]) == [convert<bytes>("PN")]
+    assert eval last_two(value: [1, 2, 3]) == [[1], [2, 1], [3, 2]]
+    assert eval configured(price: [1], row: [1, 2, 3]) == [4]
+}

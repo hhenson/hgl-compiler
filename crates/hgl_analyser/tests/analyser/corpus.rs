@@ -281,11 +281,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-8: `capture{restart: false}`, which starts no new part (hgl_spec#645, #2929)",
     ),
     (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.slices",
-        "GEN-19f: Core does not declare `slice` yet (hgl_core#835); `slices.rs` reads the module with one",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.composition_slices",
         "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",

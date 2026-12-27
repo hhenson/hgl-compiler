@@ -95,7 +95,9 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
 | `word[0]`, `word[-1]`, `data[0]`, `held<GREETING[0]>()` | A character of a `str`, as a `str`; an octet of a `bytes`, as an `i64`. Read-only; one outside raises `value.index_out_of_range`. One of a constant may be a generic value argument. There the checker rejects one outside that it can work out, of a `convert<bytes>` of a text and of `+` of such constants too. Of a constant that a function such as `paired()` makes, it raises when the program runs ([1041][i1041]). In a graph the index may be a connection; a `str?` rejects | [EXPR-7][expr], [GEN-19][gen] |
-| `row[1:]`, `row[::-1]`, `pair[:1]` | The tuple of the positions taken ([an audit row's cells](../examples/generic-stats/README.md)); of a `list<T, N>`, a fixed list where one is expected. The ends and the step are constants; an end outside is cut short, and a step of 0 rejects. Refused for now: of a `str`, a `bytes` or any other list ([core 835][c835]), and of a connection in a graph ([2936][i2936]) | [EXPR-35][expr], [GEN-19][gen] |
+| `row[1:]`, `row[::-1]`, `pair[:1]` | The tuple of the positions taken ([an audit row's cells](../examples/generic-stats/README.md)); of a `list<T, N>`, a fixed list where one is expected. The ends and the step are constants; an end outside is cut short, and a step of 0 rejects. Refused for now: of a connection in a graph ([3720][i3720]) | [EXPR-35][expr], [GEN-19][gen] |
+| `word[:2]`, `data[1:3]`, `sizes[-2:]`, `sizes[first::by]` | What Python's slice takes, of a `str`, a `bytes`, a list or a window, in a `const fn` or a node; `null` is an end left out. No end is outside, and a step of 0 raises `numeric.out_of_range`. Refused for now: of a connection in a graph, or by one ([3720][i3720]) | [EXPR-35][expr], [GEN-19][gen] |
+| `slice{closed: .both}(sizes, 1, 3)` | The same with the entry at the end; `.end`, `.neither`. In a graph it waits for a begin and for an end beside it | [IDX-10][idx] |
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
 | `{bid, ask}`, `{name: bid}` | In a graph, members or keys that are connections: a node, once each has a value | [EXPR-33][expr] |
@@ -397,7 +399,6 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [c744]: https://github.com/hhenson/hgl_core/issues/744
 [c745]: https://github.com/hhenson/hgl_core/issues/745
 [c751]: https://github.com/hhenson/hgl_core/issues/751
-[c835]: https://github.com/hhenson/hgl_core/issues/835
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1042]: https://github.com/hhenson/hgl-compiler/issues/1042
@@ -406,6 +407,6 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
-[i2936]: https://github.com/hhenson/hgl-compiler/issues/2936
+[i3720]: https://github.com/hhenson/hgl-compiler/issues/3720
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

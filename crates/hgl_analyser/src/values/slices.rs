@@ -489,8 +489,8 @@ impl<'a> Typer<'a> {
     }
 
     /// Whether this compiler can call core's `slice` of `base` at `at`. It
-    /// is reported where core declares none, which is so of the core this
-    /// compiler has until hgl_core#835, and where a connection is sliced.
+    /// is reported where core declares none, which an older core that a
+    /// program holds itself may not, and where a connection is sliced.
     fn slices_stand(&mut self, base: &Expr, at: Location) -> bool {
         if self.composes(base) {
             self.unsupported_connection(at);
@@ -507,8 +507,8 @@ impl<'a> Typer<'a> {
                 codes::local::SLICE_UNSUPPORTED,
                 at,
                 format!(
-                    "a slice of a `{}` calls core's `slice`, which this compiler's core does not \
-                     have yet",
+                    "a slice of a `{}` calls core's `slice`, which the core of this program does \
+                     not declare",
                     base.ty
                 ),
                 "GEN-19",

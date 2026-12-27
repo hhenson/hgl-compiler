@@ -838,7 +838,7 @@ pub mod codes {
 
         /// A slice, `x[a:b:c]`, which this compiler does not read yet
         /// (EXPR-35, #2936): one of a connection (GEN-21h), and one that
-        /// calls core's `slice` where core declares none (hgl_core#835).
+        /// calls core's `slice` where the core a program holds declares none.
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
         /// Every local code of this stage.
@@ -922,7 +922,7 @@ fn warning(
 /// `include_str!` puts a file's text in the compiler when the compiler
 /// is built, so the module is the one at the `spec/hgl_core` pin. A
 /// test fails when the pin adds a file this list does not have.
-pub const CORE_FILES: [(&str, &str); 22] = [
+pub const CORE_FILES: [(&str, &str); 24] = [
     (
         "<core>/core/calendar.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/calendar.hgl"),
@@ -973,6 +973,11 @@ pub const CORE_FILES: [(&str, &str); 22] = [
         "<core>/core/services.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/services.hgl"),
     ),
+    // IDX-10: slice and ClosedEnds.
+    (
+        "<core>/core/slices.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/slices.hgl"),
+    ),
     (
         "<core>/native/capabilities.hgl",
         include_str!("../../../spec/hgl_core/hgl/native/capabilities.hgl"),
@@ -1014,6 +1019,10 @@ pub const CORE_FILES: [(&str, &str); 22] = [
     (
         "<core>/native/services.hgl",
         include_str!("../../../spec/hgl_core/hgl/native/services.hgl"),
+    ),
+    (
+        "<core>/native/slices.hgl",
+        include_str!("../../../spec/hgl_core/hgl/native/slices.hgl"),
     ),
     (
         "<core>/native/tenors.hgl",

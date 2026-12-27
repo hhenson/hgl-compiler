@@ -43,7 +43,22 @@ fn slices_run_on_the_sdk() {
     passes("demo.slices", include_str!("../fixtures/demo.slices.hgl"));
 }
 
-/// The specification's own two modules, as hgl_spec `5f1436755` has them.
+/// EXPR-35, IDX-10: the slices that call core's `slice`, those that Python's
+/// were compared with among them.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn called_slices_run_on_the_sdk() {
+    passes(
+        "demo.called_slices",
+        include_str!("../fixtures/demo.called_slices.hgl"),
+    );
+    passes(
+        "examples.slices",
+        include_str!("../fixtures/examples.slices.hgl"),
+    );
+}
+
+/// The specification's own two modules of an index, as hgl_spec `5f1436755` has them.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_specifications_elements_run_on_the_sdk() {
