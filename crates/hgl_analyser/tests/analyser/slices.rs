@@ -265,6 +265,37 @@ fn instance(s: str) -> str => covered(s{ends})
     }
 }
 
+/// FN-19, EXPR-35: an expanded step retains the constant pack key from
+/// the pass in which it was read.
+#[test]
+fn a_captured_slice_rejects_a_zero_step_from_a_computed_spread() {
+    let source = r#"module m
+fn covered<...Ts>(s: str, items: ...Ts) -> str =>
+    capture(slice, s, 0, 0, ...{for k in arg_keys(Ts): k}).value
+fn instance(s: str) -> str => covered(s, 1)
+"#;
+    let mut files = vec![("m.hgl", source)];
+    files.extend(hgl_analyser::CORE_FILES);
+    let checked = check(&files);
+    if checked.rejected {
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/slice.step");
+    } else {
+        let limits = hgl_analyser::CallableLimits {
+            size: 200_000,
+            depth: 512,
+            growth: 64,
+        };
+        let mut emitted = hgl_diagnostics::Diagnostics::new();
+        hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+        assert_eq!(emitted.len(), 1, "{emitted:?}");
+        assert_eq!(
+            emitted.as_slice()[0].code.as_str(),
+            hgl_analyser::codes::SLICE_STEP
+        );
+    }
+}
+
 /// GEN-7j, condition 5: what a generic argument decides of a slice, its type
 /// and each use of it, is judged in the instance.
 #[test]

@@ -130,6 +130,8 @@ struct PublicRequest<'c, 'a> {
     pack: Option<hir::TypePackArgument>,
     /// The arguments as written, each with the reading it already has.
     operands: Vec<(Key, SourceUse, Option<Expr>)>,
+    /// A computed spread supplies a constant zero to the public step slot.
+    zero_step: Option<Location>,
     /// True where a named argument gives a generic parameter (GEN-8).
     named_generics: bool,
     /// The generic arguments the call writes.
@@ -334,7 +336,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         if list.spreads().next().is_some()
-            && self.reject_expanded_slice_step(operator, public, &given)
+            && self.reject_expanded_slice_step(operator, public, &given, request.zero_step)
         {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
@@ -384,9 +386,13 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         given: &[Given],
+        zero_step: Option<Location>,
     ) -> bool {
         if !self.slices_a_row(operator, public, given) {
             return false;
+        }
+        if let Some(at) = zero_step {
+            return matches!(self.stepped(0, at), Part::Rejected);
         }
         let Some(step) = public
             .parameters
@@ -466,6 +472,7 @@ impl<'a> Typer<'a> {
                         .is_empty()
                 });
         let lambda_kinds = lambda_kinds(public, &candidates);
+        let mut zero_step = None;
         let mut written = self.operator_arguments(
             name,
             list,
@@ -475,7 +482,7 @@ impl<'a> Typer<'a> {
             ),
             &options,
             pack.as_ref(),
-            (call.before_spread, call.supposed),
+            (call.before_spread, call.supposed, &mut zero_step),
         );
         if self.declined_specialization(&written) {
             return None;
@@ -512,6 +519,7 @@ impl<'a> Typer<'a> {
             lambda_kinds,
             pack,
             operands: written,
+            zero_step,
             named_generics,
             explicit,
             said_public,
@@ -2550,7 +2558,11 @@ impl<'a> Typer<'a> {
         (public, dependent): (&Signature, Option<(usize, Option<usize>)>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
-        (before_spread, supposed): (bool, Option<&[(SourceUse, Expr)]>),
+        (before_spread, supposed, zero_step): (
+            bool,
+            Option<&[(SourceUse, Expr)]>,
+            &mut Option<Location>,
+        ),
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
         let (dependent, function) = dependent.unzip();
         let function = function.flatten();
@@ -2580,6 +2592,7 @@ impl<'a> Typer<'a> {
                         input: None,
                         source: source.clone(),
                         value: value.clone(),
+                        constant_zero: false,
                     },
                 )
                 .collect()
@@ -2595,7 +2608,7 @@ impl<'a> Typer<'a> {
                 false,
                 None,
                 entry.source,
-                Some((entry.key, entry.value, entry.input)),
+                Some((entry.key, entry.value, entry.input, entry.constant_zero)),
             )
         });
         for (brace, name, value, forwarded) in explicit.chain(expanded) {
@@ -2758,7 +2771,10 @@ impl<'a> Typer<'a> {
             // FN-19, TIME-4: an operator's argument reads a forwarded
             // temporal entry's payload under the same checks as a
             // function's (`bind_arguments`).
-            let forwarded = forwarded.map(|(entry_key, entry, input)| {
+            let forwarded = forwarded.map(|(entry_key, entry, input, constant_zero)| {
+                if constant_zero && own.is_some_and(|slot| public.parameters[slot].name == "step") {
+                    *zero_step = Some(at);
+                }
                 if let Some(input) = &input {
                     self.read_forwarded_entry(input, &entry_key, &entry, &value);
                 }
