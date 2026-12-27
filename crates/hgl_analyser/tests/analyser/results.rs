@@ -1639,3 +1639,46 @@ fn a_whole_capture_is_a_value_of_no_place() {
     ));
     assert_eq!(checked.summary().len(), 1, "{}", checked.report);
 }
+
+/// ERR-8, FN-3: the policy is the boundary's own wiring-time bool.
+#[test]
+fn capture_restart_option() {
+    for (option, expected) in [
+        ("restart", None),
+        ("false", None),
+        ("1", Some("type.mismatch")),
+        ("open", Some("connection.as_constant")),
+    ] {
+        let checked = module(&format!(
+            "fn share(x: i64) -> i64 {{ when {{ return 12 // x }} }}\n\
+             fn watch(x: i64, open: bool, const restart: bool) -> i64 {{\n\
+             let seen = capture{{restart: {option}}}(share, x)\n\
+             return seen.value\n}}\n"
+        ));
+        let reports = checked.summary();
+        if let Some(code) = expected {
+            assert_eq!(reports.len(), 1, "{}", checked.report);
+            assert!(reports[0].contains(code), "{}", checked.report);
+        } else {
+            assert_eq!(reports, NONE, "{}", checked.report);
+            // ERR-17.3: the option precedes the callable's own raise site.
+            let Stmt::Declare {
+                value: Some(seen), ..
+            } = &body(&checked, "watch").statements[0]
+            else {
+                panic!("expected the capture binding");
+            };
+            let ExprKind::Capture {
+                call,
+                named,
+                restart: Some(policy),
+            } = &seen.kind
+            else {
+                panic!("expected a capture with a restart option");
+            };
+            assert_eq!(call.at, seen.at);
+            assert!(policy.at.span.end <= named.span.start);
+            assert_eq!(named.span.end - named.span.start, 5); // share
+        }
+    }
+}

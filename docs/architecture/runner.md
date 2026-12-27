@@ -148,6 +148,7 @@ documentation comment outside a file-owned case.
 | 0 | Every selected case passed, or none was selected, which the output says |
 | 1 | A case failed, or the run was stopped |
 | 2 | Nothing failed and a selected test was not run. `--rejections-only` selects no test |
+| 130 | `hgl test --target hgraph` was interrupted while running test executables |
 
 For TST-13 the analyser builds the untyped bodies once, including omitted
 items. Each item check restores its import or declaration and the associated

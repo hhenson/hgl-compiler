@@ -345,9 +345,11 @@ decltype(auto) checked_store_key(
 template <typename Read>
 void prepare_store_key(Read read, std::source_location where) {
     str key;
+    const auto before = failures_raised();
     try {
         key = read();
     } catch (const Failure&) {
+        discard_handled_failure(before);
         return;
     }
     require_store_key(key, where);

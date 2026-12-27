@@ -132,8 +132,8 @@ test clients_in_a_child_with_no_result {
     assert eval quiet_each(xs: [{"a": 1}]) == [{"a": 1}]
 }
 
-# ERR-8: `other` ends the child's first pass before `key` is read. A client is
-# as any other node of the child: it sends at the next tick it is given.
+# ERR-8: failure ends the child before it reads key. The tick of other at
+# 3us starts a fresh client that samples key 3 before key 4 arrives.
 fn inverse(x: i64) -> i64 { when { return 100 // x } }
 fn later(x: i64) -> i64 { when { return x * 10 } }
 fn sum(a: i64, b: i64) -> i64 { when { return a + b } }
@@ -147,9 +147,9 @@ fn sends_caught(other: i64, key: i64) -> i64 => capture(sends, other, key).value
 test a_pass_that_fails_before_a_client_sends {
     bind desk
     assert eval caught(value: [1]) == [_, _, 2]
-    assert eval plain_caught(other: [0, _, _, 1], key: [3, _, _, _, _, 4]) == [_, _, _, _, _, 140]
-    assert eval joins_caught(other: [0, _, _, 1], key: [3, _, _, _, _, 4]) == [_, _, _, _, _, _, 140]
-    assert eval sends_caught(other: [0, _, _, 1], key: [3, _, _, _, _, 4]) == [_, _, _, _, _, _, _, 108]
+    assert eval plain_caught(other: [0, _, _, 1], key: [3, _, _, _, _, 4]) == [_, _, _, 130, _, 140]
+    assert eval joins_caught(other: [0, _, _, 1], key: [3, _, _, _, _, 4]) == [_, _, _, _, 130, _, 140]
+    assert eval sends_caught(other: [0, _, _, 1], key: [3, _, _, _, _, 4]) == [_, _, _, _, _, 106, _, 108]
 }
 
 # ---- Services given as functions, and what they carry -------------------------

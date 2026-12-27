@@ -9,7 +9,7 @@ members = ["crates/*", "runtime/rust", "runtime/rust/alloc_count", "runtime/rust
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]
-version = "2026.12.15"
+version = "2026.12.16"
 edition = "2024"
 # No `rust-version` (minimum supported Rust): the project follows the
 # current stable release, pinned in rust-toolchain.toml.
@@ -66,6 +66,9 @@ rowan = "0.17"
 tempfile = "3.27"
 walkdir = "2.5"
 same-file = "1"
+# A child process that one thread can end while another waits for it.
+# Without its timed wait, which misses an end where SIGCHLD is blocked.
+shared_child = { version = "1.1", default-features = false }
 # The user's cache directory, where the hgraph target's builds are kept.
 dirs = "7"
 # Programs on the PATH: the C++ compiler, `ninja`, `cmake`, `ld.lld`.

@@ -185,18 +185,20 @@ impl Builder<'_, '_> {
         };
         // ERR-12, ERR-15: a boundary that already read an input supplies
         // the ordinary variant of the consumer, without another read.
-        let mut variant = site.readers.at_call(program, site.instances, expr);
-        let reads = variant.map_or(&[][..], |(_, reads)| reads);
-        if arguments.iter().enumerate().any(|(pos, arg)| {
-            held.given.contains(&pos)
-                && !held.raw.contains(&pos)
-                && reads
-                    .iter()
-                    .any(|read| Some(read.parameter) == parameter_for(arg))
-        }) {
-            variant = None;
-        }
-        let reads = variant.map_or(&[][..], |(_, reads)| reads);
+        let variant =
+            super::readers::node_reads(program, site.instances, expr).filter(|(_, variant)| {
+                !arguments.iter().enumerate().any(|(pos, arg)| {
+                    held.given.contains(&pos)
+                        && !held.raw.contains(&pos)
+                        && variant
+                            .reads
+                            .iter()
+                            .any(|read| Some(read.parameter) == parameter_for(arg))
+                })
+            });
+        let reads = variant
+            .as_ref()
+            .map_or(&[][..], |(_, variant)| variant.reads.as_slice());
         let mut inputs = vec![None; parameters.len()];
         let mut order = Order::default();
         let mut path = None;
@@ -349,7 +351,7 @@ impl Builder<'_, '_> {
             site: expr.at,
             instance: instance.map(|item| item.position),
             inputs: inputs.into_iter().flatten().collect(),
-            variant: variant.map(|(number, _)| number),
+            variant: variant.map(|(key, variant)| site.readers.register(key, variant)),
             publishes: Vec::new(),
             path,
             received: None,

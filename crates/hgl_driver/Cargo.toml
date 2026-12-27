@@ -20,6 +20,7 @@ hgl_runner.workspace = true
 hgl_source.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shared_child.workspace = true
 walkdir.workspace = true
 
 [target.'cfg(not(unix))'.dependencies]
@@ -29,6 +30,9 @@ same-file = "1.0.6"
 # Compare the lowered program for fresh and shared core.
 hgl_lower.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", features = ["process", "signal"] }
 
 [lints]
 workspace = true

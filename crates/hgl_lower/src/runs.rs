@@ -38,7 +38,7 @@ use crate::instances::{Instances, core_function, run_result, run_wiring};
 use crate::reasons::{self, Reason};
 use crate::selection::Site;
 use crate::statement::{Ordinary, statement_at};
-use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Readers};
+use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Collector};
 
 /// The plan of one eval, by the place of its `eval` expression.
 pub type Planned = (Location, Result<RunPlan, Unwritten>);
@@ -421,7 +421,12 @@ impl Runs {
     /// The runs of `program`, each lowered with `instances` and
     /// `readers` (GEN-2, ERR-12), and an anonymous graph it calls with at
     /// most `passes` passes (CTRL-5).
-    pub fn of(program: &Program, instances: &Instances, readers: &Readers, passes: usize) -> Runs {
+    pub fn of(
+        program: &Program,
+        instances: &Instances,
+        readers: &Collector,
+        passes: usize,
+    ) -> Runs {
         let mut runs = Runs::default();
         for (module, unit) in program.modules.iter().enumerate() {
             for (test, body) in unit.test_bodies.iter().enumerate() {

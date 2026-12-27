@@ -11,13 +11,13 @@
 //! such as `m_`, `t_`, `impl_`, `out_` and `wiring_`, end with `_`, a
 //! form [`identifier`] gives no HGL name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use hgl_analyser::hir::{Local, LocalId};
-use hgl_analyser::{
-    Declaration, DeclarationKind, Detail, Parameter, Program, Signature, Test, Type,
-};
+use hgl_analyser::{Declaration, DeclarationKind, Detail, Program, Test};
+use hgl_lower::operations::{Declared, Form, OPERATIONS, Operation, Operations};
 
 /// An HGL name (LEX-1: an ASCII letter or `_`, then letters, digits and
 /// `_`) as a C++ identifier.
@@ -220,9 +220,8 @@ pub(crate) fn test_identifier(test: &Test, index: usize) -> String {
 /// A type as part of a native function's name: `i64` as it is, and any
 /// other character than a letter or a digit as `_`. The runtime
 /// library's natives are named so.
-fn mangled(ty: &Type) -> String {
-    ty.to_string()
-        .chars()
+fn mangled(ty: &str) -> String {
+    ty.chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() {
                 character
@@ -233,47 +232,101 @@ fn mangled(ty: &Type) -> String {
         .collect()
 }
 
-/// The name the runtime library gives a native candidate of core
-/// (NATIVE-7): the candidate's name, then the types of its parameters,
-/// each after a `_`. `add_(i64, i64)` is `add__i64_i64`.
-pub(super) fn native_candidate(name: &str, signature: &Signature) -> String {
-    let types: Vec<String> = native_candidate_parameters(signature)
-        .map(|(_, parameter)| mangled(&parameter.ty))
-        .collect();
-    format!("{name}_{}", types.join("_"))
+/// A native's name in the runtime library, with any leading template
+/// arguments that its declaration does not give.
+pub(crate) type Provider = (String, &'static [&'static str]);
+
+/// The runtime library's name for one of core's operations, as the pinned
+/// core declares it (NATIVE-7): the functions that bind to another operation
+/// are private there.
+pub(crate) fn operation(row: &Operation) -> Provider {
+    named(row.form, row.name, row.parameters, row.result, true)
 }
 
-/// The provider's argument order uses ordinary inputs first, then
-/// configuration. The source slot indices still identify the values and
-/// the emitter evaluates expressions in the written order (EXPR-13).
-pub(super) fn native_candidate_parameters(
-    signature: &Signature,
-) -> impl Iterator<Item = (usize, &Parameter)> {
-    let parameters = signature.parameters.iter().enumerate();
-    parameters
-        .clone()
-        .filter(|(_, parameter)| !parameter.configuration)
-        .chain(parameters.filter(|(_, parameter)| parameter.configuration))
+/// True where `name` is the library's name for an operation of the list.
+pub(crate) fn listed(name: &str) -> bool {
+    // `LazyLock` works its value out the first time it is read, and
+    // keeps it for every read after.
+    static LISTED: LazyLock<HashSet<String>> =
+        LazyLock::new(|| OPERATIONS.iter().map(|row| operation(row).0).collect());
+    LISTED.contains(name)
 }
 
-/// The provider and leading template arguments for a native Core function
-/// (NATIVE-7). Private calls bind directly to the same runtime operations
-/// as the candidates, without selecting an HGL operator (GEN-5).
-pub(super) fn native_function(declared: &Declaration) -> (String, Vec<String>) {
-    let name = declared.name.as_str();
-    if !declared.exported && !declared.test_only {
-        match name {
+/// The runtime library's name for the native function `declaration` of
+/// `module`, where it is core's. `None` for any other, and for one whose name
+/// the library has for an operation of the list with other types: a call of
+/// it would take what that one takes and gives (NATIVE-7).
+///
+/// One that the list does not know is named all the same: a program can hold
+/// another core than the pinned one, and whether the runtime has the native
+/// is for `provides` to say.
+pub(super) fn provider(
+    program: &Program,
+    operations: &Operations,
+    module: usize,
+    declaration: usize,
+) -> Option<Provider> {
+    let written = program.modules[module].declarations.get(declaration)?;
+    let private = !written.exported && !written.test_only;
+    if let Some(id) = operations.get(module, declaration) {
+        let row = id.get();
+        return Some(named(
+            row.form,
+            row.name,
+            row.parameters,
+            row.result,
+            private,
+        ));
+    }
+    let native = Declared::of(program, module, declaration)?;
+    let found = named(
+        native.form,
+        &native.name,
+        &native.parameters,
+        native.result.as_deref(),
+        private,
+    );
+    (!listed(&found.0)).then_some(found)
+}
+
+/// The library's name for a native of these types. A candidate's is its name
+/// and then the types of its parameters, each after a `_`: `add_(i64, i64)`
+/// is `add__i64_i64`. A function's is `fn_` and its name. A `private` one of
+/// core can bind to the operation that a candidate stands for, without
+/// selecting an HGL operator (GEN-5).
+fn named(
+    form: Form,
+    name: &str,
+    parameters: &[impl AsRef<str>],
+    result: Option<&str>,
+    private: bool,
+) -> Provider {
+    if form == Form::Function {
+        return match name {
             // IDX-4, ERR-6: preserve the whole result, including a successful null.
-            "_dict_get" => return ("get_dict_result".into(), vec![]),
-            "_dict_keys" => return ("keys_dict_K__V_".into(), vec![]), // SET-1
-            "_store_put" => return ("put_GlobalState_str_V".into(), vec![]), // CAP-6
+            "_dict_get" if private => ("get_dict_result".into(), &[]),
+            "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]), // SET-1
+            "_store_put" if private => ("put_GlobalState_str_V".into(), &[]), // CAP-6
             // TEN-8, TYPE-7: read the declared number from the generated
             // enum metadata. The provider deduces Rolling from the value.
-            "rolling_number" => return ("convert_E".into(), vec!["::hgraph::Int".into()]),
-            _ => {}
-        }
+            "rolling_number" if private => ("convert_E".into(), &["::hgraph::Int"]),
+            _ => (format!("fn_{name}"), &[]),
+        };
     }
-    (format!("fn_{name}"), vec![])
+    let types: Vec<_> = parameters.iter().map(|ty| mangled(ty.as_ref())).collect();
+    let candidate = format!("{name}_{}", types.join("_"));
+    if form == Form::Wired {
+        return (format!("wire_{candidate}"), &[]);
+    }
+    // ERR-6 and CAP-6: the native returns the whole result.
+    // A recorded HIR read applies the form independently of the lookup.
+    let whole = result.is_some_and(|ty| ty.starts_with("result<"));
+    let name = match candidate.as_str() {
+        "get_GlobalState_str" if whole => "get_store_result".into(),
+        "get_dict_K__T__K" if whole => "get_dict_result".into(),
+        _ => candidate,
+    };
+    (name, &[])
 }
 
 /// A native as the generated code calls it, qualified from the global
@@ -298,7 +351,7 @@ fn candidate_identifier(name: &str, detail: Option<&Detail>, declaration: usize)
         Some(Detail::Callable(signature)) => signature
             .parameters
             .iter()
-            .map(|parameter| mangled(&parameter.ty))
+            .map(|parameter| mangled(&parameter.ty.to_string()))
             .collect(),
         _ => Vec::new(),
     };
@@ -623,36 +676,41 @@ mod tests {
         assert_eq!(string("a\"b\\c\né"), "\"a\\\"b\\\\c\\n\\303\\251\"");
     }
 
-    /// NUM-14, NATIVE-7: named operators without a trailing underscore take
-    /// one `_` before their parameter types (`sqrt_f64`), unlike symbol
-    /// operators whose HGL name ends with `_` (`neg__f64`).
+    /// NATIVE-7: a named operator takes one `_` before its parameter types
+    /// (`sqrt_f64`, NUM-14), and a symbol's, whose HGL name ends with `_`, two
+    /// (`neg__f64`). Two operations share a name only where the library's
+    /// template tells them apart by what they give or by a policy (OPS-4,
+    /// NUM-3), or where both do the same.
     #[test]
-    fn native_candidate_names_sqrt_with_one_underscore() {
-        use hgl_analyser::{Parameter, Scalar, Signature, Type};
-        use hgl_diagnostics::Location;
-        use hgl_source::{SourceMap, Span};
-
-        let mut sources = SourceMap::new();
-        let file = sources.add("test.hgl", "").expect("test file");
-        let signature = Signature {
-            generics: Vec::new(),
-            parameters: vec![Parameter {
-                name: "value".into(),
-                at: Location::new(file, Span::new(0, 0)),
-                configuration: false,
-                constant: false,
-                var: false,
-                reference: false,
-                ty: Type::Scalar(Scalar::F64),
-                pack: None,
-                pack_bounds: (0, None),
-                has_default: false,
-            }],
-            result: Some(Type::Scalar(Scalar::F64)),
-            reference: false,
-        };
-        assert_eq!(super::native_candidate("sqrt", &signature), "sqrt_f64");
-        assert_eq!(super::native_candidate("neg_", &signature), "neg__f64");
+    fn an_operation_is_named_by_what_it_takes() {
+        let names: Vec<_> = hgl_lower::operations::OPERATIONS
+            .iter()
+            .map(|row| (super::operation(row).0, row))
+            .collect();
+        for expected in [
+            "sqrt_f64",
+            "neg__f64",
+            "add__i64_i64",
+            "eq__i64_i64_f64_f64",
+        ] {
+            assert!(names.iter().any(|(name, _)| name == expected), "{expected}");
+        }
+        for (index, (name, row)) in names.iter().enumerate() {
+            for (_, other) in names[..index].iter().filter(|(other, _)| other == name) {
+                let same = |private: &str, public: &str| {
+                    [row.name, other.name] == [private, public]
+                        || [row.name, other.name] == [public, private]
+                };
+                assert!(
+                    (row.name, row.parameters) == (other.name, other.parameters)
+                        || same("_dict_get", "get")
+                        || same("_dict_keys", "keys")
+                        || same("_store_put", "put")
+                        || same("rolling_number", "convert"),
+                    "{name}: {row:?} and {other:?}"
+                );
+            }
+        }
     }
 
     /// UNIT-10, UNIT-12 (#1506): unique locals keep their plain `identifier`,
