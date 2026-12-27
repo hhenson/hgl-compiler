@@ -135,6 +135,7 @@ fn whole_sum(parts: dict<str, result<f64, error>>, wanted: set<str>) -> result<f
 }
 ```
 A `reduce` over a dictionary asks for a commutative function (RED-4). A sum of two results is none: of two `err` it gives the first.
+`summed` gives the first that its loop meets, and a dictionary promises no order (CTRL-12). So which of several `err` a basket shows is not promised.
 
 ### Implementations, and the key's actual type
 An implementation is an `impl fn`. As with an operator there can be several, in any module that imports the mesh (GEN-4b), with a `requires` or without:
@@ -216,8 +217,8 @@ An implementation of `price` asks by `price`, never by `quotes`: the adaptor cal
 | SVC-42 | The key is one atomic argument with no `?`, of a type that a set is written with |
 | SVC-5, SVC-9, SVC-23, SVC-37 | They hold for a request to a mesh too. A call in line, from any mesh, is no request |
 | SVC-11, item 7 | A service that an implementation of a mesh calls counts as called where that mesh is called, so admission asks for its `bind` |
-| SVC-39, item 4 | Meshes that ask each other count together as one adaptor that calls what all their implementations call. So an adaptor that serves `terms_of` and asks `price` is refused: the host would have no place, after `terms_of` and before who asks. Calls in line are the exception |
-| ERR-2, ERR-4 | Every mesh gives a `result<T, error>` (section 2, "A circle in the data"). A code for a declaration that does not, an execution code for the `err`, and a warning for a mesh that is never asked in line |
+| SVC-39, item 4 | Meshes that are joined ("Several meshes") count together as one adaptor that calls what all their implementations call. So an adaptor that serves `terms_of` and asks `price` is refused: the host would have no place, after `terms_of` and before who asks. Calls in line are the exception |
+| ERR-2, ERR-4 | Every mesh gives a `result<T, error>` (section 2, "A circle in the data"). A code for a declaration that does not, an execution code for the `err`, and a warning for a mesh that neither asks a mesh in line nor is asked in line |
 | TIME-2 | Members are child graphs of a host in the run's graph. A feedback lies under each request |
 | FN-3 | A call of a mesh, in line or a request, is no call of a graph for `graph.recursive`: where a graph is declared, nobody knows which of the two it is. Instances without end are the bound's, and a circle is one of members, whose value is an `err` |
 | MAP-1 to MAP-5, MAP-9 | `map` over a `set`: a child for each member, which gets it as its argument. The argument that is split may be a set. It gives the key set (MAP-5), as a split dictionary gives its keys: alone it is the key set, and beside others it takes part in the join. A given `keys` goes before it, as now. A mesh whose parameter is named `key` leaves no place for it, as with a service (SVC-3a, item 2) |
@@ -296,11 +297,12 @@ The owner, 27 December: two meshes may ask each other, in the same cycle.
 
 - **`price` asks `curve(ccy)`:** a curve that is absent is made in this cycle, and the price has it in this cycle. `curve` may ask `price` back.
 - **A circle can cross them,** and each member on it gives an `err`, a price like a curve (section 2).
-- **They share one order.** Meshes of which one asks the other, directly or by way of a third, have one host, with all their instances (section 3). The trial has this for two:
-  its prices and curves are functions with results of different types, and each reads the other (section 5).
-- **What it costs: an adaptor cannot stand between two such meshes.** Say one serves `vol_of`, which `price` needs, and asks for `curve`. It would have to run after the curves and
-  before the prices, and these have one turn. Such a program is refused when the run is admitted (SVC-39, item 4). The way out is `vol_of` as a mesh of its own.
-  Between meshes that do not ask each other an adaptor may stand, since each has its own host.
+- **Joined meshes share one order.** Two are joined where one asks the other in line, in whichever direction, and where both are joined to a third. So `price`, `risk` and
+  `curve` are joined if `price` and `risk` ask `curve`, though neither asks the other. All that are joined have one host, with all their instances (section 3). The trial has
+  this for two: its prices and curves are functions with results of different types, and each reads the other (section 5).
+- **What it costs: an adaptor cannot stand between joined meshes.** Say one serves `vol_of`, which `price` needs, and asks for `curve`. It would have to run after the curves
+  and before the prices, and these have one turn. Such a program is refused when the run is admitted (SVC-39, item 4). The way out is `vol_of` as a mesh of its own.
+  One `curve` that many share joins all of them, so an adaptor that asks `price` and serves what `risk` needs is refused too. Between meshes that are not joined one may stand.
 
 ### A member whose result is another member's result
 `case .alias: { return price(terms.near) }`. For a `map` the host is the resolver of such an entry (DESIGN.md 9 and 10). In a mesh the
@@ -449,12 +451,13 @@ on with that, all others carry on, and it mends when the data does.
 or a subscription instead."
 - **A plain result is refused at the declaration.** No types of keys are looked at, so it also holds for `worth`, where an `Option` asks only for a `Share` and no circle is
   possible. A library learns it where it writes the mesh, and not from an application that adds an implementation.
-- **A mesh that nobody asks in line is not refused,** since an implementation that does may be added later. An application that has one gets a warning: use a `dispatch`
-  (#3793) or a `subscribe`. An ask from another mesh counts too (proposed): `curve` may ask nobody, but `price` has it in the same cycle, and from a `subscribe` it would not.
+- **A mesh that neither asks a mesh in line nor is asked in line is not refused,** since an implementation that does may be added later. An application that has one gets a
+  warning: use a `dispatch` (#3793) or a `subscribe`. Asks from and to other meshes count (proposed). `curve` may ask nobody, but `price` has it in the same cycle. And nobody may
+  ask `risk` in line, but it has `price` in the same cycle. A `subscribe` could do neither.
 
 ## 3. The engine
 ### What the host holds
-There is one host for all meshes that ask each other, directly or by way of another, with all their instances. Which these are is known when the graph is built. It lies in the
+There is one host for all meshes that are joined by calls in line (section 1, "Several meshes"), with all their instances. Which these are is known when the graph is built. It lies in the
 graph of the run, as there is one graph for a bound adaptor, and ranks after what its members take from services and before all who request (proposed; the trial has one
 graph, and one host with two functions).
 
@@ -527,9 +530,12 @@ member, also if its last other reader lets go in that very cycle.
 
 ### A circle
 The ask that closes one finds it. Edges from earlier cycles on the way have been questioned before (2 above), so each edge on the path is one of this cycle, and case 7
-passes. The trial stops the mesh there. What follows is proposed and not run:
-1. **One rank.** The members on the path become one circle, with the highest of their ranks, and their readers outside rise above it. If a circle lies on the path, all of
-   it comes in. Edges inside order nothing. So who reads from outside comes after every member of the circle.
+passes. The trial stops the mesh there. What follows is proposed. The architect ran it over several cycles in a small model of the host, whose members have no state:
+1. **One rank.** The circle is every member on **any** path from the asked one to the reader, not only on the path that was found. An edge from an earlier cycle on one of them
+   is set aside first, and if it is asked for again, the circle grows. All get the highest of their ranks, and their readers outside rise above it. If a circle lies on a
+   path, all of it comes in. Edges inside order nothing. So who reads from outside comes after every member of the circle.
+   With the path that was found alone, the ranks can rise without end. A basket has the legs X and F, F is an alias of X, and X one of the basket. If the basket and X make
+   the circle, F must lie above it, since it reads X, and below it, since the basket reads F (run: 2,979 of 78,576 cycles do not end, and none of 336,996 with every path).
 2. **Each walk goes on to its end.** A read inside the circle gives the `err` at once. What a walk still asks for can make the circle larger.
 3. **The members have one `needed` together,** in which edges inside do not count. Otherwise they would hold each other for ever. They live as long as anybody outside needs
    one of them, and all stop in the cycle in which the last one lets go.
@@ -548,7 +554,8 @@ A mesh without a circle pays nothing for this but the field.
 - At the end of a cycle nothing waits and nothing is set aside. What clients asked for or let go of in it is on its way to the next, and is saved as
   for a `subscribe`. A checkpoint holds the members, the key of each selection, and **all that orders**
   (proposed, not built): the rank of each member (4 bytes), the slot numbers and the free list, which it has already (`engine-core.md` 7), and the
-  order of the edges in each member's list of readers, which the search for a path follows. `needed` is counted again.
+  order of the edges in each member's list of readers, which the search for a path follows. Which circle a member is on is not saved: the edges give it. It is worked out
+  first, and then `needed` is counted again.
   Members that go in one cycle stop, and go on the free list, in slot order. Otherwise the free list would hang on the order of what a member
   reads, which is not saved (run by the architect).
 - **So a run that starts again decides as the first would have,** also which of the members that are let go of have run (section 2). With ranks built
@@ -701,13 +708,13 @@ of section 5, and the random runs. These shapes must be among them:
   has started and never run; one that is asked for again while it is paused: it goes on from there;
 - a checkpoint in the cycle before a last reader lets go, once of a member that fails when it runs, once of a new circle, and one while a circle lives: the run that starts
   again goes on as the first does; one with a request on its way;
-- a circle: of one member, of two, two that share a member, one inside a `map`; closed in the first cycle and later; one that grows by what a member asks for after it has
+- a circle: of one member, of two, two that share a member, one inside a `map`; one with two ways round, as the basket in section 3, asked for in one pass and in two; closed in the first cycle and later; one that grows by what a member asks for after it has
   read the `err`; a reader outside that makes a value of the `err`, and is due before and after the circle; a tick of a member on it, which shows nothing and is in its
   state; mended at one read of several; the last one outside lets go, and all of its members stop; none of its nodes runs twice in a cycle;
-- the signature: a plain `f64` and another error type refused at the declaration; the warning where nobody asks the mesh in line, and none where an implementation does by way of a
-  graph that it calls, or another mesh does;
+- the signature: a plain `f64` and another error type refused at the declaration; the warning where a mesh neither asks in line nor is asked, and none where it asks itself by way of
+  a graph that it calls, where another mesh asks it, or where it asks another;
 - two meshes: one makes a member of the other in the same cycle; they ask each other; an alias, and a last reader that lets go, across both; a circle across both, and one that
-  grows into the second; two that meet only by way of a third; an adaptor between two that ask each other, which admission refuses, and between two that do not;
+  grows into the second; two that only share a third; an adaptor between two that are joined, by a call and by a third, which admission refuses, and between two that are not;
 - an alias that moves, small and large, and one behind it that moves in the same cycle: the delta counts from what was shown before, and the
   member that was named begins to read the alias in that very cycle;
 - asked from outside: each row of the table in section 1; one that lets go and asks again in the next cycle, which gets a new member; the three totals of
