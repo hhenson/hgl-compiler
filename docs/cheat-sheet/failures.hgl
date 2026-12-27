@@ -38,6 +38,7 @@ test a_captured_failure {
     let negative = error(message: "negative input", code: "lots.negative")
     assert eval values(value: [8, -1, _, 9]) == [1, _, _, 1]
     assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]
+    assert eval invoice(x: [2, 3]) == [2, 3]
 }
 
 # ERR-8: a fresh part starts only on a later input tick, unless disabled.
@@ -167,4 +168,15 @@ test raised {
     assert raises("lots.negative") { doubled(-1) }
     assert per_lot(10, 5) == 2
     assert raises("lots.negative") { let bad = per_lot(10, -5) }
+}
+
+# ERR-10, FN-3: give a node's unread result a sink when its effects are wanted.
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+
+@suppress_warning("node.no_activation")
+fn null_sink(x: i64) { when modified([]) { } }
+
+fn invoice(x: i64) -> i64 {
+    null_sink(charge(x))
+    return x
 }

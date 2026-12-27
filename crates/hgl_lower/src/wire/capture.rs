@@ -295,6 +295,7 @@ impl Builder<'_, '_> {
                 at: named,
                 steps: child.steps,
                 ends: false,
+                discarded_call: false,
             }],
             gives,
             holds_sink: false,

@@ -64,6 +64,8 @@ const fn settlement(wanted: Reservation, outcome: result<i64, error>) -> Settlem
 fn payment(key: str, amount: i64) -> str {
     let wanted = first(key, cost(amount, rate(key), fee()))
     let reply = reserve(wanted)
+    # Publishing keeps the settlement node wired even though the desk returns
+    # only status (FN-3, ERR-10).
     settled(settlement(reply.request, reply.outcome))
     return status(reply.request, reply.outcome)
 }

@@ -878,10 +878,15 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         &example_diagnostics,
         Analysis::Tests,
     );
-    // RUN-2, SVC-11: what serves the services of each run is known here.
+    // RUN-2, SVC-11, ERR-10: check run admission and dropped graph calls.
     if !diagnostics.has_errors() {
-        let limits = Target::default().driver().callable_limits();
-        hgl_lower::admit(&program, limits, &mut diagnostics);
+        let target = Target::default().driver();
+        hgl_lower::check_program(
+            &program,
+            target.callable_limits(),
+            target.returning_passes(),
+            &mut diagnostics,
+        );
     }
     // Checking is over: its line comes before the result.
     hgl_driver::progress::end();

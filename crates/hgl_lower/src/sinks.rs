@@ -21,11 +21,12 @@
 //! computed as a least fixed point over all lowered bodies, then propagated to
 //! every child graph and run plan.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use hgl_analyser::hir::Callee;
 use hgl_analyser::{DeclarationKind, InterfaceKind, Phase, Program, Role};
+use hgl_diagnostics::{Diagnostics, Location};
 
 use crate::body::Lowering;
 use crate::each::Over;
@@ -43,28 +44,56 @@ pub(crate) fn compute(
     instances: &Instances,
     bodies: &mut BTreeMap<BodyId, Lowering>,
 ) -> BTreeSet<BodyId> {
-    let mut sinks = BTreeSet::new();
-    // Least fixed point: each round adds every body whose direct sinks or
-    // graph calls reach `sinks`. Bounded by `bodies.len()`.
-    let mut changed = true;
-    while changed {
-        changed = false;
+    settle(program, instances, bodies, BTreeSet::new(), None)
+}
+
+/// ERR-10: report discarded graph calls after the transitive effects settle.
+pub(crate) fn warn(
+    program: &Program,
+    instances: &Instances,
+    bodies: &mut BTreeMap<BodyId, Lowering>,
+    sinks: &BTreeSet<BodyId>,
+    runs: &mut Runs,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut drops = HashMap::new();
+    let effects = settle(program, instances, bodies, sinks.clone(), Some(&mut drops));
+    let mut scan = Scan::new(program, instances, &effects, true);
+    scan.drops = Some(&mut drops);
+    scan.mark_runs(runs);
+    crate::dropped_calls::report(program, drops, diagnostics);
+}
+
+fn settle(
+    program: &Program,
+    instances: &Instances,
+    bodies: &mut BTreeMap<BodyId, Lowering>,
+    mut found: BTreeSet<BodyId>,
+    drops: Option<&mut HashMap<Location, bool>>,
+) -> BTreeSet<BodyId> {
+    let wiring = drops.is_some();
+    loop {
+        let mut changed = false;
         for (&id, lowered) in bodies.iter_mut() {
-            if !sinks.contains(&id)
+            if !found.contains(&id)
                 && let Ok(body) = lowered
-                && mark_graph(program, instances, &sinks, &mut body.graph)
+                && Scan::new(program, instances, &found, wiring).mark_graph(&mut body.graph)
             {
-                sinks.insert(id);
+                found.insert(id);
                 changed = true;
             }
         }
+        if !changed {
+            break;
+        }
     }
-    // Re-mark every graph against the converged set so child graphs inside a
-    // body that entered `sinks` on an earlier round reflect later additions.
+    // A final walk visits even the bodies that settled in an earlier round.
+    let mut scan = Scan::new(program, instances, &found, wiring);
+    scan.drops = drops;
     for body in bodies.values_mut().flatten() {
-        mark_graph(program, instances, &sinks, &mut body.graph);
+        scan.mark_graph(&mut body.graph);
     }
-    sinks
+    found
 }
 
 /// Propagates `sinks` onto every child or anonymous graph held inside the
@@ -75,361 +104,382 @@ pub(crate) fn mark_runs(
     sinks: &BTreeSet<BodyId>,
     runs: &mut Runs,
 ) {
-    for plan in runs.plans_mut() {
-        if let Ok(plan) = plan
-            && let Ok(run) = &mut plan.call
+    Scan::new(program, instances, sinks, false).mark_runs(runs);
+}
+
+/// Walks the same connections for FN-3 sinks and ERR-10 wiring effects.
+struct Scan<'p, 'd> {
+    program: &'p Program,
+    instances: &'p Instances,
+    found: &'p BTreeSet<BodyId>,
+    wiring: bool,
+    drops: Option<&'d mut HashMap<Location, bool>>,
+}
+
+impl<'p, 'd> Scan<'p, 'd> {
+    fn new(
+        program: &'p Program,
+        instances: &'p Instances,
+        found: &'p BTreeSet<BodyId>,
+        wiring: bool,
+    ) -> Self {
+        Self {
+            program,
+            instances,
+            found,
+            wiring,
+            drops: None,
+        }
+    }
+
+    fn mark_runs(&mut self, runs: &mut Runs) {
+        for plan in runs.plans_mut() {
+            if let Ok(plan) = plan
+                && let Ok(run) = &mut plan.call
+            {
+                for step in &mut run.steps {
+                    self.mark_step(step);
+                }
+                self.mark_operand(&mut run.result);
+            }
+        }
+    }
+
+    /// Follows every child graph. The FN-3 pass also marks `graph.holds_sink`.
+    ///
+    /// Uses bitwise `|=` rather than short-circuiting `||` so every nested child
+    /// graph is visited and marked even after an earlier sibling holds a sink.
+    fn mark_graph(&mut self, graph: &mut Graph) -> bool {
+        let mut found = false;
+        for statement in &mut graph.body {
+            found |= self.mark_statement(statement);
+        }
+        if !self.wiring {
+            graph.holds_sink = found;
+        }
+        found
+    }
+
+    fn mark_statements(&mut self, statements: &mut [Statement]) -> bool {
+        let mut found = false;
+        for statement in statements {
+            found |= self.mark_statement(statement);
+        }
+        found
+    }
+
+    fn mark_statement(&mut self, statement: &mut Statement) -> bool {
+        let mut found = false;
+        for step in &mut statement.steps {
+            found |= self.mark_step(step);
+        }
+        if let Some(drops) = self.drops.as_deref_mut()
+            && statement.discarded_call
         {
-            for step in &mut run.steps {
-                let _ = mark_step(program, instances, sinks, step);
-            }
-            let _ = mark_operand(program, instances, sinks, &mut run.result);
+            *drops.entry(statement.at).or_default() |= found;
         }
+        found
     }
-}
 
-/// Marks `graph.holds_sink` and every nested child graph inside it, returning
-/// whether `graph` holds a sink (FN-3).
-///
-/// Uses bitwise `|=` rather than short-circuiting `||` so every nested child
-/// graph is visited and marked even after an earlier sibling holds a sink.
-fn mark_graph(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    graph: &mut Graph,
-) -> bool {
-    let mut found = false;
-    for statement in &mut graph.body {
-        found |= mark_statement(program, instances, sinks, statement);
-    }
-    graph.holds_sink = found;
-    found
-}
-
-fn mark_statements(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    statements: &mut [Statement],
-) -> bool {
-    let mut found = false;
-    for statement in statements {
-        found |= mark_statement(program, instances, sinks, statement);
-    }
-    found
-}
-
-fn mark_statement(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    statement: &mut Statement,
-) -> bool {
-    let mut found = false;
-    for step in &mut statement.steps {
-        found |= mark_step(program, instances, sinks, step);
-    }
-    found
-}
-
-fn mark_step(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    step: &mut Step,
-) -> bool {
-    match step {
-        Step::Wire(wire) => mark_wired(program, instances, sinks, &mut wire.what),
-        Step::KeyedMap(map) => {
-            let mut found = false;
-            if let Some(keys) = &mut map.keys {
-                found |= mark_result(program, instances, sinks, &mut keys.binding.from);
-            }
-            if let Some(join) = &mut map.join {
-                found |= mark_result(program, instances, sinks, &mut join.binding.from);
-            }
-            for input in &mut map.inputs {
-                match &mut input.source {
-                    MapSource::Key => {}
-                    MapSource::Split(parent)
-                    | MapSource::Whole(parent)
-                    | MapSource::Configured(parent) => {
-                        found |= mark_result(program, instances, sinks, &mut parent.binding.from);
-                    }
-                    MapSource::Captured(from) => {
-                        found |= mark_result(program, instances, sinks, from);
+    fn mark_step(&mut self, step: &mut Step) -> bool {
+        match step {
+            Step::Wire(wire) => self.mark_wired(&mut wire.what),
+            Step::KeyedMap(map) => {
+                let mut found = false;
+                if let Some(keys) = &mut map.keys {
+                    found |= self.mark_result(&mut keys.binding.from);
+                }
+                if let Some(join) = &mut map.join {
+                    found |= self.mark_result(&mut join.binding.from);
+                }
+                for input in &mut map.inputs {
+                    match &mut input.source {
+                        MapSource::Key => {}
+                        MapSource::Split(parent)
+                        | MapSource::Whole(parent)
+                        | MapSource::Configured(parent) => {
+                            found |= self.mark_result(&mut parent.binding.from);
+                        }
+                        MapSource::Captured(from) => {
+                            found |= self.mark_result(from);
+                        }
                     }
                 }
-            }
-            found |= mark_graph(program, instances, sinks, &mut map.child);
-            found
-        }
-        Step::Reduction(reduction) => {
-            let mut found = false;
-            found |= mark_result(program, instances, sinks, &mut reduction.list.binding.from);
-            found |= mark_result(program, instances, sinks, &mut reduction.seed.binding.from);
-            for capture in &mut reduction.captures {
-                found |= mark_result(program, instances, sinks, &mut capture.from);
-            }
-            found |= mark_graph(program, instances, sinks, &mut reduction.child);
-            found
-        }
-        Step::Selection(selection) => {
-            let mut found = mark_operand(program, instances, sinks, &mut selection.key);
-            for branch in &mut selection.branches {
-                found |= mark_graph(program, instances, sinks, &mut branch.body);
-                for source in &mut branch.sources {
-                    found |= mark_operand(program, instances, sinks, source);
-                }
-            }
-            found
-        }
-        Step::Each(each) => {
-            let mut found = match &mut each.over {
-                Over::Positions { list, .. } | Over::Children { list, .. } => {
-                    mark_result(program, instances, sinks, list)
-                }
-                Over::Range { lower, upper } => {
-                    let first = mark_insides(program, instances, sinks, &mut lower.inside);
-                    let second = mark_insides(program, instances, sinks, &mut upper.inside);
-                    first | second
-                }
-                Over::Values(value) | Over::While(value) => {
-                    mark_insides(program, instances, sinks, &mut value.inside)
-                }
-            };
-            found |= mark_statements(program, instances, sinks, &mut each.pass);
-            if let Some(entry) = &mut each.entry {
-                found |= mark_operand(program, instances, sinks, &mut entry.from);
-            }
-            found
-        }
-        Step::Evaluate(evaluate) => mark_insides(program, instances, sinks, &mut evaluate.inside),
-        Step::Choice(choice) => {
-            let mut found = mark_insides(program, instances, sinks, &mut choice.on.inside);
-            for arm in &mut choice.arms {
-                found |= mark_statements(program, instances, sinks, &mut arm.body);
-                if let Some(gives) = &mut arm.gives {
-                    found |= mark_operand(program, instances, sinks, gives);
-                }
-            }
-            found
-        }
-        Step::Block(block) => {
-            let mut found = mark_statements(program, instances, sinks, &mut block.body);
-            if let Some(from) = &mut block.from {
-                found |= mark_operand(program, instances, sinks, from);
-            }
-            found
-        }
-        Step::Reserve(_) | Step::Leave | Step::Refused { .. } => false,
-    }
-}
-
-fn mark_wired(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    wired: &mut Wired,
-) -> bool {
-    match wired {
-        Wired::Lifted { lifted } => {
-            // FN-3, FN-6: a lifted value helper with no result is a sink node.
-            let mut found = lifted.result.is_none();
-            for input in &mut lifted.call.inputs {
-                found |= mark_result(program, instances, sinks, &mut input.from);
-            }
-            for admits in lifted.admits.iter_mut().flatten() {
-                if let Some(fallback) = &mut admits.fallback {
-                    found |= mark_operand(program, instances, sinks, fallback);
-                }
-            }
-            found
-        }
-        Wired::Call { call } => {
-            let mut found = false;
-            for input in &mut call.inputs {
-                found |= mark_result(program, instances, sinks, &mut input.from);
-            }
-            found |= call_holds_sink(program, instances, sinks, call);
-            found
-        }
-        Wired::Capture { capture } => {
-            let mut found = false;
-            for input in &mut capture.inputs {
-                found |= mark_result(program, instances, sinks, &mut input.from);
-            }
-            found |= mark_graph(program, instances, sinks, &mut capture.child);
-            found
-        }
-        Wired::Child { of, by, .. } => {
-            let mut found = mark_result(program, instances, sinks, of);
-            match &mut **by {
-                Selector::At { index, .. } => {
-                    found |= mark_insides(program, instances, sinks, &mut index.inside);
-                }
-                Selector::Followed { key, .. } => {
-                    found |= mark_result(program, instances, sinks, key);
-                }
-                Selector::Member { .. } => {}
-            }
-            found
-        }
-        Wired::Made { parts, .. } => match &mut **parts {
-            Parts::Entries(entries) => {
-                let mut found = false;
-                for entry in entries {
-                    found |= mark_result(program, instances, sinks, entry);
-                }
+                found |= self.mark_graph(&mut map.child);
                 found
             }
-            Parts::Members(members) => {
+            Step::Reduction(reduction) => {
                 let mut found = false;
-                for member in members {
-                    found |= mark_result(program, instances, sinks, &mut member.from);
+                found |= self.mark_result(&mut reduction.list.binding.from);
+                found |= self.mark_result(&mut reduction.seed.binding.from);
+                for capture in &mut reduction.captures {
+                    found |= self.mark_result(&mut capture.from);
                 }
+                found |= self.mark_graph(&mut reduction.child);
                 found
             }
-            Parts::Keyed(entries) => {
-                let mut found = false;
-                for (key, value) in entries {
-                    found |= mark_operand(program, instances, sinks, key);
-                    found |= mark_result(program, instances, sinks, value);
-                }
-                found
-            }
-            Parts::Compound { part, .. } => mark_result(program, instances, sinks, part),
-            Parts::Replaced { place, part } => {
-                let mut found = false;
-                if let Ok(replacement) = place {
-                    found |= mark_operand(program, instances, sinks, &mut replacement.root);
-                    for (position, _) in &mut replacement.path {
-                        found |= mark_position(program, instances, sinks, position);
+            Step::Selection(selection) => {
+                let mut found = self.mark_operand(&mut selection.key);
+                for branch in &mut selection.branches {
+                    found |= self.mark_graph(&mut branch.body);
+                    for source in &mut branch.sources {
+                        found |= self.mark_operand(source);
                     }
-                    found |= mark_position(program, instances, sinks, &mut replacement.member);
                 }
-                found |= mark_result(program, instances, sinks, part);
                 found
             }
-        },
-        Wired::Read { of, other, .. } => {
-            let mut found = mark_result(program, instances, sinks, of);
-            if let Some(other) = other {
-                found |= mark_result(program, instances, sinks, other);
-            }
-            found
-        }
-        Wired::Captured { capture, .. } => mark_operand(program, instances, sinks, capture),
-        Wired::Alias { of } | Wired::View { of, .. } => mark_result(program, instances, sinks, of),
-        Wired::Constant { value, .. } => mark_operand(program, instances, sinks, value),
-        Wired::Silent { .. } => false,
-    }
-}
-
-/// FN-3: whether a single temporal call is a sink or reaches one.
-fn call_holds_sink(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    call: &mut Call,
-) -> bool {
-    if let Callee::Anonymous(_) = &call.callee {
-        // `Rc::make_mut` mutates in place here because each anonymous graph
-        // hangs on its single call with refcount 1 during lowering.
-        return call
-            .graph
-            .as_mut()
-            .and_then(|graph| Rc::make_mut(graph).as_mut().ok())
-            .is_some_and(|body| mark_graph(program, instances, sinks, &mut body.graph));
-    }
-    let Some((module, declaration)) = call.callee.declaration() else {
-        return false;
-    };
-    let unit = &program.modules[module];
-    match unit.declarations[declaration].kind {
-        // FN-3: a call that sends to a service or an adaptor counts as a sink;
-        // `feed` only reads and sends nothing.
-        DeclarationKind::Interface(kind) => matches!(
-            kind,
-            InterfaceKind::Subscribe
-                | InterfaceKind::Request
-                | InterfaceKind::Publish
-                | InterfaceKind::Channel
-        ),
-        DeclarationKind::Function(Role::Temporal)
-        | DeclarationKind::Implementation(Role::Temporal, _) => {
-            match unit.phases.get(declaration).copied().flatten() {
-                Some(Phase::Graph) => {
-                    let id = match call.instance {
-                        Some(position) => BodyId::Instance(position),
-                        None => BodyId::Declared((module, declaration)),
-                    };
-                    sinks.contains(&id)
+            Step::Each(each) => {
+                let mut found = match &mut each.over {
+                    Over::Positions { list, .. } | Over::Children { list, .. } => {
+                        self.mark_result(list)
+                    }
+                    Over::Range { lower, upper } => {
+                        let first = self.mark_ordinary(lower);
+                        let second = self.mark_ordinary(upper);
+                        first | second
+                    }
+                    Over::Values(value) | Over::While(value) => self.mark_ordinary(value),
+                };
+                found |= self.mark_statements(&mut each.pass);
+                if let Some(entry) = &mut each.entry {
+                    found |= self.mark_operand(&mut entry.from);
                 }
-                Some(Phase::Node) => match call.instance.and_then(|pos| instances.at(pos)) {
-                    Some(instance) => instance.signature.result.is_none(),
-                    None => call.callee.has_result(program) == Some(false),
-                },
-                None => false,
+                found
             }
+            Step::Evaluate(evaluate) => {
+                self.mark_insides(&mut evaluate.inside)
+                    | (self.wiring
+                        && crate::dropped_calls::evaluates(
+                            self.program,
+                            std::slice::from_ref(&evaluate.statement),
+                            None,
+                        ))
+            }
+            Step::Choice(choice) => {
+                let mut found = self.mark_ordinary(&mut choice.on);
+                for arm in &mut choice.arms {
+                    found |= self.mark_statements(&mut arm.body);
+                    if let Some(gives) = &mut arm.gives {
+                        found |= self.mark_operand(gives);
+                    }
+                }
+                found
+            }
+            Step::Block(block) => {
+                let mut found = self.mark_statements(&mut block.body);
+                if let Some(from) = &mut block.from {
+                    found |= self.mark_operand(from);
+                }
+                found
+            }
+            Step::Refused { .. } => self.wiring,
+            Step::Reserve(_) | Step::Leave => false,
         }
-        DeclarationKind::NativeFunction(Role::Temporal)
-        | DeclarationKind::NativeCandidate(Role::Temporal, _) => {
-            call.callee.has_result(program) == Some(false)
+    }
+
+    fn mark_wired(&mut self, wired: &mut Wired) -> bool {
+        match wired {
+            Wired::Lifted { lifted } => {
+                // FN-3, FN-6: a lifted value helper with no result is a sink node.
+                let mut found = lifted.result.is_none();
+                for input in &mut lifted.call.inputs {
+                    found |= self.mark_result(&mut input.from);
+                }
+                for admits in lifted.admits.iter_mut().flatten() {
+                    if let Some(fallback) = &mut admits.fallback {
+                        found |= self.mark_operand(fallback);
+                    }
+                }
+                found
+            }
+            Wired::Call { call } => {
+                let mut found = false;
+                for input in &mut call.inputs {
+                    found |= self.mark_result(&mut input.from);
+                }
+                found |= self.mark_call(call);
+                found
+            }
+            Wired::Capture { capture } => {
+                let mut found = false;
+                for input in &mut capture.inputs {
+                    found |= self.mark_result(&mut input.from);
+                }
+                found |= self.mark_graph(&mut capture.child);
+                found
+            }
+            Wired::Child { of, by, .. } => {
+                let mut found = self.mark_result(of);
+                match &mut **by {
+                    Selector::At { index, .. } => {
+                        found |= self.mark_ordinary(index);
+                    }
+                    Selector::Followed { key, .. } => {
+                        found |= self.mark_result(key);
+                    }
+                    Selector::Member { .. } => {}
+                }
+                found
+            }
+            Wired::Made { parts, .. } => match &mut **parts {
+                Parts::Entries(entries) => {
+                    let mut found = false;
+                    for entry in entries {
+                        found |= self.mark_result(entry);
+                    }
+                    found
+                }
+                Parts::Members(members) => {
+                    let mut found = false;
+                    for member in members {
+                        found |= self.mark_result(&mut member.from);
+                    }
+                    found
+                }
+                Parts::Keyed(entries) => {
+                    let mut found = false;
+                    for (key, value) in entries {
+                        found |= self.mark_operand(key);
+                        found |= self.mark_result(value);
+                    }
+                    found
+                }
+                Parts::Compound { part, .. } => self.mark_result(part),
+                Parts::Replaced { place, part } => {
+                    let mut found = false;
+                    if let Ok(replacement) = place {
+                        found |= self.mark_operand(&mut replacement.root);
+                        for (position, _) in &mut replacement.path {
+                            found |= self.mark_position(position);
+                        }
+                        found |= self.mark_position(&mut replacement.member);
+                    }
+                    found |= self.mark_result(part);
+                    found
+                }
+            },
+            Wired::Read { of, other, .. } => {
+                let mut found = self.mark_result(of);
+                if let Some(other) = other {
+                    found |= self.mark_result(other);
+                }
+                found
+            }
+            Wired::Captured { capture, .. } => self.mark_operand(capture),
+            Wired::Alias { of } | Wired::View { of, .. } => self.mark_result(of),
+            Wired::Constant { value, .. } => self.mark_operand(value),
+            Wired::Silent { .. } => false,
         }
-        _ => false,
     }
-}
 
-fn mark_position(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    position: &mut Position,
-) -> bool {
-    match position {
-        Position::At(index) => mark_insides(program, instances, sinks, &mut index.inside),
-        Position::Member(_) => false,
+    /// FN-3, ERR-10: direct and transitive effects of a temporal call.
+    fn mark_call(&mut self, call: &mut Call) -> bool {
+        if let Callee::Anonymous(_) = &call.callee {
+            // `Rc::make_mut` mutates in place here because each anonymous graph
+            // hangs on its single call with refcount 1 during lowering.
+            let found = call
+                .graph
+                .as_mut()
+                .and_then(|graph| Rc::make_mut(graph).as_mut().ok())
+                .map_or(self.wiring, |body| self.mark_graph(&mut body.graph));
+            return found || self.wiring && call.callee.has_result(self.program) == Some(false);
+        }
+        let Some((module, declaration)) = call.callee.declaration() else {
+            return self.wiring;
+        };
+        let unit = &self.program.modules[module];
+        if self.wiring
+            && crate::dropped_calls::call_is_effectful(
+                self.program,
+                self.instances,
+                call,
+                (module, declaration),
+            )
+        {
+            return true;
+        }
+        match unit.declarations[declaration].kind {
+            // FN-3: a call that sends to a service or an adaptor counts as a sink;
+            // `feed` only reads and sends nothing.
+            DeclarationKind::Interface(kind) => matches!(
+                kind,
+                InterfaceKind::Subscribe
+                    | InterfaceKind::Request
+                    | InterfaceKind::Publish
+                    | InterfaceKind::Channel
+            ),
+            DeclarationKind::Dispatch if self.wiring => {
+                let id = match call.instance {
+                    Some(position) => BodyId::Instance(position),
+                    None => BodyId::Declared((module, declaration)),
+                };
+                self.found.contains(&id)
+            }
+            DeclarationKind::Function(Role::Temporal)
+            | DeclarationKind::Implementation(Role::Temporal, _) => {
+                match unit.phases.get(declaration).copied().flatten() {
+                    Some(Phase::Graph) => {
+                        let id = match call.instance {
+                            Some(position) => BodyId::Instance(position),
+                            None => BodyId::Declared((module, declaration)),
+                        };
+                        self.found.contains(&id)
+                    }
+                    Some(Phase::Node) => match call.instance.and_then(|pos| self.instances.at(pos))
+                    {
+                        Some(instance) => instance.signature.result.is_none(),
+                        None => call.callee.has_result(self.program) == Some(false),
+                    },
+                    None => false,
+                }
+            }
+            DeclarationKind::NativeFunction(Role::Temporal)
+            | DeclarationKind::NativeCandidate(Role::Temporal, _) => {
+                call.callee.has_result(self.program) == Some(false)
+            }
+            _ => false,
+        }
     }
-}
 
-fn mark_result(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    from: &mut Result<Operand, Unwritten>,
-) -> bool {
-    match from {
-        Ok(operand) => mark_operand(program, instances, sinks, operand),
-        Err(_) => false,
+    fn mark_position(&mut self, position: &mut Position) -> bool {
+        match position {
+            Position::At(index) => self.mark_ordinary(index),
+            Position::Member(_) => false,
+        }
     }
-}
 
-fn mark_operand(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    operand: &mut Operand,
-) -> bool {
-    match operand {
-        Operand::Value { value } => mark_insides(program, instances, sinks, &mut value.inside),
-        Operand::Local { .. }
-        | Operand::Temp { .. }
-        | Operand::Input { .. }
-        | Operand::Default { .. }
-        | Operand::Null {} => false,
+    fn mark_result(&mut self, from: &mut Result<Operand, Unwritten>) -> bool {
+        match from {
+            Ok(operand) => self.mark_operand(operand),
+            Err(_) => self.wiring,
+        }
     }
-}
 
-fn mark_insides(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    insides: &mut [Inside],
-) -> bool {
-    let mut found = false;
-    for inside in insides {
-        found |= mark_statements(program, instances, sinks, &mut inside.body);
+    fn mark_operand(&mut self, operand: &mut Operand) -> bool {
+        match operand {
+            Operand::Value { value } => self.mark_ordinary(value),
+            Operand::Default { value, .. } => {
+                self.wiring
+                    && crate::dropped_calls::evaluates(self.program, &[], Some(&value.value))
+            }
+            Operand::Local { .. }
+            | Operand::Temp { .. }
+            | Operand::Input { .. }
+            | Operand::Null {} => false,
+        }
     }
-    found
+
+    fn mark_insides(&mut self, insides: &mut [Inside]) -> bool {
+        let mut found = false;
+        for inside in insides {
+            found |= self.mark_statements(&mut inside.body);
+        }
+        found
+    }
+
+    fn mark_ordinary(&mut self, ordinary: &mut crate::statement::Ordinary) -> bool {
+        self.mark_insides(&mut ordinary.inside)
+            | (self.wiring
+                && crate::dropped_calls::evaluates(self.program, &[], Some(&ordinary.value)))
+    }
 }
