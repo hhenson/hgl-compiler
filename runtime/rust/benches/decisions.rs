@@ -244,13 +244,14 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
         _ => "-",
     };
     let prefix = format!("{key} ");
-    let recorded = if key.starts_with("D3 ") {
+    let recorded_mac = if key.starts_with("D3 ") {
         include_str!("decisions/macos-d3-v3.txt")
     } else {
         include_str!("decisions/macos-v2.txt")
     };
-    let [revised, mac, linux] = [
-        recorded,
+    let [mac, linux, old_mac, old_linux] = [
+        recorded_mac,
+        include_str!("decisions/linux-v2-v3.txt"),
         include_str!("decisions/macos.txt"),
         include_str!("decisions/linux-loaded.txt"),
     ]
@@ -260,7 +261,9 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
             .find_map(|line| line.strip_prefix(&prefix))
             .unwrap_or_else(|| panic!("missing recorded measurement for {key}"))
     });
-    println!("{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {revised}    {mac}    {linux}");
+    println!(
+        "{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {mac}    {linux}    {old_mac}    {old_linux}"
+    );
 }
 
 fn matrix(load: &str) {
@@ -296,10 +299,12 @@ fn main() {
         return;
     }
     println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
-    println!("Recorded macOS = v2 for D1 and D2, v3 for D3");
+    println!("Recorded macOS and Linux runs 1–3 = v2 for D1 and D2, v3 for D3");
     println!(
         "id load bytes readers changed current_copy current_other pairs current_flag    \
-         recorded_macOS_copy other pairs recorded_flag    v1_macOS_copy other    v1_Linux_loaded_copy other"
+         macOS_copy other pairs macOS_flag    Linux1_copy other pairs Linux1_flag    \
+         Linux2_copy other pairs Linux2_flag    Linux3_copy other pairs Linux3_flag    \
+         v1_macOS_copy other    v1_Linux_loaded_copy other"
     );
     matrix("idle");
 

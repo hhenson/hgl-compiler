@@ -4,12 +4,15 @@
 These comparisons inform the design (#3758). They change no engine behaviour.
 
 Run `cargo bench -p hgl_engine --bench decisions` from the root for D1–D3. Each row gives ns per
-publication, copy first. The current result and flag precede the recorded Mac result and flag
+publication, copy first. The current result and flag precede the Mac and three Linux runs
 (v2 for D1 and D2, v3 for D3), then the original v1 pairs.
 The [bench](../../../runtime/rust/benches/decisions.rs) warms both paths, alternates their order
 and reports the median of seven samples each. `pairs` counts how often the chosen path took over
 1.2 times the alternative. `REVISIT` requires both a median ratio above 1.2 and at least five
 such pairs. `MIXED` means only one condition held. No timing gates a build.
+
+For each load, consider switching where all three runs on that machine reported `REVISIT`
+for the same case. A lower median alone can be too close or too variable to justify a change.
 
 ## Runs on 27 December 2026
 
@@ -17,15 +20,16 @@ Rust 1.100.0. `idle` means no added work. `busy` adds workers to the existing lo
 
 | Recorded run | Machine | Starting conditions | Added workers |
 |---|---|---|---|
+| [v2/v3 Linux, runs 1–3](../../../runtime/rust/benches/decisions/linux-v2-v3.txt) `a7c0a1e4b9c9` | AMD Threadripper 9980X, 64 cores, 128 threads | Load averages 64.29, 78.02, 90.22 | 64 |
 | [v3 macOS, D3](../../../runtime/rust/benches/decisions/macos-d3-v3.txt) `350bdc56ab15` | Apple M5 Ultra, 36 cores | 74–78% CPU idle | 18 |
 | [v2 macOS](../../../runtime/rust/benches/decisions/macos-v2.txt) `f7d54d836d3c` | Apple M5 Ultra, 36 cores | 93% CPU idle | 18 |
 | [v1 macOS](../../../runtime/rust/benches/decisions/macos.txt) `20d27aeea539` | Apple M5 Ultra, 36 cores | 73–78% CPU idle | 18 |
 | [v1 Linux, loaded](../../../runtime/rust/benches/decisions/linux-loaded.txt) `e438fdad1878` | AMD Threadripper 9980X, 64 cores, 128 threads | Load average 163 | 64 |
 
-Both v1 Linux passes ran under load (#3758, comment 199413). The 1 MiB results were noisy.
-Compare machines within v1 only. It flagged on the median ratio alone. Keep both originals
-when adding a quiet Linux repeat of D1–D2 v2 and D3 v3. The 25 December citations identify
-the study commits.
+The operator ran Linux three times in succession under a 32 GiB cap (#3758, comment 199914).
+Load reached 113.11 after run 3. Even `idle` had competing work. Repeat the disputed cases
+on quiet Linux. The separate v1 results used the median ratio alone. Both v1 Linux passes
+ran under heavy load (163, comment 199413). The 25 December citations identify the study commits.
 
 ## D1. Keep a value past the cycle on one thread
 
@@ -34,16 +38,26 @@ must still see it after the next update. Sharing with `Rc` saves copies but make
 allocate. Revisit copying where sharing wins by the margin above (#3759). D1 times only
 non-atomic sharing. Shared text needs an atomic count ([DESIGN §19](DESIGN.md), ruling 170601).
 
-**v2 macOS.** All three runs flagged the same 28 cases across both loads. At 4 KiB and 1 MiB,
-sharing won full replacements and, with four or ten holders, both partial writes. At 4 KiB with
+**v2 macOS.** Copy through 256 B. At 4 KiB and 1 MiB, switch to sharing for full replacements
+and, with four or ten holders, both partial writes (28 cases across both loads). At 4 KiB with
 one holder and no added work, copy vs share took 67.94 vs 49.38 ns for replacement but 35.66 vs
 51.64 ns for a one-byte edit. With four holders that edit cost 137.47 vs 51.49 ns.
+
+**v2 Linux.** Copy through 64 B for all counts. The 19 repeatable flags break down by holder count.
+
+| Holders | Where to switch to sharing |
+|---|---|
+| 1 | None. Even for full 1 MiB replacement, copying took only 1.02–1.10 times the sharing time. |
+| 4 | Full 4 KiB replacement under both loads. Without added workers also switch for partial 4 KiB writes and full 1 MiB replacement. |
+| 10 | Full 256 B replacement and every write at 4 KiB and 1 MiB under both loads. Partial 256 B results varied. |
+
+With ten holders replacing 4 KiB without added workers, copying took 3.57–4.31 times
+the sharing time. At 1 MiB with four holders, recheck partial writes and busy full replacements.
 
 **v1 comparison.** Both machines flagged 4 KiB even for one-byte edits with four or ten holders.
 One holder replacing 4 KiB favoured sharing on the Mac and copying on Linux (51.48 vs 74.95 ns
 without added workers). Both flagged some 8–32 B cases with ten holders using boxed buffers.
-None recurred with inline values on the Mac. Repeat quietly on Linux to check small values and
-locate the single-holder crossover.
+None recurred with inline values on either machine.
 
 On 25 December 2026, [memory-types §§3,5,9](memory-types.md) (`7d8c8070f`, 128 cores, load 137–175)
 measured 10–11 ns per tick for inline text up to 22 B and 3.8–4.1 ns for longer, already shared text
@@ -55,16 +69,27 @@ with a non-atomic count. It left the cost of atomic counts open.
 the same atomic count, but the writer needs just one new block however many threads kept the
 last one. Revisit copying where sharing wins by the same margin (#3759).
 
-**v2 macOS.** The same ten cases flagged in three runs. With both loads, they were full 1 MiB
-replacements at every reader count and both partial writes at ten readers. One reader replacing
+**v2 macOS.** Copy through 4 KiB. Switch to sharing for full 1 MiB replacements at every
+reader count and both partial writes at ten readers (ten repeatable flags). One reader replacing
 1 MiB took 28.25 vs 15.33 µs without added workers. A half-write with four readers under added
 load varied (`MIXED`, `REVISIT`, `MIXED`). No smaller case consistently flagged.
 
+**v2 Linux.** Copy through 256 B and for one-byte edits at 4 KiB. All 11 repeatable flags
+for switching to sharing fall into these groups.
+
+| Size | Without added workers | With added workers |
+|---|---|---|
+| 4 KiB | Full replacement with four or ten readers | None |
+| 1 MiB | Full replacement at all counts, half with four or ten, one byte with ten | Full replacement at all counts |
+
+For ten readers replacing 4 KiB, run 1 took 881.41 vs 408.43 ns without added workers and
+133.02 vs 146.24 ns with them. Recheck the load effect, single-reader full 4 KiB writes
+(flagged twice without added workers) and partial writes before relying on a size alone.
+
 **v1 comparison.** Both machines flagged full 1 MiB replacement with one reader. With four, the
 Mac always flagged it while Linux favoured copying before adding workers and sharing afterwards.
-With ten readers and added workers Linux alone flagged full 16 B and 64 B writes. Repeat quietly
-on Linux with v2 to check these cases and the partial writes at 1 MiB. The v1 ratios included
-barrier waits and the first release of private reader blocks.
+With ten readers and added workers Linux alone flagged full 16 B and 64 B writes. Neither
+recurred with v2. The v1 ratios included barrier waits and the first release of private reader blocks.
 
 ### What v2 times in D1 and D2
 
@@ -88,11 +113,27 @@ number. The two sources, field and index occupy separate 128 B aligned heap slot
 read the first 8 B for an 8 B value and the first 16 B otherwise. All sizes from 16 B up
 share one compiled link loop.
 
+These are the smallest tested sizes from which the link had a lower median at every
+tested size, in all three runs under both loads. The table shows the direction of the
+difference. The flags below also account for its size and consistency within each run.
+
+| Machine | 1 reader | 4 readers | 10 readers |
+|---|---|---|---|
+| macOS | 16 B | 32 B | 256 B |
+| Linux | 8 B | 64 B | 256 B |
+
 **v3 macOS.** All three runs flagged copying 8 and 16 B with one reader and no added work.
 Field vs link took 0.88 vs 0.73 ns and 0.91 vs 0.73 ns respectively. Neither flagged with added workers.
 At 32 B with ten readers and added workers the link flagged once (4.60 vs 6.11 ns), then
-gave `MIXED`, then no flag. No other cases flagged. Repeat on quiet Linux and include
-selection and watches in a graph before changing the cutoff.
+gave `MIXED`, then no flag. Only the single idle reader warrants testing an earlier switch.
+
+**v3 Linux.** Keep the proposed 16 B cutoff pending a quiet repeat. No case flagged in all
+three runs. At 16 B with one reader the link was faster, but only one run per load flagged
+copying. With ten readers and no added workers the field won twice, then took 6.75 vs 6.63 ns.
+Under added load the third run took 38.69 vs 7.28 ns but only four pairs cleared the margin.
+At 32 B the field won all three runs with four readers under both loads and with ten readers
+without added work. Recheck 32–64 B with multiple readers on both machines and include
+selection and watches in a graph before moving the cutoff.
 
 **Control for the superseded v2 Mac result.** In v2 the idle link took 5.44 ns at 8 B with
 one reader and 4.53 with four. At 16 vs 32 B it took 4.15 vs 0.90 ns with one reader.
