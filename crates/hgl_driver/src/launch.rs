@@ -6,15 +6,16 @@
 //! once for all of its tests with no time limit, and once for each test with
 //! one (TST-17). What it writes to `RESULTS` is read by [`crate::results`].
 
+mod runs;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{ErrorKind, Read as _};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hgl_runner::{CaseKind, CaseSelection, Selection};
 
@@ -25,6 +26,9 @@ use crate::progress::{self, Phase};
 use crate::record::{RecordFile, TestRecord};
 use crate::report::print_outcomes;
 use crate::results::{Said, read_results_bytes};
+use runs::finish;
+
+pub use runs::TestRuns;
 
 /// A built program, as its tests are launched.
 pub struct Host<'a> {
@@ -429,105 +433,6 @@ fn launch_one(
         records,
         written,
     }
-}
-
-/// One command's test executables, shared with its interrupt handler.
-/// A child enters under the same lock that guards a stop, and leaves
-/// only once reaped.
-#[derive(Clone, Default)]
-pub struct TestRuns(Arc<Mutex<BTreeMap<u32, Child>>>);
-
-impl TestRuns {
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<u32, Child>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Stop every test and exit the interrupted command. Keep the lock
-    /// through exit so workers can neither start another executable nor
-    /// report a killed test and release the workspace early.
-    pub fn stop(&self) -> ! {
-        let mut running = self.lock();
-        for child in running.values_mut() {
-            let _ = child.kill();
-        }
-        for child in running.values_mut() {
-            let _ = child.wait();
-        }
-        std::process::exit(130)
-    }
-}
-
-/// Runs `command` to its end, and gives what it printed and how it
-/// ended; or, where `limit` is given and the run is still going when it
-/// passes, ends it and says so. Only this run's own process is ended.
-fn finish(
-    command: &mut Command,
-    limit: Option<Duration>,
-    stop: Option<&TestRuns>,
-) -> std::io::Result<(std::process::Output, bool)> {
-    if limit.is_none() && stop.is_none() {
-        return command.output().map(|output| (output, false));
-    }
-    let runs = stop.cloned().unwrap_or_default();
-    let mut running = runs.lock();
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stderr = child.stderr.take().expect("piped above");
-    let id = child.id();
-    running.insert(id, child);
-    drop(running);
-
-    // Drain the pipe as it runs. With no deadline this worker can read
-    // until EOF itself, so even a short test needn't wait a polling period.
-    let mut read = move || {
-        let mut printed = Vec::new();
-        let _ = stderr.read_to_end(&mut printed);
-        printed
-    };
-    let (reader, stderr) = if limit.is_some() {
-        (Some(std::thread::spawn(read)), Vec::new())
-    } else {
-        (None, read())
-    };
-    // TST-17: start the clock after spawn and reader setup.
-    let deadline = limit.map(|limit| Instant::now() + limit);
-    let (status, timed_out) = loop {
-        let mut running = runs.lock();
-        let child = running.get_mut(&id).expect("registered until reaped");
-        let ended = match child.try_wait() {
-            Ok(Some(status)) => Ok((status, false)),
-            Ok(None) if deadline.is_some_and(|deadline| Instant::now() >= deadline) => {
-                // It may have ended by itself since.
-                let _ = child.kill();
-                child.wait().map(|status| (status, true))
-            }
-            Ok(None) => {
-                drop(running);
-                std::thread::sleep(Duration::from_millis(20));
-                continue;
-            }
-            Err(error) => {
-                // A failed poll must not leave a child behind at unlock.
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(error)
-            }
-        };
-        running.remove(&id);
-        break ended?;
-    };
-    let stderr = reader.map_or(stderr, |reader| reader.join().unwrap_or_default());
-    let output = std::process::Output {
-        status,
-        stdout: Vec::new(),
-        stderr,
-    };
-    Ok((output, timed_out))
 }
 
 /// A time limit as a person reads it: `1m`, `90s`, `0.5s`.

@@ -7,26 +7,17 @@ mod common;
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
-use common::{HGRAPH_COMMIT, HGRAPH_TAG, write};
+use common::{stub_sdk, write};
 
 /// Supply the compiler macros, CMake reply and Ninja outputs the driver
 /// needs to build and then reuse a stamped workspace.
 fn tools(root: &Path) {
-    write(root, "sdk/lib/cmake/hgraph/hgraphConfig.cmake", "");
-    write(
-        root,
-        "sdk/hgl-sdk.txt",
-        &format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\n"),
-    );
-    for dir in ["deps/include", "deps/lib"] {
-        fs::create_dir_all(root.join(dir)).unwrap();
-    }
     let install = |name: &str, script: &str| {
         executable::publish_executable(
             &root.join("tools").join(name),
@@ -70,23 +61,89 @@ sed -n 's/^build \([^:]*\): .*/\1/p' build.ninja | while read -r out; do
 done
 "#,
     );
-    // exec keeps the recorded PID and leaves no grandchildren.
+    // `read` is the shell's own, so the host is one process. It has the
+    // event pipe open for as long as it lives.
     install(
         "host",
         r#"#!/bin/sh
 if [ "$1" = --record ]; then shift; fi
 echo "start 0" > "$1"
-if [ -n "$STARTS" ]; then
-    echo "$$ $2" >> "$STARTS"
-else
-    case "$2" in
-        *expires) ;;
-        *) echo "passed 0" >> "$1"; exit 0 ;;
-    esac
-fi
-exec sleep 30
+exec 3> "$EVENTS" 4< "$RELEASE"
+echo "start $2" >&3
+read -r line <&4
+echo "released $2" >&3
+echo "passed 0" >> "$1"
 "#,
     );
+}
+
+/// The pipes between a test and its hosts. Every wait on them ends with
+/// an event, whatever the load of the machine.
+struct Hosts {
+    /// A line as each host starts, and one as it is released. It ends once
+    /// `hgl` and every host have.
+    events: BufReader<File>,
+    /// The hosts wait until this is dropped.
+    release: File,
+}
+
+impl Hosts {
+    /// Makes the pipes in `root` and starts `driver` with them. `hgl` has
+    /// the event pipe as its standard input, which it does not read: that
+    /// keeps the pipe open until it exits, and no longer.
+    fn spawn(root: &Path, driver: &mut Command) -> (Hosts, std::process::Child) {
+        let pipe = |name: &str| {
+            let path = root.join(name);
+            let _ = fs::remove_file(&path);
+            assert!(
+                Command::new("mkfifo")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            // Open for both, a pipe does not wait for its other end.
+            let both = File::options().read(true).write(true).open(&path).unwrap();
+            (path, both)
+        };
+        let (events, both) = pipe("events");
+        let (release, held) = pipe("release");
+        let hosts = Hosts {
+            events: BufReader::new(File::open(&events).unwrap()),
+            release: held,
+        };
+        let child = driver
+            .env("EVENTS", events)
+            .env("RELEASE", release)
+            .stdin(both)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The command's own copy of the pipe would keep it open.
+        driver.stdin(Stdio::null());
+        (hosts, child)
+    }
+
+    /// Reads events until each of `tests` has started, or panics where
+    /// `hgl` ends first.
+    fn started(&mut self, tests: &[&str]) {
+        let mut waiting = tests.to_vec();
+        while !waiting.is_empty() {
+            let mut line = String::new();
+            let read = self.events.read_line(&mut line).unwrap();
+            assert!(read > 0, "hgl ended before {waiting:?} started");
+            waiting.retain(|test| line.trim_end() != format!("start {test}"));
+        }
+    }
+
+    /// Lets the hosts still running go on, and gives the events left once
+    /// all have ended.
+    fn released(mut self) -> String {
+        drop(self.release);
+        let mut rest = String::new();
+        self.events.read_to_string(&mut rest).unwrap();
+        rest
+    }
 }
 
 fn command(root: &Path) -> Command {
@@ -109,25 +166,14 @@ fn command(root: &Path) -> Command {
         ])
         .arg(root.join("build"))
         .arg(root.join("src"))
+        .envs(stub_sdk(root))
         .env("PATH", path)
         .env("CXX", "cxx")
         .env("HGL_PROGRESS", "off")
         .env("HGL_NATIVE_CACHE", root.join("cache"))
-        .env("HGL_HGRAPH_SDK", root.join("sdk"))
-        .env("HGL_HGRAPH_DEPS", root.join("deps"))
         .env("HOST_SCRIPT", root.join("tools/host"))
-        .env_remove("EXPECT_REUSE")
-        .env_remove("STARTS");
+        .env_remove("EXPECT_REUSE");
     driver
-}
-
-fn signal(which: &str, pid: &str) -> bool {
-    Command::new("kill")
-        .args([which, pid])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success()
 }
 
 /// TST-17, #2216: signal only the driver with a limited test and a plain
@@ -144,57 +190,30 @@ fn stopping_hgl_alone_reaps_running_tests() {
         "module b\nintegration_test limited { assert true }\n",
     );
     write(root, "src/c.hgl", "module c\ntest queued { assert true }\n");
-    let workspace = root.join("build");
-    for stop in ["-INT", "-TERM"] {
-        let starts = root.join(stop);
-        let mut driver = command(root)
-            .env("EXPECT_REUSE", if stop == "-TERM" { "yes" } else { "" })
-            .env("STARTS", &starts)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let started = Instant::now();
-        let runs = loop {
-            let runs = fs::read_to_string(&starts).unwrap_or_default();
-            if runs.lines().count() >= 2 && runs.ends_with('\n') {
-                break runs;
-            }
-            if driver.try_wait().unwrap().is_some() || started.elapsed() > Duration::from_secs(20) {
-                let _ = driver.kill();
-                panic!(
-                    "tests did not start: {:?}",
-                    driver.wait_with_output().unwrap()
-                );
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        let lock = fs::File::open(workspace.join(".hgl-lock")).unwrap();
+    for (stop, reuse) in [("-INT", ""), ("-TERM", "yes")] {
+        let (mut hosts, driver) = Hosts::spawn(root, command(root).env("EXPECT_REUSE", reuse));
+        hosts.started(&["a::plain", "b::limited"]);
+        let lock = File::open(root.join("build/.hgl-lock")).unwrap();
         assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
-        let pids: Vec<_> = runs
-            .lines()
-            .map(|line| line.split_whitespace().next().unwrap())
-            .collect();
-        assert!(pids.iter().all(|pid| signal("-0", pid)));
-        assert!(signal(stop, &driver.id().to_string()));
+        // The driver is not waited for yet, so its process number is its own.
+        let signalled = Command::new("kill")
+            .args([stop, &driver.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(signalled.success());
         let output = driver.wait_with_output().unwrap();
-        let mut survivors = Vec::new();
-        for pid in pids {
-            if signal("-0", pid) {
-                signal("-TERM", pid);
-                survivors.push(pid);
-            }
-        }
-        assert!(survivors.is_empty(), "{stop} left {survivors:?}");
+        // A host left running would say that it was released, and one
+        // started since that it started.
+        assert_eq!(hosts.released(), "", "{stop} left tests running");
         assert_eq!(output.status.code(), Some(130), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(runs.contains("limited") && runs.contains("plain"), "{runs}");
-        assert_eq!(fs::read_to_string(&starts).unwrap().lines().count(), 2);
         lock.try_lock().unwrap();
     }
 }
 
-/// TST-17: a timeout still ends only its own executable. Both a plain
-/// test and another integration test can finish and keep their records.
+/// TST-17: a timeout ends only its own executable. Of two jobs, `finishes`
+/// holds one until it is released, so `plain` starts only once `expires`
+/// has ended, and both keep their records.
 #[test]
 fn a_timeout_is_local_to_one_launch() {
     let temp = tempfile::tempdir().unwrap();
@@ -208,7 +227,12 @@ fn a_timeout_is_local_to_one_launch() {
         integration_test finishes { assert true }\n",
     );
     let record = root.join("record");
-    let output = command(root).arg("--record").arg(&record).output().unwrap();
+    let (mut hosts, driver) = Hosts::spawn(root, command(root).arg("--record").arg(&record));
+    hosts.started(&["a::finishes", "a::plain"]);
+    let mut released: Vec<_> = hosts.released().lines().map(str::to_owned).collect();
+    released.sort();
+    assert_eq!(released, ["released a::finishes", "released a::plain"]);
+    let output = driver.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stdout = common::text(&output.stdout);
     assert!(

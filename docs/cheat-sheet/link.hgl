@@ -25,8 +25,8 @@ adaptor quoted{symbols: set<str>} serves latest {
 
 fn prices() -> f64 => latest()
 
-# The limit stops only live. Interrupting hgl test --target hgraph stops
-# every test executable the command has running.
+# The limit stops only live. An interrupt of hgl test --target hgraph while
+# test executables run stops them all.
 @timeout(5s)
 integration_test live {
     bind quoted{symbols: {"VOD.L", "BT.L"}}
