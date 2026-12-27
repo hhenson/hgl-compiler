@@ -1233,6 +1233,8 @@ impl InterfaceKind {
 pub enum DeclarationKind {
     /// `fn` or `const fn`.
     Function(Role),
+    /// GEN-39a: a graph function with candidates and an optional default block.
+    Dispatch,
     /// `native fn` or `native const fn` with no body: the shared
     /// declaration (NATIVE-3).
     NativeFunction(Role),
@@ -1274,6 +1276,13 @@ pub enum DeclarationKind {
 }
 
 impl DeclarationKind {
+    /// GEN-4a.4 extends HGL implementations to dispatch. NATIVE-1
+    /// still gives a native candidate an operator as its target.
+    pub fn takes_candidate(self, candidate: Self) -> bool {
+        self == Self::Operator
+            || self == Self::Dispatch && matches!(candidate, Self::Implementation(..))
+    }
+
     /// The kind of an interface (SVC-2), or `None` for what is none.
     pub fn interface(self) -> Option<InterfaceKind> {
         match self {
@@ -1297,7 +1306,7 @@ impl DeclarationKind {
     pub fn binding_role(self) -> Option<Role> {
         match self {
             DeclarationKind::Function(role) | DeclarationKind::NativeFunction(role) => Some(role),
-            DeclarationKind::Interface(_) => Some(Role::Temporal),
+            DeclarationKind::Dispatch | DeclarationKind::Interface(_) => Some(Role::Temporal),
             _ => None,
         }
     }
@@ -1326,7 +1335,7 @@ impl DeclarationKind {
             | DeclarationKind::Implementation(role, _)
             | DeclarationKind::NativeCandidate(role, _)
             | DeclarationKind::NativeCandidateImplementation(role) => Some(role),
-            DeclarationKind::Interface(_) => Some(Role::Temporal),
+            DeclarationKind::Dispatch | DeclarationKind::Interface(_) => Some(Role::Temporal),
             _ => None,
         }
     }
@@ -1352,6 +1361,7 @@ impl DeclarationKind {
             DeclarationKind::NativeImplementation(role) => {
                 format!("native {} implementation", role.as_str())
             }
+            DeclarationKind::Dispatch => "dispatch".to_string(),
             DeclarationKind::Operator => "operator".to_string(),
             DeclarationKind::Implementation(role, _) => {
                 format!("{} operator implementation", role.as_str())

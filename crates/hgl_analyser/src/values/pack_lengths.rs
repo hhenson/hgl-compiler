@@ -67,8 +67,10 @@ pub(super) fn only_bounded(program: &Program, pack: Location) -> bool {
                 Some(Binding::Local { at, .. }) if *at == pack)
         })
     };
-    matches!(declaration.kind, DeclarationKind::Function(_))
-        && !signature.parameters.iter().any(|one| applied(&one.ty))
+    matches!(
+        declaration.kind,
+        DeclarationKind::Function(_) | DeclarationKind::Dispatch
+    ) && !signature.parameters.iter().any(|one| applied(&one.ty))
         && !signature.result.as_ref().is_some_and(applied)
         && !declaration
             .written_condition(program)

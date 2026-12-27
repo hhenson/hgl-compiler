@@ -43,6 +43,14 @@ hgraph: partial
   a failure. Calls with no resolved target or argument slot have defensive reports.
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- Scalar native calls in node handlers use lowering's hold decision. Named
+  arguments reach the native in parameter order after any ordered evaluations.
+  The release tests cover two failing operands in positional and named calls
+  and skip both operands in an untaken arm.
+- Left: HGL function calls and passing places.
+
 ## EXPR-3
 
 analyser: partial
@@ -236,6 +244,7 @@ hgraph: partial
 - Writes a tuple with an entry that is a connection as a structural port of its positions, which makes no node: each is the connection or the constant it is given (`hglrt::made`, FN-3) (#1327).
 - Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
 - Traces a connection of `tuple<>` and wires `()` as a constant one, which ticks once (TIME-7, #1173).
+- Prints the singleton comma in tuple values and tuple delta updates in application and trace failure text.
 
 ## EXPR-9
 
@@ -569,5 +578,5 @@ hgraph: partial
 
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
 - A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
-- A slice of a connection, or by one, runs (GEN-21h, #3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
-- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351), and a null of a connection of a tuple's `T?`, which fails the slice as it does an index (#3771).
+- A slice of a connection, or by one, runs (GEN-21h, #3720). A nullable tuple slice forwards invalid children while the tuple holds null (#3771). Tests: `elements::graph_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
+- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351). Selecting children of a nullable tuple still needs a runtime projection (#3771).

@@ -113,7 +113,7 @@ parser: partial
 
 analyser: partial
 
-- Left: an `impl fn` may name a `dispatch` (GEN-4a, GEN-39b, #3844).
+- An `impl fn` binds a dispatch by the same lookup as an operator (GEN-4a, GEN-39b).
 - An `impl fn` is a temporal candidate and an `impl const fn` a value candidate; each binds an operator its module declares, its file imports, or the prelude binds, and one that names no operator is `impl.unknown_operator`; a value candidate's body is read as a value function's
 - An operator declared in a named test has that test in its identity. A test-declared candidate binds its operator in the test’s lexical scope and participates in selection throughout its module's test runs (TST-1).
 - An operator's requirement `O in {...}` on its bare result parameter limits its candidates' results
@@ -130,6 +130,7 @@ hgraph: done
 
 analyser: partial
 
+- A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
 - In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
 - A function parameter's kind, `const fn(...)` beside `fn(...)`, does not make two candidates' parameter types differ, for written and generic types and for a reflected pack, `...{Ps}`, which is compared by the inputs the call gives it (GEN-5o, GEN-6j, FN-17b, #2513). Left: in a value function, a temporal function given to a lone value candidate reports `type.mismatch`, where GEN-6j has `operator.no_candidate` (#2627).
 - Under a membership, the analyser resolves queries in the requested result as well as the operands before selecting a candidate. The request can come from the context or an explicit output argument (GEN-7 D2, TYPE-18, #1836).
@@ -210,6 +211,7 @@ analyser: partial
 - An instance that binds a type parameter to `signal` reads its body again: `delta<T>` or the delta of a T is `delta.unsupported_shape` (I9, TYPE-16, #1276), and a tuple's or list's entry, a field's type, a written type naming T or a local of it is `signal.position` (I11, TYPE-12, #1329). So does one that binds an entry of a type pack to `signal`, in the body and in the signature (#3113).
 - A struct applied to a bare pack, `Pair<...Ts>`, is counted in each instance: another number of types than it takes is `generic.argument_count` at the call (I10, GEN-14, `values/instance_types.rs`, #1291). So is one in a function's signature, and one in the fields of a struct that the function applies (GEN-10c, #3113). One in a branch that a test of a type selects is counted where the instance selects it (GEN-7j, `values/requirements/branch_types.rs`, #3057). Left: one whose condition also names what a loop binds (#3166).
 - A member read `p.x` of a parameter stated to be a struct is read in each instance, `member.unknown` at the call where its struct has none (I9, #1452).
+- A dependent dot member retains its base. A hook can name the field as a child endpoint, including through a constant `getattr_` or with further bracket selectors. A guard proves its known ancestors valid. Concrete type bounds allow admission checks in the declaration, and known non-struct bounds rule out dot-member endpoints. Instance checking resolves the remaining path (EXPR-7, GEN-19, TIME-1, TIME-9, FN-16, #3086). A `var` argument still checks the root place in the declaration (FN-15).
 - A call whose argument's type an instance's selection settles is held to its callee's `requires` in that instance (I3, GEN-3, #2765).
 - When an ordinary input settles late, the graph instance checks written pack members before requirements and keeps the answers. The instance uses the types it recovered to check callbacks and contextual arguments before reporting parameters that remain unresolved (GEN-3, GEN-8, GEN-16, GEN-17b, #3115).
 - A `switch` label that repeats another only in an instance reports at the call that makes the instance, the label as a note (GEN-7p, CTRL-6, #1355).
@@ -683,14 +685,14 @@ analyser: done
 
 ## GEN-39
 
-parser: planned
+parser: done
 
-- A `dispatch` declaration with or without a default block (GEN-39a, #3844).
+- A `dispatch` takes a graph signature and an optional default body in a module or named test (GEN-39a).
 
-analyser: planned
+analyser: partial
 
-- Check declarations and candidates, including the selector of type `atomic<S>` for an abstract struct `S` (GEN-39a, GEN-39b, #3844).
-- Check choice and coverage per program and generic instance (GEN-39c, GEN-39d, SVC-11, #3845).
+- A dispatch takes `atomic<S>` for an abstract struct S. Calls and function arguments use its declared signature. A candidate takes a descendant directly or by a positive bound and cannot add options or strengthen the other inputs (GEN-39a, GEN-39b, tests in `dispatch.rs`).
+- Left: check choice and coverage per program and generic instance (GEN-39c, GEN-39d, SVC-11, #3845).
 - Check recursive calls on a part of the selector (GEN-39g, FN-3, #3847).
 
 lowering: planned
@@ -718,4 +720,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the proposed codes. ERR-16 already reserves both execution codes. Dispatch diagnostics and failures await declarations (#3844), coverage (#3845), recursion checks (#3847) and lowering (#3846). Mesh is unscheduled (GEN-40).
+- The catalogue lists the proposed codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Coverage (#3845), recursion checks (#3847) and lowering (#3846) remain. Mesh is unscheduled (GEN-40).

@@ -77,6 +77,8 @@ impl Target {
 pub struct Call {
     /// What it calls.
     pub target: Result<Target, Open>,
+    /// The written binary operator symbol, where the call uses infix syntax.
+    pub symbol: Option<&'static str>,
     /// The module and the position of the declaration it names, if any.
     pub declaration: Option<(usize, usize)>,
     /// The generic arguments, in the declaration's order (GEN-8).
@@ -138,6 +140,8 @@ pub struct Argument {
     pub parameter: usize,
     /// What is evaluated. A place stays typed until its path is lowered.
     pub value: Value,
+    /// The written scalar literal after numeric fitting (EXPR-5, EXPR-13).
+    pub literal: Option<crate::simple::Simple>,
     /// How the callee takes it.
     pub pass: Pass,
     /// Where it comes from.
@@ -511,6 +515,10 @@ impl Values<'_> {
         let updating = pending.updating.take();
         let mut call = Call {
             target: Target::of(self.calls.operations, callee),
+            symbol: whole
+                .kind
+                .binary()
+                .map(|(operator, _, _)| operator.symbol()),
             declaration: callee.declaration(),
             generics: callee.generics().to_vec(),
             tests: callee.test_candidates(),
@@ -739,6 +747,7 @@ impl Values<'_> {
             call.arguments.push(Argument {
                 parameter: slot,
                 value,
+                literal: crate::simple::fitted_literal(expr),
                 pass,
                 source: Source::Written,
                 held,
@@ -769,9 +778,10 @@ impl Values<'_> {
                 continue;
             }
             let declared = binding.declared(slot);
-            let argument = |value, pass, source, held, fits| Argument {
+            let argument = |value, literal, pass, source, held, fits| Argument {
                 parameter: slot,
                 value,
+                literal,
                 pass,
                 source,
                 held,
@@ -820,7 +830,14 @@ impl Values<'_> {
                         Pass::Value
                     };
                     let source = Source::Default(Box::new(Scoped { body, of }));
-                    argument(value, pass, source, held, binding.fits(slot))
+                    argument(
+                        value,
+                        crate::simple::fitted_literal(&default),
+                        pass,
+                        source,
+                        held,
+                        binding.fits(slot),
+                    )
                 }
                 // UNIT-8: "A parameter whose type is written `T?` needs no
                 // default to be omitted: it is taken to have a default of
@@ -835,7 +852,14 @@ impl Values<'_> {
                         kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
                     };
                     let held = parameter.ty.clone();
-                    argument(value, Pass::Value, Source::Null, held, None)
+                    argument(
+                        value,
+                        Some(crate::simple::Simple::Null),
+                        Pass::Value,
+                        Source::Null,
+                        held,
+                        None,
+                    )
                 }
                 None => {
                     stop(Stop::Missing(parameter.name.clone()), at);
