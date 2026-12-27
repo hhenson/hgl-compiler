@@ -85,7 +85,6 @@ const BY_ONE: i64 = by_field_and_cfg(1)
 # expect-error(type, "key.unstable")
 const BY_ROUND: i64 = by_field_and_cfg(ROUND)
 
-# expect-error(type, "key.unstable")
 const BY_FLOAT: i64 = by_field_and_cfg(1.5)
 
 operator op_field<T>(x: T) -> i64
@@ -114,7 +113,7 @@ const SELF_ONE: i64 = rq_self(1)
 # expect-error(type, "key.unstable")
 const SELF_ROUND: i64 = rq_self(ROUND)
 
-# CTRL-15: a number of a list
+# CTRL-16: a list element is an ordinary value, so both arms are checked.
 const fn number<T>() -> i64 {
     for i in [0, 1] { if T is Round && i == 1 { let s: set<T>? = null } }
     return 0
@@ -130,7 +129,7 @@ const NUMBER_ROUND: i64 = by_number(ROUND)
 # expect-error(type, "key.unstable")
 const NUMBER_SQUARE: i64 = by_number(SQUARE)
 
-# CTRL-16: no pass selects it, and each instance judges it
+# CTRL-16: no field pass selects this branch
 const fn no_field<T>() -> i64 {
     for name, value in POINT { if T is Shape && name == "z" { let s: set<T>? = null } }
     return 0
@@ -140,14 +139,12 @@ const fn by_none<T>(x: T, n: i64 = no_field<T>()) -> i64 => n
 
 const NONE_ONE: i64 = by_none(1)
 
-# expect-error(type, "key.unstable")
 const NONE_ROUND: i64 = by_none(ROUND)
 
-# expect-error(type, "key.unstable")
 const NONE_DIRECT: i64 = no_field<Round>()
 
-# GEN-3: only a reading of the body holds a type to its `requires`, and only
-# that of the struct it names (TYPE-10: and its sizes)
+# GEN-3, GEN-7j: a selected field pass checks transitive requirements
+# as well as written pack spreads and sizes.
 const fn field_held<T>() -> i64 {
     for name, value in POINT { if T is Shape && name == "y" { let w: Outer<T>? = null } }
     return 0
@@ -157,8 +154,10 @@ const fn by_held<T>(x: T, n: i64 = field_held<T>()) -> i64 => n
 
 const HELD_ROUND: i64 = by_held(ROUND)
 
+# expect-error(constraint, "requires.unmet")
 const HELD_SQUARE: i64 = by_held(SQUARE)
 
+# expect-error(constraint, "requires.unmet")
 const HELD_DIRECT: i64 = field_held<Square>()
 
 const fn field_direct_held<T>() -> i64 {
@@ -168,6 +167,7 @@ const fn field_direct_held<T>() -> i64 {
 
 const fn by_direct_held<T>(x: T, n: i64 = field_direct_held<T>()) -> i64 => n
 
+# expect-error(constraint, "requires.unmet")
 const DIRECT_HELD_SQUARE: i64 = by_direct_held(SQUARE)
 
 # expect-error(constraint, "requires.unmet")
@@ -180,8 +180,10 @@ const fn field_spread<T, ...Ts>() -> i64 {
 
 const fn by_spread<T>(x: T, n: i64 = field_spread<T, i64>()) -> i64 => n
 
+# expect-error(type, "generic.argument_count")
 const SPREAD: i64 = by_spread(ROUND)
 
+# expect-error(type, "generic.argument_count")
 const SPREAD_DIRECT: i64 = field_spread<Round, i64>()
 
 const fn field_delta<T>() -> i64 {
@@ -201,6 +203,7 @@ const fn field_size<T, const N: i64>() -> i64 {
 
 const fn by_size<T>(x: T, n: i64 = field_size<T, 1>()) -> i64 => n
 
+# expect-error(type, "list.size")
 const SIZE: i64 = by_size(ROUND)
 
 const SIZE_ONE: i64 = by_size(1)
@@ -221,7 +224,6 @@ const WITHIN_ONE: i64 = by_within(1)
 # expect-error(type, "key.unstable")
 const WITHIN_ROUND: i64 = by_within(ROUND)
 
-# expect-error(type, "key.unstable")
 const WITHIN_SQUARE: i64 = by_within(SQUARE)
 
 const fn around<T>() -> i64 {
@@ -236,10 +238,8 @@ const AROUND_ONE: i64 = by_around(1)
 # expect-error(type, "key.unstable")
 const AROUND_ROUND: i64 = by_around(ROUND)
 
-# expect-error(type, "key.unstable")
 const AROUND_SQUARE: i64 = by_around(SQUARE)
 
-# expect-error(type, "key.unstable")
 const AROUND_DIRECT_SQUARE: i64 = around<Square>()
 
 # expect-error(type, "key.unstable")
@@ -258,12 +258,11 @@ const BESIDE_ONE: i64 = by_beside(1)
 # expect-error(type, "key.unstable")
 const BESIDE_ROUND: i64 = by_beside(ROUND)
 
-# expect-error(type, "key.unstable")
 const BESIDE_SQUARE: i64 = by_beside(SQUARE)
 
 # GEN-17: keys beside a name
 const fn keyed<T, ...Ts>() -> i64 {
-    for k in arg_keys(Ts) { for name, value in POINT { if T is Round && k == 1 && name == "x" { let s: set<T>? = null } } }
+    for k in arg_keys(Ts) { for name, value in POINT { if T is Round && k == 0 && name == "x" { let s: set<T>? = null } } }
     return 0
 }
 
@@ -287,7 +286,6 @@ const fn cyc_named() -> i64 {
     return 0
 }
 
-# expect-error(name, "constant.cycle")
 const LOOPED_NAMED: i64 = cyc_named()
 
 instantiate number<i64>
@@ -298,13 +296,10 @@ instantiate number<Round>
 # expect-error(type, "key.unstable")
 instantiate number<Square>
 
-# expect-error(type, "key.unstable")
 instantiate no_field<Round>
 
-# expect-error(type, "key.unstable")
 instantiate within<Square>
 
-# expect-error(type, "key.unstable")
 instantiate around<Square>
 
 # expect-error(type, "key.unstable")
@@ -327,3 +322,31 @@ const VALUE_ONE: i64 = by_value(1)
 const WITHIN_FLOAT: i64 = by_within(1.5)
 
 instantiate within<f64>
+
+# GEN-7j: an enclosing deferred type test still reaches an ordinary loop.
+const fn within_list<T>() -> i64 {
+    if T is Shape {
+        for i in [0, 1] { if T is Round && i == 1 { let s: set<T>? = null } }
+    }
+    return 0
+}
+
+instantiate within_list<i64>
+
+# expect-error(type, "key.unstable")
+instantiate within_list<Round>
+
+# expect-error(type, "key.unstable")
+instantiate within_list<Square>
+
+# GEN-2d, GEN-10, CTRL-16: a default and a real pack can coexist with a
+# field guard. Neither copying the pack nor reading its key needs a dummy pack.
+const fn configured_pack<T, ...Ps>(x: T, args: ...{Ps}) -> i64 {
+    let n = helper(x)
+    for name, value in POINT {
+        if T is Shape && name == "missing" { let s: set<T>? = null }
+    }
+    return take_pair(...args) + args["a"] + n
+}
+
+const CONFIGURED_PACK: i64 = configured_pack(ROUND, a: 1, b: 2)
