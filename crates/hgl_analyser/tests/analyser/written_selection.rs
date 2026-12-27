@@ -285,6 +285,8 @@ impl const fn side(x: any) -> i64 => 2
 operator typed<T, const v: T>{flag: bool = true}(x: bool) -> i64
 impl const fn typed<T, const v: T>{flag: bool}(x: bool) -> i64 requires T == f64 => 1
 impl const fn typed{flag: bool}(x: any) -> i64 => 2
+operator sized<const N: i64, const Items: list<f64, N>>{flag: bool = true}(x: bool) -> i64
+impl const fn sized<const N: i64, const Items: list<f64, N>>{flag: bool}(x: bool) -> i64 => 1
 const fn whole() -> i64 => score<1>(true)
 const fn real() -> i64 => score<1.0>(true)
 const fn named_whole() -> i64 => score(true, rate: 1)
@@ -294,7 +296,9 @@ const fn passed_on<const n: f64>() -> i64 => score<n>(true)
 const fn listed() -> i64 => rates<[1, 2]>(true)
 const fn member() -> i64 => side<.sell>(true)
 const fn dependent() -> i64 => typed<f64, 2>(true)
-const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
+const fn named_dependent() -> i64 => typed<f64>(true, v: 2)
+const fn size_first() -> i64 => sized(true, N: 1, Items: [1])
+const fn size_last() -> i64 => sized(true, Items: [1], N: 1)",
     );
     for function in [
         "whole",
@@ -311,7 +315,19 @@ const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
     assert_eq!(selected(&checked, "dependent"), ["typed(bool, bool)"]);
     assert_eq!(selected(&checked, "named_dependent"), ["typed(bool, bool)"]);
     // GEN-6g: the public configuration default keeps the call's bindings.
-    let call = returned(&checked, "named_dependent");
+    let expected_list = ConstantValue::List(vec![ConstantValue::Float(1.0)]);
+    for (name, expected) in [
+        ("named_dependent", ConstantValue::Float(2.0)),
+        ("size_first", expected_list.clone()),
+        ("size_last", expected_list),
+    ] {
+        assert_public_value(&checked, name, &expected);
+    }
+}
+
+/// Checks the second public generic binding retained for configuration.
+fn assert_public_value(checked: &Checked, name: &str, expected: &ConstantValue) {
+    let call = returned(checked, name);
     let ExprKind::Call { callee, .. } = &call.kind else {
         panic!("expected an operator call");
     };
@@ -324,7 +340,7 @@ const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
     let Some(Argument::Constant(constant)) = generics.get(1) else {
         panic!("expected a generic constant");
     };
-    assert!(matches!(constant.value, ConstantValue::Float(2.0)));
+    assert_eq!(constant.value.same(expected), Some(true), "{name}");
 }
 
 /// The same with one candidate: an `f64` is no argument for the `i64` one, as
@@ -418,6 +434,22 @@ const fn rejected(q: bool) -> i64 => real<i64>(7)",
     assert_eq!(
         checked.summary(),
         ["m.hgl:4:38 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// FN-8, GEN-8: forwarded elements also fit the written public pack type.
+#[test]
+fn a_forwarded_float_fits_no_public_integer_pack() {
+    let checked = module(
+        "operator real<T>(xs: ...T) -> i64
+impl const fn real(xs: ...f64) -> i64 => 1
+const fn relay(xs: ...f64) -> i64 => real<i64>(...xs)
+const fn rejected() -> i64 => relay(2.0)",
+    );
+    let summary = checked.summary();
+    assert!(
+        summary.iter().any(|line| line.contains("type/type.mismatch")),
+        "{summary:?}"
     );
 }
 

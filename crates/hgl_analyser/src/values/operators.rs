@@ -38,6 +38,7 @@ use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{DeclarationKind, DependentPack, OperatorRef, Program};
+use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionType, GenericKind, NamedKind,
     Pack, Scalar, Signature, Type,
@@ -2924,10 +2925,22 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
     ) -> bool {
         let mut said = false;
-        for (key, node) in written {
-            let Some(index) = key.generic_parameter(signature) else {
-                continue;
-            };
+        let mut pending: Vec<_> = written
+            .filter_map(|(key, node)| Some((key.generic_parameter(signature)?, node)))
+            .collect();
+        while !pending.is_empty() {
+            // GEN-13: named arguments may supply the parameters that fix
+            // another argument's type, including a list's length. If all
+            // remaining entries wait on each other, use ordinary recovery.
+            let next = pending.iter().position(|&(index, _)| {
+                let GenericKind::Value(ty) = &signature.generics[index].kind else {
+                    return true;
+                };
+                !pending.iter().any(|&(other, _)| {
+                    found[other].is_none() && mentions(ty, &[signature.generics[other].at])
+                })
+            });
+            let (index, node) = pending.remove(next.unwrap_or(0));
             let generic = &signature.generics[index];
             if found[index].is_some() {
                 self.results.diagnostics.emit(error(
@@ -2942,7 +2955,7 @@ impl<'a> Typer<'a> {
             // GEN-8c, GEN-13: a written type can determine the type of
             // a named generic value before it is read as a constant.
             let expected = match &generic.kind {
-                GenericKind::Value(ty) if names_parameter(ty) => {
+                GenericKind::Value(ty) if mentions_any(ty) => {
                     let bindings: Vec<_> = signature
                         .generics
                         .iter()
@@ -3107,11 +3120,10 @@ fn written_input_parameter<'s>(
     if let Some(index) = key.public_parameter(public) {
         return public.parameters.get(index);
     }
-    let Key::Position(position) = key else {
-        return None;
-    };
-    if *position < public.positional_parameters().count() {
-        return None;
+    match key {
+        Key::Position(position) if *position >= public.positional_parameters().count() => {}
+        Key::ForwardedPosition(None) => {}
+        _ => return None,
     }
     public.parameters.iter().find(|parameter| {
         parameter.pack == Some(Pack::Positional) && parameter.type_pack(&public.generics).is_none()
