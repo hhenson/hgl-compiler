@@ -111,9 +111,66 @@ fn both_return(x: i64, gate: bool, choose_x: bool) -> i64 {
         return a
     }
 }
+fn initializer_returns(x: i64, gate: bool) -> i64 {
+    when {
+        let a = if gate {
+            let b: i64 = { return x }
+            true
+        } else { x }
+        if valid(x) { return 19 }
+        return a
+    }
+}
+fn initializer_branches_return(x: i64, gate: bool, choose_x: bool) -> i64 {
+    when {
+        let a = if gate {
+            let b: i64 = if choose_x { return x } else { return 19 }
+            true
+        } else { x }
+        return a
+    }
+}
+fn condition_returns(x: i64, gate: bool) -> i64 {
+    when {
+        let a = if gate {
+            if ({ return x }) { return 1 }
+            true
+        } else { x }
+        if valid(x) { return 19 }
+        return a
+    }
+}
+fn publication_returns(x: i64, gate: bool) -> i64 {
+    inject out
+    when {
+        let a = if gate {
+            out = { return x }
+            true
+        } else { x }
+        if valid(x) { return 19 }
+        return a
+    }
+}
+fn short_circuit_return(x: i64, left: bool, use_and: bool) -> i64 {
+    when {
+        let a = if use_and {
+            let flag: bool = left && { return x }
+            19
+        } else {
+            let flag: bool = left || { return x }
+            29
+        }
+        return a
+    }
+}
 test leaves_the_handler {
     assert eval result_of([41, 42], [true, false]) == [41, 19]
     assert eval both_return([41, 42, 43], [true, true, false], [true, false, false]) == [41, 19, 43]
+    assert eval initializer_returns([41, 42], [true, false]) == [41, 19]
+    assert eval initializer_branches_return([41, 42, 43], [true, true, false], [true, false, false]) == [41, 19, 43]
+    assert eval condition_returns([41, 42], [true, false]) == [41, 19]
+    assert eval publication_returns([41, 42], [true, false]) == [41, 19]
+    assert eval short_circuit_return([41, 42, 43, 44], [true, false, true, false], [true, true, false, false]) == [41, 19, 29, 44]
 }
 ";
     record(scratch().path(), &[("returning.hgl", source)]);

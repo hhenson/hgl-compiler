@@ -7,7 +7,9 @@ use std::fmt::Write as _;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Block, Change, Constant, StatementKind, Taken, Tested, Value, ValueKind};
+use hgl_lower::code::{
+    Block, Change, Constant, Flow, StatementKind, Taken, Tested, Value, ValueKind,
+};
 use hgl_lower::nodes::Role;
 
 use super::{Writer, indent, scalar_type};
@@ -37,17 +39,46 @@ impl Repr {
 }
 
 /// CTRL-5. A tail following a leave on every path is a discarded expression.
-fn leaves(block: &Block) -> bool {
+fn block_leaves(block: &Block) -> bool {
     block
         .statements
         .iter()
         .any(|statement| match &statement.kind {
             StatementKind::Leave => true,
+            StatementKind::Let { value, .. }
+            | StatementKind::Publish {
+                change: Change::Whole(value),
+                ..
+            } => value_leaves(value),
             StatementKind::If(choice) => {
-                leaves(&choice.then) && choice.otherwise.as_ref().is_some_and(leaves)
+                value_leaves(&choice.cond)
+                    || (block_leaves(&choice.then)
+                        && choice.otherwise.as_ref().is_some_and(block_leaves))
             }
-            _ => false,
+            StatementKind::Typed(_) => false,
         })
+}
+
+/// CTRL-5, CTRL-10. Returning flow marks a possible exit. Check that every
+/// path leaves, following only the left operand of a short circuit (EXPR-6).
+fn value_leaves(value: &Value) -> bool {
+    use ValueKind as K;
+    match &value.kind {
+        K::Convert(of)
+        | K::Take(Taken::Nullable, of)
+        | K::TestNull(of, _, Tested::Optional | Tested::Null | Tested::Present)
+        | K::Not(of)
+        | K::And(of, _)
+        | K::Or(of, _) => value_leaves(of),
+        K::If(arms, Flow::Returning(_)) => {
+            value_leaves(&arms.cond)
+                || (value_leaves(&arms.then) && arms.otherwise.as_ref().is_some_and(value_leaves))
+        }
+        K::Do(block, tail, Flow::Returning(_)) => {
+            block_leaves(block) || tail.as_deref().is_some_and(value_leaves)
+        }
+        _ => false,
+    }
 }
 
 impl Writer<'_> {
@@ -151,13 +182,13 @@ impl Writer<'_> {
                 };
                 format!("(if {cond} {{ {then} }} else {{ {other} }})")
             }
-            K::Do(block, tail, _) => {
+            K::Do(block, tail, flow) => {
                 let statements = self.block(block, depth + 1);
                 let tab = indent(depth + 1);
                 let tail = tail
                     .as_ref()
                     .map(|tail| {
-                        if leaves(block) {
+                        if matches!(flow, Flow::Returning(_)) && block_leaves(block) {
                             let tail = self.value(tail, depth + 1);
                             format!("{tab}let _ = {tail};\n")
                         } else {
