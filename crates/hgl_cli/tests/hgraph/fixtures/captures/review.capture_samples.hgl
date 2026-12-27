@@ -108,4 +108,64 @@ fn set_changes(items: set<i64>, step: i64) -> bool {
 test a_held_set_reports_all_members_at_restart {
     assert eval set_changes([{1, 2}], [0, _, 1, 2]) == [_, _, true, false]
 }
-# eval-run: compiler, 3 tests: held value inputs, whole deltas and timestamps at capture restart (#3925)
+
+
+# ERR-8.6: the inner capture starts its first attempt again with the outer part.
+fn observe_inner(held: i64, step: i64) -> i64 {
+    when modified(step) && valid([]) {
+        if modified(held) { return 10 + step }
+        return step
+    }
+}
+
+fn outer_gate(value: i64, step: i64) -> i64 {
+    when modified(step) && valid([]) {
+        if step == 0 {
+            let failure: result<i64, error> = err(error(message: "outer refused"))
+            return failure
+        }
+        return value
+    }
+}
+
+fn outer_part(held: i64, step: i64) -> i64 {
+    let inner = capture(observe_inner, held, step)
+    return outer_gate(inner.value, step)
+}
+
+fn nested_capture(held: i64, step: i64) -> i64 {
+    let seen = capture(outer_part, held, step)
+    return seen.value
+}
+
+test a_nested_capture_samples_on_outer_restart {
+    assert eval nested_capture([5], [0, _, 7, 8]) == [_, _, 17, 8]
+}
+
+# CTRL-2, TYPE-11: a sampled window has a timestamp and no arrival delta.
+fn keep(value: i64) -> rolling_window<i64, 3, 1> {
+    when { return value }
+}
+
+fn window_sample(window: rolling_window<i64, 3, 1>, step: i64) -> tuple<bool, bool, bool> {
+    when modified(step) && valid([]) {
+        if step == 0 {
+            let failure: result<tuple<bool, bool, bool>, error> = err(error(message: "refused"))
+            return failure
+        }
+        let arrival: result<i64, error> = delta_value(window)
+        return (modified(window), last_modified(window) == last_modified(step), is_err(arrival))
+    }
+}
+
+fn window_capture(value: i64, step: i64) -> tuple<bool, bool, bool> {
+    let seen = capture(window_sample, keep(value), step)
+    return seen.value
+}
+
+test a_window_sample_has_no_arrival_delta {
+    assert eval window_capture([5], [0, _, 1]) == [_, _, (true, true, true)]
+    assert eval window_capture([5, _, 6, 7], [0, _, 1, 2]) ==
+        [_, _, (true, true, true), (true, true, false)]
+}
+# eval-run: compiler, 5 tests: held value inputs, whole deltas and timestamps at capture restart (#3925)

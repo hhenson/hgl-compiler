@@ -203,8 +203,9 @@ hgraph: partial
   too, including one named by a deferred map callback (SVC-4).
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
-  The capture samples fixture covers direct and graph calls, held and
-  simultaneous publications, and later deltas.
+  An inner capture starting with that part also samples inputs from outside
+  the part (ERR-8.6). The capture samples fixture covers direct, graph and
+  nested calls, held and simultaneous publications, and window arrivals.
 - The caller supplies its designation as data across both boundaries. The
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
