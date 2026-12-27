@@ -242,7 +242,8 @@ fn compare(key: &str, prefer_copy: bool, measure: impl Fn(bool) -> f64) {
         _ => "-",
     };
     let prefix = format!("{key} ");
-    let [mac, linux] = [
+    let [revised, mac, linux] = [
+        include_str!("decisions/macos-v2.txt"),
         include_str!("decisions/macos.txt"),
         include_str!("decisions/linux-loaded.txt"),
     ]
@@ -252,7 +253,7 @@ fn compare(key: &str, prefer_copy: bool, measure: impl Fn(bool) -> f64) {
             .find_map(|line| line.strip_prefix(&prefix))
             .unwrap_or_else(|| panic!("missing recorded measurement for {key}"))
     });
-    println!("{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {mac}    {linux}");
+    println!("{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {revised}    {mac}    {linux}");
 }
 
 fn matrix(load: &str) {
@@ -285,7 +286,8 @@ fn main() {
     }
     println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
     println!(
-        "id load bytes readers changed current_copy current_other pairs current_flag    v1_macOS_copy other    v1_Linux_loaded_copy other"
+        "id load bytes readers changed current_copy current_other pairs current_flag    \
+         v2_macOS_copy other pairs recorded_flag    v1_macOS_copy other    v1_Linux_loaded_copy other"
     );
     matrix("idle");
 
