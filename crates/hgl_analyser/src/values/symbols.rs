@@ -392,7 +392,13 @@ impl<'a> Typer<'a> {
         let operator_at = Location::new(self.env.file, span);
         self.symbol_tokens.insert(node.at(), operator_at);
         self.with_symbol_limit(operator_at, |typer| {
-            typer.read_binary_link(node, (operator, operator_at), (read, left, right), place)
+            let operands = (read, left, right);
+            let token = (operator, operator_at);
+            if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
+                typer.logic_link(node, token, operands)
+            } else {
+                typer.read_nonlogical_link(node, token, operands, place)
+            }
         })
         .unwrap_or((ExprKind::Unread, Type::Unknown))
     }
@@ -412,7 +418,10 @@ impl<'a> Typer<'a> {
         })
     }
 
-    fn read_binary_link(
+    // EXPR-6: nested Boolean operands recurse through binary_link. Keep
+    // the large schema and comparison temporaries off that call stack.
+    #[inline(never)]
+    fn read_nonlogical_link(
         &mut self,
         node: &SourceUse,
         (operator, operator_at): (BinaryOperator, Location),
@@ -420,9 +429,6 @@ impl<'a> Typer<'a> {
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         let config = node.configured().then_some(node);
-        if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
-            return self.logic_link(node, (operator, operator_at), (read, left, right));
-        }
         // TST-4: "Harness comparison is intrinsic: compare presence,
         // exact present data, and shape/length; overload candidates
         // cannot change it."
