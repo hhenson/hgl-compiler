@@ -188,10 +188,8 @@ impl Emitter<'_> {
         };
         if let Target::Anonymous(function) = target {
             if !function.template.value {
-                {
-                    self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
-                    return None;
-                }
+                self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
+                return None;
             }
             return self.anonymous_helper(function, &anonymous_signature(function), None);
         }
@@ -200,10 +198,8 @@ impl Emitter<'_> {
         let declared = &program.modules[module].declarations[declaration];
         let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
         else {
-            {
-                self.missing_reason(at, &reasons::VALUE_CALL);
-                return None;
-            }
+            self.missing_reason(at, &reasons::VALUE_CALL);
+            return None;
         };
         match declared.kind {
             DeclarationKind::Function(Role::Value)
