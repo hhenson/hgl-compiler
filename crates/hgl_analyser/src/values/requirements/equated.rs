@@ -322,7 +322,7 @@ impl Typer<'_> {
                 return;
             }
         } else {
-            let Some(elements) = quantifiers::view_elements(
+            let Some((elements, _)) = quantifiers::view_elements_with_completeness(
                 self.env.program,
                 domain,
                 &name.text,

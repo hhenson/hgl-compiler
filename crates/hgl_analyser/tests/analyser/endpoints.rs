@@ -451,18 +451,19 @@ fn custom_core_with_comment_bom_or_tab_header_is_not_hidden_by_cached_core() {
         }
     }
 
-    // UNIT-1: a trailing dot adds no name. LEX-5, LEX-21: two breaks
+    // UNIT-1, UNIT-11: a trailing dot leaves the header incomplete, so
+    // the driver supplies core. LEX-5, LEX-21: two breaks
     // separate tokens on either side of a dot even in a rejected file.
     for (header, supplied) in [
         ("module/* first\n*/\ncore part custom\n", true),
         ("module core/** first\n*/\n.sub\n", false),
-        ("module core .\n", false),
-        // TST-18: both checks keep this file, including its recovered core.
+        ("module core .\n", true),
+        // TST-18: both checks keep this file with its incomplete header.
         (
             "# expect-error(parse, \"syntax.expected_token\")\nmodule core .",
-            false,
+            true,
         ),
-        ("module core ./* first\n*/\nsub\n", false),
+        ("module core ./* first\n*/\nsub\n", true),
         // UNIT-1: recovery keeps the module even when it comes too late.
         ("const fn before() -> i64 => 0\nmodule core\n", false),
     ] {
