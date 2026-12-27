@@ -464,6 +464,7 @@ pub fn null_only(value: &Expr) -> bool {
         ExprKind::Block {
             value: Some(tail), ..
         } => null_only(tail),
+        ExprKind::NullableValue(inner) => null_only(inner),
         ExprKind::If {
             then, otherwise, ..
         } => null_only(then) && otherwise.as_deref().is_none_or(null_only),
