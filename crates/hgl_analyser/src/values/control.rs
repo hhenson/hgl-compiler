@@ -217,7 +217,12 @@ impl<'a> Typer<'a> {
                     typer.with_position(Modes::HOLDING_CAPTURE, holding, |typer| {
                         typer.expression_with_fit(node, expected, value_use, fit)
                     });
-                let outcome = if value_use == ValueUse::Inferred
+                let outcome = if fit == ExpressionFit::NullTest
+                    && matches!(value.kind, ExprKind::Literal(hir::Value::Null))
+                    && value.ty == Type::Unknown
+                {
+                    Outcome::Null
+                } else if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
                     && typer.call_has_no_result(callee)

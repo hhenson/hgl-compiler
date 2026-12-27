@@ -25,6 +25,7 @@ use super::call_terms::options_of;
 use super::fit::{open, whole};
 use super::operands::{Read, takes_its_type, ungrouped, written_null};
 use super::operators::{bare_result_parameter, has_generic_configuration_default};
+use super::read_state::ExpressionFit;
 use super::requests::from_place;
 use super::{BOOL, Typer};
 use crate::hir::{
@@ -1302,7 +1303,7 @@ impl<'a> Typer<'a> {
             for (operand, at) in [&left, &right].into_iter().zip(operands) {
                 self.retain_read(Read::Symbol, at, operand.source().view());
             }
-            let (left, right) = self.operands_as_written(left, right);
+            let (left, right) = self.operands_as_written(left, right, false);
             return (
                 ExprKind::DeferredBinary {
                     operator,
@@ -1345,7 +1346,7 @@ impl<'a> Typer<'a> {
             // The operands as the symbol was given them, for selection.
             let given = [left.clone(), right.clone()];
             let mark = self.mark();
-            let (left, right) = self.operands_as_written(left, right);
+            let (left, right) = self.operands_as_written(left, right, presence);
             // ERR-15: a result "compared with `null`, where T is not
             // nullable, ... expects the `T?`", and where T is nullable
             // the T; beside any other operand that is no result, the T.
@@ -1847,7 +1848,9 @@ impl<'a> Typer<'a> {
     /// any other, what it is of is not known here. So an operand whose
     /// first reading was taken back is read again with the other's
     /// type before it.
-    fn operands_as_written(&mut self, left: Given, right: Given) -> (Expr, Expr) {
+    fn operands_as_written(&mut self, left: Given, right: Given, presence: bool) -> (Expr, Expr) {
+        let left_null = presence && is_null(left.source());
+        let right_null = presence && is_null(right.source());
         // An operand read again: as the other's type where it takes its
         // type from it, and with nothing expected of it where it does
         // not, so that what it leaves unresolved is reported
@@ -1860,8 +1863,14 @@ impl<'a> Typer<'a> {
         // nothing to be read as, and that is the other operand's doing:
         // nothing is reported of it (ERR-9). So `eval f(...) == []` says
         // nothing of its `[]` while `eval` is not read.
-        let reread = |this: &mut Self, operand: &Given, other: Option<&Type>| {
-            if super::operands::takes_its_type(operand.source()) {
+        let reread = |this: &mut Self, operand: &Given, other: Option<&Type>, null_beside: bool| {
+            let inner = operand.source().ungrouped();
+            if null_beside
+                && operand.value.ty == Type::Unknown
+                && (inner.block() || inner.conditional())
+            {
+                this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
+            } else if super::operands::takes_its_type(operand.source()) {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
             } else if operand.by_place
@@ -1896,11 +1905,11 @@ impl<'a> Typer<'a> {
         match (left.retried, right.retried) {
             (false, false) => (left.value, right.value),
             (false, true) => {
-                let right = reread(self, &right, Some(&left.value.ty));
+                let right = reread(self, &right, Some(&left.value.ty), left_null);
                 (left.value, right)
             }
             (true, false) => {
-                let left = reread(self, &left, Some(&right.value.ty));
+                let left = reread(self, &left, Some(&right.value.ty), right_null);
                 (left, right.value)
             }
             // One that takes its type from the other is read after it.
@@ -1908,13 +1917,13 @@ impl<'a> Typer<'a> {
                 if super::operands::takes_its_type(left.source())
                     && !super::operands::takes_its_type(right.source()) =>
             {
-                let right = reread(self, &right, None);
-                let left = reread(self, &left, Some(&right.ty));
+                let right = reread(self, &right, None, left_null);
+                let left = reread(self, &left, Some(&right.ty), right_null);
                 (left, right)
             }
             (true, true) => {
-                let left = reread(self, &left, None);
-                let right = reread(self, &right, Some(&left.ty));
+                let left = reread(self, &left, None, right_null);
+                let right = reread(self, &right, Some(&left.ty), left_null);
                 (left, right)
             }
         }
