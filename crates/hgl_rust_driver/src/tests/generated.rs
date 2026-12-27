@@ -1,7 +1,7 @@
 //! Programs that the transpiler writes whole, through `hgl test`: compiled with
-//! Cargo and run. No node of HGL is written yet: what gives their graphs a value is
-//! the engine's own `replay` of a trace. `arithmetic` is of the nodes that calls of
-//! core's natives are.
+//! Cargo and run. Graphs get their inputs from the engine's replay of a trace.
+//! The arithmetic cases cover lifted natives, and the node cases cover
+//! written handlers and their publications.
 //!
 //! The HGL of `tests/goldens/traces` is such a program, and `hgraph.txt` beside it is
 //! hgraph's record of it, made in that directory with
@@ -10,6 +10,7 @@
 use super::*;
 
 mod arithmetic;
+mod nodes;
 
 /// Names that Rust or the generated code has a use for, as functions,
 /// parameters, locals and tests; a function, a parameter and a local that
