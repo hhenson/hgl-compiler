@@ -1392,7 +1392,8 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let declared = self.flow.declared().get(at).copied();
-                let read = declared.map(|id| self.flow.local_read_type(id));
+                let read = declared
+                    .map(|id| self.flow.local_read_type(id, |ty| self.omission_removed(ty)));
                 // ERR-12: a guard at the query may postdate the local whose
                 // initializer reads this binding. Replay reads it unrefined.
                 if in_initializer && read.as_ref().is_some_and(|(_, present)| *present) {
@@ -1466,8 +1467,51 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
+    /// Evaluates the deferred constant expression at `expr_at` in the current
+    /// body scope (or in its owning file if it came from a declaration default),
+    /// emitting operand diagnostics rather than swallowing them (TYPE-18, GEN-8).
+    pub(super) fn resolve_deferred_constant(
+        &mut self,
+        expr_at: Location,
+        written: Option<super::Written<'_>>,
+        expected: Option<&Type>,
+        place: Option<&str>,
+    ) -> ConstantValue {
+        let Some(node) = self.constant_queries(expr_at, written) else {
+            return ConstantValue::Unknown;
+        };
+        let refused = |why: Refused| place.map(|place| why.report(expr_at, place));
+        let read = self.read_value(node, expected);
+        let report = match read {
+            Ok(value)
+                if crate::constant::worked_out(&value)
+                    && !crate::constant::has_deferred_type_query(&value) =>
+            {
+                return value;
+            }
+            Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
+            Err(Fault::NotConstant) => refused(Refused::NoConstant(
+                "it is known only when the program runs",
+            )),
+            Err(fault) => place
+                .zip(expected)
+                .and_then(|(place, ty)| fault.report(expr_at, place, ty)),
+        };
+        // A field-name argument can fail at the same source in several passes.
+        if let Some(report) = report
+            && (!self
+                .env
+                .program
+                .is_field_name_argument(node.owner, node.used)
+                || !self.results.diagnostics.as_slice().contains(&report))
+        {
+            self.results.diagnostics.emit(report);
+        }
+        ConstantValue::Unknown
+    }
+
     /// Remember TYPE-18 queries before a deferred constant is evaluated.
-    pub(super) fn constant_queries(
+    fn constant_queries(
         &mut self,
         expr_at: Location,
         written: Option<super::Written<'_>>,

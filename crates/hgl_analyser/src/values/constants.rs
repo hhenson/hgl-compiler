@@ -436,49 +436,6 @@ impl<'a> Typer<'a> {
         ))
     }
 
-    /// Evaluates the deferred constant expression at `expr_at` in the current
-    /// body scope (or in its owning file if it came from a declaration default),
-    /// emitting operand diagnostics rather than swallowing them (TYPE-18, GEN-8).
-    pub(super) fn resolve_deferred_constant(
-        &mut self,
-        expr_at: Location,
-        written: Option<Written<'_>>,
-        expected: Option<&Type>,
-        place: Option<&str>,
-    ) -> ConstantValue {
-        let Some(node) = self.constant_queries(expr_at, written) else {
-            return ConstantValue::Unknown;
-        };
-        let refused = |why: Refused| place.map(|place| why.report(expr_at, place));
-        let read = self.read_value(node, expected);
-        let report = match read {
-            Ok(value)
-                if crate::constant::worked_out(&value)
-                    && !crate::constant::has_deferred_type_query(&value) =>
-            {
-                return value;
-            }
-            Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
-            Err(Fault::NotConstant) => refused(Refused::NoConstant(
-                "it is known only when the program runs",
-            )),
-            Err(fault) => place
-                .zip(expected)
-                .and_then(|(place, ty)| fault.report(expr_at, place, ty)),
-        };
-        // A field-name argument can fail at the same source in several passes.
-        if let Some(report) = report
-            && (!self
-                .env
-                .program
-                .is_field_name_argument(node.owner, node.used)
-                || !self.results.diagnostics.as_slice().contains(&report))
-        {
-            self.results.diagnostics.emit(report);
-        }
-        ConstantValue::Unknown
-    }
-
     /// The constant the default of `generic`, a generic value parameter
     /// of `declaration`, comes to (GEN-2), read as a value of the
     /// parameter's type where that is known, in the file the default is

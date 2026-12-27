@@ -108,6 +108,23 @@ fn scalar(x: i64?) -> i64 => tested<i64>(x)
     assert_eq!(reads, ["atomic<Leg>", "i64"]);
 }
 
+/// ERR-12, TYPE-9, TYPE-14, GEN-7d: a struct bound makes the outer
+/// suffix omission-only before substitution.
+#[test]
+fn a_struct_bound_distinguishes_omission_from_atomic_payload_nullability() {
+    let checked = module(
+        "fn take<T>(x: atomic<T>) -> i64 => 1
+fn nullable<T>(x: atomic<T?>?) -> i64 requires T in struct =>
+    if x != null { take<T>(x) } else { 0 }
+fn omission_only<T>(x: atomic<T>?) -> i64 requires T in struct =>
+    if x != null { take<T>(x) } else { 0 }
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(proved_reads(body(&checked, "nullable")), ["atomic<T>"]);
+    assert!(proved_reads(body(&checked, "omission_only")).is_empty());
+}
+
 /// ERR-12, TYPE-9: no proof before a guard, after a join or on a var.
 /// A proved atomic connection still does not fit a structural parameter.
 #[test]

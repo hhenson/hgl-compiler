@@ -1,7 +1,8 @@
 //! What a condition proves of the bindings and inputs it tests, where it
-//! holds and where it does not (ERR-3, ERR-12, TIME-4; layer 8). Part of the
+//! holds and where it does not (ERR-3, ERR-12, TIME-4; layer 9). Part of the
 //! typing pass ([`super`]).
 
+use super::read_flow::nullable_payload;
 use super::{Fact, Typer, children};
 use crate::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId, UnaryOperator, Value, ValueCategory,
@@ -56,9 +57,10 @@ impl<'a> Typer<'a> {
         // ERR-12, TYPE-9, TYPE-14: in `atomic<V?>?` only the inner
         // question mark describes a nullable value.
         let refinable = |local: LocalId| {
+            let ty = payload(local);
             immutable(local)
-                && (super::non_null_read(payload(local)).is_some()
-                    || matches!(payload(local), Type::Unknown) && self.deferred_presence(local))
+                && (nullable_payload(self.omission_removed(ty)).is_some()
+                    || matches!(ty, Type::Unknown) && self.deferred_presence(local))
         };
         // ERR-3: "In composition a test of a connection is an ordinary
         // lifted call (FN-6): it gives a connection of `bool` and no

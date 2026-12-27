@@ -712,9 +712,14 @@ impl Flow {
 
 /// ERR-12, TYPE-9: proving the payload present leaves an atomic connection
 /// atomic. TYPE-14: an input's omission suffix says nothing about its value.
-/// Borrow the ordinary payload, rebuilding only the atomic wrapper.
 pub(crate) fn non_null_read(ty: &Type) -> Option<Cow<'_, Type>> {
-    match ty.omission_removed() {
+    nullable_payload(ty.omission_removed())
+}
+
+/// Given a type with any omission marker removed, borrow the ordinary
+/// payload or rebuild the atomic wrapper around its non-null payload.
+pub(super) fn nullable_payload(ty: &Type) -> Option<Cow<'_, Type>> {
+    match ty {
         Type::Nullable(inner) => Some(Cow::Borrowed(inner)),
         Type::Atomic(payload) => match payload.as_ref() {
             Type::Nullable(inner) => Some(Cow::Owned(Type::atomic((**inner).clone()))),
@@ -727,12 +732,16 @@ pub(crate) fn non_null_read(ty: &Type) -> Option<Cow<'_, Type>> {
 impl Flow {
     /// ERR-12: the type visible at this read and whether the path proves
     /// presence. A generic graph can have that proof before it knows the type.
-    pub(super) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
+    pub(super) fn local_read_type<'t>(
+        &'t self,
+        local: LocalId,
+        remove_omission: impl FnOnce(&'t Type) -> &'t Type,
+    ) -> (Cow<'t, Type>, bool) {
         // EXPR-34: "A null is no S".
         let present =
             self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some();
         let ty = &self.locals[local].ty;
-        if present && let Some(read) = non_null_read(ty) {
+        if present && let Some(read) = nullable_payload(remove_omission(ty)) {
             return (read, true);
         }
         (Cow::Borrowed(ty), present)
