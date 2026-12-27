@@ -35,7 +35,7 @@ mod walk;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use model::Crate;
+use model::{Crate, LOWER};
 use table::{Found, Table};
 
 /// What the guard made of a set of sources and a table.
@@ -176,11 +176,6 @@ fn foreign() -> Foreign {
     }
     foreign
 }
-
-/// The crate that holds layers 1 to 4 (#3748). Cargo keeps it from calling up, so the
-/// table has it as one unit. The guard still reads it, for the types of its fields and
-/// results: without them the calls of the layers above are not resolved.
-const LOWER: &str = "hgl_program";
 
 /// The analyser's files, with those of [`LOWER`] as a module of that name.
 fn both_crates(manifest: &Path) -> BTreeMap<String, String> {
@@ -743,6 +738,50 @@ fn a_field_assigned_or_changed_by_a_method_is_a_write() {
     let report = guard(&files, &table, &flow_state());
     assert_eq!(report.problems, Vec::<String>::new());
     assert_eq!(report.found.counts["flow_writers"], 2);
+}
+
+#[test]
+fn each_file_of_the_lower_crate_is_a_writer_of_its_own() {
+    // One unit for its dependencies, yet Cargo lets any of its files write the state. A
+    // module above names the type by the root's re-export or by the crate, from any depth.
+    let writes = |ty: &str| format!("pub fn f(x: &mut {ty}) {{ x.flag = false; }}\n");
+    let files = |above: &str| {
+        let above = writes(above);
+        let canonical = writes("crate::hgl_program::Program");
+        sources(&[
+            (
+                "lib.rs",
+                "mod hgl_program;\nmod a;\npub use hgl_program::Program;\n",
+            ),
+            (
+                "hgl_program.rs",
+                "mod program;\nmod canonical;\nmod reader;\npub use program::Program;\n",
+            ),
+            (
+                "hgl_program/program.rs",
+                "pub struct Program { pub flag: bool }\n",
+            ),
+            ("hgl_program/canonical.rs", canonical.as_str()),
+            (
+                "hgl_program/reader.rs",
+                "pub fn g(x: &crate::hgl_program::Program) -> bool { x.flag }\n",
+            ),
+            ("a.rs", "mod inner;\n"),
+            ("a/inner.rs", above.as_str()),
+        ])
+    };
+    let foreign = Foreign {
+        states: &[("program_writers", "Program", LOWER)],
+        ..Foreign::default()
+    };
+    let layers = [("lib", 1), (LOWER, 1), ("a", 2), ("a/inner", 2)];
+    let table = table_text(&layers, &[], &[("program_writers", 2)])
+        .replace("families = []", "families = [\"hgl_program\"]");
+    for spelling in ["crate::Program", "hgl_program::Program"] {
+        let report = guard(&files(spelling), &table, &foreign);
+        assert_eq!(report.problems, Vec::<String>::new(), "{spelling}");
+        assert_eq!(report.found.counts["program_writers"], 2, "{spelling}");
+    }
 }
 
 #[test]

@@ -22,7 +22,7 @@ use crate::types::{Argument, Detail, FunctionType, Type};
 
 type Declaration = (usize, usize);
 /// A parameter of a declaration, by position.
-pub type Slot = (Declaration, usize);
+type Slot = (Declaration, usize);
 
 /// The ordinary const slots a compile-time check reads, by declaration
 /// ([`Program::const_demands`](crate::Program::const_demands)).
@@ -261,7 +261,7 @@ impl RequirementUses {
 #[derive(Debug, Clone, Default)]
 pub struct Deferred {
     by_declaration: HashMap<OwnerId, Vec<Obligation>>,
-    /// Each declaration's obligations, read once (`Program::obligations`(crate::Program::obligations)).
+    /// Each declaration's obligations, read once (the analyser's `Program::obligations`).
     read: HashMap<OwnerId, Arc<Vec<Obligation>>>,
 }
 

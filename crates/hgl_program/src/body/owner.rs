@@ -113,7 +113,7 @@ pub(crate) struct ExampleTarget {
 
 /// Where a documented node is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Documented {
+pub(crate) enum Documented {
     /// An origin of the file header: the module or application line.
     Header(OriginId),
     /// An origin of an owner: the declaration, or a member of it.

@@ -117,7 +117,7 @@ defined, and what a macro expands to is not read.
 | --- | --- |
 | `functions_over_150`, `functions_over_400` | Functions longer than 150 and 400 lines, from `fn` to the closing brace, nested ones too |
 | `flow_writers`, `modes_writers`, `results_writers` | Units that assign a field of `Flow`, `Modes`, `Results` (or change it with `push`, `insert`, …) |
-| `program_writers` | The same for `Program` |
+| `program_writers` | The same for `Program`; each file of `hgl_program` counts on its own |
 | `largest_cycle` | The most units that reach one another |
 | `largest_cycle_without_doors` | The same, with the calls of the listed doors left out |
 

@@ -23,14 +23,15 @@
 //! and renames are checked, but aliases inside macros are left to review
 //! (#1592, option b).
 
-/// The converted files, relative to the crate's `src`.
+/// The converted files, as [`row`] names them: relative to the crate's `src`, those of
+/// `hgl_program` after its name.
 pub(crate) const CONVERTED: &[&str] = &[
     // Slice 2 (#1438): files, declarations and bindings.
-    "assemble.rs",
-    "declare.rs",
-    "imports.rs",
+    "hgl_program/assemble.rs",
+    "hgl_program/declare.rs",
+    "hgl_program/imports.rs",
     "documentation.rs",
-    "resolve.rs",
+    "hgl_program/resolve.rs",
     // Slice 3 (#1439): header and phase passes.
     "forms.rs",
     "phases.rs",
@@ -45,7 +46,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "read/lengths.rs",
     "read/packs.rs",
     "read/scan.rs",
-    "types.rs",
+    "hgl_program/types.rs",
     "constant.rs",
     "constant/parts.rs",
     "constant_terms.rs",
@@ -182,13 +183,13 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/selection.rs",
     // Slice 6 (#1442): lexical tables.
     "values/env.rs",
-    "lookup.rs",
+    "hgl_program/lookup.rs",
     // Slice 6: instance reads.
     "values/tables.rs",
     "values/instance_requests.rs",
     "obligations.rs",
     "instance.rs",
-    "instance_set.rs",
+    "hgl_program/instance_set.rs",
     // Slice 6: remaining store readers.
     "values/graph_instance.rs",
     "const_inputs.rs",
@@ -200,7 +201,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "type_values.rs",
     "cycles.rs",
     "cycles/callbacks.rs",
-    "error_codes.rs",
+    "hgl_program/error_codes.rs",
     "layout_queries.rs",
     "layout_applications.rs",
     // Services (#1995): declarations, and what a body does with one.
@@ -239,11 +240,11 @@ pub(crate) const CONVERTED: &[&str] = &[
 /// `resolve.rs` by one for the adaptor a `bind` names (SVC-11 item 9).
 pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 2 (#1438).
-    ("assemble.rs", 1),
-    ("declare.rs", 6),
-    ("imports.rs", 0),
+    ("hgl_program/assemble.rs", 1),
+    ("hgl_program/declare.rs", 6),
+    ("hgl_program/imports.rs", 0),
     ("documentation.rs", 1),
-    ("resolve.rs", 30),
+    ("hgl_program/resolve.rs", 30),
     // Slice 3 (#1439).
     ("forms.rs", 1),
     ("phases.rs", 3),
@@ -258,7 +259,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/lengths.rs", 0),
     ("read/packs.rs", 1),
     ("read/scan.rs", 5),
-    ("types.rs", 0),
+    ("hgl_program/types.rs", 0),
     ("constant.rs", 49),
     ("constant/parts.rs", 18),
     ("constant_terms.rs", 1),
@@ -395,7 +396,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/selection.rs", 0),
     // Slice 6 (#1442): lexical tables.
     ("values/env.rs", 0),
-    ("lookup.rs", 0),
+    ("hgl_program/lookup.rs", 0),
     // Slice 6: instance reads.
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
@@ -403,7 +404,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/instance_requests.rs", 0),
     ("obligations.rs", 0),
     ("instance.rs", 0),
-    ("instance_set.rs", 0),
+    ("hgl_program/instance_set.rs", 0),
     // Slice 6: remaining store readers.
     ("values/graph_instance.rs", 0),
     ("const_inputs.rs", 0),
@@ -415,7 +416,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("type_values.rs", 0),
     ("cycles.rs", 2),
     ("cycles/callbacks.rs", 0),
-    ("error_codes.rs", 0),
+    ("hgl_program/error_codes.rs", 0),
     ("layout_queries.rs", 0),
     ("layout_applications.rs", 0),
     // Services (#1995).
@@ -437,11 +438,12 @@ const WRITTEN_FORM: &str = "WrittenForm";
 /// Exact counts of TokenSite predicates (#1648). Every other Rust
 /// file outside the builder, including a new file, has a count of zero.
 const TOKEN_READS: &[(&str, usize)] = &[
-    ("src/assemble.rs", 1),
+    ("hgl_program/src/assemble.rs", 1),
+    ("hgl_program/src/declare.rs", 3),
+    ("hgl_program/src/error_codes.rs", 1),
+    ("hgl_program/src/resolve.rs", 6),
     ("src/constant.rs", 5),
     ("src/constant_terms.rs", 2),
-    ("src/declare.rs", 3),
-    ("src/error_codes.rs", 1),
     ("src/forms.rs", 7),
     ("src/laws.rs", 2),
     ("src/phases.rs", 2),
@@ -449,7 +451,6 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/read/declarations.rs", 2),
     ("src/read/packs.rs", 2),
     ("src/read/scan.rs", 2),
-    ("src/resolve.rs", 6),
     ("src/services.rs", 1),
     ("src/signatures.rs", 4),
     ("src/values/call_reads.rs", 1),
@@ -559,7 +560,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("const_inputs.rs", [0, 3, 2, 0]),
     ("key_types.rs", [0, 1, 0, 0]),
     ("known_constants.rs", [0, 0, 0, 1]),
-    ("lookup.rs", [0, 2, 0, 0]),
+    ("hgl_program/lookup.rs", [0, 2, 0, 0]),
     ("store_keys.rs", [0, 0, 0, 1]),
     ("values.rs", [0, 2, 0, 0]),
     ("values/attribute_reads.rs", [1, 0, 0, 0]),
@@ -951,30 +952,54 @@ fn macro_forms(tokens: &[Token]) -> Vec<(usize, &'static str)> {
     found
 }
 
-/// Every Rust file of the analyser and of `hgl_program` outside the builder
-/// module: its path in its crate, and where it is. Integration tests are included.
+/// Every Rust file of the analyser and of `hgl_program` that may not read the syntax
+/// tree: its name, and where it is. Integration tests are included.
 fn outside_builder() -> Vec<(String, std::path::PathBuf)> {
-    both_crates(false)
+    let mut files = both_crates();
+    files.retain(|(file, _)| !reads_syntax(file));
+    files
 }
 
-/// The files of both crates by their path in each, and the builder module's when `builder`.
-fn both_crates(builder: bool) -> Vec<(String, std::path::PathBuf)> {
+/// Every Rust file of both crates, by a name no two share: its path in the analyser, or
+/// `hgl_program/` and its path in that crate.
+fn both_crates() -> Vec<(String, std::path::PathBuf)> {
     let analyser = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files: Vec<_> = [analyser.to_path_buf(), analyser.join("../hgl_program")]
-        .iter()
-        .flat_map(|root| {
-            let named = |file| (root.join(&file), file);
-            rust_files(root, builder).into_iter().map(named)
-        })
-        .map(|(path, file)| (file, path))
-        .collect();
+    let mut files = Vec::new();
+    for (root, crate_name) in [
+        (analyser.to_path_buf(), ""),
+        (analyser.join("../hgl_program"), "hgl_program/"),
+    ] {
+        for file in rust_files(&root) {
+            files.push((format!("{crate_name}{file}"), root.join(&file)));
+        }
+    }
     files.sort();
     files
 }
 
+/// Whether `file` reads what the builder reads: the builder module of `hgl_program`, and
+/// in the analyser this check, the tests of the tree and the source views.
+fn reads_syntax(file: &str) -> bool {
+    let of = |module: &str| {
+        file.strip_prefix(module)
+            .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
+    };
+    of("hgl_program/src/body")
+        || of("src/written")
+        || matches!(file, "src/boundary.rs" | "src/tests.rs")
+}
+
+/// The name of `file` in the tables of rows: without its `src/`.
+fn row(file: &str) -> std::borrow::Cow<'_, str> {
+    match file.strip_prefix("hgl_program/src/") {
+        Some(path) => format!("hgl_program/{path}").into(),
+        None => file.strip_prefix("src/").unwrap_or(file).into(),
+    }
+}
+
 /// Every Rust file of a crate relative to its manifest directory,
-/// including integration tests, and the builder module's when `builder`.
-fn rust_files(root: &std::path::Path, builder: bool) -> Vec<String> {
+/// including integration tests.
+fn rust_files(root: &std::path::Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -987,19 +1012,6 @@ fn rust_files(root: &std::path::Path, builder: bool) -> Vec<String> {
                 .expect("under the root")
                 .to_string_lossy()
                 .replace('\\', "/");
-            // This check, the tests of the tree and the source views read what
-            // the builder reads.
-            let own = [
-                "src/body",
-                "src/body.rs",
-                "src/boundary.rs",
-                "src/tests.rs",
-                "src/written",
-                "src/written.rs",
-            ];
-            if !builder && own.contains(&relative.as_str()) {
-                continue;
-            }
             if path.is_dir() {
                 pending.push(path);
             } else if relative.ends_with(".rs") {
@@ -1016,9 +1028,7 @@ fn rust_files(root: &std::path::Path, builder: bool) -> Vec<String> {
 fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     let integration = file.starts_with("tests/");
     let lines: Vec<_> = text.lines().map(str::trim).collect();
-    let lexical = file
-        .strip_prefix("src/")
-        .is_some_and(|path| CONVERTED.contains(&path));
+    let lexical = CONVERTED.contains(&row(file).as_ref());
     let stream = tokens(text);
     let name = |index: usize| {
         stream.get(index).map_or("", |token| {
@@ -1178,7 +1188,7 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
                 "written" | "calls" | "field_name_arguments" | "paired_default_names",
             ) => true,
             (
-                "src/resolve.rs",
+                "hgl_program/src/resolve.rs",
                 Some("Resolver"),
                 "uses"
                 | "decisions"
@@ -1360,7 +1370,7 @@ mod tests {
     #[test]
     fn documentation_reads_no_syntax() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_doc/src");
-        for path in rust_files(&root, true) {
+        for path in rust_files(&root) {
             let text = std::fs::read_to_string(root.join(&path)).unwrap();
             let file = format!("hgl_doc/src/{path}");
             let found = violations_in(&file, &text);
@@ -1389,9 +1399,9 @@ mod tests {
             for (line, word) in violations_in(&file, &text) {
                 // #1442: only a table's provider reads the raw records.
                 // Syntax and the former offset joins stay forbidden there.
-                match (file.strip_prefix("src/").unwrap_or(&file), word) {
+                match (row(&file).as_ref(), word) {
                     (
-                        "lookup.rs",
+                        "hgl_program/lookup.rs",
                         "bindings"
                         | "decided"
                         | "uses"
@@ -1420,6 +1430,24 @@ mod tests {
             }
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
+        // #3748: a file is exempt in its own crate alone. The source views are the
+        // analyser's, the builder is the lower crate's.
+        for file in [
+            "src/written.rs",
+            "src/written/names.rs",
+            "hgl_program/src/body.rs",
+        ] {
+            assert!(reads_syntax(file), "{file}");
+        }
+        for file in [
+            "hgl_program/src/written.rs",
+            "src/body.rs",
+            "src/body/new.rs",
+        ] {
+            assert!(!reads_syntax(file), "{file}");
+            let read = violations_in(file, "use hgl_parser::SyntaxNode;");
+            assert!(!read.is_empty(), "{file}");
+        }
     }
 
     /// #1645: include qualified calls and macro bodies. A definition is
@@ -1449,11 +1477,14 @@ mod tests {
     fn source_reads_match_their_rows() {
         let mut rows = std::collections::BTreeMap::from_iter(SOURCE_READS.iter().copied());
         assert_eq!(rows.len(), SOURCE_READS.len());
-        let files = both_crates(true);
-        assert!(files.iter().any(|(file, _)| file == "src/body.rs"));
+        let files = both_crates();
+        assert!(
+            files
+                .iter()
+                .any(|(file, _)| file == "hgl_program/src/body.rs")
+        );
         for (file, path) in files {
-            let row = file.strip_prefix("src/").unwrap_or(&file);
-            let expected = rows.remove(row).unwrap_or_default();
+            let expected = rows.remove(row(&file).as_ref()).unwrap_or_default();
             let text = std::fs::read_to_string(&path).unwrap();
             assert_eq!(source_reads(&text), expected, "{file}");
         }
@@ -1509,8 +1540,12 @@ mod tests {
     /// syntax-tree reads stay outside [`violations_in`]'s scope.
     #[test]
     fn no_file_reads_by_exact_span() {
-        let files = both_crates(true);
-        assert!(files.iter().any(|(file, _)| file == "src/body.rs"));
+        let files = both_crates();
+        assert!(
+            files
+                .iter()
+                .any(|(file, _)| file == "hgl_program/src/body.rs")
+        );
         let mut report = Vec::new();
         for (file, path) in files {
             let text = std::fs::read_to_string(&path)
@@ -1528,7 +1563,16 @@ mod tests {
     /// its row says (rule 7, #1552).
     #[test]
     fn written_form_counts_match_their_rows() {
-        let files: std::collections::HashMap<_, _> = outside_builder().into_iter().collect();
+        let files: std::collections::HashMap<_, _> = outside_builder()
+            .into_iter()
+            .map(|(file, path)| (row(&file).into_owned(), path))
+            .collect();
+        assert_eq!(
+            files.len(),
+            outside_builder().len(),
+            "two files share a row"
+        );
+        assert_ne!(row("src/resolve.rs"), row("hgl_program/src/resolve.rs"));
         let mut report = Vec::new();
         for file in CONVERTED {
             if !WRITTEN_FORMS.iter().any(|(row, _)| row == file) {
@@ -1541,7 +1585,7 @@ mod tests {
                 continue;
             }
             let text = files
-                .get(&format!("src/{file}"))
+                .get(*file)
                 .map(|path| std::fs::read_to_string(path).expect("a source file"))
                 .unwrap_or_else(|| panic!("{file} has a row and is not there"));
             let count = written_forms(&text);
@@ -1934,7 +1978,7 @@ mod tests {
         );
         assert!(
             violations_in(
-                "src/resolve.rs",
+                "hgl_program/src/resolve.rs",
                 "let Resolver { uses, decisions, bindings, pack_key_loops, decided, hidden_callables, hidden_callable_sites, contextual_type_reports, default_type_reports, .. } = resolver;"
             )
             .is_empty()

@@ -18,7 +18,8 @@
 //!   each declares (UNIT-5, UNIT-12), [`imports`] finds what each `use` names
 //!   (UNIT-2, UNIT-3), and [`resolve`] the one binding of each name (UNIT-10).
 //!
-//! An item is `pub` where the analyser uses it, and `pub(crate)` where it does not.
+//! An item is `pub` where the analyser or its tests name it, or where a `pub` field or
+//! result has its type. Every other is `pub(crate)` or less.
 
 pub mod assemble;
 pub mod body;

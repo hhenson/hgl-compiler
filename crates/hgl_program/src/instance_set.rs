@@ -419,7 +419,7 @@ impl ConstKey {
 /// are two instances of a function, and a program that calls both gets what
 /// it would of one (GEN-2). The instances of a service are not so: what
 /// serves each is chosen by its value (SVC-3b), so who compares those asks
-/// [`Program::arguments_may_be_one`] too.
+/// the analyser's `Program::arguments_may_be_one` too.
 fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
     let all = |values: &[ConstantValue]| {
         values

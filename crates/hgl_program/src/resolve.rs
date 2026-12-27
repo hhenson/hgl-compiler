@@ -2129,12 +2129,7 @@ impl<'a> Resolver<'a> {
 
     /// An if or switch after static GEN-14 selections have been followed.
     #[inline(never)]
-    pub fn select(
-        &mut self,
-        subject: Option<Use>,
-        arms: &[crate::body::terms::Arm],
-        within: Within,
-    ) {
+    fn select(&mut self, subject: Option<Use>, arms: &[crate::body::terms::Arm], within: Within) {
         if let Some(subject) = subject {
             self.walk(subject, Parent::Other, within);
         }

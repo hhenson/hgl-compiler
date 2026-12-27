@@ -50,16 +50,15 @@ pub use selected::select;
 mod sites;
 pub mod terms;
 #[cfg(test)]
-pub mod test_inputs;
+pub(crate) mod test_inputs;
 #[cfg(test)]
 mod tests;
 mod verify;
 pub mod walk;
 
 pub use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
-pub use owner::{
-    Documented, FileHeader, ForbiddenWord, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
-};
+pub(crate) use owner::{Documented, FileHeader, ImportDescriptor};
+pub use owner::{ForbiddenWord, OwnerBody, OwnerId, OwnerRole, Slot};
 pub use sites::{Site, TermKey};
 pub use terms::{Policy, Term, TermId, Use};
 use verify::Stats;
