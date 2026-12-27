@@ -490,7 +490,7 @@ node! {
 struct Sources {
     at: Wire<i64>,
     bid: Wire<i64>,
-    d: Wire<Dict<i64>>,
+    d: Wire<Dict<i64, i64>>,
 }
 
 impl Sources {
@@ -637,7 +637,7 @@ pub fn random_activity(seed: u64, steps: Time) -> Seen {
     wiring.result(made);
     said();
     let mut made_cycles = Vec::new();
-    let after = |_, _: In<'_, Dict<Dict<i64>>>| {};
+    let after = |_, _: In<'_, Dict<i64, Dict<i64, i64>>>| {};
     let ended = drive(wiring, |now| made_cycles.push(now), after);
     assert_eq!(ended, Ok(()));
     let mut made = said();

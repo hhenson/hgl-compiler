@@ -20,7 +20,7 @@ use hgl_engine::{
 };
 
 #[forbid(unsafe_code)]
-#[expect(dead_code, reason = "no count reads a result")]
+#[expect(dead_code, reason = "only some graph fixtures are used for counts")]
 mod common;
 
 #[forbid(unsafe_code)]
@@ -28,8 +28,20 @@ mod common;
 mod activity;
 
 #[forbid(unsafe_code)]
+#[path = "counts/alarms.rs"]
+mod alarms;
+
+#[forbid(unsafe_code)]
+#[path = "counts/branches.rs"]
+mod branches;
+
+#[forbid(unsafe_code)]
 #[path = "counts/given.rs"]
 mod given;
+
+#[forbid(unsafe_code)]
+#[path = "counts/reduce.rs"]
+mod reduce;
 
 /// The system's allocator, with a count for each thread. A test runs on a
 /// thread of its own, so the others do not disturb it.
@@ -230,6 +242,27 @@ const NOTHING: Counts = Counts {
     bytes: 0,
 };
 
+/// SOURCE-2 to SOURCE-4. Include the first suspension, each wake and completion.
+#[test]
+fn yielding_a_value_allocates_nothing() {
+    let mut wiring = Wiring::new();
+    let n = if cfg!(miri) { 5 } else { 1000 };
+    let ticks = wiring.node::<common::sources::Counter>(every(1, n), ());
+    wiring.result(ticks);
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+    let ((), made) = counted(|| {
+        for tick in 0..=n {
+            assert_eq!(run.next(Driver::Simulation), Next::Cycle(START + tick));
+            run.cycle(START + tick).unwrap();
+            let value = run.root().result::<i64>().unwrap().value().copied();
+            assert_eq!(value, (tick > 0).then_some(tick));
+        }
+        assert_eq!(run.next(Driver::Simulation), Next::End);
+    });
+    assert_eq!(made, NOTHING);
+    run.end().unwrap();
+}
+
 /// So many timers, the first with a gap of 1 us, the next 2, and so on. A sink
 /// keeps each.
 fn timers(count: i64) -> Arc<Plan> {
@@ -368,6 +401,32 @@ fn a_turn_of_a_map_allocates_nothing_once_it_has_grown() {
     }
 }
 
+/// G2, END-10. Stopping several members without a return needs no index
+/// of cycle positions. A single prior stop gives the host room in its list
+/// of stopped frames without warming the table for a batch of removals.
+#[test]
+fn stopping_two_members_without_a_return_allocates_nothing() {
+    use common::keyed::mapped;
+    use common::members::Act::{Remove, Set};
+    use common::members::dict;
+
+    let mut wiring = Wiring::new();
+    let script = vec![
+        (1, vec![Set(1, 1), Set(2, 2), Set(3, 3)]),
+        (2, vec![Remove(1)]),
+        (3, vec![Remove(2), Remove(3)]),
+    ];
+    let input = dict(&mut wiring, script);
+    let result = mapped(&mut wiring, input);
+    wiring.result(result);
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+    walk(&mut run, 2);
+    assert_eq!(counted(|| walk(&mut run, 1)), ((), NOTHING));
+    let result = run.root().result::<hgl_engine::Dict<i64, i64>>().unwrap();
+    assert_eq!(result.removed().count(), 2);
+    run.end().unwrap();
+}
+
 /// Keys that come and go in one of two dictionaries, and never have a member. The
 /// host gives their places to the next ones.
 #[test]
@@ -415,6 +474,113 @@ fn a_member_takes_96_bytes_beside_its_key_and_frame() {
         // Each list of the host doubles some 18 times. There are at most 12.
         let made = with.allocations - without.allocations;
         assert!(made <= keys as u64 / 64 + 220, "{made} for {keys} members");
+    }
+}
+
+/// G2, G4, MAP-10. The first loss of every value must fit in the space
+/// made for the slots, even when the host's lists have just doubled.
+#[test]
+fn clearing_every_split_value_stays_within_the_member_budget() {
+    use common::keyed::child;
+    use common::members::{Act::Set, Clears, dict};
+    use hgl_engine::Dict;
+
+    // Include the first slots after the result, member and split lists
+    // grow, and sizes where the extra set alone used to break the limit.
+    // Each case gives the key count, split count and number of chained children.
+    let cases: &[(i64, usize, i64)] = if cfg!(miri) {
+        &[(400, 1, 1), (400, 2, 1)]
+    } else {
+        &[
+            (32, 1, 1),
+            (98, 1, 1),
+            (167, 2, 1),
+            (321, 1, 1),
+            (577, 2, 1),
+            (641, 2, 1),
+            (641, 2, 2),
+            (1_025, 2, 1),
+            (1_153, 2, 1),
+            (1_153, 2, 2),
+            (1_281, 2, 1),
+            (1_281, 2, 2),
+            (4_105, 1, 1),
+            (132_000, 1, 1),
+            (139_712, 2, 1),
+        ]
+    };
+    let measure = |keys: i64, splits: usize, children: i64| {
+        let [(base_fill, base_held, base_clear), (fill, held, clear)] = [false, true].map(|map| {
+            let mut wiring = Wiring::new();
+            let all = |value| (0..keys).map(|key| Set(key, value)).collect();
+            let source = dict(&mut wiring, vec![(1, all(1)), (2, all(0))]);
+            let values = wiring.map(MAP, Join::Inner, (source,), |inner, (x,)| {
+                inner.node::<Clears>((), (x,))
+            });
+            let chain = |inner: &mut Wiring, x| (0..children).fold(x, |x, _| child(inner, x));
+            let result = if !map {
+                values
+            } else if splits == 2 {
+                wiring.map(MAP, Join::Inner, (source, values), |inner, (_, x)| {
+                    chain(inner, x)
+                })
+            } else {
+                wiring.map(MAP, Join::Inner, (values,), |inner, (x,)| chain(inner, x))
+            };
+            wiring.result(result);
+            let plan = Arc::new(wiring.plan());
+            let ((mut run, fill), held) = counted(|| {
+                let mut run = Run::start(&plan, 8, FOREVER).unwrap();
+                let (_, fill) = counted(|| run.cycle(9).unwrap());
+                (run, fill)
+            });
+            let (_, clear) = counted(|| run.cycle(10).unwrap());
+            let result = run.root().result::<Dict<i64, i64>>().unwrap();
+            assert_eq!(result.keys().count() as i64, keys);
+            if !map {
+                assert_eq!(result.removed().count() as i64, keys);
+            }
+            run.end().unwrap();
+            (fill, held, clear)
+        });
+        let made = (fill - base_fill).allocations;
+        let bytes = (held - base_held).bytes;
+        // The start time and due word are shared by all children.
+        let size = 16 + children * (MEMBER - 16);
+        let frame = (size as u64).next_multiple_of(16) as i64;
+        let host = bytes as f64 / keys as f64 - (frame + 8) as f64;
+        let extra = clear - base_clear;
+        println!(
+            "{keys} keys, splits={splits}, {frame} B frame, {made} allocations on fill, {bytes} B held, {extra:?} on clear, {host:.2} bytes beside key and frame"
+        );
+        assert_eq!(extra, NOTHING);
+        (made, bytes, host)
+    };
+    // Tiny maps already exceeded G2. Bound both first-fill
+    // allocations and total retained bytes by the host before split history.
+    for (sizes, allocations, retained) in [
+        (1..=3, 13, 1716),
+        (4..=4, 14, 1784),
+        (5..=7, 21, 2232),
+        (8..=8, 22, 2368),
+        (9..=14, 31, 3280),
+        (15..=16, 32, 3552),
+    ] {
+        for keys in sizes {
+            let (made, bytes, _) = measure(keys, 1, 1);
+            assert!(made <= allocations, "{made} allocations for {keys} keys");
+            assert!(bytes <= retained, "{bytes} bytes for {keys} keys");
+        }
+    }
+    for &(keys, splits, children) in cases {
+        let (made, bytes, host) = measure(keys, splits, children);
+        assert!(host <= 96.0, "{host} bytes for a member of {keys}");
+        if keys == 641 {
+            // Include both staggered list reallocations in the first fill.
+            let retained = if children == 1 { 114_144 } else { 147_984 };
+            assert!(made <= 104, "{made} allocations for {keys} keys");
+            assert!(bytes <= retained, "{bytes} bytes for {keys} keys");
+        }
     }
 }
 
@@ -878,4 +1044,33 @@ impl Piece for Sink {
     ) -> Result<(), Fault> {
         Ok(())
     }
+}
+
+/// TYPE-1. Text allocation and borrowed views of the boundary layout.
+#[test]
+fn text_shares_one_long_block_and_lends_the_layout() {
+    use hgl_engine::types::{Str, put, view};
+    use std::hint::black_box;
+
+    let s = "12345678901234567890123";
+    for end in 0..=22 {
+        let (short, made) = counted(|| Str::from(black_box(&s[..end])));
+        assert_eq!(made, NOTHING);
+        assert_eq!(short.as_str(), &s[..end]);
+    }
+    let (long, made) = counted(|| Str::from(black_box(s)));
+    assert_eq!(made.allocations, 1);
+    let (copy, made) = counted(|| black_box(&long).clone());
+    assert_eq!(made, NOTHING);
+    assert_eq!(copy.as_str().as_ptr(), long.as_str().as_ptr());
+    drop(long);
+    assert_eq!(copy.as_str(), s);
+
+    let values = vec![copy];
+    let mut buffer = Vec::new();
+    put(&values, &mut buffer).unwrap();
+    assert_eq!(counted(|| put(&values, &mut buffer)), (Some(()), NOTHING));
+    let (first, made) = counted(|| view::<Vec<Str>>(&buffer).unwrap().iter().next());
+    assert_eq!(made, NOTHING);
+    assert_eq!(first, Some(s));
 }

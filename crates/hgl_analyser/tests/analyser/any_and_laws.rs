@@ -427,7 +427,7 @@ fn a_law_default_is_last_of_what_a_call_leaves_open() {
         (generic, "i64", placed.to_string()),
         (pack, "bool", format!("boxed(f, a, {spread})")),
         (pack, "bool", format!("equal(f, a, {spread})")),
-        (pack, "bool", format!("follows(f, a, {spread})")),
+        (pack, "bool", format!("follows{{k: true}}(f, a, {spread})")),
         (graph, member, "late(f, wrap(x))".to_string()),
     ] {
         let source = format!("{declared}{head} -> {result} => {call}\n");
@@ -437,6 +437,8 @@ fn a_law_default_is_last_of_what_a_call_leaves_open() {
     // Nothing still open names the parameter in these.
     for (head, result, call) in [
         (value, "bool", "entries(f, a, [])".to_string()),
+        // GEN-2d.2: k's default cannot supply the law.
+        (pack, "bool", format!("follows(f, a, {spread})")),
         (pack, "bool", format!("plain(f, a, {spread})")),
         (graph, member, "other(f, wrap(x))".to_string()),
     ] {
@@ -505,7 +507,8 @@ fn a_law_default_waits_for_an_argument_an_instance_types_and_for_what_it_follows
          const fn {} => tell(late(f, [wrap(x)]), late(f, [wrap(x)])) == 1\n",
         member
     ));
-    accepted.push(format!(
+    // GEN-2d.2: both defaults are taken together, even with a known law1.
+    rejected.push(format!(
         "const fn both<K, const law1: bool = associative(g), const law2: bool = associative(f)>(g: const fn(i64, i64) -> i64, {plain}, b: list<K>) -> tuple<bool, list<K>> requires law2 == law1 => (law2, b)\n\
          const fn outer({plain}) -> i64 => tell(both(plus, f, []), (true, [1]))\n"
     ));
@@ -1565,6 +1568,24 @@ fn given_without(asked: &str, body: &str) -> String {
              {body}"
         ),
     )
+}
+
+/// FN-8d, GEN-2d.3: reflection must omit g before placing 2 at a.
+/// The implementation still names the exclusion directly.
+#[test]
+fn a_reflected_exclusion_follows_its_default_dependencies() {
+    let source = given_without(
+        "associative(g)",
+        "const fn top() -> i64 => first(twice_by<i64>, 2)",
+    );
+    for defaults in [
+        "const key: str = \"g\", const skip: str = key",
+        "const skip: str = key, const key: str = \"g\"",
+    ] {
+        let program = source.replacen("const skip: str = \"g\"", defaults, 1);
+        let checked = check(&[("m.hgl", &program)]);
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
 }
 
 #[test]

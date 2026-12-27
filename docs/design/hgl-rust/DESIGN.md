@@ -158,17 +158,26 @@ that the macro relies on. Generated code uses `stored!`, which requires
 
 **As built (R1b.1, hgl-compiler#3037).** One type is the exclusive view of a frame, wherever it lies: in a block of its own (the
 root) or in a slab. A split at a node gives all below it, shared (`Lower`), and that node's struct, exclusive. `Slab::one` gives one
-slot to write and all others to read, and refuses to read that one; a `map` uses it for each member. `Table` is not built:
-`Dict<V>`, with keys of `i64`, stands in for it until slice 3, and a host asks it only for the keys touched now, or all, and
-by slot for the key, whether it is held, and what is new.
+slot to write and all others to read, and refuses to read that one; a `map` uses it for each member. A host
+asks a dictionary only for the keys touched now, or all, and by slot for the key, whether it is held, and what is new.
+
+**As built (hgl-compiler#3724).** `Table<K, E>` is generic, with no `KeyOps`: a plain value lies in the slot beside its key, and Rust
+writes the calls out for each key type. A key is any type that is `Stored`, a `Value`, and has Rust's `Eq`, `Hash` and `Default`: `i64`,
+`str`, a struct. Sets, the output of a node, the result of a `map` and the keys of a host all stand on it, so there is one set of
+rules for slots, generations and marks. The word has 9 marks and a 23-bit generation. Two marks are for hosts: *kept*, a slot that a
+host needs though its key is no member (it stays in the index and is not freed), and *keyed*, only keys changed in the entry
+(MAP-10). A host has its members in the slots of its table, so a member needs no number of its own. Hosts, readers and `reduce` that
+do not know the type of the entries see the keys through `Slots<K>`. An evaluation of a node ends its output's in a guard, also where the
+body fails or panics.
 
 **As built (R1b.2, hgl-compiler#3040).** `Step` and `RefSlot` are not built. A designation is a `Copy` value of 24 bytes: nothing, candidate
-`at`, or an entry `(at, since, slot, generation)` of candidate `at`, where `at` counts in the list of candidates that the plan holds for that
-reference. `since` is when the dictionary was first written: one that is an entry itself may leave, and the next one in its place begins its
-generations again (hgl-compiler#3177). It holds no offset, and none is made from it. It is the second output of the resolver, beside the value, so it has the
-stamp and the link of any output. `Dict` has a generation a slot, 4 B: raised after an entry left, not where its key was removed and
+`at`, or an entry `(at, table, slot, generation)` of candidate `at`, where `at` counts in the list of candidates that the plan holds for that
+reference. `table` is the identity of the dictionary: one that is an entry itself may leave, and the next one in its place begins its
+generations again (hgl-compiler#3177). It holds no offset, and none is made from it. It is the second output of the resolver, beside the
+value, so it has the stamp and the link of any output. The generation is raised after an entry left, not where its key was removed and
 set again in one evaluation (END-10); a slot at its last generation gets no key again. The unsafe core stays within its 950 lines.
-The maps by number (keys, times, wants) hash with the last step of SplitMix64: the standard hash took 10 to 20% of a cycle's instructions, and
+What a reference names by key has keys of `i64` yet: one of another type does not fit the 24 bytes (left of hgl-compiler#3724).
+The maps by number (times, wants) and the table hash with the last step of SplitMix64: the standard hash took 10 to 20% of a cycle's instructions, and
 more wherever the compiler did not write it out in place.
 
 ## 6. Assembly at start [D 6]
@@ -406,7 +415,7 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
   valid member lies below", and "waits" apart from "ran and gave none" (RED-2). Ordered form: a chain over positions.
 
 **As built (R1b.1, hgl-compiler#3037): `map` over one or two dictionaries, `.inner` and `.outer`.**
-- `wiring.map(&MAP, Join::Inner, (prices,), |inner, (v,)| ..)` gives a `Wire<Dict<V>>`. `inner` is a `Wiring`: `inner.outer(wire)` takes a
+- `wiring.map(&MAP, Join::Inner, (prices,), |inner, (v,)| ..)` gives a `Wire<Dict<K, V>>`. `inner` is a `Wiring`: `inner.outer(wire)` takes a
   connection of the graph around, `inner.key()` the key. The members' plan is made with the host's record, when all around has its place.
 - What a member reads from around is a *port*: a wire, a rank and readers in the inner graph, no place and no record. One
   that no used node reads goes (FN-3); one that only passive inputs read wakes no member (TIME-3),
@@ -417,7 +426,7 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
   called while another member waits in the middle of its walk.
 - "Has a live member" and "is a key of the result" are two facts. A slot is free where neither holds and no dictionary has
   the key. One at its last generation gets no member again: the key takes another slot. So does a key
-  whose member stopped in this turn.
+  whose member stopped in this turn. The old slot and its values stay until the next cycle, and no key gets it before.
 - The first member is made value by value, and its bytes before any hook are the image. A later one copies it and makes
   only the values that own memory, so `init` gives the same for the same `const`s. The slots are started in any order.
 - There is no drain yet: the values of a member that stopped are dropped at the host's next turn, or with the host.
@@ -487,9 +496,11 @@ scheduler holds tagged wakes, a new one under a tag replaces the pending; an `al
 cycle its active input ticked (TIME-11); a window's exit makes a cycle only where a reader of it exists (END-9); a
 source publishes at the times its `yield`s name (SOURCE-2 to 4, agreed as written [S]).
 **Mechanism.** Cells are fields of the piece's struct; `init` is apart from `restore`. Wake state is in the node: a
-`Scheduler`, an `Alarm`, or the `Wakes` of a source (section 8, 2c.1). A source is a piece whose struct holds its resume point and what lives over a
-`yield`; whether the emitter prints an `async` body or a state machine is decided by one experiment before slice 3:
-the body must lie in a frame, `stop` must read its state, and a restart must rebuild it.
+`Scheduler`, an `Alarm`, or the `Wakes` of a source (section 8, 2c.1). A source is a state machine (#3579).
+Its resume point and live locals lie in the piece beside `Source`, which holds one pending change and wake.
+`stop` sees the fields and restart rebuilds them. The pinned `async` trial borrowed state across yields and failed `Stored`.
+Counter, list and string bodies took 8/16/32 bytes and 1.51/0.95/2.30 ns per yield, against 96/112/120 bytes
+and 2.21/2.79/3.25 ns for `async` (including its state and output cells, excluding scheduling).
 
 ## 12. Types: one definition, and what a new type costs [D 11]
 **Behaviour.** One rule per type for equality, hash, order and text, wherever the value lies; a missing ability is
@@ -569,6 +580,20 @@ nothing we queued, a task that wakes itself delays no cycle.
   precedes the first native node [S].
 - A poll or entry that blocks cannot be interrupted: each is timed, named in the log past a setting, and a watchdog
   reports a loop that has not turned. A panic in a task or adaptor thread ends that adaptor (`end_failed`), not the run.
+
+**By hand (#3578).** `runtime/rust/io` depends on the engine. The generated simulation carries only the engine,
+test host and value rules. `Loop::kind` reports the selected backend and `fallback` gives the setup error.
+Linux tries io_uring with fast poll, lossless completions and synchronous cancellation. Setup probes timed
+enter and submits and reaps a NOP through the ordinary calls before taking loans. Readiness is the fallback
+and the default elsewhere. `Loop::new` requires the default real-time clock. For a supplied clock use
+`Loop::with_io` with waits on the same clock. Linux waits on an absolute realtime timerfd. On macOS the
+kqueue carries both an absolute timer and Mach calendar change notifications. The loop rechecks UTC after
+either wake, including when a full batch leaves room only for the timer (CRUN-5).
+Each turn takes up to 64 completions by default. An early batch waits for admission. A source
+takes it from `Inbox` when walked. The caller lends a socket handle per direction and a buffer per transfer and
+gets them back even on error. Admission disables linger. A cleanup error is reported separately from bytes
+transferred. `Loop::report_to` receives named slow polls and task panics. Channels, native adaptors and their
+stop deadlines remain open.
 
 ## 15. Services
 **Behaviour.** `feed`, `subscribe`, `request`, `publish` serve any number of clients at any depth; equal keys share

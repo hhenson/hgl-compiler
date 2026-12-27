@@ -71,9 +71,9 @@ mod nodes;
 mod services;
 mod tests;
 
-#[cfg(test)]
-pub(crate) use nodes::node_headers;
 pub use nodes::nodes;
+#[cfg(test)]
+pub(crate) use nodes::{node_actions, node_headers};
 
 /// The spaces each level of a child graph adds.
 const INDENT: usize = 2;
@@ -332,7 +332,7 @@ impl<'a> Printer<'a> {
                         at(replayed.at)
                     )
                 }
-                Given::Held { value, ty } => {
+                Given::Held { value, ty, .. } => {
                     let value = self.operand(&mut line, value);
                     format!("in#{index} = held {} {value}", self.ty(ty))
                 }

@@ -5,7 +5,8 @@
 //! [`print::lowered`] writes it, the plan of each eval's run and each
 //! application's run statement among it (`runs`, #1950), then the body of each
 //! graph of module `m`, whole, and its written node headers (#1657, #3002).
-//! The code fixture adds the guards and executable blocks (#3296). Lowering's
+//! The code fixture adds the guards and executable blocks (#3296), and those of
+//! values and calls the lowered values (#3556, #3713). Lowering's
 //! checker runs on each of them ([`crate::check`]).
 //!
 //! Renew them with
@@ -35,7 +36,7 @@ const LIMITS: CallableLimits = CallableLimits {
 };
 
 /// Each fixture and the name of its golden.
-const FIXTURES: [(&str, &str, &str); 15] = [
+const FIXTURES: [(&str, &str, &str); 17] = [
     (
         "bindings/m.hgl",
         include_str!("fixtures/bindings/m.hgl"),
@@ -88,6 +89,18 @@ const FIXTURES: [(&str, &str, &str); 15] = [
         "nodes/code/m.hgl",
         include_str!("fixtures/nodes/code/m.hgl"),
         "node_code",
+    ),
+    // EXPR-5, EXPR-6, ERR-12, ERR-15, TIME-9 and CTRL-10 (#3556).
+    (
+        "nodes/values/m.hgl",
+        include_str!("fixtures/nodes/values/m.hgl"),
+        "node_values",
+    ),
+    // EXPR-2, EXPR-13, FN-15 and UNIT-8 (#3713).
+    (
+        "nodes/calls/m.hgl",
+        include_str!("fixtures/nodes/calls/m.hgl"),
+        "node_calls",
     ),
     ("runs/m.hgl", include_str!("fixtures/runs/m.hgl"), "runs"),
     (
@@ -153,6 +166,8 @@ fn printed(path: &str, text: &str) -> String {
     out.push_str(&print::graphs(&lowered, module));
     // Record executable code independently of the earlier interface snapshots.
     if path.starts_with("nodes/code/") {
+        out.push_str(&print::node_actions(&lowered, module));
+    } else if path.starts_with("nodes/values/") || path.starts_with("nodes/calls/") {
         out.push_str(&print::nodes(&lowered, module));
     } else {
         out.push_str(&print::node_headers(&lowered, module));

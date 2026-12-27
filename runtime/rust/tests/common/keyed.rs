@@ -5,7 +5,7 @@ use hgl_engine::{
     Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Place, Wakes, Wire, Wiring, stored,
 };
 
-use super::{Ticking, every, step};
+use super::{Every, Ticking, every, step};
 
 /// A place in `keyed.hgl`.
 const fn at(line: u32) -> Place {
@@ -16,7 +16,12 @@ const fn at(line: u32) -> Place {
 stored! {
     /// What a [`Changes`] gives: `n` ticks, the first one with all of `keys`
     /// keys.
-    pub struct Load { n: i64, keys: i64, moves: bool, every: bool }
+    pub struct Load {
+        pub(super) n: i64,
+        pub(super) keys: i64,
+        pub(super) moves: bool,
+        pub(super) every: bool,
+    }
 }
 
 /// Then one key changes at a time.
@@ -60,7 +65,7 @@ impl Piece for Changes {
     const STARTS: bool = true;
     type Consts = Load;
     type In = ();
-    type Out = Dict<i64>;
+    type Out = Dict<i64, i64>;
 
     fn init(_: &Load) -> Result<Self, Fault> {
         Ok(Changes {
@@ -82,7 +87,7 @@ impl Piece for Changes {
         &mut self,
         load: &Load,
         (): (),
-        out: &mut Out<'_, Dict<i64>>,
+        out: &mut Out<'_, Dict<i64, i64>>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         self.at += 1;
@@ -113,7 +118,7 @@ impl Piece for CheckDict {
         at: at(20),
     };
     type Consts = i64;
-    type In = (Dict<i64>, i64);
+    type In = (Dict<i64, i64>, i64);
     type Out = i64;
 
     fn init(_: &i64) -> Result<Self, Fault> {
@@ -123,7 +128,7 @@ impl Piece for CheckDict {
     fn run(
         &mut self,
         n: &i64,
-        (value, tick): (In<'_, Dict<i64>>, In<'_, i64>),
+        (value, tick): (In<'_, Dict<i64, i64>>, In<'_, i64>),
         out: &mut Out<'_, i64>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
@@ -214,7 +219,7 @@ pub fn child(wiring: &mut Wiring, value: Wire<i64>) -> Wire<i64> {
 }
 
 /// `map(child, d)`
-pub fn mapped(wiring: &mut Wiring, dict: Wire<Dict<i64>>) -> Wire<Dict<i64>> {
+pub fn mapped(wiring: &mut Wiring, dict: Wire<Dict<i64, i64>>) -> Wire<Dict<i64, i64>> {
     const MAP: &NodeDesc = &NodeDesc {
         name: "map",
         at: at(50),
@@ -226,10 +231,19 @@ pub fn mapped(wiring: &mut Wiring, dict: Wire<Dict<i64>>) -> Wire<Dict<i64>> {
 
 /// A source, with a `map` over it or without, and the checksum as the result.
 pub fn checked(load: Load, map: bool) -> Wiring {
+    checked_with::<Ticking, Changes>(load, map)
+}
+
+/// Wire the same graph over either the timer fixtures or the SOURCE-3 bodies.
+pub(super) fn checked_with<T, D>(load: Load, map: bool) -> Wiring
+where
+    T: Piece<Consts = Every, In = (), Out = i64>,
+    D: Piece<Consts = Load, In = (), Out = Dict<i64, i64>>,
+{
     let mut wiring = Wiring::new();
     let n = load.n;
-    let tick = wiring.node::<Ticking>(every(1, n), ());
-    let mut dict = wiring.node::<Changes>(load, ());
+    let tick = wiring.node::<T>(every(1, n), ());
+    let mut dict = wiring.node::<D>(load, ());
     if map {
         dict = mapped(&mut wiring, dict);
     }

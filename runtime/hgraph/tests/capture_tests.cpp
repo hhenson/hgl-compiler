@@ -4,6 +4,9 @@
 // keeps what it saw in a list of the test's, which the test then reads.
 #include "core_nodes.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
+#include <hglrt/capabilities.h>
 #include <hglrt/capture.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/key_sets.h>
@@ -14,7 +17,9 @@
 
 #include <chrono>
 #include <optional>
+#include <source_location>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -32,6 +37,9 @@ using hglrt_test::replayed;
 /// if value < 0 { fail }; return count } }`: counts its evaluations, and
 /// fails on a negative input after it counted it.
 struct Attempt {
+    inline static std::vector<datetime> stops;
+    static void stop(hgraph::DateTime now) { stops.push_back(now); }
+
     static constexpr auto name = "test::attempt";
 
     static void start(hgraph::State<i64> state) { state.set(i64{0}); }
@@ -90,21 +98,34 @@ struct Observe {
 
 TEST_CASE("a capture gives the call's value and ticks its error with each failure (ERR-7, ERR-8)") {
     seen.clear();
+    Attempt::stops.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto boundary =
             hglrt::capture<CapturedAttempt>(wiring, replayed(wiring, Dense<i64>{5, -3, std::nullopt, 7}));
         hgraph::wire<Observe>(wiring, hglrt::captured_value(boundary), hglrt::captured_error(boundary));
     });
-    // ERR-7: "before failure the stream is invalid, and later success leaves
-    // its retained error valid but unmodified". ERR-8: "The child remains
-    // live for future ordinary work": the failing attempt was counted, and
-    // the next counts on from it; nothing wakes the child in a cycle with no
-    // input.
+    // ERR-8: the first part stops on failure. Its successor starts at
+    // the next publication, with a fresh count and the old error held.
+    REQUIRE(Attempt::stops.size() == 2);
+    CHECK(Attempt::stops.front() == start + 1us);
     CHECK(seen == std::vector<Seen>{
                       {start, 1, false, std::nullopt},
                       {start + 1us, std::nullopt, true, "numeric.out_of_range"},
-                      {start + 3us, 3, true, std::nullopt},
+                      {start + 3us, 1, true, std::nullopt},
                   });
+}
+
+TEST_CASE("restart false ends only this capture on its first failure (ERR-8)") {
+    seen.clear();
+    Attempt::stops.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto boundary = hglrt::capture_with_restart<CapturedAttempt>(
+            wiring, false, replayed(wiring, Dense<i64>{5, -3, 7, -4}));
+        hgraph::wire<Observe>(wiring, hglrt::captured_value(boundary), hglrt::captured_error(boundary));
+    });
+    CHECK(Attempt::stops == std::vector<datetime>{start + 1us});
+    CHECK(seen == std::vector<Seen>{{start, 1, false, std::nullopt},
+                                    {start + 1us, std::nullopt, true, "numeric.out_of_range"}});
 }
 
 std::vector<hglrt::error> errors;
@@ -156,6 +177,95 @@ TEST_CASE("a capture of a call with no result is its error alone, with where it 
     CHECK(errors[0].context->evaluation_time == start + 1us);
     REQUIRE(errors[1].context.has_value());
     CHECK(errors[1].context->evaluation_time == start + 3us);
+    CHECK(errors[1].context->node == errors[0].context->node);
+}
+
+struct PreparedCheck {
+    static constexpr auto name = "test::prepared_check";
+    static void start() {
+        hglrt::prepare_store_key([]() -> hglrt::str {
+            hglrt::fail(hglrt::codes::unset_read, "no key yet");
+        }, std::source_location::current());
+    }
+    static void eval(hgraph::DateTime) {}
+};
+
+struct CheckAfterPreparation {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        hgraph::wire<PreparedCheck>(wiring);
+        CapturedCheck::compose(wiring, value);
+    }
+};
+
+TEST_CASE("a handled key read leaves the next evaluation failure capturable (CAP-6, ERR-4, ERR-8)") {
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto input = replayed(wiring, Dense<i64>{0, 0});
+        hgraph::wire<KeepErrors>(wiring, hglrt::capture<CheckAfterPreparation>(wiring, input));
+    });
+    REQUIRE(errors.size() == 2);
+    for (const auto& failure : errors) {
+        CHECK(failure.code == "numeric.division_by_zero");
+        REQUIRE(failure.context.has_value());
+        CHECK(failure.context->phase == "evaluate");
+    }
+    CHECK(errors.front().context->node == errors.back().context->node);
+}
+
+struct KeepPair {
+    static constexpr auto name = "test::keep_pair";
+    static void eval(hgraph::In<"left", hgraph::TS<hglrt::error>> left,
+                     hgraph::In<"right", hgraph::TS<hglrt::error>> right) {
+        errors.push_back(hglrt::checked_value(left));
+        errors.push_back(hglrt::checked_value(right));
+    }
+};
+
+TEST_CASE("sibling failures keep their own origins across restart (ERR-4, ERR-8)") {
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto input = replayed(wiring, Dense<i64>{0, 0});
+        const auto left = hglrt::capture<CapturedCheck>(wiring, input);
+        const auto right = hglrt::capture<CapturedCheck>(wiring, input);
+        const auto* left_host = hglrt::detail::capture_host(left.node());
+        const auto* right_host = hglrt::detail::capture_host(right.node());
+        CHECK(left_host != right_host);
+        // Both hosts must finish before either public result is read.
+        wiring.add_rank_dependency(left.node(), right_host);
+        wiring.add_rank_dependency(right.node(), left_host);
+        hgraph::wire<KeepPair>(wiring, left, right);
+    });
+    REQUIRE(errors.size() == 4);
+    for (const auto& failure : errors) {
+        CHECK(failure.code == "numeric.division_by_zero");
+        REQUIRE(failure.context.has_value());
+    }
+    CHECK(errors[0].context->node != errors[1].context->node);
+    CHECK(errors[0].context->node == errors[2].context->node);
+    CHECK(errors[1].context->node == errors[3].context->node);
+}
+
+struct TwoChecks {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> a,
+                        hgraph::Port<hgraph::TS<i64>> b) {
+        hgraph::wire<Check>(wiring, a);
+        hgraph::wire<Check>(wiring, b);
+    }
+};
+
+TEST_CASE("identically named nodes keep separate origins across attempts (ERR-4)") {
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto boundary = hglrt::capture<TwoChecks>(wiring, replayed(wiring, Dense<i64>{0, 1, 0}),
+                                                        replayed(wiring, Dense<i64>{1, 0, 1}));
+        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    });
+    REQUIRE(errors.size() == 3);
+    for (const auto& failure : errors) {
+        REQUIRE(failure.context.has_value());
+    }
+    CHECK(errors[0].context->node != errors[1].context->node);
+    CHECK(errors[0].context->node == errors[2].context->node);
 }
 
 /// `fn fail_at_start(value: i64) -> i64 { start { fail } when { return value } }`.
@@ -179,10 +289,14 @@ struct CapturedStart {
 };
 
 TEST_CASE("a failure of a start escapes a capture (ERR-8)") {
+    bool silent = false;
+    SUBCASE("with a first input") { silent = false; }
+    SUBCASE("without any input ticks") { silent = true; }
     std::optional<hglrt::error> escaped;
     try {
-        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-            const auto boundary = hglrt::capture<CapturedStart>(wiring, replayed(wiring, Dense<i64>{1}));
+        (void)hglrt::testing::run([silent](hgraph::Wiring& wiring, datetime) {
+            const auto value = silent ? hglrt::never<hgraph::TS<i64>>(wiring) : replayed(wiring, Dense<i64>{1});
+            const auto boundary = hglrt::capture<CapturedStart>(wiring, value);
             hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
         });
     } catch (const std::exception& failure) {
@@ -190,6 +304,217 @@ TEST_CASE("a failure of a start escapes a capture (ERR-8)") {
     }
     REQUIRE(escaped.has_value());
     CHECK(escaped->code == "numeric.division_by_zero");
+}
+
+TEST_CASE("a capture runs hooks without an evaluation cycle (CRUN-1, ERR-8)") {
+    Attempt::stops.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hglrt::keep(wiring, hglrt::capture<CapturedAttempt>(wiring, replayed(wiring, Dense<i64>{5})));
+    }, {.length = 0us});
+    CHECK(Attempt::stops == std::vector<datetime>{start});
+
+    std::optional<hglrt::error> escaped;
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            hglrt::keep(wiring, hglrt::capture<CapturedStart>(wiring, replayed(wiring, Dense<i64>{5})));
+        }, {.length = 0us});
+    } catch (const std::exception& failure) {
+        escaped = hglrt::carried_error(failure);
+    }
+    REQUIRE(escaped.has_value());
+    CHECK(escaped->code == "numeric.division_by_zero");
+}
+
+// An upstream evaluation must not preempt the captured start hook.
+TEST_CASE("a captured start fails before its argument evaluates (CRUN-1, TIME-5)") {
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            auto argument = hgraph::wire<Attempt>(wiring, replayed(wiring, Dense<i64>{-1}));
+            hglrt::keep(wiring, hglrt::capture<CapturedStart>(wiring, argument));
+        });
+        FAIL("the start hook did not fail");
+    } catch (const std::exception& failure) {
+        const auto escaped = hglrt::carried_error(failure);
+        REQUIRE(escaped.has_value());
+        CHECK(escaped->code == "numeric.division_by_zero");
+    }
+}
+
+void fail_hook();
+
+struct BadStop {
+    static constexpr auto name = "test::bad_stop";
+    static void eval(hgraph::DateTime) {}
+    static void stop() { fail_hook(); }
+};
+
+struct CapturedStop {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        const auto result = hgraph::wire<Attempt>(wiring, value);
+        hgraph::wire<BadStop>(wiring);
+        return result;
+    }
+};
+
+struct Competitor {
+    static constexpr auto name = "test::competitor";
+    inline static bool ran = false;
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>, hgraph::Out<hgraph::TS<i64>>) {
+        ran = true;
+        hglrt::fail(hglrt::codes::out_of_range, "late sibling ran");
+    }
+};
+
+// TIME-2.2: force an observable evaluation between host and result.
+// The stop failure inside the host must prevent this node from running.
+void compete(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& input,
+             const hgraph::WiringInstance* result) {
+    Competitor::ran = false;
+    const auto other = hgraph::wire<Competitor>(wiring, input);
+    wiring.add_rank_dependency(other.node(), hglrt::detail::capture_host(result));
+    wiring.add_rank_dependency(result, other.node());
+    hglrt::keep(wiring, other);
+}
+
+template <class Graph>
+void check_hook_escape(const Dense<i64>& values, bool competing = false) {
+    errors.clear();
+    try {
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto input = replayed(wiring, values);
+            const auto boundary = hglrt::capture<Graph>(wiring, input);
+            if (competing) {
+                compete(wiring, input, boundary.node());
+            }
+            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+        });
+        FAIL("the hook failure did not escape");
+    } catch (const std::exception& failure) {
+        const auto escaped = hglrt::carried_error(failure);
+        REQUIRE(escaped.has_value());
+        CHECK(escaped->code == "numeric.division_by_zero");
+        const auto site = hglrt::raised_at(failure);
+        REQUIRE(site.has_value());
+        CHECK(site->line() == 17);
+        CHECK(hglrt::describe(failure).find("raised at audit/hooks.hgl:17") != std::string::npos);
+    }
+}
+
+TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-8, ERR-17)") {
+    Attempt::stops.clear();
+    check_hook_escape<CapturedStop>({-1, 2});
+    CHECK(errors.empty());
+    CHECK(Attempt::stops == std::vector<datetime>{start});
+}
+
+TEST_CASE("a failed stop also escapes a standalone SDK executor (ERR-8, ERR-17)") {
+    errors.clear();
+    Attempt::stops.clear();
+    hgraph::Wiring wiring;
+    const auto input = replayed(wiring, Dense<i64>{-1, 2});
+    const auto boundary = hglrt::capture<CapturedStop>(wiring, input);
+    compete(wiring, input, boundary.node());
+    hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    hgraph::GraphExecutorBuilder builder;
+    builder.graph_builder(std::move(wiring).finish()).start_time(start).end_time(start + 2us);
+    auto executor = builder.make_executor();
+    try {
+        executor.view().run();
+        FAIL("the standalone executor returned after a failed stop");
+    } catch (const std::exception& failure) {
+        const auto escaped = hglrt::carried_error(failure);
+        REQUIRE(escaped.has_value());
+        CHECK(escaped->code == "numeric.division_by_zero");
+    }
+    CHECK_FALSE(Competitor::ran);
+    CHECK(errors.empty());
+    CHECK(Attempt::stops == std::vector<datetime>{start});
+}
+
+TEST_CASE("the initial host stops the failed part at its own rank (TIME-2, ERR-17)") {
+    check_hook_escape<CapturedStop>({-1}, true);
+    CHECK_FALSE(Competitor::ran);
+    CHECK(errors.empty());
+}
+
+template <class Inner>
+struct NestedCapture {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        const auto boundary = hglrt::capture<Inner>(wiring, value);
+        return hglrt::captured_value(boundary);
+    }
+};
+
+TEST_CASE("the stop of a failed part escapes every enclosing capture (ERR-8)") {
+    Attempt::stops.clear();
+    check_hook_escape<NestedCapture<CapturedStop>>({-1});
+    CHECK(errors.empty());
+    CHECK(Attempt::stops == std::vector<datetime>{start});
+}
+
+void fail_cleanup();
+
+struct Cleanup {
+    static constexpr auto name = "test::cleanup";
+    inline static bool stopped = false;
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
+        out.set(value.value());
+    }
+    static void stop(hgraph::DateTime now) {
+        if (now != hglrt_test::start) {
+            stopped = true;
+            fail_cleanup();
+        }
+    }
+};
+
+struct RestartHook {
+    static constexpr auto name = "test::restart_hook";
+    static void start(hgraph::DateTime now) {
+        if (now != hglrt_test::start) {
+            fail_hook();
+        }
+    }
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>) {}
+};
+
+template <bool cleanup>
+struct Restart {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        if constexpr (cleanup) {
+            // ERR-17.6: ensure the cleanup node has started when the next
+            // start fails, before the enclosing boundary sees the error.
+            hgraph::wire<RestartHook>(wiring, hgraph::wire<Cleanup>(wiring, value));
+        } else {
+            hgraph::wire<RestartHook>(wiring, value);
+        }
+        return hgraph::wire<Attempt>(wiring, value);
+    }
+};
+using CapturedRestart = Restart<false>;
+
+TEST_CASE("a restart failure keeps its raise site across captures (ERR-8, ERR-17)") {
+    SUBCASE("direct restart") {
+        check_hook_escape<CapturedRestart>({-1, 2});
+        // ERR-8.2: the first evaluation reports its failure before the
+        // next input triggers the failing start. Only that first error ticks.
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().code == "numeric.out_of_range");
+        REQUIRE(errors.front().context.has_value());
+        CHECK(errors.front().context->phase == "evaluate");
+        CHECK(errors.front().context->evaluation_time == start);
+    }
+    SUBCASE("an equal cleanup failure at another site leaves the first site intact") {
+        Cleanup::stopped = false;
+        check_hook_escape<NestedCapture<Restart<true>>>({-1, 2});
+        CHECK(Cleanup::stopped);
+        CHECK(errors.empty());
+    }
+    SUBCASE("inside an enclosing capture") {
+        check_hook_escape<NestedCapture<CapturedRestart>>({-1, 2});
+        // The inner boundary consumed the evaluation failure.
+        CHECK(errors.empty());
+    }
 }
 
 using Book = hglrt::dict<hglrt::str, i64>;
@@ -447,6 +772,16 @@ TEST_CASE("an error and a result are named, written and hashed as their equality
           hglrt::hash_of(hglrt::result<i64>{std::unexpect, coded}));
     CHECK(hglrt::hash_of(hglrt::list<hglrt::result<i64>>{hglrt::result<i64>{2}}) ==
           hglrt::hash_of(hglrt::list<hglrt::result<i64>>{hglrt::result<i64>{2}}));
+}
+
+void fail_cleanup() {
+#line 29 "audit/hooks.hgl"
+    hglrt::fail(hglrt::codes::division_by_zero, "hook failed");
+}
+
+void fail_hook() {
+#line 17 "audit/hooks.hgl"
+    hglrt::fail(hglrt::codes::division_by_zero, "hook failed");
 }
 
 } // namespace

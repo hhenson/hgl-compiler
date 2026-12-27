@@ -33,9 +33,11 @@ use hgl_source::SourceMap;
 use super::replace::Replacements;
 use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
-use build::{BuildPlan, Interrupt, Workspace, write_if_changed};
+use build::{BuildPlan, COMPILE_COMMANDS, Interrupt, Workspace, write_if_changed};
 use hgl_driver::cases::{Action, TestCase};
-use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
+use hgl_driver::launch::{
+    Host, TestRuns, print_cases, print_cases_with_stop, select_tests, write_record,
+};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::target::PrepareArgs;
@@ -221,8 +223,11 @@ impl BuildSession {
         }
         let found = Toolchain::from_hgraph(hgraph, debug, no_pch, interrupt);
         interrupt.check()?;
-        let toolchain = match found {
-            Ok(toolchain) => toolchain,
+        let (toolchain, toolchain_key) = match found.and_then(|toolchain| {
+            let key = toolchain.try_key(&workspace.cache)?;
+            Ok((toolchain, key))
+        }) {
+            Ok(pair) => pair,
             Err(reason) => {
                 PreviousBuild::invalidate(&workspace, previous.as_ref())?;
                 return Err(reason);
@@ -233,7 +238,6 @@ impl BuildSession {
             // left to what a debugger's integration reads.
             eprintln!("hgl: {}", toolchain.hgraph().said());
         }
-        let toolchain_key = toolchain.key();
         let jobs = chosen_jobs(jobs, std::env::var(build::JOBS).ok());
         Ok(Self {
             workspace,
@@ -254,7 +258,9 @@ impl BuildSession {
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
         self.inputs = sources.trees.clone();
-        let key = Files::of(&sources.trees).and_then(|files| {
+        let selected = sdk::toolchain_directory(&self.workspace.cache, &self.toolchain_key);
+        let key = Files::of(&sources.trees, selected).and_then(|files| {
+            self.workspace.inputs.extend(files.input_paths())?;
             self.files = files;
             stamp::key(
                 &sources.files,
@@ -314,7 +320,7 @@ impl BuildSession {
     /// Exports compile commands from the manifest of this locked workspace.
     fn compile_commands(&self) -> Result<PathBuf, String> {
         let path = self.workspace.compile_commands(self.toolchain.ninja()?)?;
-        Stamp::record_optional(&self.workspace, &["compile_commands.json"])?;
+        Stamp::record_optional(&self.workspace, &[COMPILE_COMMANDS])?;
         Ok(path)
     }
 
@@ -356,6 +362,7 @@ impl BuildSession {
         let description = description?;
         self.workspace.write(
             output,
+            &plan,
             providers,
             &self.files,
             &description,
@@ -380,12 +387,10 @@ impl BuildSession {
         // A reusable debug launch needs the sources from its line tables
         // as well as the executable.
         artifacts.extend(debug_sources);
-        if self.toolchain.key() != self.toolchain_key {
+        if self.toolchain.try_key(&self.workspace.cache)? != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
-        if !self.files.unchanged()? {
-            return Err("a provider's files changed during the build: build again".to_string());
-        }
+        self.files.validate()?;
         let retained = debug_tests.and(previous);
         // Re-read `.hgl-previous-build.json` so compiler side products and
         // debug copies recorded during this build carry into the saved stamp.
@@ -410,6 +415,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     if let Some(directory) = arguments.debug_build.as_deref() {
         return debug_tests::run(arguments, directory, selection, paths);
     }
+    let json = arguments.results_json.as_deref();
     let record = match arguments
         .record
         .as_deref()
@@ -422,7 +428,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             return ExitCode::from(super::EXIT_FAILED);
         }
     };
-    let interrupt = match Interrupt::watch(None) {
+    let runs = TestRuns::default();
+    let interrupt = match Interrupt::watch_tests(runs.clone()) {
         Ok(interrupt) => interrupt,
         Err(reason) => return commands::build_error(reason),
     };
@@ -433,9 +440,9 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             let ready = interrupt.finish();
             return match ready {
                 Ok(()) => session.hosted(&built.description, |host| {
-                    show_tests(cases, selection, Ok(host), record)
+                    show_tests(cases, selection, Ok(host), record, json, &runs)
                 }),
-                Err(reason) => show_tests(cases, selection, Err(&reason), record),
+                Err(reason) => show_tests(cases, selection, Err(&reason), record, json, &runs),
             };
         }
         Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
@@ -453,7 +460,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     };
     let prepared = hgl_runner::prepare_all(&sources, &files, &diagnostics, selection);
     let Some(program) = prepared.program else {
-        return super::print_report(&sources, &prepared.report);
+        return super::print_report(&sources, &prepared.report, None);
     };
     let mut unwritten = Diagnostics::new();
     let file_name = |at: Location| sources.file(at.file).name().to_string();
@@ -483,7 +490,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Err(problems) => return super::print_problems(&sources, &problems),
     };
     if chosen.is_empty() {
-        let shown = super::print_empty_test_selection(selection.source_files.is_some());
+        let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
         return write_record(record, &[], shown);
     }
     if !chosen
@@ -499,16 +506,16 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         {
             let _ = write(&output.files, &session.workspace.directory);
         }
-        return print_cases(&chosen, Err("the target gave it no outcome"), record);
+        return print_cases(&chosen, Err("the target gave it no outcome"), record, json);
     }
     match session {
         Ok((session, key)) => match session.finish_build(&key, &written, &program, &interrupt) {
-            Ok(description) => {
-                session.hosted(&description, |host| print_cases(&chosen, Ok(host), record))
-            }
-            Err(reason) => print_cases(&chosen, Err(&reason), record),
+            Ok(description) => session.hosted(&description, |host| {
+                print_cases_with_stop(&chosen, Ok(host), record, json, Some(&runs))
+            }),
+            Err(reason) => print_cases(&chosen, Err(&reason), record, json),
         },
-        Err(reason) => print_cases(&chosen, Err(&reason), record),
+        Err(reason) => print_cases(&chosen, Err(&reason), record, json),
     }
 }
 
@@ -517,13 +524,15 @@ fn show_tests(
     selection: &Selection,
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
+    json: Option<&Path>,
+    runs: &TestRuns,
 ) -> ExitCode {
     match select_tests(cases, selection) {
         Ok(chosen) if chosen.is_empty() => {
-            let shown = super::print_empty_test_selection(selection.source_files.is_some());
+            let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
             write_record(record, &[], shown)
         }
-        Ok(chosen) => print_cases(&chosen, run, record),
+        Ok(chosen) => print_cases_with_stop(&chosen, run, record, json, Some(runs)),
         Err(problems) => super::print_problems(&SourceMap::new(), &problems),
     }
 }

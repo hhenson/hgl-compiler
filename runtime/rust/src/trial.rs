@@ -6,6 +6,7 @@
 //! that would be a guess.
 
 use std::cell::{Cell, RefCell};
+use std::thread::LocalKey;
 
 use crate::piece::NodeDesc;
 use crate::sched::InstanceId;
@@ -30,12 +31,15 @@ pub(crate) struct Counts {
     pub(crate) resolved: usize,
     /// Entries that the schedulers read of their pending wakes.
     pub(crate) wakes: usize,
+    /// Entries of the tables' lists of touched slots that were visited.
+    pub(crate) touches: usize,
 }
 
 thread_local! {
     static COUNTS: Cell<Counts> = const {
         Cell::new(Counts {
             words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
+            touches: 0,
         })
     };
     /// See [`wants`].
@@ -89,9 +93,34 @@ pub(crate) fn wanted() -> isize {
     WANTS.get()
 }
 
-/// From now on, one node in so many waits before it is evaluated, or none.
-pub(crate) fn wait_one_in(nodes: Option<u64>, seed: u64) {
-    WAITS.set(nodes.map(|nodes| (seed | 1, nodes)));
+/// Restores the enclosing trial on this thread, also during unwinding.
+/// A borrowed Cell in the marker keeps the guard from crossing threads.
+#[must_use = "keep the guard for the duration of the trial"]
+pub(crate) struct Restore<T: Copy + 'static> {
+    key: &'static LocalKey<Cell<T>>,
+    previous: T,
+    thread: std::marker::PhantomData<&'static Cell<T>>,
+}
+
+impl<T: Copy> Restore<T> {
+    fn set(key: &'static LocalKey<Cell<T>>, value: T) -> Self {
+        Self {
+            key,
+            previous: key.replace(value),
+            thread: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T: Copy> Drop for Restore<T> {
+    fn drop(&mut self) {
+        self.key.set(self.previous);
+    }
+}
+
+/// For this trial, one node in so many waits before it is evaluated, or none.
+pub(crate) fn wait_one_in(nodes: Option<u64>, seed: u64) -> Restore<Option<(u64, u64)>> {
+    Restore::set(&WAITS, nodes.map(|nodes| (seed | 1, nodes)))
 }
 
 /// Whether the next node waits.
@@ -143,9 +172,9 @@ pub(crate) fn last_generation() -> u32 {
     LAST.get()
 }
 
-/// From now on, a slot has at most so many members.
-pub(crate) fn allow_generations(last: u32) {
-    LAST.set(last);
+/// For this trial, a slot has at most so many members.
+pub(crate) fn allow_generations(last: u32) -> Restore<u32> {
+    Restore::set(&LAST, last)
 }
 
 /// Notes the number of a member that starts.
@@ -218,5 +247,30 @@ mod tests {
         run.wake(who.node());
         run.wake(last.node());
         run.cycle(5).expect("the test woke both");
+    }
+
+    /// Restore both controls after a panic and after normal return,
+    /// including the exact position of the random stream.
+    #[test]
+    fn trial_settings_survive_unwinding() {
+        use super::{WAITS, allow_generations, last_generation, wait_one_in, waits};
+
+        let settings = || (WAITS.get(), last_generation());
+        let original = settings();
+        {
+            let _waits = wait_one_in(Some(3), 5);
+            let _last = allow_generations(7);
+            waits();
+            let outer = settings();
+            let failed = std::panic::catch_unwind(|| {
+                let _waits = wait_one_in(Some(2), 11);
+                let _last = allow_generations(1);
+                waits();
+                panic!("end the inner trial");
+            });
+            assert!(failed.is_err());
+            assert_eq!(settings(), outer);
+        }
+        assert_eq!(settings(), original);
     }
 }

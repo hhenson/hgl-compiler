@@ -4,9 +4,17 @@
 // in a list of the test's, which the test then reads.
 #include "list_nodes.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
+#include <hglrt/capture.h>
+
+#include <hgraph/runtime/lifecycle_observer.h>
+
 #include <array>
 #include <cmath>
+#include <exception>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -73,6 +81,38 @@ struct EmptiedPositions {
         }
     }
 };
+
+struct RemoveInvalidRow {
+    static constexpr auto name = "test::remove_invalid_row";
+    using Rows = list<list<i64>>;
+    using RowDelta = list_delta<list<i64>>;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<hgraph::TSL<Growing>> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out, Rows{{10, 20}});
+            break;
+        case 1:
+            hglrt::publish(out, list_delta<Rows>{.updated = {{0, RowDelta{.removed = {0, 1}}}}});
+            break;
+        case 2:
+            REQUIRE_FALSE(hglrt::fn_valid(out[0]));
+            hglrt::publish(out, list_delta<Rows>{.removed = {0}});
+            CHECK(out[0].size() == 2);
+            break;
+        default:
+            hglrt::publish(out, list_delta<Rows>{.updated = {{0, RowDelta{.updated = {{0, 99}}}}}});
+            CHECK(out[0].size() == 2);
+        }
+    }
+};
+
+TEST_CASE("removing an invalid list position preserves the inner list's size (TYPE-16h.6)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<Sink<hgraph::TSL<Growing>>>(
+            wiring, hgraph::wire<RemoveInvalidRow>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3})));
+    });
+}
 
 TEST_CASE("a growing list whose every position lost its value keeps its size (TYPE-16)") {
     list_seen.clear();
@@ -621,19 +661,57 @@ std::vector<std::pair<datetime, EmptyRowsDelta>> empty_rows_deltas;
 std::vector<std::pair<datetime, bool>> empty_row0_direct;
 std::vector<std::pair<datetime, bool>> empty_row0_saved;
 std::vector<std::pair<datetime, bool>> empty_row1_saved;
+std::vector<bool> inner_row_seen;
+std::optional<hgraph::TSOutputView> nested_empty_row;
+
+void drop_empty_rows_in_another_executor();
+
+struct NestedEvaluation {
+    static constexpr auto name = "test::nested_evaluation_between_writes";
+
+    static void eval(hgraph::Out<EmptyRows> out_) {
+        hglrt::publish(out_, list<std::array<i64, 0>>{{}});
+        nested_empty_row.emplace(out_.base().indexed_child_at(0));
+        hglrt::publish(out_, list<std::array<i64, 0>>{});
+        CHECK(nested_empty_row->valid());
+    }
+};
+
+// Both writers have pending tails on the same observer list. The nested
+// writer clears its own tail, and the outer one can still restore (END-5).
+void evaluate_nested(const hgraph::NodeView& writer, datetime now) {
+    hgraph::NodeBuilder node;
+    node.implementation<NestedEvaluation>();
+    hgraph::GraphBuilder builder;
+    builder.add_node(node);
+    auto child = builder.make_nested_graph(writer.pointer());
+    const auto graph = child.view();
+    graph.start(now);
+    graph.schedule_node(0, now);
+    REQUIRE(graph.evaluate(now));
+    REQUIRE(nested_empty_row.has_value());
+    CHECK_FALSE(nested_empty_row->valid());
+    nested_empty_row.reset();
+    graph.stop();
+}
 
 /// `[[], []]`, then in one evaluation `[]` followed by `[[]]` (restoring
 /// position 0 quietly while dropping position 1).
 struct RestoreEmptyRow {
     static constexpr auto name = "test::restore_empty_row";
 
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<EmptyRows> out_) {
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<EmptyRows> out_,
+                     hgraph::NodeView writer) {
         if (step.value() == 0) {
             hglrt::publish(out_, list<std::array<i64, 0>>{{}, {}});
             return;
         }
         hglrt::publish(out_, list<std::array<i64, 0>>{});
-        hglrt::publish(out_, list<std::array<i64, 0>>{{}});
+        if (step.value() == 1) {
+            evaluate_nested(writer, step.evaluation_time());
+            drop_empty_rows_in_another_executor();
+            hglrt::publish(out_, list<std::array<i64, 0>>{{}});
+        }
     }
 };
 
@@ -695,6 +773,117 @@ struct WatchEmptyRow1Saved {
     }
 };
 
+struct WatchInnerEmptyRow {
+    static constexpr auto name = "test::watch_inner_empty_row";
+
+    static void eval(hgraph::In<"row", EmptyRow, hgraph::InputValidity::Unchecked> row) {
+        inner_row_seen.push_back(row.valid());
+    }
+};
+
+// This executor drops both positions while the outer writer is between its
+// shrink and restore. Its saved reader must see the final drop (END-10).
+void drop_empty_rows_in_another_executor() {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 2}));
+        const auto saved =
+            hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+        hgraph::wire<WatchInnerEmptyRow>(wiring, saved);
+    });
+}
+
+struct FailingEmptyRow {
+    static constexpr auto name = "test::fail_after_dropping_an_empty_row";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<EmptyRows> out_) {
+        if (step.value() == 1) {
+            hglrt::publish(out_, list<std::array<i64, 0>>{});
+            hglrt::fail(hglrt::codes::division_by_zero, "after shrinking");
+        }
+        hglrt::publish(out_, list<std::array<i64, 0>>{{}});
+    }
+};
+
+struct CapturedEmptyRow {
+    inline static const std::string name{"test::capture_empty_row"};
+
+    static hgraph::Port<EmptyRows> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> step) {
+        return hgraph::wire<FailingEmptyRow>(wiring, step);
+    }
+};
+
+// Register before the writer's observer. The SDK calls after-node observers
+// on unwind, but an earlier observer can interrupt dispatch (ERR-8).
+struct InterruptExit final : hgraph::LifecycleObserver {
+    bool interrupt_graph = false;
+    int node_interruptions = 0;
+
+    void on_after_node_evaluation(const hgraph::NodeView&) override {
+        if (std::uncaught_exceptions() != 0) {
+            ++node_interruptions;
+            throw std::runtime_error("interrupt after-node observers");
+        }
+    }
+
+    void on_after_graph_evaluation(const hgraph::GraphView&) override {
+        if (interrupt_graph && std::uncaught_exceptions() != 0) {
+            throw std::runtime_error("interrupt after-graph observers");
+        }
+    }
+};
+
+TEST_CASE("capture clears a failed writer's empty tail before a later evaluation (ERR-8, END-10)") {
+    empty_rows_deltas.clear();
+    empty_row0_saved.clear();
+    hgraph::Wiring wiring;
+    const auto captured = hglrt::capture<CapturedEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1, 2}));
+    const auto rows = hglrt::captured_value(captured);
+    const auto saved =
+        hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+    hgraph::wire<WatchEmptyRow0Saved>(wiring, saved);
+    hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
+    InterruptExit interrupt;
+    auto executor = hgraph::GraphExecutorBuilder{}
+                        .graph_builder(std::move(wiring).finish())
+                        .start_time(start)
+                        .end_time(start + 3us)
+                        .add_lifecycle_observer(&interrupt)
+                        .make_executor();
+    executor.view().run();
+    CHECK(interrupt.node_interruptions == 1);
+    REQUIRE(empty_row0_saved.size() >= 2);
+    CHECK(empty_row0_saved[1] == std::pair{start + 1us, false});
+    REQUIRE_FALSE(empty_rows_deltas.empty());
+    CHECK(empty_rows_deltas.back() ==
+          std::pair{start + 2us, EmptyRowsDelta{.updated = {{0, {}}}, .size_modified = 1}});
+}
+
+TEST_CASE("an uncaught writer failure releases empty-tail state before executor reuse (ERR-8, END-10)") {
+    {
+        hgraph::Wiring wiring;
+        hgraph::wire<WatchEmptyRowsDelta>(
+            wiring, hgraph::wire<FailingEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1})));
+        InterruptExit interrupt;
+        interrupt.interrupt_graph = true;
+        auto executor = hgraph::GraphExecutorBuilder{}
+                            .graph_builder(std::move(wiring).finish())
+                            .start_time(start)
+                            .end_time(start + 2us)
+                            .cleanup_on_error(false)
+                            .add_lifecycle_observer(&interrupt)
+                            .make_executor();
+        const auto view = executor.view();
+        CHECK(code_raised([&] { view.run(); }) == "numeric.division_by_zero");
+        CHECK(interrupt.node_interruptions == 1);
+        auto& observers = view.lifecycle_observers();
+        observers.remove(&interrupt);
+        CHECK(observers.empty());
+    }
+    inner_row_seen.clear();
+    drop_empty_rows_in_another_executor();
+    CHECK(inner_row_seen == std::vector<bool>{true, false});
+}
+
 /// `[[], []]` of empty dictionaries, then in one evaluation `[]` then `[[]]`.
 struct RestoreEmptyBook {
     static constexpr auto name = "test::restore_empty_book";
@@ -713,13 +902,18 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     empty_rows_deltas.clear();
     empty_row0_direct.clear();
     empty_row0_saved.clear();
+    empty_row1_saved.clear();
+    inner_row_seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
         const auto saved0 =
             hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+        const auto saved1 =
+            hgraph::wire<SaveEmptyRow<1>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
         hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
         hgraph::wire<WatchEmptyRow0Direct>(wiring, hglrt::element_port(rows, 0));
         hgraph::wire<WatchEmptyRow0Saved>(wiring, saved0);
+        hgraph::wire<WatchEmptyRow1Saved>(wiring, saved1);
     });
     REQUIRE(empty_rows_deltas.size() == 2);
     // Step 1: only position 1 and the size changed; no false updated[0].
@@ -727,6 +921,8 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     // Direct and saved readers of child 0 do NOT wake at step 1 (start + 1us).
     CHECK(empty_row0_direct == std::vector<std::pair<datetime, bool>>{{start, true}});
     CHECK(empty_row0_saved == std::vector<std::pair<datetime, bool>>{{start, true}});
+    CHECK(empty_row1_saved == std::vector<std::pair<datetime, bool>>{{start, true}, {start + 1us, false}});
+    CHECK(inner_row_seen == std::vector<bool>{true, false});
 
     // Same-evaluation shrink then regrow with a gap at position 0 clears position 0
     // while leaving position 1 valid and quiet.

@@ -118,7 +118,10 @@ pub fn bytes_append<'s>(program: &Program, statement: &'s Stmt) -> Option<BytesA
     let (read, nullable) = match &left.kind {
         ExprKind::NullRead { raise, .. } if *raise == Raise::Return => return None,
         ExprKind::NullRead { value, .. } => (&**value, Some(left.at)),
-        ExprKind::Narrowed(_) => (left, Some(left.at)),
+        // ERR-12: a test proves an immutable binding alone, and what is
+        // appended can write this place. So the read of one is a `NullRead`,
+        // which says where its null goes, and this one has no such place.
+        ExprKind::Narrowed(_) => return None,
         _ => (left, None),
     };
     let same = match place {

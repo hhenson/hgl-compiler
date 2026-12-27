@@ -11,23 +11,28 @@
 //! has given all outputs their places. So the way from a port to its value is
 //! found once, however many graphs lie between.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::sync::Arc;
 
 use super::refs::Leads;
-use super::{Edge, Heard, Hooks, Kind, Kinds, NodeId, Sources, Wire, Wired, Wiring};
-use crate::dict::Dict;
+use super::{
+    Edge, Heard, Hooks, HostPlace, Kind, Kinds, NodeId, Sources, Uses, Wire, Wired, Wiring,
+};
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, find_split};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stamped, Stored};
-use crate::outer::{MOST_SPLITS, Tell, tell};
+use crate::outer::{MOST_SPLITS, Source, Tell, tell};
 use crate::piece::{NodeDesc, Place};
 use crate::plan;
 use crate::refs::Ref;
+use crate::table::endpoint::{Dict, Key};
 
 /// What the wiring of a member has of the one around.
 pub(crate) struct Outer {
+    /// The type of a member's key. Only a map member has one, and can subscribe
+    /// by key.
+    keys: Option<TypeId>,
     /// The number of that wiring's layout.
     around: LayoutId,
     /// What the references of that wiring may name, while this one is wired.
@@ -35,7 +40,15 @@ pub(crate) struct Outer {
     /// The ports. Those of the splits come first.
     pub(crate) ports: Vec<Port>,
     /// The node that holds the member's key, if a node asked for it.
-    pub(crate) key: Option<Wire<i64>>,
+    pub(crate) key: Option<KeyPort>,
+}
+
+/// The node of a member's key, whatever type that has.
+#[derive(Clone, Copy)]
+pub(crate) struct KeyPort {
+    pub(crate) node: u32,
+    /// Gives the place of the key, an `Off<Node<K, ()>>`, once it has one.
+    pub(crate) at: fn(&mut Kinds) -> Box<dyn Any + Send + Sync>,
 }
 
 /// One port.
@@ -71,45 +84,51 @@ type Lead = fn(nth: usize, around: &mut Sources<'_>, inner: &mut Kinds, node: &W
 struct Led {
     to: To,
     /// What is new there, as a member sees it.
-    seen: Tell,
+    seen: (Source, Tell),
+}
+
+fn seen<T: Stored>(link: Link<T>) -> (Source, Tell) {
+    (Source::of(link), tell(link))
 }
 
 /// What a port leads to, as the host sees it.
 enum To {
-    Split(Find),
+    /// The `Find<K>` of its host, which knows the type of its keys.
+    Split(Box<dyn Any>),
     Whole(Tell),
     /// A dictionary that is also looked at by key.
-    Dict(Tell, Find),
+    Dict(Tell, Find<i64>),
 }
 
-fn lead_split<V: Stored>(
+fn lead_split<K: Key, V: Stored>(
     nth: usize,
     around: &mut Sources<'_>,
     inner: &mut Kinds,
     node: &Wired,
 ) -> Led {
-    let dict = around.next::<Dict<V>>();
+    let dict = around.next::<Dict<K, V>>();
     // There are at most `MOST_SPLITS`.
     let entry = dict.entry(nth as u8);
     inner.lead(node, entry);
     Led {
-        to: To::Split(find_split(dict)),
-        seen: tell(entry),
+        to: To::Split(Box::new(find_split(dict))),
+        seen: seen(entry),
     }
 }
 
-/// For a dictionary that is read by key.
+/// For a dictionary that is read by key. What a reference names by key has keys
+/// of `i64` yet (#3724).
 fn lead_dict<V: Stored>(
     _: usize,
     around: &mut Sources<'_>,
     inner: &mut Kinds,
     node: &Wired,
 ) -> Led {
-    let dict = around.next::<Dict<V>>();
+    let dict = around.next::<Dict<i64, V>>();
     inner.lead(node, dict.inner());
     Led {
         to: To::Dict(tell(dict), find_split(dict)),
-        seen: tell(dict.inner()),
+        seen: seen(dict.inner()),
     }
 }
 
@@ -123,7 +142,7 @@ fn lead_whole<T: Stored>(
     inner.lead(node, whole.inner());
     Led {
         to: To::Whole(tell(whole)),
-        seen: tell(whole.inner()),
+        seen: seen(whole.inner()),
     }
 }
 
@@ -136,8 +155,9 @@ impl Kinds {
     }
 
     /// Where the key of a member lies. Panics if no node holds it.
-    pub(crate) fn key(&mut self) -> Off<Node<i64, ()>> {
-        self.of::<KeyKind>().1.0.expect("the key was placed")
+    fn key<K: Key>(&mut self) -> Box<dyn Any + Send + Sync> {
+        let at = self.of::<KeyKind<K>>().1.0;
+        Box::new(at.expect("the key was placed"))
     }
 }
 
@@ -171,13 +191,18 @@ impl<T: Stored> Kind for PortsOf<T> {
 
 /// The node that holds the key of a member, once it is placed. A graph has at
 /// most one.
-#[derive(Default)]
-pub(crate) struct KeyKind(Option<Off<Node<i64, ()>>>);
+struct KeyKind<K>(Option<Off<Node<K, ()>>>);
 
-impl Kind for KeyKind {
+impl<K> Default for KeyKind<K> {
+    fn default() -> Self {
+        KeyKind(None)
+    }
+}
+
+impl<K: Key> Kind for KeyKind<K> {
     fn place(&mut self, _: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
         self.0 = Some(layout.place());
-        room.add::<Key>(readers);
+        room.add::<KeyRecord<K>>(readers);
         Hooks {
             starts: false,
             stops: false,
@@ -185,21 +210,24 @@ impl Kind for KeyKind {
     }
 
     fn link(&self, _: u32, into: &mut dyn Any) {
-        if let Some(into) = into.downcast_mut::<Option<Link<i64>>>() {
+        if let Some(into) = into.downcast_mut::<Option<Link<K>>>() {
             *into = self.0.map(Off::link);
         }
     }
 
     fn record(&self, _: u32, _: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
-        to.push(Key(self.0.expect("every node was placed")), readers.all);
+        to.push(
+            KeyRecord(self.0.expect("every node was placed")),
+            readers.all,
+        );
     }
 }
 
 /// The record of that node. The host writes the key when the member starts, and
 /// it stays the same. So the node is never due.
-struct Key(Off<Node<i64, ()>>);
+struct KeyRecord<K>(Off<Node<K, ()>>);
 
-impl Called for Key {
+impl<K: Key> Called for KeyRecord<K> {
     fn call<'p>(&'p self, _: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         const DESC: &NodeDesc = &NodeDesc {
             name: "key",
@@ -207,7 +235,7 @@ impl Called for Key {
         };
         match job {
             Job::Init(start) => {
-                let (out, own) = (Stamped::never(0), ());
+                let (out, own) = (Stamped::never(K::default()), ());
                 start.make(self.0, Node { out, own });
             }
             Job::Describe(node) => *node = Some(DESC),
@@ -217,15 +245,13 @@ impl Called for Key {
     }
 }
 
-/// The hosts whose members give a `V`.
-struct HostsOf<V>(Vec<HostOf<V>>);
+/// The hosts over keys of `K` whose members give a `V`.
+struct HostsOf<K, V>(Vec<HostOf<K, V>>);
 
-struct HostOf<V> {
+struct HostOf<K, V> {
     /// Taken when the record is made, as [`Typed::consts`](super::Typed) is.
     map: Cell<Option<Map>>,
-    stops: bool,
-    /// Its place, once it has one.
-    at: Option<Off<Node<Dict<V>, State>>>,
+    place: HostPlace<Dict<K, V>, State<K>>,
 }
 
 /// A `map` whose members have no plan yet.
@@ -235,35 +261,32 @@ struct Map {
     inner: Wiring,
 }
 
-impl<V> Default for HostsOf<V> {
+impl<K, V> Default for HostsOf<K, V> {
     fn default() -> Self {
         HostsOf(Vec::new())
     }
 }
 
-impl<V: Stored> Kind for HostsOf<V> {
+impl<K: Key, V: Stored> Kind for HostsOf<K, V> {
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        let host = &mut self.0[node as usize];
-        host.at = Some(layout.place());
-        room.add::<Host<V>>(readers);
-        Hooks {
-            starts: false,
-            stops: host.stops,
-        }
+        self.0[node as usize]
+            .place
+            .reserve::<Host<K, V>>(readers, layout, room)
     }
 
     fn link(&self, node: u32, into: &mut dyn Any) {
-        if let Some(into) = into.downcast_mut::<Option<Link<Dict<V>>>>() {
-            *into = self.0[node as usize].at.map(Off::link);
-        }
+        self.0[node as usize].place.link(into);
     }
 
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         let host = &self.0[node as usize];
         let map = host.map.take().expect("a node has one record");
-        let at = host.at.expect("every node was placed");
+        let at = host.place.at();
         let (template, result) = map.plan(from);
         let host = Host::new(at, result, readers.splitters, template);
+        if let Some(hosts) = &from.kinds.nested {
+            hosts.borrow_mut().push(host.nested());
+        }
         to.push(host, readers.all);
     }
 }
@@ -271,7 +294,7 @@ impl<V: Stored> Kind for HostsOf<V> {
 impl Map {
     /// Leads each port to its value, and makes the plan of the members. Gives
     /// where a member's result lies too.
-    fn plan<V: Stored>(self, around: &mut Sources<'_>) -> (Template, Link<V>) {
+    fn plan<K: Key, V: Stored>(self, around: &mut Sources<'_>) -> (Template<K>, Link<V>) {
         let Map {
             desc,
             join,
@@ -279,15 +302,22 @@ impl Map {
         } = self;
         let (mut splits, mut wholes, mut ports) = (Vec::new(), Vec::new(), Vec::new());
         let mut by_key = Vec::new();
+        let mut sources = Vec::new();
         let outer = inner.outer.as_ref();
         for (nth, port) in outer.iter().flat_map(|outer| &outer.ports).enumerate() {
             let node = &inner.graph.nodes[port.node as usize];
             // Before the lead takes the connection.
             let up = around.next_by_key();
             let Led { to, seen } = (port.lead)(nth, around, &mut inner.kinds, node);
-            ports.push(seen);
+            if inner.kinds.nested.is_some() {
+                sources.push(seen.0);
+            }
+            ports.push(seen.1);
             match to {
-                To::Split(find) => splits.push(find),
+                To::Split(find) => {
+                    let find = find.downcast::<Find<K>>();
+                    splits.push(*find.expect("the split has the keys of the `map`"));
+                }
                 To::Whole(tell) => wholes.push(tell),
                 To::Dict(tell, find) => {
                     wholes.push(tell);
@@ -297,17 +327,24 @@ impl Map {
                 }
             }
         }
-        let plan = inner.plan();
+        let (plan, nested) = inner.plan_with_hosts();
         let result = plan.result().expect("a member has a result");
+        let key = plan.key.as_ref().map(|key| {
+            let at = key.at.downcast_ref().expect("the key is of this type");
+            *at
+        });
         let template = Template {
             desc,
             join,
             plan: Arc::new(plan),
+            nested,
             splits: splits.into(),
             wholes: wholes.into(),
             by_key: by_key.into(),
             ports: ports.into(),
+            sources: sources.into(),
             result: tell(result),
+            key,
         };
         (template, result)
     }
@@ -321,14 +358,17 @@ pub struct Ports<'w> {
 }
 
 impl Ports<'_> {
-    fn split<V: Stored>(&mut self, dict: Wire<Dict<V>>) -> Wire<V> {
-        self.inner.port(dict.node, Through::Split, lead_split::<V>)
+    fn split<K: Key, V: Stored>(&mut self, dict: Wire<Dict<K, V>>) -> Wire<V> {
+        self.inner
+            .port(dict.node, Through::Split, lead_split::<K, V>)
     }
 }
 
 /// The dictionaries that a `map` splits, as the wires of them: a tuple of one
-/// or two. No other type can implement it.
+/// or two, with keys of one type (MAP-5). No other type can implement it.
 pub trait Splits: sealed::Sealed {
+    /// The type of their keys.
+    type Key: Key;
     /// The wires of a member's own entries, in the same order.
     type Entries;
 
@@ -342,8 +382,9 @@ mod sealed {
     pub trait Sealed {}
 }
 
-impl<A> sealed::Sealed for (Wire<Dict<A>>,) {}
-impl<A: Stored> Splits for (Wire<Dict<A>>,) {
+impl<K, A> sealed::Sealed for (Wire<Dict<K, A>>,) {}
+impl<K: Key, A: Stored> Splits for (Wire<Dict<K, A>>,) {
+    type Key = K;
     type Entries = (Wire<A>,);
 
     fn split(self, to: &mut Ports<'_>) -> Self::Entries {
@@ -351,8 +392,9 @@ impl<A: Stored> Splits for (Wire<Dict<A>>,) {
     }
 }
 
-impl<A, B> sealed::Sealed for (Wire<Dict<A>>, Wire<Dict<B>>) {}
-impl<A: Stored, B: Stored> Splits for (Wire<Dict<A>>, Wire<Dict<B>>) {
+impl<K, A, B> sealed::Sealed for (Wire<Dict<K, A>>, Wire<Dict<K, B>>) {}
+impl<K: Key, A: Stored, B: Stored> Splits for (Wire<Dict<K, A>>, Wire<Dict<K, B>>) {
+    type Key = K;
     type Entries = (Wire<A>, Wire<B>);
 
     fn split(self, to: &mut Ports<'_>) -> Self::Entries {
@@ -370,13 +412,6 @@ struct Reads {
     keys: bool,
     /// Through one that hears of single keys, from the host.
     by_key: bool,
-}
-
-/// What the used nodes of a graph need of the one that holds it: whether one is called
-/// as the graph ends, and whether one reads how long a cycle takes.
-struct Uses {
-    stops: bool,
-    clocked: bool,
 }
 
 impl Wiring {
@@ -398,26 +433,13 @@ impl Wiring {
         join: Join,
         splits: S,
         inner: impl FnOnce(&mut Wiring, S::Entries) -> Wire<V>,
-    ) -> Wire<Dict<V>> {
-        let mut member = Wiring {
-            storage: self.storage,
-            outer: Some(Outer {
-                around: self.layout.id(),
-                leads: std::mem::take(&mut self.graph.refs.leads),
-                ports: Vec::new(),
-                key: None,
-            }),
-            globals: std::mem::take(&mut self.globals),
-            ..Wiring::new()
-        };
+    ) -> Wire<Dict<S::Key, V>> {
+        let mut member = self.child(Some(TypeId::of::<S::Key>()));
         let entries = splits.split(&mut Ports { inner: &mut member });
         let split = member.ports().len();
         debug_assert!(split <= MOST_SPLITS);
         let result = inner(&mut member, entries);
-        if let Some(outer) = &mut member.outer {
-            self.graph.refs.leads = std::mem::take(&mut outer.leads);
-        }
-        self.globals = std::mem::take(&mut member.globals);
+        self.finish_child(&mut member);
         // First, as it refuses a wire of another wiring.
         member.result(result);
         let own = |port: &Port| port.node != result.node.index;
@@ -426,10 +448,8 @@ impl Wiring {
             "the result of a member is a node of its own graph"
         );
 
-        let sink = !member.sinks.is_empty();
-        let (edges, Uses { stops, clocked }) =
-            member.edges_around(split, |port| self.is_by_key(port));
-        let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<V>>();
+        let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
+        let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<S::Key, V>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
             map: Cell::new(Some(Map {
@@ -437,26 +457,55 @@ impl Wiring {
                 join,
                 inner: member,
             })),
-            stops,
-            at: None,
+            place: HostPlace::new(uses.stops),
         });
-        let wire = self.add(kind, of_kind, [0; 2], |to| {
-            edges.into_iter().for_each(|edge| to.add_edge(edge));
-        });
-        if sink {
-            self.sinks.push(wire.node.index);
-        }
-        if stops {
-            self.stops.push(wire.node.index);
-        }
-        if clocked {
-            self.clocked.push(wire.node.index);
-        }
-        wire
+        self.host(kind, of_kind, edges, uses)
     }
 
-    /// A value of the graph around, for the nodes of a member (CTRL-2). `wire`
-    /// is one of the [`Wiring`] whose [`map`](Self::map) this is the inside of.
+    /// Begins a member, with the type of its key, or a branch. It borrows the outer graph's reference
+    /// candidates and the store shared across the wiring of the run (FN-9).
+    pub(super) fn child(&mut self, keys: Option<TypeId>) -> Wiring {
+        Wiring {
+            storage: self.storage,
+            // A branch saves the hosts in each of its members too (CTRL-2).
+            kinds: Kinds {
+                nested: (keys.is_none() || self.kinds.nested.is_some()).then(Default::default),
+                ..Kinds::default()
+            },
+            outer: Some(Outer {
+                keys,
+                around: self.layout.id(),
+                leads: std::mem::take(&mut self.graph.refs.leads),
+                ports: Vec::new(),
+                key: None,
+            }),
+            globals: std::mem::take(&mut self.globals),
+            ..Wiring::new()
+        }
+    }
+
+    /// Takes back what the child borrowed.
+    pub(super) fn finish_child(&mut self, child: &mut Wiring) {
+        let outer = child.outer.as_mut().expect(NO_OUTER);
+        self.graph.refs.leads = std::mem::take(&mut outer.leads);
+        self.globals = std::mem::take(&mut child.globals);
+    }
+
+    /// Leads the whole inputs of a branch in the same order as its edges.
+    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
+        let ports = self.outer.as_ref().expect(NO_OUTER);
+        ports
+            .ports
+            .iter()
+            .enumerate()
+            .map(|(nth, port)| {
+                let node = &self.graph.nodes[port.node as usize];
+                (port.lead)(nth, around, &mut self.kinds, node).seen
+            })
+            .collect()
+    }
+
+    /// A value of the graph around, for the nodes of a member or branch (CTRL-2).
     ///
     /// Panics if it is of another one, or if this is no such inside.
     pub fn outer<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
@@ -468,7 +517,7 @@ impl Wiring {
     /// wakes for the keys that its references name, and not for the others.
     ///
     /// Panics as [`outer`](Self::outer) does.
-    pub fn outer_dict<T: Stored>(&mut self, dict: Wire<Dict<T>>) -> Wire<Dict<T>> {
+    pub fn outer_dict<T: Stored>(&mut self, dict: Wire<Dict<i64, T>>) -> Wire<Dict<i64, T>> {
         self.port(dict.node, Through::ByKey, lead_dict::<T>)
     }
 
@@ -493,7 +542,7 @@ impl Wiring {
                 ..wire.node
             };
             let port = if candidate.keyed {
-                self.port::<Dict<T>>(node, Through::ByKey, lead_dict::<T>)
+                self.port::<Dict<i64, T>>(node, Through::ByKey, lead_dict::<T>)
                     .node
             } else {
                 self.port::<T>(node, Through::Whole, lead_whole::<T>).node
@@ -506,16 +555,24 @@ impl Wiring {
     }
 
     /// The key of the member. Panics if this is not the inside of a
-    /// [`map`](Self::map).
-    pub fn key(&mut self) -> Wire<i64> {
+    /// [`map`](Self::map), or if its keys are of another type.
+    pub fn key<K: Key>(&mut self) -> Wire<K> {
         let outer = self.outer.as_ref().expect(NO_OUTER);
+        let keys = outer.keys.expect("only a map member has a key");
+        assert!(
+            keys == TypeId::of::<K>(),
+            "the key has the type of the map's keys"
+        );
         if let Some(key) = outer.key {
-            return key;
+            return self.wire(key.node);
         }
-        let (kind, _) = self.kinds.of::<KeyKind>();
+        let (kind, _) = self.kinds.of::<KeyKind<K>>();
         let key = self.add(kind, 0, [0; 2], |_| {});
         if let Some(outer) = &mut self.outer {
-            outer.key = Some(key);
+            outer.key = Some(KeyPort {
+                node: key.node.index,
+                at: Kinds::key::<K>,
+            });
         }
         key
     }
@@ -553,6 +610,13 @@ impl Wiring {
 
     /// Whether a node of it is a dictionary around, read by key.
     pub(super) fn is_by_key(&self, node: u32) -> bool {
+        if !self
+            .outer
+            .as_ref()
+            .is_some_and(|outer| outer.keys.is_some())
+        {
+            return false;
+        }
         let ports = self.ports();
         let port = ports.binary_search_by_key(&node, |port| port.node);
         port.is_ok_and(|port| ports[port].how == Through::ByKey)
@@ -562,16 +626,27 @@ impl Wiring {
     /// first `split` are dictionaries that it splits. A port after these that no
     /// used node reads goes (FN-3). `by_key` says of a node around whether it is
     /// itself a port that is read by key. Gives too what the used nodes need.
-    fn edges_around(&mut self, split: usize, by_key: impl Fn(u32) -> bool) -> (Vec<Edge>, Uses) {
+    pub(super) fn edges_around(
+        &mut self,
+        split: usize,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
         let result = self.result.as_ref().map(|result| result.node);
         let ends = self.sinks.iter().copied().chain(result);
         let used = plan::used(&self.graph, ends);
         let any = |nodes: &[u32]| nodes.iter().any(|node| used[*node as usize]);
         let uses = Uses {
+            sink: !self.sinks.is_empty(),
             stops: any(&self.stops),
             clocked: any(&self.clocked),
         };
         let mut reads = vec![Reads::default(); used.len()];
+        // A branch can return a port directly. Its host reads that value
+        // even when no node of the child does (CTRL-13).
+        if let Some(result) = result {
+            reads[result as usize].any = true;
+            reads[result as usize].active = true;
+        }
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {
                 let reads = &mut reads[input.node() as usize];
@@ -604,7 +679,10 @@ impl Wiring {
             }
             if nth >= split && !reads.active {
                 marks |= match (reads.by_key, by_key(port.around)) {
-                    // What only passive inputs read in a member wakes none (TIME-3).
+                    // CTRL-2, TIME-3. A branch tracks a passive port's
+                    // validity between walks, even on a later flip. The
+                    // child's own passive edges still wake no reader.
+                    (false, _) if self.kinds.nested.is_some() => 0,
                     (false, _) => Edge::PASSIVE,
                     // The host around wakes this one, for the keys that it wants.
                     (true, true) => Edge::PASSIVE | Edge::BY_KEY,

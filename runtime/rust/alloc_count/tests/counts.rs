@@ -38,3 +38,19 @@ fn another_thread_is_not_counted() {
         assert_eq!((asked, other.join().expect("the thread ends")), (0, 1));
     });
 }
+
+// #3546. The high point is inside the nested call, before either free.
+#[test]
+fn peak_includes_temporary_allocations() {
+    use hgl_alloc_count::measure;
+    use std::hint::black_box;
+
+    let (inside, _, peak) = measure(|| {
+        let outer = black_box(vec![1u8; 123]);
+        let (_, _, inner) = measure(|| drop(black_box(vec![2u8; 456])));
+        drop(outer);
+        drop(black_box(vec![3u8; 500]));
+        inner
+    });
+    assert_eq!((inside, peak), (456, 579));
+}

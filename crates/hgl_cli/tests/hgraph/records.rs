@@ -3,9 +3,28 @@
 //! gives the form.
 
 use std::fs;
+use std::path::Path;
+use std::process::Output;
 
 use super::common::workspace;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
+
+fn record_on_sdk(source: &str, record: &Path) -> Output {
+    hgl_in(
+        &[
+            "test",
+            source,
+            "--target",
+            "hgraph",
+            "--record",
+            &argument(record),
+            "--results-json",
+            &argument(&record.with_extension("json")),
+        ],
+        &[],
+        &[],
+    )
+}
 
 /// A silent cycle, a dictionary that loses a key, a run that breaks, one with
 /// no result, two runs in a test and a test with none: recorded twice, the
@@ -25,18 +44,7 @@ fn two_records_of_a_program_are_the_same_on_the_sdk() {
     let plain = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     for name in ["first.txt", "second.txt"] {
         let record = root.join(name);
-        let output = hgl_in(
-            &[
-                "test",
-                &file,
-                "--target",
-                "hgraph",
-                "--record",
-                &argument(&record),
-            ],
-            &[],
-            &[],
-        );
+        let output = record_on_sdk(&file, &record);
         // What the command prints and its status do not change.
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
         assert_eq!(text(&output.stdout), text(&plain.stdout));
@@ -59,18 +67,7 @@ fn hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk() {
     }
     let programs = workspace().join("runtime/rust/tests/baseline");
     let record = scratch("records_baseline").join("hgraph.txt");
-    let output = hgl_in(
-        &[
-            "test",
-            &argument(&programs),
-            "--target",
-            "hgraph",
-            "--record",
-            &argument(&record),
-        ],
-        &[],
-        &[],
-    );
+    let output = record_on_sdk(&argument(&programs), &record);
     let said = text(&output.stdout);
     assert_eq!(
         output.status.code(),
@@ -101,6 +98,7 @@ fn hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk() {
 fn the_record_option_is_hidden_and_needs_a_target() {
     let help = hgl_in(&["test", "--help"], &[], &[]);
     assert!(!text(&help.stdout).contains("--record"));
+    assert!(text(&help.stdout).contains("--results-json <FILE>"));
     let root = scratch("records_no_target");
     let file = write(
         &root,
@@ -141,4 +139,33 @@ fn a_test_not_run_is_recorded_as_not_run() {
     let output = run(&argument(&root.join("absent").join("record.txt")));
     assert_eq!(text(&output.stdout), "");
     assert!(text(&output.stderr).contains("cannot be written"));
+}
+
+/// TST-3, TST-4, TST-10: the record and mismatch shared with the Rust driver.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn assertions_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = workspace().join("crates/hgl_rust_driver/tests/goldens/assertions");
+    let file = argument(&root.join("assertions.hgl"));
+    let record = scratch("records_assertions").join("record.txt");
+    let output = record_on_sdk(&file, &record);
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(record.with_extension("json")).unwrap()).unwrap();
+    assert_eq!(rows[1]["cause"], "difference");
+    assert_eq!(rows[1]["outcome"], "failed");
+    let said = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{said}{}",
+        text(&output.stderr)
+    );
+    assert!(said.contains(&format!("{file}:8:5: the traces differ at 2us from the start: the eval has 3, and the trace written out has 4")), "{said}");
+    assert_eq!(
+        fs::read_to_string(record).unwrap(),
+        fs::read_to_string(root.join("hgraph.txt")).unwrap()
+    );
 }

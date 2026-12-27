@@ -21,6 +21,7 @@ analyser: partial
 
 lowering: partial
 
+- Hook values read whole locals by index, including their contextual failure checks (#3556).
 - Says which values are read whole only where all valid: a struct with a field, a tuple, a fixed list (`hgl_lower::types::read_whole_all_valid`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -38,6 +39,10 @@ hgraph: partial
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
+
+hgl-rust: partial
+
+- A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
 
 ## TIME-2
 
@@ -79,6 +84,7 @@ analyser: partial
 lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
+- Preserves the inputs of a question in written order. In a handler selected by `modified([])`, the same question in its body gives literal true (#3556).
 - Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 
@@ -97,9 +103,19 @@ hgraph: partial
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
   value wakes nothing and leaves a due alarm its cycle (TIME-11, #2899).
+- Growth from a published empty list to vacant positions delivers the loss
+  after a skipped evaluation. Growth of an unpublished list in a struct
+  remains quiet (END-7, ERR-8, #2982).
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.
+
+hgl-rust: partial
+
+- Runs generated scalar handlers in lowered order. The engine skips passive
+  input publications and cycles with no wake. A return skips later handlers.
+  The generated records for gated, both and quiet match hgraph's.
+- Left: timer wakes, switched inputs and reference and composite endpoint views.
 
 ## TIME-4
 
@@ -109,7 +125,9 @@ analyser: partial
 - A child's guard is `all_valid` of the type with children or `valid` of the child as the read names it, in a body or as a header's test; for a tuple or a fixed-length list `list<T, N>`, a negative constant position counts from the end so `xs[2]` and `xs[-1]` of length 3 share one guard key, while an unsized list keeps the written index (#2934); a child's `valid` in a header names no input, and the default admission stands with it
 - A direct pack entry has its own guards, such as `valid(items[0])` and `all_valid(items["prior"])` (FN-19). Its validity does not admit another entry.
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
-- A guard on a child of a heterogeneous pack entry, such as `valid(items[0][0])`, checks the child against the fitted shape and admits that child only (FN-19, GEN-7, TIME-1). Where the entry has no shape yet, a read that begins with the guarded child's written path is left to the instance, and one of another named child rejects where it is declared (`payload.unguarded`, #806).
+- A guard on a child of a heterogeneous pack entry proves that child and each containing collection valid up to the selected entry (TIME-1, TIME-9, FN-19). An inferred `let` keeps the written path for guards and reads through either name (ERR-14). A known sibling still needs its own guard or its immediate parent's `all_valid` (`payload.unguarded`). The instance resolves any unknown selector and checks whether a longer path reads an atomic payload (GEN-7, TYPE-9, #806, #3066).
+- Where guards meet, `all_valid(q) || valid(q.bid)` admits `q.bid` alone. If either alternative uses a deferred pack entry or child index, fitting checks that both alternatives admit the selected child. Only a definite match rules out an atomic payload. A `delta_value` read requires the endpoint itself to be admitted (TIME-1, TIME-9, GEN-7a, TYPE-9, #3066).
+- For a dictionary or an unsized list, `all_valid(xs) || valid(xs[3])` admits a read of that child but leaves its presence to be checked at runtime. This includes the error form for a `result` return (TIME-1, ERR-14, #3066).
 - An endpoint argument is read through its grouping (EXPR-1) by every check: `valid((quote.bid))` is `valid(quote.bid)`
 - The guard of a whole read of a struct, a tuple or a fixed list, a child among them, is `all_valid` of what it reads (TIME-1)
 - A test of `modified(input)` guards what `valid(input)` does, in a header's top-level conjunct, `when modified(a) && valid([])`, and in a body, in `stop` too, and `modified` of a child as the read names it guards that child: "An input is not modified without being valid"; `modified(a, b)` and `modified()` guard none, nor does a saved bool
@@ -130,6 +148,12 @@ hgraph: partial
 - Direct guards on `out` and fixed-list input children can run per handler.
 - Left: Other endpoint views follow the limits in TIME-3 and END-9.
 
+hgl-rust: partial
+
+- Uses lowered node-wide requirements once and preserves each remaining handler
+  guard. The generated tests exercise both shared and per-handler admission.
+- Left: preconditions, references and child endpoint validity.
+
 ## TIME-5
 
 analyser: done
@@ -137,6 +161,7 @@ analyser: done
 - A node's declarations precede its hooks and stand in its body itself; one `start`, one `stop`; a source is held to the same
 - A state's initialiser reads no temporal input (`state.input_read`)
 - `start` reads no temporal input and gives none to an endpoint operation (`input.lifecycle`); `stop` reads one under manual admission, each read under a guard (`payload.unguarded`), a struct's, a tuple's or a fixed list's whole read under its `all_valid` (TIME-4)
+- `valid()` and `modified()` select every temporal input (TIME-3). In `start` they report one `input.lifecycle` per call if the node has a temporal input (#2336); a pack that admits no entry, `...i64{0}`, is none (GEN-10c). The explicit empty selections `valid([])` and `modified([])` are allowed there.
 - Inputs are passive in `stop`; `activate` and `passivate` there are `input.lifecycle`.
 - A cache's initialiser reads no temporal input (`cache.input_read`, TIME-6).
 - A read in an anonymous function written in any of them is held to the same
@@ -218,7 +243,10 @@ hgraph: partial
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
 - A list position dropped and given again in one evaluation starts anew in the
-  same way (TYPE-16). Left: a position removed and given an equal value ticks (#2586).
+  same way (TYPE-16). An empty child given back by a whole write or delta
+  stays valid and quiet. A final drop or a position left as a gap loses that
+  value (END-5, #3196).
+  Left: a position removed and given an equal value ticks (#2586).
   `removed` leaves out a position that held no value before it was dropped (#2757).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
@@ -248,6 +276,16 @@ hgraph: partial
   tuple-valued dictionary entries keep their existing keyed publication path.
   Unsupported reads and writes of `out` and its children are reported.
   Other publication forms are under TYPE-9 and window observation limits are under END-9.
+
+hgl-rust: partial
+
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
+- A window exposes the latest arrival during the cycle, including a null.
+  Window publication and pass-through emission remain open.
+- Generated scalar nodes publish whole values on return or assignment to
+  `out`. Subsequent reads see the most recent write. Multiple writes in
+  one evaluation produce one publication.
+- Left: invalidation, partial writes, composite changes and designations.
 
 ## TIME-8
 
@@ -281,6 +319,7 @@ analyser: partial
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
 - Native endpoint packs borrow each matched temporal input without reading its payload, including entries forwarded in a hook. A literal, local value or computed payload given to a borrowed slot reports `endpoint.argument`.
 - An `endpoint<T>` parameter of a native value function is given an input by its name, a child of one, or `out`, in a hook, and its payload is not read; anything else, and any argument in a graph or a value function, is `endpoint.argument`
+- A hook's value lambda can pass a captured input to that parameter before the input ticks. The borrow admits no payload read (FN-14, TIME-1, #3190, tested in `endpoint_capture`).
 - Its default retains the endpoint expectation in the cold defining scope (UNIT-7, UNIT-8), so an ordinary value cannot supply the borrowed binding, even where the payload type remains generic.
 - Core declares the endpoint operations, including `delta_value` (UNIT-12)
 - `scheduled()` in a node that injects neither `scheduler` nor `alarm` is `inject.no_scheduler`: in a hook, a `state`'s or a `cache`'s initialiser, and a source's body (SOURCE-1)
@@ -303,7 +342,11 @@ analyser: partial
 
 lowering: partial
 
+- `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
+  distinguish endpoints from payloads, and identifies optional reads under admission
+  and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -318,6 +361,17 @@ hgraph: partial
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.
+
+hgl-rust: partial
+
+- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
+- The window ring reports validity and readiness by count or span.
+  A hand-wired count input distinguishes `valid` at the first arrival from
+  `all_valid` at the minimum.
+- Scalar whole-input queries use `valid`, `modified` and the lowered activity
+  of a fixed input. Reads of `out` see the scalar after writes in the current
+  evaluation.
+- Left: switched activity, composite views, timers and other endpoint operations.
 
 ## TIME-10
 
@@ -334,6 +388,7 @@ lowering: partial
 
 hgraph: partial
 
+- A growing-list selector observes index invalidation and publishes an empty designation. A valid index resumes selection (EXPR-7, TIME-1).
 - A dictionary selector publishes the same empty designation for an invalid
   key and a missing entry. It drops the dictionary and pending child watches
   on key loss and samples the selected entry on recovery (IDX-6, #2170).
@@ -343,7 +398,8 @@ hgraph: partial
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
 - A dictionary entry or list position that is removed is not valid in that cycle for an ordinary reader
-  that a saved reference gave it to, and the reader is woken (END-10, #2342).
+  that a saved reference gave it to, and the reader is woken, including on loss
+  of a valid empty collection or zero-child composite (END-10, #2342, #3196).
 - A struct, tuple or fixed list made of separate connections (EXPR-9, EXPR-15) is a designation from the first
   cycle, as one with a single source is: given to a `ref` parameter, followed by a `ref` result, or taken as a
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
@@ -415,11 +471,9 @@ hgraph: done
 - hgraph reports the loss of a scalar cleared in place alone. A node that asks
   what woke it reads every other loss from what its input's data or binding did
   in the cycle: a collection's, a removed key's, a designation's
-  (`hglrt::LossWatch`, #1708). So it sees one after a cycle that another node's
-  failure ended before it (ERR-8), and none of what a producer lost in the cycle
-  the node started in (CTRL-2). Where the data does not say, the validity the
-  node kept as its last evaluation ended does; after a failure since, the node
-  may have missed a cycle, and hgraph's wake is taken for a loss (#2138).
+  (`hglrt::LossWatch`, #1708). A fresh node sees no loss from before its
+  start, including on restart after a captured failure (CTRL-2, ERR-8).
+  A loss by itself cannot restart the captured part.
   Such a node asks its required inputs' validity in `eval`, so a value lost or
   given while another input holds it back is known there (TIME-4).
 

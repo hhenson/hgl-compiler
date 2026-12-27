@@ -393,7 +393,7 @@ T read_bound_child(result<T> read, std::source_location where) {
     if (std::string_view{where.file_name()}.ends_with(".hgl")) {
         failure.message += std::format(", raised at {}:{}", where.file_name(), where.line());
     }
-    count_failure();
+    count_failure(failure.context.has_value());
     throw hgraph::ExecutionFailure{std::move(failure)};
 }
 
@@ -696,10 +696,15 @@ namespace detail {
 
 /// END-4, END-9: invalidate an entire output, or clean up only the gaps
 /// left by sampling a collection whose other windows are still live.
-enum class WindowReset { All, Withdrawn };
+// Handover also visits dynamic slots, which survive a capture restart.
+enum class WindowReset { All, Withdrawn, Handover };
 
 /// Discard retained samples without publishing a change to the parent.
 void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);
+
+/// TIME-3, TIME-7, END-7: keep the validity of any list whose storage
+/// survives this clear and may be resized later in the same cycle.
+void remember_lists_before_clear(const hgraph::TSOutputView& target);
 
 } // namespace detail
 
@@ -713,6 +718,7 @@ template <class E>
 void fn_invalidate(const E& endpoint) {
     if constexpr (std::is_base_of_v<hgraph::TSBOutputView, E> ||
                   std::is_base_of_v<hgraph::TSLOutputView, E>) {
+        detail::remember_lists_before_clear(endpoint.base());
         // END-4, TYPE-11: expiry observers must see empty windows when
         // the SDK invalidates the children and notifies their subscribers.
         detail::clear_windows(endpoint.base(), detail::WindowReset::All);

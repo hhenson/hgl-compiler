@@ -8,7 +8,7 @@ use super::{
     Builder, Call, Input, Operand, Read, ReadKind, Run, Unwritten, Wired, anonymous_arguments,
     anonymous_signature, reader_inner, reader_operand,
 };
-use crate::calls::{LeftOut, left_out, may_fail};
+use crate::calls::{LeftOut, left_out_with_parameter, may_fail};
 use crate::instances::NativePack;
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
@@ -17,7 +17,7 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
     ValueCategory,
 };
-use hgl_analyser::{Detail, LocalKind, Parameter, Program, Type};
+use hgl_analyser::{Detail, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;
 
@@ -62,7 +62,7 @@ pub(crate) fn lifted(
 ) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
     let run = builder
-        .lift(value, given, defaults, result, None)
+        .lift(value, value.at, given, defaults, result, None)
         .map(|result| Run {
             steps: builder.steps,
             result,
@@ -72,16 +72,19 @@ pub(crate) fn lifted(
 }
 
 impl Builder<'_, '_> {
+    /// Lifts the call `value`, which is `at`: where its expression is, but
+    /// for a captured call, which is where its callable is named (ERR-17.3).
     pub(super) fn lift(
         &mut self,
         value: &Expr,
+        at: Location,
         given: &[(usize, Option<Type>)],
         defaults: &[usize],
         result: Option<&Type>,
         publication: Option<&Expr>,
     ) -> Result<Operand, Unwritten> {
         let program = self.site.program;
-        let unknown = || Unwritten::new(value.at, &reasons::LIFT_CALL);
+        let unknown = || Unwritten::new(at, &reasons::LIFT_CALL);
         let ExprKind::Call {
             callee,
             arguments,
@@ -97,7 +100,7 @@ impl Builder<'_, '_> {
         {
             return Err(Unwritten {
                 parameter: Some(operator.symbol().into()),
-                ..Unwritten::new(value.at, &reasons::LIFT_GUARD)
+                ..Unwritten::new(at, &reasons::LIFT_GUARD)
             });
         }
         let anonymous_declared;
@@ -130,7 +133,7 @@ impl Builder<'_, '_> {
         {
             Some(selected.ok_or_else(|| Unwritten {
                 instance: Some(Box::new((callee.clone(), arguments.to_vec()))),
-                ..Unwritten::new(value.at, &reasons::LIFT_INSTANCE)
+                ..Unwritten::new(at, &reasons::LIFT_INSTANCE)
             })?)
         } else {
             None
@@ -154,13 +157,6 @@ impl Builder<'_, '_> {
             || concrete.map_or(declared, |item| &item.signature),
             |pack| &pack.signature,
         );
-        // GEN-2: what this call gives each generic parameter.
-        let generics: Vec<_> = declared
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(callee.generics())
-            .collect();
         let mut inputs = vec![None; signature.parameters.len()];
         let mut order = Order::default();
         let mut locals: Vec<Local> = Vec::new();
@@ -212,28 +208,24 @@ impl Builder<'_, '_> {
                 }
                 // FN-12, TYPE-9, TYPE-11: the ordinary view of a window is
                 // a list, and that of an atomic connection is its whole value.
-                let mut read = match ty {
+                // An omission mark is not part of either view (TYPE-14).
+                let mut read = match ty.omission_removed() {
                     Type::RollingWindow { value, .. } => Type::List {
                         element: value.clone(),
                         size: None,
                     },
                     Type::Atomic(payload) => (**payload).clone(),
-                    _ => ty.clone(),
+                    other => other.clone(),
                 };
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
-                let taken = Parameter {
-                    ty: program.checked_layout_type(&parameter.ty, &generics),
-                    ..parameter.clone()
-                };
-                let fallback =
-                    left_out(program, callee, original(index), &taken).map(
-                        |omitted| match omitted {
-                            LeftOut::Default(default) => default_operand(original(index), default),
-                            LeftOut::Null => Operand::Null {},
-                        },
-                    );
+                let (taken, omitted) =
+                    left_out_with_parameter(program, callee, original(index), parameter);
+                let fallback = omitted.map(|omitted| match omitted {
+                    LeftOut::Default(default) => default_operand(original(index), default),
+                    LeftOut::Null => Operand::Null {},
+                });
                 let mut entries = None;
                 let local = if fallback.is_some() {
                     if !input.reads.is_empty() {
@@ -308,10 +300,11 @@ impl Builder<'_, '_> {
                 continue;
             }
             if parameter.pack.is_some() {
-                return Err(Unwritten::new(value.at, &reasons::LIFT_PACK));
+                return Err(Unwritten::new(at, &reasons::LIFT_PACK));
             }
             let declared = original(index);
-            let default = match left_out(program, callee, declared, parameter) {
+            let (taken, omitted) = left_out_with_parameter(program, callee, declared, parameter);
+            let default = match omitted {
                 Some(LeftOut::Null) => continue,
                 Some(LeftOut::Default(default))
                     if matches!(default.ty, Type::Nullable(_)) && !may_fail(&default) =>
@@ -322,7 +315,7 @@ impl Builder<'_, '_> {
                 None => {
                     return Err(Unwritten {
                         parameter: Some(parameter.name.clone()),
-                        ..Unwritten::new(value.at, &reasons::WIRE_ARGUMENT)
+                        ..Unwritten::new(at, &reasons::WIRE_ARGUMENT)
                     });
                 }
             };
@@ -335,7 +328,9 @@ impl Builder<'_, '_> {
                 order.failing += usize::from(may_fail(&default));
                 default_operand(declared, default)
             };
-            inputs[index] = Some(Input::new(index, parameter, Ok(from), None));
+            // FN-6: hold a const input as the selected parameter type.
+            // The default itself may still need widening to that type.
+            inputs[index] = Some(Input::new(index, &taken, Ok(from), None));
             admits.push(None);
             synthetic.push(Argument {
                 parameter: Some(declared),
@@ -343,14 +338,14 @@ impl Builder<'_, '_> {
                 value: Expr {
                     kind: ExprKind::Local(locals.len()),
                     ty: ty.clone(),
-                    at: value.at,
+                    at,
                     category: ValueCategory::Value,
                     widened: false,
                 },
             });
             locals.push(Local {
                 name: parameter.name.clone(),
-                at: value.at,
+                at,
                 kind: LocalKind::Parameter,
                 ty,
                 category: ValueCategory::Value,
@@ -367,7 +362,7 @@ impl Builder<'_, '_> {
                 lifted: false,
             },
             ty: value.ty.clone(),
-            at: value.at,
+            at,
             category: ValueCategory::Value,
             widened: false,
         };
@@ -386,13 +381,14 @@ impl Builder<'_, '_> {
         let stmt = if result.is_some() {
             Stmt::Return {
                 value: Some(eval),
-                at: value.at,
+                at,
             }
         } else {
             Stmt::Expr(eval)
         };
         let call = Call {
             callee: callee.clone(),
+            site: value.at,
             inputs: inputs.into_iter().flatten().collect(),
             variant: None,
             instance: selected.map(|i| i.position),
@@ -402,7 +398,7 @@ impl Builder<'_, '_> {
             graph: None,
         };
         let lifted = Box::new(Lifted {
-            at: binary_symbol(program, value).unwrap_or(value.at),
+            at: binary_symbol(program, value).unwrap_or(at),
             call,
             admits,
             body: Body {
@@ -412,7 +408,7 @@ impl Builder<'_, '_> {
             result,
         });
         let ty = publication.map_or(&value.ty, |form| &form.ty);
-        Ok(self.push(value.at, Wired::Lifted { lifted }, ty, order.sequenced()))
+        Ok(self.push(at, Wired::Lifted { lifted }, ty, order.sequenced()))
     }
 }
 

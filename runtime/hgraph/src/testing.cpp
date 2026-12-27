@@ -1,5 +1,7 @@
 // The test host's assertions, traces and runs (testing.h, traces.h).
+#include "capture_run.h"
 #include "host_state.h"
+#include "list_growth.h"
 #include "nested.h"
 
 #include <hglrt/control.h>
@@ -57,10 +59,13 @@ std::optional<std::string> detail::escaping_code(const std::exception_ptr& failu
     }
 }
 
-std::string detail::described(const std::exception_ptr& failure) {
+std::string detail::described(const std::exception_ptr& failure, bool* difference) {
     try {
         std::rethrow_exception(failure);
     } catch (const AssertionFailed& assertion) {
+        if (difference != nullptr) {
+            *difference = dynamic_cast<const TraceDifference*>(&assertion) != nullptr;
+        }
         return assertion.what();
     } catch (const std::exception& other) {
         return describe(other);
@@ -443,8 +448,10 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
     // either": a run with no end ends at the latest end, which hgraph's own
     // last time is later than.
     const datetime end = given_end.value_or(latest_end());
+    hglrt::detail::CaptureRun captures;
     RunClock clock(start);
     const ClockGuard tracking(clock);
+    hglrt::detail::ListGrowth list_growth;
     hgraph::GraphExecutorValue executor = [&] {
         try {
             hgraph::Wiring wiring;
@@ -471,6 +478,7 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
     }();
     record.begin();
     try {
+        const ObserverGuard capture_operations(executor.view(), captures.needed ? &captures : nullptr);
         ConstructionClock construction_clock(clock);
         const ObserverGuard observing(executor.view(),
                                       clock.needed ? &construction_clock : nullptr);
@@ -495,7 +503,7 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
         // RUN-4 and CRUN-6: populate the error context on an uncaught deferred
         // child construction failure when none was already attached, keeping
         // any original context and the separate construction report intact.
-        const std::exception_ptr failure = std::current_exception();
+        const auto failure = captures.escaping ? captures.escaping : std::current_exception();
         if (record.on() && partial) {
             // What cannot be read of a failed run is left out of its record,
             // and hides no failure.
@@ -513,6 +521,16 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
                 rethrow_as_construction(failure, construction->node, construction->evaluation_time,
                                         true);
             }
+            // ERR-8, ERR-17: a failed switch start can bypass the error
+            // stream entirely. Preserve the SDK's node, phase and time
+            // while restoring the HGL location lost in that conversion.
+            if (captures.pending && captures.pending->operation.hook &&
+                captures.pending->where.line() != 0 && !raised_at(escaped)) {
+                auto carried = carried_error(escaped);
+                if (carried) {
+                    std::throw_with_nested(Failure{std::move(*carried), captures.pending->where});
+                }
+            }
         } catch (...) {
         }
         std::rethrow_exception(failure);
@@ -525,6 +543,12 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
 namespace hglrt::detail {
 
 void mark_deferred_composition() noexcept {
+    // ERR-8: the first capture may be wired only when a deferred map
+    // member or branch starts. Register its observer before the run so
+    // it can retire the stopped part before the member evaluates again.
+    if (CaptureRun::active != nullptr) {
+        CaptureRun::active->needed = true;
+    }
     if (testing::current_clock != nullptr) {
         testing::current_clock->needed = true;
     }
@@ -533,7 +557,14 @@ void mark_deferred_composition() noexcept {
 [[noreturn]] void rethrow_construction_failure(std::exception_ptr failure, std::string_view graph) {
     const datetime when =
         testing::current_clock != nullptr ? testing::current_clock->active_time : datetime{};
-    testing::rethrow_as_construction(failure, graph, when, false);
+    try {
+        testing::rethrow_as_construction(failure, graph, when, false);
+    } catch (...) {
+        if (CaptureRun::active && !CaptureRun::active->escaping) {
+            CaptureRun::active->escaping = std::current_exception();
+        }
+        throw;
+    }
 }
 
 } // namespace hglrt::detail

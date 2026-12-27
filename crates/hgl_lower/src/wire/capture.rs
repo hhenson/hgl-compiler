@@ -6,6 +6,7 @@ use super::{
     Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, anonymous_signature,
     reader_inner, reader_operand,
 };
+use crate::calls::{KeyedMapInput, keyed_map_call};
 use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
@@ -17,6 +18,8 @@ use std::rc::Rc;
 /// ERR-7: the arguments in the enclosing graph, and the work inside.
 #[derive(Debug, Clone)]
 pub struct Capture {
+    /// ERR-8: evaluated once in the parent. Omission enables restart.
+    pub restart: Option<Operand>,
     /// The called declaration, including a native candidate (NATIVE-7).
     /// An anonymous function has none (FN-17).
     pub origin: Option<(usize, usize)>,
@@ -25,7 +28,8 @@ pub struct Capture {
     pub inputs: Vec<CaptureInput>,
     /// The one call with its reads and omitted inputs.
     pub child: Graph,
-    /// The call's location, distinct from that of the boundary.
+    /// Where the callable is named, which is where the call fails (ERR-17.3),
+    /// distinct from the location of the boundary.
     pub at: Location,
 }
 
@@ -54,7 +58,16 @@ pub enum CaptureSource {
 }
 
 impl Builder<'_, '_> {
-    pub(super) fn capture(&mut self, value: &Expr, call: &Expr) -> Result<Operand, Unwritten> {
+    /// `value` is the boundary, `call` the call it holds, and `named` where
+    /// that call's callable is named.
+    pub(super) fn capture(
+        &mut self,
+        value: &Expr,
+        call: &Expr,
+        named: Location,
+        restart: Option<&Expr>,
+    ) -> Result<Operand, Unwritten> {
+        let restart = restart.map(|option| self.ordinary(option));
         let unknown = || Unwritten::new(value.at, &reasons::CAPTURE_FORM);
         let ExprKind::Call {
             callee, arguments, ..
@@ -88,7 +101,13 @@ impl Builder<'_, '_> {
             );
             (declared, arguments, temporal)
         };
-        let concrete = if origin.is_some()
+        // ERR-8.6: map is wired by the mapping lowerer. Its callback is
+        // static and the split collections are inputs of the whole part.
+        let mapping = keyed_map_call(site.program, call)
+            .transpose()
+            .map_err(|_| unknown())?;
+        let concrete = if mapping.is_none()
+            && origin.is_some()
             && (callee.test_candidates().is_some()
                 && site.instances.instanced_call(site.program, callee)
                 || declared
@@ -129,41 +148,58 @@ impl Builder<'_, '_> {
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }
-            let index = concrete.map_or_else(
-                || argument.parameter.filter(|_| argument.pack.is_none()),
-                |item| item.parameter(argument),
-            );
-            let parameter = index
-                .and_then(|i| signature.parameters.get(i))
-                .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
-            let (from, ty, at, source) = if !arg.is_connection() && (lifted || parameter.constant) {
-                captures.configured.push(inputs.len());
-                given.push((position, None));
+            let (input, ty, configuration) = if let Some(map) = &mapping {
+                let configured = map.join == Some(position)
+                    || map.inputs.iter().any(
+                        |input| matches!(input, KeyedMapInput::Configuration(i) if *i == position),
+                    );
+                let connection = map.keys == Some(position) || map.inputs.iter().any(|input|
+                    matches!(input, KeyedMapInput::Split(i) | KeyedMapInput::Whole(i) if *i == position));
+                if !configured && !connection {
+                    continue;
+                }
                 (
-                    Ok(self.ordinary(arg)),
+                    arg,
                     arg.ty.clone(),
-                    arg.at,
-                    CaptureSource::Configuration(parameter.name.clone()),
+                    configured.then(|| format!("option_{position}")),
                 )
             } else {
-                // FN-3, TYPE-14: form constants and widened connections
-                // outside the child. A reader, however, fails inside it.
-                let source = reader_operand(arg);
-                let widened;
-                let ty = if reader_inner(arg).is_some() {
-                    raw.push(position);
-                    &source.ty
-                } else if !lifted && !arg.is_connection() {
-                    &parameter.ty
-                } else if !lifted && arg.widened {
-                    // The signature's type may still hold a generic `T?`;
-                    // the analyser's mark says the argument's own `T` is
-                    // taken as the `T?` of this call.
-                    widened = Type::Nullable(Box::new(arg.ty.clone()));
-                    &widened
+                let index = concrete.map_or_else(
+                    || argument.parameter.filter(|_| argument.pack.is_none()),
+                    |item| item.parameter(argument),
+                );
+                let parameter = index
+                    .and_then(|i| signature.parameters.get(i))
+                    .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
+                if !arg.is_connection() && (lifted || parameter.constant) {
+                    (arg, arg.ty.clone(), Some(parameter.name.clone()))
                 } else {
-                    &arg.ty
-                };
+                    // FN-3, TYPE-14: form constants and widened connections
+                    // outside the child. A reader, however, fails inside it.
+                    let source = reader_operand(arg);
+                    let widened;
+                    let ty = if reader_inner(arg).is_some() {
+                        raw.push(position);
+                        &source.ty
+                    } else if !lifted && !arg.is_connection() {
+                        &parameter.ty
+                    } else if !lifted && arg.widened {
+                        // The signature's type may still hold a generic `T?`;
+                        // the analyser's mark says the argument's own `T` is
+                        // taken as the `T?` of this call.
+                        widened = Type::Nullable(Box::new(arg.ty.clone()));
+                        &widened
+                    } else {
+                        &arg.ty
+                    };
+                    (source, ty.clone(), None)
+                }
+            };
+            let (from, source) = if let Some(name) = configuration {
+                captures.configured.push(inputs.len());
+                given.push((position, None));
+                (Ok(self.ordinary(input)), CaptureSource::Configuration(name))
+            } else {
                 captures.inputs.push(inputs.len());
                 given.push((position, Some(ty.clone())));
                 let kind = if arg.is_connection() {
@@ -171,7 +207,7 @@ impl Builder<'_, '_> {
                 } else {
                     CaptureSource::Constant
                 };
-                (self.connection(source, ty), ty.clone(), source.at, kind)
+                (self.connection(input, &ty), kind)
             };
             if changing && from.is_ok() {
                 bind_expression(&mut self.bound, arg);
@@ -179,14 +215,55 @@ impl Builder<'_, '_> {
             inputs.push(CaptureInput {
                 from,
                 ty,
-                at,
+                at: input.at,
                 source,
             });
         }
         let mut child = Builder::new(site);
-        let result = signature.result.as_ref().map(|_| &call.ty);
-        let target = if lifted {
-            child.lift(call, &given, &[], result, None)?
+        let result = mapping
+            .as_ref()
+            .map_or_else(|| signature.result.is_some(), |map| map.has_result)
+            .then_some(&call.ty);
+        let target = if mapping.is_some() {
+            let positions: Vec<_> = given.iter().map(|(pos, _)| *pos).collect();
+            let mapped = child
+                .mapping(
+                    call,
+                    &Held {
+                        given: &positions,
+                        named: Some(named),
+                        ..Held::default()
+                    },
+                )
+                .ok_or_else(unknown)??;
+            // FN-14: a callback's free variables come from outside the
+            // capture as well. Move their parent operands out one scope.
+            if let Some(Step::KeyedMap(map)) = child.steps.last_mut() {
+                for (slot, input) in map.inputs.iter_mut().enumerate() {
+                    let super::MapSource::Captured(from) = &mut input.source else {
+                        continue;
+                    };
+                    let index = inputs.len();
+                    let source = if map.child.captures.configured.contains(&slot) {
+                        captures.configured.push(index);
+                        CaptureSource::Configuration(format!("captured_{index}"))
+                    } else {
+                        captures.inputs.push(index);
+                        CaptureSource::Connection
+                    };
+                    inputs.push(CaptureInput {
+                        from: std::mem::replace(from, Ok(Operand::Input { index })),
+                        ty: input.ty.clone(),
+                        at: input.at,
+                        source,
+                    });
+                }
+            }
+            // The map produces the connection. The terminal alias makes it
+            // the return of the capture graph, like any other child call.
+            child.push(call.at, Wired::Alias { of: Ok(mapped) }, &call.ty, false)
+        } else if lifted {
+            child.lift(call, named, &given, &[], result, None)?
         } else {
             let positions: Vec<_> = given.iter().map(|(pos, _)| *pos).collect();
             child.call(
@@ -196,6 +273,7 @@ impl Builder<'_, '_> {
                     defaults: &[],
                     raw: &raw,
                     widened: &[],
+                    named: Some(named),
                 },
             )?
         };
@@ -214,7 +292,7 @@ impl Builder<'_, '_> {
         let child = Graph {
             captures: Rc::new(captures),
             body: vec![Statement {
-                at: call.at,
+                at: named,
                 steps: child.steps,
                 ends: false,
             }],
@@ -222,10 +300,11 @@ impl Builder<'_, '_> {
             holds_sink: false,
         };
         let capture = Box::new(Capture {
+            restart,
             origin,
             inputs,
             child,
-            at: call.at,
+            at: named,
         });
         Ok(self.push(
             value.at,

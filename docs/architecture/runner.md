@@ -148,11 +148,30 @@ documentation comment outside a file-owned case.
 | 0 | Every selected case passed, or none was selected, which the output says |
 | 1 | A case failed, or the run was stopped |
 | 2 | Nothing failed and a selected test was not run. `--rejections-only` selects no test |
+| 130 | `hgl test --target hgraph` was interrupted while running test executables |
 
 For TST-13 the analyser builds the untyped bodies once, including omitted
 items. Each item check restores its import or declaration and the associated
 documentation examples, then runs all semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
+
+## Case results
+
+`hgl test --results-json FILE` writes a JSON array in report order, with
+or without a target (TST-14, TST-15). The terminal report stays the same.
+An empty selection writes `[]`. A run stopped before checking writes no
+report. Use a new file for each run. An existing file or a write error
+gives status 2. A debug build makes a launch plan and excludes this option.
+
+Each object has `module`, `name` (the owner's label where unnamed),
+`kind` (`rejection` or `executable`), `outcome` (`passed`, `failed` or
+`not_run`), `reason` (the explanation, null on success) and `place`.
+The place gives `file`, `line` and `column` at the rejection owner, test
+name or example fence. Lines and Unicode scalar columns start at one.
+
+`cause` distinguishes missing errors alone (`"missing"`), unequal traces
+(`"difference"`) and a target refusal such as `{"unsupported":"an eval"}`.
+Other cases have a null cause.
 
 ## The record of a run
 
@@ -275,8 +294,16 @@ microseconds, and values:
 - No cycle runs at the run's end or after it, so the values from there on are not
   published (CRUN-2).
 - Declined, so that the test is `not run`: a trace held by a `let` or taken from
-  another `eval`; a cell that is a delta, `null` or no literal; a time that is no
-  `duration` literal, or is past the year 9999.
+  another `eval`, a delta, null or nonliteral cell, or a key that is nonliteral,
+  before the start or past the year 9999.
+
+The target accepts literal `start`, `end` and `length` bounds and reads literal
+datetime keys relative to that start. The test host compares the publications
+of an `i64` or `bool` result with those written out (TST-4). It reports the
+first differing offset and both values after a successful run. A run that
+fails retains its partial record. An `assert raises` block accepts a matching
+execution failure only after successful cleanup (TST-10, TST-11). Its runs
+share the enclosing statement's location, as on hgraph.
 
 `crates/hgl_rust_driver/tests/goldens/traces` has a program of such traces and
 hgraph's record of it. A test that needs Cargo compares the two targets.
@@ -292,32 +319,34 @@ tests: 6 compared, 1 different, 0 only on the left, 0 only on the right, 0 accep
 
 It prints the first difference of each test, then the counts. A test that ran
 on one side alone differs too, unless the other side's target lists it as not
-run yet (its `unsupported_cases.toml`): it is then `pending`. A test that ran
-on a target whose list has it is a difference: it is to be taken off the list.
-One that ran on neither is not compared. The status is 0 where nothing
-differs, 1 where something does, and 2 where a file cannot be read or is no
-record.
+run yet (its `unsupported_cases.toml`). A test that ran on neither side needs
+an entry in both targets' lists. A listed test that did run must be taken off
+its target's list. `pending` counts the tests whose skips were all listed.
+Status 0 requires at least one comparison and no unresolved differences.
+Status 1 reports a failed comparison. Status 2 reports unreadable or invalid
+input, including a record with only a target header.
 
 `--accepted` names a list of the differences that are right, each with its
 test, its kind (`failure-order`: no rule orders the two failures, ERR-17;
 `hgraph-wrong`: hgraph is wrong by a rule), a reason and an issue:
-`crates/hgl_hgraph/ci/accepted_differences.toml`, which is empty. An entry for
-a test that does not differ fails the comparison, where either record has a
-test of the same module.
+`crates/hgl_hgraph/ci/accepted_differences.toml`, which is empty. An entry can
+excuse a difference between two runs of the same test. The entry fails the
+comparison if it excuses no difference and either record has a test of the
+same module.
 
 ### The baseline programs
 
-The Rust target writes no node of HGL yet. So the record of its engine
-(`hgl_engine`) for these programs is made from graphs wired by hand, and compared
-with hgraph's in every `cargo test`:
+The engine's baseline programs use hand-wired graphs and compare their records
+with hgraph in every `cargo test`. The Rust driver also checks records from
+generated scalar nodes in `crates/hgl_rust_driver/tests/goldens/nodes`.
 
 | File | Holds |
 | --- | --- |
 | `runtime/rust/tests/baseline/*.hgl` | The programs, each test on one line |
 | `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
-| `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
+| `runtime/rust/tests/common/`, `crates/hgl_build_tool/tests/baseline/w107.rs` | Hand-written nodes. The engine's own tests also use the shared nodes in `tests/common/` |
 | `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, simulates it with the test host's `simulate`, or with the `start`, `end` and `length` in its `eval` and a clock that is a script, writes the record `target hgl-rust` and runs `compare-records` |
-| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing. It is empty |
+| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing |
 
 `check-core --target` does not offer `hgl-rust`: no suite runs on it.
 
@@ -331,14 +360,16 @@ To add a program:
    `hgl test runtime/rust/tests/baseline --target hgraph --record runtime/rust/tests/baseline/hgraph.txt`.
    An SDK test of `crates/hgl_cli/tests/hgraph/records.rs` makes the record too
    and fails where the file differs.
-3. Write its nodes in `tests/common/` and its row in `baseline.rs`. Where the
-   engine cannot run it yet, name the test in the engine's
+3. Write its nodes in `tests/common/` or beside `baseline.rs`, and register
+   the case with the baseline harness. Where the engine cannot run it yet,
+   name the test in the engine's
    `unsupported_cases.toml` instead. Once it runs, the comparison fails until
    the name is taken off.
 
 The test writes results of type `i64`, and dictionaries of them, also in a
-dictionary. The engine's keys are of `i64` so far, so for a `str` key the test
-wires a number and writes its letter. A node reads the dictionary and writes the
+dictionary. The keys of `keys.hgl` are the texts and structs of the program. The
+modules that the engine's own tests also run with numbers wire a number for a
+`str` key, and the record has its letter. A node reads the dictionary and writes the
 cell, as core's `record` does on hgraph. So where a `map` fails there is no cell
 for that cycle, though its result holds what the other members wrote (MAP-12): a
 node that fails wakes no reader.

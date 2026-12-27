@@ -5,7 +5,7 @@ use hgl_diagnostics::{Category, Location};
 use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
-use crate::constant::{Fault, Scope, Typed};
+use crate::constant::{Fault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
@@ -1812,6 +1812,7 @@ impl Reader<'_> {
                 }
             }
         }
+        let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
         let forwarded = expected
             .filter(|_| place.is_some())
             .and_then(|expected| self.misforwarded(read.as_ref().ok()?, expected));
@@ -1833,17 +1834,10 @@ impl Reader<'_> {
             // rejected as that.
             Ok(value) if place.is_some() && !crate::constant::worked_out(&value) => {
                 if let Some(place) = place {
-                    self.diagnostics.emit(error(
-                        Category::Type,
-                        codes::GENERIC_ARGUMENT_CONSTANT,
-                        self.location(node),
-                        format!(
-                            "{place} is a generic value parameter, and this is no compile-time \
-                             constant: {}",
-                            crate::constant::unknown_reason(self.program, (self.owner, node))
-                        ),
-                        "GEN-8",
-                    ));
+                    let used = (self.owner, node);
+                    let why = Refused::unvalued(self.program, used, failed);
+                    let report = why.report(self.location(node), place);
+                    self.diagnostics.emit(report);
                 }
                 ConstantValue::Unknown
             }
@@ -1857,16 +1851,9 @@ impl Reader<'_> {
             }
             Err(Fault::NotConstant) if place.is_some() => {
                 if let Some(place) = place {
-                    self.diagnostics.emit(error(
-                        Category::Type,
-                        codes::GENERIC_ARGUMENT_CONSTANT,
-                        self.location(node),
-                        format!(
-                            "{place} is a generic value parameter, and this is no compile-time \
-                             constant: it is known only when the program runs"
-                        ),
-                        "GEN-8",
-                    ));
+                    let why = Refused::NoConstant("it is known only when the program runs");
+                    let report = why.report(self.location(node), place);
+                    self.diagnostics.emit(report);
                 }
                 ConstantValue::Unknown
             }

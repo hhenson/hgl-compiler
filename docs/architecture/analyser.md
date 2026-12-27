@@ -102,7 +102,14 @@ User file IDs start at zero. Supplied IDs start at `1 << 31` in
 lowered dumps write the first supplied file as `s0`. At analysis entry,
 the builder and verifier see supplied files first, keeping their header
 indices and owner IDs fixed across programs. The caller's order stays
-intact. The builder still builds all bodies and each program runs all passes.
+intact.
+
+Each unchanged bundled input keeps its unbound header and owner bodies
+after the first build. With the same file ID, header index and starting
+owner ID, the builder copies the header and shares the immutable owners.
+A different position or changed input takes the ordinary build path.
+GEN-14 selection and TST-13 restoration copy affected owners into the
+current program. All semantic passes still run for each program.
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification
@@ -207,8 +214,9 @@ expression has a type yet. Each is read with `constant::read`, given the
 type its place expects: the type of a generic value parameter is read
 from how it is written (`constant::written_type`), a scalar, an enum, a
 generic parameter, or a nullable, list or tuple of those. An argument of
-another type than its parameter's is `type.mismatch`, and one that is no
-compile-time constant, or one not worked out, `generic.argument_constant`.
+another type than its parameter's is `type.mismatch`, one whose evaluation
+fails `constant.failure`, and one that is no compile-time constant, or one not
+worked out, `generic.argument_constant`.
 
 A type the pass cannot know, because nothing binds its name or
 it has been reported, is `Unknown`. Nothing more is reported of it
@@ -924,7 +932,7 @@ is the text a target keys an instance by, one for each constant.
 | A type's identity | `declared::agree`: known to be the same | Not the same; `Unknown` agrees with any (ERR-9) |
 | A field's conflict, a parent's argument | `declared::may_be_one`: not known to differ | No conflict |
 | `requires` | `holds`: `equals` of the option's value and each operand | Not told for a generic parameter the call passes on: told for each instance a call that gives every argument makes (`requirements::instances_hold`). Not told for a constant not worked out: `requires.unmet` |
-| A call's generic value argument | GEN-8 | `generic.argument_constant`: what is no constant, and one not worked out |
+| A call's generic value argument | GEN-8 | `constant.failure`: its evaluation fails. `generic.argument_constant`: what is no constant, and one not worked out |
 | A `switch` label | CTRL-6: `equals` of two labels | No constant: `switch.label_constant`. One not worked out is a label whose repeat is not judged |
 | A delta's key, a tuple's index | TYPE-16: `equals` of two keys; EXPR-7 | No overlap, and the element's type not known |
 
@@ -1070,6 +1078,26 @@ the equality decision in its checked core body. For TST-1, the instance
 table temporarily retains that decision from the reread with the calling
 module's test candidates. The report consumes it at the end of analysis.
 
+`analyse_open_calls` asks the same records which calls another program could
+redirect (CORE-11, #3721), for
+[`hgl check --open-calls`](cli.md#calls-a-program-could-redirect). It also
+observes generic bodies, once and as written, and the calls the report above
+has no site for: `x += y`, a function given by name, an `expect`, an enum's
+numbers, generic defaults and law identities. `Call::basis` says what settles a
+call that is not decided once (GEN-7): the body's `requires`, a constant of a
+pass (CTRL-16), or its cases, each with its request and decision in
+`Call::members`: the passes over a struct's fields, the domains of a law, the
+types of a membership, and the pack keys and spread lengths that
+`values/open_cases.rs` tries. A trial has a reader of its own
+(`Typer::observed_apart`): it spends nothing of the body's allowances, and
+`Program::read_apart` puts back the tables it writes in the program. A case
+that no instance is shown to have, `Basis::Supposed`, can show a call closed
+and not open.
+`open_calls.rs` then asks of each decision which step of GEN-5 could prefer
+another candidate. A candidate's parameter may have any
+type (GEN-6b is not enforced), so an operator's own concrete type closes no
+call; it does settle whether brackets are a list, a set or a dictionary.
+
 ### Symbols
 
 The compiler has no table of what an operator admits. A symbol stands
@@ -1191,7 +1219,8 @@ reported for the call.
 A named argument may give a generic value parameter of the function
 (GEN-8): the name is looked for among the function's generic value
 parameters and then among its parameters. What it gives is a
-compile-time constant, or `generic.argument_constant`; it is held to
+compile-time constant, or `generic.argument_constant`, and one whose
+evaluation fails is `constant.failure`; it is held to
 the parameter's type; it decides before anything is inferred; and it is
 kept among the call's generic arguments, not its arguments. One given
 among the generic arguments too, `scale<4>(n, factor: 5)`, is
@@ -1262,7 +1291,8 @@ and has its result type (EXPR-12).
 
 What a call gives a generic value parameter is a compile-time constant
 (GEN-8): a literal, an enum member, a generic value parameter in scope,
-or an expression of those. Any other is `generic.argument_constant`. It
+or an expression of those. Any other is `generic.argument_constant`, and
+one whose evaluation fails is `constant.failure`. It
 is kept among the call's generic arguments in the typed body, and is not
 one of its arguments. What the call writes for it decides before any
 argument's type does (GEN-2), and its condition reads the value so
@@ -1351,7 +1381,7 @@ whole, for each instance a call that gives every argument makes, at any
 depth (`requirements::instances_hold`), and reported at that call: of a
 struct a type in a generic declaration applies, and a generic argument
 worked out from the body's own generic parameters, rejected
-(`generic.argument_constant`) where its evaluation fails there. A call
+(`constant.failure`) where its evaluation fails there. A call
 of another generic function in a generic body is judged where the body
 is declared, by what its `requires` states (GEN-7,
 hhenson/hgl_spec#144), and is not judged again for each instance. A call of an operator in a generic body whose

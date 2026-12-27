@@ -104,6 +104,27 @@ pub fn write(directory: &Path, name: &str, text: &str) -> String {
     path.display().to_string()
 }
 
+/// Writes an SDK and a dependency prefix in `root` that hold only what the
+/// hgraph driver looks for before it asks the compiler, and gives the
+/// variables that name them.
+pub fn stub_sdk(root: &Path) -> [(&'static str, String); 2] {
+    let sdk = root.join("sdk");
+    write(&sdk, "lib/cmake/hgraph/hgraphConfig.cmake", "");
+    write(
+        &sdk,
+        "hgl-sdk.txt",
+        &format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\n"),
+    );
+    let deps = root.join("deps");
+    for part in ["include", "lib"] {
+        fs::create_dir_all(deps.join(part)).unwrap();
+    }
+    [
+        ("HGL_HGRAPH_SDK", argument(&sdk)),
+        ("HGL_HGRAPH_DEPS", argument(&deps)),
+    ]
+}
+
 /// The emit summary counts every file, including the units of the
 /// bundled core, whose number can change with its parts (UNIT-1).
 pub fn emit_summary(out: &Path) -> String {

@@ -16,17 +16,22 @@ pub mod keyed;
 #[macro_use]
 pub mod members;
 pub mod given;
+pub mod keys;
+pub mod reduce;
 pub mod refs;
 pub mod refs_model;
 pub mod refs_ways;
 pub mod said;
 pub mod selects;
+#[macro_use]
+pub mod sources;
 pub mod timed;
 pub mod waiting;
 #[macro_use]
 pub mod waits;
 pub mod activity;
 pub mod activity_model;
+pub mod branches;
 pub mod waits_model;
 
 /// When every run starts. A source gives its first value 1 us later.

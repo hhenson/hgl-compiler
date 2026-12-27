@@ -24,10 +24,9 @@ const WAITS: &[u64] = if cfg!(miri) { &[3] } else { &[2, 3, 7] };
 /// come out the same.
 fn with_waits(seed: u64, mut run: impl FnMut()) {
     for &nodes in WAITS {
-        trial::wait_one_in(Some(nodes), seed);
+        let _waits = trial::wait_one_in(Some(nodes), seed);
         run();
     }
-    trial::wait_one_in(None, 0);
 }
 
 /// Run each named case in table order for every seed.
@@ -100,13 +99,12 @@ fn a_slot_has_so_many_members_and_no_more() {
         (10, 500, &[1, 3][..])
     };
     for &last in lasts {
-        trial::allow_generations(last);
+        let _generations = trial::allow_generations(last);
         for seed in 0..seeds {
             random(seed, steps);
             random_nested(seed, steps);
         }
     }
-    trial::allow_generations(u32::MAX);
 }
 
 /// The number of a member names no other one, whatever became of its slot.
@@ -114,7 +112,7 @@ fn a_slot_has_so_many_members_and_no_more() {
 fn no_two_members_have_the_same_number() {
     let steps = if cfg!(miri) { 20 } else { 500 };
     for last in [1, 3, u32::MAX] {
-        trial::allow_generations(last);
+        let _generations = trial::allow_generations(last);
         trial::numbers();
         random(1, steps);
         let mut numbers = trial::numbers();
@@ -123,7 +121,6 @@ fn no_two_members_have_the_same_number() {
         numbers.dedup();
         assert!(all > 5 && numbers.len() == all, "{all} members");
     }
-    trial::allow_generations(u32::MAX);
 }
 
 /// Runs a graph to its end, and gives for each cycle the change of its result, if
@@ -162,13 +159,12 @@ fn members_start_in_the_middle_of_a_walk() {
         ];
         let wiring = hooked(d, vec![(1, 0), (3, 5)]);
         said();
-        trial::wait_one_in(Some(3), seed);
-        let cycles = counted::<Dict<i64>>(wiring, |time| {
+        let _waits = trial::wait_one_in(Some(3), seed);
+        let cycles = counted::<Dict<i64, i64>>(wiring, |time| {
             if time == 2 {
                 trial::start_members(1, &more);
             }
         });
-        trial::wait_one_in(None, 0);
         let texts: Vec<_> = cycles.iter().map(|(text, _)| text.as_str()).collect();
         assert_eq!(
             texts,
@@ -236,9 +232,9 @@ fn a_member_with_no_key_is_not_in_the_result() {
     let mut wiring = Wiring::new();
     let d = vec![(1, vec![Set(1, 1)]), (2, vec![Set(1, 2)])];
     let d = dict(&mut wiring, d);
-    let made = wiring.map(MAP, Join::Inner, (d,), |inner, _| inner.key());
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, _| inner.key::<i64>());
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |time| {
+    let cycles = counted::<Dict<i64, i64>>(wiring, |time| {
         if time == 2 {
             trial::start_members(0, &[7]);
         }
@@ -259,7 +255,7 @@ fn a_passive_connection_from_outside_wakes_no_host() {
         inner.node::<Sampled>((), (v, base))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     // The source alone.
     assert_eq!(cycles[1].1.nodes, 1);
 }
@@ -283,7 +279,7 @@ fn a_passive_connection_from_outside_is_told_to_no_member() {
         inner.node::<Pair>((), (sum, active))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     assert_eq!(cycles[1].0, "{3: 2200}");
     assert_eq!((cycles[1].1.members, cycles[1].1.told), (1, 0));
     // One that an active input reads is told to all.
@@ -309,7 +305,7 @@ fn a_key_without_a_value_from_outside_is_told_to_no_member() {
         inner.node::<Size>((), (v, other))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     // It sees the key all the same.
     assert_eq!(cycles[1].0, "{3: 22}");
     assert_eq!(cycles[1].1.told, 0);
@@ -321,7 +317,7 @@ fn a_key_without_a_value_from_outside_is_told_to_no_member() {
 #[test]
 fn a_member_starts_in_the_turn_in_which_one_of_its_key_stopped() {
     for last in [1, u32::MAX] {
-        trial::allow_generations(last);
+        let _generations = trial::allow_generations(last);
         let mut wiring = Wiring::new();
         let d = dict(
             &mut wiring,
@@ -339,13 +335,12 @@ fn a_member_starts_in_the_turn_in_which_one_of_its_key_stopped() {
         said();
         trial::numbers();
         let mut woke = Vec::new();
-        let mut cycles = counted::<Dict<i64>>(wiring, |time| {
+        let mut cycles = counted::<Dict<i64, i64>>(wiring, |time| {
             woke.extend(said().into_iter().map(|told| (told, time)));
             if time == 3 {
                 trial::start_members(0, &[1]);
             }
         });
-        trial::allow_generations(u32::MAX);
         // What was told in a cycle is read before the next one.
         let expected = [
             ("stop 1", 4),
@@ -390,7 +385,8 @@ fn an_unused_stop_in_a_member_is_none() {
 /// that they have a value, which the member finds lost when they leave.
 #[test]
 fn a_key_with_another_slot_keeps_what_is_known_of_it() {
-    trial::allow_generations(1);
+    // Each slot has one member.
+    let _generations = trial::allow_generations(0);
     let mut wiring = Wiring::new();
     let a = vec![
         (1, vec![Set(1, 1)]),
@@ -407,8 +403,10 @@ fn a_key_with_another_slot_keeps_what_is_known_of_it() {
     });
     wiring.result(made);
     said();
-    counted::<Dict<i64>>(wiring, |_| {});
-    trial::allow_generations(u32::MAX);
+    trial::numbers();
+    counted::<Dict<i64, i64>>(wiring, |_| {});
+    let slots = trial::numbers().into_iter().map(super::slot_of);
+    assert_eq!(slots.collect::<Vec<_>>(), [0, 1]);
     let expected = [
         "run 1: 1 0 ago new, 3 0 ago new, 3 0 ago new",
         "stop 1: - lost, 3 1 ago, 3 1 ago",

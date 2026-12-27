@@ -3,12 +3,13 @@
 //! pack members. Each admitted assignment is tried once per equality class.
 
 use super::{
-    MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, conjoined_relations,
-    pack_view, solving::resolved_argument, strip_null_where_resolved,
+    Categories, MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, category_holds,
+    conjoined_relations, pack_view, solving::resolved_argument, strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
-use crate::declared::{same_type, substitute_within};
+use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::Binding;
+use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
 use crate::values::fit::whole;
@@ -18,6 +19,66 @@ use hgl_diagnostics::Location;
 use std::borrow::Cow;
 
 impl Typer<'_> {
+    /// TYPE-9, TYPE-14, GEN-7d: a generic input whose admitted shapes are
+    /// all non-ordinary has an omission marker, including during checking
+    /// of the generic body.
+    pub(in crate::values) fn omission_removed<'t>(&self, ty: &'t Type) -> &'t Type {
+        let ty = ty.omission_removed_with(&|payload| {
+            let shape = match payload {
+                Type::Nullable(inner) => inner.as_ref(),
+                other => other,
+            };
+            stays_atomic(payload)
+                || category_holds(self.env.program, shape, Categories::ANY_STRUCT) == Some(true)
+        });
+        let Type::Nullable(payload) = ty else {
+            return ty;
+        };
+        let projections = self.atomic_input_projections(ty);
+        if !projections.is_empty()
+            && projections
+                .iter()
+                .all(|projected| projected.omission_removed() != projected)
+        {
+            payload
+        } else {
+            ty
+        }
+    }
+
+    /// GEN-7d: projected shapes for an optional atomic input under each
+    /// admitted finite choice. No shapes where the proof is unavailable.
+    pub(in crate::values) fn atomic_input_projections(&self, ty: &Type) -> Vec<Type> {
+        if !matches!(ty, Type::Nullable(_))
+            || !ty.any_part(
+                &|part| matches!(part, Type::Atomic(inner) if names_parameter(inner)),
+                &|_| false,
+            )
+        {
+            return Vec::new();
+        }
+        let domains = self.finite_domains();
+        let memberships: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(at, _)| mentions(ty, &[*at]))
+            .collect();
+        if memberships.is_empty() {
+            return Vec::new();
+        }
+        let trials = self.admitted_trials(&domains, &memberships);
+        if trials.len() > crate::INSTANCES {
+            return Vec::new();
+        }
+        trials
+            .iter()
+            .map(|trial| {
+                let map: Vec<_> = trial.iter().map(|(at, argument)| (*at, argument)).collect();
+                substitute_within(ty, &map)
+            })
+            .collect()
+    }
+
     /// The finite choices that hold throughout this declaration's requirements.
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
         let mut domains = FiniteDomains::default();
@@ -551,19 +612,33 @@ impl FiniteDomains {
         Some(choices)
     }
 
+    /// GEN-3b.5: whether the bounds on one class have no type or constant in
+    /// common, so that no combination is left. [`Self::memberships`] lists only
+    /// ordinary parameters and does not tell this of a pack member.
+    pub(in crate::values) fn contradictory(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|domain| domain.choices.as_ref().is_some_and(Vec::is_empty))
+    }
+
     /// The finite alternatives of each ordinary parameter relevant to a trial.
     pub(in crate::values) fn memberships(&self) -> Vec<(Location, Vec<Argument>)> {
-        let mut result = Vec::new();
-        for domain in &self.groups {
-            if let Some(choices) = &domain.choices {
-                for slot in &domain.slots {
-                    if let FiniteSlot::Parameter(at) = slot {
-                        result.push((*at, choices.clone()));
-                    }
-                }
-            }
-        }
-        result
+        self.parameter_memberships()
+            .map(|(at, choices)| (at, choices.to_vec()))
+            .collect()
+    }
+
+    /// Finite ordinary parameter domains, borrowed while the caller reads them.
+    pub(super) fn parameter_memberships(&self) -> impl Iterator<Item = (Location, &[Argument])> {
+        self.groups
+            .iter()
+            .filter_map(|domain| Some((domain.choices.as_deref()?, &domain.slots)))
+            .flat_map(|(choices, slots)| {
+                slots.iter().filter_map(move |slot| match slot {
+                    FiniteSlot::Parameter(at) => Some((*at, choices)),
+                    FiniteSlot::Member(..) => None,
+                })
+            })
     }
 
     /// A trial can make two source keys denote the same member. Unite their

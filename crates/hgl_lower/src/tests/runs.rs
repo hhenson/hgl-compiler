@@ -13,7 +13,7 @@ use crate::print::Printer;
 use crate::reasons;
 use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement, TraceKind};
 use crate::selection::Step;
-use crate::wire::readers::Readers;
+use crate::wire::readers::Collector;
 use crate::wire::{Operand, Unwritten, Wire, Wired};
 
 const LIMITS: CallableLimits = CallableLimits {
@@ -128,7 +128,12 @@ fn an_eval_in_a_compound_assignment_has_one_plan() {
 fn a_replay_with_no_instance_is_refused_in_its_plan() {
     let program = program(&[("runs/m.hgl", FIXTURE)]);
     let (module, written) = test_of(&program, "written");
-    let runs = Runs::of(&program, &Instances::default(), &Readers::default(), PASSES);
+    let runs = Runs::of(
+        &program,
+        &Instances::default(),
+        &Collector::default(),
+        PASSES,
+    );
     let plan = runs
         .eval(module, written, evals(&program, written)[0])
         .expect("a plan")
@@ -314,55 +319,6 @@ fn a_refused_run_prints_its_reason() {
     assert_eq!(printed, format!("run unwritten(EVAL_TARGET {at})\n"));
 }
 
-/// TST-3, TST-8: a test that is `eval`s and nothing else gives their plans in
-/// the order it runs them, one written as another's trace not among them. Any
-/// other statement is named by its place, and so is a `bind`, which the
-/// test's body does not hold (SVC-11).
-#[test]
-fn a_test_of_bare_evals_gives_their_plans_in_order() {
-    let source = "module m
-fn kept(value: i64) -> i64 => value
-test none { }
-test two {
-    eval kept([1])
-    eval kept(eval kept([2]))
-}
-test asserts {
-    eval kept([1])
-    assert eval kept([1]) == [1]
-}
-test names {
-    let seen = eval kept([1])
-}
-feed prices() -> i64
-adaptor still serves prices { prices = 0 }
-test binds {
-    bind still
-    eval kept([1])
-    assert true
-}
-test only {
-    bind still
-}
-";
-    let program = program(&[("m.hgl", source)]);
-    let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
-    let lines = |name: &str| {
-        let (module, test) = test_of(&program, name);
-        let line = |at| program.line_of(at).unwrap();
-        let plans = lowered.runs.bare(&program, module, test).map_err(line)?;
-        assert!(plans.iter().all(|(_, plan)| plan.is_ok()));
-        Ok(plans.iter().map(|(at, _)| line(*at)).collect())
-    };
-    assert_eq!(lines("none"), Ok(vec![]));
-    assert_eq!(lines("two"), Ok(vec![5, 6]));
-    assert_eq!(lines("asserts"), Err(10));
-    assert_eq!(lines("names"), Err(13));
-    assert_eq!(lines("binds"), Err(18));
-    assert_eq!(lines("only"), Err(23));
-}
-
 /// TST-3, TST-4, TST-10, TST-16, SVC-11: bindings precede the body,
 /// runs within `raises` stay there, and value assertions keep their evals.
 #[test]
@@ -434,7 +390,7 @@ integration_test nested {
     );
     assert!(matches!(
         plan.statement(branch),
-        Some(TestStatement::Other(Other::Value))
+        Some(TestStatement::Other(Other::Value(_)))
     ));
     let body = program.modules[module].test_bodies[test].as_ref().unwrap();
     let mut found = Vec::new();
@@ -555,7 +511,7 @@ integration_test tails {
     let alternative = crate::graphs::alternative_statements(otherwise.as_deref());
     assert!(matches!(
         plan.statement_for(&alternative[0], &body.locals),
-        Some(TestStatement::Other(Other::Value))
+        Some(TestStatement::Other(Other::Value(_)))
     ));
     let places = evals(&program, test);
     assert_eq!(places.len(), 6);

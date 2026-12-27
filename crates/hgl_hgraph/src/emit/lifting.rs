@@ -415,6 +415,7 @@ impl Emitter<'_> {
                     parameters.push(format!("::hgraph::Scalar<{label}, {held}> {name}"));
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
+                    let configured = self.input_value(input, configured)?;
                     unique |= super::nodes::opaque_float_configuration(program, ty);
                     labels.push(Some(lifted_scope.local_names.label(&body.locals, id)));
                     super::configuration::given(
@@ -445,11 +446,11 @@ impl Emitter<'_> {
         let mut statements = checks;
         statements.push_str(&admission);
         statements.push_str(&bindings);
-        self.selected = lifted.call.instance;
+        self.pending.selected.set(lifted.call.instance);
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut lifted_scope, &body.statements, 2, &mut statements);
         });
-        self.selected = None;
+        self.pending.selected.set(None);
         // A node of a graph is a struct in the graph's own, named as the
         // piece's temporaries are. One of an eval is written at the scope
         // of the test's namespace, ahead of the test, where every test of
@@ -517,12 +518,16 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let program = self.program;
         // FN-17: an anonymous function has no declaration, and no name.
+        let (producers, call) = capture.child.call();
         let mut callee_name = "fn";
         if let Some((module, declaration)) = capture.origin {
             let declared = &program.modules[module].declarations[declaration];
             if matches!(
                 declared.kind,
                 DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
+            ) && !matches!(
+                producers.last(),
+                Some(hgl_lower::selection::Step::KeyedMap(_))
             ) && self.native_wiring_name(module, declaration).is_none()
             {
                 return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
@@ -531,7 +536,12 @@ impl Emitter<'_> {
         }
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         let mut outer = vec![WIRING.to_string()];
-        let (producers, call) = capture.child.call();
+        // ERR-8, EXPR-2: evaluate the option in the parent, before the arguments.
+        if let Some(option) = &capture.restart {
+            let value = printer.operand(self, scope, option)?;
+            outer.push(Printer::hold(self, scope, "restart", "bool", value));
+        }
+        let constants = call.constant_inputs();
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
         // with. One the call also projects crosses on both routes.
@@ -560,6 +570,12 @@ impl Emitter<'_> {
                     "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
                 ));
                 let configured = printer.supply(self, scope, &input.from);
+                let configured = match &input.from {
+                    Ok(value) if constants.contains(&index) => {
+                        self.constant_operand(value, configured)?
+                    }
+                    _ => configured,
+                };
                 let argument = super::configuration::given(
                     program,
                     ty,
@@ -636,7 +652,13 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        let captured = format!("::{}::capture<{name}>", runtime::NAMESPACE);
+        self.piece.capture = true;
+        let boundary = if capture.restart.is_some() {
+            "capture_with_restart"
+        } else {
+            "capture"
+        };
+        let captured = format!("::{}::{boundary}<{name}>", runtime::NAMESPACE);
         let holds = self.holds(at, &[hgl_lower::services::ChildKind::Capture]);
         Some(holds.named(format!("{captured}({})", outer.join(", "))))
     }

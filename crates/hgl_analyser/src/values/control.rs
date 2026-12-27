@@ -2,6 +2,8 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
+use std::collections::{HashMap, HashSet};
+
 use super::SourceUse;
 use crate::body::{
     Slot, Term, TokenSite, Use,
@@ -21,14 +23,12 @@ use super::lifting::{
 use super::modes::{CapturePlace, Modes};
 use super::operands::takes_its_type;
 use super::read_flow::LoopMark;
+use super::read_results::Reports;
 
 use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer, children};
 use crate::constant::Fault;
-use crate::hir::{
-    self, Callee, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt,
-    ValueCategory,
-};
+use crate::hir::{self, Expr, ExprKind, IfInference, LocalId, Stmt, ValueCategory};
 use crate::program::{LocalKind, Program};
 use crate::program_tables::Entry;
 use crate::type_facts::{mentions_any, type_has_instance_query};
@@ -186,6 +186,9 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Outcome, Use) {
+        // ERR-10: the warning names the written expression. Grouping
+        // (EXPR-1) and a folded conditional (CTRL-16) lose that span.
+        let dropped = (value_use == ValueUse::Discarded).then(|| node.at());
         // "Parentheses select grouping" (EXPR-1).
         let node = &ungrouped(node.clone());
         // SOURCE-4: a block or an `if` whose value is used is a value
@@ -227,6 +230,13 @@ impl<'a> Typer<'a> {
         } else {
             read(self)
         };
+        // CTRL-10, CTRL-16: a selected arm ending in a declaration
+        // has no value, whatever the unselected arm would give.
+        if let Some(at) = dropped
+            && matches!(outcome, Outcome::Value(_) | Outcome::Null)
+        {
+            self.results.record_dropped(at);
+        }
         // A block or conditional tail does not pass through expression reading.
         self.record_leaf(node.view().to(source), &value);
         (value, outcome, source)
@@ -436,7 +446,12 @@ impl<'a> Typer<'a> {
             return (unread, Outcome::Value(Type::Unknown), node.used);
         };
         let otherwise = node.branch(false);
+        let branches = (&then, otherwise.as_ref());
+        let place = (expected, value_use, fit);
         let guard = ungrouped(condition.clone());
+        let loop_pack_guard =
+            super::tables::loop_pack_guard(self.env.program, guard.owner, guard.used);
+        let admit = !self.modes.naming_tests() || self.modes.admitting_branch();
         let mut checked_condition = None;
         // CTRL-16: "an `if` in any body whose condition is a constant
         // expression that holds a test of a type" (EXPR-34). The condition
@@ -455,33 +470,38 @@ impl<'a> Typer<'a> {
             match kind {
                 ExprKind::Literal(hir::Value::Bool(selected)) => Some(selected),
                 kind => {
-                    // An unresolved guard leaves both alternatives to its instance.
-                    let branches = (&then, otherwise.as_ref());
-                    return self.instance_branches(
-                        kind,
-                        branches,
-                        (expected, value_use, fit),
-                        node,
-                    );
+                    // CTRL-16, GEN-7j: a direct pack guard leaves its arms to
+                    // the instance. Check declaration admission in field
+                    // passes and in an admission read already in progress.
+                    let admit = admit
+                        && (self.modes.admitting_branch()
+                            || !self.flow.field_names().is_empty()
+                            || !self.flow.field_passes().is_empty());
+                    return self.instance_branches(kind, branches, place, node, admit);
                 }
             }
         } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
-                let branches = (&then, otherwise.as_ref());
-                return self.instance_branches(kind, branches, (expected, value_use, fit), node);
+                return self.instance_branches(kind, branches, place, node, false);
             };
             Some(selected)
-        } else if self.instance_field_condition(&guard) {
+        } else if self.instance_field_condition(&guard) || self.open_pass_condition(&guard) {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
-            let branches = (&then, otherwise.as_ref());
-            return self.instance_branches(
-                ExprKind::Unread,
-                branches,
-                (expected, value_use, fit),
-                node,
-            );
+            // GEN-7j: start a declaration read where this field guard
+            // encloses a pack guard, or continue one already in progress.
+            let admit = admit
+                && (self.modes.admitting_branch()
+                    || [Some(&then), otherwise.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(SourceUse::operations)
+                        .any(|part| {
+                            part.guard()
+                                .is_some_and(|guard| Self::holds_pack_membership(&guard))
+                        }));
+            return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
             // checked in the pass's lexical scope before it is folded: the
@@ -495,7 +515,8 @@ impl<'a> Typer<'a> {
             {
                 checked_condition = Some(self.condition(&condition));
             }
-            self.active_field_condition(&condition)
+            let selected = self
+                .active_field_condition(&condition)
                 .or_else(|| self.active_pack_condition(&condition))
                 .or_else(|| {
                     if self.flow.field_passes().is_empty() || checked_condition.is_some() {
@@ -509,7 +530,20 @@ impl<'a> Typer<'a> {
                         return None;
                     }
                     self.active_field_condition(&condition)
-                })
+                });
+            if selected.is_none()
+                && loop_pack_guard
+                && self.defer_field_pack_guard(&guard, &condition, &mut checked_condition)
+            {
+                return self.instance_branches(
+                    ExprKind::DeferredPackCondition,
+                    branches,
+                    place,
+                    node,
+                    admit,
+                );
+            }
+            selected
         };
         if let Some(selected) = selected {
             // CTRL-16: a constant condition in a concrete pass
@@ -565,10 +599,15 @@ impl<'a> Typer<'a> {
         }
         // CTRL-16: "A condition that is no constant expression checks both
         // branches, as any `if` does", with the types written in them.
-        if by_type.is_some() {
+        if by_type.is_some()
+            || loop_pack_guard
+            || super::tables::loop_name_guard(self.env.program, guard.owner, guard.used)
+        {
             for branch in [Some(&then), otherwise.as_ref()].into_iter().flatten() {
                 self.report_pack_branch(branch);
-                self.branch_types(branch);
+                if by_type.is_some() {
+                    self.branch_types(branch);
+                }
             }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
@@ -691,6 +730,10 @@ impl<'a> Typer<'a> {
             }
         }
 
+        // CTRL-10, TYPE-10: an unsized input gives each branch its
+        // element type. The branches still decide the actual list size,
+        // including when their types settle in the graph instance.
+        let fixed_place = told && fit != ExpressionFit::ListParameter;
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -699,7 +742,7 @@ impl<'a> Typer<'a> {
             (Outcome::Returns, Some(outcome)) | (outcome, Some(Outcome::Returns)) => outcome,
             (Outcome::Value(_), Some(Outcome::Value(_))) => {
                 let ty = match (expected, &mut other) {
-                    (Some(expected), _) if told => expected.clone(),
+                    (Some(expected), _) if fixed_place => expected.clone(),
                     // CTRL-10 gives the one type to "an `if` whose value
                     // is used". One whose value is dropped has branches
                     // of any types.
@@ -758,7 +801,7 @@ impl<'a> Typer<'a> {
             &then.outcome,
             other.as_ref().map(|other| &other.outcome),
         ) {
-            (true, Outcome::Value(_), Some(Outcome::Value(_))) if !told => IfInference::Both,
+            (true, Outcome::Value(_), Some(Outcome::Value(_))) if !fixed_place => IfInference::Both,
             (true, Outcome::Value(_), Some(Outcome::Returns)) => IfInference::Then,
             (true, Outcome::Returns, Some(Outcome::Value(_))) => IfInference::Otherwise,
             _ => IfInference::None,
@@ -1055,26 +1098,8 @@ impl<'a> Typer<'a> {
         let body = node.iteration_body();
         let mut statements = Vec::new();
         let base = sequence.map(|sequence| {
-            let held = self.flow.locals().len();
-            let base = Expr {
-                kind: ExprKind::Local(held),
-                ty: sequence.ty.clone(),
-                at: sequence.at,
-                category: ValueCategory::Value,
-                widened: false,
-            };
-            self.flow.declare_unnamed(Local {
-                name: format!("{FIELD_LOOP_LOCAL_PREFIX}{held}"),
-                at: base.at,
-                kind: LocalKind::Let,
-                ty: base.ty.clone(),
-                category: ValueCategory::Value,
-            });
-            statements.push(Stmt::Declare {
-                local: held,
-                value: Some(sequence),
-            });
-            base
+            self.flow
+                .hold(sequence, ValueCategory::Value, &mut statements)
         });
         let name = &names[0];
         let name_at = Location::new(self.env.file, name.span);
@@ -1084,6 +1109,7 @@ impl<'a> Typer<'a> {
         // table can store only one type at a source location.
         let outer_written = self.results.collect_written(None);
         for field in members {
+            let observed = self.results.reports().map_or(0, Reports::len);
             let name_ty = Type::Scalar(Scalar::Str);
             let name_local = self.declare(
                 name.text.as_ref(),
@@ -1134,25 +1160,53 @@ impl<'a> Typer<'a> {
             // TYPE-18: the next pass reads the same syntax with a
             // different field binding. Keep only the enclosing queries.
             self.restore_type_queries(type_queries);
+            // CORE-11: each pass has calls of its own, at the same sites.
+            if let Some(reports) = self
+                .results
+                .reports()
+                .filter(|reports| reports.every_call())
+            {
+                reports.list_cases(observed);
+            }
             statements.push(pass_block(pass, at));
         }
         self.results.collect_written(outer_written);
         pass_block(statements, at)
     }
 
-    /// An `if` whose branch only an instance selects: neither branch is
-    /// judged here ([`Typer::name_tests`] reads them for their tests alone),
-    /// and a `var` either assigns is taken as assigned, for the instance to
-    /// check again with the branch it selects (CTRL-11, CTRL-16).
+    /// GEN-7j: hold projected arm types until the instance has checked the
+    /// guard in the loop's concrete scope. Where a field pass is pending,
+    /// read the guard for its declaration-time checks before deferring its arms.
+    fn defer_field_pack_guard(
+        &mut self,
+        guard: &SourceUse,
+        condition: &SourceUse,
+        checked: &mut Option<Expr>,
+    ) -> bool {
+        if self.env.inputs.arguments.is_none() {
+            self.defer_use(guard, Entry::Pass, guard.at());
+        }
+        if self.flow.field_passes().is_empty() && self.flow.field_names().is_empty() {
+            return false;
+        }
+        checked.get_or_insert_with(|| self.condition(condition));
+        self.condition_needs_instance(guard)
+    }
+
+    /// An `if` whose branch only an instance selects. Read its arms for
+    /// value-test names and any remaining declaration checks (GEN-7j).
+    /// A `var` either assigns is taken as assigned until selection
+    /// (CTRL-11, CTRL-16).
     fn instance_branches(
         &mut self,
         kind: ExprKind,
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
         (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
         node: &SourceUse,
+        admit: bool,
     ) -> (Expr, Outcome, Use) {
         let branches = [Some(then), otherwise].into_iter().flatten().cloned();
-        self.name_tests(branches, |typer, branch| {
+        self.read_deferred_arms(branches, admit, |typer, branch| {
             typer.flow_with_fit(branch, expected, value_use, fit);
         });
         self.flow.record_unread();
@@ -1188,10 +1242,10 @@ impl<'a> Typer<'a> {
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
     fn instance_field_condition(&self, condition: &SourceUse) -> bool {
-        if self.flow.field_names().is_empty() || !self.flow.field_passes().is_empty() {
+        if self.flow.field_names().is_empty() || Self::holds_pack_membership(condition) {
             return false;
         }
-        let mut names = false;
+        let mut pending = false;
         for part in condition.operations() {
             match part.term() {
                 _ if part.callee().is_some() || part.projection() => return false,
@@ -1199,27 +1253,38 @@ impl<'a> Typer<'a> {
                     let Some(local) = self.source_local(&part) else {
                         continue;
                     };
-                    if !self
+                    if self
                         .flow
                         .field_names()
                         .iter()
                         .any(|(name, ..)| *name == local)
                     {
+                        pending = true;
+                    } else if !self
+                        .flow
+                        .field_passes()
+                        .iter()
+                        .any(|(at, _)| *at == self.flow.locals()[local].at)
+                    {
                         return false;
                     }
-                    names = true;
                 }
                 _ => {}
             }
         }
-        names
+        pending
     }
 
-    /// CTRL-16: a constant branch in a struct pass is checked only where
-    /// selected. An ordinary runtime condition keeps its usual typing.
+    /// CTRL-16, GEN-7j: a field pass checks only the selected arm of a
+    /// constant guard, including one that reads the instance's pack keys.
     fn active_field_condition(&self, condition: &SourceUse) -> Option<bool> {
         if self.flow.field_passes().is_empty() {
             return None;
+        }
+        if Self::holds_pack_membership(condition)
+            && let Ok(selected) = self.read_pack_condition(condition, None)
+        {
+            return Some(selected);
         }
         match self.source_constant(condition, Some(&BOOL)) {
             Ok(ConstantValue::Bool(value)) => Some(value),
@@ -1760,18 +1825,7 @@ impl<'a> Typer<'a> {
     /// How many members the enum `ty` has; `None` for a type that is no
     /// enum.
     pub(super) fn enum_members(&self, ty: &Type) -> Option<usize> {
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = ty
-        else {
-            return None;
-        };
-        match self.env.program.modules[*module].details.get(*declaration) {
-            Some(Detail::Enum(read)) => Some(read.members.len()),
-            _ => None,
-        }
+        enum_members(self.env.program, ty)
     }
 
     /// CTRL-12 and CTRL-15: the selector chooses the type of every label.
@@ -1941,7 +1995,15 @@ impl<'a> Typer<'a> {
                         let at = label.at;
                         self.report_failed_constant(written.view(), &of, at, "a `switch` label");
                     }
-                    let constant = read.ok();
+                    // CTRL-6, GEN-7 I8: a reread judges both duplicates
+                    // and return paths here, before placing the body.
+                    let constant = match read.ok() {
+                        Some(ConstantValue::Unevaluated) => {
+                            configured_label(self.env.program, &label, self.env.instance())
+                                .or(Some(ConstantValue::Unevaluated))
+                        }
+                        other => other,
+                    };
                     let case_type = if of == Type::Unknown { &label.ty } else { &of };
                     let value = constant.as_ref().and_then(|constant| {
                         children::label(self.env.program, constant, case_type)
@@ -2019,15 +2081,14 @@ impl<'a> Typer<'a> {
         // repeats a label has rejected for it: the value that label leaves
         // out is no second error (ERR-9).
         let declared = self.env.instance().is_empty();
-        let settled = if declared {
-            cases
-                .iter()
-                .filter(|case| settled_by_instance(case))
-                .count()
-        } else {
-            repeats
-        };
-        let distinct = !covers && settled > 0 && left_out.is_some_and(|left| settled >= left);
+        let distinct = !covers
+            && left_out.is_some_and(|left| {
+                if declared {
+                    covers_remaining(&cases, left)
+                } else {
+                    repeats >= left
+                }
+            });
         if distinct && declared {
             self.defer_use(node, Entry::ValueCheck, at);
         }
@@ -2299,6 +2360,136 @@ pub(super) fn duplicate_switch_label(label: Location, first: Location) -> Diagno
     .with_related(first, "first here")
 }
 
+fn enum_members(program: &Program, ty: &Type) -> Option<usize> {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    match program.modules[*module].details.get(*declaration) {
+        Some(Detail::Enum(read)) => Some(read.members.len()),
+        _ => None,
+    }
+}
+
+/// GEN-7 I8: in a declaration, each label settled by an instance must
+/// take a distinct remaining value for that instance to be valid.
+fn covers_remaining(cases: &[hir::Case], left: usize) -> bool {
+    cases
+        .iter()
+        .filter(|case| settled_by_instance(case))
+        .count()
+        >= left
+}
+
+/// CTRL-6: do the labels alone cover the selector? A placed graph must
+/// prove coverage from its resolved values. A declaration may also use
+/// the distinctness required of every valid instance (GEN-7 I8).
+pub(crate) fn covers_every_value(
+    program: &Program,
+    selector: &Expr,
+    cases: &[hir::Case],
+    declared: bool,
+) -> bool {
+    let boolean = selector.ty == Type::Scalar(Scalar::Bool);
+    let size = if boolean {
+        2
+    } else if let Some(members) = enum_members(program, &selector.ty) {
+        members
+    } else {
+        return false;
+    };
+    let mut covered = HashSet::new();
+    let mut pending = 0;
+    for case in cases {
+        // A configured label can already have a value even if a skipped
+        // operand names a parameter. Only unresolved cases can add to it.
+        match case.resolved_label(program, declared) {
+            Some(Label::Bool(side)) if boolean => {
+                covered.insert(usize::from(side));
+            }
+            Some(Label::Member(member))
+                if !boolean && case.label.ty == selector.ty && member < size =>
+            {
+                covered.insert(member);
+            }
+            None if declared && settled_by_instance(case) => pending += 1,
+            _ => {}
+        }
+    }
+    covered.len() + pending >= size
+}
+
+/// CTRL-6, EXPR-13: the configured symbols a switch label can need.
+/// Follow the labels' input edges once per owner, including nested uses.
+pub(super) fn label_symbols(tree: &crate::body::BodyStore) -> HashMap<&'static str, usize> {
+    use crate::body::terms::{CoreName, Role};
+    let mut symbols = HashMap::new();
+    for owner in &tree.owners {
+        let labels = owner
+            .terms
+            .iter()
+            .flat_map(|term| match term {
+                Term::Select { arms, .. } => arms.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|arm| match arm.test {
+                Match::Label(label) => Some(label),
+                _ => None,
+            });
+        for reached in crate::body::walk::reached(owner, labels) {
+            let Term::Apply {
+                head: Head::Identity(symbol),
+                inputs,
+            } = owner.term(reached.term)
+            else {
+                continue;
+            };
+            let operands = match symbol {
+                CoreName::Binary(_) => 2,
+                CoreName::Unary(_) => 1,
+                _ => continue,
+            };
+            if inputs
+                .iter()
+                .any(|input| matches!(input.role, Role::Configuration(_)))
+            {
+                symbols.insert(symbol.identity(), operands);
+            }
+        }
+    }
+    symbols
+}
+
+/// EXPR-13, CTRL-6: convert the selected implementation's result just
+/// like a literal or enum member supplied by placement.
+fn configured_label(
+    program: &Program,
+    label: &Expr,
+    instance: &[(Location, Argument)],
+) -> Option<ConstantValue> {
+    let result = crate::known_constants::configured_label(program, label, instance)?;
+    placed_label_constant(program, &result, 0, &mut HashMap::new())
+}
+
+impl hir::Case {
+    /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
+    /// value. Only a placed label needs its module constants followed again.
+    pub(crate) fn resolved_label(&self, program: &Program, declared: bool) -> Option<Label> {
+        if let Some(value) = &self.value {
+            return Some(value.clone());
+        }
+        if !declared && let Some(value) = placed_label_value(program, &self.label) {
+            return Some(value);
+        }
+        configured_label(program, &self.label, &[])
+            .and_then(|constant| children::label(program, &constant, &self.label.ty))
+    }
+}
+
 /// CTRL-6 in an instance: every `switch` of the placed body is judged
 /// by its labels' resolved values. The generic pass could not judge a
 /// label that names a generic value parameter (CTRL-12), itself or in
@@ -2320,11 +2511,7 @@ pub(crate) fn check_instance_switch_labels(
             // one it could not, the value the placed label expression
             // comes to in this instance, read as the constant reader
             // reads one.
-            let Some(value) = case
-                .value
-                .clone()
-                .or_else(|| placed_label_value(program, &case.label))
-            else {
+            let Some(value) = case.resolved_label(program, false) else {
                 continue;
             };
             match seen.iter().find(|(other, _)| *other == value) {
@@ -2350,7 +2537,7 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
         };
         for case in cases {
             if case.value.is_none() {
-                case.value = placed_label_value(program, &case.label);
+                case.value = case.resolved_label(program, false);
             }
         }
     });
@@ -2363,8 +2550,8 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
 /// expression of those, which the reader's combiners fold. `None` for
 /// one the instance still does not resolve, which stays unjudged
 /// (CTRL-6, "compared by resolved value").
-pub(super) fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
-    placed_label_constant(program, label, 0)
+fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
+    placed_label_constant(program, label, 0, &mut HashMap::new())
         .and_then(|constant| children::label(program, &constant, &label.ty))
 }
 
@@ -2381,7 +2568,12 @@ const LABEL_CONSTANT_LINKS: usize = 256;
 /// combiners fold. `links` is how many module constants the value has
 /// been followed through. `None` for one that is still not valued, a
 /// constant a `const fn` computes among them (#240).
-fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Option<ConstantValue> {
+fn placed_label_constant(
+    program: &Program,
+    label: &Expr,
+    links: usize,
+    known: &mut HashMap<(usize, usize), Option<ConstantValue>>,
+) -> Option<ConstantValue> {
     if links > LABEL_CONSTANT_LINKS {
         return None;
     }
@@ -2410,6 +2602,10 @@ fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Optio
             module,
             declaration,
         } => {
+            let id = (*module, *declaration);
+            if let Some(value) = known.get(&id) {
+                return value.clone();
+            }
             let value = &program
                 .modules
                 .get(*module)?
@@ -2417,54 +2613,26 @@ fn placed_label_constant(program: &Program, label: &Expr, links: usize) -> Optio
                 .get(*declaration)?
                 .as_ref()?
                 .value;
-            placed_label_constant(program, value, links + 1)
+            // UNIT-13: mark an active read to break cycles, then reuse
+            // its answer on every path through this label's constants.
+            known.insert(id, None);
+            let read = placed_label_constant(program, value, links + 1, known);
+            known.insert(id, read.clone());
+            read
         }
         // A symbol the instance placed among the constants; the
         // reader's own combiners fold it where the operands are valued
         // (NUM-1, NUM-3, OPS-1).
-        ExprKind::Call {
-            callee: Callee::Candidate { .. },
-            arguments,
-            form: hir::Form::Binary(operator),
-            ..
-        } => {
-            let operand = |parameter: usize| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                    .and_then(|argument| placed_label_constant(program, &argument.value, links))
-            };
-            Some(crate::constant::combined(
-                *operator,
-                &operand(0)?,
-                &operand(1)?,
-            ))
-        }
-        ExprKind::Unary { operator, operand } => Some(crate::constant::negated_or_not(
-            *operator,
-            &placed_label_constant(program, operand, links)?,
-        )),
-        ExprKind::Binary {
-            operator,
-            left,
-            right,
-            ..
-        } => Some(crate::constant::combined(
-            *operator,
-            &placed_label_constant(program, left, links)?,
-            &placed_label_constant(program, right, links)?,
-        )),
-        ExprKind::Call {
-            callee: Callee::Candidate { .. },
-            arguments,
-            form: hir::Form::Unary(operator),
-            ..
-        } => {
-            let operand = arguments
-                .iter()
-                .find(|argument| argument.parameter == Some(0))
-                .and_then(|argument| placed_label_constant(program, &argument.value, links))?;
-            Some(crate::constant::negated_or_not(*operator, &operand))
+        _ if crate::known_constants::builtin_operation(program, label) => {
+            if let Some((operator, left, right)) = label.kind.binary() {
+                let left = placed_label_constant(program, left, links, known)?;
+                let right = placed_label_constant(program, right, links, known)?;
+                Some(crate::constant::combined(operator, &left, &right))
+            } else {
+                let (operator, operand) = label.kind.unary()?;
+                let operand = placed_label_constant(program, operand, links, known)?;
+                Some(crate::constant::negated_or_not(operator, &operand))
+            }
         }
         _ => None,
     }

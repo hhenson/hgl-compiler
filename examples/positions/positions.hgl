@@ -136,6 +136,23 @@ test the_last_fill_of_each_instrument_is_kept_whole {
     ]
 }
 
+/** The signed difference between a fill's quantity and the shared reference. */
+fn quantity_difference(fill: atomic<Fill>?, reference: atomic<Fill>?) -> i64 {
+    when valid(fill) && valid(reference) { return fill.quantity - reference.quantity }
+}
+
+/** Each instrument's last fill compared with the same reference fill. */
+export fn fill_differences(fill: atomic<Fill>, reference: atomic<Fill>) -> dict<str, i64> =>
+    map(quantity_difference, last_fills(fill), reference: reference)
+
+# MAP-2, TYPE-14: every child reads its fill and the same reference.
+test each_last_fill_uses_the_same_reference {
+    assert eval fill_differences(
+        fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50)],
+        reference: [Fill(instrument: "reference", quantity: 40)],
+    ) == [["AAPL": 60], ["AAPL": 60, "MSFT": 10]]
+}
+
 /** The side of the market a fill is on. */
 export enum Side { buy, sell }
 
@@ -174,6 +191,13 @@ export fn closing_position(opening: i64, bought: i64, sold: i64) -> i64 {
 
 test buys_and_sales_reconcile_to_the_close {
     assert eval closing_position([100], [8], [3]) == [105]
+}
+
+fn whole_lots(quantity: i64, lot_size: i64) -> i64 => quantity // lot_size
+
+test lots_need_a_nonzero_size {
+    assert eval whole_lots([125, _, 200], [50]) == [2, _, 4]
+    assert raises("numeric.division_by_zero") { eval whole_lots([125], [50, 0]) }
 }
 
 /** Positions after selling or buying ten units at the current balance. */

@@ -5,6 +5,23 @@ module sheet.nodes
 export fn costed(price: i64, lots: i64) -> i64 {
     when modified(price) && valid(lots) { return price * lots }
 }
+
+struct Quote { bid: i64 }
+
+# TIME-4, ERR-14. Naming the child leaves its payload unread until the guard holds.
+fn first_bid<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = items[0].bid
+        if valid(c) { return c }
+    }
+}
+
+fn bid_of(q: Quote) -> i64 => first_bid(q)
+
+test guarded_bid {
+    assert eval bid_of(q: [Quote(bid: 7)]) == [7]
+}
+
 fn told(price: i64) {
     when { write("priced\n", .err, flush: true) }
 }
@@ -64,6 +81,18 @@ fn gathered(price: i64) -> list<i64> {
 
 test kept {
     assert eval gathered(price: [7]) == [[0, 7, 7, 7]]
+}
+
+# TIME-3, TIME-5: an implicit selection can give temporal inputs to an operation.
+fn inspected(price: i64) -> bool {
+    state seen: bool = false
+    start {
+        # expect-error(phase, "input.lifecycle")
+        seen = valid()
+        # expect-error(phase, "input.lifecycle")
+        seen = modified()
+    }
+    when { return seen }
 }
 
 fn switched(enabled: bool, price: i64) -> i64 {
@@ -149,4 +178,17 @@ test the_keys {
     assert eval saved_book_live(poke: [1], books: [[["a": 1]], []]) == [true, false]
     assert eval saved_keys_live(poke: [1], books: [[["a": 1]], []]) == [true, false]
     assert eval saved_ref_wakes(poke: [1], books: [[["a": 1]], []]) == [1, _]
+    # TIME-10, END-10: an empty dictionary and its keys still lose validity.
+    assert eval saved_book_live(poke: [1], books: [[[]], []]) == [true, false]
+    assert eval saved_keys_live(poke: [1], books: [[[]], []]) == [true, false]
+    assert eval saved_ref_wakes(poke: [1], books: [[[]], []]) == [1, _]
+}
+
+# TIME-3, TIME-4. A price tick checks the passive open flag before publishing.
+fn approved_tick(price: i64, open: bool) -> i64 {
+    when modified(price) && valid(price, open) { if open { return price } }
+}
+
+test only_open_market_prices_publish {
+    assert eval approved_tick([100, _, 102, _, 104], [_, true, _, false]) == [_, _, 102]
 }

@@ -1,7 +1,5 @@
-//! GEN-7c, condition 6, and GEN-7r: what the `requires` of a function that a
-//! generic body calls, or of a struct it applies, asks of an operator. The
-//! body states none of it where it is declared: each instance judges it, of
-//! the types the instance gives.
+//! GEN-7c, conditions 5 and 6: the conjuncts of a callee's `requires`
+//! that a generic body leaves to field passes or operator selection.
 
 use super::{
     LawAnswer, TrialFacts, conjoined_terms, named_operator, packs_pass_on, passes_on, reflects,
@@ -11,7 +9,7 @@ use crate::body::{Site, terms::Predicate};
 use crate::hir;
 use crate::program::Program;
 use crate::program_tables::Entry;
-use crate::types::Argument;
+use crate::types::{Argument, Type};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 
@@ -47,6 +45,51 @@ pub(super) fn operator_conjuncts(program: &Program, callee: (usize, usize)) -> V
 }
 
 impl Typer<'_> {
+    /// GEN-7c.5: a field name can decide a constant argument or a
+    /// constant nested in a type. A projected pack member is still a type
+    /// the body must prove from its stated bounds (GEN-17b).
+    pub(super) fn conjuncts_of_field_names(
+        &self,
+        callee: (usize, usize),
+        (generics, packs): (&[Argument], &[hir::TypePackArgument]),
+    ) -> Vec<SourceUse> {
+        let pending: Vec<_> = self.pending_field_names().collect();
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        let program = self.env.program;
+        let Some((parameters, condition)) = required(program, callee) else {
+            return Vec::new();
+        };
+        let names_field = |ty: &Type| {
+            ty.any_part_within(
+                &|_| false,
+                &|constant| constant.value.names_one_of(&pending),
+                &|part| !matches!(part, Type::PackMember { .. }),
+            )
+        };
+        let decided = |at: Location| {
+            let Some(index) = parameters.iter().position(|generic| generic.at == at) else {
+                return false;
+            };
+            match generics.get(index) {
+                Some(Argument::Constant(constant)) if constant.value.names_one_of(&pending) => true,
+                Some(Argument::Type(ty)) if names_field(ty) => true,
+                _ => packs.iter().any(|pack| {
+                    pack.parameter == index && pack.types_with_prefix().any(names_field)
+                }),
+            }
+        };
+        let mut conjuncts = Vec::new();
+        conjoined_terms(
+            &condition,
+            &|node| node.predicate() != Some(Predicate::And),
+            &mut conjuncts,
+        );
+        conjuncts.retain(|conjunct| conjunct.generic_reads(program).any(decided));
+        conjuncts
+    }
+
     /// GEN-7c, condition 6: the conjuncts of the `requires` of `callee` that
     /// hold a named operator requirement and name what the body's generic
     /// parameters decide, with `generics` and `type_packs` given. A conjunct
@@ -100,9 +143,13 @@ impl Typer<'_> {
         laws: &[LawAnswer],
     ) -> Option<ToldOfCallee> {
         let left = self.conjuncts_of_operators(callee, (generics, type_packs));
-        let stated: Vec<Site> = left.iter().map(SourceUse::site).collect();
+        let field = self.conjuncts_of_field_names(callee, (generics, type_packs));
+        let stated: Vec<Site> = left.iter().chain(&field).map(SourceUse::site).collect();
         for conjunct in &left {
             self.defer_use(conjunct, Entry::Select, at);
+        }
+        for conjunct in &field {
+            self.defer_use(conjunct, Entry::Pass, at);
         }
         let (condition, held, unvalued) = self.requires_for_trial(
             callee,

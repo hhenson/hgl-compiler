@@ -42,6 +42,7 @@
 use hgl_analyser::{DeclarationKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::body::Graphs;
+use hgl_lower::code::Pending;
 use hgl_lower::instances::Instances;
 use hgl_lower::pieces::Reach;
 use hgl_lower::runs::Runs;
@@ -72,7 +73,7 @@ mod lifting;
 mod lists;
 mod losses;
 mod mapping;
-mod names;
+pub(crate) mod names;
 mod natives;
 mod nodes;
 mod nullables;
@@ -130,6 +131,8 @@ pub(crate) struct Piece {
     /// nothing: an operator, or a native function, which the runtime
     /// library or its module's provider defines.
     pub(crate) text: String,
+    /// Whether this piece wires a fixed child for capture (ERR-8).
+    pub(crate) capture: bool,
     /// Whether the piece uses the Core value-formatting header.
     pub(crate) formatting: bool,
     /// Whether the piece uses the library's header of services (SVC-4 to
@@ -204,13 +207,13 @@ pub(crate) fn module(
         services,
         graphs,
         nodes: &lowered.nodes,
+        operations: &lowered.operations,
         sites: None,
         called: Vec::new(),
         test: None,
         diagnostics,
         piece: Piece::default(),
-        expanding: Vec::new(),
-        selected: None,
+        pending: Pending::default(),
         temporaries: 0,
         anonymous_number: 0,
         instanced: Vec::new(),
@@ -287,6 +290,8 @@ struct Emitter<'a> {
     graphs: &'a Graphs,
     /// Concrete written nodes including their reader variants (ERR-15).
     nodes: &'a hgl_lower::nodes::Nodes,
+    /// Which of core's operations each of its native functions is.
+    operations: &'a hgl_lower::operations::Operations,
     /// What the body being written calls of services, or what the entry's
     /// call of the run being written does (`services`).
     sites: Option<&'a Sites>,
@@ -300,13 +305,10 @@ struct Emitter<'a> {
     diagnostics: &'a mut Diagnostics,
     /// The piece being written.
     piece: Piece,
-    /// The defaults being written, each as the position of its
-    /// function's module, the function's position there and the
-    /// parameter's: one that comes back while it is written is reported.
-    expanding: Vec<(usize, usize, usize)>,
-    /// The position of the instance a lifted helper calls, until its call
-    /// is written (`lifting`): the caller's arguments selected it (GEN-2).
-    selected: Option<usize>,
+    /// The defaults being written, and what the next call lowered takes: the
+    /// instance that a lifted helper calls (`lifting`), and whether it is a
+    /// compound assignment's value (EXPR-18).
+    pending: Pending,
     /// How many names of its own the piece being written has made for
     /// what it holds while a statement runs: each is told apart by its
     /// number (`names::temporary`).
@@ -498,12 +500,15 @@ impl Emitter<'_> {
 
 /// The report that the target does not write `what` yet, at `at`.
 fn unsupported(at: Location, what: impl std::fmt::Display) -> Diagnostic {
-    Diagnostic::error(
+    let what = what.to_string();
+    let mut diagnostic = Diagnostic::error(
         Category::Build,
         Code::Local(codes::UNSUPPORTED),
         at,
         format!("the hgraph target does not write {what} yet"),
-    )
+    );
+    diagnostic.unsupported_form = Some(what.into());
+    diagnostic
 }
 
 /// The line written after code that sets the HGL file and line of its

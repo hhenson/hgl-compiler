@@ -7,11 +7,12 @@
 parser: done
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them), exports and declarations after statements reject.
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
 
 analyser: done
 
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
+- In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
 
@@ -47,8 +48,13 @@ analyser: partial
 - Each leading helper is checked as a function of its declared role; an `eval` or `run` in its body is `run.position` at the word, as one in an anonymous function or a declaration expression is (RUN-3)
 - Outside the call an `eval` or a `run` takes its statements are value code, with `assert` among them: a call of a node, a graph or a source is `call.role` (the code proposed), an operator selects among all its candidates and one that selects a temporal candidate is `call.role` too (GEN-5), a `const` parameter takes any value, and nothing is lifted; the call an `eval` or a `run` takes is read as composition is
 - An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace, or a value that holds one, stored in a field or given to a temporal function is `trace.escape`; one given to a `const fn` is the list of its publications there (TST-16)
+- A `var` declared with an `eval` or `run` trace reports `trace.variable` at its name.
 - Left: an `assert` in a block outside a test's own statements is not reported as `assert.position`, the code proposed (#2310).
-- Left: a trace declared with `var` is not reported as `trace.variable` (#2331).
+- Left: `trace.escape` for elements, entries and values held as `any` (#2394).
+
+hgl-rust: partial
+
+- Executes statements in order through the first failure. Ordinary value code remains unsupported.
 
 ## TST-4
 
@@ -65,6 +71,10 @@ hgraph: done
 runner: planned
 
 - Harness comparison and the mismatch report
+
+hgl-rust: partial
+
+- Compares an eval with a literal trace by exact time, presence and data for `i64` and `bool`, reporting the first difference. Other results, comparisons between runs and tolerances remain unsupported.
 
 ## TST-5
 
@@ -123,6 +133,10 @@ runner: planned
 
 - Dense traces: positions, `_` placeholders, a result ending at its last publication
 
+hgl-rust: partial
+
+- Compares dense scalar publications by microsecond offset, skipping placeholders including trailing ones. Bound traces remain unsupported.
+
 ## TST-7
 
 analyser: done
@@ -139,6 +153,10 @@ hgraph: done
   expectation at its recorded timestamps.
 - The C++ harness checks the order of absolute datetime keys in both input
   traces and expectations.
+
+hgl-rust: partial
+
+- Reads literal duration and datetime keys from the simulation start. Computed keys and instants before the start remain unsupported.
 
 ## TST-8
 
@@ -184,6 +202,10 @@ runner: planned
 
 - The block runs once; a matching escaping error passes after cleanup
 
+hgl-rust: partial
+
+- Runs a block once and accepts only a matching execution code after successful cleanup. Ordinary value statements remain unsupported.
+
 ## TST-11
 
 hgraph: done
@@ -194,6 +216,10 @@ hgraph: done
 runner: planned
 
 - What cannot satisfy `raises`
+
+hgl-rust: partial
+
+- Rejects nested assertion failures, panics and failed cleanup as matches. Ordinary lexical bindings remain unsupported.
 
 ## TST-12
 
@@ -232,7 +258,7 @@ hgraph: partial
 
 runner: done
 
-- When a run succeeds; identity, kind and outcome of each case
+- The runner reports each case’s identity, kind and outcome in text and optionally in JSON (`--results-json FILE`).
 - A test is run by the executor the run is given, and is not run with none
 - The driver preserves complete case outcomes from an interrupted host and
   explains each failure or skipped case in a mixed report.
@@ -290,6 +316,7 @@ runner: done
 
 - A test with a run that fails admission (RUN-2) is not run, and is given the report.
 - An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects only integration cases.
+- A host-clock timeout stops and fails that test alone. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
 - Debugger launches use the same selectors. Their integration tests can pause at a breakpoint without a host-clock limit.
 
 ## TST-18

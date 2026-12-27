@@ -14,9 +14,15 @@ use crate::values::{self, lifting};
 /// parameters: what it calls, what it gives those parameters, and where
 /// it is written.
 pub(in crate::values) struct Made {
+    /// EXPR-5, ERR-9: this call's arguments failed to fit. Still check
+    /// the instance for independent errors, but its drops need a fitting call.
+    pub(super) rejected: bool,
     pub(super) callee: (usize, usize),
     pub(super) generics: Vec<Argument>,
     pub(super) type_packs: Vec<hir::TypePackArgument>,
+    /// Which of `generics`, by position, the call left to the parameters'
+    /// own defaults (GEN-2d).
+    pub(super) defaulted: Vec<usize>,
     pub(super) constants: ConstArguments,
     /// What answers each requirement the callee states at this call
     /// (`hir::Answer`), with the call's generic arguments in place.
@@ -117,6 +123,27 @@ pub(in crate::values) fn check_bind_instances(
     instances_hold(program, given, &source, None, 0, diagnostics);
 }
 
+/// GEN-7, ERR-10: a concrete call that needs no further checking
+/// uses the declaration's body and conditions if its arguments fit.
+/// An error fitting its result to another call is independent (EXPR-5).
+fn declared_call(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    generics: &[Argument],
+    rejected: bool,
+) {
+    // A required operation has no declaration until its candidate is known.
+    if !rejected
+        && let Some(unit) = program.modules.get(module)
+        && unit.bodies.get(declaration).is_some_and(Option::is_some)
+        && all_known(generics)
+    {
+        unit.warning_reads
+            .borrow_mut()
+            .push(crate::program::WarningRead::DeclaredCall { declaration });
+    }
+}
+
 /// Tells the `requires` of each instance a call makes.
 ///
 /// GEN-3: "A call of a function whose `requires` does not hold with the
@@ -142,6 +169,8 @@ pub(in crate::values) fn instances_hold(
     diagnostics: &mut Diagnostics,
 ) {
     let whole_program = store_keys.is_some();
+    // The constants the instances' arguments read a part of (GEN-8c).
+    let module_constants = crate::constant::Constants::default();
     let declared_reports = diagnostics.len();
     // The generic parameters of `(module, declaration)`, by where each
     // is declared.
@@ -418,26 +447,22 @@ pub(in crate::values) fn instances_hold(
     // instance of it.
     let mut roots: Vec<(Made, Vec<InstanceRoot>)> = Vec::new();
     let mut root_of: HashMap<InstanceKey, usize> = HashMap::new();
-    for mut made in given
-        .into_iter()
-        .filter(|made| checks_instance(made.callee, made.given(), made.test_candidates))
-        // GEN-3: a call whose `requires` does not hold makes no instance,
-        // so its body is not read for it. A second report from that body
-        // would cascade from the first (ERR-9: "Do not demand cascaded
-        // diagnostics").
-        .filter(|made| {
-            made.required.is_some()
-                || !rejected_instance(
-                    program,
-                    (made.callee, made.at),
-                    (&made.generics, &made.type_packs),
-                    diagnostics,
-                )
-        })
-    {
+    for mut made in given {
+        if !checks_instance(made.callee, made.given(), made.test_candidates) {
+            declared_call(program, made.callee, &made.generics, made.rejected);
+            continue;
+        }
+        // GEN-3, ERR-9: a call whose `requires` does not hold makes no
+        // instance. A report from its body would cascade.
+        if made.required.is_none()
+            && rejected_instance(program, (made.callee, made.at), made.given(), diagnostics)
+        {
+            continue;
+        }
         // A root whose input could not be read can still check the inputs
         // already known. Only exhaustion while following instances is a limit.
         let key = instance_key(program, &made);
+        program.record_call_fit(key.clone(), made.rejected);
         let from = InstanceRoot {
             at: made.at,
             via: made.via.take(),
@@ -668,6 +693,10 @@ pub(in crate::values) fn instances_hold(
             } else if rechecked || read_for_keys {
                 read_instance(program, &made, &mut body_reports)
             } else {
+                // GEN-7: the first caller represents all callers of this
+                // key. Another caller's arguments may have fit.
+                let rejected = program.calls_rejected(&key);
+                declared_call(program, made.callee, &made.generics, rejected);
                 None
             };
             let instance = made_instance.as_deref().map(|made| &made.checked);
@@ -802,6 +831,7 @@ pub(in crate::values) fn instances_hold(
             let mut calls: Vec<Resolved> = instance_calls
                 .into_iter()
                 .map(|call| Resolved {
+                    rejected: call.rejected,
                     callee: call.callee,
                     generics: call.generics,
                     type_packs: call.type_packs,
@@ -860,8 +890,9 @@ pub(in crate::values) fn instances_hold(
                             .as_slice()
                             .iter()
                             .any(|earlier| earlier.primary == call.at);
-                        if let Some(report) = argument_fails(program, call, &map, &declared)
-                            .filter(|_| !rejected_there)
+                        if let Some(report) =
+                            argument_fails(program, call, &map, &declared, &module_constants)
+                                .filter(|_| !rejected_there)
                         {
                             for &root in &from {
                                 let mut report = report.clone();
@@ -900,6 +931,7 @@ pub(in crate::values) fn instances_hold(
                 let forwarded = type_packs.iter().any(|pack| pack.forwarded_from.is_some());
                 place_packs(&mut type_packs, &map, &declared, &enclosing_packs);
                 calls.push(Resolved {
+                    rejected: call.rejected,
                     callee,
                     generics,
                     type_packs,
@@ -990,7 +1022,7 @@ pub(in crate::values) fn instances_hold(
                         continue;
                     }
                     match typer.select_at_instance(call, instance, &enclosing_packs, None) {
-                        AtInstance::Selected(chosen, given) => {
+                        AtInstance::Selected(chosen, given, _) => {
                             let (module, declaration, generics) =
                                 (chosen.module, chosen.declaration, chosen.generics.clone());
                             let type_packs = chosen.type_packs.clone();
@@ -1025,6 +1057,7 @@ pub(in crate::values) fn instances_hold(
                             }
                             let answers = typer.answers(module, declaration, &generics);
                             calls.push(Resolved {
+                                rejected: false,
                                 callee: (module, declaration),
                                 generics,
                                 type_packs,
@@ -1045,6 +1078,7 @@ pub(in crate::values) fn instances_hold(
             }
             let mut link = None;
             for Resolved {
+                rejected,
                 callee,
                 generics,
                 type_packs,
@@ -1107,11 +1141,13 @@ pub(in crate::values) fn instances_hold(
                         continue;
                     }
                 }
+                if !checks_instance(callee, (&generics, &type_packs), test_candidates) {
+                    declared_call(program, callee, &generics, rejected);
+                    continue;
+                }
+                program.record_call_fit(key.clone(), rejected);
                 let child_calls = untold(&told, &key, &making);
-                if checks_instance(callee, (&generics, &type_packs), test_candidates)
-                    && !child_calls.is_empty()
-                    && seen.insert(key)
-                {
+                if !child_calls.is_empty() && seen.insert(key) {
                     let mut caller = *link.get_or_insert_with(|| {
                         let index = parents.len();
                         parents.push((
@@ -1138,9 +1174,11 @@ pub(in crate::values) fn instances_hold(
                     }
                     waiting.push_back((
                         Made {
+                            rejected,
                             callee,
                             generics,
                             type_packs,
+                            defaulted: Vec::new(),
                             constants,
                             answers,
                             test_candidates,
@@ -1922,6 +1960,7 @@ fn made_inputs(made: &Made) -> crate::InstanceInputs<'_> {
 /// callee's generic parameters and what answers the callee's
 /// requirements, and where it is written ([`instances_hold`]).
 struct Resolved {
+    rejected: bool,
     callee: (usize, usize),
     generics: Vec<Argument>,
     type_packs: Vec<hir::TypePackArgument>,
@@ -1966,15 +2005,17 @@ fn computed(argument: &Argument, declared: &[Location]) -> Vec<Constant> {
 /// this compiler does not work it out. Its primary place is the call in
 /// the body; the caller puts it where the instance is made.
 ///
-/// ERR-9: "Required constant failures reject where specified." GEN-8:
-/// "The value a call gives a generic value parameter is a compile-time
-/// constant ... Any other rejects": the same argument written in place,
-/// `times<(4 * 4611686018427387904)>`, is `generic.argument_constant`.
+/// GEN-8: "The value a call gives a generic value parameter is a
+/// compile-time constant ... Any other rejects." ERR-9: "Required constant
+/// failures reject where specified": one that fails is a
+/// `constant.failure`, as the same argument written in place,
+/// `times<(4 * 4611686018427387904)>`, is.
 pub(super) fn argument_fails(
     program: &Program,
     call: &Made,
     map: &[(Location, &Argument)],
     declared: &[Location],
+    constants: &crate::constant::Constants,
 ) -> Option<hgl_diagnostics::Diagnostic> {
     let given = |at: Location| {
         map.iter()
@@ -1994,20 +2035,24 @@ pub(super) fn argument_fails(
     let callee = &unit.declarations[declaration].name;
     for (index, argument) in call.generics.iter().enumerate() {
         for constant in computed(argument, declared) {
-            if crate::constant::worked_out(&constant.value.substituted(&given)) {
+            let known = (program, constants);
+            let unvalued = crate::constant::unvalued_when_given(&constant.value, &given, known);
+            let Some(fails) = unvalued else {
                 continue;
-            }
+            };
             let parameter = parameters.get(index).map_or_else(
                 || "a generic parameter".to_string(),
                 |generic| format!("`{}`", generic.name),
             );
-            let why = if crate::constant::fails_when_given(&constant.value, &given) {
-                "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, divides by zero, names no member of its enum, or reads what a \
-                 list or a dictionary does not hold"
+            // GEN-2d, condition 7: a default the call leaves in place that
+            // names an earlier parameter is no constant for the call instead.
+            let taken =
+                matches!(argument, Argument::Constant(_)) && call.defaulted.contains(&index);
+            let (code, why) = crate::constant::Refused::for_a_call(fails);
+            let code = if taken {
+                codes::GENERIC_ARGUMENT_CONSTANT
             } else {
-                "is no compile-time constant for this call: this compiler does not work out its \
-                 value"
+                code
             };
             let what = match argument {
                 Argument::Constant(_) => format!(
@@ -2022,14 +2067,7 @@ pub(super) fn argument_fails(
                 Argument::NoResult => continue,
             };
             return Some(
-                error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    call.at,
-                    what,
-                    "GEN-8",
-                )
-                .with_related(
+                error(Category::Type, code, call.at, what, "GEN-8").with_related(
                     call.at,
                     format!(
                         "`{callee}` is called here, with the generic arguments this call gives \
@@ -2132,9 +2170,11 @@ pub(super) fn applied_in(
     for (callee, generics) in found {
         if applies_arguments(program, callee, &generics) {
             made.push(Made {
+                rejected: false,
                 callee,
                 generics,
                 type_packs: Vec::new(),
+                defaulted: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
                 test_candidates,
@@ -2607,20 +2647,31 @@ fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Arg
 /// The instance a call, function reference, or struct construction makes.
 fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
     if let Some((callee, constants)) = program.made_const_inputs(expression) {
-        make_call(callee, expression.at, constants, made);
+        // EXPR-5, CTRL-12: two readings of one site can supply
+        // different argument types. Ask before grouping by instance.
+        make_call(
+            callee,
+            expression.at,
+            constants,
+            rejected_call(program, expression),
+            made,
+        );
     }
     match &expression.kind {
         ExprKind::Construct {
             module,
             declaration,
+            defaulted,
             ..
         } if let Type::Named { arguments, .. } = &expression.ty
             && applies_arguments(program, (*module, *declaration), arguments) =>
         {
             made.push(Made {
+                rejected: false,
                 callee: (*module, *declaration),
                 generics: arguments.clone(),
                 type_packs: Vec::new(),
+                defaulted: defaulted.clone(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
                 test_candidates: None,
@@ -2635,13 +2686,20 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
 
 /// Record the instance reached by a concrete call or static reference (GEN-7).
 /// A call exposed by forwarding carries the supplying call's location.
-fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mut Vec<Made>) {
+fn make_call(
+    callee: &Callee,
+    at: Location,
+    constants: ConstArguments,
+    rejected: bool,
+    made: &mut Vec<Made>,
+) {
     match callee {
         Callee::Function {
             module,
             declaration,
             generics,
             type_packs,
+            defaulted,
             requirements,
             ..
         }
@@ -2650,6 +2708,7 @@ fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mu
             declaration,
             generics,
             type_packs,
+            defaulted,
             requirements,
             ..
         } if !generics.is_empty()
@@ -2660,9 +2719,11 @@ fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mu
             || !constants.values.is_empty() =>
         {
             made.push(Made {
+                rejected,
                 callee: (*module, *declaration),
                 generics: generics.clone(),
                 type_packs: type_packs.clone(),
+                defaulted: defaulted.clone(),
                 constants,
                 answers: requirements.clone(),
                 test_candidates: callee.test_candidates(),
@@ -2674,9 +2735,11 @@ fn make_call(callee: &Callee, at: Location, constants: ConstArguments, made: &mu
         // GEN-16: an operation the enclosing declaration requires, whose
         // candidate a call of that declaration answers.
         Callee::Required { requirement, .. } => made.push(Made {
+            rejected,
             callee: (usize::MAX, usize::MAX),
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
             constants: ConstArguments::default(),
             answers: Vec::new(),
             test_candidates: None,
@@ -2696,10 +2759,11 @@ pub(in crate::values) fn made_forwarded_callee(
     constants: ConstArguments,
     at: Location,
     via: Rc<MakingPath>,
+    rejected: bool,
     made: &mut Vec<Made>,
 ) {
     let index = made.len();
-    make_call(callee, at, constants, made);
+    make_call(callee, at, constants, rejected, made);
     if let Some(call) = made.get_mut(index) {
         call.via = Some(via);
     }

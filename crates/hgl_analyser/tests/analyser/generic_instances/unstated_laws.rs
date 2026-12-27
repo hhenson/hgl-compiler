@@ -248,9 +248,19 @@ fn a_default_that_reads_an_unstated_law_waits_with_it() {
     }
 }
 
-/// The values of the generic parameters, each a `bool`, that the call of the
-/// function `name` in `body` has.
+/// GEN-8: inspect Boolean arguments even beside a type or a pack.
 fn flags(checked: &Checked, body: &Body, name: &str) -> Vec<bool> {
+    constant_arguments(checked, body, name)
+        .into_iter()
+        .filter_map(|value| match value {
+            ConstantValue::Bool(flag) => Some(flag),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The constant arguments passed to the named function.
+fn constant_arguments(checked: &Checked, body: &Body, name: &str) -> Vec<ConstantValue> {
     let mut found = Vec::new();
     walk_statements(&body.statements, &mut |value: &Expr| {
         if let ExprKind::Call { callee, .. } = &value.kind
@@ -262,12 +272,9 @@ fn flags(checked: &Checked, body: &Body, name: &str) -> Vec<bool> {
             } = callee
             && checked.program.modules[*module].declarations[*declaration].name == name
         {
-            found.extend(generics.iter().map(|argument| match argument {
-                Argument::Constant(constant) => match constant.value {
-                    ConstantValue::Bool(value) => value,
-                    ref other => panic!("`{name}` has {other:?}"),
-                },
-                other => panic!("`{name}` has {other:?}"),
+            found.extend(generics.iter().filter_map(|argument| match argument {
+                Argument::Constant(constant) => Some(constant.value.clone()),
+                _ => None,
             }));
         }
     });
@@ -281,6 +288,14 @@ fn a_default_that_reads_an_unstated_law_settles_nothing_of_it() {
     let law = "const law: bool = associative(op)";
     let rest = "op: const fn(i64, i64) -> i64";
     for (generics, result, value, placed, names) in [
+        // GEN-8d: the place can settle m but k still needs the law (#3187).
+        (
+            format!("const m: bool, {law}, const k: bool = if m {{ law }} else {{ !law }}"),
+            "Box<m>",
+            "Box<m>(x: 1)",
+            "Box<true>(x: 1)",
+            "`law`, `k`",
+        ),
         // The place waits, and does not name the law.
         (
             format!("K, {law}, const k: bool = !law"),
@@ -331,5 +346,1128 @@ fn a_default_that_reads_an_unstated_law_settles_nothing_of_it() {
                 checked.report
             );
         }
+    }
+}
+
+/// GEN-7a, GEN-18b condition 5: a later type for `wrap(x)` may give `k`,
+/// but nothing gives `other` in the uncalled body (#3187).
+#[test]
+fn a_law_cannot_wait_for_an_equality_with_an_unbound_operand() {
+    let source = format!(
+        "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const other: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>) -> bool requires law == (k && other) => k\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x))\n"
+    );
+    let checked = module(&source);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+    assert!(
+        checked.report.contains("leaves `law` unresolved"),
+        "{}",
+        checked.report
+    );
+
+    // GEN-8d: with the other operand supplied, the equality can bind the law.
+    let given = module(&source.replace("g(op,", "g{other: true}(op,"));
+    assert!(given.findings.is_empty(), "{}", given.report);
+}
+
+/// GEN-8d: check the declaration and both choices of the deferred call.
+fn check_instances(source: &str) -> Checked {
+    check_callers(source, "const ")
+}
+
+/// GEN-8d: exercise the calls in the same phase as the wrapper.
+fn check_callers(source: &str, phase: &str) -> Checked {
+    let checked = module(&format!(
+        "{source}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+         {phase}fn from_int() -> bool => outer(sub, 1)\n\
+         {phase}fn from_text() -> bool => outer(sub, \"a\")\n"
+    ));
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    checked
+}
+
+/// GEN-3c: after the argument gives k, the condition can bind other,
+/// then the equality supplies law before defaults.
+fn check_other(declared: &str, condition: &str, argument: &str) {
+    check_instances(&format!(
+        "{declared}const fn g<S, const law: bool = associative(op), const k: bool, const other: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool \
+            requires law == (k && other) && {condition} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), {argument})\n"
+    ));
+}
+
+/// GEN-3c, GEN-8d: the instance gives both k and S, and matching S
+/// against Box<other> then gives the last operand of the equality (#3187).
+#[test]
+fn a_law_can_wait_for_a_binding_inside_a_type_pattern() {
+    for equality in ["S == Box<other>", "Box<other> == S"] {
+        check_other(WAITING, equality, "wrap(x)");
+    }
+}
+
+/// GEN-3c, GEN-10b/f, GEN-8d: the positive any gets a witness only
+/// when the instance supplies S. Both field types can then bind other.
+#[test]
+fn a_law_can_wait_for_a_witness_from_a_deferred_field_view() {
+    let declared = "struct Flag<const b: bool> { x: i64 }\n\
+        struct Box<const b: bool> { tag: Flag<b> }\n\
+        operator wrap<T, R>(x: T) -> R\n\
+        impl const fn wrap(x: i64) -> Box<true> => Box<true>(tag: Flag<true>(x: x))\n\
+        impl const fn wrap(x: str) -> Box<false> => Box<false>(tag: Flag<false>(x: 0))\n";
+    for witness in ["U == Flag<other>", "Flag<other> == U", "U in {Flag<other>}"] {
+        check_other(
+            declared,
+            &format!("any U in field_types(S) {{ {witness} }}"),
+            "wrap(x)",
+        );
+    }
+}
+
+/// GEN-3c, GEN-10b/f, GEN-8d: the fields are known, but only k
+/// decides which of the two witnesses can supply other.
+#[test]
+fn a_fixed_field_view_can_wait_for_a_body_input() {
+    let declared = format!(
+        "{WAITING}struct Row {{ a: tuple<Box<true>, Box<true>>\nb: tuple<Box<false>, Box<false>> }}\n\
+         const fn row() -> Row => Row(a: (wrap(1), wrap(1)), b: (wrap(\"\"), wrap(\"\")))\n"
+    );
+    for condition in [
+        "any U in field_types(Row) { U == tuple<Box<k>, Box<other>> }",
+        "any U in field_types(S) { tuple<Box<k>, Box<other>> == U }",
+        "any U in field_types(Row) { U in {tuple<Box<k>, Box<other>>} }",
+    ] {
+        check_other(&declared, condition, "row()");
+    }
+}
+
+/// GEN-10b/f, GEN-17b, GEN-8d: a tuple capture and an argument pack both
+/// have fixed witnesses before the instance supplies k.
+#[test]
+fn a_fixed_pack_can_wait_for_a_body_input() {
+    let entries = "(wrap(1), wrap(1)), (wrap(\"\"), wrap(\"\"))";
+    for (parameter, arguments) in [
+        ("tuple<...Ts>", format!("({entries})")),
+        ("...Ts", entries.to_string()),
+    ] {
+        for (domain, operand) in [("U in types(Ts)", "U"), ("key in arg_keys(Ts)", "Ts[key]")] {
+            check_instances(&format!(
+                "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const other: bool, ...Ts>(\
+                    op: const fn(i64, i64) -> i64, b: Box<k>, xs: {parameter}) -> bool \
+                    requires law == (k && other) && any {domain} {{ {operand} == tuple<Box<k>, Box<other>> }} => law\n\
+                 const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                    requires T in {{i64, str}} => g(op, wrap(x), {arguments})\n"
+            ));
+        }
+    }
+}
+
+/// GEN-3c, GEN-18b.5: only the unstated law is unresolved at declaration.
+fn check_unresolved_law(source: &str) {
+    let checked = module(source);
+    assert_eq!(checked.findings.len(), 1, "{source}: {}", checked.report);
+    assert_eq!(
+        checked.findings[0].code, "type/generic.unresolved",
+        "{source}: {}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("leaves `law` unresolved"),
+        "{source}: {}",
+        checked.report
+    );
+}
+
+/// GEN-10b.1, GEN-15a: equality can bind a value in a nonempty
+/// view. Only a membership of types can offer a binding (GEN-10b.2).
+#[test]
+fn an_any_can_bind_a_value_by_equality_but_not_by_membership() {
+    let source = |condition: &str| {
+        format!(
+            "{WAITING}struct Row {{ a: i64 }}\n\
+             const fn g<S, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => law\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+        )
+    };
+    for condition in [
+        "any U in field_types(Row) { law == k }",
+        "any U in field_types(S) { law == k }",
+        "any U in field_types(S) { k == law }",
+        "any U in field_types(S) { (law) == k }",
+    ] {
+        let checked = check_instances(&source(condition));
+        for (caller, flag) in [("from_int", true), ("from_text", false)] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            assert_eq!(
+                flags(&checked, &instance, "g"),
+                [flag, flag],
+                "{condition} in {caller}"
+            );
+        }
+    }
+    check_unresolved_law(&source("any U in field_types(Row) { k in {law} }"));
+}
+
+/// GEN-10b.1, GEN-17b: the first positional key supplies n. GEN-3c
+/// then uses that value to resolve a law before defaults.
+#[test]
+fn an_equality_can_take_its_value_from_the_quantifier_key() {
+    let checked = module(
+        "const fn first<const n: i64, ...Ts>(xs: ...Ts) -> i64 requires any p in arg_keys(Ts) { n == p } => n\n\
+         const fn key() -> i64 => first(7)\n\
+         const fn g<const law: bool = associative(op), const n: i64, ...Ts>(\
+            op: const fn(i64, i64) -> i64, xs: ...Ts) -> bool \
+            requires law == (n == 0) && any p in arg_keys(Ts) { p == n } => law\n\
+         const fn outer(op: const fn(i64, i64) -> i64) -> bool => g(op, 7, 8)\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert!(matches!(
+        constant_arguments(&checked, body(&checked, "key"), "first").as_slice(),
+        [ConstantValue::Int(0)]
+    ));
+    assert!(matches!(
+        constant_arguments(&checked, body(&checked, "outer"), "g").as_slice(),
+        [ConstantValue::Bool(true), ConstantValue::Int(0)]
+    ));
+}
+
+/// GEN-3c.3, GEN-10b.1: key zero can supply n, but only key one
+/// satisfies the whole condition, including with a default (GEN-2d).
+#[test]
+fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
+    let offer = "any p in arg_keys(Ts) { n == p }";
+    for (extra, condition) in [
+        ("", format!("{offer} && !(n == 0)")),
+        ("", format!("!(n == 0) && {offer}")),
+        ("const m: i64, ", format!("{offer} && m == n && !(m == 0)")),
+        // GEN-2d.3: read the default with each trial's n.
+        ("const m: i64 = n, ", format!("{offer} && !(m == 0)")),
+        (
+            "const m: i64 = 1, ",
+            format!("{offer} && !(n == 0 && m == 1)"),
+        ),
+        // GEN-3c.2: a disjunction tests m but cannot supply it.
+        (
+            "const m: i64 = 1, ",
+            format!("{offer} && any q in arg_keys(Ts) {{ n != 0 || m != 1 }}"),
+        ),
+    ] {
+        let source = [" = 1", " = 0", ""]
+            .iter()
+            .enumerate()
+            .map(|(i, default)| {
+                format!(
+                    "const fn first{i}<const n: i64{default}, {extra}...Ts>(xs: ...Ts) -> i64 \
+                 requires {condition} => n\n\
+                 const fn key{i}() -> i64 => first{i}(7, 8)\n"
+                )
+            })
+            .collect::<String>();
+        check_key_calls(&source, 3, if extra.is_empty() { &[1] } else { &[1, 1] });
+    }
+}
+
+/// GEN-2d.2, GEN-10b.1: a matching default does not outrank key zero.
+/// A sibling can still rule out that first key.
+#[test]
+fn a_key_binds_before_a_satisfying_default() {
+    let checked = module(
+        "const fn first<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } => n\n\
+         const fn later<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } && n != 0 => n\n\
+         const fn key() -> i64 => first(7, 8) + later(7, 8)\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let caller = body(&checked, "key");
+    for (name, expected) in [("first", 0), ("later", 1)] {
+        let values = constant_arguments(&checked, caller, name);
+        assert!(
+            matches!(values.as_slice(), [ConstantValue::Int(n)] if *n == expected),
+            "{name}: {values:?}"
+        );
+    }
+}
+
+/// GEN-2d, GEN-3c.3, GEN-10b.1,5: neither key is decided in isolation.
+/// The same pair wins with matching, conflicting or absent defaults.
+#[test]
+fn two_key_witnesses_satisfy_the_whole_condition_in_either_order() {
+    let n = "any p in arg_keys(Ts) { n == p }";
+    let m = "any q in arg_keys(Ts) { m == q }";
+    for (first, second) in [(n, m), (m, n)] {
+        let cases = [(" = 1", " = 0"), (" = 0", " = 1"), (" = 0", ""), ("", "")];
+        let source = cases
+            .into_iter()
+            .enumerate()
+            .map(|(i, (a, b))| {
+                format!(
+                    "const fn first{i}<const n: i64{a}, const m: i64{b}, ...Ts>(xs: ...Ts) -> i64 \
+                     requires {first} && {second} && !(n == 0 && m == 0) && !(m == 1) => n\n\
+                     const fn key{i}() -> i64 => first{i}(7, 8)\n"
+                )
+            })
+            .collect::<String>();
+        check_key_calls(&source, cases.len(), &[1, 0]);
+    }
+}
+
+/// GEN-3c.3: inspect the selected arguments, then remove the only
+/// satisfying key and check that each call rejects.
+fn check_key_calls(source: &str, calls: usize, expected: &[i64]) {
+    let checked = module(source);
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    for i in 0..calls {
+        let caller = body(&checked, &format!("key{i}"));
+        let values = constant_arguments(&checked, caller, &format!("first{i}"));
+        assert_eq!(values.len(), expected.len(), "{source}: {values:?}");
+        for (value, &wanted) in values.iter().zip(expected) {
+            assert!(
+                matches!(value, ConstantValue::Int(n) if *n == wanted),
+                "{source}: {values:?}"
+            );
+        }
+    }
+    let rejected = module(&source.replace("7, 8", "7"));
+    assert_eq!(rejected.findings.len(), calls, "{}", rejected.report);
+    for finding in &rejected.findings {
+        assert_eq!(
+            finding.code, "constraint/requires.unmet",
+            "{source}: {}",
+            rejected.report
+        );
+    }
+}
+
+/// GEN-8d, GEN-10b: the argument pack has one entry whose type is
+/// unknown until wrap is selected in each instance.
+#[test]
+fn a_pack_entry_can_wait_for_a_deferred_operator() {
+    check_instances(&format!(
+        "{WAITING}const fn g<const law: bool = associative(op), const k: bool, ...Ts>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, xs: ...Ts) -> bool \
+            requires any U in types(Ts) {{ U == Box<law> }} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+    ));
+}
+
+/// GEN-17a, GEN-10b.1: the positional key is already an integer
+/// while the entry's type still waits for wrap.
+#[test]
+fn a_deferred_pack_entry_still_has_a_known_key_type() {
+    let source = format!(
+        "{WAITING}const fn g<const law: bool = associative(op), const k: bool, const n: str, ...Ts>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, xs: ...Ts) -> bool \
+            requires law == (n == \"x\") && any p in arg_keys(Ts) {{ n == p }} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+    );
+    let graph = source
+        .replace("const fn g<", "fn g<")
+        .replace("const fn outer<", "fn outer<");
+    for (program, phase) in [(&source, "const "), (&graph, "")] {
+        check_unresolved_law(program);
+        check_unresolved_law(&program.replace("n == p", "p == (n)"));
+        let supplied = program.replace("n: str", "n: i64").replace("\"x\"", "0");
+        check_callers(&supplied, phase);
+    }
+}
+
+/// GEN-13a, GEN-17a: the declared type of n decides whether the
+/// positional key can bind it, even though only n occurs in requires.
+#[test]
+fn a_graph_key_must_fit_every_admitted_value_type() {
+    let source = format!(
+        "{WAITING}fn g<S, const law: bool = associative(op), const k: bool, const n: S, ...Ts>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S, xs: ...Ts) -> bool \
+            requires law == (n == 0) && any p in arg_keys(Ts) {{ n == p }} => law\n\
+         fn outer<T, A>(op: const fn(i64, i64) -> i64, x: T, z: A) -> bool \
+            requires T in {{i64, str}} && A in {{i64, str}} => g(op, wrap(x), z, wrap(x))\n"
+    );
+    // GEN-7c.2: without a membership, A still admits str.
+    check_unresolved_law(&source.replace(" && A in {i64, str}", ""));
+    check_unresolved_law(&source);
+    check_unresolved_law(&source.replace("A in {i64, str}", "A in {str}"));
+    let supplied = module(&source.replace("A in {i64, str}", "A in {i64}"));
+    assert!(supplied.findings.is_empty(), "{}", supplied.report);
+
+    // GEN-8d: S may still be supplied by a call resolved in the instance.
+    let pending = source
+        .replace("outer<T, A>", "outer<T>")
+        .replace("x: T, z: A", "x: T")
+        .replace(" && A in {i64, str}", "")
+        .replace(", z, wrap(x)", ", number(x), wrap(x)");
+    check_callers(
+        &format!(
+            "operator number<T, R>(x: T) -> R\n\
+         impl const fn number(x: i64) -> i64 => x\n\
+         impl const fn number(x: str) -> i64 => 1\n{pending}"
+        ),
+        "",
+    );
+}
+
+/// GEN-10f.5: the shape of S is known even while k is pending.
+#[test]
+fn a_field_witness_depends_on_the_equated_shape() {
+    let source = format!(
+        "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>) -> bool \
+            requires S == tuple<Box<k>, i64> && any U in field_types(S) {{ law == k }} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x))\n"
+    );
+    check_unresolved_law(&source);
+    check_unresolved_law(&source.replace("S == tuple<Box<k>, i64>", "tuple<Box<k>, i64> == S"));
+    check_instances(&source.replace("tuple<Box<k>, i64>", "Box<k>"));
+    // GEN-3c: the order of aliases in a chain does not change its shape.
+    let chain = source
+        .replace("g<S,", "g<S, R,")
+        .replace("S == tuple", "S == R && R == tuple");
+    check_unresolved_law(&chain);
+    check_instances(&chain.replace("tuple<Box<k>, i64>", "Box<k>"));
+    let reversed = chain.replace(
+        "S == R && R == tuple<Box<k>, i64>",
+        "tuple<Box<k>, i64> == R && R == S",
+    );
+    check_unresolved_law(&reversed);
+    check_instances(&reversed.replace("tuple<Box<k>, i64>", "Box<k>"));
+}
+
+/// GEN-3c, GEN-18b.5: a second equality must match the shape
+/// already forced by the first, even while k waits.
+#[test]
+fn a_type_pattern_must_match_the_equated_shape() {
+    for (parameters, condition) in [
+        ("S", "S == tuple<Box<k>, i64> && S == Box<law>"),
+        ("S", "S == tuple<Box<k>, i64> && Box<law> == S"),
+        (
+            "S, R",
+            "S == tuple<R, i64> && R == tuple<Box<k>, i64> && S == tuple<Box<law>, i64>",
+        ),
+    ] {
+        let source = format!(
+            "{WAITING}const fn g<{parameters}, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>) -> bool \
+                requires {condition} => law\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x))\n"
+        );
+        check_unresolved_law(&source);
+        check_instances(&source.replace("tuple<Box<k>, i64>", "Box<k>"));
+    }
+}
+
+/// GEN-10b.2: every alternative has to name the offered generic.
+#[test]
+fn a_membership_with_a_plain_alternative_cannot_bind_law() {
+    let source = format!(
+        "{WAITING}struct Row {{ a: i64\nb: tuple<Box<true>, Box<true>> }}\n\
+         const fn g<const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>) -> bool \
+            requires any U in field_types(Row) {{ U in {{i64, tuple<Box<k>, Box<law>>}} }} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x))\n"
+    );
+    check_unresolved_law(&source);
+    // The same rule holds in concrete inference even when the first
+    // field could match the generic alternative before the plain one.
+    let fixed = source
+        .replace("wrap(x))", "wrap(1))")
+        .replace("a: i64\nb:", "a:");
+    check_unresolved_law(&fixed);
+}
+
+/// Two pending arguments keep the equality from giving either wrap
+/// call a result type before inference.
+fn two_pending(condition: &str) -> String {
+    format!(
+        "{WAITING}struct Row {{ a: i64 }}\n\
+         const fn g<const law: bool = associative(op), const k: bool, const m: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, c: Box<m>) -> bool requires {condition} => k\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), wrap(x))\n"
+    )
+}
+
+/// GEN-10b.2: a membership subject must admit the alternative.
+#[test]
+fn a_membership_cannot_bind_through_a_contradictory_subject() {
+    check_unresolved_law(&two_pending(
+        "any U in field_types(Row) { tuple<Box<m>, Box<k>, Box<k>> in {tuple<Box<law>, Box<true>, Box<false>>} }",
+    ));
+}
+
+/// GEN-7c, GEN-18b.5: repeated slots on both sides must agree.
+#[test]
+fn a_repeated_law_must_match_one_value_beside_pending_inputs() {
+    for condition in [
+        "tuple<Box<law>, Box<law>, Box<k>, Box<m>> == tuple<Box<k>, Box<m>, Box<true>, Box<false>>",
+        "tuple<Box<k>, Box<m>, Box<true>, Box<false>> == tuple<Box<law>, Box<law>, Box<k>, Box<m>>",
+        "tuple<Box<law>, Box<k>, Box<m>, Box<false>> == tuple<Box<m>, Box<true>, Box<k>, Box<m>>",
+        "tuple<Box<m>, Box<true>, Box<k>, Box<m>> == tuple<Box<law>, Box<k>, Box<m>, Box<false>>",
+        "tuple<Box<law>, Box<k>, Box<false>> == tuple<Box<m>, Box<true>, Box<k>>",
+        "tuple<Box<law>, Box<true>, Box<false>> == tuple<Box<m>, Box<k>, Box<k>>",
+        "tuple<Box<m>, Box<k>, Box<k>> == tuple<Box<law>, Box<true>, Box<false>>",
+        "tuple<Box<law>, Box<law>, Box<true>, Box<true>> == tuple<Box<true>, Box<false>, Box<k>, Box<m>>",
+        "tuple<Box<true>, Box<false>, Box<k>, Box<m>> == tuple<Box<law>, Box<law>, Box<true>, Box<true>>",
+        "tuple<Box<law>, Box<law>, Box<k>, Box<m>> == tuple<Box<true>, Box<false>, Box<true>, Box<true>>",
+        "tuple<Box<law>, Box<law>, Box<law>, Box<true>> == tuple<Box<k>, Box<true>, Box<false>, Box<m>>",
+    ] {
+        check_unresolved_law(&two_pending(condition));
+    }
+    check_instances(&two_pending(
+        "tuple<Box<law>, Box<law>> == tuple<Box<k>, Box<m>>",
+    ));
+}
+
+/// GEN-7c: a forwarded value inside S cannot hide contradictory
+/// evidence for the same law in the remaining positions.
+#[test]
+fn a_symbolic_first_occurrence_cannot_hide_a_repeated_law_conflict() {
+    let source = |condition: &str, domain: &str| {
+        format!(
+            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool, const m: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, c: Box<m>, y: S) -> bool \
+            requires {condition} => k\n\
+         const fn outer<T, const t: bool>(op: const fn(i64, i64) -> i64, x: T, z: Box<t>) -> bool \
+            requires T in {{i64, str}}{domain} => g(op, wrap(x), wrap(x), z)\n"
+        )
+    };
+    check_unresolved_law(&source(
+        "tuple<Box<law>, Box<law>, Box<law>, Box<true>, Box<true>> == \
+         tuple<S, Box<true>, Box<false>, Box<k>, Box<m>>",
+        "",
+    ));
+    // GEN-7c.2: both values of t are admitted unless a condition rules one out.
+    for condition in [
+        "tuple<Box<law>, Box<law>, Box<k>> == tuple<S, Box<true>, Box<m>>",
+        "tuple<S, Box<true>, Box<m>> == tuple<Box<law>, Box<law>, Box<k>>",
+    ] {
+        check_unresolved_law(&source(condition, ""));
+        check_unresolved_law(&source(condition, " && t in {true, false}"));
+        let admitted = module(&source(condition, " && t in {true}"));
+        assert!(admitted.findings.is_empty(), "{}", admitted.report);
+    }
+}
+
+/// GEN-7a, GEN-8d: forwarding T alone does not defer the call.
+#[test]
+fn a_forwarded_type_alone_cannot_defer_an_unstated_law() {
+    check_unresolved_law(&format!(
+        "{WAITING}const fn g<S, const law: bool = associative(op)>(\
+            op: const fn(i64, i64) -> i64, y: S) -> bool requires S == Box<law> => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{Box<true>, Box<false>}} => g(op, x)\n"
+    ));
+}
+
+/// GEN-7c.2, GEN-8d: neither a tuple nor either admitted T can
+/// be a Box or give a field that binds the law.
+#[test]
+fn a_deferred_law_still_checks_the_shape_of_a_forwarded_type() {
+    for condition in ["S == Box<law>", "any U in field_types(S) { U == Box<law> }"] {
+        for argument in ["(x, 1)", "x"] {
+            check_unresolved_law(&format!(
+                "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => law\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), {argument})\n"
+            ));
+        }
+    }
+}
+
+/// GEN-7a, GEN-7c.2: an unrelated wait does not prove that every
+/// admitted A will provide a Box for the law.
+#[test]
+fn an_unrestricted_forwarded_type_cannot_promise_a_box() {
+    // GEN-3d: stripping null leaves the same range of non-null types.
+    for subject in ["S", "strip_null(S)"] {
+        let source = format!(
+            "{WAITING}const fn g<S, const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {subject} == Box<law> => law\n\
+         const fn outer<T, A>(op: const fn(i64, i64) -> i64, x: T, z: A) -> bool \
+            requires T in {{i64, str}} => g(op, wrap(x), z)\n"
+        );
+        check_unresolved_law(&source);
+        let admitted = source.replace("} => g(op,", "} && A in {Box<true>, Box<false>} => g(op,");
+        let checked = module(&format!(
+            "{admitted}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+         const fn one() -> bool => outer(sub, 1, wrap(1))\n\
+         const fn two() -> bool => outer(sub, \"a\", wrap(\"a\"))\n"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
+/// GEN-7c.2: unrelated forwarded parameters do not enlarge the
+/// finite domain needed for the law.
+#[test]
+fn unrelated_choices_cannot_hide_an_impossible_law() {
+    let names: Vec<_> = (0..12).map(|i| format!("A{i}")).collect();
+    let types = names.join(", ");
+    let choices = names
+        .iter()
+        .map(|name| format!("{name} in {{i64, str}}"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let source = format!(
+        "{WAITING}const fn g<S, V, const law: bool = associative(op), const k: bool>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: S, z: V) -> bool requires S == Box<law> => law\n\
+         const fn outer<T, {types}>(op: const fn(i64, i64) -> i64, x: T, z: tuple<{types}>) -> bool \
+            requires T in {{i64, str}} && {choices} => g(op, wrap(x), x, z)\n"
+    );
+    check_unresolved_law(&source);
+    check_unresolved_law(&source.replace("Box<law> =>", "Box<law> && V == V =>"));
+
+    // GEN-7c.2: report exhaustion if the law itself needs the full product.
+    let required = source.replace(
+        "S == Box<law>",
+        &format!(
+            "tuple<S, V> == tuple<Box<law>, tuple<{}>>",
+            vec!["i64"; names.len()].join(", ")
+        ),
+    );
+    // GEN-17c.3 requires a bound name as the key. A key guard keeps
+    // declaration-time admission, unlike a type test (GEN-7j.2).
+    let guarded = required
+        .replace("const fn outer", "const Key: str = \"a\"\nconst fn outer")
+        .replace(
+            &format!("outer<T, {types}>"),
+            &format!("outer<T, {types}, ...Ps>"),
+        )
+        .replace(
+            &format!("z: tuple<{types}>)"),
+            &format!("z: tuple<{types}>, args: ...{{Ps}})"),
+        )
+        .replace(
+            "=> g(op, wrap(x), x, z)",
+            "{\nif Key in arg_keys(Ps) { return g(op, wrap(x), x, z) }\nreturn false\n}",
+        );
+    for program in [&required, &guarded] {
+        let checked = module(program);
+        assert_eq!(checked.findings.len(), 1, "{program}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+        assert!(
+            checked
+                .report
+                .contains("limit on combinations of stated requirements"),
+            "{}",
+            checked.report
+        );
+    }
+    let selected = module(&guarded.replace("Key in arg_keys(Ps)", "T is i64"));
+    assert!(selected.findings.is_empty(), "{}", selected.report);
+}
+
+/// GEN-3c/d, GEN-8d, GEN-10b: when wrap waits for an instance, the
+/// argument passed straight through as T also becomes concrete there.
+fn check_forwarded_law(
+    (generic, parameter): (&str, &str),
+    condition: &str,
+    cases: [(&str, &str); 2],
+) -> String {
+    let [(first, a), (second, b)] = cases;
+    let source = format!(
+        "struct Box<const b: bool> {{ x: i64 }}\n\
+         struct RowA {{ tag: Box<true> }}\n\
+         struct RowB {{ tag: Box<false> }}\n\
+         operator wrap<T, R>(x: T) -> R\n\
+         impl const fn wrap(x: {first}) -> Box<true> => Box<true>(x: 1)\n\
+         impl const fn wrap(x: {second}) -> Box<false> => Box<false>(x: 2)\n\
+         const fn g<const law: bool = associative(op), const k: bool, {generic}>(\
+            op: const fn(i64, i64) -> i64, b: Box<k>, y: {parameter}) -> bool requires {condition} => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {{{first}, {second}}} => g(op, wrap(x), x)\n\
+         const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+         const fn one() -> bool => outer<{first}>(sub, {a})\n\
+         const fn two() -> bool => outer<{second}>(sub, {b})\n"
+    );
+    let checked = module(&source);
+    assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+    source
+}
+
+/// GEN-3d: strip_null reads the forwarded type in each instance.
+#[test]
+fn a_deferred_law_can_wait_for_a_forwarded_strip() {
+    check_forwarded_law(
+        ("S", "S"),
+        "tuple<Box<law>, strip_null(S)> == tuple<Box<true>, i64>",
+        [("i64", "1"), ("i64?", "null")],
+    );
+}
+
+/// GEN-3c: match the forwarded type after the instance resolves it.
+#[test]
+fn a_deferred_law_can_wait_for_a_forwarded_type() {
+    let source = check_forwarded_law(
+        ("S", "S"),
+        "S == Box<law>",
+        [
+            ("Box<true>", "Box<true>(x: 1)"),
+            ("Box<false>", "Box<false>(x: 2)"),
+        ],
+    );
+    // GEN-7c.2: the third type cannot supply a Box, but is excluded.
+    let excluded = source
+        .replace(
+            "const fn g<",
+            "impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 3)\nconst fn g<",
+        )
+        .replace("} => g(op,", ", i64} && !(T == i64) => g(op,");
+    let checked = module(&excluded);
+    assert!(
+        checked.findings.is_empty(),
+        "{excluded}: {}",
+        checked.report
+    );
+
+    // GEN-7c.2: an input read only by the caller's condition can
+    // still exclude a trial. Both choices of W rule out T == i64.
+    let dependent = excluded
+        .replace("outer<T>", "outer<T, W>")
+        .replace("x: T) -> bool", "x: T, w: W) -> bool")
+        .replace(
+            "!(T == i64)",
+            "W in {str, bool} && (!(T == i64) || W == i64)",
+        )
+        .replace(
+            "outer<Box<true>>(sub, Box<true>(x: 1))",
+            "outer<Box<true>, str>(sub, Box<true>(x: 1), \"a\")",
+        )
+        .replace(
+            "outer<Box<false>>(sub, Box<false>(x: 2))",
+            "outer<Box<false>, bool>(sub, Box<false>(x: 2), true)",
+        );
+    let checked = module(&dependent);
+    assert!(
+        checked.findings.is_empty(),
+        "{dependent}: {}",
+        checked.report
+    );
+    // When W can be i64, the previously excluded trial must be checked.
+    let uncalled = dependent.split_once("const fn sub").unwrap().0;
+    check_unresolved_law(&uncalled.replace("W in {str, bool}", "W in {str, bool, i64}"));
+}
+
+/// GEN-8d, GEN-10b: a fixed length does not settle the type of the
+/// forwarded entry, whether read by type or by key.
+#[test]
+fn a_deferred_law_can_wait_for_a_forwarded_pack_entry() {
+    for condition in [
+        "any U in types(Ts) { U == Box<law> }",
+        "any key in arg_keys(Ts) { Ts[key] == Box<law> }",
+    ] {
+        check_forwarded_law(
+            ("...Ts", "...Ts"),
+            condition,
+            [
+                ("Box<true>", "Box<true>(x: 1)"),
+                ("Box<false>", "Box<false>(x: 2)"),
+            ],
+        );
+    }
+}
+
+/// GEN-10b: the forwarded type supplies the view in each instance.
+#[test]
+fn a_deferred_law_can_wait_for_forwarded_fields() {
+    check_forwarded_law(
+        ("S", "S"),
+        "any U in field_types(S) { U == Box<law> }",
+        [
+            ("RowA", "RowA(tag: Box<true>(x: 1))"),
+            ("RowB", "RowB(tag: Box<false>(x: 2))"),
+        ],
+    );
+}
+
+/// GEN-3c/d, GEN-8d: strip_null cannot bind S. Once the instance
+/// supplies S, both wrap results strip to i64 and law binds to true.
+#[test]
+fn a_law_can_wait_for_a_strip_in_the_same_pattern() {
+    check_instances(
+        "struct Box<const b: bool> { x: i64 }\n\
+         operator wrap<T, R>(x: T) -> R\n\
+         impl const fn wrap(x: i64) -> i64 => x\n\
+         impl const fn wrap(x: str) -> i64? => null\n\
+         const fn g<S, const law: bool = associative(op)>(\
+            op: const fn(i64, i64) -> i64, b: S) -> bool \
+            requires tuple<Box<law>, strip_null(S)> == tuple<Box<true>, i64> => law\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+            requires T in {i64, str} => g(op, wrap(x))\n",
+    );
+}
+
+/// GEN-3c, GEN-7c, GEN-18b.5: an unrelated wait for k cannot change
+/// the known i64 into a Box, or give it a field that supplies the law.
+#[test]
+fn a_fixed_incompatible_type_cannot_supply_an_unstated_law() {
+    for condition in [
+        "S == Box<law>",
+        "Box<law> == S",
+        "S == tuple<Box<law>, Box<k>>",
+        "tuple<Box<law>, S> == tuple<Box<k>, str>",
+        "tuple<Box<k>, str> == tuple<Box<law>, S>",
+        "tuple<Box<law>, strip_null(S)> == tuple<Box<k>, str>",
+        "any U in field_types(Row) { U == tuple<Box<law>, Box<k>> }",
+        "any U in field_types(S) { U == Box<law> }",
+        "any U in field_types(S) { law == k }",
+    ] {
+        let source = format!(
+            "{WAITING}struct Row {{ a: tuple<Box<true>, str> }}\n\
+             const fn g<S, const law: bool = associative(op), const k: bool>(\
+                op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool requires {condition} => k\n\
+             const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> bool \
+                requires T in {{i64, str}} => g(op, wrap(x), 1)\n"
+        );
+        check_unresolved_law(&source);
+    }
+}
+
+/// GEN-7a, GEN-8, GEN-18b condition 5: what a later argument cannot
+/// settle in an uncalled generic body is reported there (#3187).
+fn waiting_default(default: &str, requires: &str, argument: &str) -> String {
+    format!(
+        "{WAITING}const fn f<const m: bool, const law: bool = associative(op), \
+            const k: bool = {default}>(op: const fn(i64, i64) -> i64, b: Box<{argument}>) \
+            -> i64{requires} => 1\n\
+         const fn outer<T>(op: const fn(i64, i64) -> i64, x: T) -> i64 \
+            requires T in {{i64, str}} => f(op, wrap(x))\n"
+    )
+}
+
+/// GEN-2d.2, GEN-8d, GEN-18b.5: an independent default for k is taken
+/// together with law's default. Only an earlier binding can supply law.
+#[test]
+fn an_equality_cannot_replace_a_law_with_a_sibling_default() {
+    let default = "if m { true } else { false }";
+    let source = waiting_default(default, " requires law == k", "m");
+    let checked = module(&source);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+    assert!(
+        checked.report.contains("leaves `law` unresolved"),
+        "{}",
+        checked.report
+    );
+
+    // Giving k directly or through the argument binds law before defaults.
+    for (given, from_text) in [
+        (
+            source.replace("f(op,", "f{k: true}(op,"),
+            [false, true, true],
+        ),
+        (
+            waiting_default(default, " requires law == k", "k").replace("f(op,", "f{m: true}(op,"),
+            [true, false, false],
+        ),
+    ] {
+        let checked = module(&format!(
+            "{given}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+             const fn from_int() -> i64 => outer(sub, 1)\n\
+             const fn from_text() -> i64 => outer(sub, \"a\")\n"
+        ));
+        assert!(checked.findings.is_empty(), "{given}: {}", checked.report);
+        for (caller, expected) in [("from_int", [true; 3]), ("from_text", from_text)] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            assert_eq!(flags(&checked, &instance, "f"), expected, "{given}");
+        }
+    }
+}
+
+/// GEN-2d.3, GEN-8, GEN-18b.5: knowing m cannot break either cycle.
+/// A blocked default that reads law also lacks a value before it is taken.
+#[test]
+fn a_law_and_a_cyclic_or_blocked_default_are_both_unresolved() {
+    for (default, requires) in [
+        ("if m { law } else { !law }", " requires law == k"),
+        ("if m { k } else { !k }", " requires law == k"),
+        ("(m == law)", ""),
+    ] {
+        let source = waiting_default(default, requires, "m");
+        let checked = module(&source);
+        assert_eq!(checked.findings.len(), 1, "{source}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+        assert!(
+            checked.report.contains("leaves `law`, `k` unresolved"),
+            "{source}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2d.2, GEN-3c.2: membership, negation and a self-comparison
+/// only read m. Its default rules out the first key for n.
+#[test]
+fn a_filter_only_reads_the_sibling_default() {
+    let offer = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
+    for test in ["m in {q}", "!(q == m)", "m == m"] {
+        let filter = format!("any q in arg_keys(Ts) {{ {test} }}");
+        for condition in [
+            format!("{offer} && {filter}"),
+            format!("{filter} && {offer}"),
+        ] {
+            let source = format!(
+                "const fn first0<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+                 requires {condition} => n\n\
+                 const fn key0() -> i64 => first0(7, 8)\n"
+            );
+            check_key_calls(&source, 1, &[1, 1]);
+            let explicit = module(&source.replace("first0(7", "first0<1>(7"));
+            assert!(explicit.findings.is_empty(), "{}", explicit.report);
+        }
+    }
+}
+
+/// GEN-3c.3: the only key is refuted, even with an independent
+/// positive category test that offers no binding.
+#[test]
+fn an_independent_category_does_not_hide_a_refuted_key() {
+    let checked = module(
+        "struct Tag { v: i64 }\n\
+         const fn first<const n: i64, ...Ts>(xs: ...Ts) -> i64 \
+         requires any p in arg_keys(Ts) { n == p } && !(n == 0) \
+               && any T in types(Ts) { T in struct } => n\n\
+         const fn key(tag: Tag) -> i64 => first(tag)\n",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+}
+
+/// GEN-3c.3: a membership with a plain alternative only tests A.
+/// It cannot turn a refuted witness into an unresolved generic.
+#[test]
+fn a_plain_alternative_preserves_a_complete_refutation() {
+    for test in [
+        "any Y in types(Ts) { Y in {i64, A} }",
+        "any Y in types(Ts) { Y in {i64, list<strip_null(A)>} }",
+    ] {
+        let bind = "any X in types(Ts) { X == A }";
+        for (a, b) in [(test, bind), (bind, test)] {
+            let checked = module(&format!(
+                "const fn pick<A, ...Ts>(xs: ...Ts) -> i64 requires {a} && {b} && !(A == i64) => 1\n\
+                 const fn key() -> i64 => pick(7)\n"
+            ));
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+        }
+    }
+}
+
+/// GEN-3c.3: an aggregate equality waits for the reference inside it.
+#[test]
+fn aggregate_witnesses_wait_for_their_elements() {
+    for (ty, value, expected) in [
+        (
+            "list<i64>",
+            "[n]",
+            ConstantValue::List(vec![ConstantValue::Int(1)]),
+        ),
+        (
+            "tuple<i64, i64>",
+            "(n, 1)",
+            ConstantValue::Tuple(vec![ConstantValue::Int(1); 2]),
+        ),
+    ] {
+        let aggregate = format!("xs == {value}");
+        for (a, b) in [
+            (aggregate.as_str(), "n == 1"),
+            ("n == 1", aggregate.as_str()),
+        ] {
+            let checked = module(&format!(
+                "const fn pick<const xs: {ty}, const n: i64>() -> i64 \
+                 requires {a} && {b} => 1\n\
+                 const fn key() -> i64 => pick()\n"
+            ));
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+            let values = constant_arguments(&checked, body(&checked, "key"), "pick");
+            assert!(
+                matches!(values.as_slice(),
+                [xs, ConstantValue::Int(1)] if xs.same(&expected) == Some(true)),
+                "{values:?}"
+            );
+        }
+    }
+}
+
+/// GEN-3c.3, GEN-10b.1: a partial key offer must leave the earlier
+/// key available when a plain equality can settle its condition.
+#[test]
+fn a_partial_key_leaves_the_zero_equality_available() {
+    let tuple = "any T in types(Ts) { T == tuple<A, Scaled<f>> }";
+    let key = "any p in arg_keys(Ts) { accepted == (p == 0 && flag) }";
+    for (a, b) in [(tuple, key), (key, tuple)] {
+        let checked = module(&format!(
+            "struct Scaled<const k: f64> {{ value: f64 }}\n\
+             const fn pick<A, const f: f64, const flag: bool, const accepted: bool, ...Ts>(xs: ...Ts) -> f64 \
+             requires f == 0.0 && flag == (f == 0.0) && {a} && {b} && accepted => f\n\
+             const fn key(y: tuple<i64, Scaled<0.0>>, z: i64) -> f64 => pick(y, z)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let values = constant_arguments(&checked, body(&checked, "key"), "pick");
+        assert!(
+            matches!(
+                values.as_slice(),
+                [
+                    ConstantValue::Float(0.0),
+                    ConstantValue::Bool(true),
+                    ConstantValue::Bool(true)
+                ]
+            ),
+            "{values:?}"
+        );
+    }
+}
+
+/// GEN-3c.3, GEN-10b.1,5: the first tuple wins both rankings even
+/// when the list offers a different size before f is settled.
+#[test]
+fn a_partial_membership_keeps_the_first_tuple() {
+    let tuple = "any T in types(Ts) { T == tuple<Size<n>, Scaled<f>> }";
+    let member = "any U in types(Ts) { U in {list<Size<n>>, tuple<Size<n>, Scaled<f>>} }";
+    for (a, b) in [(tuple, member), (member, tuple)] {
+        let checked = module(&format!(
+            "struct Size<const n: i64> {{ v: i64 }}\n\
+             struct Scaled<const k: f64> {{ value: f64 }}\n\
+             const fn pick<const n: i64, const f: f64, ...Ts>(xs: ...Ts) -> i64 \
+             requires {a} && {b} && f == 0.0 => n\n\
+             const fn both(y: tuple<Size<1>, Scaled<0.0>>, z: list<Size<2>>, w: tuple<Size<2>, Scaled<0.0>>) -> i64 => pick(y, z, w)\n\
+             const fn only(y: tuple<Size<1>, Scaled<0.0>>, z: list<Size<2>>) -> i64 => pick(y, z)\n"
+        ));
+        for name in ["both", "only"] {
+            let values = constant_arguments(&checked, body(&checked, name), "pick");
+            assert!(
+                matches!(
+                    values.as_slice(),
+                    [ConstantValue::Int(1), ConstantValue::Float(0.0)]
+                ),
+                "{values:?}"
+            );
+        }
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
+/// GEN-3c.2–3: a short-circuit read of flag cannot bind it or hide
+/// the complete refutation of the only flag offered by q.
+#[test]
+fn a_quantified_value_read_preserves_a_complete_refutation() {
+    let bind = "any q in arg_keys(Ts) { flag == (q == 2) }";
+    let mut failures = Vec::new();
+    for key in [0, 2] {
+        let read = format!("any p in arg_keys(Ts) {{ accepted == (p == {key} || flag) }}");
+        for fixed in ["accepted == true && ", "accepted == false && ", ""] {
+            for (a, b) in [(read.as_str(), bind), (bind, read.as_str())] {
+                let checked = module(&format!(
+                    "const fn pick<const accepted: bool, const flag: bool, ...Ts>(xs: ...Ts) -> i64 \
+                     requires {fixed}{a} && {b} && !(flag == false) => 1\n\
+                     const fn key() -> i64 => pick(7, 8)\n"
+                ));
+                if checked.findings.len() != 1
+                    || checked.findings[0].code != "constraint/requires.unmet"
+                {
+                    failures.push(format!("{fixed}{a} && {b}: {}", checked.report));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// GEN-3c.4, UNIT-13: the value predicate accepts both zeros. The
+/// selected type witness keeps the sign of the first constant.
+#[test]
+fn equal_zeros_keep_the_first_type_witness() {
+    let mut source = String::from("struct Scaled<const k: f64> { value: f64 }\n");
+    let mut cases = Vec::new();
+    let bind = "any T in types(Ts) { T == Scaled<f> }";
+    let literals = ["f == 0.0", "f == -0.0"];
+    let quantified = literals
+        .into_iter()
+        .chain(["f == f + 0.0"])
+        .map(|test| format!("any p in arg_keys(Ts) {{ {test} }}"));
+    for test in literals.map(String::from).into_iter().chain(quantified) {
+        for (a, b) in [(bind, test.as_str()), (test.as_str(), bind)] {
+            let pick = format!("pick{}", cases.len());
+            source.push_str(&format!(
+                "const fn {pick}<const f: f64, ...Ts>(xs: ...Ts) -> i64 requires {a} && {b} => 1\n"
+            ));
+            for (args, expected) in [("x, y", -0.0_f64), ("x", -0.0), ("y, x", 0.0), ("y", 0.0)] {
+                let caller = format!("key{}", cases.len());
+                source.push_str(&format!(
+                    "const fn {caller}(x: Scaled<-0.0>, y: Scaled<0.0>) -> i64 => {pick}({args})\n"
+                ));
+                cases.push((caller, pick.clone(), expected));
+            }
+        }
+    }
+    // GEN-2d.2, GEN-3c.3: the tuple needs one of its two slots
+    // before it can bind the other. A default must not choose the sign.
+    let pair = "any T in types(Ts) { T == tuple<A, Scaled<f>> }";
+    let zero = "f == 0.0";
+    for (a, b) in [(pair, zero), (zero, pair)] {
+        for (default, extra, args, sibling, expected) in [
+            ("", "", "y", "", 0.0),
+            (" = -0.0", ", x: tuple<str, Scaled<-0.0>>", "y, x", "", 0.0),
+            // If another witness supplies A, the tuple can bind f directly.
+            (
+                "",
+                ", x: tuple<str, Scaled<-0.0>>, z: list<str>",
+                "y, x, z",
+                " && any U in types(Ts) { U == list<A> }",
+                -0.0,
+            ),
+        ] {
+            let pick = format!("pick{}", cases.len());
+            let caller = format!("key{}", cases.len());
+            source.push_str(&format!(
+                "const fn {pick}<A, const f: f64{default}, ...Ts>(xs: ...Ts) -> f64 \
+                 requires {a} && {b}{sibling} => f\n\
+                 const fn {caller}(y: tuple<i64, Scaled<0.0>>{extra}) -> f64 => {pick}({args})\n"
+            ));
+            cases.push((caller, pick, expected));
+        }
+    }
+    let checked = module(&source);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, pick, expected) in cases {
+        let values = constant_arguments(&checked, body(&checked, &caller), &pick);
+        assert!(
+            matches!(values.as_slice(), [ConstantValue::Float(f)] if f.to_bits() == expected.to_bits()),
+            "{caller} expected {expected:?}, got {values:?}"
+        );
+    }
+}
+
+/// GEN-2d, GEN-3c: a computed extent consumes m without inferring it.
+#[test]
+fn a_computed_extent_does_not_reserve_a_default() {
+    let offer = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
+    let test = "any T in types(Ts) { T == list<i64, m + 1> }";
+    for (a, b) in [(offer, test), (test, offer)] {
+        let checked = module(&format!(
+            "const fn first<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+             requires {a} && {b} => n\n\
+             const fn key(xs: list<i64, 2>) -> i64 => first(xs, 8)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let values = constant_arguments(&checked, body(&checked, "key"), "first");
+        assert!(
+            matches!(
+                values.as_slice(),
+                [ConstantValue::Int(1), ConstantValue::Int(1)]
+            ),
+            "{values:?}"
+        );
     }
 }

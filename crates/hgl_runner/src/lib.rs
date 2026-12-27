@@ -40,6 +40,10 @@ mod annotation;
 mod checked;
 mod discovery;
 mod owner;
+mod site;
+
+pub use discovery::inventory;
+pub use site::{CaseSite, Place};
 
 use std::collections::{HashMap, HashSet};
 
@@ -51,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 pub use annotation::Expectation;
 use annotation::{MatchRegion, match_line};
-pub use checked::{Analysis, Checked, check_program, surviving_program};
+pub use checked::{Analysis, Checked, check_program, open_calls, surviving_program};
 use discovery::Discovery;
 use owner::file_owner;
 
@@ -171,11 +175,14 @@ impl Problem {
 }
 
 /// The two kinds of case (TST-15).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CaseKind {
     /// A named test, to be run.
+    #[serde(alias = "Executable")]
     Executable,
     /// A declaration, import or test expected to be rejected.
+    #[serde(alias = "Rejection")]
     Rejection,
 }
 
@@ -206,6 +213,8 @@ pub struct Case {
     /// file, the line the owner starts on and a few words for it
     /// otherwise.
     pub identity: String,
+    /// The written identity and place, also kept across a native build.
+    pub site: CaseSite,
     /// The source where the case is written, including an example's comment.
     pub file: FileId,
     /// Its kind.
@@ -388,10 +397,13 @@ fn prepare_cases(
         .modules
         .iter()
         .flat_map(|module| {
-            module
-                .tests
-                .iter()
-                .map(|test| (format!("{}::{}", module.path, test.name), test))
+            module.tests.iter().map(|test| {
+                (
+                    format!("{}::{}", module.path, test.name),
+                    &module.path,
+                    test,
+                )
+            })
         })
         .collect();
     let rejected_tests = discovery.rejected_tests(sources);
@@ -399,7 +411,7 @@ fn prepare_cases(
     // TST-14: "Unknown selectors reject."
     let names: Vec<_> = executable
         .iter()
-        .map(|(identity, _)| identity)
+        .map(|(identity, _, _)| identity)
         .chain(rejected_tests.iter())
         .map(String::as_str)
         .collect();
@@ -439,6 +451,7 @@ fn prepare_cases(
     for (owner, outcome, expected) in outcomes {
         report.cases.push(Case {
             identity: discovery.identity(sources, owner),
+            site: discovery.site(sources, owner),
             file: discovery.file(owner),
             kind: CaseKind::Rejection,
             selection: discovery.selection(owner),
@@ -448,7 +461,7 @@ fn prepare_cases(
     }
 
     // The executable cases will be run by the target where one is named.
-    for (identity, test) in executable {
+    for (identity, module, test) in executable {
         let case_selection = CaseSelection::Named {
             integration: test.integration,
         };
@@ -460,6 +473,11 @@ fn prepare_cases(
         ) {
             report.cases.push(Case {
                 identity,
+                site: CaseSite {
+                    module: module.clone(),
+                    name: test.name.clone(),
+                    place: Place::new(sources, test.at.file, test.at.span.start),
+                },
                 file: test.at.file,
                 kind: CaseKind::Executable,
                 selection: case_selection,

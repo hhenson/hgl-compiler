@@ -1,7 +1,8 @@
 //! Matches a type against a pattern that names generic parameters, and binds them (GEN-2, GEN-10).
 
 use super::Typer;
-use super::fit::whole;
+use super::fit::{not_null, whole};
+use crate::declared::mentions;
 use crate::hir::TypePackArgument;
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, Parameter, Type,
@@ -21,6 +22,58 @@ pub(super) fn infer(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
+}
+
+/// What a requested output decides about the result's type (GEN-2).
+/// A nullable place alone leaves a bare type parameter open. An
+/// explicit type argument decides it whole. A requested payload of a
+/// fallible result can also be read from a nullable success (ERR-12,
+/// ERR-15). In that case a bare success parameter can be decided by
+/// the inputs first, such as a dictionary's value type in `get`.
+/// The returned pair preserves that argument context during inference.
+pub(super) fn infer_from_place<'r, 'p>(
+    result: &'r Type,
+    requested: &'p Type,
+    written: bool,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) -> Option<(&'r Type, &'p Type)> {
+    let (result, fallible) = if let Type::Result { value, error } = result
+        && !matches!(not_null(Some(requested)), Some(Type::Result { .. }))
+    {
+        (value.as_ref(), **error == Type::Error)
+    } else {
+        (result, false)
+    };
+    if !written && matches!(result, Type::Parameter { .. }) {
+        if fallible {
+            return Some((result, requested));
+        }
+        if matches!(requested, Type::Nullable(_)) {
+            return None;
+        }
+    }
+    let place = if written || matches!(result, Type::Nullable(_)) {
+        requested
+    } else {
+        not_null(Some(requested)).unwrap_or(requested)
+    };
+    infer(result, place, generics, found);
+    None
+}
+
+/// GEN-2, FN-17d: a partial type never decides an argument. A callback
+/// template can still compare its fixed parts with those at other uses
+/// of the same parameter. Report partial types and all tuple pack
+/// captures separately from the bindings.
+pub(super) fn infer_with_parts(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    partial: &mut dyn FnMut(Location, &Type),
+) {
     match (pattern, actual) {
         (_, Type::Unknown) => {}
         (Type::Parameter { at, .. }, actual) => {
@@ -29,7 +82,11 @@ pub(super) fn infer(
             if !generics.iter().any(|generic| {
                 generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
             }) {
-                find(*at, Argument::Type(actual.clone()), generics, found);
+                if whole(actual) {
+                    find(*at, Argument::Type(actual.clone()), generics, found);
+                } else {
+                    partial(*at, actual);
+                }
             }
         }
         (Type::Function(pattern), Type::Function(actual)) => {
@@ -37,10 +94,12 @@ pub(super) fn infer(
                 .ordinary_parameters()
                 .zip(actual.ordinary_parameters())
             {
-                infer(pattern.ty(), actual.ty(), generics, found);
+                infer_with_parts(pattern.ty(), actual.ty(), generics, found, partial);
             }
             match (&pattern.result, &actual.result) {
-                (Some(pattern), Some(actual)) => infer(pattern, actual, generics, found),
+                (Some(pattern), Some(actual)) => {
+                    infer_with_parts(pattern, actual, generics, found, partial)
+                }
                 (Some(Type::Parameter { at, .. }), None) if pattern.result_admits_none => {
                     // FN-17: a result-only parameter takes the absence
                     // of a result from an actual callback.
@@ -50,10 +109,12 @@ pub(super) fn infer(
             }
         }
         (Type::Nullable(pattern), Type::Nullable(actual)) => {
-            infer(pattern, actual, generics, found)
+            infer_with_parts(pattern, actual, generics, found, partial)
         }
         // A `T` given where a `T?` is expected (TYPE-14).
-        (Type::Nullable(pattern), actual) => infer(pattern, actual, generics, found),
+        (Type::Nullable(pattern), actual) => {
+            infer_with_parts(pattern, actual, generics, found, partial)
+        }
         (
             Type::Named {
                 module,
@@ -70,7 +131,7 @@ pub(super) fn infer(
         ) if (module, declaration) == (actual_module, actual_declaration) => {
             let mut each = |pattern: &Argument, actual: &Argument| match (pattern, actual) {
                 (Argument::Type(pattern), Argument::Type(actual)) => {
-                    infer(pattern, actual, generics, found);
+                    infer_with_parts(pattern, actual, generics, found, partial);
                 }
                 (Argument::Constant(pattern), Argument::Constant(actual)) => {
                     infer_constant(pattern, actual, generics, found);
@@ -107,7 +168,7 @@ pub(super) fn infer(
                     types_of(&arguments[first..=last]),
                     types_of(&actual_arguments[first..middle]),
                 ) {
-                    infer_tuple(&patterns, &actuals, generics, found);
+                    infer_tuple(&patterns, &actuals, generics, found, partial);
                 }
                 return;
             }
@@ -116,7 +177,7 @@ pub(super) fn infer(
             }
         }
         (Type::Tuple(patterns), Type::Tuple(actuals)) => {
-            infer_tuple(patterns, actuals, generics, found);
+            infer_tuple(patterns, actuals, generics, found, partial);
         }
         (
             Type::List { element, size },
@@ -125,7 +186,7 @@ pub(super) fn infer(
                 size: actual_size,
             },
         ) => {
-            infer(element, actual, generics, found);
+            infer_with_parts(element, actual, generics, found, partial);
             if let (Some(size), Some(actual_size)) = (size, actual_size) {
                 infer_constant(size, actual_size, generics, found);
             }
@@ -144,13 +205,13 @@ pub(super) fn infer(
                     if matches!(actual_of.as_ref(), Type::Atomic(_))
                         || !matches!(Type::atomic((**actual_of).clone()), Type::Atomic(_)) =>
                 {
-                    infer(pattern_of, actual_of, generics, found);
+                    infer_with_parts(pattern_of, actual_of, generics, found, partial);
                 }
                 actual
                     if !matches!(actual, Type::Nullable(_))
                         && Type::delta(Type::atomic(actual.clone())) == *actual =>
                 {
-                    infer(inner, actual, generics, found);
+                    infer_with_parts(inner, actual, generics, found, partial);
                 }
                 _ => {}
             }
@@ -158,7 +219,9 @@ pub(super) fn infer(
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
         | (Type::Atomic(pattern), Type::Atomic(actual))
-        | (Type::Delta(pattern), Type::Delta(actual)) => infer(pattern, actual, generics, found),
+        | (Type::Delta(pattern), Type::Delta(actual)) => {
+            infer_with_parts(pattern, actual, generics, found, partial)
+        }
         // A generic target's trace has its parameter's own type as its
         // cell, and a tuple's trace the tuple it is of (TST-5,
         // `Type::trace_cell`): `tuple<T, T>` is found from it.
@@ -166,9 +229,9 @@ pub(super) fn infer(
             Type::Delta(of)
                 if matches!(**of, Type::Tuple(_)) && !matches!(**pattern, Type::Delta(_)) =>
             {
-                infer(pattern, of, generics, found)
+                infer_with_parts(pattern, of, generics, found, partial)
             }
-            _ => infer(pattern, actual, generics, found),
+            _ => infer_with_parts(pattern, actual, generics, found, partial),
         },
         // TYPE-9: "For non-composite S, `atomic<S>` normalizes to S
         // before matching". An `atomic<T>` given a value of a type that
@@ -176,7 +239,7 @@ pub(super) fn infer(
         (Type::Atomic(pattern), actual)
             if !matches!(Type::atomic(actual.clone()), Type::Atomic(_)) =>
         {
-            infer(pattern, actual, generics, found)
+            infer_with_parts(pattern, actual, generics, found, partial)
         }
         (
             Type::Dict { key, value },
@@ -185,8 +248,8 @@ pub(super) fn infer(
                 value: actual_value,
             },
         ) => {
-            infer(key, actual_key, generics, found);
-            infer(value, actual_value, generics, found);
+            infer_with_parts(key, actual_key, generics, found, partial);
+            infer_with_parts(value, actual_value, generics, found, partial);
         }
         (
             Type::RollingWindow {
@@ -200,7 +263,7 @@ pub(super) fn infer(
                 minimum: actual_minimum,
             },
         ) => {
-            infer(value, actual, generics, found);
+            infer_with_parts(value, actual, generics, found, partial);
             infer_constant(maximum, actual_maximum, generics, found);
             // TYPE-11: "Omitted minimum equals maximum."
             if let Some(minimum) = minimum {
@@ -215,8 +278,8 @@ pub(super) fn infer(
                 error: actual_error,
             },
         ) => {
-            infer(value, actual_value, generics, found);
-            infer(error, actual_error, generics, found);
+            infer_with_parts(value, actual_value, generics, found, partial);
+            infer_with_parts(error, actual_error, generics, found, partial);
         }
         _ => {}
     }
@@ -232,6 +295,7 @@ fn infer_tuple(
     actuals: &[Type],
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
+    partial: &mut dyn FnMut(Location, &Type),
 ) {
     let pack = |ty: &Type| expanded_pack(ty, generics);
     let mut unknown = Vec::new();
@@ -298,17 +362,21 @@ fn infer_tuple(
                     .collect::<Option<Vec<_>>>(),
                 _ => Some(types.to_vec()),
             };
-            if found[index].is_none()
-                && let Some(captured) = captured
-            {
-                found[index] = Some(Argument::Type(Type::Tuple(captured)));
+            if let Some(captured) = captured {
+                // GEN-10d, FN-17b: every occurrence constrains the same
+                // sequence, even if the first supplied only its width.
+                let tuple = Type::Tuple(captured);
+                partial(generics[index].at, &tuple);
+                if found[index].is_none() {
+                    found[index] = Some(Argument::Type(tuple));
+                }
             }
             position += length;
         } else {
             let Some(actual) = actuals.get(position) else {
                 return;
             };
-            infer(pattern, actual, generics, found);
+            infer_with_parts(pattern, actual, generics, found, partial);
             position += 1;
         }
     }
@@ -351,6 +419,25 @@ fn infer_each(
         }
     }
     element
+}
+
+/// GEN-3c: a position where [`infer_value`] can bind a value.
+/// Neither a pack lookup nor `strip_null` supplies its input.
+pub(super) fn value_position(ty: &Type, at: Location) -> bool {
+    fn binds(value: &ConstantValue, at: Location) -> bool {
+        match value {
+            ConstantValue::Parameter { at: slot, .. } => *slot == at,
+            ConstantValue::List(items) | ConstantValue::Tuple(items) => {
+                items.iter().any(|item| binds(item, at))
+            }
+            _ => false,
+        }
+    }
+    ty.any_part_within(
+        &|_| false,
+        &|constant| binds(&constant.value, at),
+        &|part| !matches!(part, Type::PackMember { .. } | Type::StripNull(_)),
+    )
 }
 
 /// [`infer_constant`], for the value `pattern` is, at any depth inside a
@@ -399,24 +486,13 @@ fn infer_constant(
     infer_value(&pattern.value, actual, generics, found);
 }
 
-/// Records that the generic parameter declared at `at` stands for
-/// `argument`, unless something has been found for it already or the
-/// argument is a type with a part that is not known.
+/// Record the first complete binding at this parameter (GEN-2).
 fn find(
     at: Location,
     argument: Argument,
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
-    // A type that is not known all the way down decides nothing: the
-    // `tuple<list<_>, i64>` of `([], 0)` would let any list through in
-    // its unknown part. A later argument may say the whole of it, and
-    // this one is then read again as that.
-    if let Argument::Type(ty) = &argument
-        && !whole(ty)
-    {
-        return;
-    }
     let position = generics.iter().position(|generic| generic.at == at);
     if let Some(position) = position
         && found[position].is_none()
@@ -546,4 +622,168 @@ impl Typer<'_> {
             other => other.clone(),
         }
     }
+}
+
+/// FN-17b/d: compare the known parts of every occurrence of the
+/// same parameter, without committing a partial type as its binding.
+pub(super) fn infer_callback_parts(
+    equations: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) -> bool {
+    // Resolve the widths first so that even a tuple split by a later
+    // equation contributes every capture on the comparison pass.
+    infer_equations(equations, generics, found);
+    let mut parts: Vec<(Location, Type)> = Vec::new();
+    let mut conflict = false;
+    let mut compare = |at, ty: &Type| {
+        conflict |= parts.iter().any(|(other, known)| {
+            *other == at && crate::declared::same_type(known, ty) == Some(false)
+        });
+        parts.push((at, ty.clone()));
+    };
+    for (pattern, expected) in equations {
+        infer_with_parts(pattern, expected, generics, found, &mut compare);
+    }
+    // GEN-10d: a later tuple may fill a hole in the first capture.
+    // Its type then constrains member lookups and value pack inputs.
+    for (at, part) in parts {
+        if let Type::Tuple(types) = part
+            && let Some(index) = generics
+                .iter()
+                .position(|g| g.at == at && matches!(g.kind, GenericKind::Pack { .. }))
+            && let Some(Argument::Type(Type::Tuple(slots))) = &mut found[index]
+        {
+            for (slot, ty) in slots.iter_mut().zip(types) {
+                if !whole(slot) && whole(&ty) {
+                    *slot = ty;
+                }
+            }
+        }
+    }
+    !conflict
+}
+
+/// Learn from every equation in order, then again from those that still
+/// name an unknown until none adds a binding (GEN-2, GEN-3).
+pub(super) fn infer_equations(
+    equations: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    for (pattern, actual) in equations {
+        infer(pattern, actual, generics, found);
+    }
+    settle_tuple_inputs(equations, generics, found);
+}
+
+/// GEN-3 and GEN-10: retain tuple-pack equations in these input
+/// containers, including a named type's generic arguments, such as the
+/// `tuple<...Us, ...Vs>` of `Boxed<tuple<...Us, ...Vs>>`. This discovers
+/// evidence; infer still performs every binding.
+pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bool {
+    match ty {
+        // GEN-31 (proposed): a struct's arguments that expand a pack are
+        // an equation as a tuple's elements are.
+        Type::Named { arguments, .. } => arguments.iter().any(|argument| {
+            matches!(argument, Argument::Type(ty)
+                if expanded_pack(ty, generics).is_some() || has_tuple_equation(ty, generics))
+        }),
+        Type::Tuple(elements) => elements.iter().any(|element| {
+            expanded_pack(element, generics).is_some() || has_tuple_equation(element, generics)
+        }),
+        Type::List { element, .. } | Type::Nullable(element) | Type::Set(element) => {
+            has_tuple_equation(element, generics)
+        }
+        Type::Dict { key, value } | Type::Result { value, error: key } => {
+            has_tuple_equation(key, generics) || has_tuple_equation(value, generics)
+        }
+        _ => false,
+    }
+}
+
+/// GEN-3, GEN-10: revisit tuple equations until no new generic is bound.
+/// Once the widths are known the split can still decide a scalar.
+/// Each pass adds a binding or terminates; it never guesses a partition.
+pub(super) fn settle_tuple_inputs(
+    inputs: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    revisit_tuple_inputs(inputs, generics, found, infer);
+}
+
+/// GEN-2b, GEN-10: replay can require complete bindings where
+/// the initial reading also records provisional pack widths.
+pub(super) fn revisit_tuple_inputs(
+    inputs: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    learn: impl Fn(&Type, &Type, &[GenericParameter], &mut [Option<Argument>]),
+) {
+    loop {
+        let before = found.iter().filter(|argument| argument.is_some()).count();
+        for (pattern, actual) in inputs {
+            if generics
+                .iter()
+                .zip(found.iter())
+                .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
+            {
+                learn(pattern, actual, generics, found);
+            }
+        }
+        if before == found.iter().filter(|argument| argument.is_some()).count() {
+            break;
+        }
+    }
+}
+
+/// GEN-7 and GEN-10: a tuple capture satisfies the callee's cardinality
+/// for all lengths admitted by the declaration that forwards it.
+pub(super) fn tuple_pack_fits(
+    pack: &hir::TypePackArgument,
+    generic: &GenericParameter,
+    enclosing: &[GenericParameter],
+    program: &Program,
+) -> bool {
+    let GenericKind::Pack { minimum, maximum } = generic.kind else {
+        return true;
+    };
+    let (lower, upper) = tuple_pack_cardinality(pack, enclosing, program);
+    lower >= minimum && maximum.is_none_or(|maximum| upper.is_some_and(|upper| upper <= maximum))
+}
+
+/// Move tuple-captured sequences into the same pack table used by value
+/// packs and reflection. Generic argument slots retain the existing unknown
+/// marker: a pack is never substituted as a single tuple-valued type.
+pub(super) fn tuple_pack_bindings(
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    enclosing: &[GenericParameter],
+) -> Vec<hir::TypePackArgument> {
+    let mut packs = Vec::new();
+    for (index, generic) in generics.iter().enumerate() {
+        if matches!(generic.kind, GenericKind::Pack { .. })
+            && let Some(Argument::Type(Type::Tuple(types))) = &mut found[index]
+        {
+            let mut sources = Vec::new();
+            for ty in types.iter() {
+                if let Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } = ty
+                    && enclosing.iter().any(|generic| {
+                        generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+                    })
+                    && !sources.contains(at)
+                {
+                    sources.push(*at);
+                }
+            }
+            let types = std::mem::take(types);
+            let mut captured = hir::TypePackArgument::positional(index, types);
+            captured.forwarded_from = sources.first().copied();
+            captured.tuple_sources = sources;
+            packs.push(captured);
+            found[index] = Some(Argument::Type(Type::Unknown));
+        }
+    }
+    packs
 }

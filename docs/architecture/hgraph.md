@@ -90,7 +90,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | Application `demo.app` (UNIT-14) | In its module's unit, `::hglrt::application::Output application_()`, which runs its run statement once; `applications/app-demo-app.cpp`, an entry unit whose `main` is the library's host of that run, `::hglrt::application::main` (`apps`, `assemble`) |
 | Its `inject run_config{...}`, `inject global_state` and `put`s before its run statement (UNIT-14, RUN-6) | The function's first statements, in the order written: `const ::hglrt::RunConfig run_config = ...;` of the braces, which `hgl run` has written what starts it gives over, and a store of its own, `::hglrt::application::Store store_`, which the run gives its graph before the entry is wired |
 | `eval call`, `run call` (RUN-1, RUN-3) | `::hglrt::application::run<T, D>(store_, entry, bounds_, mode)`: the entry wires the call and core's `record` of its result under `"run.output"`, read with test eval's trace types (an atomic struct whole, a window by its arrival), as an eval's does; `run` of an entry with no result. The plan of the run statement (`hgl_lower::runs::Runs::application`) gives the arguments and defaults it holds, in the order written where that shows (EXPR-2), the entry's call, what is recorded and the mode; `bounds_` is each field of `run_config`, or `Bounds{}` where the application injects none (`lifecycle::run_bounds`). `eval` is a simulation, `run` in real time |
-| `let seen = capture(attempt, value)` (ERR-7, ERR-8) | A graph of its own for the call, a struct `captured_00_` in the graph's struct, whose `compose` takes each connection of the call as a port and each other argument as an `hgraph::Scalar`, and calls the callable; the library's `::hglrt::capture<captured_00_>(wiring_, value)`, which is hgraph's `compiled::try_except_` of it with canonical errors (`<hglrt/capture.h>`), the child compiled for the shape of each connection it is given (`::hglrt::compile_shaped_child`, `<hglrt/boundary.h>`; `[bid, ask]` has a source for each position and no output for the whole): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
+| `let seen = capture(attempt, value)` (ERR-7, ERR-8) | A graph of its own for the call, a struct `captured_00_` in the graph's struct, whose `compose` takes each connection of the call as a port and each other argument as an `hgraph::Scalar`, and calls the callable; the library's `::hglrt::capture<captured_00_>(wiring_, value)`, which starts a fixed child with the parent and selects fresh instances of that child in a switch on restart. Each child runs `compiled::try_except_` and stops the failed part before returning to the parent (`<hglrt/capture.h>`), the child compiled for the shape of each connection it is given (`::hglrt::compile_shaped_child`, `<hglrt/boundary.h>`; `[bid, ask]` has a source for each position and no output for the whole): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)`: the ports of the boundary's fields |
 | A temporal value of `error`, of `result<T, error>` (ERR-2, ERR-4) | `TS<::hglrt::error>`, hgraph's `CanonicalError`; `TS<::hglrt::result<T>>`, registered with hgraph as an atomic; read, published, given as a constant and a trace's cell as a scalar is, each compared by its own equality, which excludes an error's provenance |
 | A result taken as its success value in a `when` (ERR-5, ERR-8, ERR-15) | Hold the result before the statement and call `::hglrt::raise(held.error())` on failure. The raised error keeps its context. |
@@ -513,7 +513,7 @@ toolchain, workspace, and processes for native builds and runs.
 | `HGL_HGRAPH_SDK` | hgraph's C++ SDK prefix. Defaults to `../libexec/hgraph-sdk` beside the resolved executable |
 | `HGL_HGRAPH_DEPS` | The SDK's dependency prefix. Defaults to `../libexec/hgraph-deps` beside the resolved executable |
 | `HGL_HGRAPH_DEBUG` | hgraph's libraries built for debugging, which a debug build links: a directory laid out as a release's `libexec`, with the SDK in `hgraph-sdk` and its dependency prefix in `hgraph-deps`. Defaults to `../libexec/hgraph-debug` beside the resolved executable, where the `hgl-debug` package installs them |
-| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set (to a value other than `0`) and the resolved SDK's `hgl-sdk.txt` `tag` or `commit` is missing or differs from `HGRAPH_TAG` or `HGRAPH_COMMIT` |
+| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set to a non-empty value other than `0` and the resolved SDK's `hgl-sdk.txt` `tag` or `commit` is missing or differs from `HGRAPH_TAG` or `HGRAPH_COMMIT` |
 | `CXX` | The compiler, of the platform's family: GCC 15 or later on Linux, Apple clang 21 or later on macOS. Otherwise, on Linux, the first of `g++-17`, `g++-16`, `g++-15`, `g++` on the `PATH` that is GCC 15 or later, and on macOS `clang++`. A compiler is known by the macros it defines (`-dM -E`), not by its name |
 | `HGL_CPP_FLAGS` | Flags added to every compile and link, the runtime library's too: `-O2`, `-g`, the sanitizers |
 | `HGL_NATIVE_CACHE` | Where builds are kept; otherwise `hgl/native` in the user's cache directory |
@@ -537,8 +537,13 @@ hgraph's libraries built for debugging where they are given, and the
 optimised ones otherwise (`choose` in `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`):
 those `HGL_HGRAPH_DEBUG` names; else, where neither `HGL_HGRAPH_SDK` nor
 `HGL_HGRAPH_DEPS` is set, those in `../libexec/hgraph-debug` beside the
-resolved executable, where their `hgl-sdk.txt` names the hgraph tag
-`hgl` is built for. Either is taken only whole (`hgraph/sdk/package.rs`):
+resolved executable. Automatic selection requires both `tag` and
+`commit` in the bundled SDK's `hgl-sdk.txt` to match `HGRAPH_TAG` and
+`HGRAPH_COMMIT`. If either differs or is missing, the driver selects the
+optimised libraries even with `HGL_HGRAPH_ALLOW_TAG_MISMATCH` set. For an
+explicit `HGL_HGRAPH_DEBUG` package, the override can accept an SDK tag
+or commit mismatch with the warning described above.
+Either package is taken only whole (`hgraph/sdk/package.rs`):
 laid out as above; its SDK's `hgl-sdk.txt` saying `build-type=Debug`;
 the CMake packages a build configures from, hgraph's, fmt's, spdlog's
 and simdjson's, each there with every library it imports there; each of
@@ -561,12 +566,19 @@ description of a program are configured with the libraries' own build
 type, `Debug` for hgraph's debug libraries and `Release` for the
 optimised ones, which picks what a package imports where it imports a
 library of each configuration, so that a program links the build of fmt
-and spdlog hgraph's libraries were built against; the description takes
-none of the build type's flags. A debug build's runtime library is
-compiled with `-O0 -g` alone, whichever libraries it links. A debug build
-says on standard error, before it builds, which it links, and why where
-it links the optimised ones, and its JSON description says it too
-(below).
+and spdlog hgraph's libraries were built against. The description uses
+the toolchain's flags alone. A debug build appends `-O0 -g` to
+`HGL_CPP_FLAGS` in `CMAKE_CXX_FLAGS`. For the runtime library it clears
+`CMAKE_CXX_FLAGS_<CONFIG>` and `CMAKE_SHARED_LINKER_FLAGS_<CONFIG>`
+for the selected configuration, `DEBUG` or `RELEASE`.
+
+Before building, a debug build reports the selected libraries and any
+fallback reason on standard error. A successful
+`hgl build --debug --format json` includes `debugLaunch` for the
+application selected with `--application` or when the program has exactly
+one application and it is unblocked. Its `hgraph` object gives
+`libraries` (`debug` or `optimised`), `sdk` (the SDK prefix) and
+`dependencies` (the dependency prefix).
 
 Every CMake `hgl` runs, for an ordinary build and a debug one, finds
 packages in the SDK and the dependency prefix alone (`CONFINED` in
@@ -618,8 +630,8 @@ family and version, the build banner from the same predefined-macro probe,
 the selected `ld.lld` version, the flags, the runtime library's sources,
 the [precompiled header setting](cli.md#precompiled-c-header)
 and the compiler's environment (`MACOSX_DEPLOYMENT_TARGET` and `SDKROOT`
-on macOS). Under a lock, the runtime
-library is configured, built and installed with CMake; a small CMake
+on macOS). Under a lock, the driver marks the cache entry before CMake
+configures, builds and installs the runtime library. A small CMake
 project of the driver's own, a program linked with it, is configured,
 and CMake's file API describes how CMake compiles and links it, which
 is the description every generated unit is built with
@@ -640,11 +652,15 @@ each library on the way; it is run with no variable, as
 `DYLD_LIBRARY_PATH` naming the dependency prefix would load
 conda-forge's libc++ in place of the system's.
 
-A program's workspace is `programs/<hash>` under the cache, keyed by its
-source roots, or the directory named by `--out` or `--keep`. Both flags
-work on `hgl build`, `hgl run` and `hgl test`. The driver holds the workspace
-lock through the build and until its last executable ends. A stop during
-preparation exits immediately. A first stop while waiting for a native tool
+A program's default workspace under the cache is `programs/<hash>` for
+ordinary builds and `debug-programs/<hash>` for `hgl build --debug`, keyed
+by its source roots. An explicit `--out` or `--keep` directory takes
+precedence in either mode. Both flags work on `hgl build`, `hgl run` and
+`hgl test`. The driver holds the workspace lock through the build and
+until its last executable ends. During testing, an interrupt of `hgl` alone
+stops all running test executables and waits for them before exiting 130.
+No queued test starts during that wait. A stop during preparation exits
+immediately. A first stop while waiting for a native tool
 lets that tool exit before the driver exits. A second stop exits immediately.
 Ninja inherits the workspace lock, and tools building the SDK runtime and
 precompiled header inherit the toolchain lock. A second descriptor keeps the
@@ -664,6 +680,11 @@ changes identity, the driver checks both stamp paths against the current
 roots before moving a recognized stamp aside. The build still reports
 the original error. An input at a stamp path takes precedence over
 changing that stamp (#3476).
+
+Before starting Ninja for a build, the driver checks its logs, the logs'
+`.recompact` paths, `.ninja_lock`, and the compiler depfile for each planned
+object against the same sources. It rejects unresolved symlinks at these
+outputs because the tools can create directories before writing them (#3550).
 
 `hgl build ROOT...` checks the program, writes production files and builds
 its production units and application executables. `--tests` includes test
@@ -686,8 +707,13 @@ The linker takes all units of each reachable module and view.
 workspace using `ninja -t compdb` for its module, entry and provider rules.
 The version 1 JSON description includes its absolute path as
 `compileCommands` when requested. A reused build can restore the
-database without compiling. An unchanged database keeps its timestamp,
-and a command without the flag leaves it alone.
+database without compiling. An unchanged database keeps its timestamp.
+An ordinary rebuild without `--compile-commands` leaves the database
+alone. With `--clean`, cleanup removes it if its contents match the
+recorded digest, even without an export request. Cleanup preserves
+edited and unrecorded databases.
+An export checks the database path against the sources on both cold and
+reused builds (#3550).
 
 The providers of the program's own native functions and adaptors
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
@@ -714,8 +740,13 @@ core, every file under `native/hgraph/` of each tree the sources are in and
 where each link to a directory there leads, where each source's providers
 are kept or why it has none, the HGL compiler version and executable
 contents, the prepared toolchain and flags, and any application
-replacements. The inventory
-records whether the tests were built. `hgl run` and `hgl test` reuse the
+replacements. Provider scans skip the selected toolchain's cache entry during
+preparation and recovery. Other entries need a local cache marker or a valid
+local description. In workspaces, generated C++ sources and provider digests
+need their compiler header, and compiled or linked outputs need a matching
+stamp digest. The output preflight protects scanned provider inputs alongside
+discovered HGL sources.
+The inventory records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
 A rebuild atomically moves the previous stamp aside. A failed or interrupted
 build leaves no runnable stamp. Its predecessor's digests remain available
@@ -781,23 +812,14 @@ at once, `failed interrupted`, and a second interrupt of `hgl` ends it
 too. The executable's standard input closed is such a request: what
 started it is gone.
 
-The crate's tests compare the C++ written for its fixture programs,
-`demo.calc`, `demo.values` (value code of every form written),
+The emitter tests compare the C++ written for fixture programs such as
 `demo.composites` (structs, sets, dictionaries and deltas),
-`demo.temporal` (the temporal forms written), `demo.windows` (windows),
-`demo.references` (`ref` parameters and results), `demo.apps` (the
-store and applications), `demo.timing` (schedulers, alarms and
-sources with hooks), `demo.activity` (an input's activity and an
-enum's temporal form), `demo.lifting` (lifted calls and captures),
-`demo.control` (control flow over connections), `demo.composites`
-(structs, sets, dictionaries and deltas), `demo.structs` (temporal
-structs, tuples and nullables), `demo.keyed` (a temporal set and
-dictionary), `demo.lists` (the temporal list) and `demo.nested` (forms
-made of other families' forms), with goldens under
-`crates/hgl_hgraph/tests/goldens/` (`HGL_UPDATE_GOLDENS=1 cargo test -p
-hgl_hgraph --test emit` writes them again; core's module is left out of
-them) and check what blocks what. `crates/hgl_cli/tests/hgraph.rs` checks
-the driver: what is said with no SDK and with a compiler not of the
+`demo.configurations` (configurations) and `demo.natives` (native calls).
+The [golden directory](../../crates/hgl_hgraph/tests/goldens/) lists all
+sets. `HGL_UPDATE_GOLDENS=1 cargo test -p hgl_hgraph --test emit` rewrites
+them, omitting core's module. The tests also check what blocks what.
+`crates/hgl_cli/tests/hgraph.rs` checks the driver: what is said with no
+SDK and with a compiler not of the
 platform's family, `emit` and `run`; and, given an
 SDK, the whole route, that a failed build runs no older executable,
 that `demo.values`, `demo.composites`, `demo.temporal`, `demo.windows`, `demo.references`, `demo.timing`, `demo.activity`, `demo.lifting`, `demo.control`, `demo.structs`, `demo.keyed`, `demo.lists` and `demo.nested` pass, where a failure is
@@ -833,15 +855,14 @@ cargo build --locked --bin hgl
 cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
 ```
 
-For the rejected language root, discovery and execution both analyse
-every rejection. With `CMAKE_BUILD_PARALLEL_LEVEL` set to at least two,
-one job runs discovery while the remaining jobs run the target. All other
-roots use the full budget after discovery.
-
-`check-core` compares the runner's full discovery and execution lists and prints
-the outcomes and counts for each root under its pack, never added together. A case can be reported as not
-run only for its source-located diagnostic of the target, `the hgraph
-target does not write ... yet`, under the form the list gives it. A
+`check-core` runs `hgl test --target hgraph` once per root and reads its
+[case results](runner.md#case-results). It compares each kind and source
+position with the parsed tests, documentation fences and distinct owners
+of annotations. This inventory shares annotation ownership with the runner
+but uses neither its selected cases nor its outcomes. It needs no second
+analysis or native build. Each root prints its own counts under its pack.
+A case may go unrun only for a target diagnostic at a source location
+that names the listed form. A
 rejection case can fail only by not being rejected, and only where it is
 listed under the file's `[rejections]`, by `module::file::declaration`
 (for example `conformance.language.rejected::references.hgl::name`, the
@@ -854,10 +875,9 @@ failure, a host that did not run a case, a new gap, or a listed case
 that passes, is rejected or disappears fails the check. `--write-list`
 writes the list from a run in place of checking it; read the difference
 before it is committed. `--record DIR` keeps what each run of a test published,
-a file for each root ([the record of a run](runner.md#the-record-of-a-run)). What
-the checks know of a target, its word, its list and its report of a form not
-written, is `CoreTarget` (`crates/hgl_build_tool/src/core_target.rs`). Run the
-build tool's own tests with
+a file for each root ([the record of a run](runner.md#the-record-of-a-run)). `CoreTarget`
+(`crates/hgl_build_tool/src/core_target.rs`) gives each target’s word and
+list. Run the build tool’s own tests with
 `cargo test --locked -p hgl_build_tool`.
 
 ## Pull request checks
@@ -894,7 +914,8 @@ change left `origin/main`: its totals may only fall.
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
 `nightly`. They run where what was committed, staged or edited since then
-touches `spec/` or a list those checks read, or with `--pins`. The analyser's
+touches `spec/` or a list those checks read, or with `--pins`. The tool takes
+these paths from the `check-lists-pins` step in `tests.toml`. The analyser's
 two checks of Core's conformance packs take seconds and run every time, so a
 change that adds or removes a warning there fails at once. A change of the
 compiler's sources does not select the pins' checks: a pending example that
@@ -932,6 +953,11 @@ fails where a public header brings it in. It fails as well where one brings in
 Abseil, or where the library exports a name of Abseil's: an adaptor that has an
 Abseil of its own shares nothing with the library's.
 
+Only implementation units that instantiate `capture` include
+`<hgraph/types/subgraph_wiring.h>` for the typed `nested_<G>` call.
+It starts the initial child with the parent and lets teardown failures
+escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
+
 | Header (`include/hglrt/`) | Holds | Rules |
 | --- | --- | --- |
 | `hglrt.h` | The common header generated code includes | |
@@ -943,7 +969,7 @@ Abseil of its own shares nothing with the library's.
 | `failure.h` | `error` (hgraph's `CanonicalError`), `result<T>` (`std::expected`); `Failure`, hgraph's `ExecutionFailure` with the place it was raised at; `fail`, `fail_uncoded`, `raise`; the catalogued codes it raises; the name, hash and text of an `error` and of a `result` (`value_form`) | ERR-1, ERR-2, ERR-4, ERR-5, ERR-8 |
 | `composing.h` | `ComposedGraph`, the first statement of each graph's `compose`: it counts the graphs wired one inside another and fails with `graph.depth_limit` past `graph_depth_limit`, 512, or where half of the thread's stack is used; `compose` then calls the graph's body, `body_`, a function never inlined, so that the check is made before a large body takes its frame; `check_graph_body`, the body's first statement, checks the stack again with that frame taken, in a graph wired inside another, without counting it again; a stack the platform does not tell the size of is taken as 1 MiB from the thread's first graph; a deferred child's composer carries the count (control.h) | FN-3, RUN-4 |
 | `boundary.h` | `compile_shaped_child<G>`, a child graph compiled by hgraph for the shape of each connection it is given, with those connections: a structural one crosses position by position, and a result with no source is a connection that never ticks; `whole_input`, an input a map gives whole, whose parts its child can read where separate connections make it | EXPR-2, EXPR-7, EXPR-9, EXPR-15, MAP-2, TIME-9 |
-| `capture.h` | `capture<G>`, hgraph's `compiled::try_except_` of the graph the compiler writes for a captured call, compiled with `compile_shaped_child<G>` (boundary.h) and canonical errors, including when the child returns a dictionary key set; `captured_value`, `captured_error`; a `result` registered with hgraph as an atomic | ERR-2, ERR-4, ERR-7, ERR-8 |
+| `capture.h` | `capture<G>` and `capture_with_restart<G>` retain results outside a switch with a per-instance selector (`src/capture.cpp`) around hgraph's `compiled::try_except_` of the graph the compiler writes for a captured call, compiled with `compile_shaped_child<G>` (boundary.h) and canonical errors, including when the child returns a dictionary key set; `captured_value`, `captured_error`; a `result` registered with hgraph as an atomic | ERR-2, ERR-4, ERR-7, ERR-8 |
 | `checked.h` | Reads checked when they run: `unset_read`, `checked_value`, `checked_result`, `item` (a reference into a list that outlives the read, the element itself of one that ends with its statement); `detail::position_in`, the position an index has in what has so many elements, below zero from the end | TIME-1, ERR-14, EXPR-3 |
 | `scalar.h` | Core's natives of numbers and the ordered types: checked `i64` arithmetic, `f64` and mixed arithmetic, `sqrt` of `f64` (`sqrt_f64`), every division of numbers under each zero policy, exact numeric equality with tolerances, order and `compare_`, the Boolean forms; core's `ZeroPolicy` and `CmpResult` | NUM-1 to NUM-12, NUM-14, OPS-2, OPS-3, OPS-5 |
 | `temporal.h` | Core's natives of durations and instants: a duration's arithmetic, rounded and checked; a `datetime`, `civil_datetime`, `date` or `zoned_datetime` moved by a duration, and the duration between two; `date + time`; zoned equality; a zone's literals, checked against the provider's catalogue and a `zoned_datetime`'s offset against its zone, or found from it where none is written | OPS-1, OPS-2, OPS-10, NUM-12, LEX-12, ERR-10 |
@@ -954,7 +980,7 @@ Abseil of its own shares nothing with the library's.
 | `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; `fn_int_in_bytes` and `fn_bytes_of_int` for `i64` and `bytes`; core's `Rounding`, `ByteOrder` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
 | `tenors.h` | Core's natives of `tenor`, which is hgraph's `Tenor` (counts and form alone): its arithmetic, order and text, and the parts core's calendar candidates use, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-9 |
 | `lists.h` | `append`, `extend` | LIST-1 to LIST-3 |
-| `slices.h` | The natives for core's `slice` (hgl_core#835): `fn_slice_str`, `fn_slice_bytes`, which shares its blocks, and `fn_slice_walk`, the first position and the count of a list's slice, from which core's loop makes it; core's `ClosedEnds`. No pinned core declares them yet | EXPR-35 |
+| `slices.h` | The natives for core's `slice` (hgl_core#835): `fn_slice_str`, `fn_slice_bytes`, which shares its blocks, and `fn_slice_walk`, the first position and the count of a list's slice, from which core's loop makes it; core's `ClosedEnds` | EXPR-35 |
 | `collection_operations.h` | `len` of a list (growing or fixed-size), a set, a dictionary, a `str` (UTF-8 code points) and a `bytes` (octets); `has` of a dictionary and of a set; `remove` of a dictionary key and of a set member | COLL-1 to COLL-5 |
 | `key_sets.h` | Keys of a dictionary value, hgraph's temporal dictionary-membership projection, and lifecycle key joins for split dictionaries | SET-1, MAP-5, ERR-7 |
 | `key_forwards.h` | The nodes that copy a dictionary, or what holds one, to a result of a child graph's own and pass its keys on; `map_rows_split`, a map's split of a dictionary whose values hold dictionaries | SET-1, FN-9, MAP-2, MAP-8, MAP-10 |
@@ -990,7 +1016,7 @@ Abseil of its own shares nothing with the library's.
 | `application_host.h` | What an application's entry unit needs, and no hgraph header: `main`, which runs the run statement once, writes what became of it to a results file, and stops a run when its host asks: down standard input, or by an interrupt | RUN-3, CRUN-6 |
 
 A native is a function named as the emitter names the candidate
-(`hgl_hgraph`, `names::native_candidate`): the operator's name and the type
+(`hgl_hgraph`, `names::provider`): the operator's name and the type
 of each parameter, `add__i64_i64`. Both the name and the native call put
 ordinary parameters before configuration. Argument evaluation follows
 the written order (EXPR-13). One with a generic type parameter is a
@@ -1075,57 +1101,8 @@ Built with CMake, once for each SDK. A build is given:
 | `BUILD_TESTING` | The unit tests (default on) |
 | `HGLRT_SANITIZE` | The library and its tests under the address and undefined-behaviour sanitizers, which what links it inherits (default off) |
 
-and gives `libhglrt.so` (`libhglrt.dylib` on macOS), the target `hglrt::hglrt`, and a CMake package of
-it (`-Dhglrt_DIR=` the build directory, or its install prefix). The package
-takes hgraph's package, fmt, spdlog and simdjson from the SDK and dependency
-prefix the library was configured with, the three dependencies at their
-recorded versions, and records the library files and header directories
-their targets import. The library does not configure against one of the four
-packages unless CMake takes it, `EXACT`, at the version it was found at and by
-the config file it was found by, which needs the version file CMake runs for
-that file. CMake is asked in a
-process of its own, over a copy of the directory whose config files are empty:
-no config file is loaded again, and no redirect of the build's answers. `find_package(hglrt)`
-has one boundary, the first import (#1805):
-
-1. Before it, the package decides by looking, and runs and changes nothing
-   of the consumer's: a version file is compared with the recorded one, not
-   run. hglrt is not found where a component is required; a recorded package
-   is gone, or a config file, version file or library of it is gone or is a
-   directory, or a path to a library or to headers that the recorded targets
-   give no longer leads where it did; a dependency's version file is another; a config or version
-   file CMake could choose has come, gone, or become a link or a link to
-   another, counting the version files of what a config file links to, which
-   `CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS` can have it run; `lib`, `include` or a
-   library has become a link to another; the consumer already has a target of
-   theirs from another package; or it has disabled a search that is needed.
-2. Threads is found by the consumer's own search. Without it, hglrt is not
-   found and nothing has been imported, but what that search did, with its
-   redirects and hooks, is the consumer's own and stays done. A module is
-   asked once: where one answered, the packages' later searches for Threads
-   are answered by a package redirect of hglrt's, so the consumer's
-   redirects and provider see its own module path (#1838). After the import
-   the redirect is removed and `Threads_DIR` and the `Threads_` variables
-   are as they were, unless something wrote over the redirect. A redirect
-   or config file of the consumer's that answered answers each time.
-3. Then the packages are imported once, in the consumer's project, with its
-   package redirects, hooks and dependency provider as they are, lazy
-   `FetchContent` included. Each import is held to the recorded version,
-   libraries and headers. One that is missing or is another stops the
-   configure, `QUIET` or not, with what was expected, what there is and what
-   to do. A `REQUIRED` search of a dependency's own that fails stops it with
-   CMake's message.
-4. On success the package publishes `hglrt::hglrt`, its prefix paths and the
-   four `NAME_DIR` cache entries, replacing a consumer's cached or given
-   ones. Where hglrt stops the configure in step 3, those entries are as they
-   were. A `FATAL_ERROR` of a redirect's, a hook's or a dependency package's
-   own, a failed `REQUIRED` search included, ends the configure before hglrt
-   can give them back: what `find_package` had cached by then stays.
-
-So an optional lookup can fall back only up to the boundary. Whether a
-redirect or a hook will give the recorded packages cannot be known without
-running it, and what running it does cannot be undone, so the package does
-not try the lookup first.
+and gives `libhglrt.so` (`libhglrt.dylib` on macOS), which `hgl` installs with its headers
+and links. It exports no CMake package (#3732).
 
 The CTest label `integration` marks what joins units in a run of the graph, much
 of it in real time (`hglrt_integration_tests`), apart from the unit tests. It
@@ -1171,12 +1148,14 @@ For this checkout's own tag (`HGRAPH_TAG`), the script takes only the
 locked commit (`HGRAPH_COMMIT`) and its files: an SDK already in `DIR`, a
 checkout and a staged commit of the tag at another commit are refused, and
 the files it builds, checked out or staged, must give `HGRAPH_SOURCE_TREE`,
-so a changed, added or removed file is refused before CMake runs. `hgl` refuses an SDK, Release or Debug, whose stamp
-names another tag or commit unless `HGL_HGRAPH_ALLOW_TAG_MISMATCH` is set,
-and gives `runtime/hgraph` the tag and commit, whose CMake refuses an SDK
-not stamped with them and `arrow=off`, each on one line, and finds hgraph's
-package, fmt, spdlog and simdjson only in each checked prefix's own
-`lib/cmake/NAME`: a package directory cached for another SDK, given, or of
+so a changed, added or removed file is refused before CMake runs.
+Before configuring the runtime, `hgl` checks both pins and `arrow=off`.
+It skips that check only for a mismatch accepted by
+`HGL_HGRAPH_ALLOW_TAG_MISMATCH`. The standalone CMake project checks
+`arrow=off` and each supplied or locally resolved pin
+(`HGL_HGRAPH_TAG` and `HGL_HGRAPH_COMMIT`). It finds hgraph's package, fmt, spdlog and simdjson
+only in each checked prefix's own `lib/cmake/NAME`: a package directory
+cached for another SDK, given, or of
 another SDK below the checked one is replaced by it. What is found is
 compared, resolved, with those exact directories under the canonical
 prefix, so a `lib` that is a symlink to another SDK's refuses. Every
@@ -1190,12 +1169,14 @@ since to another, even an older one, is refused.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix. A Debug stamp has one
 `build-type=Debug` line. A Release stamp omits the field entirely.
-Every reader of the stamp (`hgl`, the
-runtime CMake, the provisioner's reuse, packaging and the release audit)
-keeps one rule: the stamp is lines ended by LF, with no NUL or CR byte
-anywhere, so a CRLF stamp is refused whole; each field it reads is exactly
-one line, a blank one counted, whose value is compared as it is. They are
-all tested against the cases of `scripts/tests/sdk-stamps.txt`. The SDK is 14 MB (54 MB with Arrow), and
+The driver, audit, CMake, provisioning and packaging share
+`crates/hgl_build_tool/src/sdk_stamp.rs`. The reader accepts LF-separated
+lines with an optional final LF and rejects NUL and CR anywhere. Each
+requested field must occur once with its value exactly as written.
+Standalone CMake and shell builds use `rustc` to build the reader.
+Packed tests carry the executable. Installed `hgl` needs no Rust toolchain
+for this check.
+The SDK is 14 MB (54 MB with Arrow), and
 its runtime and wiring libraries need fmt and spdlog alone; it builds in
 28 to 33 s with 12 jobs here (77 s with Arrow). On a macOS machine (Apple
 Silicon, Apple clang 21) it is 12 MB and builds in 34 s with 12 jobs, 56 s

@@ -18,7 +18,9 @@ documents: every rule has an entry, no entry names an unknown rule, and a
 conformance claim. A proposed rule is listed like an agreed one; the
 specification says which is which.
 
-The library rules belong to `hgl-project`. The driver implements the
+The library rules belong to `hgl-project`. For LIB-6 the driver checks that
+each selected `source` and `tests` root resolves to a directory within its
+own manifest's tree. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
 and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility
@@ -40,7 +42,7 @@ digest in `hgl.lock` (LIB-15d, #2356) are left.
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
 | lowering | `hgl_lower` | What follows from the language's rules alone, for every target: copies, instances, graph wiring and selection, node and type facts, and the forms it does not write |
 | hgraph | `hgl_hgraph`, `runtime/hgraph` | The generated program and its runtime library. A rule here may need a change to the runtime library, not to generated code |
-| hgl-rust | `hgl_rust`, `hgl_value_rules` | Rust emission and the shared value rules it uses |
+| hgl-rust | `hgl_rust`, `hgl_value_rules`, `runtime/rust` | Rust emission, shared value rules and the Rust engine |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval; the rejection cases of `check`, `doc`, `emit`, `build` and `run` |
 | driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver`, `hgl_rust_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
@@ -58,7 +60,8 @@ entry where that one does. OPS-9, OPS-11, MAP-4 and FN-18 have no `hgraph`
 entry: the target writes them, but none of its Rust or C++ cites them
 (#1988).
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
-where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it.
+where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
+it checks the two crates and the Rust sources and tests in `runtime/rust`.
 The control-flow chapter records the separate selection outputs for CTRL-4,
 CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
 composition loops, graph wiring and runs. `hgl_hgraph::emit::reasons` lists the target's selection
@@ -69,7 +72,7 @@ source. `refusal_reasons_track_open_issues` takes current open issue numbers
 in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
 Core cases skipped on that target are listed with their reasons in
 `crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
-command checks the list against the actual run
+command checks each reported case against the parsed sources and the list
 ([architecture](architecture/hgraph.md)). Its `[differences]` are Core cases
 whose expected trace Core has still to correct, by issue.
 
@@ -77,12 +80,30 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
+The Rust test host compares literal scalar traces and checks escaping
+execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
+supported forms and [Core](rules/core.md) for simulation bounds.
+
+The Rust target tests sharing of lifted scalar natives and the first call's
+failure location in generated graphs (FN-3, FN-6, ERR-17). Generated scalar
+nodes exercise ordered handlers, passive inputs, validity and whole
+publication (TIME-3, TIME-4, TIME-7).
 The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
 graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
 entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
 at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
-(ERR-8). Full capture and references to collections remain open.
+(ERR-8). It also tests tree and ordered reduction (RED-1 to RED-7) over
+dictionary entries and list positions by hand. Full capture, references to
+collections and reduction emission remain open.
+The hand-wired `Quote` and split-input stop tests check scalar validity before
+the cycle across repeated walks (CTRL-2, CTRL-13, #3615). Composite deltas
+on a change of endpoint remain open (4e).
+The hand-wired window ring covers storage and cycle changes (TYPE-11,
+TYPE-16, TIME-7, TIME-9, END-3, END-5, END-6, END-9, CRUN-3). A count window
+publishes arrivals, clears its history on loss (END-4) and lends its values
+under `all_valid`. Duration endpoints and window emission remain open.
+Section 14 covers the hand-wired real-time loop and socket inputs (CRUN-5, CSVC-1).
 
 ## Grammar
 
@@ -189,6 +210,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | Graph lowering describes unrolled `for` passes over positions of a fixed connection wired once, ordinary ranges and ordinary collections. Temporal returns in fixed positions and constant ranges select the rest of the passes and the graph tail as their continuation. A loop over changing members rejects in the analyser | CTRL-5, CTRL-7, CTRL-15 |
 | Core `map` composes each live dictionary or growing-list child on entry, with the shared store and fallible work before node startup. Removal stops the child. Results include local field and growing-list element projections and nullable widening. Fixed positions compose at wiring | FN-9, CTRL-7, MAP-7, MAP-10, CRUN-7, ERR-5, TYPE-14 |
 | A temporal struct, tuple and atomic struct: a field and a position a child of its own, read, given to an endpoint operation and written in a `when` (`out.bid = value`), and its connection in a graph; a whole read, `all_valid` one level deep with an optional child aside, a publication whole and by a delta, `delta_value`, trace cells | TYPE-9, TYPE-15, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-5 |
+| A position of an atomic tuple or an ordinary index into an atomic list, including an input that may be omitted | TYPE-9, TYPE-14, EXPR-7 |
 | An atomic struct's set, dictionary and growing-list fields given whole to lifted helpers, with source-located diagnostics for unsupported dictionary fields | TYPE-9, FN-6, TST-5 |
 | A field of a struct or a constant position of a tuple of a `var` connection assigned in a graph: the `var` rebound to a structural port of its other children and the assigned one, an earlier `let` keeping what it took | EXPR-15, CTRL-14 |
 | A temporal nullable scalar or enum: a published null, its delta, a test against null of an input, a trace cell; a nullable tuple of supported positions as one endpoint, published whole or null, tested against null and compared whole in a graph by each position's selected `==` | TYPE-14, TYPE-15, TYPE-16, END-1, END-3, END-6, ERR-12, OPS-2 |
@@ -249,7 +271,7 @@ the runtime case counts.
 | The text of an `i64`, an `f64`, a `bool`, a `str`, a `date`, a `time`, a `datetime` and a `duration` with a specifier and with none, by the table that `hgl_value_rules` reads too; `#` alone, more than 767 digits, `?` beside a width or a precision and a wide character between directives are not in it (`rules/core.md`, FMT-4) | FMT-4, FMT-5, OPS-6 | `formatting.h`, `conversions.h` | `formatting_tests.cpp` |
 | A tenor, hgraph's `Tenor`: its arithmetic, count by count and checked; its order and `compare_`; its text; and the parts core's calendar candidates are written with, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-6, TEN-8, TEN-9 | `tenors.h` | `tenor_tests.cpp` |
 | `append`, `extend` | LIST-1, LIST-2, LIST-3 | `lists.h` | `capabilities_tests.cpp` |
-| `fn_slice_str`, `fn_slice_bytes` and `fn_slice_walk` with `ClosedEnds`, for core's `slice` (hgl_core#835): what Python's slices take, any `i64` an end and any but 0 a step, a step of 0 `numeric.out_of_range` | EXPR-35 | `slices.h` | `slices_tests.cpp` |
+| `fn_slice_str`, `fn_slice_bytes` and `fn_slice_walk` with `ClosedEnds`, for core's `slice`: what Python's slices take, any `i64` an end and any but 0 a step, a step of 0 `numeric.out_of_range` | EXPR-35, IDX-10 | `slices.h` | `slices_tests.cpp` |
 | `len` of a list, a set, a dictionary, a `str` and a `bytes`; `has` of a dictionary and of a set; `remove` of a dictionary key and of a set member | COLL-1, COLL-2, COLL-3, COLL-4, COLL-5 | `collection_operations.h` | `collection_operations_tests.cpp` (`COLL-1` to `COLL-4`); `COLL-5` lifting and connection rejection in `crates/hgl_cli/tests/hgraph/collection_operations.rs` (lines 195 and 239) |
 | A set and a dictionary, hash containers equal where their members are; a key told apart by `==` of its type, and its hash; a strict read, `value.missing_key`; the place an assignment adds a key at; core's `get`; the deltas of a set and a dictionary, and a list's delta's properties; what a struct names of its fields, a value of an abstract struct, and what a struct inherits from; an enum's member made from a value | TYPE-3, TYPE-7, TYPE-14, TYPE-16, EXPR-3, ERR-6, OPS-2 | `collections.h` | `collections_tests.cpp` |
 | `compare_<S>` of two values typed as one abstract struct: `unordered` for different structs or generic arguments, otherwise field by field, a field whose type has no core `compare_` by `==` | OPS-14, OPS-3, TYPE-3, TYPE-6 | `parent_order.h` | `collections_tests.cpp` |
@@ -261,7 +283,8 @@ the runtime case counts.
 | `get`, `has`, `put` of the global store, in a node and where a graph is built, of every ordinary value: a struct, a tuple, a fixed list, a set, a dictionary and a delta among them; a supported tuple or fixed list is stored as hgraph's native value | CAP-6, FN-9 | `capabilities.h` | `capabilities_tests.cpp`, `store_tests.cpp` |
 | `RunConfig`, what `inject run_config` binds, and its three properties | CAP-7, RUN-6 | `capabilities.h` | `capabilities_tests.cpp` |
 | A value wired as a constant connection | FN-3 | `sources.h` | `sources_tests.cpp` |
-| A capture, hgraph's `try_except_` of the graph of a captured call with canonical errors: its value, and its error ticked with each failure and where it failed; a failure of `start` escaping it; a child's key-set projection forwarded by hgraph; a `result` published whole | ERR-2, ERR-4, ERR-7, ERR-8, SET-1 | `capture.h`, `key_sets.h` | `capture_tests.cpp` |
+| Loss of a published empty list when it grows to vacant positions after a skipped evaluation or a same-cycle clear | TIME-3, TIME-7, END-7, ERR-8 | `list_endpoints.h`, `timing.cpp` | `timing_run_tests.cpp`, `write_after_invalidate.rs` |
+| A capture starts with its parent, stops the failed part and restarts on input unless disabled. It exposes its value, and its error ticked with each failure and where it failed; a failure of `start` escaping it; a child's key-set projection forwarded by hgraph; a `result` published whole | ERR-2, ERR-4, ERR-7, ERR-8, SET-1 | `capture.h`, `capture.cpp`, `key_sets.h` | `capture_tests.cpp` |
 | What a `ref` parameter designates: the reference its `REF` input holds, present from the start where it is given a connection, one made of separate connections included, or none, which an ordinary reader of the result it is published to observes; a position of a fixed list designated, the index checked, `value.index_out_of_range` outside it; a dictionary's entry selected by key, what its reader observes as the key and the membership change, including reuse of a watched slot; the child of a growing list an index names, one below zero counted from the end the list has; an endpoint operation on a child of a reference, which observes the reference | FN-16, TIME-10, IDX-6, END-10, EXPR-3, EXPR-7 | `references.h` | `references_tests.cpp`; the index below zero in `hgl_cli`'s `tests/hgraph/list_indices.rs`, the child of a reference in its `reference_children.rs` |
 | The services an adaptor of HGL serves, a `feed`, a `subscribe` and a `request`, with clients in the root graph and in children at any depth: ids, `keys` and `requests`, replies, time-outs, removal of a client, and what crosses a feedback, at core's times | CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36 | `services.h` | `services_tests.cpp`, `services_streams_tests.cpp`, `services_integration_tests.cpp` |
 | A `publish`: a client's id and entry, joins, leaves and removals alone, an argument that changes its source, a key that comes or goes with no value, and the dictionary one smallest step later through a feedback, windows included, over the forms an argument has | SVC-50 to SVC-53, SVC-55, CSVC-5, CSVC-43 to CSVC-47, TYPE-11, END-5, SET-1 | `services.h`, `crossing.cpp`, `map_entries.cpp` | `publish_tests.cpp`, the `publish_crossing` tests, `services_integration_tests.cpp`, `demo.publishes.hgl`, `demo.publish_types.hgl`, `demo.publish_windows.hgl` |

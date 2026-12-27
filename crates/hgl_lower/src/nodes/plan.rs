@@ -12,9 +12,10 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use super::{Timer, guard_inputs, is_input, is_reference};
-use crate::code::{Block, Lower, Value};
+use crate::code::{Block, Calls, Lower, Pending, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
+use crate::operations::Operations;
 use crate::wire::{Read, ReadKind, Reading, readers::Readers};
 
 /// One concrete body and one way its inputs are read (GEN-2, ERR-15).
@@ -251,7 +252,7 @@ pub enum Guard {
     /// A publication on any of these inputs.
     Modified(Vec<LocalId>),
     /// A remaining condition evaluated here.
-    Holds(Value),
+    Holds(Box<Value>),
 }
 
 /// A handler that can run (TIME-3).
@@ -385,8 +386,14 @@ impl Nodes {
         &rest[..count]
     }
 
-    pub(crate) fn of(program: &Program, instances: &Instances, readers: &Readers) -> Self {
+    pub(crate) fn of(
+        program: &Program,
+        instances: &Instances,
+        readers: &Readers,
+        operations: &Operations,
+    ) -> Self {
         let mut nodes = Vec::new();
+        let pending = Pending::default();
         for (module, unit) in program.modules.iter().enumerate() {
             for (index, written) in unit.declarations.iter().enumerate() {
                 if unit.phases.get(index).copied().flatten() != Some(Phase::Node)
@@ -415,6 +422,16 @@ impl Nodes {
                             body,
                             copies: &copies,
                             reads,
+                            selected_empty: false,
+                            calls: Calls {
+                                instances,
+                                operations,
+                                copies: &copies,
+                                pending: &pending,
+                                recorder: crate::store::recorder(program, module, index),
+                                graph: false,
+                                written: None,
+                            },
                         };
                         let of = NodeId {
                             reads: number,
@@ -673,12 +690,19 @@ impl Handler {
             required
                 .retain(|&local| !is_reference(&lower.body.locals, Some(lower.signature), local));
         }
+        let body = HookBody::of(
+            typed,
+            &Lower {
+                selected_empty: selects == Selects::None,
+                ..*lower
+            },
+        );
         let mut handler = Self {
             selects,
             guards: Vec::new(),
             scheduled: header.scheduled,
             conditions: header.conditions.clone(),
-            body: HookBody::of(typed, lower),
+            body,
         };
         let needs_timer = handler.needs_timer(!inputs.is_empty());
         if timer {
@@ -701,7 +725,7 @@ impl Handler {
                     operation: EndpointOperation::Modified,
                     inputs: named,
                 } => Guard::Modified(named.as_deref().unwrap_or(inputs).to_vec()),
-                _ => Guard::Holds(Value::of(part)),
+                _ => Guard::Holds(Box::new(lower.values().value(part))),
             });
         }
         Some(handler)

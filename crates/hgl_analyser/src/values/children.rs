@@ -20,6 +20,7 @@
 //! where the operation is read ([`Typer::child_operation`]).
 
 use super::children;
+use super::constants::INTEGER;
 use super::modes::Initializer;
 use super::modes::Modes;
 use super::{SourceUse, Written};
@@ -35,8 +36,8 @@ use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
 use super::member_calls::MemberName;
 use super::read_state::{
-    ChildOrigin, ChildPath, EntryKey, Length, LengthConstraints, LengthTerm, LiftedChild, Step,
-    WrittenStep, may_admit,
+    ChildOrigin, ChildPath, DeferredProof, EntryKey, Length, LengthConstraints, LengthTerm,
+    LiftedChild, Step, WrittenStep, may_prefix,
 };
 use super::references::RefRead;
 use super::{BOOL, Fact, Read, Typer};
@@ -62,7 +63,7 @@ impl ChildPath {
     }
 
     /// The collection the child is of: the path less its last step.
-    fn parent(&self) -> ChildPath {
+    pub(super) fn parent(&self) -> ChildPath {
         let mut steps = self.steps.clone();
         steps.pop();
         ChildPath {
@@ -86,7 +87,7 @@ pub(super) enum Child {
 /// True where the temporal form of `ty` has children valid on their own
 /// (TIME-9): "a list, a tuple, a struct and a dictionary". An
 /// `atomic<V>` holds whole values, and has none (TYPE-9).
-fn collection(ty: &Type) -> bool {
+pub(super) fn collection(ty: &Type) -> bool {
     matches!(
         ty,
         Type::List { .. }
@@ -97,6 +98,24 @@ fn collection(ty: &Type) -> bool {
                 ..
             }
     )
+}
+
+/// A child of an entry of a pack of one type, as the declaration knows it
+/// ([`Typer::known_child`]).
+struct KnownChild {
+    path: ChildPath,
+    /// `None` where only the instance gives it.
+    ty: Option<Type>,
+    /// False where a step is into a type that only the instance gives.
+    shaped: bool,
+}
+
+/// TYPE-9, TIME-9: only an ordinary value read can continue through
+/// the payload of an atomic child.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeferredRead {
+    Value,
+    Delta,
 }
 
 /// True where a value of `ty`, a temporal input or a child of one, is
@@ -157,6 +176,33 @@ impl<'a> Typer<'a> {
         Some(origin)
     }
 
+    /// ERR-14, TYPE-12: a whole input has an empty path. Its aliases
+    /// keep that identity even when the type has no temporal children.
+    pub(super) fn whole_input_origin(&self, value: &Expr) -> Option<ChildOrigin> {
+        let (input, entry) = if let Some(local) = value.named_local() {
+            if let Some(origin) = self.flow.bound_children().get(&local) {
+                return Some(origin.clone());
+            }
+            (local, None)
+        } else {
+            let selection = self.pack_endpoint_selection(value)?;
+            let entry = selection
+                .key
+                .map(EntryKey::Key)
+                .or_else(|| self.entry_key(selection.pack, self.selected_entry(value.at)?.view()));
+            (selection.pack, entry)
+        };
+        self.is_temporal_input(input).then_some(ChildOrigin {
+            input,
+            entry,
+            sliced: false,
+            steps: Some(Vec::new()),
+            deferred: None,
+            parent: None,
+            may_be_absent: false,
+        })
+    }
+
     /// The temporal input `value` is rooted at, through fields and
     /// indices.
     pub(super) fn input_of(&self, value: &Expr) -> Option<LocalId> {
@@ -170,19 +216,20 @@ impl<'a> Typer<'a> {
         match &value.kind {
             // A `T?` is no collection, though a test against null has
             // refined the read to its T (ERR-12): it publishes whole.
-            ExprKind::Local(local) | ExprKind::Narrowed(local)
-                if self.is_temporal_input(*local) && collection(&self.flow.locals()[*local].ty) =>
-            {
-                Some((
-                    ChildOrigin {
-                        input: *local,
-                        entry: None,
-                        steps: Some(Vec::new()),
-                        parent: None,
-                        may_be_absent: false,
-                    },
-                    value.at,
-                ))
+            ExprKind::Local(_) | ExprKind::Narrowed(_) => {
+                // ERR-14: a whole-input alias is a plain local. Start
+                // its fields and indices at the original input too.
+                let origin = self.whole_input_origin(value)?;
+                let ty = match &origin.entry {
+                    Some(EntryKey::Key(key)) if self.env.inputs.pack_inputs.is_some() => {
+                        self.packed_input_type(origin.input, Some(key))?
+                    }
+                    // FN-19: before fitting, a homogeneous pack already
+                    // declares the endpoint type of each entry.
+                    Some(_) => self.packed_input_type(origin.input, None)?,
+                    None => &self.flow.locals()[origin.input].ty,
+                };
+                collection(ty).then_some((origin, value.at))
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
                 self.packed_child_root(value)
@@ -273,7 +320,7 @@ impl<'a> Typer<'a> {
     fn packed_child_root(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
         let written = self.retained_operand(Read::Pack, value.at)?;
         let root = written.operand(Operand::Base)?.ungrouped();
-        let input = self.local_use(root)?;
+        let input = self.pack_entries_of(root)?;
         let (key, ty) = match &value.kind {
             ExprKind::PackEntry { pack, key } => (
                 EntryKey::Key(key.clone()),
@@ -295,6 +342,8 @@ impl<'a> Typer<'a> {
                     input,
                     entry: Some(key),
                     steps: Some(Vec::new()),
+                    deferred: None,
+                    sliced: false,
                     parent: None,
                     may_be_absent: false,
                 },
@@ -331,7 +380,7 @@ impl<'a> Typer<'a> {
                     .retained_operand(Read::Pack, value.at)?
                     .operand(Operand::Base)?
                     .ungrouped();
-                self.packed_input_type(self.local_use(base)?, None)
+                self.packed_input_type(self.pack_entries_of(base)?, None)
             }
             _ => None,
         }
@@ -363,6 +412,17 @@ impl<'a> Typer<'a> {
         while let ExprKind::Index { base, .. } | ExprKind::DeferredMember { base, .. } = &root.kind
         {
             root = base;
+        }
+        if let ExprKind::BoundChild(local) = root.kind {
+            let origin = self.flow.bound_children().get(&local)?;
+            origin.deferred.as_ref()?;
+            return Some(PackEndpointSelection {
+                pack: origin.input,
+                key: match &origin.entry {
+                    Some(EntryKey::Key(key)) => Some(key.clone()),
+                    _ => None,
+                },
+            });
         }
         if root.ty != Type::Unknown || !matches!(root.kind, ExprKind::DeferredPackRead) {
             return None;
@@ -516,6 +576,18 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-7, GEN-7: read an index from its retained operand, with the
+    /// key type where known. A missing operand gives no evidence about
+    /// the step, unlike a present but nonconstant index checked at runtime.
+    fn child_index(
+        &self,
+        index: &Expr,
+        expected: Option<&Type>,
+    ) -> Option<Result<ConstantValue, Fault>> {
+        let written = self.retained_operand(Read::Key, index.at)?;
+        Some(self.read_value(written, expected))
+    }
+
     /// The step `index` of a collection of type `of` names, where it is
     /// a constant: a literal, a module's constant (UNIT-13), or literals
     /// under a minus or joined by arithmetic, as a tuple's index may be
@@ -529,9 +601,17 @@ impl<'a> Typer<'a> {
             Type::Dict { key, .. } => (**key).clone(),
             _ => Type::Scalar(Scalar::I64),
         };
-        let written = self.retained_operand(Read::Key, index.at)?;
-        let value = self.read_value(written, Some(&key)).ok()?;
-        match label(self.env.program, &value, &key)? {
+        let value = self.child_index(index, Some(&key))?.ok()?;
+        self.step_named(of, &value)
+    }
+
+    /// The step the constant `value` names in a collection of type `of`.
+    fn step_named(&self, of: &Type, value: &ConstantValue) -> Option<Step> {
+        let key = match of {
+            Type::Dict { key, .. } => key,
+            _ => INTEGER,
+        };
+        match label(self.env.program, value, key)? {
             LabelValue::Int(value) => {
                 // TIME-4, GEN-7a: a position below zero counts from the end
                 // where the type fixes the size (a tuple or a fixed-length
@@ -591,7 +671,10 @@ impl<'a> Typer<'a> {
         let Some(parent) = self.following_read(node) else {
             return false;
         };
-        match parent.projection() {
+        match parent
+            .projection()
+            .or_else(|| self.index_call(parent).map(|_| CoreName::GetItem))
+        {
             Some(CoreName::GetItem) => {
                 matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
             }
@@ -665,35 +748,52 @@ impl<'a> Typer<'a> {
     }
 
     /// The value `node` reads a part of: the base of a dot or of brackets,
-    /// or the value of a member read written as a call (GEN-19b).
+    /// or the base of a written call (GEN-19b, GEN-19d).
     fn read_base(&self, node: Written<'a>) -> Option<Written<'a>> {
         if node.projection().is_some() {
             return node.operand(Operand::Base);
         }
-        self.member_call(node).map(|(value, _)| value)
+        self.member_call(node)
+            .map(|(value, _)| value)
+            .or_else(|| self.index_call(node).map(|(value, _)| value))
     }
 
     /// The name a place is written from, `book` of `book.orders[0]`, or
-    /// the name it is; none where it is written from anything else.
+    /// the name it is, or the slice of a pack (FN-19d); none where it is written from anything else.
     pub(super) fn named_root(&self, node: Written<'_>) -> Option<Written<'a>> {
         let mut root = self.env.program.operand_use(node.owner, node.used);
         root = root.ungrouped();
         while let Some(base) = self.read_base(root) {
             root = base.ungrouped();
         }
-        matches!(root.term(), Term::Ref(_)).then_some(root)
+        (matches!(root.term(), Term::Ref(_)) || self.slices_a_pack(root)).then_some(root)
     }
 
     /// The next field or index read of `node`, through grouping, without
     /// the parentheses it stands in itself (EXPR-1).
-    pub(super) fn following_read<'b>(&self, node: Written<'b>) -> Option<Written<'b>> {
-        let (parent, _) = node.body().parents.parent(node.used.term)?;
-        let parent = node.to(parent);
-        let base = match parent.projection() {
-            Some(_) => parent.operand(Operand::Base)?.used.term,
-            None => self.member_call(parent)?.0.used.term,
+    pub(super) fn following_read<'b>(&self, mut node: Written<'b>) -> Option<Written<'b>> {
+        // GEN-14, GEN-19b: a constructor arm and its static choice are
+        // one read. Continue past the choice to the guarded leaf (TIME-4).
+        let parent = loop {
+            let (parent, _) = node.body().parents.parent(node.used.term)?;
+            let parent = node.to(parent);
+            if !matches!(parent.term(), Term::Select { .. })
+                || parent.retain().construction().used.term != node.used.term
+            {
+                break parent;
+            }
+            node = parent;
         };
-        (base == node.used.term).then(|| parent.ungrouped())
+        let base = self.read_base(self.env.program.operand_use(parent.owner, parent.used))?;
+        (base.used.term == node.used.term).then(|| parent.ungrouped())
+    }
+
+    /// TIME-9, ERR-14: a name or binding denotes the endpoint itself.
+    /// The naming mode records the root, the binding mode the whole read.
+    pub(super) fn names_child(&self, value: &Expr) -> bool {
+        self.steps_of(value)
+            .is_some_and(|(_, at)| self.modes.naming() == Some(at))
+            || (self.modes.binding_child() == Some(value.at) && self.child_origin(value).is_some())
     }
 
     /// `value`, written at `node`, as a read in a hook: where it reads a
@@ -710,6 +810,24 @@ impl<'a> Typer<'a> {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
+        // ERR-14: the alias selects the same entry and child as its
+        // initializer. Judge the full projection once, at its use.
+        if let ExprKind::BoundChild(local) = value.kind
+            && let Some(origin) = self.flow.bound_children().get(&local)
+            && let Some(mut path) = origin.deferred.clone()
+        {
+            let (pack, key, sliced) = (origin.input, origin.entry.clone(), origin.sliced);
+            let (suffix, read) = self.projected_path(node);
+            path.extend(suffix);
+            if self.modes.naming() != Some(node.at())
+                && self.modes.binding_child() != Some(read.at())
+                && !(sliced && self.admit_sliced_path(pack, &path, read, DeferredRead::Value))
+                && !self.admit_deferred_path(pack, key.as_ref(), path, read, DeferredRead::Value)
+            {
+                self.pack_input_read(pack, key, read, false);
+            }
+            return value;
+        }
         if self.names_fields(node, &value.ty) && self.input_of(&value).is_some() {
             return Expr {
                 ty: held_type(self.env.program, &value.ty),
@@ -718,12 +836,7 @@ impl<'a> Typer<'a> {
         }
         // A child named as an endpoint, `parts[1]` of `valid(parts[1])`,
         // is not read.
-        let named = self
-            .steps_of(&value)
-            .is_some_and(|(_, at)| self.modes.naming() == Some(at));
-        if named
-            || (self.modes.binding_child() == Some(value.at) && self.child_origin(&value).is_some())
-        {
+        if self.names_child(&value) {
             return value;
         }
         // FN-16: "A `ref` parameter and its children, `xs[i]` and
@@ -825,7 +938,11 @@ impl<'a> Typer<'a> {
     fn may_be_absent(&self, path: &ChildPath, read: &Expr) -> bool {
         self.child_origin(read)
             .is_some_and(|origin| origin.may_be_absent)
-            && self.admitted_by_parent(read)
+            && (self.admitted_by_parent(read)
+                || self
+                    .flow
+                    .present()
+                    .contains(&Fact::ChildAdmitted(path.clone())))
             && !self
                 .flow
                 .present()
@@ -870,6 +987,7 @@ impl<'a> Typer<'a> {
             lift.facts.contains(&Fact::AllValid(path.clone()))
         } else {
             lift.facts.contains(&Fact::ChildValid(path.clone()))
+                || lift.facts.contains(&Fact::ChildAdmitted(path.clone()))
                 || lift.facts.contains(&Fact::AllValid(path.parent()))
         };
         if !admitted {
@@ -906,7 +1024,7 @@ impl<'a> Typer<'a> {
     /// True where a guard at `guarded` can admit `target`, taking into account
     /// relative pack entries before fitting and dependent fixed-list/tuple
     /// positions whose sizes await an instance (FN-19, GEN-7a, TIME-4).
-    fn path_may_admit(&self, guarded: &ChildPath, target: &ChildPath) -> bool {
+    pub(super) fn path_may_admit(&self, guarded: &ChildPath, target: &ChildPath) -> bool {
         if guarded.input != target.input || guarded.steps.len() != target.steps.len() {
             return false;
         }
@@ -915,14 +1033,7 @@ impl<'a> Typer<'a> {
             (Some(a), Some(b)) => a.may_match(b, self.pack_cardinality(target.input)),
             _ => false,
         };
-        entry_matches
-            && (guarded.steps == target.steps
-                || guarded
-                    .steps
-                    .iter()
-                    .zip(&target.steps)
-                    .all(|(g, t)| g.may_match(t))
-                    && self.lengths_can_meet(guarded, target))
+        entry_matches && (guarded.steps == target.steps || self.lengths_can_meet(guarded, target))
     }
 
     /// GEN-7a: true where one instance can give every collection along the
@@ -937,14 +1048,23 @@ impl<'a> Typer<'a> {
         let mut of = self.packed_input_type(target.input, key).cloned();
         let mut constraints = LengthConstraints::default();
         for (guard, read) in guarded.steps.iter().zip(&target.steps) {
-            // Where a shape is not known here, the instance checks the rest.
-            let Some(ty) = of else { break };
-            if let (Step::DependentPosition(guard), Step::DependentPosition(read)) = (guard, read)
+            let Some(step) = guard.intersection(read) else {
+                return false;
+            };
+            // Where a shape is not known here, compare the remaining steps
+            // but leave their lengths to the instance.
+            let Some(ty) = of else { continue };
+            let positions = match step {
+                Step::DependentPosition(i) => Some((i, i)),
+                Step::BothEnds(front, back) => Some((front, back)),
+                _ => None,
+            };
+            if let Some((front, back)) = positions
                 && let Some(length) = self.dependent_length(&ty)
             {
-                constraints.same_element(&length, *guard, *read);
+                constraints.same_element(&length, front, back);
             }
-            of = self.stepped_type(&ty, read);
+            of = self.stepped_type(&ty, &step);
         }
         constraints.can_hold(&|term| {
             let (minimum, maximum) = match term {
@@ -992,6 +1112,21 @@ impl<'a> Typer<'a> {
             (Type::Tuple(elements), Step::Position(at) | Step::DependentPosition(at)) => {
                 super::pack_lengths::tuple_element(self.env.program, elements, *at)
             }
+            (Type::Tuple(elements), Step::BothEnds(front, back)) => {
+                // GEN-7a, TIME-4: the length constraint makes these one
+                // element. A leading pack can hide its shape from the
+                // front while the fixed suffix still gives it from the end.
+                let element =
+                    |at| super::pack_lengths::tuple_element(self.env.program, elements, at);
+                let front = element(*front);
+                match front {
+                    None
+                    | Some(Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown) => {
+                        element(*back).or(front)
+                    }
+                    _ => front,
+                }
+            }
             (Type::List { element: child, .. } | Type::Dict { value: child, .. }, _) => {
                 Some(child.as_ref().clone())
             }
@@ -1004,12 +1139,89 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-7a: the child that the written `path` names of an entry of `pack`,
+    /// where the pack is of one type and so the declaration knows its shape:
+    /// a field, a position told by the size of its collection, a key. `entry`
+    /// is `None` for one of a slice, which waits for the instance (FN-19d).
+    /// The path of a read can go on into the payload of the child (TYPE-9).
+    /// `None` where the shape is not known, or it names no such child.
+    fn known_child(
+        &self,
+        pack: LocalId,
+        entry: Option<&EntryKey>,
+        path: &[WrittenStep],
+    ) -> Option<KnownChild> {
+        let open = |ty: &Type| matches!(ty, Type::Parameter { .. } | Type::Unknown);
+        let mut of = Some(self.packed_input_type(pack, None)?.clone()).filter(|ty| !open(ty));
+        of.as_ref()?;
+        let mut steps = Vec::new();
+        let mut shaped = true;
+        for written in path {
+            let step = match (&of, written) {
+                (Some(ty), _) if !collection(ty) => {
+                    if matches!(ty, Type::Nullable(_)) {
+                        return None;
+                    }
+                    break;
+                }
+                (_, WrittenStep::Runtime) => return None,
+                (None, _) => {
+                    shaped = false;
+                    Step::Awaited
+                }
+                (_, WrittenStep::InstanceMember(_)) => Step::Awaited,
+                (Some(ty), WrittenStep::Member(name)) => Step::Field(self.field_at(ty, name)?),
+                (Some(ty), WrittenStep::Constant(value)) => match value {
+                    ConstantValue::Unknown
+                    | ConstantValue::Parameter { .. }
+                    | ConstantValue::Unary(..)
+                    | ConstantValue::Binary(..)
+                    | ConstantValue::Field(..)
+                    | ConstantValue::Entry(..) => Step::Awaited,
+                    value => self.step_named(ty, value)?,
+                },
+            };
+            of = (of.and_then(|ty| self.stepped_type(&ty, &step))).filter(|ty| !open(ty));
+            steps.push(step);
+        }
+        Some(KnownChild {
+            path: ChildPath {
+                input: pack,
+                entry: Some(entry.cloned().unwrap_or(EntryKey::Sliced)),
+                steps,
+            },
+            ty: of,
+            shaped,
+        })
+    }
+
+    /// The position of the field `name` among the members of the struct `ty`.
+    fn field_at(&self, ty: &Type, name: &str) -> Option<usize> {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        match self.env.program.modules[*module]
+            .details
+            .get(*declaration)?
+        {
+            Detail::Struct(read) => read.members.iter().position(|member| member.name == name),
+            _ => None,
+        }
+    }
+
     /// True where a guard that holds here can admit the child `path`: one of
     /// `all_valid` of it, where `all_valid`, or else of `valid` of it.
     fn guard_may_admit(&self, path: &ChildPath, all_valid: bool) -> bool {
         self.flow.present().iter().any(|fact| match fact {
             Fact::AllValid(guarded) if all_valid => self.path_may_admit(guarded, path),
-            Fact::ChildValid(guarded) if !all_valid => self.path_may_admit(guarded, path),
+            Fact::ChildValid(guarded) | Fact::ChildAdmitted(guarded) if !all_valid => {
+                self.path_may_admit(guarded, path)
+            }
             _ => false,
         })
     }
@@ -1022,31 +1234,11 @@ impl<'a> Typer<'a> {
     /// list<Quote, 2>`, requires `all_valid(rows[0])`, which
     /// `all_valid(rows)`, one level deep, does not give").
     fn admit_child(&mut self, path: ChildPath, node: Written<'_>, at: Location, whole: bool) {
-        let written = node.text().to_string();
         if whole {
             if self.guard_may_admit(&path, true) {
                 return;
             }
-            let all_valid_parent = all_valid_parent(
-                self.read_base(self.env.program.operand_use(node.owner, node.used))
-                    .as_ref(),
-            );
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::PAYLOAD_UNGUARDED,
-                    at,
-                    format!(
-                        "`{written}` is read whole here, and may not be all valid: a struct, a \
-                         tuple or a fixed list is read whole where its `all_valid` holds"
-                    ),
-                    "TIME-1",
-                )
-                .with_note(format!(
-                    "`all_valid({written})` admits it; {all_valid_parent} is one level deep, \
-                     and `valid({written})` is true once any of its children is"
-                )),
-            );
+            self.unadmitted_whole(node, at);
             // One report for one child on a path.
             self.flow
                 .prove([Fact::ChildValid(path.clone()), Fact::AllValid(path)]);
@@ -1070,6 +1262,32 @@ impl<'a> Typer<'a> {
         self.unadmitted_child(node, at);
         // One report for one child on a path.
         self.flow.prove([Fact::ChildValid(path)]);
+    }
+
+    /// Reports the whole read of the child written at `node`, standing at
+    /// `at`, whose own `all_valid` does not hold (TIME-1).
+    fn unadmitted_whole(&mut self, node: Written<'_>, at: Location) {
+        let written = node.text().to_string();
+        let all_valid_parent = all_valid_parent(
+            self.read_base(self.env.program.operand_use(node.owner, node.used))
+                .as_ref(),
+        );
+        self.results.diagnostics.emit(
+            error(
+                Category::Phase,
+                codes::PAYLOAD_UNGUARDED,
+                at,
+                format!(
+                    "`{written}` is read whole here, and may not be all valid: a struct, a \
+                     tuple or a fixed list is read whole where its `all_valid` holds"
+                ),
+                "TIME-1",
+            )
+            .with_note(format!(
+                "`all_valid({written})` admits it; {all_valid_parent} is one level deep, \
+                 and `valid({written})` is true once any of its children is"
+            )),
+        );
     }
 
     /// Reports the read of the child written at `node`, standing at `at`,
@@ -1135,7 +1353,10 @@ impl<'a> Typer<'a> {
             .operand_use(node.owner, node.used)
             .ungrouped();
         let root = self.named_root(named)?;
-        let local = self.local_use(root)?;
+        let local = match self.sliced_pack(root) {
+            Some(slice) => slice.origin,
+            None => self.local_use(root)?,
+        };
         let projection = self.read_base(named).is_some();
         if !self.flow.bound_children().contains_key(&local)
             && !(projection && self.is_temporal_input(local))
@@ -1248,11 +1469,34 @@ impl<'a> Typer<'a> {
         // TIME-1: "a read of a child's value, or of its `delta_value`,
         // requires that child's admission". One known only when it runs
         // is checked then.
-        if operation == EndpointOperation::DeltaValue
-            && let Some(path) = self.tested_child(&child)
-        {
+        if operation == EndpointOperation::DeltaValue {
             let named = given.ungrouped();
-            self.admit_child(path, named, child.at, false);
+            if let Some(path) = self.tested_child(&child) {
+                self.admit_child(path, named, child.at, false);
+            } else if let Some(ChildOrigin {
+                input,
+                entry,
+                sliced,
+                deferred: Some(path),
+                ..
+            }) = self.deferred_child_origin(&child)
+                && !(sliced && self.admit_sliced_path(input, &path, named, DeferredRead::Delta))
+                && !self.admit_deferred_path(
+                    input,
+                    entry.as_ref(),
+                    path,
+                    named,
+                    DeferredRead::Delta,
+                )
+                && self
+                    .named_root(named)
+                    .and_then(|root| self.local_use(root))
+                    .is_some_and(|local| self.flow.bound_children().contains_key(&local))
+            {
+                // ERR-14: binding the alias skipped the entry read. Its
+                // delta consumes the payload here, just as returning it does.
+                self.pack_input_read(input, entry, named, false);
+            }
         }
         let ty = match operation {
             // END-3: "`delta_value(x)` returns what `x` published this
@@ -1395,45 +1639,140 @@ impl<'a> Typer<'a> {
         if let Some(path) = self.tested_child(child) {
             return child_facts(operation, path);
         }
-        if let Some(entry) = self.deferred_pack_selection(child) {
-            let key = entry
-                .key
-                .map(EntryKey::Key)
-                .or_else(|| self.deferred_pack_entry_key(child, entry.pack));
-            if let Some(key) = key {
-                let path = self.deferred_child_path(child);
-                return vec![Fact::DeferredChildGuard {
-                    pack: entry.pack,
-                    key,
-                    path,
-                }];
+        let Some(ChildOrigin {
+            input: pack,
+            entry: key,
+            deferred: Some(path),
+            ..
+        }) = self.deferred_child_origin(child)
+        else {
+            return Vec::new();
+        };
+        // TIME-9: keep a separate proof for each ancestor, including
+        // the entry. A join of sibling guards retains just their shared
+        // prefixes, none of which grants a read of either sibling.
+        let mut facts = vec![match &key {
+            Some(entry) => Fact::ChildValid(ChildPath::pack_entry(pack, entry.clone())),
+            None => Fact::DeferredPackGuard {
+                pack,
+                all_valid: false,
+            },
+        }];
+        let at = |depth, proof| Fact::DeferredChildGuard {
+            pack,
+            key: key.clone(),
+            path: path[..depth].to_vec(),
+            proof,
+        };
+        for depth in 0..path.len() {
+            facts.push(at(depth, DeferredProof::Collection));
+            facts.push(at(depth + 1, DeferredProof::Valid));
+        }
+        if operation == EndpointOperation::AllValid {
+            facts.push(at(path.len(), DeferredProof::Collection));
+            facts.push(at(path.len(), DeferredProof::AllValid));
+        }
+        // FN-19d, TIME-4: a slice of a pack of one type says which child, and
+        // a guard on the pack's own entry, or a read of it, is compared with
+        // that. The entry itself is the guard above.
+        if !path.is_empty()
+            && self.env.inputs.pack_inputs.is_none()
+            && let Some(child) = self.known_child(pack, key.as_ref(), &path)
+            && child.path.steps.len() == path.len()
+        {
+            facts.extend(
+                child_facts(operation, child.path).into_iter().filter(
+                    |fact| !matches!(fact, Fact::ChildValid(path) if path.steps.is_empty()),
+                ),
+            );
+        }
+        facts
+    }
+
+    /// GEN-19b, ERR-14: a written `getattr_` can still be an unresolved
+    /// call. Recover the same projection the entry reader saw when it
+    /// deferred the binding's payload read.
+    pub(super) fn deferred_binding_origin(
+        &self,
+        value: &Expr,
+        node: Written<'_>,
+    ) -> Option<ChildOrigin> {
+        if value.ty != Type::Unknown || self.env.inputs.pack_inputs.is_some() {
+            return None;
+        }
+        let root = self.named_root(node)?;
+        if let Some(origin) = self.flow.bound_children().get(&self.local_use(root)?) {
+            let mut origin = origin.clone();
+            origin
+                .deferred
+                .as_mut()?
+                .extend(self.projected_path(root).0);
+            return Some(origin);
+        }
+        let entry = self.following_read(root)?;
+        let (pack, _) = self.pack_endpoint_base(&entry.retain())?;
+        super::unification::type_pack(
+            &self.env.signature.parameters[pack],
+            &self.env.signature.generics,
+        )?;
+        let (path, read) = self.projected_path(entry);
+        if path.is_empty() || read.at() != node.ungrouped().at() {
+            return None;
+        }
+        Some(ChildOrigin {
+            input: pack,
+            entry: self.entry_key(pack, entry),
+            steps: None,
+            sliced: self.selects_in_slice(entry),
+            deferred: Some(path),
+            parent: None,
+            may_be_absent: false,
+        })
+    }
+
+    /// GEN-7, ERR-14: keep a projection's written path while its entry
+    /// has no fitted type. A projection from an alias extends its path.
+    pub(super) fn deferred_child_origin(&self, child: &Expr) -> Option<ChildOrigin> {
+        let entry = self.deferred_pack_selection(child)?;
+        let mut root = child;
+        let mut suffix = Vec::new();
+        loop {
+            match &root.kind {
+                ExprKind::BoundChild(local) => {
+                    let mut origin = self.flow.bound_children().get(local)?.clone();
+                    origin.deferred.as_mut()?.extend(suffix.into_iter().rev());
+                    return Some(origin);
+                }
+                ExprKind::DeferredMember { base, name, .. } => {
+                    suffix.push(WrittenStep::Member(name.clone()));
+                    root = base;
+                }
+                ExprKind::Index { base, index } => {
+                    let key = self
+                        .child_index(index, None)
+                        .map_or(WrittenStep::Constant(ConstantValue::Unknown), written_index);
+                    suffix.push(key);
+                    root = base;
+                }
+                ExprKind::DeferredPackRead if !suffix.is_empty() => {
+                    let selected = self.selected_entry(root.at);
+                    let key = (entry.key.map(EntryKey::Key))
+                        .or_else(|| self.entry_key(entry.pack, selected.as_ref()?.view()));
+                    // The walk from the leaf collected the steps in reverse.
+                    suffix.reverse();
+                    return Some(ChildOrigin {
+                        input: entry.pack,
+                        entry: key,
+                        steps: None,
+                        sliced: selected.is_some_and(|of| self.selects_in_slice(of.view())),
+                        deferred: Some(suffix),
+                        parent: None,
+                        may_be_absent: false,
+                    });
+                }
+                _ => return None,
             }
         }
-        Vec::new()
-    }
-
-    /// The relative or concrete entry key of the deferred pack selection at
-    /// the root of `child` (FN-19, TIME-4).
-    fn deferred_pack_entry_key(&self, child: &Expr, pack: LocalId) -> Option<EntryKey> {
-        let mut root = child;
-        while let ExprKind::Index { base, .. } | ExprKind::DeferredMember { base, .. } = &root.kind
-        {
-            root = base;
-        }
-        let written = self.selected_entry(root.at)?;
-        self.entry_key(pack, written.view())
-    }
-
-    /// The written path from the pack entry `child` is projected from.
-    fn deferred_child_path(&self, child: &Expr) -> Vec<WrittenStep> {
-        let mut root = child;
-        while let ExprKind::Index { base, .. } | ExprKind::DeferredMember { base, .. } = &root.kind
-        {
-            root = base;
-        }
-        self.selected_entry(root.at)
-            .map(|entry| self.projected_path(entry.view()).0)
-            .unwrap_or_default()
     }
 
     /// The steps written from `node` on, outermost first, and the whole
@@ -1456,28 +1795,11 @@ impl<'a> Typer<'a> {
                         .map(|name| name.text.to_string())
                         .unwrap_or_default(),
                 ),
-                _ => match next
+                _ => next
                     .operand(Operand::Key)
+                    .or_else(|| self.index_call(next).map(|(_, key)| key))
                     .map(|key| self.read_value(key, None))
-                {
-                    // One of another type names no child when the program
-                    // is compiled ([`label`]).
-                    Some(Ok(value))
-                        if value.key().is_none()
-                            || matches!(
-                                value,
-                                ConstantValue::Int(_)
-                                    | ConstantValue::Bool(_)
-                                    | ConstantValue::Str(_)
-                                    | ConstantValue::Float(_)
-                                    | ConstantValue::Member(_)
-                            ) =>
-                    {
-                        WrittenStep::Constant(value)
-                    }
-                    Some(Ok(_) | Err(Fault::NotConstant)) => WrittenStep::Runtime,
-                    _ => WrittenStep::Constant(ConstantValue::Unknown),
-                },
+                    .map_or(WrittenStep::Constant(ConstantValue::Unknown), written_index),
             });
             last = next;
         }
@@ -1486,9 +1808,8 @@ impl<'a> Typer<'a> {
 
     /// GEN-7: the read projected from `node`, the entry `key` of `pack`,
     /// whose shape the instance gives. True where a guard on a child of that
-    /// entry settles it here: the read begins with that child's path, and
-    /// its admission is the instance's, or it is of another child, which no
-    /// shape the guard fits admits, and is reported (TIME-1).
+    /// entry settles it here. A read on the same path waits for the
+    /// instance, one of a sibling is reported here (TIME-1, TIME-9).
     pub(super) fn deferred_child_read(
         &mut self,
         node: Written<'_>,
@@ -1498,54 +1819,226 @@ impl<'a> Typer<'a> {
         if !self.reads_children() || self.following_read(node).is_none() {
             return false;
         }
-        let bounds = self.pack_cardinality(pack);
-        let guards: Vec<_> = self
-            .flow
-            .present()
-            .iter()
-            .filter_map(|fact| match fact {
-                Fact::DeferredChildGuard {
-                    pack: guarded,
-                    key: entry,
-                    path,
-                } if *guarded == pack && key.is_some_and(|key| entry.may_match(key, bounds)) => {
-                    Some(path.clone())
-                }
-                _ => None,
-            })
-            .collect();
-        let Some(key) = key.filter(|_| !guards.is_empty()) else {
-            return false;
-        };
         let (path, read) = self.projected_path(node);
-        // ERR-14: an inferred `let` names the child and does not read it.
+        // ERR-14: even without an earlier guard the binding reads nothing.
         if self.modes.binding_child() == Some(read.at())
-            || guards.iter().any(|guard| may_admit(guard, &path))
+            || (self.selects_in_slice(node)
+                && self.admit_sliced_path(pack, &path, read, DeferredRead::Value))
+            || self.admit_deferred_path(pack, key, path, read, DeferredRead::Value)
         {
             return true;
         }
-        let all_valid = [
-            all_valid_fact(pack),
-            Fact::DeferredPackGuard {
-                pack,
-                all_valid: true,
-            },
-        ];
-        if self.guard_may_admit(&ChildPath::pack_entry(pack, key.clone()), true)
-            || all_valid
-                .iter()
-                .any(|fact| self.flow.present().contains(fact))
-        {
+        // GEN-7a: even an unresolved selector needs a possible guard.
+        // The entry reader leaves such selectors to the instance.
+        if key.is_none() {
+            self.pack_input_read(pack, None, read, false);
+            return true;
+        }
+        false
+    }
+
+    /// FN-19d, TIME-1: judges the read of the child `path` of a slice's entry
+    /// by the child alone: a guard on it, on its parent, or its own
+    /// `all_valid` where it is read whole. That its entry is valid admits
+    /// none. The instance compares the entries. False where only the instance
+    /// knows the child, and the entry's guards are asked.
+    fn admit_sliced_path(
+        &mut self,
+        pack: LocalId,
+        path: &[WrittenStep],
+        read: Written<'_>,
+        kind: DeferredRead,
+    ) -> bool {
+        // A `ref` parameter is given no payload (FN-16).
+        if self.env.inputs.pack_inputs.is_some() || self.is_reference(pack) {
             return false;
+        }
+        let Some(known) = self.known_child(pack, None, path) else {
+            return false;
+        };
+        let child = known.path;
+        let ends = child.steps.len() == path.len();
+        // TIME-9: a delta is of the endpoint named, and an entry's own guards
+        // admit the entry.
+        if child.steps.is_empty() || (kind == DeferredRead::Delta && !ends) {
+            return false;
+        }
+        let named = (known.ty.as_ref()).filter(|_| ends && kind == DeferredRead::Value);
+        // CTRL-12: a `for` over the names of its fields reads none.
+        if named.is_some_and(|ty| self.names_fields(read, ty)) {
+            return true;
+        }
+        let whole = named.is_some_and(read_whole_all_valid);
+        let admitted = if whole {
+            self.sliced_child_admitted(&child, true)
+        } else {
+            self.sliced_child_admitted(&child, false)
+                || self.sliced_child_admitted(&child.parent(), true)
+        };
+        if admitted || !known.shaped {
+            return admitted;
+        }
+        if whole {
+            self.unadmitted_whole(read, read.at());
+        } else {
+            self.unadmitted_child(read, read.at());
+        }
+        // One report for one child on a path.
+        self.flow.prove([Fact::ChildValid(child.clone())]);
+        if whole {
+            self.flow.prove([Fact::AllValid(child)]);
+        }
+        true
+    }
+
+    /// Whether a guard that holds here can be one of `all_valid` of `child`,
+    /// where `all_valid`, or else of `valid` of it (GEN-7a). `child` is of an
+    /// entry of a slice, or is that entry.
+    fn sliced_child_admitted(&self, child: &ChildPath, all_valid: bool) -> bool {
+        // TIME-4: use only typed facts for a known child. Rebuilding
+        // individual written paths here would undo their join.
+        if self.guard_may_admit(child, all_valid) {
+            return true;
+        }
+        // An entry may also be covered by a pack guard before fitting.
+        all_valid
+            && child.steps.is_empty()
+            && self.flow.present().iter().any(|fact| match fact {
+                Fact::DeferredPackGuard {
+                    pack,
+                    all_valid: true,
+                } => *pack == child.input,
+                Fact::AllValid(parent) => {
+                    parent.entry.is_none() && parent.steps.is_empty() && parent.input == child.input
+                }
+                _ => false,
+            })
+    }
+
+    /// TIME-4, GEN-7: apply the same guards to a direct use and an alias.
+    /// False leaves admission of the entry itself to the caller.
+    fn admit_deferred_path(
+        &mut self,
+        pack: LocalId,
+        key: Option<&EntryKey>,
+        path: Vec<WrittenStep>,
+        read: Written<'_>,
+        kind: DeferredRead,
+    ) -> bool {
+        let bounds = self.pack_cardinality(pack);
+        // GEN-7: a missing key means the instance selects the entry.
+        let matches_entry = |entry: &Option<EntryKey>| {
+            entry
+                .as_ref()
+                .zip(key)
+                .is_none_or(|(entry, key)| entry.may_match(key, bounds))
+        };
+        let mut guarded_entry = false;
+        // TIME-1: track the deepest admitted endpoint separately from
+        // the deepest prefix known to be a collection. An all_valid
+        // admits one temporal step, whatever payload follows it.
+        // Some(0) names the entry itself. None means there is no proof.
+        let mut admitted = None;
+        let mut collection = None;
+        for fact in self.flow.present() {
+            match fact {
+                Fact::DeferredChildGuard {
+                    pack: guarded,
+                    key: entry,
+                    path: guard,
+                    proof,
+                } if *guarded == pack && matches_entry(entry) => {
+                    guarded_entry = true;
+                    if !may_prefix(guard, &path) {
+                        continue;
+                    }
+                    let depth = guard.len();
+                    match proof {
+                        DeferredProof::Valid => admitted = admitted.max(Some(depth)),
+                        DeferredProof::AllValid => admitted = admitted.max(Some(depth + 1)),
+                        DeferredProof::Collection => {
+                            // GEN-7a: a possible match can supply admission
+                            // but only a definite one rules out an atomic.
+                            if key.is_some() && entry.as_ref() == key && path.starts_with(guard) {
+                                collection = collection.max(Some(depth));
+                            }
+                        }
+                    }
+                }
+                Fact::AllValid(parent)
+                    if parent.input == pack
+                        && parent.steps.is_empty()
+                        && matches_entry(&parent.entry) =>
+                {
+                    admitted = admitted.max(Some(1));
+                }
+                Fact::DeferredPackGuard {
+                    pack: guarded,
+                    all_valid: true,
+                } if *guarded == pack => admitted = admitted.max(Some(1)),
+                // TYPE-9: validity of this entry admits its atomic payload.
+                // A possible match inferred from another entry's child
+                // cannot establish an independent guard on this root.
+                Fact::ChildValid(parent)
+                    if parent.input == pack
+                        && parent.steps.is_empty()
+                        && (parent.entry.as_ref() == key
+                            || kind == DeferredRead::Delta && matches_entry(&parent.entry)) =>
+                {
+                    admitted = admitted.max(Some(0));
+                }
+                Fact::Valid(input) if *input == pack => admitted = admitted.max(Some(0)),
+                Fact::DeferredPackGuard { pack: input, .. }
+                    if kind == DeferredRead::Delta && *input == pack =>
+                {
+                    guarded_entry = true;
+                }
+                _ => {}
+            }
+        }
+        if !guarded_entry && admitted.is_none() {
+            return false;
+        }
+        // TYPE-9: an atomic payload may be projected, but cannot be
+        // named as a further endpoint for delta_value (TIME-9).
+        if path.contains(&WrittenStep::Runtime)
+            || admitted >= Some(path.len())
+            || (kind == DeferredRead::Value && admitted > collection)
+        {
+            return true;
         }
         self.unadmitted_child(read, read.at());
         // One report for one child on a path.
         self.flow.prove([Fact::DeferredChildGuard {
             pack,
-            key: key.clone(),
+            key: key.cloned(),
             path,
+            proof: DeferredProof::Valid,
         }]);
         true
+    }
+}
+
+/// TIME-1: a constant key may name a child before its type is known.
+fn written_index(key: Result<ConstantValue, Fault>) -> WrittenStep {
+    match key {
+        // One of another type names no child when the program
+        // is compiled ([`label`]).
+        Ok(value)
+            if value.key().is_none()
+                || matches!(
+                    value,
+                    ConstantValue::Int(_)
+                        | ConstantValue::Bool(_)
+                        | ConstantValue::Str(_)
+                        | ConstantValue::Float(_)
+                        | ConstantValue::Member(_)
+                ) =>
+        {
+            WrittenStep::Constant(value)
+        }
+        Ok(_) | Err(Fault::NotConstant) => WrittenStep::Runtime,
+        _ => WrittenStep::Constant(ConstantValue::Unknown),
     }
 }
 
@@ -1727,29 +2220,19 @@ pub(super) fn child_facts(operation: EndpointOperation, path: ChildPath) -> Vec<
     if path.entry.is_none() {
         facts.push(Fact::Valid(path.input));
     }
+    // TIME-9: every containing collection is valid. Stop at this
+    // entry, and keep all_valid confined to the child tested.
+    let mut ancestor = path.clone();
+    while ancestor.steps.pop().is_some() {
+        if ancestor.entry.is_some() || !ancestor.steps.is_empty() {
+            facts.push(Fact::ChildValid(ancestor.clone()));
+        }
+    }
     facts.push(Fact::ChildValid(path.clone()));
     if operation == EndpointOperation::AllValid {
         facts.push(Fact::AllValid(path));
     }
     facts
-}
-
-/// What a direct-entry guard proves. An unread key defers admission to
-/// the instance, without proving validity for the entire pack (GEN-7).
-pub(super) fn pack_guard_facts(
-    operation: EndpointOperation,
-    entry: PackEndpointSelection,
-) -> Vec<Fact> {
-    match entry.key {
-        Some(key) => child_facts(
-            operation,
-            ChildPath::pack_entry(entry.pack, EntryKey::Key(key)),
-        ),
-        None => vec![Fact::DeferredPackGuard {
-            pack: entry.pack,
-            all_valid: operation == EndpointOperation::AllValid,
-        }],
-    }
 }
 
 /// What `all_valid` of a temporal input proves where it holds: each of
@@ -1813,7 +2296,10 @@ impl<'a> Typer<'a> {
             return None;
         }
         let base = node.operand(crate::body::terms::Operand::Base)?.ungrouped();
-        let pack = self.source_local(&base)?;
+        let pack = match self.sliced_pack(base.view()) {
+            Some(slice) => slice.origin,
+            None => self.source_local(&base)?,
+        };
         (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
             .then_some((pack, base))
     }
@@ -1827,6 +2313,111 @@ impl<'a> Typer<'a> {
             .retain()
             .condition_term();
         (written.span() == at.span).then_some(written)
+    }
+
+    /// What a direct pack-entry guard (`valid(items[k])`, `all_valid(items[k])`,
+    /// or single-input `modified(items[k])`) proves at declaration or in an
+    /// instance (FN-19, GEN-7, TIME-1, TIME-4).
+    ///
+    /// A negative integer on a positional pack stays relative to the end
+    /// (`EntryKey::FromEnd`) rather than degrading to a wildcard
+    /// `Fact::DeferredPackGuard`; an impossible concrete key (such as a
+    /// negative integer on a named pack or a string key on a positional pack)
+    /// proves nothing. A dependent key or a position in a slice waits
+    /// for the instance (FN-19d). A parameter also records the selector
+    /// so a value projection can recognize the same root.
+    pub(super) fn direct_pack_guard_facts(
+        &self,
+        operation: EndpointOperation,
+        value: &Expr,
+    ) -> Vec<Fact> {
+        match &value.kind {
+            ExprKind::PackEntry { pack, key } => child_facts(
+                operation,
+                ChildPath::pack_entry(*pack, EntryKey::Key(key.clone())),
+            ),
+            ExprKind::DeferredPackRead => {
+                let Some(written) = self.selected_entry(value.at) else {
+                    return Vec::new();
+                };
+                let Some((pack, _)) = self.pack_endpoint_base(&written) else {
+                    return Vec::new();
+                };
+                let Some(key_operand) = written.view().operand(crate::body::terms::Operand::Key)
+                else {
+                    return Vec::new();
+                };
+                let deferred = || {
+                    vec![Fact::DeferredPackGuard {
+                        pack,
+                        all_valid: operation == EndpointOperation::AllValid,
+                    }]
+                };
+                // FN-19d, TIME-4: a slice numbers entries from zero again.
+                // Its position becomes an input key only in the instance.
+                if self.selects_in_slice(written.view()) {
+                    return deferred();
+                }
+                match self.read_value(key_operand, None) {
+                    Ok(ConstantValue::Int(position)) if position >= 0 => {
+                        match usize::try_from(position).ok() {
+                            Some(pos) => child_facts(
+                                operation,
+                                ChildPath::pack_entry(pack, EntryKey::Key(PackKey::Position(pos))),
+                            ),
+                            None => Vec::new(),
+                        }
+                    }
+                    Ok(ConstantValue::Int(position)) => {
+                        if self.is_positional_pack(pack) {
+                            child_facts(
+                                operation,
+                                ChildPath::pack_entry(
+                                    pack,
+                                    EntryKey::FromEnd(position.unsigned_abs()),
+                                ),
+                            )
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    Ok(ConstantValue::Str(name)) => {
+                        if !self.is_positional_pack(pack) {
+                            child_facts(
+                                operation,
+                                ChildPath::pack_entry(pack, EntryKey::Key(PackKey::Name(name))),
+                            )
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    Ok(ConstantValue::Parameter { at, .. }) => {
+                        let mut facts = child_facts(
+                            operation,
+                            ChildPath::pack_entry(pack, EntryKey::Parameter(at)),
+                        );
+                        facts.push(Fact::DeferredPackGuard {
+                            pack,
+                            all_valid: operation == EndpointOperation::AllValid,
+                        });
+                        facts
+                    }
+                    Ok(
+                        ConstantValue::Unknown
+                        | ConstantValue::Unevaluated
+                        | ConstantValue::Named { .. }
+                        | ConstantValue::Constructed { .. }
+                        | ConstantValue::Field(..)
+                        | ConstantValue::Entry(..)
+                        | ConstantValue::Unary(..)
+                        | ConstantValue::Binary(..),
+                    )
+                    | Err(_) => deferred(),
+                    Ok(_) => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The identity of a selected input. A declaration can know a written
@@ -1879,7 +2470,11 @@ impl<'a> Typer<'a> {
 
     /// The constant key in a direct pack selection, keeping a negative integer
     /// on a positional pack relative to the end until fitting (FN-19, TIME-4).
+    /// Only an instance says which entry a position in a slice is (FN-19d).
     pub(super) fn entry_key(&self, pack: LocalId, written: super::Written<'_>) -> Option<EntryKey> {
+        if self.selects_in_slice(written) {
+            return None;
+        }
         match self
             .read_value(written.operand(crate::body::terms::Operand::Key)?, None)
             .ok()?
@@ -1891,12 +2486,26 @@ impl<'a> Typer<'a> {
                 Some(EntryKey::FromEnd(position.unsigned_abs()))
             }
             ConstantValue::Str(name) => Some(EntryKey::Key(PackKey::Name(name))),
+            // GEN-7a: keep the identity of an unresolved selector on a
+            // child path. A bare entry still awaits its fitted key.
+            ConstantValue::Parameter { at, .. } if self.following_read(written).is_some() => {
+                Some(EntryKey::Parameter(at))
+            }
             _ => None,
         }
     }
 
+    /// Whether the pack selection `written` is one of a slice (FN-19d).
+    fn selects_in_slice(&self, written: super::Written<'_>) -> bool {
+        (written.operand(crate::body::terms::Operand::Base))
+            .is_some_and(|base| self.sliced_pack(base).is_some())
+    }
+
     /// The constant key in a direct pack selection that awaits its instance.
     pub(super) fn endpoint_key(&self, written: super::Written<'_>) -> Option<PackKey> {
+        if self.selects_in_slice(written) {
+            return None;
+        }
         match self
             .read_value(written.operand(crate::body::terms::Operand::Key)?, None)
             .ok()?
@@ -2007,9 +2616,18 @@ impl<'a> Typer<'a> {
         // a collection "admits no child's read", and a whole read is one
         // of every child.
         if is_packed
-            && self.flow.present().iter().any(|fact| {
-                matches!(fact, Fact::DeferredPackGuard { pack, all_valid }
-                if *pack == local && (!needs_all_valid || *all_valid))
+            && self.flow.present().iter().any(|fact| match fact {
+                Fact::DeferredPackGuard { pack, all_valid } => {
+                    *pack == local && (!needs_all_valid || *all_valid)
+                }
+                Fact::ChildValid(path) => {
+                    key.is_none()
+                        && !needs_all_valid
+                        && path.input == local
+                        && path.entry.is_some()
+                        && path.steps.is_empty()
+                }
+                _ => false,
             })
         {
             // The instance resolves its selector before it checks this read.
@@ -2079,8 +2697,11 @@ impl<'a> Typer<'a> {
                 "a guard proves it where the read stands: `if valid({name}) {{ ... }}`"
             )),
         );
-        // One report for one input on a path.
-        self.flow.prove([valid]);
+        // A failed read of an unresolved entry proves nothing about
+        // the other entries (GEN-7).
+        if !is_packed || pack_path.is_some() {
+            self.flow.prove([valid]);
+        }
     }
 
     /// True while a node's `expect` condition is read (FN-20): it is no

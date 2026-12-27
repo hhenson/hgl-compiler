@@ -20,12 +20,10 @@ use std::sync::Arc;
 use crate::due::Levels;
 use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
-use crate::memory::{
-    Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time,
-};
+use crate::memory::{Called, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time};
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
 use crate::store::Entries;
-use crate::views::{NEVER, News};
+use crate::views::{Evaluation, NEVER, News};
 use crate::wakes::Timer;
 use crate::wiring::{AnyLink, Edge, Graph, Heard, NodeId, Storage, Wiring};
 
@@ -82,7 +80,8 @@ impl Hearers {
 
 /// Where a member's key lies, and who reads it.
 pub(crate) struct KeyNode {
-    pub(crate) at: Off<Node<i64, ()>>,
+    /// An `Off<Node<K, ()>>`: the host knows the type of its keys.
+    pub(crate) at: Box<dyn Any + Send + Sync>,
     pub(crate) readers: Box<[u32]>,
 }
 
@@ -202,17 +201,20 @@ impl<P: Piece> Record<P> {
                 let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
-                let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
+                #[cfg(test)]
+                let by_hand = cx.woken_by_hand();
+                let reader = Reader::new(&lower, cx);
+                let inputs = P::In::view(links, reader);
                 if let Some(timer) = own.timer() {
                     timer.before(cx.now());
                 }
                 #[cfg(test)]
-                crate::trial::was_woken(cx.woken_by_hand(), P::DESC, P::SWITCHED != 0, || {
+                crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
                     let active = !crate::activity::bits(P::PASSIVE);
-                    P::In::woke(&inputs, active) || is_due(own)
+                    P::In::woke(links, &inputs, reader, active) || is_due(own)
                 });
                 if let Some(activity) = own.activity() {
-                    let input_woke = P::In::woke(&inputs, activity.active());
+                    let input_woke = P::In::woke(links, &inputs, reader, activity.active());
                     activity.before(input_woke);
                     // A tick of a passive input alone (TIME-3). Nothing has changed: a
                     // wake that is pending has its hint still.
@@ -222,7 +224,7 @@ impl<P: Piece> Record<P> {
                         return Flow::Idle;
                     }
                 }
-                let mut out = Out::new(out, cx.now());
+                let mut out = Evaluation::new(out, cx.now());
                 if let Some(stamp) = resolved {
                     out.last = stamp;
                 }
@@ -249,16 +251,16 @@ impl<P: Piece> Record<P> {
                 // END-6, TIME-10. Show the final designation time to the hook.
                 // The request is exclusively borrowed until its stamp is restored,
                 // including when the hook panics.
-                let request = resolved.map(|stamp| out.replace_stamp(stamp));
+                let request = resolved.map(|stamp| out.lend_stamp(stamp, cx.now()));
                 let stopped = caught(|| {
                     if !P::STOPS {
                         return Ok(());
                     }
-                    let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
+                    let inputs = P::In::view(links, Reader::new(&lower, cx));
                     own.stop(consts, inputs, In::new(out, cx.now()), cx)
                 });
                 if let Some(stamp) = request {
-                    out.replace_stamp(stamp);
+                    out.restore_stamp(stamp);
                 }
                 // Also where that failed or panicked. What the log does then does not
                 // hide it: the first failure is the one to report.
@@ -385,12 +387,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     });
     let ports = ports.collect();
     let key = outer.as_ref().and_then(|outer| outer.key);
-    let key = key
-        .map(|key| key.node().index)
-        .filter(|key| used[*key as usize]);
+    let key = key.filter(|key| used[key.node as usize]);
     let key = key.map(|key| KeyNode {
-        at: kinds.key(),
-        readers: readers.hear(key, &seqs, &mut woken).all.into(),
+        at: (key.at)(&mut kinds),
+        readers: readers.hear(key.node, &seqs, &mut woken).all.into(),
     });
     let begins = begins.iter().map(|node| seqs[*node as usize]);
     let mut begins: Vec<u32> = begins.filter(|seq| *seq != UNUSED).collect();

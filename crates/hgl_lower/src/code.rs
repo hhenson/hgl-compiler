@@ -1,9 +1,20 @@
 //! Value code between analysis and the targets. Written node hooks use
-//! this tree first (#3296). Typed leaves keep the concrete instance's
-//! expressions and the statements that have no lowered form yet.
+//! this tree first (#3296, #3556). Typed leaves keep only the forms
+//! that have no lowered operation yet.
 
 mod bind;
+mod call;
+mod value;
 pub use bind::{Bind, Reads, by_value};
+pub use call::{
+    Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
+    Source, Stop, Target, entries_list,
+};
+pub(crate) use value::tested_as;
+pub use value::{
+    Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
+    question,
+};
 
 use crate::copies::Copies;
 use crate::nodes::{is_input, is_out};
@@ -68,26 +79,6 @@ pub struct Choice {
     pub chained: bool,
 }
 
-/// An expression of the concrete typed body.
-#[derive(Debug, Clone)]
-pub enum Value {
-    /// Not yet lowered.
-    Typed(Box<Expr>),
-}
-
-impl Value {
-    /// Keep a typed leaf until expression lowering.
-    pub(crate) fn of(value: &Expr) -> Self {
-        Self::Typed(Box::new(value.clone()))
-    }
-
-    /// Borrow the expression for typed emission.
-    pub fn typed(&self) -> &Expr {
-        let Self::Typed(value) = self;
-        value
-    }
-}
-
 /// An output place (TIME-7). A return can publish without injecting out.
 #[derive(Debug, Clone)]
 pub struct Place {
@@ -109,6 +100,7 @@ pub enum Change {
 }
 
 /// The context shared by a concrete node's hooks.
+#[derive(Clone, Copy)]
 pub(crate) struct Lower<'a> {
     /// Declarations used by the copy rule.
     pub(crate) program: &'a Program,
@@ -118,11 +110,19 @@ pub(crate) struct Lower<'a> {
     pub(crate) body: &'a Body,
     /// Copy analysis shared by reader variants.
     pub(crate) copies: &'a Copies,
-    /// Contextual reads of this variant (ERR-15).
+    /// TIME-3. The handler selected an empty list of inputs.
+    pub(crate) selected_empty: bool,
+    /// The conversions on this reader variant.
     pub(crate) reads: &'a [Reading],
+    /// What its calls are bound with.
+    pub(crate) calls: Calls<'a>,
 }
 
 impl Reads for Lower<'_> {
+    fn value_block(&self, statements: &[Stmt], _: &[hgl_analyser::hir::Local]) -> Block {
+        self.block(statements)
+    }
+
     fn input(&self, local: LocalId) -> bool {
         is_input(&self.body.locals, Some(self.signature), local)
     }
@@ -137,6 +137,7 @@ impl Reads for Lower<'_> {
 pub fn publication(
     statement: &Stmt,
     out: &dyn Fn(LocalId) -> bool,
+    values: &Values,
     // `use<>` promises the iterator owns its actions and borrows neither argument.
 ) -> Option<impl Iterator<Item = Statement> + use<>> {
     let (at, root, value) = match statement {
@@ -156,7 +157,7 @@ pub fn publication(
                 root,
                 path: Vec::new(),
             },
-            change: Change::Whole(Value::of(value)),
+            change: Change::Whole(values.value(value)),
         },
     });
     let leave = root.is_none().then_some(Statement {
@@ -174,7 +175,11 @@ impl Lower<'_> {
         for statement in statements {
             // FN-16. A designation remains typed until Change can express it.
             if !self.signature.reference
-                && let Some(actions) = publication(statement, &|id| is_out(&self.body.locals, id))
+                && let Some(actions) = publication(
+                    statement,
+                    &|id| is_out(&self.body.locals, id),
+                    &self.values(),
+                )
             {
                 block.statements.extend(actions);
                 continue;
@@ -191,7 +196,7 @@ impl Lower<'_> {
                     StatementKind::Let {
                         local: *local,
                         bind: self.bind(self.program, self.copies, *local, ty, value),
-                        value: Value::of(value),
+                        value: self.values().value(value),
                     }
                 }
                 Stmt::Expr(expr) => self.dropped(expr),
@@ -228,7 +233,7 @@ impl Lower<'_> {
             block
         };
         StatementKind::If(Box::new(Choice {
-            cond: Value::of(condition),
+            cond: self.values().value(condition),
             then: arm(then),
             otherwise: otherwise.as_deref().map(arm),
             chained: otherwise

@@ -6,19 +6,19 @@
 //! one executable that runs the program's tests. Building and running belong
 //! to the adjacent `hgl_rust_driver`, which also writes the manifests.
 //!
-//! **What it writes** is slices R2.1 to R2.3 of the plan
+//! **What it writes** is slices R2.1 to R2.4 and R2.6 of the plan
 //! (`docs/design/hgl-rust/PLAN.md`): a crate for each module, the functions of
-//! its graphs, and its tests of bare `eval`s with the traces written out in them,
-//! over `i64`, `f64` and `bool`. In a graph, core's native arithmetic between
-//! connections is a node for each call. Everything else is left out, each piece with
-//! what calls it, and reported where it stands. A node of HGL is such a piece still:
-//! what gives a graph its values is the engine's `replay` of a trace. The form is that of the program in
-//! `crates/hgl_rust_driver/tests/goldens/scalar`, whose nodes are by hand.
+//! its graphs, and tests with bare runs, literal trace comparisons and
+//! `assert raises`. Graphs and basic written nodes use `i64`, `bool` and
+//! `f64`. In a graph, core's native arithmetic between connections is a node
+//! for each call. Unsupported pieces are reported where they stand, and
+//! left out with what calls them.
 //!
 //! - `names`: the Rust names of crates, functions, tests and locals.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
+//! - `nodes`: a written node's interface, guards and hooks.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
@@ -27,6 +27,7 @@
 mod graphs;
 mod names;
 mod natives;
+mod nodes;
 mod program;
 pub mod runtime;
 #[cfg(test)]

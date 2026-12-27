@@ -23,18 +23,15 @@
 //! A form not written yet is reported, and `0` stands in its place: the
 //! piece is left out of the files.
 
-use hgl_analyser::hir::{
-    Argument, BinaryOperator, Callee, EndpointOperation, ErrorPart, Expr, ExprKind, Node, Raise,
-    Stmt, Tenor, UnaryOperator, Value,
-};
+use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Tenor, Value};
 use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::copies::changes_in;
-use hgl_lower::graphs::{plain, returning, value_statements};
+pub(super) use hgl_lower::code::null_only;
+use hgl_lower::code::{Calls, Constant, Flow, Taken, Tested, Value as Code, ValueKind, Values};
 use hgl_lower::wire::property;
 
 use super::Emitter;
-use super::calls::{changes, may_fail};
+use super::calls::changes;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
@@ -42,12 +39,260 @@ use super::types::{BYTES, enum_member};
 use crate::runtime;
 
 impl Emitter<'_> {
-    /// `value` as a C++ expression. A form that is not written yet is
-    /// reported, and `0` stands in its place: the piece is left out.
-    ///
-    /// EXPR-2: after any form but a [`Self::certain`] one, nothing that
-    /// follows it may be evaluated ahead of it ([`Self::hoisted`]).
+    /// Context for typed code inside and outside written hooks.
+    pub(super) fn values<'a>(&'a self, scope: &'a Scope) -> Values<'a> {
+        Values {
+            program: self.program,
+            locals: &scope.body.locals,
+            reads: self,
+            selected_empty: self
+                .temporal
+                .as_ref()
+                .is_some_and(|context| context.selected_empty),
+            calls: Calls {
+                instances: self.instances,
+                operations: self.operations,
+                copies: &scope.copies,
+                pending: &self.pending,
+                recorder: self
+                    .temporal
+                    .as_ref()
+                    .is_some_and(|context| context.run_recorder),
+                graph: self.kind() == Some(super::nodes::Kind::Graph),
+                written: scope.read_as.as_ref().map(|(place, _)| place),
+            },
+        }
+    }
+
+    /// A typed parent uses the same value writer as a lowered hook. A
+    /// connection still belongs to the graph's dispatch (FN-3).
     pub(super) fn expression(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if !(value.is_connection() && self.kind() == Some(super::nodes::Kind::Graph))
+            && let Some(lowered) = self.values(scope).lower(value)
+        {
+            return self.code_value(scope, &lowered);
+        }
+        self.typed_value(scope, value)
+    }
+
+    /// EXPR-2. Record the effects of this operation after printing its
+    /// operands, so a returning operand can still precede them.
+    pub(super) fn code_value(&mut self, scope: &mut Scope, value: &Code) -> String {
+        use ValueKind as K;
+        let at = value.at;
+        let boolean = Type::Scalar(Scalar::Bool);
+        match &value.kind {
+            K::Typed(expr) => self.typed_value(scope, expr),
+            K::Call(call) => {
+                let written = self.call(scope, call, at);
+                scope.acted = true;
+                written
+            }
+            K::Literal(Constant::Written(literal)) => {
+                scope.acted |= value.fails;
+                self.literal(literal, &value.ty, at)
+            }
+            K::Literal(Constant::Named(module, declaration)) => {
+                scope.read = true;
+                // EXPR-2, UNIT-13. Hoisting past a simple initializer is safe
+                // even though argument ordering counts every named read.
+                scope.acted |= !Constant::simple_initializer(self.program, *module, *declaration);
+                self.piece.reach.uses.insert((*module, *declaration, None));
+                format!(
+                    "{}()",
+                    names::function(self.program, *module, *declaration, None)
+                )
+            }
+            K::Literal(Constant::Member(module, declaration, member)) => {
+                let Some(Detail::Enum(read)) =
+                    self.program.modules[*module].details.get(*declaration)
+                else {
+                    return self.missing_reason(at, &reasons::ENUM_MEMBER);
+                };
+                self.note_enum(*module, *declaration);
+                enum_member(
+                    self.program,
+                    *module,
+                    *declaration,
+                    &read.members[*member].name,
+                )
+            }
+            K::Read(local) | K::Proved(local) => {
+                let narrowed = matches!(value.kind, K::Proved(_));
+                let kind = if narrowed {
+                    ExprKind::Narrowed(*local)
+                } else {
+                    ExprKind::Local(*local)
+                };
+                let written = self
+                    .reader_value(scope, *local, narrowed, at)
+                    .or_else(|| self.family_leaf(scope, value, kind))
+                    .unwrap_or_else(|| {
+                        scope.read = true;
+                        let name = scope.local(*local);
+                        if narrowed { format!("(*{name})") } else { name }
+                    });
+                scope.acted |= !self.certain_local(*local);
+                written
+            }
+            K::Ask(operation, inputs) => {
+                let kind = ExprKind::Endpoint {
+                    operation: *operation,
+                    inputs: inputs.clone(),
+                };
+                let written = self.family_leaf(scope, value, kind);
+                scope.acted = true;
+                written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
+            }
+            K::Convert(of) => format!(
+                "static_cast<::hgraph::Float>({})",
+                self.code_value(scope, of)
+            ),
+            K::OrNull(of) => {
+                let operand = self.code_value(scope, of);
+                scope.acted = true;
+                format!("::{}::result_or_null({operand})", runtime::NAMESPACE)
+            }
+            K::Take(how, of) => {
+                let operand = self.code_value(scope, of);
+                scope.acted |= matches!(how, Taken::Result | Taken::Nullable | Taken::PresentChild);
+                let raise = |returns| {
+                    if returns {
+                        Raise::Return
+                    } else {
+                        Raise::Execution
+                    }
+                };
+                match how {
+                    Taken::Result => {
+                        self.result_value(raise(scope.propagation().result), &operand, at)
+                    }
+                    Taken::Nullable => self.nullable_payload(
+                        raise(scope.propagation().nullable),
+                        &operand,
+                        &value.ty,
+                        at,
+                    ),
+                    Taken::PresentChild => {
+                        self.nullable_payload(Raise::Execution, &operand, &value.ty, at)
+                    }
+                    Taken::Success => format!("(*{operand})"),
+                    Taken::Error => format!("({operand}).error()"),
+                }
+            }
+            K::TestNull(of, equal, test) => self.test_null(scope, of, *equal, *test),
+            K::Not(of) => {
+                if !self.accepts(&boolean, of) {
+                    return "0".to_string();
+                }
+                format!("(!{})", self.code_value(scope, of))
+            }
+            K::And(left, right) | K::Or(left, right) => {
+                if !self.accepts(&boolean, left) || !self.accepts(&boolean, right) {
+                    return "0".to_string();
+                }
+                let symbol = if matches!(value.kind, K::And(..)) {
+                    "&&"
+                } else {
+                    "||"
+                };
+                let left = self.code_value(scope, left);
+                scope.conditional += 1;
+                let right = self.code_value(scope, right);
+                scope.conditional -= 1;
+                format!("({left} {symbol} {right})")
+            }
+            K::Do(block, tail, _) if block.statements.is_empty() => match tail {
+                Some(tail) => self.code_value(scope, tail),
+                None => self.missing_reason(at, &reasons::EMPTY_VALUE_BLOCK),
+            },
+            K::If(arms, Flow::Plain) => {
+                if !self.accepts(&boolean, &arms.cond) {
+                    return "0".to_string();
+                }
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return "0".to_string();
+                };
+                let condition = self.code_value(scope, &arms.cond);
+                if !self.accepts(&value.ty, &arms.then)
+                    || arms
+                        .otherwise
+                        .as_ref()
+                        .is_some_and(|arm| !self.accepts(&value.ty, arm))
+                {
+                    return "0".to_string();
+                }
+                scope.conditional += 1;
+                let then = self.code_value(scope, &arms.then);
+                let otherwise = arms
+                    .otherwise
+                    .as_ref()
+                    .map(|arm| self.code_value(scope, arm))
+                    .unwrap_or_default();
+                scope.conditional -= 1;
+                format!("({condition} ? {ty}({then}) : {ty}({otherwise}))")
+            }
+            K::If(_, flow) | K::Do(_, _, flow) => self.evaluated(scope, value, *flow),
+        }
+    }
+
+    /// Adapt a single resolved local or question to the existing
+    /// temporal families. No typed children are needed for either.
+    fn family_leaf(&mut self, scope: &mut Scope, value: &Code, kind: ExprKind) -> Option<String> {
+        self.form_expression(
+            scope,
+            &Expr {
+                kind,
+                ty: value.ty.clone(),
+                at: value.at,
+                category: hgl_analyser::hir::ValueCategory::Value,
+                widened: false,
+            },
+        )
+    }
+
+    /// ERR-12. The optional tested may live in a port or in configuration.
+    fn test_null(&mut self, scope: &mut Scope, of: &Code, equal: bool, test: Tested) -> String {
+        let name = match test {
+            Tested::Null => return equal.to_string(),
+            Tested::Present => {
+                let tested = self.code_value(scope, of);
+                return format!("(static_cast<void>({tested}), {})", !equal);
+            }
+            Tested::Optional => format!("({})", self.code_value(scope, of)),
+            Tested::Binding(local) => {
+                scope.read = true;
+                let name = scope.local(local);
+                match self.role(local) {
+                    super::nodes::Role::Input => {
+                        scope.acted = true;
+                        self.reader_value(scope, local, false, of.at)
+                            .unwrap_or_else(|| {
+                                format!("::{}::nullable_value({name})", runtime::NAMESPACE)
+                            })
+                    }
+                    super::nodes::Role::Config => super::configuration::read(
+                        self.program,
+                        &scope.body.locals[local].ty,
+                        &name,
+                    ),
+                    _ => name,
+                }
+            }
+        };
+        if equal {
+            format!("(!{name}.has_value())")
+        } else {
+            format!("{name}.has_value()")
+        }
+    }
+
+    /// TYPE-8, TYPE-14. Keep the target's conversion refusals at the operand.
+    pub(super) fn accepts(&mut self, ty: &Type, value: &Code) -> bool {
+        self.check_any_type(ty, &value.ty, value.null_only, value.at)
+    }
+
+    fn typed_value(&mut self, scope: &mut Scope, value: &Expr) -> String {
         let written = self.expression_text(scope, value);
         if !self.certain(value) {
             scope.acted = true;
@@ -55,59 +300,33 @@ impl Emitter<'_> {
         written
     }
 
+    /// TIME-1. Even an unconverted input is a hoist barrier in C++.
+    fn certain_local(&self, local: usize) -> bool {
+        self.input_reader(local).is_none()
+            && matches!(
+                self.role(local),
+                super::nodes::Role::Plain | super::nodes::Role::Config
+            )
+    }
+
     /// True for a form that cannot fail and does nothing but read ordinary
     /// bindings, once its parts are evaluated: each part answers for itself,
     /// as it is an expression of its own, and so do the arms of a block or an
     /// `if`. A form not named here is taken as one that may fail.
     fn certain(&self, value: &Expr) -> bool {
+        if let Some(local) = value.local_read() {
+            return self.certain_local(local);
+        }
         match &value.kind {
-            // LEX-12: the run's provider checks a zone, which may fail.
-            ExprKind::Literal(Value::Temporal(temporal)) => temporal.zone.is_none(),
-            // UNIT-13: a constant's value is made where it is first read.
-            ExprKind::Constant {
-                module,
-                declaration,
-            } => matches!(
-                self.program.modules[*module].constants.get(*declaration),
-                Some(Some(constant))
-                    if matches!(constant.value.kind, ExprKind::Literal(_))
-                        && self.certain(&constant.value)
-            ),
-            // TIME-1: a read of an input or of `out` is checked.
-            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                self.input_reader(*local).is_none()
-                    && matches!(
-                        self.role(*local),
-                        super::nodes::Role::Plain | super::nodes::Role::Config
-                    )
-            }
             // EXPR-7: a tuple's position is a constant; a list's index and a
             // dictionary's key are checked.
             ExprKind::Index { base, .. } => matches!(base.ty, Type::Tuple(_)),
             // EXPR-9: a set or a dictionary checks its keys (TYPE-1).
             ExprKind::Sequence(_) => matches!(value.ty, Type::List { .. }),
-            // OPS-2: another `==` may be one the program declares.
-            ExprKind::Binary {
-                operator,
-                left,
-                right,
-                ..
-            } => match operator {
-                BinaryOperator::And | BinaryOperator::Or => true,
-                BinaryOperator::Equal | BinaryOperator::NotEqual => is_null(left) || is_null(right),
-                _ => false,
-            },
-            ExprKind::Unary { operator, .. } => *operator == UnaryOperator::Not,
-            ExprKind::Literal(_)
-            | ExprKind::EnumMember { .. }
-            | ExprKind::Widen(_)
-            | ExprKind::Tuple(_)
+            ExprKind::Tuple(_)
             | ExprKind::Field { .. }
             | ExprKind::Tagged { .. }
-            | ExprKind::TagTest { .. }
-            | ExprKind::Payload { .. }
-            | ExprKind::Block { .. }
-            | ExprKind::If { .. } => true,
+            | ExprKind::TagTest { .. } => true,
             _ => false,
         }
     }
@@ -125,13 +344,6 @@ impl Emitter<'_> {
                 scope.acted = true;
             }
             return written.clone();
-        }
-        // The temporal forms, and the reads of a hook, are the dispatch
-        // point's (`forms`), which a construct lane adds to.
-        if let Some(local) = value.local_read()
-            && let Some(written) = self.reader_value(scope, local, value.is_narrowed(), value.at)
-        {
-            return written;
         }
         // END-11: a part of `out`, whatever forms the way to it has.
         if let ExprKind::ChildEndpoint {
@@ -152,152 +364,14 @@ impl Emitter<'_> {
             }
             return written;
         }
-        if matches!(
-            value.kind,
-            ExprKind::Local(_) | ExprKind::Narrowed(_) | ExprKind::Constant { .. }
-        ) {
-            scope.read = true;
-        }
         match &value.kind {
-            ExprKind::Literal(literal) => self.literal(literal, &value.ty, value.at),
-            ExprKind::Local(local) => scope.local(*local),
-            // ERR-12: a binding a test has proved is not null is read as
-            // its payload, which the optional it holds gives.
-            ExprKind::Narrowed(local) => format!("(*{})", scope.local(*local)),
-            // UNIT-13: "The constant has that one value wherever it is
-            // read". Its value is made where it is first read, so a read
-            // can fail. A later argument's failure cannot take precedence
-            // (EXPR-2).
-            ExprKind::Constant {
-                module,
-                declaration,
-            } => {
-                if let Some(Some(value)) = self.program.modules[*module].constants.get(*declaration)
-                    && may_fail(&value.value)
-                {
-                    scope.acted = true;
-                }
-                self.piece.reach.uses.insert((*module, *declaration, None));
-                format!(
-                    "{}()",
-                    names::function(self.program, *module, *declaration, None)
-                )
-            }
-            ExprKind::EnumMember {
-                module,
-                declaration,
-                member,
-            } => {
-                let Some(hgl_analyser::Detail::Enum(read)) =
-                    self.program.modules[*module].details.get(*declaration)
-                else {
-                    return self.missing_reason(value.at, &reasons::ENUM_MEMBER);
-                };
-                self.note_enum(*module, *declaration);
-                enum_member(
-                    self.program,
-                    *module,
-                    *declaration,
-                    &read.members[*member].name,
-                )
-            }
-            // EXPR-5, NUM-1: an `i64` taken as the `f64` of the same
-            // number.
-            ExprKind::Widen(inner) => {
-                let inner = self.expression(scope, inner);
-                format!("static_cast<::hgraph::Float>({inner})")
-            }
-            // EXPR-6: `&&` and `||` short-circuit left to right, as
-            // C++'s do.
-            ExprKind::Binary {
-                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
-                left,
-                right,
-                ..
-            } => {
-                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), left)
-                    || !self.check_any_conversion(&Type::Scalar(Scalar::Bool), right)
-                {
-                    return "0".to_string();
-                }
-                let symbol = operator.symbol();
-                let left = self.expression(scope, left);
-                scope.conditional += 1;
-                let right = self.expression(scope, right);
-                scope.conditional -= 1;
-                format!("({left} {symbol} {right})")
-            }
-            // ERR-12: a test against `null` is the language's own.
-            ExprKind::Binary {
-                operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
-                left,
-                right,
-                ..
-            } if is_null(left) || is_null(right) => {
-                let tested = if is_null(left) { right } else { left };
-                let equal = *operator == BinaryOperator::Equal;
-                let (is, is_not) = if equal {
-                    ("true", "false")
-                } else {
-                    ("false", "true")
-                };
-                // `null == null`.
-                if is_null(tested) {
-                    return is.to_string();
-                }
-                // ERR-12: a binding a test has proved is not null is read
-                // as its payload's type; it is tested as the optional it
-                // is declared.
-                if let Some(local) = tested.local_read()
-                    && matches!(scope.body.locals[local].ty, Type::Nullable(_))
-                {
-                    scope.read = true;
-                    let declared = &scope.body.locals[local];
-                    // A node's `const` parameter is its `hgraph::Scalar`,
-                    // whose value is the optional (`configuration`).
-                    let name = if self.role(local) == super::nodes::Role::Config {
-                        super::configuration::read(self.program, &declared.ty, &scope.local(local))
-                    } else {
-                        scope.local(local)
-                    };
-                    return if equal {
-                        format!("(!{name}.has_value())")
-                    } else {
-                        format!("{name}.has_value()")
-                    };
-                }
-                // A value of a type that is no `T?` is never null; it is
-                // still evaluated, for what it does.
-                if !matches!(tested.ty, Type::Nullable(_)) {
-                    let tested = self.expression(scope, tested);
-                    return format!("(static_cast<void>({tested}), {is_not})");
-                }
-                let tested = self.expression(scope, tested);
-                if equal {
-                    format!("(!({tested}).has_value())")
-                } else {
-                    format!("({tested}).has_value()")
-                }
-            }
-            ExprKind::Unary {
-                operator: UnaryOperator::Not,
-                operand,
-            } => {
-                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), operand) {
-                    return "0".to_string();
-                }
-                let operand = self.expression(scope, operand);
-                format!("(!{operand})")
-            }
+            // FMT-3: lowering leaves formatted text as it is written.
             ExprKind::Call {
-                callee, arguments, ..
-            } => {
-                if !self.check_any_call_arguments(callee, arguments) {
-                    return "0".to_string();
-                }
-                let call = self.call(scope, callee, arguments, value);
-                self.lent(callee, arguments, call)
-            }
+                callee,
+                arguments,
+                text,
+                ..
+            } => self.format_call(scope, callee, arguments, text.as_deref(), value),
             ExprKind::Tuple(entries) => {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
@@ -411,51 +485,6 @@ impl Emitter<'_> {
                 Type::Dict { .. } => self.dict_read(scope, value, base, index),
                 _ => self.missing_reason(value.at, &reasons::ELEMENT_READ),
             },
-            ExprKind::Block {
-                statements,
-                value: inner,
-            } if statements.is_empty() => match inner {
-                Some(inner) => self.expression(scope, inner),
-                None => self.missing_reason(value.at, &reasons::EMPTY_VALUE_BLOCK),
-            },
-            ExprKind::Block { .. } => self.evaluated(scope, value),
-            // CTRL-10: an `if` that gives a value. One whose branches are
-            // values alone is C++'s conditional, each branch taken as the
-            // `if`'s type; "With no `else` it is as if its `else` were
-            // null".
-            ExprKind::If {
-                condition,
-                then,
-                otherwise,
-                ..
-            } if plain(then)
-                && otherwise.as_deref().is_none_or(plain)
-                && !returning(Some(value)) =>
-            {
-                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), condition) {
-                    return "0".to_string();
-                }
-                let Some(ty) = self.written_type(&value.ty, value.at) else {
-                    return "0".to_string();
-                };
-                let condition = self.expression(scope, condition);
-                if !self.check_any_conversion(&value.ty, then)
-                    || otherwise
-                        .as_deref()
-                        .is_some_and(|expr| !self.check_any_conversion(&value.ty, expr))
-                {
-                    return "0".to_string();
-                }
-                scope.conditional += 1;
-                let then = self.expression(scope, then);
-                let otherwise = otherwise
-                    .as_deref()
-                    .map(|expr| self.expression(scope, expr))
-                    .unwrap_or_default();
-                scope.conditional -= 1;
-                format!("({condition} ? {ty}({then}) : {ty}({otherwise}))")
-            }
-            ExprKind::If { .. } => self.evaluated(scope, value),
             // ERR-2: a result that owns its payload, of the result type
             // its place expects.
             ExprKind::Tagged { success, payload } => {
@@ -495,15 +524,6 @@ impl Emitter<'_> {
             ExprKind::StructTest { value: inner, .. } | ExprKind::ProvedStruct(inner) => {
                 self.expression(scope, inner);
                 self.missing_reason(value.at, &reasons::STRUCT_TEST)
-            }
-            // ERR-3: the payload a guard has proved there.
-            ExprKind::Payload { success, result } => {
-                let result = self.expression(scope, result);
-                if *success {
-                    format!("(*{result})")
-                } else {
-                    format!("({result}).error()")
-                }
             }
             // ERR-4: `error(message: text, code: code)`, with no context.
             // EXPR-2: the two in the order written, named arguments in
@@ -561,29 +581,6 @@ impl Emitter<'_> {
                     ErrorPart::Code => format!("({base}).code"),
                     _ => self.missing_reason(value.at, &reasons::ERROR_PART),
                 }
-            }
-            // ERR-5, ERR-12 and ERR-15: the HIR records the form
-            // and where a failure goes. Read it at this expression:
-            // conditional and earlier effects retain their order.
-            ExprKind::Raised { result, raise } => {
-                let result = self.expression(scope, result);
-                self.result_value(*raise, &result, value.at)
-            }
-            ExprKind::OrNull { result, .. } => {
-                let result = self.expression(scope, result);
-                format!("::{}::result_or_null({result})", runtime::NAMESPACE)
-            }
-            ExprKind::NullRead {
-                value: operand,
-                raise,
-                ..
-            } => {
-                let operand = self.expression(scope, operand);
-                self.nullable_payload(*raise, &operand, &value.ty, value.at)
-            }
-            ExprKind::PresentChild(read) => {
-                let operand = self.expression(scope, read);
-                self.nullable_payload(Raise::Execution, &operand, &value.ty, value.at)
             }
             // An eval is the Tests family's (`forms`), which answers
             // every expression before this value-code writer; the
@@ -652,11 +649,11 @@ impl Emitter<'_> {
     /// own, as a lambda called where it is written, which runs them and
     /// gives the value. One whose statements may return from the
     /// function stands before the statement instead ([`Self::hoisted`]).
-    fn evaluated(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        if returning(Some(value)) {
-            return self.hoisted(scope, value);
+    fn evaluated(&mut self, scope: &mut Scope, value: &Code, flow: Flow) -> String {
+        if let Flow::Returning(outside) = flow {
+            return self.hoisted(scope, value, outside);
         }
-        let Some(statements) = value_statements(value) else {
+        if !value.complete() {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
         let Some(ty) = self.written_type(&value.ty, value.at) else {
@@ -669,7 +666,7 @@ impl Emitter<'_> {
         // CTRL-10: lowering gives the statements of one that wires.
         match self.wired_inside(value.at) {
             Some(body) => self.body(scope, &body, 1, &mut text),
-            None => self.statements(scope, &statements, 1, &mut text),
+            None => self.settled(scope, value, None, 1, &mut text),
         }
         scope.conditional -= 1;
         scope.result = outer_result;
@@ -686,11 +683,11 @@ impl Emitter<'_> {
     /// evaluated there, so one that runs only sometimes, or after something
     /// that may fail, act or read what it changes (EXPR-2), is not written
     /// yet, nor is a graph's, whose `return` is a connection.
-    fn hoisted(&mut self, scope: &mut Scope, value: &Expr) -> String {
+    fn hoisted(&mut self, scope: &mut Scope, value: &Code, outside: bool) -> String {
         if self.kind() == Some(super::nodes::Kind::Graph)
             || scope.conditional > 0
             || scope.acted
-            || (scope.read && assigns_outside(self.program, scope, value))
+            || (scope.read && outside)
         {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
         }
@@ -701,7 +698,7 @@ impl Emitter<'_> {
         let mut text = format!("::std::optional<{ty}> {held};\n");
         // The place an assignment writes is not what these statements write.
         let assigning = scope.assigning.take();
-        self.settled(scope, value, (&ty, &held), 0, &mut text);
+        self.settled(scope, value, Some((&ty, &held)), 0, &mut text);
         scope.assigning = assigning;
         scope.before.push(text);
         format!("{ty}(*::std::move({held}))")
@@ -991,110 +988,6 @@ impl Emitter<'_> {
         true
     }
 
-    /// Checks runtime arguments (and omitted applied defaults, UNIT-8) of
-    /// `callee` for unsupported `any` / `any?` conversions
-    /// (`check_any_conversion`) without modifying `calls.rs`.
-    fn check_any_call_arguments(&mut self, callee: &Callee, arguments: &[Argument]) -> bool {
-        let program = self.program;
-        let owned_signature;
-        let (signature, instance) = match callee {
-            Callee::Anonymous(function) => {
-                if !function.template.value {
-                    return true;
-                }
-                owned_signature = super::anonymous::anonymous_signature(function);
-                (&owned_signature, None)
-            }
-            Callee::Function {
-                module,
-                declaration,
-                generics,
-                ..
-            }
-            | Callee::Candidate {
-                module,
-                declaration,
-                generics,
-                ..
-            } => {
-                let Some(Detail::Callable(declared)) =
-                    program.modules[*module].details.get(*declaration)
-                else {
-                    return true;
-                };
-                if self.instances.instanced_call(program, callee) {
-                    let Some(instance) =
-                        (self.instances).called(program, callee, arguments, self.selected)
-                    else {
-                        return true;
-                    };
-                    (&instance.signature, Some(instance))
-                } else if !declared.generics.is_empty() && !generics.is_empty() {
-                    // Non-instanced generic calls (native functions and
-                    // candidates) keep `Type::Parameter` in the declared
-                    // signature, so substitute the call's bindings before
-                    // checking `any` / `any?` conversions (TYPE-8, TYPE-14,
-                    // LIST-1, CAP-6).
-                    let map: Vec<(Location, &hgl_analyser::Argument)> = declared
-                        .generics
-                        .iter()
-                        .map(|generic| generic.at)
-                        .zip(generics)
-                        .collect();
-                    let mut specialized = declared.clone();
-                    for parameter in &mut specialized.parameters {
-                        parameter.ty = hgl_analyser::substitute_within(&parameter.ty, &map);
-                    }
-                    owned_signature = specialized;
-                    (&owned_signature, None)
-                } else {
-                    (declared, None)
-                }
-            }
-            _ => return true,
-        };
-        let mut ok = true;
-        let mut written_indices = Vec::new();
-        for (_, argument) in hgl_lower::calls::runtime_arguments(arguments) {
-            let parameter_index = instance.map_or_else(
-                || argument.parameter.filter(|_| argument.pack.is_none()),
-                |instance| instance.parameter(argument),
-            );
-            if let Some(index) = parameter_index {
-                written_indices.push(index);
-                if let Some(parameter) = signature.parameters.get(index)
-                    && !self.check_any_conversion(&parameter.ty, &argument.value)
-                {
-                    ok = false;
-                }
-            }
-        }
-        if callee.declaration().is_some() {
-            for (index, parameter) in signature.parameters.iter().enumerate() {
-                if matches!(parameter.ty, Type::Function(_))
-                    || parameter.pack.is_some()
-                    || written_indices.contains(&index)
-                {
-                    continue;
-                }
-                let declared =
-                    instance.map_or(index, |instance| instance.original_parameter(index));
-                if let Some(hgl_lower::calls::LeftOut::Default(default)) =
-                    hgl_lower::calls::left_out(program, callee, declared, parameter)
-                    && !self.check_any_type(
-                        &parameter.ty,
-                        &default.ty,
-                        null_only(&default),
-                        default.at,
-                    )
-                {
-                    ok = false;
-                }
-            }
-        }
-        ok
-    }
-
     /// `left == right` or `left != right` where at least one operand is
     /// `any` and neither is `null` or nullable (TYPE-8, OPS-2). Evaluation
     /// order follows EXPR-2: when either side runs statements or both may
@@ -1289,57 +1182,6 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
     era * 146_097 + of_cycle - 719_468
-}
-
-/// True where evaluating `value` assigns a place bound outside it (EXPR-3,
-/// FN-15), or changes an endpoint (END-4, END-5), which something evaluated
-/// before it may have read.
-fn assigns_outside(program: &hgl_analyser::Program, scope: &Scope, value: &Expr) -> bool {
-    let mut inside = Vec::new();
-    let mut endpoint = false;
-    value.walk_nodes(&mut |node| match node {
-        Node::Statement(Stmt::Declare { local, .. }) => inside.push(*local),
-        Node::Expression(Expr {
-            kind:
-                ExprKind::Endpoint { operation, .. }
-                | ExprKind::PackedEndpoint { operation, .. }
-                | ExprKind::ChildEndpoint { operation, .. },
-            ..
-        }) => {
-            endpoint |= matches!(
-                operation,
-                EndpointOperation::Activate
-                    | EndpointOperation::Passivate
-                    | EndpointOperation::Invalidate
-            );
-        }
-        _ => {}
-    });
-    let locals = &scope.body.locals;
-    endpoint
-        || (0..locals.len())
-            .filter(|local| !inside.contains(local))
-            .any(|local| changes_in(program, locals, value, local))
-}
-
-/// True for `null`, written as itself.
-fn is_null(value: &Expr) -> bool {
-    matches!(value.kind, ExprKind::Literal(Value::Null))
-}
-
-/// True where `value` can only be null: `null` itself, a block whose value
-/// is, or an `if` whose every branch is, with an `else` or without
-/// (CTRL-10, TYPE-14).
-pub(super) fn null_only(value: &Expr) -> bool {
-    match &value.kind {
-        ExprKind::Block {
-            value: Some(tail), ..
-        } => null_only(tail),
-        ExprKind::If {
-            then, otherwise, ..
-        } => null_only(then) && otherwise.as_deref().is_none_or(null_only),
-        _ => is_null(value),
-    }
 }
 
 #[cfg(test)]

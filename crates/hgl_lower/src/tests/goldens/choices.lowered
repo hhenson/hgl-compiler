@@ -1,6 +1,6 @@
 === fixture choices/m.hgl
 === instances 7
---- core instance 0 `join` @s3:174902..174906 line 4523
+--- core instance 0 `join` @s3:175969..175973 line 4548
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -21,7 +21,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:174907..174916,
+          at: @s3:175974..175983,
           configuration: true,
           constant: false,
           var: false,
@@ -33,7 +33,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:174929..174935,
+          at: @s3:175996..176002,
           configuration: false,
           constant: false,
           var: false,
@@ -419,6 +419,7 @@
                     declaration: 0,
                     generics: [],
                     type_packs: [],
+                    defaulted: [],
                     requirements: [],
                     defer_pack_members: false,
                     contextual: [],
@@ -439,6 +440,7 @@
                           declaration: 0,
                           generics: [],
                           type_packs: [],
+                          defaulted: [],
                           requirements: [],
                           defer_pack_members: false,
                           contextual: [],
@@ -470,6 +472,7 @@
                     declaration: 0,
                     generics: [],
                     type_packs: [],
+                    defaulted: [],
                     requirements: [],
                     defer_pack_members: false,
                     contextual: [],
@@ -487,6 +490,7 @@
               declaration: 0,
               generics: [],
               type_packs: [],
+              defaulted: [],
               requirements: [],
               defer_pack_members: false,
               contextual: [],
@@ -532,6 +536,7 @@
                     declaration: 0,
                     generics: [],
                     type_packs: [],
+                    defaulted: [],
                     requirements: [],
                     defer_pack_members: false,
                     contextual: [],
@@ -566,6 +571,7 @@
                                   declaration: 0,
                                   generics: [],
                                   type_packs: [],
+                                  defaulted: [],
                                   requirements: [],
                                   defer_pack_members: false,
                                   contextual: [],
@@ -655,6 +661,7 @@
                           declaration: 0,
                           generics: [],
                           type_packs: [],
+                          defaulted: [],
                           requirements: [],
                           defer_pack_members: false,
                           contextual: [],

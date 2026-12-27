@@ -17,8 +17,8 @@ use hgl_source::Span;
 use crate::ParsedFile;
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    forms, imports, key_types, laws, phases, pools, read, resolve, selections, services,
-    signatures, store_keys, test_candidates, values, warnings,
+    forms, imports, key_types, laws, open_calls, phases, pools, read, resolve, selections,
+    services, signatures, store_keys, test_candidates, values, warnings,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -36,7 +36,39 @@ pub fn analyse_with_selections(
     files: &[ParsedFile],
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<selections::Call>) {
-    let reports = values::Reports::default();
+    analyse_reported(files, diagnostics, values::Reports::default())
+}
+
+/// Analyse the same program as [`analyse`], and give the operator calls
+/// of its bodies that another program could redirect (CORE-11), in source
+/// order: see [`open_calls`]. The calls of compiler-supplied files are left
+/// out. Every body is asked, a generic one too.
+pub fn analyse_open_calls(
+    files: &[ParsedFile],
+    diagnostics: &mut Diagnostics,
+) -> (Program, Vec<open_calls::OpenCall>) {
+    let (program, calls) = analyse_every_call(files, diagnostics);
+    let calls = open_calls::open_calls(&program, calls);
+    (program, calls)
+}
+
+/// Every operator call [`analyse_open_calls`] judges, the closed ones too:
+/// what a test holds the typed bodies against.
+#[doc(hidden)]
+pub fn analyse_every_call(
+    files: &[ParsedFile],
+    diagnostics: &mut Diagnostics,
+) -> (Program, Vec<selections::Call>) {
+    analyse_reported(files, diagnostics, values::Reports::of_every_call())
+}
+
+/// The program, and the calls `reports` observes in the files the compiler
+/// did not supply.
+fn analyse_reported(
+    files: &[ParsedFile],
+    diagnostics: &mut Diagnostics,
+    reports: values::Reports,
+) -> (Program, Vec<selections::Call>) {
     let (mut program, _) = analyse_with_test_candidates(files, diagnostics, true, Some(&reports));
     let equalities = program.instance_set.get_mut().test_equalities.take();
     let mut calls = reports.finish(equalities.as_deref());
@@ -189,7 +221,6 @@ fn analyse_store(
     let store_key_uses = values::check(&mut program, diagnostics, reports);
     key_types::check_instantiations(&program, values::branches_left_out, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
-    resolve::warn_hidden_callables(&program, store, diagnostics);
     warnings::check(&program, store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.

@@ -67,17 +67,20 @@ enum LambdaKind {
 /// A deferred named call's arguments and its place as written in the
 /// generic body. Requirement matching still uses that source place.
 #[derive(Clone, Copy)]
-struct ReplayedCall<'a> {
+pub(super) struct ReplayedCall<'a> {
     arguments: &'a [hir::Argument],
     contextual: &'a [bool],
     source_expected: Option<&'a Type>,
 }
 
 /// Whether a named operator can select its candidate with the current inputs.
-enum OperatorRead<'a> {
+pub(super) enum OperatorRead<'a> {
     Source,
     /// FN-19: read the written arguments while a computed spread awaits its keys.
     BeforeSpread,
+    /// CORE-11: each spread's entries supposed, for one case of the call
+    /// (`values::open_cases`): where the spread is written, and the entry.
+    Supposed(&'a [(SourceUse, Expr)]),
     /// GEN-7: a graph operand has acquired its instance type.
     Replay(ReplayedCall<'a>),
 }
@@ -99,6 +102,8 @@ struct OperatorCall<'c, 'a> {
     generics: Option<&'c CallArguments>,
     /// FN-19: true while a computed spread awaits its keys.
     before_spread: bool,
+    /// The entries supposed of the spreads ([`OperatorRead::Supposed`]).
+    supposed: Option<&'c [(SourceUse, Expr)]>,
     /// GEN-7: the readings an instance settles the call with.
     replay: Option<ReplayedCall<'c>>,
 }
@@ -229,6 +234,7 @@ impl<'a> Typer<'a> {
                 )
                 .0
         }) {
+            self.report_spread_call(name, list, operator, expected, generics);
             return call;
         }
         self.call_operator_with(
@@ -242,7 +248,7 @@ impl<'a> Typer<'a> {
     }
 
     /// Read the named call, reusing settled argument readings in an instance.
-    fn call_operator_with(
+    pub(super) fn call_operator_with(
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
@@ -265,6 +271,10 @@ impl<'a> Typer<'a> {
             expected,
             generics,
             before_spread: matches!(reading, OperatorRead::BeforeSpread),
+            supposed: match reading {
+                OperatorRead::Supposed(entries) => Some(entries),
+                _ => None,
+            },
             replay: match reading {
                 OperatorRead::Replay(call) => Some(call),
                 _ => None,
@@ -431,7 +441,7 @@ impl<'a> Typer<'a> {
             ),
             &options,
             pack.as_ref(),
-            call.before_spread,
+            (call.before_spread, call.supposed),
         );
         if self.declined_specialization(&written) {
             return None;
@@ -737,6 +747,8 @@ impl<'a> Typer<'a> {
             self.note_written_pack(public, pack, &mut given);
         }
         self.type_written_sequences(public, &request.explicit, &mut given);
+        let sequence = request.explicit.first().and_then(Option::as_ref);
+        self.read_sliced_row(request.signature.0, public, sequence, &mut given);
         given
     }
 
@@ -923,15 +935,34 @@ impl<'a> Typer<'a> {
             callback.call = trial_call.clone();
         }
 
+        let unit = &self.env.program.modules[operator.module];
         let Requested {
             place: mut requested,
             among,
             origins,
-            generics: operator_generics,
             call_generics,
-            type_packs: mut operator_type_packs,
+            type_packs: operator_type_packs,
             unfit,
-        } = self.argument_output_requested(operator, public, found, given, said);
+            ..
+        } = if !dependent_callback && reflects(unit, public) {
+            match self.reflected_operator_call(
+                (operator, public, request.dependent),
+                (name, list),
+                (found, said),
+                given,
+            ) {
+                Ok(reflected) => {
+                    reflected.guard_arguments(&mut request.said_public);
+                    reflected
+                }
+                Err(fitting) => {
+                    self.reject_reflected_callbacks(public, given, &fitting);
+                    return None;
+                }
+            }
+        } else {
+            self.argument_output_requested(operator, public, found, given, said)
+        };
         // IDX-4: the fallback form gives the payload type a caller
         // writes. ERR-6: a plain read still requests the whole result of
         // that payload.
@@ -952,26 +983,6 @@ impl<'a> Typer<'a> {
             }
             None => None,
         };
-        let unit = &self.env.program.modules[operator.module];
-        if !dependent_callback && pending_default.is_none() && reflects(unit, public) {
-            match self.reflected_operator_call(
-                (operator, public, request.dependent),
-                (name, list),
-                &operator_generics,
-                given,
-            ) {
-                Ok(reflected) => {
-                    if let Some(projected) = reflected.projected {
-                        requested = Some(projected);
-                    }
-                    operator_type_packs = reflected.packs;
-                }
-                Err(fitting) => {
-                    self.reject_reflected_callbacks(public, given, &fitting);
-                    return None;
-                }
-            }
-        }
         Some(OperatorOutput {
             requested,
             among,
@@ -1161,7 +1172,7 @@ impl<'a> Typer<'a> {
         if report.code.as_str() != crate::codes::REQUIRES_CYCLE
             || !cycle_reported(self.results.diagnostics, report.primary)
         {
-            self.results.diagnostics.emit(report);
+            self.report_branch_admission(report);
         }
     }
 
@@ -1228,20 +1239,11 @@ impl<'a> Typer<'a> {
         (wanted, report): (&Wanted, &Wanted),
         (selected, excluded): (&[Chosen<'a>], usize),
     ) -> bool {
-        let program = self.env.program;
-        let formal_law = given.iter().any(|argument| {
-            matches!(&argument.value.kind, ExprKind::StaticCallable(callback)
-                if matches!(callback.as_ref(), Callee::Parameter { .. }))
-        }) && candidates.iter().any(|(module, declaration, _)| {
-            crate::laws::writes_predicate(
-                program,
-                &program.modules[*module].declarations[*declaration],
-            )
-        });
+        let formal_law = self.selection_asks_formal_law(candidates, given);
         if formal_law {
             let at = Location::new(self.env.file, call.name.span);
-            self.report_decision(at, call.operator, report, given, selected, excluded);
-            self.results.diagnostics.emit(self.no_one_candidate(
+            self.report_decision((at, None), call.operator, report, given, selected, excluded);
+            self.report_branch_admission(self.no_one_candidate(
                 (call.name.text.as_ref(), at),
                 call.public,
                 (given, wanted),
@@ -1249,6 +1251,21 @@ impl<'a> Typer<'a> {
             ));
         }
         formal_law
+    }
+
+    /// GEN-7b.1, GEN-18b: a candidate may need a law of a formal
+    /// function even where the call's argument types are concrete.
+    fn selection_asks_formal_law(&self, candidates: &[Candidate<'a>], given: &[Given]) -> bool {
+        let program = self.env.program;
+        given
+            .iter()
+            .any(|argument| argument.function_parameter().is_some())
+            && candidates.iter().any(|(module, declaration, _)| {
+                crate::laws::writes_predicate(
+                    program,
+                    &program.modules[*module].declarations[*declaration],
+                )
+            })
     }
 
     /// The one candidate of those `selected` that the call takes. None
@@ -1275,7 +1292,7 @@ impl<'a> Typer<'a> {
         let at = Location::new(self.env.file, name.span);
         // GEN-8: retain a real selection before any diagnostic-only retry.
         if selected.len() == 1 {
-            self.report_decision(at, operator, report, given, &selected, excluded);
+            self.report_decision((at, None), operator, report, given, &selected, excluded);
         }
         if selected.is_empty() && function_errors.is_empty() && nullable_place {
             // A nonfallible bare candidate may have no place-based
@@ -1296,7 +1313,7 @@ impl<'a> Typer<'a> {
                 self.report_failure(function_errors);
                 return None;
             }
-            self.report_decision(at, operator, report, given, &selected, excluded);
+            self.report_decision((at, None), operator, report, given, &selected, excluded);
             let diagnostic = self.no_one_candidate(
                 (name.text.as_ref(), at),
                 public,
@@ -1309,7 +1326,13 @@ impl<'a> Typer<'a> {
             } else {
                 diagnostic
             };
-            self.results.diagnostics.emit(diagnostic);
+            if self.uses_generic_field(given, wanted.place)
+                || selected.is_empty() && self.selection_asks_formal_law(candidates, given)
+            {
+                self.report_branch_admission(diagnostic);
+            } else {
+                self.results.diagnostics.emit(diagnostic);
+            }
             return None;
         }
         let chosen = selected.pop()?;
@@ -1514,13 +1537,6 @@ impl<'a> Typer<'a> {
             .or_else(|| list.callee())
             .unwrap_or_else(|| list.clone());
         let name = named.name()?;
-        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
-        // be a list, a dictionary or a tuple.
-        if callable.is_none()
-            && let Some(read) = self.settled_index_read(deferred, list.view(), arguments)
-        {
-            return Some(read);
-        }
         let map: Vec<_> = self
             .env
             .instance()
@@ -1540,6 +1556,14 @@ impl<'a> Typer<'a> {
                 .collect(),
             declined: given.declined.clone(),
         });
+        // IDX-1, IDX-6, GEN-19b/d/e: the settled owner can make
+        // this call a member or index read before candidate selection.
+        if callable.is_none()
+            && let Some(read) =
+                self.settled_projection(deferred, list.view(), &name, written.as_ref(), arguments)
+        {
+            return Some(read);
+        }
         self.index_instance_locals();
         let selected = self.with_position(
             Modes::CALLABLE,
@@ -2183,6 +2207,11 @@ impl<'a> Typer<'a> {
     }
 
     fn give_in(&mut self, key: Key, node: SourceUse, schema: Option<&Type>) -> Given {
+        if schema.is_none()
+            && let Some(given) = self.sliced_operand(&key, &node)
+        {
+            return given;
+        }
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = match schema {
@@ -2487,7 +2516,7 @@ impl<'a> Typer<'a> {
         (public, dependent): (&Signature, Option<(usize, Option<usize>)>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
-        before_spread: bool,
+        (before_spread, supposed): (bool, Option<&[(SourceUse, Expr)]>),
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
         let (dependent, function) = dependent.unzip();
         let function = function.flatten();
@@ -2507,6 +2536,19 @@ impl<'a> Typer<'a> {
         let mut named = Vec::new();
         let spreads = if before_spread {
             Vec::new()
+        } else if let Some(entries) = supposed {
+            entries
+                .iter()
+                .enumerate()
+                .map(
+                    |(position, (source, value))| super::pack_entries::ForwardedArgument {
+                        key: hir::PackKey::Position(position),
+                        input: None,
+                        source: source.clone(),
+                        value: value.clone(),
+                    },
+                )
+                .collect()
         } else {
             self.forwarded_arguments(list)
         };
@@ -2574,6 +2616,14 @@ impl<'a> Typer<'a> {
                                 .to_string(),
                             "EXPR-2",
                         ));
+                        // EXPR-2: recover at the next free position, as
+                        // function calls do. The misplaced argument does
+                        // not give an earlier named parameter twice.
+                        position += public
+                            .positional_parameters()
+                            .skip(position)
+                            .take_while(|(index, _)| filled.contains(index))
+                            .count();
                     }
                     // FN-18: a surplus positional argument cannot fill a
                     // configuration slot, even where it has no default.
@@ -2770,15 +2820,9 @@ impl<'a> Typer<'a> {
                 )
             {
                 self.results.diagnostics.emit(report);
-            } else if let Some(why) = self.not_constant(&read, node.view()) {
-                let name = &generic.name;
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    node.at(),
-                    format!("`{name}` is a generic value parameter, and this is no compile-time constant: {why}"),
-                    "GEN-8",
-                ));
+            } else if let Some(why) = self.not_constant(&read, node.view(), expected) {
+                let report = why.report(node.at(), &format!("`{}`", generic.name));
+                self.results.diagnostics.emit(report);
             }
             found[index] = Some(Argument::Constant(Constant {
                 text: super::operands::constant_text(node),

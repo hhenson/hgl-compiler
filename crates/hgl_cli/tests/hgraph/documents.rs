@@ -66,6 +66,7 @@ sdk_tests! {
     the_trading_desk_example_runs_as_shown: "examples/trading-desk/README.md";
     the_payments_desk_example_runs_as_shown: "examples/payments-desk/README.md";
     the_weather_station_example_runs_as_shown: "examples/weather-station/README.md";
+    the_message_frames_example_runs_as_shown: "examples/message-frames/README.md";
     the_venue_link_example_runs_as_shown: "examples/venue-link/README.md";
     the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
     the_2026_12_2_release_note_runs_as_shown: "docs/releases/2026.12.2.md";
@@ -82,6 +83,7 @@ sdk_tests! {
     the_2026_12_13_release_note_runs_as_shown: "docs/releases/2026.12.13.md";
     the_2026_12_14_release_note_runs_as_shown: "docs/releases/2026.12.14.md";
     the_2026_12_15_release_note_runs_as_shown: "docs/releases/2026.12.15.md";
+    the_2026_12_16_release_note_runs_as_shown: "docs/releases/2026.12.16.md";
     the_cheat_sheet_runs_as_shown: "docs/cheat-sheet.md";
 }
 
@@ -91,8 +93,6 @@ const UNIX_GATE_TESTS: &[&str] = &[
     "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
     "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
-    "hglrt_package::a_leading_tilde_is_part_of_a_relative_name",
-    "hglrt_package::the_exported_package_takes_only_its_recorded_sdk",
     "providers::a_projects_own_provider_is_built_reused_and_built_again",
 ];
 

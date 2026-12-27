@@ -4,41 +4,7 @@
 //! These tests verify the exact C++ symbols emitted for all nine candidates,
 //! lifted `len`/`has`, and `remove` on a `var` local and a node `state`.
 
-use hgl_diagnostics::render;
-
-use crate::{read_bundled_program, transpile_for};
-
-/// The C++ of module `m`, whose text is `source`.
-#[track_caller]
-fn written(source: &str) -> String {
-    let (sources, program, mut diagnostics) = read_bundled_program(&[("m.hgl", source)]);
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let before = diagnostics.len();
-    let lowered = hgl_lower::lower(
-        &program,
-        crate::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
-    let output = transpile_for(
-        &lowered,
-        &hgl_hgraph::runtime::provides,
-        None,
-        &mut diagnostics,
-    );
-    assert_eq!(
-        diagnostics.len(),
-        before,
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let unit = output.files.iter().find(|f| f.path == "modules/mod-m.cpp");
-    unit.expect("the module's unit").text.clone()
-}
+use crate::module as written;
 
 /// `snippet` appears in `unit` exactly `times` times.
 #[track_caller]
@@ -48,6 +14,22 @@ fn has(unit: &str, snippet: &str, times: usize) {
         times,
         "`{snippet}` in:\n{unit}"
     );
+}
+
+/// TYPE-11, TYPE-14, FN-12, GEN-5: the selected list candidate reads the
+/// available window, including when the window may be omitted.
+#[test]
+fn lifted_len_reads_optional_windows_as_lists() {
+    let unit = written(
+        "module m
+struct Feed { prices: rolling_window<f64, 3, 2> }
+fn required(prices: rolling_window<f64, 3, 2>) -> i64 => len(prices)
+fn optional(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
+fn field(feed: Feed) -> i64 => len(feed.prices)
+",
+    );
+    has(&unit, "::hglrt::len_list_T_<::hgraph::Float>(", 3);
+    has(&unit, "::hglrt::window_value(", 3);
 }
 
 /// COLL-1 to COLL-4: all nine native value candidates emit their exact

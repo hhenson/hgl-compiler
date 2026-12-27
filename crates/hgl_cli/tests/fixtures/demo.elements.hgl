@@ -1,5 +1,5 @@
 # `x[i]` of a `str`, of a `bytes` and of a window in a graph, on the SDK (EXPR-7, GEN-19d, GEN-19e, GEN-21a; #2935).
-# eval-run: compiler, 6 tests: the lifted nodes and the runtime library that read an element
+# eval-run: compiler, 8 tests: the lifted nodes and the runtime library that read an element
 module demo.elements
 
 struct Line {
@@ -9,6 +9,9 @@ struct Line {
 
 const NAME: str = "né"
 const DATA: bytes = convert<bytes>("PING")
+const COPY: bytes = DATA
+const NAMED: bytes = convert<bytes, str, bytes>(value: "PING")
+const BOTH: bytes = COPY + NAMED
 const LAST: str = NAME[-1]
 const OCTET: i64 = DATA[-1]
 
@@ -79,6 +82,53 @@ fn held(price: f64, i: i64) -> f64 {
 }
 fn newest_at(price: f64, i: i64) -> f64 => kept(price)[i]
 fn passing(price: f64) -> f64 => lasting(price)[-1]
+
+# TYPE-14: a window that may be left out.
+fn newest_of(prices: rolling_window<f64, 3, 2>?) -> f64 => prices[-1]
+fn at_of(i: i64, prices: rolling_window<f64, 3, 2>?) -> f64 => prices[i]
+fn oldest_of(prices: rolling_window<f64, 3, 2>?) -> f64 => getitem_(prices, 0)
+fn given_newest(price: f64) -> f64 => newest_of(kept(price))
+fn given_at(price: f64, i: i64) -> f64 => at_of(i, kept(price))
+fn given_oldest(price: f64) -> f64 => oldest_of(kept(price))
+fn left_out(price: f64) -> f64 => newest_of()
+
+# FN-1, GEN-2: an entry of a constant that a call computes, given to a generic value parameter.
+struct Held {
+    data: bytes
+}
+const fn texted() -> str => "né"
+const fn listed() -> list<i64> => [7, 8]
+const fn keyed() -> dict<str, i64> => {"a": 9}
+const HELD: Held = Held(data: DATA)
+const BLOCKS: list<bytes> = [DATA]
+const TEXT: str = texted()
+const LIST: list<i64> = listed()
+const TABLE: dict<str, i64> = keyed()
+const fn paired() -> tuple<bytes, i64> => (convert<bytes>("PING"), 5)
+const PAIR: tuple<bytes, i64> = paired()
+const fn sized<const n: i64>() -> i64 => n
+const fn lettered<const s: str>() -> str => s
+const fn first_of<const B: bytes>() -> i64 => sized<B[0]>()
+const fn octet_at<const I: i64>() -> i64 => sized<DATA[I]>()
+
+test constant_entries {
+    assert sized<DATA[0]>() == 80 && sized<DATA[-1]>() == 71
+    assert sized<HELD.data[1]>() == 73 && sized<BLOCKS[0][1]>() == 73
+    assert first_of<DATA>() == 80 && first_of<COPY>() == 80 && first_of<NAMED>() == 80
+    assert sized<COPY[-1]>() == 71 && sized<NAMED[1]>() == 73 && sized<BOTH[4]>() == 80
+    assert octet_at<2>() == 78 && octet_at<-4>() == 80
+    assert lettered<TEXT[-1]>() == "é" && sized<LIST[1]>() == 8 && sized<TABLE["a"]>() == 9
+    assert sized<PAIR[0][0]>() == 80 && sized<PAIR[-2][-1]>() == 71 && sized<PAIR[-1]>() == 5
+    assert raises("value.index_out_of_range") { let lost = DATA[4] }
+    assert raises("value.index_out_of_range") { let lost = sized<PAIR[0][4]>() }
+}
+
+test windows_that_may_be_left_out {
+    assert eval given_newest(price: [1.0, 2.0, 3.0]) == [_, 2.0, 3.0]
+    assert eval given_at(price: [1.0, 2.0, _], i: [0, _, -1]) == [_, 1.0, 2.0]
+    assert eval given_oldest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 1.0, 1.0, 2.0]
+    assert eval left_out(price: [1.0, 2.0]) == [_, _]
+}
 
 test elements {
     assert "né"[-1] == "é"

@@ -107,8 +107,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 85
 functions_over_400 = 2
-largest_cycle = 98
-largest_cycle_without_doors = 51
+largest_cycle = 103
+largest_cycle_without_doors = 54
 modes_writers = 1
 program_writers = 22
 results_writers = 1
@@ -131,6 +131,7 @@ results_writers = 1
 "body/verify" = 2
 "body/walk" = 2
 # 3 Model
+"octets" = 3
 "types" = 3
 "hir" = 3
 "program" = 3
@@ -209,6 +210,8 @@ results_writers = 1
 "values/call_terms" = 8
 "values/provisional_types" = 8
 "values/null_tests" = 8
+"values/slice_walks" = 8
+"values/pack_slices" = 8
 # 9 Typing: generic selection
 "values/inference" = 9
 "values/requirements" = 9
@@ -228,6 +231,7 @@ results_writers = 1
 "values/braces" = 9
 "values/readings" = 9
 "values/pack_entries" = 9
+"values/sliced_operands" = 9
 # 10 Typing: calls
 "values/calls" = 10
 "values/operators" = 10
@@ -240,6 +244,8 @@ results_writers = 1
 "values/services" = 10
 "values/channels" = 10
 "values/selected_calls" = 10
+"values/slice_constants" = 10
+"values/open_cases" = 10
 "formatting" = 10
 # 11 Typing: expressions
 "values/expressions" = 11
@@ -247,6 +253,7 @@ results_writers = 1
 "values/call_reads" = 11
 "values/callback_targets" = 11
 "values/members" = 11
+"values/slices" = 11
 "values/results" = 11
 "values/anonymous" = 11
 "values/member_captures" = 11
@@ -279,6 +286,7 @@ results_writers = 1
 "service_instances" = 15
 "store_keys" = 15
 # 16 Output
+"open_calls" = 16
 "monomorphise" = 16
 "call_inputs" = 16
 "layout_applications" = 16
@@ -324,7 +332,6 @@ results_writers = 1
 "values/control" = 10
 "values/evals" = 6
 "values/node" = 1
-"values/statements" = 1
 
 [exceptions."values/forwarded_packs"]
 "const_inputs" = 3

@@ -78,7 +78,7 @@ impl Builder<'_, '_> {
                 value: Box::new(parts.part(from, &from.ty)),
             },
             (ExprKind::Index { base, index }, _) => {
-                let base_ty = match &base.ty {
+                let base_ty = match base.ty.omission_removed() {
                     Type::Scalar(Scalar::Str | Scalar::Bytes) => base.ty.clone(),
                     // TYPE-11, FN-11: a window is given as its list, once it
                     // is all valid.
@@ -161,6 +161,6 @@ impl Builder<'_, '_> {
             category: value.category,
             widened: false,
         };
-        Some(self.lift(&call, &[], &[], Some(&value.ty), None))
+        Some(self.lift(&call, call.at, &[], &[], Some(&value.ty), None))
     }
 }

@@ -95,9 +95,159 @@ impl ReportedParts {
     }
 }
 
+/// Local work limit per call, independent of the number of declarations
+/// instantiated (GEN-13). All GEN-10b witness groups share it.
+const WITNESS_LIMIT: usize = 65_536;
+
+#[cfg(test)]
+thread_local! {
+    /// Lower the call limit for a single test thread.
+    pub(crate) static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(WITNESS_LIMIT) };
+}
+
+/// Nested calls have their own allowance. Restore the enclosing search
+/// even when a tentative read exits early.
+pub(crate) struct WitnessAllowance<'a> {
+    program: &'a Program,
+    outer: Option<usize>,
+}
+
+impl<'a> WitnessAllowance<'a> {
+    /// Give a call or an observational probe a separate bounded search.
+    pub(crate) fn enter(program: &'a Program) -> Self {
+        #[cfg(test)]
+        let limit = TEST_WITNESS_LIMIT.get();
+        #[cfg(not(test))]
+        let limit = WITNESS_LIMIT;
+        // None means outside a call. Reserve zero to distinguish an
+        // attempted extra path from exactly using the allowance.
+        let outer = program.witness_paths.replace(Some(limit + 1));
+        Self { program, outer }
+    }
+}
+
+impl Drop for WitnessAllowance<'_> {
+    fn drop(&mut self) {
+        self.program.witness_paths.set(self.outer);
+    }
+}
+
+/// A table of the program as it stood, put back where this is dropped.
+struct Saved<'a, T> {
+    table: &'a std::cell::RefCell<T>,
+    /// `Option`: `drop` moves the value out of a borrowed `self`.
+    value: Option<T>,
+}
+
+impl<'a, T: Clone> Saved<'a, T> {
+    fn of(table: &'a std::cell::RefCell<T>) -> Self {
+        let value = Some(table.borrow().clone());
+        Self { table, value }
+    }
+}
+
+impl<T> Drop for Saved<'_, T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            self.table.replace(value);
+        }
+    }
+}
+
+impl Program {
+    /// Keeps what is read while the result lives apart from the program: a
+    /// reading writes these tables through a shared reference, and a reading
+    /// made only to be observed (CORE-11) leaves nothing in them that a
+    /// later one could answer to. It has its own witness allowance too.
+    #[must_use]
+    pub(crate) fn read_apart(&self) -> impl Sized + use<'_> {
+        // No `..`: a new table does not compile until it is named here.
+        let Program {
+            instance_set,
+            instance_call_fits,
+            rejected_instances,
+            deferred_uses,
+            requirement_uses,
+            query_sources,
+            cold_pool_reads,
+            equalities,
+            private_operator_uses,
+            reported_parts,
+            declared_tests,
+            judged_branches,
+            skipped_branches,
+            selected_store_routes,
+            selected_const_demands,
+            // The allowance below puts this back.
+            witness_paths: _,
+            // `Typer::take_back` does, a module's `warning_reads` among them.
+            unplanned_module_patterns: _,
+            modules: _,
+            // `StoreInputScope` does.
+            store_input_contexts: _,
+            // Made once and kept: the same whichever reading asks first.
+            layout_queries: _,
+            type_value_storage: _,
+            float_key_storage: _,
+            runtime_store_key_owners: _,
+            // Not written through a shared reference.
+            has_dependent_type_queries: _,
+            deferred_type_fits: _,
+            callback_phase_bodies: _,
+            graph_sources: _,
+            deferred_list_sizes: _,
+            generic_field_loops: _,
+            inferred_key_exprs: _,
+            module_by_header: _,
+            sources: _,
+            const_demands: _,
+            runtime_store_keys: _,
+            changing_store_slots: _,
+            generic_store_bodies: _,
+            generic_payload_bodies: _,
+            instance_sites: _,
+            pack_branch_reports: _,
+            body_tree: _,
+        } = self;
+        (
+            WitnessAllowance::enter(self),
+            (
+                Saved::of(instance_set),
+                Saved::of(instance_call_fits),
+                Saved::of(rejected_instances),
+                Saved::of(deferred_uses),
+                Saved::of(requirement_uses),
+                Saved::of(query_sources),
+                Saved::of(cold_pool_reads),
+            ),
+            (
+                Saved::of(equalities),
+                Saved::of(private_operator_uses),
+                Saved::of(reported_parts),
+                Saved::of(declared_tests),
+                Saved::of(judged_branches),
+                Saved::of(skipped_branches),
+                Saved::of(selected_store_routes),
+                Saved::of(selected_const_demands),
+            ),
+        )
+    }
+
+    /// Reserve one GEN-10b path before constructing its trial.
+    pub(crate) fn start_witness_path(&self) -> bool {
+        let left = self.witness_paths.get().expect("a scoped witness search");
+        let left = left.saturating_sub(1);
+        self.witness_paths.set(Some(left));
+        left != 0
+    }
+}
+
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// GEN-10b: allowance for the current call's witness searches.
+    /// Type-only callback probes also read the program by shared reference.
+    pub(crate) witness_paths: std::cell::Cell<Option<usize>>,
     /// A declaration contains an overload-dependent static type query (TYPE-18).
     pub(crate) has_dependent_type_queries: bool,
     /// Generic bodies whose fit accepted an unresolved TYPE-18 identity.
@@ -186,6 +336,9 @@ pub struct Program {
     /// do not judge it again (ERR-9). A `RefCell` lets the typer, which
     /// holds the program by shared reference, record one.
     pub(crate) rejected_instances: std::cell::RefCell<Vec<RejectedInstance>>,
+    /// EXPR-5, ERR-10: whether any caller supplied fitting arguments
+    /// for each key, until the warning pass takes the table.
+    pub(crate) instance_call_fits: std::cell::RefCell<HashMap<crate::InstanceKey, bool>>,
     /// What `==` selects for each part a structural `==` compares (OPS-2),
     /// recorded by the typer as the structural candidate is answered
     /// ([`Program::equality`]). A `RefCell` lets the typer, which holds the
@@ -287,6 +440,24 @@ pub(crate) struct RejectedInstance {
 }
 
 impl Program {
+    /// GEN-7, CTRL-16: record even the first fitting call. A later
+    /// reading of a selected branch can discover a rejected caller of
+    /// the same instance. Either order gives the same verdict.
+    pub(crate) fn record_call_fit(&self, key: crate::InstanceKey, rejected: bool) {
+        *self.instance_call_fits.borrow_mut().entry(key).or_default() |= !rejected;
+    }
+
+    /// EXPR-5: every caller so far gave ill-typed arguments.
+    pub(crate) fn calls_rejected(&self, key: &crate::InstanceKey) -> bool {
+        self.instance_call_fits.borrow().get(key) == Some(&false)
+    }
+
+    /// ERR-10: hand the completed table to the warning pass. The
+    /// instance keys need no second copy after analysis.
+    pub(crate) fn take_call_fits(&self) -> HashMap<crate::InstanceKey, bool> {
+        self.instance_call_fits.take()
+    }
+
     /// Gives value parameter `place` of the callable `id`, written with
     /// no type, the type `ty` (SVC-35).
     pub(crate) fn type_generic(&mut self, id: (usize, usize), place: usize, ty: Type) {
@@ -358,6 +529,16 @@ impl Program {
     /// test has a candidate of ([`Program::private_operator_uses`]).
     pub(crate) fn record_private_operator_use(&self, caller: &Declaration) {
         self.private_operator_uses.borrow_mut().extend(caller.owner);
+    }
+
+    /// GEN-16i: discard the uses a tentative read added for this declaration.
+    pub(crate) fn restore_requirement_uses(&self, owner: OwnerId, mark: usize) {
+        let mut uses = self.requirement_uses.borrow_mut();
+        if mark == 0 {
+            uses.remove(&owner);
+        } else if let Some(recorded) = uses.get_mut(&owner) {
+            recorded.truncate(mark);
+        }
     }
 
     /// Drops the parts reported after the first `mark`
@@ -528,6 +709,22 @@ impl Program {
             .is_some_and(|module| module.path == path)
             .then_some(index)
     }
+}
+
+/// Written sites and types needed for warnings after lowering
+/// (UNIT-12, FN-7, TYPE-18, ERR-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WarningRead {
+    /// A statement in the original body, for instances that reuse it (GEN-7).
+    Dropped { declaration: usize, at: Location },
+    /// A dropped statement in the declaration's own condition (FN-20).
+    ConditionDrop { declaration: usize, at: Location },
+    /// A fitting call that needs no instance table entry (GEN-7, EXPR-5).
+    DeclaredCall { declaration: usize },
+    /// Whether a binding of known type has a function type.
+    Binding { at: Location, function: bool },
+    /// Whether a checked anonymous function has no result.
+    Callback { at: Location, void: bool },
 }
 
 /// The checked body of a directly invoked anonymous function, `(fn() => 1)()`,
@@ -762,6 +959,9 @@ pub struct Module {
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).
     pub(crate) direct_anonymous: Vec<DirectAnonymous>,
+    /// Readings for the warning passes, including those made only in an
+    /// instance. A tentative reading takes back its own entries (GEN-7).
+    pub(crate) warning_reads: std::cell::RefCell<Vec<WarningRead>>,
     /// For each declaration, whether source flow can reach the end of a
     /// graph and no known temporal return already required a result on
     /// that path (FN-7, CTRL-14).
@@ -821,6 +1021,17 @@ impl Module {
         // and nothing when it is not.
         self.scope
             .get(name)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.declarations[index])
+    }
+
+    /// The declarations `name` is bound to in the named test's own scope
+    /// (TST-1, FN-4). `test` is its position in [`Module::tests`].
+    pub fn lookup_in_test(&self, test: usize, name: &str) -> impl Iterator<Item = &Declaration> {
+        self.tests
+            .get(test)
+            .and_then(|test| test.scope.get(name))
             .into_iter()
             .flatten()
             .map(|&index| &self.declarations[index])

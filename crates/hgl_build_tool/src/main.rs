@@ -15,6 +15,7 @@ mod launch;
 mod list_checks;
 mod records;
 mod release;
+mod sdk_stamp;
 
 use core_target::CoreTarget;
 
@@ -59,8 +60,11 @@ enum Mode {
         record: Option<PathBuf>,
     },
     /// Compare what each run of a test published in two records of `hgl test
-    /// --record`. Exits 0 where they are equal, 1 where they differ and 2
-    /// where a file cannot be read.
+    /// --record`.
+    ///
+    /// Exits 0 when at least one test ran on both sides and there are no
+    /// unresolved differences, 1 when the comparison fails, and 2 for
+    /// unreadable or invalid input.
     CompareRecords {
         left: PathBuf,
         right: PathBuf,
@@ -93,9 +97,9 @@ enum Mode {
     CheckFileLength {
         #[arg(long, default_value = "crates")]
         root: PathBuf,
-        #[arg(long, default_value_t = file_length::MAX_SOURCE_LINES)]
+        #[arg(long, default_value_t = file_length::LIMITS[0])]
         max_source_lines: usize,
-        #[arg(long, default_value_t = file_length::MAX_TEST_LINES)]
+        #[arg(long, default_value_t = file_length::LIMITS[1])]
         max_test_lines: usize,
     },
     /// Hold the analyser's layer table to the base's: its totals may only fall (#1957).
@@ -207,11 +211,9 @@ fn run(mode: Mode) -> Result<bool> {
             max_source_lines,
             max_test_lines,
         } => {
-            let limits = file_length::Limits {
-                source: max_source_lines,
-                test: max_test_lines,
-            };
-            return file_length::check(&root, limits);
+            let limits = [max_source_lines, max_test_lines];
+            let [source, test] = file_length::check(&root, limits)?;
+            return Ok(source <= max_source_lines && test <= max_test_lines);
         }
         Mode::CheckAnalyserLayers { base, table } => {
             return analyser_layers::check(&table, &base);

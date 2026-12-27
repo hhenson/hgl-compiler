@@ -9,7 +9,7 @@ use hgl_diagnostics::Location;
 use super::{
     PackTypes, Selecting, SourceUse, dependent_packs::MemberFault, read_results::ResolvedWritten,
 };
-use crate::body::terms::{Head, Match, Predicate, Primitive};
+use crate::body::terms::{CollectionMode, Head, IterationKind, Match, Predicate, Primitive};
 use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
 use crate::program::{Binding, LocalKind, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
@@ -27,6 +27,13 @@ pub(super) struct Tables<'a> {
     /// ([`Selecting`]). A `RefCell` lets a reader that holds
     /// the tables by a shared reference add to it.
     pub(super) selecting: &'a RefCell<Vec<Selecting>>,
+}
+
+impl<'a> Tables<'a> {
+    /// The written type of `key`.
+    pub(super) fn written_at(&self, key: TermKey) -> Option<&'a Type> {
+        self.annotations.get(&key).copied()
+    }
 }
 
 /// Lexical meanings of written types and explicit arguments (GEN-8).
@@ -326,15 +333,17 @@ pub(super) fn project_instance(
 pub(super) fn field_default<R>(
     owner: &Module,
     initialized: super::Written<'_>,
+    active: bool,
     map: &[(Location, &Argument)],
+    project: impl Fn(&Type) -> Type,
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
     project_operand(
         owner,
         &[initialized],
-        !map.is_empty(),
-        map,
-        |ty| crate::declared::substitute_within(ty, map),
+        active,
+        |argument| crate::substitution::placed_with(argument, map, &project),
+        &project,
         read,
     )
 }
@@ -375,16 +384,14 @@ thread_local! {
     pub(crate) static PROJECTION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// TYPE-18 and TYPE-5: a cold query specializes nested applications,
-/// whereas a field default only substitutes generic parameters. A query
-/// also projects the initializers it replays (GEN-7 D2, I3). Nothing is
-/// projected unless `instance`: the operand is read for an instance.
-/// `map` holds only the bindings a written type or argument can name.
+/// TYPE-18, TYPE-5: project annotations and explicit generic arguments
+/// inside the operand and its replayed initializers (GEN-7 D2, I3).
+/// A field default also expands its enclosing struct's packs (GEN-10).
 pub(super) fn project_operand<R>(
     owner: &Module,
     initialized: &[super::Written<'_>],
     instance: bool,
-    map: &[(Location, &Argument)],
+    project_argument: impl Fn(&Argument) -> Argument,
     project: impl Fn(&Type) -> Type,
     read: impl FnOnce(Tables<'_>) -> R,
 ) -> R {
@@ -410,7 +417,7 @@ pub(super) fn project_operand<R>(
                     arguments: call
                         .arguments
                         .iter()
-                        .map(|(at, argument)| (*at, crate::instance::placed(argument, map)))
+                        .map(|(at, argument)| (*at, project_argument(argument)))
                         .collect(),
                     declined: call.declined.clone(),
                 },
@@ -673,6 +680,81 @@ pub(super) fn selects_branch(program: &Program, owner: OwnerId, guard: Use) -> b
         || tests_a_type(program, owner, guard)
 }
 
+/// CTRL-16: whether source diagnostics and written pack lookups wait for
+/// an arm to be read, including compound membership in a loop body.
+pub(super) fn defers_branch_reports(program: &Program, owner: OwnerId, guard: Use) -> bool {
+    selects_branch(program, owner, guard)
+        || loop_pack_guard(program, owner, guard)
+        || loop_name_guard(program, owner, guard)
+}
+
+/// CTRL-16: a guard that reads an enclosing loop's first name may select
+/// an arm in a field pass. Keep each arm's reports at that arm until the
+/// body reader knows whether the loop supplies a field name or a value.
+pub(super) fn loop_name_guard(program: &Program, owner: OwnerId, guard: Use) -> bool {
+    let names: Vec<_> = enclosing_loops(program, owner, guard)
+        .filter_map(|term| match term {
+            Term::Iterate { binders, .. } => binders.first()?.name.as_ref().map(|name| name.span),
+            _ => None,
+        })
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    let mut uses_name = false;
+    for part in program.operand_use(owner, guard).retain().operations() {
+        if part.callee().is_some() || part.projection() {
+            return false;
+        }
+        if part.is_name()
+            && let Some(Binding::Local { at, kind, .. }) = program.binding_of(owner, part.used)
+        {
+            if *kind != LocalKind::Iteration || !names.contains(&at.span) {
+                return false;
+            }
+            uses_name = true;
+        }
+    }
+    uses_name
+}
+
+/// GEN-17c: whether a condition asks for a type pack's key.
+pub(super) fn holds_pack_membership(store: &BodyStore, owner: OwnerId, guard: Use) -> bool {
+    let body = store.owner(owner);
+    walk::written(body, [guard])
+        .into_iter()
+        .any(|part| body.origin(part.site).form == WrittenForm::PackKeyMembership)
+}
+
+/// CTRL-16: a compound membership guard in a loop body can select an arm
+/// once the field layout is known. The body reader admits both arms when
+/// the loop or the guard calls for runtime checks.
+pub(super) fn loop_pack_guard(program: &Program, owner: OwnerId, guard: Use) -> bool {
+    enclosing_loops(program, owner, guard).next().is_some()
+        && holds_pack_membership(&program.body_tree, owner, guard)
+}
+
+/// The statement loops whose bodies contain this condition.
+fn enclosing_loops(program: &Program, owner: OwnerId, guard: Use) -> impl Iterator<Item = &Term> {
+    let body = program.body_tree.owner(owner);
+    let parent = |child: Use| body.parents.parent(child.term);
+    std::iter::successors(parent(guard), move |(child, _)| parent(*child)).filter_map(
+        move |(parent, edge)| {
+            let term = body.term(parent.term);
+            (edge == walk::Edge::Body
+                && matches!(
+                    term,
+                    Term::Iterate {
+                        kind: IterationKind::Each,
+                        collect: CollectionMode::Nothing,
+                        ..
+                    }
+                ))
+            .then_some(term)
+        },
+    )
+}
+
 /// EXPR-34, CTRL-16: whether `condition` holds a test of a type. Where it is a
 /// constant expression, one branch is selected. The typer alone tells that,
 /// and judges both branches where it is not (`Typer::conditional`).
@@ -706,10 +788,10 @@ pub(super) fn names_type(program: &Program, owner: OwnerId, used: Use) -> bool {
         )
 }
 
-/// CTRL-16: written branch sites of the conditionals that compose the branch
-/// they select ([`selects_branch`]).
+/// CTRL-16: written branch sites whose source diagnostics and pack lookups
+/// are checked where their arms are read ([`defers_branch_reports`]).
 pub(crate) fn selected_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
-    branches_on(program, owner, selects_branch)
+    branches_on(program, owner, defers_branch_reports)
 }
 
 /// GEN-7j, condition 2: the branches of [`selected_branches`] that a test of a

@@ -29,6 +29,90 @@ fn returned<'a>(checked: &'a Checked, name: &str) -> &'a Expr {
         .expect("the hook returns a value")
 }
 
+/// TIME-3 selects every temporal input for `valid()` and `modified()`.
+/// TIME-5 forbids giving a temporal input to an endpoint operation in
+/// `start`, including inside an anonymous function written there.
+#[test]
+fn start_rejects_implicit_temporal_inputs() {
+    let checked = module(concat!(
+        "fn direct(const seed: bool, a: i64, b: i64) -> bool {\n",
+        "    state seen: bool = seed\n",
+        "    start {\n",
+        "        seen = valid()\n",
+        "        seen = modified()\n",
+        "    }\n",
+        "    when { return seen }\n",
+        "}\n",
+        "fn anonymous(a: i64) -> bool {\n",
+        "    state seen: bool = false\n",
+        "    start { seen = (fn() => valid())() }\n",
+        "    when { return seen }\n",
+        "}\n",
+        "fn empty_selection(a: i64) -> bool {\n",
+        "    state seen: bool = false\n",
+        "    start { seen = valid([]) && modified([]) }\n",
+        "    when modified() && valid() { return seen && valid() && modified() }\n",
+        "    stop { seen = valid() || modified() }\n",
+        "}\n",
+        "fn no_inputs(const seed: bool) -> bool {\n",
+        "    state seen: bool = false\n",
+        "    inject scheduler\n",
+        "    start {\n",
+        "        seen = seed && valid() && !modified()\n",
+        "        schedule(scheduler, 0s)\n",
+        "    }\n",
+        "    when scheduled() { return seen }\n",
+        "}\n",
+        // GEN-10c: a pack that admits no entry gives the node no input.
+        "fn zero_pack(items: ...i64{0}) -> bool {\n",
+        "    state seen: bool = false\n",
+        "    inject scheduler\n",
+        "    start {\n",
+        "        seen = valid() && !modified()\n",
+        "        schedule(scheduler, 0s)\n",
+        "    }\n",
+        "    when scheduled() { return seen }\n",
+        "}\n",
+        "fn zero_type_pack<...Ts{0}>(items: ...Ts) -> bool {\n",
+        "    state seen: bool = false\n",
+        "    inject scheduler\n",
+        "    start {\n",
+        "        seen = valid() && !modified()\n",
+        "        schedule(scheduler, 0s)\n",
+        "    }\n",
+        "    when scheduled() { return seen }\n",
+        "}\n",
+        "fn two_pack(items: ...i64{2}) -> bool {\n",
+        "    state seen: bool = false\n",
+        "    start {\n",
+        "        seen = valid()\n",
+        "        seen = modified()\n",
+        "    }\n",
+        "    when { return seen }\n",
+        "}\n",
+        "fn zero_pack_then_input<...Ts>(items: ...i64{0}, later: ...{Ts}{2}) -> bool {\n",
+        "    state seen: bool = false\n",
+        "    start {\n",
+        "        seen = valid()\n",
+        "        seen = modified()\n",
+        "    }\n",
+        "    when { return seen }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:16 phase/input.lifecycle TIME-5",
+            "m.hgl:6:16 phase/input.lifecycle TIME-5",
+            "m.hgl:12:29 phase/input.lifecycle TIME-5",
+            "m.hgl:51:16 phase/input.lifecycle TIME-5",
+            "m.hgl:52:16 phase/input.lifecycle TIME-5",
+            "m.hgl:59:16 phase/input.lifecycle TIME-5",
+            "m.hgl:60:16 phase/input.lifecycle TIME-5",
+        ]
+    );
+}
+
 /// TIME-8: "A duration that is not admitted, a negative one in `start`
 /// included, rejects where the compiler sees its value, a literal or a
 /// constant (UNIT-13), with `schedule.duration_bounds`, and elsewhere

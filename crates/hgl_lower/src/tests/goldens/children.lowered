@@ -1,6 +1,6 @@
 === fixture children/m.hgl
 === instances 7
---- core instance 0 `join` @s3:174902..174906 line 4523
+--- core instance 0 `join` @s3:175969..175973 line 4548
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -21,7 +21,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:174907..174916,
+          at: @s3:175974..175983,
           configuration: true,
           constant: false,
           var: false,
@@ -33,7 +33,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:174929..174935,
+          at: @s3:175996..176002,
           configuration: false,
           constant: false,
           var: false,
@@ -438,6 +438,7 @@
               declaration: 7,
               generics: [],
               type_packs: [],
+              defaulted: [],
               requirements: [],
               defer_pack_members: false,
               contextual: [],
@@ -465,6 +466,7 @@
               declaration: 6,
               generics: [],
               type_packs: [],
+              defaulted: [],
               requirements: [],
               defer_pack_members: false,
               contextual: [],
@@ -478,6 +480,7 @@
               declaration: 7,
               generics: [],
               type_packs: [],
+              defaulted: [],
               requirements: [],
               defer_pack_members: false,
               contextual: [],
@@ -491,36 +494,7 @@
       return: i64 = child xs#0: list<i64, 2> by at [0] @0:731..737
           [0] index:
             Expr {
-              kind: Call {
-                callee: Candidate {
-                  operator: (0, 30),
-                  operator_generics: [],
-                  operator_type_packs: [],
-                  module: 0,
-                  declaration: 473,
-                  generics: [],
-                  type_packs: [],
-                  requirements: [],
-                  test_candidates: None,
-                },
-                arguments: [
-                  Argument {
-                    parameter: Some(0),
-                    pack: None,
-                    value: Expr {
-                      kind: Literal(Int(1)),
-                      ty: Scalar(I64),
-                      at: @0:735..736,
-                      category: Value,
-                      widened: false,
-                    },
-                  },
-                ],
-                form: Unary(Negate),
-                text: None,
-                braced: [],
-                lifted: false,
-              },
+              kind: Literal(Int(-1)),
               ty: Scalar(I64),
               at: @0:734..736,
               category: Value,
@@ -544,7 +518,7 @@
       %0: i64 = constant value [0]: i64 @0:838..844
           [0] value:
             Expr {
-              kind: Constant { module: 1, declaration: 11 },
+              kind: Literal(Int(-1)),
               ty: Scalar(I64),
               at: @0:838..844,
               category: Value,
@@ -623,9 +597,10 @@
               operator_generics: [],
               operator_type_packs: [],
               module: 0,
-              declaration: 439,
+              declaration: 452,
               generics: [],
               type_packs: [],
+              defaulted: [],
               requirements: [],
               test_candidates: None,
             }
@@ -645,9 +620,10 @@
                           operator_generics: [],
                           operator_type_packs: [],
                           module: 0,
-                          declaration: 439,
+                          declaration: 452,
                           generics: [],
                           type_packs: [],
+                          defaulted: [],
                           requirements: [],
                           test_candidates: None,
                         },

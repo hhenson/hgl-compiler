@@ -152,6 +152,42 @@ fn every_entry_is_a_native_candidate_of_core() {
     );
 }
 
+/// NATIVE-7, ERR-5: every Rust body is of one operation of lowering's list.
+/// The list calls an operation total only where a body is written for it, none
+/// raises, and no policy of its declaration lets it fail. The converse does
+/// not hold: another target's body can fail where none here does, as hgraph's
+/// `len` of a `str` checks its count.
+#[test]
+fn the_list_of_operations_says_which_bodies_raise() {
+    let (program, _) = analysed(&[]).unwrap_or_else(|said| panic!("{said}"));
+    let core = program.core().unwrap();
+    let operations = hgl_lower::operations::Operations::of(&program);
+    let mut bodies = 0;
+    for (index, item) in program.modules[core].declarations.iter().enumerate() {
+        let Some(operation) = operations.get(core, index) else {
+            continue;
+        };
+        let row = operation.get();
+        let written: Vec<_> = super::WRITTEN
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|native| {
+                (native.name, native.parameters, Some(native.result))
+                    == (row.name, row.parameters, row.result)
+            })
+            .collect();
+        bodies += written.len();
+        let source = program.source(item.at.file).unwrap();
+        let tokens = declaration_tokens(source.slice(item.span()));
+        let can_fail = written.is_empty()
+            || written.iter().any(|native| native.fails)
+            || tokens.windows(2).any(|part| part == [".", "fail"]);
+        assert!(row.fails || !can_fail, "{row:?}");
+    }
+    assert_eq!(bodies, super::WRITTEN.iter().map(|rows| rows.len()).sum());
+}
+
 /// FN-6, FN-11: the node of `x * y + 1`, whole. Each has every connection as an
 /// active input, and the literal as its `const`. A failure is at the call (ERR-17.5).
 #[test]
@@ -224,8 +260,8 @@ fn more(wiring: &mut Wiring, x: Wire<i64>, y: Wire<i64>) -> Wire<i64> {
         }
     }
 
-    let temp0 = wiring.node::<Mul0>((), (x, y));
-    wiring.node::<Add1>(1, (temp0,))
+    let temp0 = wiring.lifted::<Mul0>((7, \"\"), (), (x, y));
+    wiring.lifted::<Add1>((0, \"rhs\"), 1, (temp0,))
 }
 ";
     assert!(text.ends_with(expected), "{text}");
@@ -295,19 +331,21 @@ fn swapped(x: i64, y: f64) -> i64 {
     );
     assert_eq!(said, [""; 0]);
     assert_eq!(text.matches("stored! {").count(), 3 + 3 + 3);
-    let wired = text.lines().filter(|line| line.contains("wiring.node::<"));
+    let wired = text
+        .lines()
+        .filter(|line| line.contains("wiring.lifted::<"));
     assert_eq!(
         wired.map(str::trim).collect::<Vec<_>>(),
         [
-            "let temp0 = wiring.node::<Add0>((), (x, y));",
-            "let temp1 = wiring.node::<Add1>((), (x, y));",
-            "wiring.node::<Add2>((), (temp0, temp1))",
-            "let temp0 = wiring.node::<Add0>(k, (last,));",
-            "let temp1 = wiring.node::<Sub1>(k, (last,));",
-            "last = wiring.node::<Sub2>((), (temp0, temp1));",
-            "let a = wiring.node::<Sub0>((), (y, x));",
-            "let b = wiring.node::<Sub1>(5, (x,));",
-            "wiring.node::<Mul2>(2, (x,));",
+            "let temp0 = wiring.lifted::<Add0>((0, \"\"), (), (x, y));",
+            "let temp1 = wiring.lifted::<Add1>((0, \"\"), (), (x, y));",
+            "wiring.lifted::<Add2>((0, \"\"), (), (temp0, temp1))",
+            "let temp0 = wiring.lifted::<Add0>((0, \"rhs\"), k, (last,));",
+            "let temp1 = wiring.lifted::<Sub1>((3, \"lhs\"), k, (last,));",
+            "last = wiring.lifted::<Sub2>((3, \"\"), (), (temp0, temp1));",
+            "let a = wiring.lifted::<Sub0>((6, \"\"), (), (y, x));",
+            "let b = wiring.lifted::<Sub1>((3, \"lhs\"), 5, (x,));",
+            "wiring.lifted::<Mul2>((7, \"rhs\"), 2, (x,));",
         ]
     );
 }

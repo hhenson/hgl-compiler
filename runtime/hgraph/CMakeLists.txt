@@ -26,9 +26,9 @@
 # macOS, as the SDK's is (scripts/provision-hgraph-sdk.sh).
 #
 # What it gives: the shared library `libhglrt.so` (`libhglrt.dylib` on
-# macOS; target `hglrt`, also `hglrt::hglrt`), whose one header for
-# generated code is <hglrt/hglrt.h>, and a CMake package of it, in the
-# build tree and where it is installed.
+# macOS; target `hglrt`), whose one header for generated code is
+# <hglrt/hglrt.h>, in the build tree and where it is installed. It exports
+# no CMake package: `hgl` links the installed files.
 cmake_minimum_required(VERSION 3.25)
 
 project(hglrt VERSION 0.1.0 LANGUAGES CXX)
@@ -69,48 +69,10 @@ if(NOT HGL_HGRAPH_TAG STREQUAL "" OR NOT HGL_HGRAPH_COMMIT STREQUAL "")
         message(FATAL_ERROR "${HGL_HGRAPH_SDK} holds no hgl-sdk.txt: it is no SDK provisioned for hgraph "
             "${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}")
     endif()
-    # Each field the identity takes is on one physical line of the stamp, the
-    # line `FIELD=VALUE` with the value wanted, compared as text: a second
-    # line of the field, blank or not, refuses, and the text is read whole,
-    # not as a CMake list, so a `;` in a line divides nothing. A stamp is lines
-    # ended by LF: one holding a NUL or CR byte is refused whole, as every
-    # reader of it refuses one (scripts/tests/sdk-stamps.txt). CMake's string
-    # matching would stop at a NUL, so the bytes are looked at first: read as
-    # hex digits, split into a list of one pair per byte, and looked up. Each
-    # step is linear in the stamp's length, with no backtracking, so a long
-    # line is read as any other (a whole-text pattern overflowed CMake's
-    # stack on a stamp of some tens of kilobytes).
-    file(READ "${sdk_stamp}" stamp_hex HEX)
-    string(REGEX REPLACE "(..)" "\\1;" stamp_bytes "${stamp_hex}")
-    list(FIND stamp_bytes 00 stamp_nul)
-    list(FIND stamp_bytes 0d stamp_cr)
-    if(NOT stamp_nul EQUAL -1 OR NOT stamp_cr EQUAL -1)
-        message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has a NUL or CR byte in hgl-sdk.txt, not one "
-            "LF-ended line per field: it is not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without "
-            "Arrow")
-    endif()
-    file(READ "${sdk_stamp}" stamp_text)
-    set(stamp_text "\n${stamp_text}\n")
-    set(wanted_fields arrow)
-    set(wanted_arrow off)
-    if(NOT HGL_HGRAPH_TAG STREQUAL "")
-        list(APPEND wanted_fields tag)
-        set(wanted_tag "${HGL_HGRAPH_TAG}")
-    endif()
-    if(NOT HGL_HGRAPH_COMMIT STREQUAL "")
-        list(APPEND wanted_fields commit)
-        set(wanted_commit "${HGL_HGRAPH_COMMIT}")
-    endif()
-    foreach(field IN LISTS wanted_fields)
-        string(REGEX MATCHALL "\n${field}=" field_lines "${stamp_text}")
-        list(LENGTH field_lines field_count)
-        string(FIND "${stamp_text}" "\n${field}=${wanted_${field}}\n" at)
-        if(NOT field_count EQUAL 1 OR at EQUAL -1)
-            message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has ${field_count} `${field}=` lines in "
-                "hgl-sdk.txt, not one `${field}=${wanted_${field}}`: it is not hgraph ${HGL_HGRAPH_TAG} at "
-                "${HGL_HGRAPH_COMMIT}, built without Arrow")
-        endif()
-    endforeach()
+    execute_process(
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../../crates/hgl_build_tool/check-sdk-stamp"
+            "${sdk_stamp}" "${HGL_HGRAPH_TAG}" "${HGL_HGRAPH_COMMIT}"
+        COMMAND_ERROR_IS_FATAL ANY)
 endif()
 
 # hgraph's package finds fmt, spdlog and simdjson in the dependency
@@ -125,9 +87,6 @@ endif()
 include(cmake/hglrtPaths.cmake)
 _hglrt_real_path("${HGL_HGRAPH_SDK}" sdk_prefix)
 _hglrt_real_path("${HGL_HGRAPH_DEPS}" deps_prefix)
-# Where each prefix's headers are, which the CMake package holds them to.
-_hglrt_real_path("${sdk_prefix}/include" sdk_include)
-_hglrt_real_path("${deps_prefix}/include" deps_include)
 # Each package's prefix, kept whole beside its name: a prefix may hold `=`.
 set(hglrt_packages hgraph fmt spdlog simdjson)
 set(hglrt_prefix_hgraph "${sdk_prefix}")
@@ -222,13 +181,6 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     endforeach()
 endforeach()
 
-# What each target of hgraph's and its dependencies' imports here, which the
-# CMake package holds a consumer's imports to (hgl-compiler#1805).
-set(_hglrt_sdk "${sdk_prefix}")
-set(_hglrt_deps "${deps_prefix}")
-include(cmake/hglrtImports.cmake)
-_hglrt_record_imports(hglrt_recorded_imports)
-
 include(GNUInstallDirs)
 
 add_library(hglrt SHARED
@@ -236,6 +188,7 @@ add_library(hglrt SHARED
     src/buffer_pool.cpp
     src/bytes.cpp
     src/capabilities.cpp
+    src/capture.cpp
     src/channels.cpp
     src/checked.cpp
     src/collections.cpp
@@ -264,7 +217,6 @@ add_library(hglrt SHARED
     src/value_text.cpp
     src/windows.cpp
 )
-add_library(hglrt::hglrt ALIAS hglrt)
 # Abseil's Cord (hgl-compiler#2823), used by src/bytes.cpp alone and compiled with its compiler, standard and
 # sanitizers: a packaged one reports false errors in a sanitized program. sources.txt names the files that a Cord
 # needs, in a build without NDEBUG too, whose mutex looks for deadlocks.
@@ -295,10 +247,7 @@ target_link_libraries(hglrt PRIVATE Threads::Threads)
 if(APPLE)
     target_link_libraries(hglrt PRIVATE "-framework CoreFoundation")
 endif()
-target_include_directories(hglrt PUBLIC
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
-)
+target_include_directories(hglrt PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(hglrt PUBLIC cxx_std_23)
 # Only hgraph's runtime and wiring: `hgraph::core` would bring its standard
 # library, which generated code does not use (docs/hgraph-target.md).
@@ -344,28 +293,9 @@ if(HGLRT_SANITIZE)
     target_compile_options(hglrt_abseil PRIVATE ${HGLRT_SANITIZERS})
 endif()
 
-# The package of the library, for a build of generated code: from the build
-# tree, `-Dhglrt_DIR=<build>`; where it is installed, under its prefix.
-include(CMakePackageConfigHelpers)
-configure_package_config_file(cmake/hglrtConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfig.cmake"
-    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt"
-)
-configure_file(cmake/hglrtImports.cmake "${CMAKE_CURRENT_BINARY_DIR}/hglrtImports.cmake" COPYONLY)
-configure_file(cmake/hglrtPaths.cmake "${CMAKE_CURRENT_BINARY_DIR}/hglrtPaths.cmake" COPYONLY)
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/hglrtConfigVersion.cmake"
-    COMPATIBILITY ExactVersion
-)
-export(TARGETS hglrt NAMESPACE hglrt:: FILE "${CMAKE_CURRENT_BINARY_DIR}/hglrtTargets.cmake")
-install(TARGETS hglrt EXPORT hglrtTargets)
+# What `hgl` installs and links: the library and its headers.
+install(TARGETS hglrt)
 install(DIRECTORY include/ TYPE INCLUDE)
-install(EXPORT hglrtTargets NAMESPACE hglrt:: DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt")
-install(FILES
-    "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfigVersion.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/hglrtImports.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/hglrtPaths.cmake"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt"
-)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -453,6 +383,7 @@ if(BUILD_TESTING)
         tests/timing_tests.cpp
         tests/traces_tests.cpp
         tests/traces_window_tests.cpp
+        tests/value_cases_tests.cpp
         tests/window_tests.cpp
     )
     # A copy of Abseil of its own, as the library shows none of its names: so it also is the program that brings one.
@@ -479,6 +410,7 @@ if(BUILD_TESTING)
         tests/connector_dict_run_tests.cpp
         tests/connector_calls_run_tests.cpp
         tests/connector_run_tests.cpp
+        tests/map_entries_run_tests.cpp
         tests/replay_writer_tests.cpp
         tests/services_integration_tests.cpp
         tests/timing_run_tests.cpp)

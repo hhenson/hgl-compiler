@@ -1,0 +1,115 @@
+//! The generated test's assertions. Keep an execution failure distinct
+//! from a failed assertion all the way out of nested blocks (TST-11).
+
+use std::fmt;
+
+use hgl_engine::{Failure, Failures, Phase, Time};
+use hgl_value_rules::{temporal::Duration, text::duration_text};
+
+use super::{Recorded, Running};
+
+/// A test or a block of one stops at its first failure (TST-3).
+pub type TestResult = Result<(), TestFailure>;
+
+/// What stopped a test or a block.
+#[derive(Debug)]
+pub enum TestFailure {
+    /// An execution failure, possibly followed by a failed stop (ERR-17.6).
+    Run(Failures),
+    /// A failed assertion, which no enclosing block can catch.
+    Assertion(String),
+    /// Unequal traces in an equality assertion (TST-4).
+    Difference(String),
+}
+
+impl fmt::Display for TestFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Run(failures) => failures.fmt(f),
+            Self::Assertion(message) | Self::Difference(message) => f.write_str(message),
+        }
+    }
+}
+
+impl Running<'_> {
+    /// TST-10, TST-11, ERR-17.6: run the block once. Only its escaping
+    /// execution failure can match, and only after successful cleanup.
+    pub fn raises(
+        &mut self,
+        statement: usize,
+        code: &str,
+        block: impl FnOnce(&mut Self) -> TestResult,
+    ) -> TestResult {
+        self.statement = statement;
+        let message = match block(self) {
+            Ok(()) => format!("the block raised nothing, and `{code}` was expected"),
+            Err(error @ (TestFailure::Assertion(_) | TestFailure::Difference(_))) => {
+                return Err(error);
+            }
+            Err(TestFailure::Run(failures)) => {
+                let first = &failures.first;
+                if first.phase == Phase::Stop || failures.stop.is_some() {
+                    return Err(TestFailure::Assertion(failures.to_string()));
+                }
+                if first.code == code && first.code != Failure::PANIC {
+                    return Ok(());
+                }
+                format!("the block raised {first}, and `{code}` was expected")
+            }
+        };
+        Err(TestFailure::Assertion(message))
+    }
+}
+
+/// A literal trace compared with one eval (TST-4, TST-6, TST-7).
+/// Keep only the unconsumed publications, so a long silence costs no space.
+pub struct Expected<'a, T> {
+    /// Each publication's offset in microseconds and its value.
+    pub cells: &'a [(Time, T)],
+    /// Whether the comparison is `!=`.
+    pub negated: bool,
+    /// Whether the trace was written to the left of the eval.
+    pub left: bool,
+}
+
+impl<T: Recorded> Expected<'_, T> {
+    /// The first mismatch wins, but the eval must still run to completion.
+    pub(super) fn compare(&mut self, time: Time, value: &T) -> Option<String> {
+        match self.cells.split_first() {
+            Some(((at, expected), _)) if *at < time => {
+                Some(self.difference(*at, None, Some(expected)))
+            }
+            Some(((at, expected), rest)) if *at == time => {
+                self.cells = rest;
+                (value != expected).then(|| self.difference(time, Some(value), Some(expected)))
+            }
+            _ => Some(self.difference(time, Some(value), None)),
+        }
+    }
+
+    pub(super) fn finish(self, mismatch: Option<String>) -> TestResult {
+        let difference = mismatch.or_else(|| {
+            let (time, value) = self.cells.first()?;
+            Some(self.difference(*time, None, Some(value)))
+        });
+        match (self.negated, difference) {
+            (false, Some(message)) => Err(TestFailure::Difference(message)),
+            (true, None) => Err(TestFailure::Assertion("the two traces are the same".into())),
+            _ => Ok(()),
+        }
+    }
+
+    fn difference(&self, time: Time, actual: Option<&T>, expected: Option<&T>) -> String {
+        let text = |value: Option<&T>| value.map_or_else(|| "nothing".into(), T::text);
+        let mut at = String::new();
+        duration_text(&mut at, Duration::from_micros(time));
+        let eval = format!("the eval has {}", text(actual));
+        let written = format!("the trace written out has {}", text(expected));
+        let (left, right) = if self.left {
+            (written, eval)
+        } else {
+            (eval, written)
+        };
+        format!("the traces differ at {at} from the start: {left}, and {right}")
+    }
+}

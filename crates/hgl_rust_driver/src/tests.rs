@@ -88,6 +88,20 @@ impl Checked {
         (sources, prepared)
     }
 
+    /// Check and transpile a single module in the test's scratch directory.
+    fn from_source(directory: &Path, source: &str) -> Self {
+        let file = directory.join("m.hgl");
+        fs::write(&file, source).unwrap();
+        let arguments = arguments(&file, &directory.join("w"));
+        let (sources, prepared) = Self::prepare(&arguments);
+        Self {
+            output: transpiled(&prepared.program.unwrap(), &mut Diagnostics::new()),
+            report: prepared.report,
+            sources,
+            arguments,
+        }
+    }
+
     /// The hand-made program, to be built in `keep`.
     fn new(keep: &Path) -> Self {
         let arguments = arguments(&golden().join("hgl"), keep);
@@ -184,6 +198,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
         debug_build: None,
         keep: Some(keep.to_path_buf()),
         record: None,
+        results_json: None,
         limits: LimitArgs {
             nesting_limit: limits.nesting,
             tree_depth_limit: limits.tree_depth,
@@ -226,7 +241,7 @@ fn scratch() -> tempfile::TempDir {
 fn said(outcome: &CaseOutcome) -> &str {
     match outcome {
         CaseOutcome::Passed => "passed",
-        CaseOutcome::Failed(said) | CaseOutcome::NotRun(said) => said,
+        other => other.reason().unwrap(),
     }
 }
 
@@ -263,7 +278,7 @@ fn the_manifests_name_every_package_and_its_place() {
             "# Written by the hgl compiler. Do not edit.\n\n\
              [package]\nname = \"hgl_test_host\"\nversion = \"0.0.0+{digest}\"\nedition = \"2024\"\n\
              rust-version = \"{}\"\npublish = false\n\n\
-             [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\n",
+             [dependencies]\nhgl_engine = {{ path = \"../../runtime/engine\" }}\nhgl_value_rules = {{ path = \"../../runtime/value_rules\" }}\n",
             hgl_rust::runtime::OLDEST_RUST
         )
     );
@@ -273,6 +288,15 @@ fn the_manifests_name_every_package_and_its_place() {
         let member = member.as_str().unwrap();
         let manifest: toml::Table = read(&format!("{member}/Cargo.toml")).parse().unwrap();
         let name = manifest["package"]["name"].as_str().unwrap().to_string();
+        // #3580: Cargo must recognise the benchmark switch in the engine's
+        // carried sources. It has no dependencies and is off by default.
+        if member == "runtime/engine" {
+            let features = manifest["features"].as_table().unwrap();
+            assert_eq!(features.len(), 1);
+            assert!(features["table-reads"].as_array().unwrap().is_empty());
+        } else {
+            assert!(!manifest.contains_key("features"), "{name}");
+        }
         let generated = !member.starts_with("runtime/");
         // Only the carried crates say which Rust they need.
         let package = manifest["package"].as_table().unwrap();

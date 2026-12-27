@@ -16,7 +16,7 @@ use crate::values::fit::{is_or_inherits, whole};
 use crate::values::modes::Modes;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Code, Location};
 
 impl Typer<'_> {
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
@@ -94,6 +94,16 @@ impl Typer<'_> {
         condition.operations().any(|part| self.tests_type(&part))
     }
 
+    /// Whether a guard asks for a type pack's key (GEN-17c).
+    pub(in crate::values) fn holds_pack_membership(condition: &SourceUse) -> bool {
+        tables::holds_pack_membership(&condition.store, condition.owner, condition.used)
+    }
+
+    /// CTRL-16: a constant guard can wait for an instance's arguments.
+    pub(in crate::values) fn condition_needs_instance(&self, condition: &SourceUse) -> bool {
+        matches!(self.constant_condition(condition), Some(Folded::InInstance))
+    }
+
     /// The value of a condition that is a constant expression, by its parts.
     fn constant_condition(&self, condition: &SourceUse) -> Option<Folded> {
         let condition = condition.ungrouped();
@@ -135,7 +145,7 @@ impl Typer<'_> {
             let of_tests = match operator {
                 BinaryOperator::And | BinaryOperator::Or => true,
                 BinaryOperator::Equal | BinaryOperator::NotEqual => {
-                    self.holds_type_test(&condition)
+                    self.holds_type_test(&condition) || Self::holds_pack_membership(&condition)
                 }
                 _ => false,
             };
@@ -181,6 +191,14 @@ impl Typer<'_> {
     }
 }
 
+impl crate::Program {
+    /// Forget the instances rejected since there were `kept` of them: a read
+    /// whose reports do not stand made them.
+    pub(in crate::values) fn keep_rejected(&self, kept: usize) {
+        self.rejected_instances.borrow_mut().truncate(kept);
+    }
+}
+
 impl Naming {
     fn of(ty: &Type) -> Self {
         match ty {
@@ -220,34 +238,98 @@ impl Typer<'_> {
 
     /// EXPR-34, conditions 3 and 5: reads each of `parts`, which is left to the
     /// instances (GEN-7, GEN-7j), for what the types of the tests `x is S` in
-    /// it name in the declaration. An instance judges what the part does:
-    /// nothing else of this reading is kept.
+    /// it name in the declaration. A pack key defers the branch but
+    /// still requires proof of a called function's requirements (GEN-7c,
+    /// GEN-7j.2). Preserve a failed admission trial across rollback.
     pub(in crate::values) fn name_tests(
         &mut self,
         parts: impl IntoIterator<Item = SourceUse>,
         read: impl Fn(&mut Self, &SourceUse),
     ) {
+        self.read_deferred_arms(parts, false, read);
+    }
+
+    /// Read an arm once for its value-test names and, where D2–D4 still
+    /// apply, its declaration admission (EXPR-34, GEN-7j).
+    pub(in crate::values) fn read_deferred_arms(
+        &mut self,
+        parts: impl IntoIterator<Item = SourceUse>,
+        admit: bool,
+        read: impl Fn(&mut Self, &SourceUse),
+    ) {
         if !self.env.instance().is_empty() {
             return;
         }
+        let admit = admit && self.env.inputs.arguments.is_none();
+        let memberships = admit.then(|| {
+            self.modes.branch_memberships().cloned().unwrap_or_else(|| {
+                self.finite_domains()
+                    .parameter_memberships()
+                    .map(|(at, _)| at)
+                    .collect()
+            })
+        });
         for part in parts {
             let tests_value = |inner: SourceUse| {
                 inner.predicate() == Some(Predicate::Is) && !self.tests_type(&inner)
             };
-            if !part.operations().any(tests_value) {
+            let key_branch = part
+                .parent()
+                .and_then(|parent| parent.guard())
+                .is_some_and(|guard| guard.ungrouped().predicate() == Some(Predicate::Membership));
+            let asked = admit
+                || (part.operations())
+                    .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner));
+            // CORE-11: the calls of a part no instance has read yet are asked
+            // for. Read for them alone, it says nothing else.
+            if !asked && !self.observes_every_call() {
                 continue;
             }
             let program = self.env.program;
+            let _apart = (!asked).then(|| program.read_apart());
             let mark = self.mark();
             let reports = self.results.diagnostics.len();
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
-            self.with_position(Modes::NAMING_TESTS, true, |typer| read(typer, &part));
-            self.take_back(mark, false);
-            // The allowance that it spent is not the program's (EXPR-5).
-            (self.rereads, self.spent) = allowance;
-            self.results.drop_diagnostics(reports);
-            program.rejected_instances.borrow_mut().truncate(rejected);
+            if admit
+                && let Some(parent) = part.parent()
+                && let Some(guard) = parent.guard()
+                && let Some(then) = parent.branch(true)
+            {
+                self.flow
+                    .assume_admission_guard(guard, then.used == part.used);
+            }
+            self.with_position(Modes::NAMING_TESTS, true, |typer| {
+                typer.with_position(Modes::BRANCH_MEMBERSHIPS, memberships.clone(), |typer| {
+                    read(typer, &part);
+                });
+            });
+            let mut kept = self.results.branch_admissions_since(&mark.results);
+            // GEN-7c.4, GEN-7j.2: even outside a field pass, a direct key
+            // guard defers selection but still needs proof for calls.
+            if key_branch && !admit {
+                kept.extend(
+                    self.results.diagnostics.as_slice()[reports..]
+                        .iter()
+                        .filter(|report| {
+                            report.code == Code::Catalogued(codes::REQUIRES_UNMET)
+                                && report.rule == Some("GEN-7c")
+                        })
+                        .cloned(),
+                );
+            }
+            self.take_back_observed(mark);
+            if !admit {
+                // A read for test names does not spend the program's allowance (EXPR-5).
+                (self.rereads, self.spent) = allowance;
+                self.results.drop_diagnostics(reports);
+            }
+            program.keep_rejected(rejected);
+            for report in kept.into_iter().filter(|_| asked) {
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.report_branch_admission(report);
+                }
+            }
         }
     }
 
@@ -294,7 +376,7 @@ enum Folded {
 
 /// Whether an instance has nothing more to say of `ty`: it names no generic
 /// parameter and no member of a pack, and it is known.
-fn closed(ty: &Type) -> bool {
+pub(super) fn closed(ty: &Type) -> bool {
     !ty.any_part(
         &|part| {
             matches!(

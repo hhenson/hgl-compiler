@@ -455,3 +455,35 @@ fn a_map_with_no_result_is_a_statement() {
         assert_eq!(run.last().and_then(Step::temp).map(|temp| temp.0), None);
     }
 }
+
+/// ERR-8.6: the map belongs to the captured part. Only its dictionary
+/// crosses the boundary, so a restart makes all member graphs afresh.
+#[test]
+fn capture_owns_the_keyed_map() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn price(x: i64) -> i64 { when { return 10 // x } }
+fn whole(xs: dict<str, i64>) -> dict<str, i64> => capture(map, price, xs).value
+"#,
+    )]);
+    let run = steps(&program, "whole");
+    let [Step::Wire(boundary), Step::Wire(_)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    let Wired::Capture { capture } = &boundary.what else {
+        panic!("{boundary:?}")
+    };
+    assert_eq!(capture.inputs.len(), 1);
+    let ([Step::KeyedMap(map)], terminal) = capture.child.call() else {
+        panic!("{:?}", capture.child)
+    };
+    assert!(matches!(terminal.gives, Some(Output::Returned(_))));
+    let MapSource::Split(parent) = &map.inputs[0].source else {
+        panic!("{map:?}")
+    };
+    assert!(matches!(
+        parent.binding.from,
+        Ok(Operand::Input { index: 0 })
+    ));
+}

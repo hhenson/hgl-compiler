@@ -33,6 +33,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use hgl_driver::launch::TestRuns;
 use hgl_driver::progress::Phase;
 use hgl_driver::tree::SourcePath;
 use hgl_hgraph::{Executable, Native, Output, application_stem};
@@ -61,6 +62,19 @@ pub(super) const MANIFEST_HEADERS: [&str; 2] = [
 /// the driver writes in.
 pub(super) const LOCK: &str = ".hgl-lock";
 
+/// The optional compilation database written by the driver.
+pub(super) const COMPILE_COMMANDS: &str = "compile_commands.json";
+
+/// Build and dependency logs Ninja maintains next to the manifest.
+pub(super) const NINJA_FILES: [&str; 2] = [".ninja_log", ".ninja_deps"];
+
+/// Ninja's workspace lock and temporary log compaction files.
+const NINJA_TRANSIENT_FILES: [&str; 3] = [
+    ".ninja_lock",
+    ".ninja_log.recompact",
+    ".ninja_deps.recompact",
+];
+
 const PREPARING: u8 = 0;
 const WAITING: u8 = 1;
 const INTERRUPTED: u8 = 2;
@@ -76,6 +90,19 @@ impl Interrupt {
     /// The command's one handler routes a stop to its build until it can
     /// publish a stamp, and to the application after that point.
     pub(super) fn watch(stop: Option<Stop>) -> Result<Self, String> {
+        Self::watch_with(move || match &stop {
+            Some(stop) => stop.ask(),
+            None => std::process::exit(130),
+        })
+    }
+
+    /// Once the build finishes, an interrupt ends the test executables
+    /// before releasing the workspace.
+    pub(super) fn watch_tests(runs: TestRuns) -> Result<Self, String> {
+        Self::watch_with(move || runs.stop())
+    }
+
+    fn watch_with(after_build: impl Fn() + Send + 'static) -> Result<Self, String> {
         let interrupt = Self::default();
         let signal = Arc::clone(&interrupt.0);
         ctrlc::set_handler(move || {
@@ -84,13 +111,7 @@ impl Interrupt {
             });
             match previous {
                 Ok(WAITING) => {}
-                Err(FINISHED) => {
-                    if let Some(stop) = &stop {
-                        stop.ask();
-                    } else {
-                        std::process::exit(130);
-                    }
-                }
+                Err(FINISHED) => after_build(),
                 _ => {
                     eprintln!("hgl: {INTERRUPTED_BUILD}");
                     std::process::exit(i32::from(crate::EXIT_FAILED));
@@ -283,7 +304,8 @@ pub(super) fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
     write_text(path, text)
 }
 
-fn write_text(path: &Path, text: &str) -> Result<(), String> {
+/// Atomically replaces the file at `path`, including a symlink at that name.
+pub(super) fn write_text(path: &Path, text: &str) -> Result<(), String> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|error| format!("{} could not be made: {error}", parent.display()))?;
@@ -437,13 +459,16 @@ impl Workspace {
     pub(super) fn write(
         &self,
         output: &Output,
+        plan: &BuildPlan,
         providers: &Providers,
         files: &Files,
         description: &Description,
         tests: bool,
     ) -> Result<(), String> {
-        // Toolchain preparation can take place after the plan check.
-        self.inputs.validate()?;
+        // Toolchain preparation can outlast the first preflight. Rescan for
+        // files that appeared since keying before checking the output paths.
+        files.validate()?;
+        self.check_outputs(output, plan)?;
         let units = translation_units(output, tests);
         hgl_driver::progress::begin_counted(Phase::Generating, units);
         for file in &output.files {
@@ -469,9 +494,19 @@ impl Workspace {
         self.directory.join("build.ninja")
     }
 
-    /// Exports Ninja's compile rules for modules and entry units without
-    /// building anything. An unchanged database keeps its time.
+    /// Checks the requested database against the sources on builds and
+    /// reuse hits (#3550).
+    pub(super) fn check_compile_commands(&self) -> Result<PathBuf, String> {
+        self.inputs.validate()?;
+        let path = self.directory.join(COMPILE_COMMANDS);
+        self.inputs.check(&path, "compilation database")?;
+        Ok(path)
+    }
+
+    /// Exports Ninja's module, entry and provider compile rules.
+    /// An unchanged database keeps its time.
     pub(super) fn compile_commands(&self, ninja: &Path) -> Result<PathBuf, String> {
+        self.check_compile_commands()?;
         let commands = native_tool_command(ninja)
             .arg("-C")
             .arg(&self.directory)
@@ -489,7 +524,7 @@ impl Workspace {
         }
         let database = String::from_utf8(commands.stdout)
             .map_err(|error| format!("Ninja's compilation database is not UTF-8: {error}"))?;
-        let path = self.directory.join("compile_commands.json");
+        let path = self.check_compile_commands()?;
         if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
             write_text(&path, &database)?;
         } else {
@@ -592,11 +627,9 @@ impl Workspace {
     /// what they need, every object is compiled first, and each provider's
     /// is held to its header before anything is linked (NATIVE-7).
     ///
-    /// Records every newly-created or modified object and compiler side
-    /// product matching the planned object stems in `.hgl-previous-build.json`
-    /// even if Ninja fails, so provider scanning distinguishes real compiler
-    /// products (including arbitrary flag dumps such as `-fdump-rtl-final`)
-    /// from user files under `obj/` (#2800).
+    /// Records linked executables, newly created or modified objects, and
+    /// compiler side products matching the planned object stems in
+    /// `.hgl-previous-build.json`, even if Ninja fails (#2800, #3477).
     pub(super) fn build(
         &self,
         ninja: &Path,
@@ -614,17 +647,26 @@ impl Workspace {
         if targets.is_empty() {
             return Ok(plan.artifacts);
         }
+        // These transient files are written by Ninja and the compiler.
+        // Check their paths before Ninja runs (#3550).
+        self.inputs.validate()?;
+        for name in NINJA_FILES.into_iter().chain(NINJA_TRANSIENT_FILES) {
+            self.inputs
+                .check_native_output(&self.directory.join(name), "Ninja state")?;
+        }
+        for artifact in objects(artifacts) {
+            // Every object rule writes its dependency list to $out.d.
+            let depfile = self.directory.join(format!("{artifact}.d"));
+            self.inputs
+                .check_native_output(&depfile, "compiler depfile")?;
+        }
         Stamp::remove_unverified(previous, self, artifacts)?;
         let prefixes = object_prefixes(artifacts);
         let before = snapshot_object_outputs(&self.directory, &prefixes);
         let result = (|| {
-            let mut counted = objects(artifacts);
+            let mut counted = objects(artifacts).count();
             if !chosen.is_empty() {
-                let compiled: Vec<_> = artifacts
-                    .iter()
-                    .filter(|artifact| artifact.starts_with("obj/"))
-                    .cloned()
-                    .collect();
+                let compiled: Vec<_> = objects(artifacts).cloned().collect();
                 self.build_targets(ninja, &compiled, counted, jobs, interrupt)
                     .map_err(|reason| providers.explain(reason))?;
                 interrupt.check()?;
@@ -634,7 +676,15 @@ impl Workspace {
             }
             self.build_targets(ninja, targets, counted, jobs, interrupt)
         })();
-        let written = changed_object_outputs(&self.directory, &prefixes, &before);
+        let mut written = changed_object_outputs(&self.directory, &prefixes, &before);
+        // Before Ninja, every planned executable was verified or removed.
+        // Record those present now so the final provider scan skips them.
+        written.extend(
+            artifacts
+                .iter()
+                .filter(|path| path.starts_with("bin/") || path.starts_with("run/"))
+                .cloned(),
+        );
         let recorded = Stamp::record_previous_optional(self, &written);
         result?;
         recorded?;
@@ -946,12 +996,11 @@ fn provider_objects(native: &Native) -> [String; 2] {
     [object(&provider_source(native)), object(&native.check)]
 }
 
-/// How many of a build's `artifacts` are objects.
-fn objects<S: AsRef<str>>(artifacts: &[S]) -> usize {
+/// The objects among a build's `artifacts`.
+fn objects(artifacts: &[String]) -> impl Iterator<Item = &String> {
     artifacts
         .iter()
-        .filter(|artifact| artifact.as_ref().starts_with("obj/"))
-        .count()
+        .filter(|artifact| artifact.starts_with("obj/"))
 }
 
 /// The object a unit at `source` is compiled to, such as
@@ -1104,6 +1153,58 @@ mod tests {
             text: String::new(),
         };
         assert!(workspace.check_generated(&[file]).is_err());
+    }
+
+    /// #3550: check depfiles for both the provider and its generated check.
+    #[test]
+    fn provider_depfiles_cannot_overwrite_inputs() {
+        let output = super::Output {
+            units: vec![],
+            files: vec![],
+            executables: vec![],
+            tests: vec![],
+            applications: vec![],
+            providers: vec![super::Native {
+                provider: hgl_hgraph::provider::Provider {
+                    module: "demo".into(),
+                    namespace: "demo".into(),
+                    header: "demo.hpp".into(),
+                    text: String::new(),
+                    source: "demo.cpp".into(),
+                    stub: String::new(),
+                    functions: vec![],
+                },
+                root: "native/hgraph".into(),
+                stem: "prov-demo".into(),
+                check: "modules/check-demo.cpp".into(),
+            }],
+        };
+        for name in ["prov-demo.o.d", "check-demo.o.d"] {
+            let directory = tempdir().unwrap();
+            let root = directory.path();
+            let objects = root.join("obj/modules");
+            fs::create_dir_all(&objects).unwrap();
+            let source = objects.join(name);
+            fs::write(&source, "module demo").unwrap();
+            let inputs = [super::SourcePath::given(source.clone())];
+            let workspace = Workspace::open(Some(root), &inputs, root, false)
+                .unwrap()
+                .protect(&inputs)
+                .unwrap();
+            let error = workspace
+                .build(
+                    &root.join("missing-ninja"),
+                    super::BuildPlan::program(&output, false),
+                    &super::Providers::default(),
+                    None,
+                    None,
+                    &super::Interrupt::default(),
+                )
+                .unwrap_err();
+            assert!(error.contains("would overwrite input"), "{error}");
+            assert!(error.contains(source.to_str().unwrap()), "{error}");
+            assert_eq!(fs::read(&source).unwrap(), b"module demo");
+        }
     }
 
     #[test]

@@ -1,37 +1,7 @@
 //! `bytes` in blocks as they are written: `+=` where the place is (TYPE-1,
 //! EXPR-3), `is_contiguous`, and a constant in one block (TYPE-24).
 
-use hgl_diagnostics::render;
-
-use crate::{read_bundled_program, transpile_for};
-
-/// The C++ of module `m`, whose text is `source`.
-#[track_caller]
-fn written(source: &str) -> String {
-    let (sources, program, mut diagnostics) = read_bundled_program(&[("m.hgl", source)]);
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let before = diagnostics.len();
-    let lowered = hgl_lower::lower(
-        &program,
-        crate::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
-    let provides = &hgl_hgraph::runtime::provides;
-    let output = transpile_for(&lowered, provides, None, &mut diagnostics);
-    assert_eq!(
-        diagnostics.len(),
-        before,
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let unit = output.files.iter().find(|f| f.path == "modules/mod-m.cpp");
-    unit.expect("the module's unit").text.clone()
-}
+use crate::module as written;
 
 /// `line` is written, and as often as `times`.
 #[track_caller]
@@ -139,6 +109,50 @@ const fn returned(first: bytes, more: bytes) -> result<bytes, error> {
     );
     has(&unit, "+=", 2);
     has(&unit, "propagate_non_null", 1);
+}
+
+/// ERR-5, ERR-12, EXPR-18: a test does not prove what the place holds once
+/// the value is evaluated, which can write the place. Its null is then the
+/// function's own failure, and not one that is thrown.
+#[test]
+fn a_null_of_a_tested_place_is_the_functions_failure() {
+    let unit = written(
+        r#"module m
+const fn propagate(first: bytes, more: bytes) -> result<bytes, error> {
+    var data: bytes? = first
+    if data != null {
+        data += {
+            data = null
+            more
+        }
+    }
+    return ok(more)
+}
+"#,
+    );
+    has(&unit, "propagate_non_null", 1);
+    has(&unit, "catch (const ::hglrt::return_error<", 1);
+    has(&unit, "non_null_place(", 0);
+}
+
+/// CTRL-10, EXPR-18: a branch of the value can return, as the element is
+/// looked up after the value.
+#[test]
+fn a_value_that_returns_stands_before_the_element() {
+    let unit = written(
+        r#"module m
+const fn append_or_return(flag: bool, first: bytes, more: bytes) -> list<bytes> {
+    var items = [first]
+    items[0] += if flag { return items } else { more }
+    return items
+}
+"#,
+    );
+    let returned = unit.find("return items_hgl;").expect("the branch returns");
+    let appended = unit
+        .find(" ::hglrt::item(items_hgl, 0) += ")
+        .expect("the element is appended to where it is");
+    assert!(returned < appended, "{unit}");
 }
 
 /// TYPE-24, conditions 3 and 5: the expression of a constant that makes or

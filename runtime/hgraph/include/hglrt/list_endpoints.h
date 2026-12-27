@@ -559,9 +559,12 @@ void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::
 
 /// Drops the positions of the growing `list` from `size` on, and clears them for
 /// the readers of a saved reference, as `withdraw_leaving` does an entry
-/// (TIME-10, END-10, SET-1, MAP-1). One that is an empty collection is dropped
-/// without that.
+/// (TIME-10, END-10, SET-1, MAP-1). A valid empty child keeps its value if
+/// given again before the writer's evaluation ends (TIME-7, END-5).
 void withdraw_tail(const hgraph::TSOutputView& list, std::size_t size);
+
+/// TIME-3, END-7, ERR-8: saves what was valid before changing a list.
+void remember_list_value(const hgraph::TSOutputView& list);
 
 /// Tells the enclosing list that `part`, a position dropped and given again in
 /// one evaluation, lost its earlier value when `withdraw_tail` cleared it
@@ -679,6 +682,9 @@ struct parts<hgraph::TSL<C, N>> {
 template <class O>
 void resized(const O& out, std::size_t size) {
     const std::size_t held = out.size();
+    if (held == 0 && size != 0) {
+        remember_list_value(out.base());
+    }
     withdraw_tail(out.base(), size);
     out.resize(size);
     for (std::size_t index = held; index < size; ++index) {
@@ -797,7 +803,11 @@ struct publisher<hgraph::TSL<C, N>> {
         }
         for (const i64 index : delta.removed) {
             if (static_cast<std::uint64_t>(index) < size) {
-                detail::invalidated(out[static_cast<std::size_t>(index)]);
+                const auto part = out[static_cast<std::size_t>(index)];
+                // An invalid position keeps what it holds, including a growing list's size (TYPE-16h.6).
+                if (fn_valid(part)) {
+                    detail::invalidated(part);
+                }
             }
         }
         for (const auto& [index, element] : delta.updated) {

@@ -32,6 +32,11 @@ hgraph: done
 
 ## ERR-3
 
+lowering: partial
+
+- A hook's proved payload read records the success or error arm and its payload type (`code::Taken`, #3556).
+- Left: tag tests and child endpoint paths still use typed expressions.
+
 hgraph: done
 
 - Emits the result tag test and the corresponding success or error payload read after
@@ -103,6 +108,10 @@ hgraph: partial
   collection with no members evaluates none (FN-9, MAP-7).
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- The hand-wired dictionary retains completed writes when evaluation fails. Generated dictionary writes remain open.
+
 ## ERR-6
 
 analyser: done
@@ -157,21 +166,50 @@ hgraph: partial
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).
 - Left: Capturing an unsupported target or unemitted callable instance (for
-  example, direct capture of temporal `reduce` or `map`, a native temporal
+  example, direct capture of temporal `reduce`, a native temporal
   function, or a native candidate with no provided wiring) is declined with
   `target.unsupported`. A key set nested in a captured composite output is not
   owned. Temporal schemas follow TYPE-9.
 
 ## ERR-8
 
+parser: done
+
+- Only `restart` is accepted in the optional braces after `capture`.
+
+analyser: done
+
+- The option takes a wiring-time bool.
+
+lowering: done
+
+- The boundary evaluates the option before the arguments of the covered call.
+
 hgraph: partial
 
-- The capture emits the original failure event. The child stays live for later work, with its state.
-  Start and stop failures escape; re-raising preserves the first provenance.
-- Left: The captured part does not end. Its nodes are to stop in the cycle of
-  the failure, and the next tick of an input is to start a new part with fresh
-  state (conditions 1 and 3); `capture{restart: false}` starts none
-  (condition 4).
+- The host stops the failed part before its next sibling runs (TIME-2).
+  A selector in the enclosing graph starts a fresh part on the next input
+  tick unless restart is disabled.
+  A parent node retains both outputs. A feed read inside contributes a tick
+  too, including one named by a deferred map callback (SVC-4).
+- The caller supplies its designation as data across both boundaries. The
+  part restores the reference and follows clears. A new request client samples
+  a held argument when it joins. The raising node's wiring slot identifies
+  errors across attempts. Nested graphs keep their own identities.
+- `capture(map, f, xs)` includes the keyed map and all its members in the
+  part. A fresh result replaces retained window history, keys and fields.
+  Key-set notifications follow membership even before a first value (SET-1).
+  A silent successor leaves those keys in place until it has a value.
+- Three traces in the pinned core still assume a surviving child (hgl_core#884).
+  The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
+- The first part starts with its parent before evaluation, including in runs
+  with no cycles. Deferred construction and HGL start and stop failures escape
+  enclosing boundaries with their raise sites (ERR-17). Host exceptions
+  remain #2079.
+- An input reader that missed an evaluation can still observe the loss of
+  a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
+- A writer's completed shrink clears dropped empty children before a capture
+  resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
 
@@ -180,17 +218,19 @@ hgraph: partial
 analyser: partial
 
 - A type that is not known is reported once, and nothing is reported of its uses
+- An initializer error that leaves a local's type unknown does not add `name.hides_declaration` (UNIT-12). A known type from a direct call, query operand or generic instance still counts, including a binding in a rejected `expect` condition (FN-20). Both hiding and dropped-value checks use the original error site when an instance reports at the call (GEN-7). Each dropped expression is checked against errors in its own reading. A later error in the body or an `expect` condition leaves earlier drops intact. A rejected outer call can still contain a valid call, even when the result mismatch (EXPR-5) labels that inner call.
 - A fixed-arity type constructor keeps one edge for each grammar slot: an operand the parser found missing is an empty gap in its slot, so one written after it is not read as it (`dict<, V>`, `rolling_window<T, , minimum>`); a node that fills no slot stays outside the edges
 - A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
 - Known required-constant failures in parameter and field defaults use `constant.failure` (UNIT-8)
 - A tuple's index whose evaluation fails, `row[1 // 0]`, is `constant.failure`, in the instance where a generic argument decides it (GEN-7l); one with a position outside the tuple is `tuple.index` (EXPR-7)
-- A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails, or that this compiler does not work out, with what an instance gives them is `generic.argument_constant` at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call
+- A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails with what an instance gives them is `constant.failure`, and one that this compiler does not work out `generic.argument_constant`, at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call
 - Left: Required-constant failures the constant reader cannot establish in module
   constants, parameter defaults or struct-field defaults can pass checking and
   fail at runtime — for example, user-defined `const fn` calls (unlike supported
   enum constructors), indexing expressions such as `[8, 9][11]`, and blocks that
-  bind local values (#240); generic value arguments retain
-  `generic.argument_constant`.
+  bind local values (#240). A generic value argument it does not work out is
+  `generic.argument_constant`, but an entry of a constant that a call computes,
+  which is read at runtime.
 
 optimiser: planned
 
@@ -202,13 +242,17 @@ parser: done
 
 - `@suppress_warning("...")` before a named function
 
-analyser: done
+analyser: partial
 
 - `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit. It shows a typed binding for each and can be acknowledged on the declaration.
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
 - `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
 - A string that is no code of the warning table is `warning.unknown`, at the string (`warnings.rs`)
-- An expression statement that holds no call, assignment or `return` is `statement.no_effect`, at the outermost such expression, in functions and tests. A block's result is no dropped value (FN-7), nor is the last expression of an `assert raises` block, which is evaluated for its error (TST-10). An expression an error is reported in has no warning (ERR-9)
+- A dropped expression with no call, assignment or `return` gets `statement.no_effect` at the outermost such expression. The check covers functions, adaptors, tests and application statements. A call inside `type(e)` does not count (TYPE-18). An expression with an error (ERR-9) and the last expression of an `assert raises` block (TST-10) are exempt. Independent dropped statements inside a rejected expression still warn.
+- Calls that need no instance entry keep the dropped statements of the declaration and its `expect` conditions (GEN-7, FN-20). An instance can reuse the body and check the conditions separately.
+- When one instance rejects a statement, another can support a warning if its caller's arguments fit (EXPR-5). This includes qualified calls (UNIT-10). The result of a block argument must fit, even when the analyser recovers the expected type after a mismatch (CTRL-10). One fitting caller suffices, including when a later branch reveals a rejected caller (GEN-7, CTRL-16).
+- For a folded conditional, the selected arm must give a value to support the warning. The warning covers the written conditional, including parentheses (CTRL-10, CTRL-16, EXPR-1).
+- A named or anonymous function with no result drops its last expression in both block and arrow bodies (FN-7, FN-17), including callbacks inside `type(e)`. The check still misses callbacks found only in the retained body of a generic instance (#3146).
 - `@suppress_warning("statement.no_effect")` and `@suppress_warning("name.hides_declaration")` before a function acknowledge those warnings in it
 
 ## ERR-11
@@ -239,7 +283,9 @@ analyser: done
 
 lowering: done
 
+- Hook values distinguish testing the declared optional, reading a proved binding and taking a checked payload (#3556).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
+- Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
 
 hgraph: partial
 
@@ -247,6 +293,13 @@ hgraph: partial
 - Left: a test of a value, `shape is Round`, and a read of the struct it
   proves (#2779).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
+
+hgl-rust: partial
+
+- Written nodes test nullable scalar locals for null and read the narrowed
+  binding only in the selected branch. Checked reads of folded nulls keep
+  the operand's optional type and raise `value.null` when evaluated.
+- Left: nullable connections, reference and composite payloads, and shape tests.
 
 ## ERR-13
 
@@ -305,6 +358,7 @@ analyser: partial
 
 lowering: done
 
+- In hooks, `OrNull` and `Take` keep the result read at its use, including where a failure goes (#3556).
 - Gives the reads a producer makes before publication and those its consumer makes (`hgl_lower::wire::readers`).
 
 hgraph: done
@@ -327,6 +381,23 @@ analyser: done
 
 ## ERR-17
 
-hgraph: planned
+lowering: partial
 
-- The first failure of a run, its file and its line, the same on every target.
+- Hook values keep the source location of each operation, including a checked result or nullable read (ERR-17.3, #3556).
+- A captured call is at the name it calls, and its boundary at `capture` (ERR-17.3, ERR-17.7, #3381).
+- Left: attributing a failure to the call site (ERR-17.4) and reporting the first failure of a run.
+
+hgraph: partial
+
+- A captured hook failure keeps its HGL raise site when it escapes during
+  teardown or restart, including through an enclosing capture (ERR-8).
+- Left: consistent reporting of the first failure, its file and its line
+  across all targets.
+
+hgl-rust: partial
+
+- Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.
+- A shared lifted scalar native reports the first call in wiring, even when
+  only a later result is read (ERR-17.5).
+- Left: locations for other native nodes, adaptors and lifted HGL bodies.
+- A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

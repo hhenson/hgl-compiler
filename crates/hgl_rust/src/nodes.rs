@@ -1,0 +1,366 @@
+//! Writes a scalar node from lowering's interface and executable handlers.
+//! The Rust engine wakes the piece using its passive mask. The piece tests
+//! admission, then runs each handler in the order supplied by lowering.
+
+use std::fmt::{Display, Write as _};
+
+use hgl_analyser::hir::LocalId;
+use hgl_analyser::{Detail, Type};
+use hgl_diagnostics::Location;
+use hgl_lower::Lowered;
+use hgl_lower::nodes::{Demand, Guard, Handler, Kept, Node, Reason, Role, Work};
+
+use crate::graphs::{Piece, indent, scalar_type, unsupported};
+use crate::names::{self, ProgramNames};
+use crate::program::place;
+
+mod values;
+
+/// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
+pub(crate) fn write(lowered: &Lowered<'_>, names: &ProgramNames, node: &Node) -> Piece {
+    let (module, declaration) = node.of.declaration;
+    let unit = &lowered.program.modules[module];
+    let declared = &unit.declarations[declaration];
+    let Detail::Callable(signature) = &unit.details[declaration] else {
+        unreachable!("a declared node has a callable signature");
+    };
+    let mut writer = Writer {
+        lowered,
+        node,
+        locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
+        piece: Piece::default(),
+    };
+    let mut parameters = vec![String::new(); signature.parameters.len()];
+    let mut settings = Vec::new();
+    let mut inputs = Vec::new();
+    let mut passive = 0u64;
+    for &local in &node.settings {
+        let parameter = &signature.parameters[local];
+        let ty = writer.scalar(&node.locals[local].ty, parameter.at, "setting");
+        let name = &writer.locals[local];
+        parameters[local] = format!("{name}: {ty}");
+        settings.push((local, ty));
+    }
+    for (slot, input) in node.inputs.iter().enumerate() {
+        let parameter = &signature.parameters[input.local];
+        let name = &parameter.name;
+        if input.reference {
+            writer.decline(parameter.at, format_args!("the `ref` input `{name}`"));
+        }
+        if input.switched {
+            writer.decline(parameter.at, format_args!("the switched input `{name}`"));
+        }
+        if !input.reads.is_empty() {
+            writer.decline(
+                parameter.at,
+                format_args!("the reader conversion of `{name}`"),
+            );
+        }
+        // The engine implements Inputs for tuples of up to twelve ports.
+        if slot >= 12 {
+            writer.decline(parameter.at, "a node with more than twelve inputs");
+        } else if !input.active && !input.switched {
+            passive |= 1 << slot;
+        }
+        let ty = writer.scalar(&input.ty, parameter.at, &format!("input `{name}`"));
+        parameters[input.local] = format!("{}: Wire<{ty}>", writer.locals[input.local]);
+        inputs.push(ty);
+    }
+    // Parameters stand before the result, whose only IR location is the
+    // declaration name. A signature refusal precedes every body refusal.
+    if writer.piece.reach.broken.is_some() {
+        return writer.piece;
+    }
+    let Some(output) = &node.output else {
+        return Piece::left_out(
+            node.at,
+            format_args!("the node `{}` without a result", declared.name),
+        );
+    };
+    if output.reference {
+        return Piece::left_out(node.at, "a `ref` result");
+    }
+    let output = writer.scalar(&output.ty, node.at, "result");
+    if writer.piece.reach.broken.is_some() {
+        return writer.piece;
+    }
+
+    writer.refuse_interface();
+    let body = writer.handlers();
+    if writer.piece.reach.broken.is_some() {
+        return writer.piece;
+    }
+
+    let mut text = String::new();
+    let visibility = if declared.exported { "pub " } else { "" };
+    parameters.insert(0, "wiring: &mut Wiring".into());
+    let function = &names.functions[module][declaration];
+    let parameters = parameters.join(", ");
+    let endpoints = node
+        .inputs
+        .iter()
+        .map(|input| format!("{}.node()", writer.locals[input.local]))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let setting_bits = settings
+        .iter()
+        .map(|&(local, _)| format!("Wiring::setting_bits({})", writer.locals[local]))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(
+        text,
+        "#[allow(unused_parens)]\n{visibility}fn {function}({parameters}) -> Wire<{output}> {{\n    stored! {{ struct Node {{}} }}"
+    );
+    let (const_type, const_values) = writer.settings(&mut text, &settings);
+    let input_types = tuple(inputs.into_iter());
+    let input_names = tuple(node.inputs.iter().map(|input| &writer.locals[input.local]));
+    let desc = place(lowered, module, node.at);
+    let name = &declared.name;
+    let _ = write!(
+        text,
+        "    impl Piece for Node {{
+        const DESC: &'static NodeDesc = &NodeDesc {{ name: {name:?}, at: {desc} }};
+        const PASSIVE: u64 = {passive:#b};
+        type In = {input_types};
+        type Out = {output};
+        type Consts = {const_type};
+
+        fn init(_: &Self::Consts) -> Result<Self, Fault> {{
+            Ok(Self {{}})
+        }}
+
+        fn run(
+            &mut self,
+            temp1: &Self::Consts,
+            {input_names}: <Self::In as ::hgl_engine::Inputs>::Views<'_>,
+            temp0: &mut Out<'_, Self::Out>,
+            _: &mut Cx<'_>,
+        ) -> Result<(), Fault> {{
+"
+    );
+    for &(local, _) in &settings {
+        let name = &writer.locals[local];
+        let from = if settings.len() == 1 {
+            "*temp1".to_owned()
+        } else {
+            format!("temp1.{name}")
+        };
+        let _ = writeln!(text, "            let {name} = {from};");
+    }
+    text.push_str(&body);
+    let _ = writeln!(
+        text,
+        "            Ok(())
+        }}
+    }}
+
+    wiring.written::<Node, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}])
+}}"
+    );
+    writer.piece.engine.extend([
+        "Cx", "Fault", "NodeDesc", "Out", "Piece", "Place", "Wire", "Wiring", "stored",
+    ]);
+    writer.piece.text = text;
+    writer.piece
+}
+
+/// Always give Rust a tuple, including the comma after a single field.
+fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
+    let mut text = String::from("(");
+    for item in items {
+        let _ = write!(text, "{item}, ");
+    }
+    if text.len() > 1 {
+        text.pop();
+    }
+    text.push(')');
+    text
+}
+
+struct Writer<'a> {
+    lowered: &'a Lowered<'a>,
+    node: &'a Node,
+    locals: Vec<String>,
+    piece: Piece,
+}
+
+impl Writer<'_> {
+    /// Keep the first unsupported form by source position. The IR lists
+    /// hooks, storage and checks separately.
+    fn decline(&mut self, at: Location, what: impl Display) {
+        let broken = &mut self.piece.reach.broken;
+        if broken.as_ref().is_none_or(|first| {
+            first.primary.file == at.file && first.primary.span.start > at.span.start
+        }) {
+            *broken = Some(unsupported(at, what));
+        }
+    }
+
+    /// Report unsupported interface features without consulting typed bodies.
+    fn refuse_interface(&mut self) {
+        for cell in &self.node.cells {
+            let kind = match cell.kept {
+                Kept::State => "state",
+                Kept::Cache => "cache",
+            };
+            self.decline(
+                cell.at,
+                format_args!("the `{kind}` cell `{}`", self.node.locals[cell.local].name),
+            );
+        }
+        for supplied in &self.node.injected {
+            let form = if self
+                .node
+                .timer
+                .is_some_and(|(_, local)| local == supplied.local)
+            {
+                "timer"
+            } else {
+                "capability"
+            };
+            self.decline(
+                supplied.at,
+                format_args!("the {form} `{}`", self.node.locals[supplied.local].name),
+            );
+        }
+        for check in &self.node.checks {
+            self.decline(check.line.at, "an `expect` check");
+        }
+        if let Some(start) = &self.node.start {
+            self.decline(start.source.at, "a `start` hook");
+        }
+        if let Some(stop) = &self.node.stop {
+            self.decline(stop.source.at, "a `stop` hook");
+        }
+        if let Some(refusal) = &self.node.refusal {
+            let what = match refusal.reason {
+                Reason::Beside => "a mixed empty and nonempty modification selector",
+                Reason::Statement => "an unlowered node statement",
+            };
+            self.decline(refusal.at, what);
+        }
+    }
+
+    fn scalar(&mut self, ty: &Type, at: Location, role: &str) -> &'static str {
+        scalar_type(ty).unwrap_or_else(|| {
+            self.decline(at, format_args!("the type `{ty}` of the {role}"));
+            "()"
+        })
+    }
+
+    /// FN-3. Zero or one setting fits directly in Consts. A record keeps
+    /// multiple settings in their signature order.
+    fn settings(&self, text: &mut String, settings: &[(LocalId, &str)]) -> (String, String) {
+        match settings {
+            [] => ("()".into(), "()".into()),
+            [(local, ty)] => ((*ty).into(), self.locals[*local].clone()),
+            several => {
+                let fields: Vec<_> = several
+                    .iter()
+                    .map(|&(local, ty)| format!("{}: {ty}", self.locals[local]))
+                    .collect();
+                let _ = writeln!(
+                    text,
+                    "    stored! {{ struct Settings {{ {} }} }}",
+                    fields.join(", ")
+                );
+                let fields: Vec<_> = several
+                    .iter()
+                    .map(|&(local, _)| self.locals[local].as_str())
+                    .collect();
+                (
+                    "Settings".into(),
+                    format!("Settings {{ {} }}", fields.join(", ")),
+                )
+            }
+        }
+    }
+
+    /// TIME-3, TIME-4. The engine and lowered guards already encode wake
+    /// selection. In particular a default selector may run on an input
+    /// loss, so it gets no extra modification test here.
+    fn handlers(&mut self) -> String {
+        let required: Vec<_> = self
+            .node
+            .inputs
+            .iter()
+            .filter_map(|input| (input.required == Demand::Valid).then_some(input.local))
+            .collect();
+        let mut text = String::new();
+        if !required.is_empty() {
+            let test = self.valid(&required);
+            let _ = writeln!(text, "            if !({test}) {{ return Ok(()); }}");
+        }
+        let Work::Handlers(handlers) = &self.node.work;
+        for handler in handlers {
+            self.handler(handler, &required, &mut text);
+        }
+        text
+    }
+
+    /// TIME-4. Only elide checks that the node already made, in the
+    /// admission test before all handlers.
+    fn handler(&mut self, handler: &Handler, required: &[LocalId], text: &mut String) {
+        let mut guards = Vec::new();
+        for guard in &handler.guards {
+            let guard = match guard {
+                Guard::Valid(local) if required.contains(local) => continue,
+                Guard::Valid(local) => self.valid(&[*local]),
+                Guard::Modified(inputs) => self.modified(inputs),
+                Guard::Holds(value) => self.value(value, 3),
+                Guard::Woken(_) => {
+                    self.decline(handler.body.source.at, "a timer wake");
+                    continue;
+                }
+            };
+            guards.push(guard);
+        }
+        if guards.is_empty() {
+            let body = self.block(&handler.body.code, 4);
+            let _ = writeln!(text, "            {{\n{body}            }}");
+        } else {
+            let guard = guards.join(" && ");
+            let body = self.block(&handler.body.code, 4);
+            let _ = writeln!(text, "            if {guard} {{\n{body}            }}");
+        }
+    }
+
+    fn view(&self, local: LocalId) -> &str {
+        if self.node.locals[local].role == Role::Out {
+            "temp0"
+        } else {
+            &self.locals[local]
+        }
+    }
+
+    fn valid(&self, locals: &[LocalId]) -> String {
+        self.tests(locals, "valid", " && ", "true")
+    }
+
+    fn modified(&self, locals: &[LocalId]) -> String {
+        let test = self.tests(locals, "modified", " || ", "false");
+        // A modification selector is a disjunction within a conjunction.
+        if locals.len() > 1 {
+            format!("({test})")
+        } else {
+            test
+        }
+    }
+
+    fn tests(&self, locals: &[LocalId], method: &str, join: &str, empty: &str) -> String {
+        if locals.is_empty() {
+            return empty.into();
+        }
+        locals
+            .iter()
+            .map(|&local| format!("{}.{method}()", self.view(local)))
+            .collect::<Vec<_>>()
+            .join(join)
+    }
+
+    /// ERR-17.3. Attach the read's place to an execution error.
+    fn take(&self, value: String, code: &str, at: Location) -> String {
+        let place = place(self.lowered, self.node.of.declaration.0, at);
+        format!("({value}).ok_or_else(|| Fault::new({code:?}, {place}))?")
+    }
+}

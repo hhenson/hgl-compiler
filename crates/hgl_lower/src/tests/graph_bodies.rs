@@ -12,6 +12,8 @@ use crate::selection::{Output, Step};
 use crate::services::BodyId;
 use crate::wire::Wired;
 
+mod omitted;
+
 const SOURCE: &str = r"module m
 struct Pair {
     a: f64
@@ -19,6 +21,10 @@ struct Pair {
 }
 fn looped(p: f64, q: bool, const n: i64) -> f64 {
     for i in 0..<3 { if q { return p } }
+    return 0.0
+}
+fn ordinary(p: f64, q: bool, const xs: list<i64, 0>) -> f64 {
+    for i in xs { if q { return p } }
     return 0.0
 }
 fn placed(p: f64) -> f64 {
@@ -59,6 +65,11 @@ fn a_graph_is_lowered_whole_within_the_pass_budget() {
     let lowered = lower(3);
     let looped = graph(&lowered, "looped").expect("a graph");
     let looped = looped.as_ref().expect("three passes");
+    // CTRL-5, FN-16: forwarding sees the very same expanded body.
+    assert!(std::ptr::eq(
+        lowered.instances.expansions.borrow().get(written),
+        looped.body(written)
+    ));
     assert!(looped.body(written).locals.len() > written.locals.len());
     assert_eq!(looped.graph.captures.inputs, [0, 1]);
     assert_eq!(looped.graph.captures.configured, [2]);
@@ -67,10 +78,57 @@ fn a_graph_is_lowered_whole_within_the_pass_budget() {
         [Output::Returned(_)]
     ));
     assert!(looped.graph.body.last().expect("a selection").ends);
+    // CTRL-15, TYPE-10: an ordinary collection is outside position expansion.
+    let ordinary = body(&program, "m", "ordinary");
+    assert_eq!(
+        lowered.instances.expansions.borrow().get(ordinary),
+        ordinary
+    );
     let lowered = lower(2);
     let refused = graph(&lowered, "looped").expect("a graph").as_ref();
     let refused = refused.expect_err("two passes");
     assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
+    assert!(std::ptr::eq(
+        lowered.instances.expansions.borrow().get(written),
+        written
+    ));
+}
+
+/// CTRL-5, GEN-13, UNIT-13: copies find the same expansion, but signed
+/// zeros placed at the same location keep their own literal in the pass.
+#[test]
+fn expanded_instances_keep_float_identity() {
+    let source = r"module m
+fn tagged<const k: f64>(p: f64, q: bool) -> f64 {
+    for i in 0..<1 {
+        let _tag = k
+        if q { return p }
+    }
+    return 0.0
+}
+fn positive(p: f64, q: bool) -> f64 => tagged<0.0>(p, q)
+fn negative(p: f64, q: bool) -> f64 => tagged<-0.0>(p, q)
+fn nan(p: f64, q: bool) -> f64 => tagged<0.0 / 0.0>(p, q)
+";
+    let program = program(&[("m.hgl", source)]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let tagged = declaration(&program.modules[module], "tagged");
+    let instances = lowered.instances.declared(module, tagged);
+    assert_eq!(instances.len(), 3);
+    let expansions = lowered.instances.expansions.borrow();
+    let mut found = Vec::new();
+    for instance in instances {
+        let id = BodyId::Instance(instance.position());
+        let graph = lowered.graphs.body(id).unwrap().as_ref().unwrap();
+        let expanded = graph.expanded.as_deref().unwrap();
+        assert!(std::ptr::eq(
+            expansions.get(&instance.body.clone()),
+            expanded
+        ));
+        assert!(!found.iter().any(|&other| std::ptr::eq(other, expanded)));
+        found.push(expanded);
+    }
 }
 
 /// EXPR-3, GEN-21c: no part of a connection of a `T?` is rebound.
@@ -120,4 +178,31 @@ fn each_graph_has_one_place() {
         }
     }
     assert_eq!(anonymous, 1);
+}
+
+/// ERR-12, END-4, CTRL-5 (#3733): the reader belongs to the consumer
+/// even when expansion gives its operand a fresh local in each pass.
+#[test]
+fn returning_loops_keep_reads_at_the_consumer() {
+    let source = include_str!("graph_bodies/returning_readers.hgl");
+    let program = program(&[("returning_readers.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("returning_readers").unwrap();
+    let watch = declaration(&program.modules[module], "watch");
+    let graphs = crate::print::graphs(&lowered, Some(module));
+    let calls: Vec<_> = graphs
+        .lines()
+        .filter(|line| line.contains("call returning_readers.watch "))
+        .collect();
+    assert!(calls.len() >= 6, "{graphs}");
+    for call in calls {
+        assert!(
+            call.contains("variant ") && call.contains("reads [NullRead(Reader)"),
+            "{call}"
+        );
+    }
+    // The two passes have distinct operands, even at the same source location.
+    assert_eq!(lowered.nodes.declared((module, watch), None).len(), 1 + 6);
 }

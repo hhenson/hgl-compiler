@@ -186,3 +186,63 @@ const fn wrong_failure(flag: bool) -> i64 =>
         assert!(report.contains(declined), "{name}: {report}");
     }
 }
+
+/// CTRL-10, TIME-7 (#3556). A branch that gives a value in a lambda
+/// still cannot write the whole output from inside it.
+#[test]
+fn a_whole_write_inside_a_value_lambda_stays_unwritten() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+fn body(x: i64, flag: bool) -> i64 {
+    inject out
+    when {
+        let y = if flag {
+            out = x
+            x
+        } else { 0 }
+        return y
+    }
+}
+",
+    )]);
+    let [report] = emitted.reported.as_slice() else {
+        panic!("{:?}", emitted.reported)
+    };
+    assert!(
+        report.contains("does not write this assignment to `out` yet"),
+        "{report}"
+    );
+}
+
+/// ERR-5, ERR-12, FN-20. Only the value function giving a result
+/// propagates. Its guard shares the body's catch.
+#[test]
+fn payload_failure_belongs_to_the_enclosing_body() {
+    let text = super::module(
+        "module m
+const fn passing(r: result<i64, error>, x: i64?) -> result<i64, error>
+    expect x > 0 raises \"numeric.out_of_range\"
+{
+    let y: i64 = r
+    return ok(y)
+}
+fn checked(r: result<i64, error>, x: i64?) -> i64 {
+    when {
+        let n: i64 = x
+        let y: i64 = r
+        return n + y
+    }
+}
+",
+    );
+    for operation in [
+        "propagate_non_null<",
+        "propagate(",
+        "require_non_null<",
+        "require_result(",
+        "catch (const ::hglrt::return_error<",
+    ] {
+        assert_eq!(text.matches(operation).count(), 1, "{operation} in {text}");
+    }
+}

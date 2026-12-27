@@ -6,10 +6,13 @@
 # until it is taken off. `hgl_build_tool check-core --write-list` writes
 # the list from a run; read the difference before it is committed.
 
-# Rejection cases the compiler does not yet reject: none.
+# Remove this entry when Core moves the case to the accepted suite (#2415).
 [rejections]
+"GEN-3c, GEN-10b: the second alternative satisfies K == str" = [
+    "conformance.language.rejected::pack_bindings.hgl::stamp_manifest_routes",
+]
 
 # Cases whose written trace is not the one the pinned specification gives, each
 # under the issue that corrects it in core. The case fails by its trace, and one
-# that passes fails the check until it is taken off: none.
+# that passes fails the check until it is taken off.
 [differences]

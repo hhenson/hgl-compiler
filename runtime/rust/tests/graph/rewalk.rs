@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use hgl_engine::{Cx, Dict, Fault, Join, NodeDesc, Out, Piece, Wiring, stored};
+use hgl_engine::{
+    Activity, Cx, Dict, Fault, Join, Keyed, Named, NodeDesc, Out, Parts, Piece, Wiring, stored,
+};
 
 use crate::common::Alone;
 use crate::common::members::Act::{Remove, Set};
@@ -13,7 +15,7 @@ use crate::common::refs::{Item, Sample};
 node! {
     /// Records every value notification, including a repeated publication.
     Heard, 1, {},
-    (d: Dict<i64>) -> (),
+    (d: Dict<i64, i64>) -> (),
     |_own, _out, _cx| {
         say(Dict::whole(d));
     }
@@ -82,7 +84,7 @@ fn repeated_writes_to_one_slot_reach_wants() {
         run.wake(d.node());
         run.cycle(10).unwrap();
         assert_eq!(
-            Dict::<i64>::whole(run.result().unwrap()),
+            Dict::<i64, i64>::whole(run.result().unwrap()),
             format!("{{1: {expected}}}")
         );
     }
@@ -173,7 +175,7 @@ fn a_whole_input_can_deliver_keys_twice() {
     });
     let keys = graph.map(MAP, Join::Inner, (who,), |outer, _| {
         let silent = outer.outer(silent);
-        outer.map(INNER, Join::Inner, (silent,), |inner, _| inner.key())
+        outer.map(INNER, Join::Inner, (silent,), |inner, _| inner.key::<i64>())
     });
     graph.result(keys);
     let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
@@ -182,7 +184,10 @@ fn a_whole_input_can_deliver_keys_twice() {
     for expected in ["{1: {1: 1}}", "{1: {1: 1, 2: 2}}"] {
         run.wake(d.node());
         run.cycle(10).unwrap();
-        assert_eq!(Dict::<Dict<i64>>::whole(run.result().unwrap()), expected);
+        assert_eq!(
+            Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()),
+            expected
+        );
     }
     run.stop().unwrap();
 }
@@ -211,7 +216,7 @@ fn a_saved_entry_expires_without_a_second_designation() {
     for _ in 0..2 {
         run.wake(d.node());
         run.cycle(10).unwrap();
-        assert_eq!(Dict::<i64>::whole(run.result().unwrap()), "{1: 1}");
+        assert_eq!(Dict::<i64, i64>::whole(run.result().unwrap()), "{1: 1}");
     }
     run.stop().unwrap();
 }
@@ -235,6 +240,189 @@ fn a_write_to_another_key_does_not_repeat_a_selection() {
         run.wake(d.node());
         run.cycle(10).unwrap();
         assert_eq!(i64::whole(run.result().unwrap()), "11010");
+    }
+    run.stop().unwrap();
+}
+
+/// TIME-3, TIME-9, END-4. Neither a publication nor a loss on an earlier
+/// walk makes a passive tick or an explicit wake run the body.
+#[test]
+fn only_this_walk_can_wake_a_switched_reader() {
+    use crate::common::activity::Losses;
+    use crate::common::members::value;
+
+    let mut graph = Wiring::new();
+    let on = maybe(&mut graph, vec![(1, Some(0)), (2, None), (3, Some(0))]);
+    let x = value(&mut graph, vec![(1, 1), (2, 2)]);
+    let result = graph.node::<Losses>((), (on, x));
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    for (node, expected) in [
+        (on.node(), 10),
+        (x.node(), 10),
+        (on.node(), 21),
+        (result.node(), 21),
+        (x.node(), 21),
+        (on.node(), 31),
+    ] {
+        run.wake(node);
+        run.cycle(10).unwrap();
+        assert_eq!(run.result::<i64>().unwrap().value(), Some(&expected));
+    }
+    run.stop().unwrap();
+}
+
+/// END-5, TIME-7, MAP-10. A new member takes a new slot. Only the net
+/// loss of the key's value belongs in removed(), even after two renewals.
+#[test]
+fn a_renewed_key_has_one_cycle_delta() {
+    let mut graph = Wiring::new();
+    let d = dict(
+        &mut graph,
+        vec![
+            (1, vec![Set(1, 10)]),
+            (2, vec![Remove(1)]),
+            (3, vec![Set(1, 20)]),
+            (4, vec![Remove(1)]),
+            (5, vec![Set(1, 0)]),
+            (6, vec![Set(1, 30)]),
+        ],
+    );
+    let result = graph.map(MAP, Join::Inner, (d,), |inner, (x,)| {
+        inner.node::<Positive>((), (x,))
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    for (now, whole, change) in [
+        (9, "{1: 10}", "{1: 10}"),
+        (10, "{}", "{} -1"),
+        (10, "{1: 20}", "{1: 20}"),
+        (10, "{}", "{} -1"),
+        (10, "{1: -}", "{} -1"),
+        (10, "{1: 30}", "{1: 30}"),
+    ] {
+        run.wake(d.node());
+        run.cycle(now).unwrap();
+        let view = run.result::<Dict<i64, i64>>().unwrap();
+        assert_eq!(Dict::whole(view), whole);
+        assert_eq!(Dict::change(view), change);
+    }
+    run.stop().unwrap();
+}
+
+/// TIME-3, TIME-11. A passive tick on a later walk leaves the wake to the
+/// alarm. Activating that input in the alarm handler cannot replay the tick.
+#[test]
+fn a_later_alarm_can_activate_a_passive_input() {
+    use crate::common::activity::ByAlarm;
+    use crate::common::members::value;
+
+    let mut graph = Wiring::new();
+    let x = value(&mut graph, vec![(0, 1), (1, 2), (2, 3)]);
+    let result = graph.node::<ByAlarm>((), (x,));
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    run.wake(x.node());
+    run.cycle(9).unwrap();
+    run.cycle(10).unwrap();
+    for (node, expected) in [(x.node(), 102), (result.node(), 102), (x.node(), 3)] {
+        run.wake(node);
+        run.cycle(10).unwrap();
+        assert_eq!(run.result::<i64>().unwrap().value(), Some(&expected));
+    }
+    run.stop().unwrap();
+}
+
+/// CTRL-2, TIME-3. A fresh member samples the held split on entry. On
+/// subsequent walks the split and the outer port have separate reports.
+#[test]
+fn a_member_entering_on_a_later_walk_hears_its_inputs_once() {
+    use crate::common::activity::Losses;
+    use crate::common::members::value;
+
+    let mut graph = Wiring::new();
+    let d = dict(&mut graph, vec![(1, vec![Set(1, 0)]), (2, vec![Set(1, 1)])]);
+    let x = value(&mut graph, vec![(1, 1), (2, 2), (3, 3)]);
+    let result = graph.map(MAP, Join::Inner, (d,), |inner, (on,)| {
+        let x = inner.outer(x);
+        inner.node::<Losses>((), (on, x))
+    });
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    run.wake(x.node());
+    run.cycle(10).unwrap();
+    for (node, expected) in [
+        (d.node(), 11),
+        (x.node(), 11),
+        (d.node(), 21),
+        (x.node(), 31),
+    ] {
+        run.wake(node);
+        run.cycle(10).unwrap();
+        let view = run.result::<Dict<i64, i64>>().unwrap();
+        assert_eq!(view.get(1).unwrap().value(), Some(&expected));
+    }
+    run.stop().unwrap();
+}
+
+node! {
+    /// Count active wakes of a list, a dictionary and two ref parameters.
+    InputsHeard, 4, { activity: Activity = Activity::new(), count: i64 = 0 },
+    (_parts: Parts<i64, 2>, _dict: Keyed<i64>, _direct: Named<i64>, _name: Named<i64>, _passive: i64) -> i64,
+    |own, out, _cx| {
+        assert!(own.activity.input_woke());
+        own.count += 1;
+        out.write(own.count);
+    }
+    const PASSIVE: u64 = 1 << 4;
+    const SWITCHED: u64 = Self::PASSIVE;
+    fn activity(&mut self) -> Option<&mut Activity> {
+        Some(&mut self.activity)
+    }
+}
+
+/// TIME-3, TIME-10. Direct names tick once. A forwarded name hears a new
+/// designation when an entry appears, and ignores value-only changes.
+#[test]
+fn a_later_walk_checks_each_kind_of_input() {
+    use crate::common::members::value;
+
+    let mut graph = Wiring::new();
+    let a = value(&mut graph, vec![(1, 1)]);
+    let b = value(&mut graph, vec![(1, 2)]);
+    let rows = dict(&mut graph, vec![(1, vec![Set(1, 7)]), (2, vec![Set(2, 0)])]);
+    let d = graph.map(MAP, Join::Inner, (rows,), |inner, (x,)| {
+        inner.node::<Positive>((), (x,))
+    });
+    let source = dict(
+        &mut graph,
+        vec![(1, vec![Set(1, 10)]), (2, vec![Set(1, 20)])],
+    );
+    let key = value(&mut graph, vec![(1, 1)]);
+    let selected = graph.select(source, key);
+    let passive = value(&mut graph, (1..=7).map(|i| (i, i)).collect());
+    let result = graph.node::<InputsHeard>((), ([a, b], d, a, selected, passive));
+    graph.result(result);
+    let mut run = Alone::start(&Arc::new(graph.plan()), 10).unwrap();
+    run.cycle(10).unwrap();
+    assert_eq!(run.result::<i64>().unwrap().value(), Some(&1));
+    for (node, expected) in [
+        (a.node(), 2),
+        (b.node(), 3),
+        (rows.node(), 4),
+        // MAP-10. The second member has no value. Only keys changed.
+        (rows.node(), 4),
+        // The selection already designated nothing at start.
+        (key.node(), 4),
+        (source.node(), 5),
+        (source.node(), 5),
+    ] {
+        run.wake(node);
+        run.cycle(10).unwrap();
+        assert_eq!(run.result::<i64>().unwrap().value(), Some(&expected));
+        run.wake(passive.node());
+        run.cycle(10).unwrap();
+        assert_eq!(run.result::<i64>().unwrap().value(), Some(&expected));
     }
     run.stop().unwrap();
 }

@@ -23,9 +23,17 @@ function compares two values of any struct field by field.
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
+- A callback, `neg_`, selected when a generic graph supplies the input
+  type ([GEN-7][generics], [FN-17][functions]).
+- The helper `latest<C>` reads the last element of a list with
+  `getitem_(batch, -1)`, even though the module declares a generic candidate
+  that returns zero ([GEN-7][generics], [GEN-19][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
+- A lifted call to `calibrated(reading)` inherits the operator's factors
+  `[1]`. For an `f64` reading the candidate takes a `list<f64>`, so the
+  default multiplies each reading by `1.0` ([GEN-6g][generics], [FN-6][functions]).
 - A generic struct, `Summary<T>` ([TYPE-3][types], [GEN-1][generics],
   [GEN-2][generics]).
 - A generic node, `summary<T>`, taking and returning an `atomic<...>`
@@ -44,7 +52,8 @@ function compares two values of any struct field by field.
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
   it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), read
-  through a call that hands its pack on, `audit_names<...Ts>`, and published
+  through a call that hands its pack on, `audit_names<...Ts>`, sliced to its
+  trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
@@ -293,7 +302,19 @@ test mean_of_fixed_size_lists {
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
+    let single: list<f64, 1> = [1.0]
+    assert sample_width(single, trio) == 3 && sample_width(pair, single) == 2
 }
+```
+
+`sample_width` takes the size of the first batch with at least two
+readings. The sibling condition on `N` filters the sizes offered by
+`any` ([GEN-3c][generics], [GEN-10b][generics]).
+
+```hgl
+/** The width of the first batch that has more than one reading. */
+const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
+    requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
 ```
 
 `batch_total` sums the readings in order ([CTRL-12][control]). The
@@ -345,6 +366,10 @@ export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
     audit_names<...Ts>(row.cells)
 ```
 
+The last cell holds the amount in minor units. Writing the tuple,
+index and result types on `getitem_` checks that the cell at position
+two is an `i64` ([GEN-8][generics], [GEN-19][generics]).
+
 ```hgl
 test an_audit_row_is_held_in_a_struct {
     let before = Money(currency: "GBP", minor: 150)
@@ -353,9 +378,18 @@ test an_audit_row_is_held_in_a_struct {
         cells: (changed_fields(before, after), after.currency, after.minor),
     )
     assert audit_names(row.cells) == "minor;"
-    assert row.cells[2] == 250
+    assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
+    assert audit_cells(row.cells) == ("GBP", 250)
 }
+```
+
+`audit_cells` leaves the changed names out: a slice of a tuple is the
+tuple of the positions it takes, here one of the pack's types
+([EXPR-35][expressions]).
+
+```hgl
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
 ```
 
 `audit_row` makes the row of a change to an amount. Called with
@@ -406,6 +440,15 @@ const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
 ```
 
+The `reading` helper uses one module constant for the conversion policy
+in both the requirement and the call ([GEN-16][generics]).
+
+```hgl
+const STRICT: InvalidPolicy = .fail
+const fn reading<T>(value: T) -> f64 requires convert{invalid: STRICT}(T) -> f64 =>
+    convert<f64>{invalid: STRICT}(value)
+```
+
 An amount can carry its currency in its type, as a `const` argument that
 is a `str` ([GEN-13][generics]). `Amount<"GBP">` and `Amount<"EUR">` are
 two types, so a function that takes one currency cannot be given the other,
@@ -451,11 +494,15 @@ ordinary value here: a node that publishes one is not written yet.
 A `Quote` declares its own `==`: two quotes match on their price,
 whichever venue sent them. A tuple, a list, a dictionary or a nullable
 that holds quotes compares each one by that candidate, not field by
-field ([OPS-2][core-scalar], [TYPE-14][types]):
+field ([OPS-2][core-scalar], [TYPE-14][types]).
+The equality in `no_quote` fixes its result to `Quote?`, so the body
+can return `null` ([GEN-7d][generics]).
 
 ```hgl
 /** Two quotes match on their price, whichever venue sent them. */
 impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+
+const fn no_quote<Q>() -> Q requires Q == Quote? => null
 
 test quotes_compare_by_their_own_equality_inside_values {
     let price = Money(currency: "GBP", minor: 150)
@@ -467,6 +514,7 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert ["best": first] != ["best": dearer]
     let held: Quote? = first
     assert held == second
+    assert no_quote() == null
 }
 ```
 
@@ -593,13 +641,34 @@ test a_forward_trade_alone_has_months {
 }
 ```
 
+To reverse a fill, `reverse_fills` passes `neg_` to `transform`. For an
+integer batch number, the `active_batch` node makes `lots` a connection
+of integers. The graph instance can then choose integer negation.
+
+```hgl
+operator active_batch<T>(batch: T) -> bool
+impl const fn active_batch<T>(batch: T) -> bool => true
+impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
+
+const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
+
+fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
+    let lots = if active_batch(batch) { fills }
+    return transform(neg_, lots)
+}
+
+test reverse_active_fills {
+    assert eval reverse_fills(batch: 1, fills: 5) == [-5]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:205 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:238 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -615,16 +684,19 @@ passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_q
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
+passed   executable  examples.generic_stats::reverse_active_fills
 rejection cases: 1 passed, 0 failed
-executable cases: 15 passed, 0 failed, 0 not run
+executable cases: 16 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
 case as `hgl test` does ([TST-13][tests]): the error its annotation
 expects is counted and the program is accepted. Run this from the example
 directory. Its [hgl.toml](hgl.toml) sets `source = ["."]`, so `hgl check`
-finds the source without a directory argument. This project uses only
-core and needs no lock file.
+finds the source without a directory argument. Both `source` and `tests`
+name directories inside the project, including when reached through a link.
+To check the file directly, run `hgl check generic_stats.hgl`. This project
+uses only core and needs no lock file.
 
 ```console
 $ hgl check
@@ -651,6 +723,7 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md

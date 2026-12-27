@@ -642,48 +642,53 @@ pub fn changes_in(program: &Program, locals: &[Local], value: &Expr, place: usiz
 
 /// True where this one node changes the place `place`.
 fn node_changes(program: &Program, locals: &[Local], node: Node<'_>, place: usize) -> bool {
-    let mut changed = false;
     match node {
-        Node::Statement(Stmt::Assign { local, .. }) => changed |= *local == place,
+        Node::Statement(Stmt::Assign { local, .. }) => *local == place,
         Node::Statement(Stmt::AssignPlace { place: written, .. }) => {
-            changed |= place_of(locals, written) == Some(place);
+            place_of(locals, written) == Some(place)
         }
-        Node::Expression(Expr {
-            kind: ExprKind::Call {
-                callee, arguments, ..
-            },
-            ..
-        }) => {
-            // The signature of what is called, where it is known. A call
-            // of what is not known may take any argument as a place.
-            let signature = callee.declaration().and_then(|(module, declaration)| {
-                match program.modules[module].details.get(declaration) {
-                    Some(Detail::Callable(signature)) => Some(signature),
-                    _ => None,
-                }
-            });
-            for argument in arguments {
-                let var = match (signature, argument.parameter) {
-                    (Some(signature), Some(parameter)) => signature
-                        .parameters
-                        .get(parameter)
-                        .is_none_or(|parameter| parameter.var),
-                    _ => true,
-                };
-                if var && place_of(locals, &argument.value) == Some(place) {
-                    changed = true;
-                }
-            }
-        }
-        _ => {}
+        Node::Expression(expr) => call_assigns(program, locals, expr, |id| id == place),
+        _ => false,
     }
-    changed
+}
+
+/// FN-15. Test the places a call may write. An unknown signature may
+/// take any argument as a place.
+pub(crate) fn call_assigns(
+    program: &Program,
+    locals: &[Local],
+    expr: &Expr,
+    test: impl Fn(usize) -> bool,
+) -> bool {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &expr.kind
+    else {
+        return false;
+    };
+    let signature = callee.declaration().and_then(|(module, declaration)| {
+        match program.modules[module].details.get(declaration) {
+            Some(Detail::Callable(signature)) => Some(signature),
+            _ => None,
+        }
+    });
+    arguments.iter().any(|argument| {
+        let parameter = signature
+            .zip(argument.parameter)
+            .and_then(|(signature, index)| signature.parameters.get(index));
+        parameter.is_none_or(|parameter| parameter.var)
+            && place_of(locals, &argument.value).is_some_and(&test)
+    })
 }
 
 /// The expressions directly inside `value`, a block's statements left
 /// out: each is read as a scope of its own.
 fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
     match &value.kind {
+        ExprKind::Capture { call, restart, .. } => {
+            into.extend(restart.as_deref());
+            into.push(call);
+        }
         ExprKind::If {
             condition,
             then,
@@ -711,7 +716,6 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::NullRead { value: inner, .. }
         | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner)
-        | ExprKind::Capture(inner)
         | ExprKind::Captured { capture: inner, .. }
         | ExprKind::ChildEndpoint { child: inner, .. }
         | ExprKind::ChildEndpointOf(inner)

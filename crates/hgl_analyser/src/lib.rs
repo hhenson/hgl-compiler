@@ -108,6 +108,8 @@ mod laws;
 mod lookup;
 pub mod monomorphise;
 pub mod obligations;
+pub mod octets;
+pub mod open_calls;
 mod ordinary;
 pub mod pack_slots;
 mod pack_types;
@@ -139,7 +141,8 @@ mod typed_dump;
 pub use body::input::*;
 pub use body::written;
 pub use pipeline::{
-    RejectionChecks, analyse, analyse_for_rejections, analyse_production, analyse_with_selections,
+    RejectionChecks, analyse, analyse_every_call, analyse_for_rejections, analyse_open_calls,
+    analyse_production, analyse_with_selections,
 };
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
@@ -372,6 +375,8 @@ pub mod codes {
     /// A trace stored in a field, or given as a temporal argument
     /// outside an eval (TST-3).
     pub const TRACE_ESCAPE: &str = "trace.escape";
+    /// An inferred `var` declared with a trace (TST-3).
+    pub const TRACE_VARIABLE: &str = "trace.variable";
     /// A statement a source's shape has no place for (SOURCE-1).
     pub const SOURCE_STATEMENT: &str = "source.statement";
     /// `when` in a source (SOURCE-1).
@@ -682,6 +687,8 @@ pub mod codes {
     /// A tuple's index is no constant, or is outside the tuple
     /// (EXPR-7).
     pub const TUPLE_INDEX: &str = "tuple.index";
+    /// A slice whose step is a compile-time constant 0 (EXPR-35, condition 4).
+    pub const SLICE_STEP: &str = "slice.step";
     /// A constant index is outside a fixed list or its atomic payload
     /// (EXPR-7, GEN-33).
     pub const LIST_INDEX: &str = "list.index";
@@ -831,8 +838,9 @@ pub mod codes {
         /// more than zero (SVC-20, SVC-44).
         pub const BIND_BOUND: &str = "bind.bound";
 
-        /// A slice, `x[a:b:c]`, which this compiler parses and does not
-        /// type yet (EXPR-35, #2936).
+        /// A slice, `x[a:b:c]`, which this compiler does not read yet
+        /// (EXPR-35, #2936): one of a connection (GEN-21h), and one that
+        /// calls core's `slice` where the core a program holds declares none.
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
         /// Every local code of this stage.
@@ -916,7 +924,7 @@ fn warning(
 /// `include_str!` puts a file's text in the compiler when the compiler
 /// is built, so the module is the one at the `spec/hgl_core` pin. A
 /// test fails when the pin adds a file this list does not have.
-pub const CORE_FILES: [(&str, &str); 22] = [
+pub const CORE_FILES: [(&str, &str); 24] = [
     (
         "<core>/core/calendar.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/calendar.hgl"),
@@ -967,6 +975,11 @@ pub const CORE_FILES: [(&str, &str); 22] = [
         "<core>/core/services.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/services.hgl"),
     ),
+    // IDX-10: slice and ClosedEnds.
+    (
+        "<core>/core/slices.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/slices.hgl"),
+    ),
     (
         "<core>/native/capabilities.hgl",
         include_str!("../../../spec/hgl_core/hgl/native/capabilities.hgl"),
@@ -1008,6 +1021,10 @@ pub const CORE_FILES: [(&str, &str); 22] = [
     (
         "<core>/native/services.hgl",
         include_str!("../../../spec/hgl_core/hgl/native/services.hgl"),
+    ),
+    (
+        "<core>/native/slices.hgl",
+        include_str!("../../../spec/hgl_core/hgl/native/slices.hgl"),
     ),
     (
         "<core>/native/tenors.hgl",

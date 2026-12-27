@@ -292,6 +292,23 @@ if only.sequence() && only.view().entries().next().is_none());
                     .collect(),
             )
         };
+        // TIME-3: `valid()` and `modified()` select every temporal input.
+        // Report the call once in `start` if it selects any (TIME-5). A
+        // pack that admits no entry gives no input to select (GEN-10c).
+        if self.modes.hook() == Some(Hook::Start)
+            && arguments.is_empty()
+            && matches!(
+                operation,
+                EndpointOperation::Valid | EndpointOperation::Modified
+            )
+            && let Some(input) = self
+                .temporal_inputs()
+                .into_iter()
+                .find(|&input| self.pack_cardinality(input).1 != Some(0))
+        {
+            let name = self.flow.locals()[input].name.clone();
+            self.input_lifecycle(list.at(), &name);
+        }
         // TIME-5: `start` "gives none to an endpoint operation".
         if self.modes.hook() == Some(Hook::Start)
             && let Some(inputs) = &inputs
@@ -333,7 +350,7 @@ if only.sequence() && only.view().entries().next().is_none());
         {
             for (input, given) in inputs.iter().zip(&arguments) {
                 let ty = &self.flow.locals()[*input].ty;
-                if !all_valid_shape(ty) {
+                if !ty.all_valid_shape() {
                     self.results
                         .diagnostics
                         .emit(invalid_all_valid_shape(ty, given.at()));
@@ -500,7 +517,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     .diagnostics
                     .emit(activity_in_stop(operation, at, &written));
             }
-            if operation == EndpointOperation::AllValid && !all_valid_shape(&input.ty) {
+            if operation == EndpointOperation::AllValid && !input.ty.all_valid_shape() {
                 self.results
                     .diagnostics
                     .emit(invalid_all_valid_shape(&input.ty, input.at));
@@ -724,6 +741,10 @@ if only.sequence() && only.view().entries().next().is_none());
                 if output_only && local.is_some_and(|local| self.is_temporal_input(local)) {
                     return None;
                 }
+                // A pack, or a slice of one (FN-19d), has no value to read.
+                if self.pack_named(node.view()).is_some() {
+                    return None;
+                }
                 // Read for what it reports itself. The argument is
                 // rejected already, so what it reads of an input is not
                 // judged as well (ERR-9).
@@ -888,22 +909,24 @@ pub(crate) fn node_endpoint_reads(
     pending
 }
 
-/// TIME-9: `all_valid` takes a window or a type with children. An unknown
-/// or parameterised type can be checked where the instance supplies it.
-fn all_valid_shape(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::List { .. }
-            | Type::Tuple(_)
-            | Type::Dict { .. }
-            | Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            }
-            | Type::RollingWindow { .. }
-            | Type::Parameter { .. }
-            | Type::Unknown
-    )
+impl Type {
+    /// TIME-9: `all_valid` takes a window or a type with children. An unknown
+    /// or parameterised type can be checked where the instance supplies it.
+    pub fn all_valid_shape(&self) -> bool {
+        matches!(
+            self,
+            Type::List { .. }
+                | Type::Tuple(_)
+                | Type::Dict { .. }
+                | Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+                | Type::RollingWindow { .. }
+                | Type::Parameter { .. }
+                | Type::Unknown
+        )
+    }
 }
 
 fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {

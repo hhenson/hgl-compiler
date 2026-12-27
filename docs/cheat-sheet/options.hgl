@@ -27,6 +27,8 @@ fn merged(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{j
 fn left(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .left}(sum, bids, asks)
 fn chosen(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> => map{keys: names}(sum, bids, asks)
 fn labels(bids: dict<str, i64>) -> dict<str, str> => map{key: "name"}(label, bids)
+const fn placed(at: i64, item: i64) -> i64 => at * 10 + item
+fn places(items: list<i64, 2>) -> list<i64, 2> => map{key: "at"}(placed, items)
 
 test maps {
     assert eval inner(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["b": 7]]
@@ -35,6 +37,7 @@ test maps {
     assert eval left(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["a": 1, "b": 7]]
     assert eval chosen(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]], names: [["c"]]) == [["c": 9]]
     assert eval labels(bids: [["a": 1]]) == [["a": "a=1"]]
+    assert eval places(items: [[5, 7]]) == [[5, 17]]
 }
 
 const fn plus(total: i64, item: i64) -> i64 => total + item
@@ -112,6 +115,7 @@ fn partial(a: i64, b: i64) -> str => format{require_valid: false}("{} {}", a, b)
 fn dashed(a: i64, b: i64) -> str => format{require_valid: false, not_valid: "-"}("{} {}", a, b)
 fn marked(a: i64, b: i64) -> str => format{ticked: "!"}("{*} {*}", a, b)
 fn sampled(a: i64) -> str => format{sample: 2}("{}", a)
+fn opened() -> str => format{sample: 1}("open {engine_time:%H:%M}")
 fn on_beat(a: i64, beat: bool) -> str => format{trigger: beat}("{}", a)
 
 fn watched(a: i64, beat: bool) -> i64 {
@@ -124,6 +128,7 @@ test formats {
     assert eval dashed(a: [1, _], b: [_, 2]) == ["1 -", "1 2"]
     assert eval marked(a: [1, 3], b: [2, _]) == ["!1 !2", "!3 2"]
     assert eval sampled(a: [1, 2, 3, 4]) == [_, "2", _, "4"]
+    assert eval{start: @2026-01-05T09:30:00Z} opened() == ["open 09:30"]
     assert eval on_beat(a: [1, 2], beat: [_, true]) == [_, "2"]
     assert eval watched(a: [1], beat: [true]) == [1]
 }
@@ -137,7 +142,12 @@ test your_own {
 
 const fn near<T>(a: T, b: T) -> bool requires eq_{abs: f64}(T, T) -> bool => a =={abs: 0.5} b
 
+const STRICT: InvalidPolicy = .fail
+const fn count<T>(value: T) -> i64 requires convert{invalid: STRICT}(T) -> i64 =>
+    convert<i64>{invalid: STRICT}(value)
+
 test required_options {
+    assert count("12") == 12
     assert near(1.0, 1.25)
     assert !near(1.0, 2.0)
 }

@@ -20,8 +20,8 @@
 # `hgraph/lib/`, and their shared objects are `libarrow*`, `libparquet*` and
 # `libhgraph_stdlib*`. The public headers take hgraph's front end for
 # generated code (`hgraph/types/generated.h`) and not its full wiring front
-# end, `graph_wiring.h`, which `subgraph_wiring.h` brings in: a unit pays
-# for what it includes, and generated code uses neither.
+# end, `graph_wiring.h`, which `subgraph_wiring.h` brings in. Only units
+# wiring a capture need that extra header for the fixed child (ERR-8).
 file(STRINGS "${PREPROCESSED}" markers REGEX "^# [0-9]+ \"")
 foreach(marker IN LISTS markers)
     if(marker MATCHES "\"[^\"]*(hgraph/lib/|/arrow/|/absl/|hgraph/types/graph_wiring\\.h|hgraph/types/subgraph_wiring\\.h)[^\"]*\"")

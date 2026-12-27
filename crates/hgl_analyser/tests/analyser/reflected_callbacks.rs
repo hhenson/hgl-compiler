@@ -723,3 +723,24 @@ test missing { assert relay_callback(target, 1) == 3 }
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "type/argument.missing");
 }
+
+/// FN-17, GEN-3a, GEN-10b: the category test offers no binding.
+/// The other field view supplies the callback's otherwise open result.
+#[test]
+fn a_struct_category_keeps_callback_result_evidence() {
+    let checked = module(
+        "struct Tag { id: i64 }
+         struct Row {
+             names: list<str>
+             tag: Tag
+         }
+         const fn empty<T>() -> list<T> => []
+         const fn take<K, ...Ps, ...As>(cb: const fn(...{Ps}) -> list<K>, args: ...{As for cb}) -> i64
+            requires any T in field_types(Row) { T == list<K> }
+                  && any U in field_types(Row) { U in struct } => 1
+         const fn chosen() -> i64 => take(empty)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let (_, actual) = callback(&checked, "chosen");
+    assert_eq!(actual.result.as_ref().unwrap().to_string(), "list<str>");
+}

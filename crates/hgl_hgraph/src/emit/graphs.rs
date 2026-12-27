@@ -25,11 +25,12 @@ mod children;
 
 pub(super) use children::Slot;
 
-use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, LocalId, ValueCategory};
-use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
+use hgl_analyser::hir::{AnonymousFunction, Body, Expr, LocalId, ValueCategory};
+use hgl_analyser::{DeclarationKind, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
+use hgl_lower::code::Target;
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
@@ -90,6 +91,25 @@ pub(super) struct HeldInputs<'a> {
 }
 
 impl Emitter<'_> {
+    /// FN-1, TYPE-24 (3, 5): evaluate a parameter-free constant argument
+    /// in one block, before any conversion to the parameter's type.
+    pub(super) fn constant_operand(&mut self, operand: &Operand, text: String) -> Option<String> {
+        if let Some((ty, at)) = operand.constant_configuration(self.program) {
+            let ty = self.written_type(ty, at)?;
+            return Some(super::values::in_one_block(&ty, &text));
+        }
+        Some(text)
+    }
+
+    /// FN-6: a lifted call also takes ordinary arguments as configuration.
+    /// Only a parameter marked `const` calls for FN-1 constant evaluation.
+    pub(super) fn input_value(&mut self, input: &wire::Input, text: String) -> Option<String> {
+        match &input.from {
+            Ok(operand) if input.constant.is_some() => self.constant_operand(operand, text),
+            _ => Some(text),
+        }
+    }
+
     /// Writes the graph `index`, or its instance `instance`, of
     /// `signature` and `body`, which `shown` describes.
     pub(super) fn graph(
@@ -573,23 +593,13 @@ impl Emitter<'_> {
     /// The wiring function supplied for a native temporal candidate of core.
     /// SET-1 wires the provider's dictionary membership projection this way.
     pub(super) fn native_wiring_name(&self, module: usize, index: usize) -> Option<String> {
-        let owner = &self.program.modules[module];
-        let declaration = &owner.declarations[index];
-        if Some(module) != self.program.core()
-            || !matches!(
-                declaration.kind,
-                DeclarationKind::NativeCandidate(Phase::Temporal, _)
-            )
-        {
+        if !matches!(
+            self.program.modules[module].declarations[index].kind,
+            DeclarationKind::NativeCandidate(Phase::Temporal, _)
+        ) {
             return None;
         }
-        let Detail::Callable(signature) = owner.details.get(index)? else {
-            return None;
-        };
-        let name = format!(
-            "wire_{}",
-            names::native_candidate(&declaration.name, signature)
-        );
+        let (name, _) = names::provider(self.program, self.operations, module, index)?;
         (self.provides)(&name).then(|| names::native(&name))
     }
 
@@ -985,6 +995,7 @@ impl<'a> Printer<'a> {
         let held = HeldInputs {
             given,
             references,
+            sink: call.gives.is_none() && matches!(steps.last(), Some(Step::KeyedMap(_))),
             ..HeldInputs::default()
         };
         let mut body = String::new();
@@ -1108,8 +1119,9 @@ impl<'a> Printer<'a> {
                 } else {
                     ResultForm::Whole
                 };
-                let called = match &call.callee {
-                    Callee::Anonymous(function) => {
+                let target = Target::of(emitter.operations, &call.callee);
+                let called = match &target {
+                    Ok(Target::Anonymous(function)) => {
                         let graph = call.graph.as_deref();
                         Called::Unwritten(function, graph.expect("the call holds its graph"))
                     }
@@ -1240,7 +1252,7 @@ impl<'a> Printer<'a> {
             let argument = routes.arguments.get(input.parameter);
             let Ports { value, reference } =
                 self.supply_with_demand(emitter, scope, &input.from, argument);
-            let mut text = if let Some(info) = routes.unchanged
+            let text = if let Some(info) = routes.unchanged
                 && info.param == input.parameter
             {
                 forwarded_ref = reference.map(|port| {
@@ -1291,6 +1303,7 @@ impl<'a> Printer<'a> {
             } else {
                 value
             };
+            let mut text = emitter.input_value(input, text)?;
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {
                     return Some(Ports::single(

@@ -18,6 +18,24 @@ pub enum Bind {
 /// Facts about local reads needed to bind a let. Reader variants can
 /// introduce checked reads of otherwise ordinary inputs (ERR-15).
 pub trait Reads {
+    /// CTRL-10. Hooks lower the statements in each value arm. Other
+    /// bodies keep theirs typed until their own statement slice.
+    fn value_block(
+        &self,
+        statements: &[hgl_analyser::hir::Stmt],
+        locals: &[hgl_analyser::hir::Local],
+    ) -> super::Block {
+        super::Block {
+            statements: statements
+                .iter()
+                .map(|stmt| super::Statement {
+                    at: crate::statement::statement_at(stmt, locals),
+                    kind: super::StatementKind::Typed(Box::new(stmt.clone())),
+                })
+                .collect(),
+        }
+    }
+
     /// TIME-1. An input read gives a new value.
     fn input(&self, local: LocalId) -> bool;
 
@@ -39,6 +57,17 @@ pub trait Reads {
     /// EXPR-7. An ordered read yields its own value.
     fn held_read(&self, base: &Expr, index: &Expr) -> bool {
         changes(base) || changes(index) || (self.may_fail_here(base) && self.may_fail_here(index))
+    }
+
+    /// EXPR-2. Whether an index of the place `place`, at any depth, may fail.
+    fn indexed_may_fail(&self, place: &Expr) -> bool {
+        match &place.kind {
+            ExprKind::Index { base, index } => {
+                self.may_fail_here(index) || self.indexed_may_fail(base)
+            }
+            ExprKind::Field { base, .. } => self.indexed_may_fail(base),
+            _ => false,
+        }
     }
 
     /// Whether this names an existing value or a part of one (FN-13).

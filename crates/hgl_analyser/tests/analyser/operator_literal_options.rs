@@ -372,8 +372,12 @@ impl const fn plain{initial: list<i64>}(item: i64?) -> i64 => initial[0]
 operator widened<T, const on: bool = true>{initial: list<T> = seed<T>()}(item: T) -> f64
     requires seed() -> list<T>
 impl const fn widened<const on: bool = true>{initial: list<f64>}(item: f64?) -> f64 requires on => initial[0]
+const fn wrap<U>(unused: U) -> f64 => widened(1)
+const fn override_seed<U>(unused: U) -> f64 => widened{initial: [3.5]}(1)
 test observed { assert plain(1) == 5
-    assert widened(1) == 2.5 }
+    assert widened(1) == 2.5
+    assert wrap(true) == 2.5
+    assert override_seed(true) == 3.5 }
 "#,
     )]);
     assert!(!checked.rejected, "{}", checked.report);
@@ -1030,7 +1034,7 @@ fn aggregate_integer_literals_beside_a_callback_take_the_candidates_type() {
         assert_eq!(checked.summary(), expected, "{text}: {}", checked.report);
     };
     for callback in ["add_", "plus", "fn(a, b) => a + b"] {
-        for call in [
+        let calls = [
             format!("zip_fold({callback}, [1.5, 2.0], [1]) == 2.5"),
             format!("zip_fold({callback}, [1.5, 2.0], [-1]) == 0.5"),
             format!("zip_fold({callback}, [1, 2], [1]) == 2"),
@@ -1045,9 +1049,14 @@ fn aggregate_integer_literals_beside_a_callback_take_the_candidates_type() {
             format!("set_fold({callback}, [1, 2], {{1, 2}}) == 3"),
             format!("keyed_fold({callback}, [1.5, 2.0], (\"x\", 1)) == 2.5"),
             format!("zip_first({callback}, [1], [1, 2]) == 2"),
-        ] {
-            one(&format!("test t {{ assert {call} }}"), &NONE);
-        }
+        ];
+        // Share the prelude, keeping each assertion in its own named test.
+        let tests: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .map(|(row, call)| format!("test aggregate_{row} {{ assert {call} }}"))
+            .collect();
+        one(&tests.join("\n"), &NONE);
         // `{1, 2}` defers `V` to the candidate too: `items` decides `V = f64`,
         // which then reports `type/key.unstable` on `set<f64>` (TYPE-1) rather
         // than locking `add_` to `i64`.

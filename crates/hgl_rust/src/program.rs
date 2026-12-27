@@ -19,11 +19,11 @@ use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::pieces::{Found, Used, blocked};
-use hgl_lower::runs::bare_refusal;
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refusal, unsupported};
 use crate::names::{Names, ProgramNames};
+use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
 use crate::{Crate, File, Output, PROGRAM, Test, directory};
 
@@ -172,14 +172,25 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
     }
 }
 
-/// The piece of one declaration: the function of a graph. Every other one is
-/// left out, by its kind and name.
+/// The piece of one declaration: the function of a graph or a node.
 fn declared(lowered: &Lowered, names: &ProgramNames, module: usize, declaration: usize) -> Piece {
     let unit = &lowered.program.modules[module];
     let written = &unit.declarations[declaration];
     let named = |kind: &str| Piece::left_out(written.at, format!("the {kind} `{}`", written.name));
     match (written.kind, unit.phases[declaration]) {
-        (DeclarationKind::Function(Role::Temporal), Some(Phase::Node)) => return named("node"),
+        (DeclarationKind::Function(Role::Temporal), Some(Phase::Node)) => {
+            let Some(node) = lowered.nodes.declared((module, declaration), None).first() else {
+                return if lowered
+                    .instances
+                    .instanced(lowered.program, module, declaration)
+                {
+                    named("generic or specialized node")
+                } else {
+                    named("node")
+                };
+            };
+            return nodes::write(lowered, names, node);
+        }
         (DeclarationKind::Function(Role::Temporal), Some(Phase::Graph)) => {}
         (kind, _) => return named(&kind.describe()),
     }
@@ -220,48 +231,26 @@ fn declared(lowered: &Lowered, names: &ProgramNames, module: usize, declaration:
     }
 }
 
-/// One test: the runs of its bare `eval`s, one after another (TST-3).
+/// TST-3: one key per top-level statement, as on hgraph. The runs in a
+/// raises block share its key, including in the record (ERR-1).
 fn written_test(
     lowered: &Lowered,
     names: &ProgramNames,
     (module, index): (usize, usize),
     function: String,
 ) -> TestPiece {
-    let mut test = Piece::default();
-    let mut statements = Vec::new();
-    match lowered.runs.bare(lowered.program, module, index) {
-        Err(at) => {
-            test = Piece::left_out(at, bare_refusal(lowered.program, module, index, at));
-        }
-        Ok(planned) => {
-            for (at, plan) in planned {
-                statements.push(*at);
-                let made = match plan {
-                    // ERR-1, TST-3: two statements on one line need distinct
-                    // keys. The driver maps each number back to its location.
-                    Ok(plan) => {
-                        Writer::new(lowered, names, module).eval(index, plan, statements.len())
-                    }
-                    Err(unwritten) => Piece::left_out(
-                        unwritten.at,
-                        refusal(unwritten.reason, unwritten.parameter.as_deref()),
-                    ),
-                };
-                test.text.push_str(&made.text);
-                test.reach.uses.extend(made.reach.uses);
-                test.reach.broken = test.reach.broken.or(made.reach.broken);
-            }
-        }
-    }
-    test.text = format!(
-        "    pub fn {function}(test: &mut Running<'_>) -> Result<(), Failures> {{\n{}        \
-         Ok(())\n    }}\n",
-        test.text
-    );
+    let Some(plan) = lowered.runs.test(module, index) else {
+        let at = lowered.program.modules[module].tests[index].at;
+        return TestPiece {
+            function,
+            piece: Piece::left_out(at, "a test without a lowered body"),
+            statements: Vec::new(),
+        };
+    };
     TestPiece {
+        piece: Writer::new(lowered, names, module).test(index, plan, &function),
         function,
-        piece: test,
-        statements,
+        statements: plan.statements.clone(),
     }
 }
 
@@ -307,7 +296,7 @@ pub(crate) fn krate(
         .map(|(used, _, _)| names.crates[*used].clone())
         .collect();
     // LEX-1, UNIT-2: a dependency named `Result` hides the prelude type.
-    // Import the type where lifted nodes and tests need it. Calls to the
+    // Import the type where lifted nodes need it. Calls to the
     // other module still start with the absolute path `::Result::`.
     let shadows_result = uses.contains("Result");
     let mut text = format!(
@@ -342,12 +331,7 @@ pub(crate) fn krate(
         let _ = write!(text, "\n{}", piece.text);
     }
     if !tests.is_empty() {
-        text.push_str(
-            "\npub mod tests {\n    use hgl_engine::Failures;\n    use hgl_test_host::Running;\n",
-        );
-        if shadows_result {
-            text.push_str("    use std::result::Result;\n");
-        }
+        text.push_str("\npub mod tests {\n    use hgl_test_host::{Running, TestResult};\n");
         for test in tests {
             let _ = write!(text, "\n{}", test.piece.text);
         }

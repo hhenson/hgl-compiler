@@ -2,7 +2,7 @@
 //! an instance, and their check there. `pack_entries` expands the spreads
 //! into entries; `arguments` and `operators` place them.
 
-use super::pack_entries::{pack_operand, spread_operands};
+use super::pack_entries::{ForwardedInput, pack_operand, spread_operands};
 use crate::body::{
     Term,
     terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
@@ -25,12 +25,12 @@ use super::requirements::IndependentSourceBodies;
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
-    BinaryOperator, Callee, Expr, ExprKind, Form, Local, LocalId, PACK_ENTRY_LOCAL_PREFIX,
-    PackInput, PackKey, Stmt, ValueCategory, needs_pack_inputs,
+    BinaryOperator, Callee, Expr, ExprKind, Form, Local, PACK_ENTRY_LOCAL_PREFIX, PackInput,
+    PackKey, Stmt, ValueCategory, needs_pack_inputs,
 };
 use crate::instance_set::called_or_referenced;
 use crate::program::{Binding, LocalKind};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Parameter, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Scalar, Type};
 use crate::{codes, error};
 
 /// Binding and written-type passes still record source information for
@@ -128,21 +128,27 @@ impl<'a> Typer<'a> {
     ) -> Option<(ExprKind, Type)> {
         let mut spreads = spread_operands(list).peekable();
         spreads.peek()?;
+        let before = self.results.diagnostics.len();
+        // FN-19d: what is wrong with a slice may turn on the instance.
+        for spread in spread_operands(list) {
+            if self.slices_a_pack(spread.view()) {
+                self.check_pack_slice(spread.view());
+            }
+        }
+        if self.results.diagnostics.len() != before {
+            return Some((ExprKind::Unread, Type::Unknown));
+        }
         let computed = self.deferred_computed_spread(list);
         if self.env.inputs.pack_inputs.is_some() && !computed {
             return None;
         }
-        let before = self.results.diagnostics.len();
         for spread in spreads {
             let operand = spread.ungrouped();
             if operand.pack_comprehension() {
                 self.check_pack_comprehension(&operand);
                 continue;
             }
-            let pack = self
-                .source_local(&operand)
-                .is_some_and(|local| self.names_pack(local));
-            if !pack {
+            if self.pack_named(operand.view()).is_none() {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
@@ -221,13 +227,14 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
+        let sliced = self.slices_a_pack(pack.view());
         let source = if pack.is_name() {
             self.source_local(&pack)
                 .filter(|&local| self.names_pack(local))
         } else {
             None
         };
-        if source.is_none() && !pack.pack_comprehension() {
+        if source.is_none() && !sliced && !pack.pack_comprehension() {
             return false;
         }
         let Some(name) = &binder.name else {
@@ -245,6 +252,14 @@ impl<'a> Typer<'a> {
         }
         let binding = match source {
             Some(source) => BoundPack::Alias(self.pack_origin(source)),
+            // FN-19d, condition 3. One that is rejected binds a pack still,
+            // so that its uses are not reported too.
+            None if sliced => match self.check_pack_slice(pack.view()) {
+                true => {
+                    (self.sliced_pack(pack.view())).map_or(BoundPack::Deferred, BoundPack::Slice)
+                }
+                false => BoundPack::Deferred,
+            },
             None => self.computed_pack_binding(&pack, statements),
         };
         let local = self.declare(
@@ -302,22 +317,11 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Whether a name denotes a parameter pack or a computed pack binding.
-    pub(super) fn names_pack(&self, local: LocalId) -> bool {
-        self.flow.bound_packs().contains_key(&local) || self.parameter_pack(local).is_some()
-    }
-
-    /// A pack parameter is the local for that exact lexical declaration.
-    pub(super) fn parameter_pack(&self, local: LocalId) -> Option<&'a Parameter> {
-        let parameter = self.env.signature.parameters.get(local)?;
-        (self.flow.locals()[local].at == parameter.at && parameter.pack.is_some())
-            .then_some(parameter)
-    }
-
     /// The FN-19 `total` example iterates a homogeneous positional parameter
     /// pack. Its concrete entries make the loop sequence in this instance.
     pub(super) fn homogeneous_pack_iterable(&mut self, node: &SourceUse) -> Option<Expr> {
-        let pack = self.pack_origin(self.source_local(&node.ungrouped())?);
+        let slice = self.sliced_pack(node.view());
+        let pack = self.pack_entries_of(node.view())?;
         let parameter = self.parameter_pack(pack)?;
         if parameter.pack != Some(Pack::Positional)
             || super::unification::type_pack(parameter, &self.env.signature.generics).is_some()
@@ -325,6 +329,15 @@ impl<'a> Typer<'a> {
             return None;
         }
         let at = node.at();
+        if self.slices_a_pack(node.view()) && !self.check_pack_slice(node.view()) {
+            return Some(Expr {
+                kind: ExprKind::Unread,
+                ty: Type::Unknown,
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            });
+        }
         let input = self.is_temporal_input(pack);
         let local_category = self.flow.locals()[pack].category;
         // FN-20: and so in a node's condition (FN-12).
@@ -346,10 +359,17 @@ impl<'a> Typer<'a> {
                 widened: false,
             });
         };
-        let entries: Vec<_> = inputs
-            .values
-            .iter()
-            .filter(|input| input.parameter == pack)
+        // FN-19d: the entries taken, in the order of the walk.
+        let taken: Option<Vec<_>> =
+            (slice.as_ref()).map(|slice| slice.entries(inputs.values).collect());
+        let given: Vec<&PackInput> = match &taken {
+            Some(taken) => taken.iter().map(|(_, entry)| *entry).collect(),
+            None => (inputs.values.iter())
+                .filter(|input| input.parameter == pack)
+                .collect(),
+        };
+        let entries: Vec<_> = given
+            .into_iter()
             .map(|entry| Expr {
                 kind: ExprKind::PackEntry {
                     pack,
@@ -361,7 +381,23 @@ impl<'a> Typer<'a> {
                 widened: false,
             })
             .collect();
-        if input && !entries.is_empty() {
+        if input && let Some(taken) = taken {
+            // FN-19d, condition 4: a slice reads the entries it takes alone,
+            // each admitted as an entry that is spread is (TIME-4). What the
+            // first is refused for is told once for the loop.
+            let reported = self.results.diagnostics.len();
+            for ((key, of), value) in taken.iter().zip(&entries) {
+                let read = ForwardedInput {
+                    pack,
+                    key: of.key.clone(),
+                    raw: of.ty.clone(),
+                };
+                self.read_forwarded_entry(&read, key, value, node);
+                if self.results.diagnostics.len() != reported {
+                    break;
+                }
+            }
+        } else if input && !entries.is_empty() {
             self.input_read(pack, at, super::children::read_whole_all_valid(&element));
             self.signal_read(pack, at, Some((&element, node.text())));
         }
@@ -1026,6 +1062,18 @@ impl ForwardingInstance {
         Some(instance)
     }
 
+    /// GEN-7, FN-19: this walk includes concrete pack entries in
+    /// the key even where the requirements walk needs none.
+    fn record_fit(&self, program: &crate::Program, rejected: bool) {
+        let key = program.instance_key(
+            self.declaration,
+            &self.generics,
+            &self.requirements,
+            self.inputs(),
+        );
+        program.record_call_fit(key, rejected);
+    }
+
     fn from_callee(
         program: &crate::Program,
         callee: &Callee,
@@ -1268,6 +1316,8 @@ pub(super) fn check_instances(
                         .push(instance.clone());
                 }
                 if forwarding.contains(&instance.declaration) {
+                    instance
+                        .record_fit(program, super::requirements::rejected_call(program, value));
                     roots.push((instance, value.at));
                 }
             }
@@ -1473,6 +1523,7 @@ pub(super) fn check_instances(
                         outgrown = true;
                         return;
                     }
+                    let rejected = super::requirements::rejected_call(program, value);
                     // The final body can make new calls wherever the
                     // entries affect a type, including in a callback.
                     if !independent
@@ -1512,10 +1563,12 @@ pub(super) fn check_instances(
                             child.constants.clone(),
                             at,
                             via,
+                            rejected,
                             discovered,
                         );
                     }
                     if forwarding.contains(&child.declaration) {
+                        child.record_fit(program, rejected);
                         let caller = *link.get_or_insert_with(|| {
                             let index = parents.len();
                             parents.push(ForwardingParent {
@@ -1586,6 +1639,7 @@ mod tests {
             declaration,
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
             requirements: Vec::new(),
             defer_pack_members: false,
             contextual: Vec::new(),

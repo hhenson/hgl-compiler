@@ -54,6 +54,72 @@ fn definition(name: &str) -> Value {
     schema["$defs"][name].clone()
 }
 
+/// SDOC-8 and TST-1: test comments and their declarations see the
+/// bindings of that test, as well as the enclosing module and test context.
+#[test]
+fn code_spans_link_in_their_named_tests_scope() {
+    let (program, sources) = checked(
+        r#"module m
+
+/** Outside: `base`, `module_value`. */
+export const module_value: i64 = 1
+
+test {
+    /** Context: `module_value`, `base`. */
+    const fn shared() -> i64 => module_value
+}
+
+/** First: `base`, `Loc`, `Loc.value`, `shared`. */
+test first {
+    struct Loc {
+        /** Field: `base`. */
+        value: i64
+    }
+    const fn base() -> i64 => shared()
+    const other_only: i64 = 2
+
+    /** Helper: `base`, `Loc.value`. */
+    const fn helper() -> i64 => base() + other_only
+
+    /** Parameter: `module_value`. */
+    const fn shadow(module_value: i64) -> i64 => module_value
+    assert shadow(helper()) == 3
+}
+
+/** Second: `base`, `other_only`. */
+test second {
+    const fn base() -> i64 => 2
+    assert base() == 2
+}
+"#,
+    );
+    let site = hgl_doc::build_site(&program, &sources, |_| "m.hgl".into(), true);
+    let page = site
+        .iter()
+        .find(|file| file.path == "modules/mod-m.html")
+        .expect("the module's page");
+    let page = String::from_utf8_lossy(&page.contents);
+    for expected in [
+        r##"Outside: <code>base</code>, <a href="#decl-module_value"><code>module_value</code></a>."##,
+        r##"Context: <a href="#decl-module_value"><code>module_value</code></a>, <code>base</code>."##,
+        concat!(
+            r##"First: <a href="#decl-base"><code>base</code></a>, "##,
+            r##"<a href="#decl-Loc"><code>Loc</code></a>, "##,
+            r##"<a href="#decl-value"><code>Loc.value</code></a>, "##,
+            r##"<a href="#decl-shared"><code>shared</code></a>."##,
+        ),
+        r##"Field: <a href="#decl-base"><code>base</code></a>."##,
+        concat!(
+            r##"Helper: <a href="#decl-base"><code>base</code></a>, "##,
+            r##"<a href="#decl-value"><code>Loc.value</code></a>."##,
+        ),
+        "Parameter: <code>module_value</code>.",
+        r##"Second: <a href="#decl-base-2"><code>base</code></a>, <code>other_only</code>."##,
+    ] {
+        assert!(page.contains(expected), "missing {expected}\n{page}");
+    }
+}
+
 /// FN-20, SDOC-4: the model gives each `expect` line as written, in
 /// order, and an empty list for a declaration with none. Version 3 is the
 /// version that has them, and every declaration has exactly the fields

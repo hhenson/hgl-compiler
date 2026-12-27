@@ -226,7 +226,7 @@ fn a_call_that_gives_a_list_a_negative_size_is_rejected() {
 /// `Twice<tuple<T, T>>` in `Twice<T>`, `Pairs<[N, N]>` in `Pairs<N>`
 /// and `Text<S + S>` in `Text<const S: str>`. Each is applied with
 /// known arguments as well, where the instances end at an `N + N` out
-/// of range (GEN-8) or not within the bound (GEN-13); TYPE-10 as above
+/// of range (ERR-9) or not within the bound (GEN-13); TYPE-10 as above
 /// for `Grow<-1>`.
 #[test]
 fn a_struct_that_holds_itself_with_growing_arguments_is_held_in_bounds() {
@@ -254,15 +254,15 @@ fn a_struct_that_holds_itself_with_growing_arguments_is_held_in_bounds() {
     // argument built from a generic parameter, a new type at every
     // step: `Twice<tuple<T, T>>`, `Grow<N + N>`, `Pairs<[N, N]>` and
     // `Text<S + S>`. The instances of `Grow` end at an `N + N` out of
-    // range (GEN-8), and those of `Pairs` and `Text` do not end within
+    // range (ERR-9), and those of `Pairs` and `Text` do not end within
     // the bound (GEN-13).
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:3:5 type/field.recursive TYPE-6",
             "m.hgl:7:5 type/field.recursive TYPE-6",
-            "m.hgl:10:19 type/generic.argument_constant GEN-8",
-            "m.hgl:11:20 type/generic.argument_constant GEN-8",
+            "m.hgl:10:19 type/constant.failure GEN-8",
+            "m.hgl:11:20 type/constant.failure GEN-8",
             "m.hgl:11:20 type/list.size TYPE-10",
             "m.hgl:13:5 type/field.recursive TYPE-6",
             "m.hgl:15:20 type/generic.instance_limit GEN-13",

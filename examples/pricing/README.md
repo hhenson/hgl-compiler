@@ -160,10 +160,16 @@ directly ([TST-3][tests]):
 
 ```hgl
 test a_value_function_is_called_with_values {
-    assert mid_of(Quote(bid: 99.0, ask: 101.0)) == 100.0
+    const expected_mid: f64 = 100.0
+    assert mid_of(Quote(bid: 99.0, ask: 101.0)) == expected_mid
     assert shifted(100.0, bps: 50.0) == 100.5
 }
 ```
+
+In private HTML documentation, the test's comment links to `expected_mid`
+inside that test ([SDOC-8][source-docs]). The comment on `shifted` has a
+runnable fence indented under `Examples:` and a display-only fence at the
+heading's margin after a prose paragraph ([SDOC-3][source-docs], [SDOC-9][source-docs]).
 
 `assert eval` runs a graph over traces written out: one cell a cycle, `_`
 where an input does not tick ([TST-5][tests], [TST-6][tests]). There is no
@@ -296,12 +302,24 @@ size. The conversion lifts onto the feed ([OPS-6][core-scalar], [FN-6][functions
 export fn price_from_ticks(ticks: i64) -> f64 => convert<f64>(ticks) * 0.125
 ```
 
+A scalar node in `gated_ticks.hgl` republishes price ticks while the
+market is open. The open flag is passive. Its value admits a price tick
+without waking the node itself ([TIME-3][temporal], [TIME-4][temporal]).
+
+```hgl
+fn approved_tick(price: i64, open: bool) -> i64 {
+    when modified(price) && valid(price, open) { if open { return price } }
+}
+```
+
 ## Run it
 
-From this directory, run the tests on the hgraph target:
+From this directory, run the tests on the hgraph target. Save the case
+results in a new file for a tool to read. For another run, choose a fresh
+file name or omit `--results-json results.json`.
 
 ```console
-$ hgl test . --target hgraph
+$ hgl test . --target hgraph --results-json results.json
 passed   executable  examples.pricing::a_value_function_is_called_with_values
 passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
@@ -314,8 +332,10 @@ passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_a
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 passed   executable  examples.pricing::a_feed_quotes_whole_ticks
+passed   executable  examples.pricing::shifted#example-1
+passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 12 passed, 0 failed, 0 not run
+executable cases: 14 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -351,6 +371,7 @@ ran examples.pricing.backtest on hgraph: 3 publications
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[source-docs]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-documentation.md
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md

@@ -17,7 +17,7 @@ A transpiler reads these from `&Lowered`.
 | --- | --- | --- |
 | `copies` | Where a value is copied: which `let`s and loops take a copy, what a name refers into, whether what a call gives is its own; which structs are values (`by_value`) | the owner's rule (compiler issue 151), FN-13, FN-15 |
 | `instances` | Which instances a program asks for, including generic value functions and packed calls. A pack's captured types and keys identify its instance, and each capture becomes an individual parameter. Ordinary const inputs identify the instance where a compile-time check reads them. For a deferred candidate or a call that forwards packs, the compiler follows the call with the instance's types and entries in place to discover that demand. The analyser's monomorphisation pass (`hgl_analyser::monomorphise`) finds and makes them under the target's limits before lowering starts; identity is its `InstanceKey`, and each body is the one entry of the analyser's instance table. Lowering reads each by its position and adds a target's name (`Instance::suffix`). The pass also gives what an eval's run and an application's run are wired with (`run_wiring`, `run_result`). | FN-1, FN-8, GEN-2, GEN-10, GEN-13, GEN-16, CEVAL-1, CRUN-8 |
-| `runs` | What an eval's run is, and an application's run statement (`RunPlan`, #1950): its bounds, the entries of `eval{...}` in the order written and the injected `run_config` for the rest; each input it evaluates before its entry is wired, in evaluation order, a trace given to core's `replay` or a `const` argument or default held; whether those parts are held one at a time (EXPR-2); the target's call over them, a held call or a lifted value function; what core's `record` records, and whether the result is compared read whole; its mode. An application's bounds are every field of the `run_config` it injects, and its result is recorded and compared with nothing. A target finds an eval's plan by its module, its test and the place of its `eval` (`Runs::eval`), and an application's by its module (`Runs::application`). For the hgl-rust target `Runs::bare` gives the plans of a test that is bare `eval`s alone, until slice N5 plans every statement of a test. Value code, a trace's cells, an argument's value or an application's store statements, stays the typed tree | CEVAL-1, CEVAL-2, TST-5, TST-8, UNIT-14, RUN-1, RUN-3, RUN-6, CRUN-2, CRUN-8, EXPR-2, EXPR-13 |
+| `runs` | What an eval's run is, and an application's run statement (`RunPlan`, #1950): its bounds, the entries of `eval{...}` in the order written and the injected `run_config` for the rest; each input it evaluates before its entry is wired, in evaluation order, a trace given to core's `replay` or a `const` argument or default held; whether those parts are held one at a time (EXPR-2); the target's call over them, a held call or a lifted value function; what core's `record` records, and whether the result is compared read whole; its mode. An application's bounds are every field of the `run_config` it injects, and its result is recorded and compared with nothing. A target finds an eval's plan by its module, its test and the place of its `eval` (`Runs::eval`), and an application's by its module (`Runs::application`). `Runs::test` gives both targets the statements of a test, including comparisons and the bodies of `assert raises` blocks. Value code, a trace's cells, an argument's value or an application's store statements, stays the typed tree | CEVAL-1, CEVAL-2, TST-5, TST-8, UNIT-14, RUN-1, RUN-3, RUN-6, CRUN-2, CRUN-8, EXPR-2, EXPR-13 |
 | `services` | One numbering of the program's service instances, what each body calls of them (`Sites`: clients, graphs composed, temporal children with all each reaches, channel calls, an adaptor's reads and assignments), and for each run that binds or reaches one a `ServicePlan`: its bindings in evaluation order, one graph for each and for each use of a generic one, what serves each instance, and each channel call with its instance. A call holds an instance's number, which no run changes; a channel call with no `path` gets it from its graph. The module drives the monomorphisation pass, since which adaptors are instantiated depends on what the instances made call. A run that fails admission is reported and has no plan (`codes::local`). `admit` does this alone, for `hgl check`. For a target, `AdaptorBody` is an adaptor as a graph: a parameter for the name of each instance it serves, for its `keys` or `requests` or what is sent on a channel, for the name and the wake of each channel it calls with the status and the error it reads of it, and a local for each output. `services::beside` moves the argument of a channel call out of its temporal child where it is made outside (SVC-25); `Services::called` is the instance of a call in a `wire` run, and `types` and `name` say what it carries and is called | SVC-3 to SVC-6, SVC-11 to SVC-13, SVC-16, SVC-28, SVC-35, SVC-40, RUN-2 |
 | `pieces` | What a piece a target writes reaches (`Reach`), and whether a test or an application reaches a form the target does not write (`blocked`) | |
 | `graphs` | What a child graph of a graph's `if`, `switch` or `for` takes, the value of a `switch` label, the `var`s a branch assigns, which paths return | CTRL-6, CTRL-7, CTRL-11, CTRL-14 |
@@ -25,15 +25,16 @@ A transpiler reads these from `&Lowered`.
 | `body` | Lowers each graph's body whole, for a target to print (#1657): a declaration's, an instance's and an adaptor's in `Lowered::graphs`, and an anonymous function's on its one `Call`. A `GraphBody` holds the `Graph`, whose captures are its parameters, and the typed body where the passes of a loop that returns are written out in it. A graph past the target's budget of passes is a refusal, which the target reports where it writes the graph | FN-3, FN-17, CTRL-5, CTRL-15, SVC-10 |
 | `statement` | Says what each statement of a graph's body is, in turn, with what those before it bind (`statement::run`). It asks `selection`, then `wire`, then `choice`. A statement that wires nothing is one step: `Evaluate` for value code, `Reserve` for a connection given later, `Leave` for a bare `return`, `Refused` for one not expressed. Value code stays the typed tree (`Ordinary`), and an `if` or a block in it whose statements wire is lowered beside it (`Inside`). What a statement holds, a selection's child and a loop's pass among it, is lowered with it. `Statement::ends` says that the statements after it are in it | FN-3, FN-7, FN-9, CTRL-1, CTRL-5, CTRL-14, EXPR-2 |
 | `choice` | Lowers what a graph composes in place: an `if` or a `switch` over an ordinary value to a `Choice` of arms, and a block to a `Block`, each with its statements lowered and, where it gives a connection, what it gives. An arm shares the graph's locals. It finds the locals a `switch`'s cases bind that outlive it | CTRL-1, CTRL-6, CTRL-10, CTRL-11, CTRL-13, CTRL-15, UNIT-12 |
-| `selection` | Lowers runtime `if` and `switch` to `Step::Selection`. Its key is an operand of its statement. Each branch says what happens when its graph is built (`Branch::built`), and that graph carries its captures, statements and outputs, and gives each output from its last statement, one that never ticks where the source writes none. Lowering follows named specializations and anonymous graph bodies for store access and fallible work. | CTRL-2 to CTRL-7, CTRL-13 to CTRL-15, FN-9, ERR-5 |
+| `selection` | Lowers runtime `if` and `switch` to `Step::Selection`. Its key is an operand of its statement. Each branch says what happens when its graph is built (`Branch::built`), and that graph carries its captures, statements and outputs. A regular arm supplies its sources in its last statement, using a silent connection for an unwritten value. A `switch` with no `default` has a failing `Key::Unmatched` branch with no statements or sources (CTRL-6). Lowering follows named specializations and anonymous graph bodies for store access and fallible work. | CTRL-2 to CTRL-7, CTRL-13 to CTRL-15, FN-9, ERR-5 |
 | `wire` | Orders graph calls, calls of services (a `Call` of the interface, whose `path` is set aside and whose `timeout` is an input), lifted calls, reads, captures, constants, silent inputs, views and bindings as flat steps. Each temporary has one use. A capture owns a child graph. `Child` selects a member, a position settled at composition or a child to follow. `Made` assembles a fixed list or replaces a member, innermost first. Lowering places a read at the producer, at the consumer or in a separate step. The `hgl_hgraph` boundary test uses `proc-macro2` to count the remaining HIR paths in the printer (#1656). | FN-3, FN-6, FN-7, FN-11, FN-16, EXPR-2, EXPR-7, EXPR-9, EXPR-15, CTRL-14, TIME-9, TIME-10, TYPE-9, TYPE-12, TYPE-14, UNIT-8, ERR-4, ERR-7, ERR-12, ERR-15 |
-| `simple` | An ordinary value that is a literal, with a minus or without, or a local (`Simple`), and the time of a trace's cell that is a `duration` literal (`micros`), for the hgl-rust target, which reads no typed tree. Slice N3 of the node IR replaces it | EXPR-2, LEX-7, UNIT-7, TST-7 |
+| `simple` | Recognizes ordinary literals, including negated literals, and locals (`Simple`) for `hgl_rust`. It decodes literal trace publications (`literal`) and converts duration offsets or datetime literals to microseconds from the start (`micros`). Ordinary value and trace literal recognition excludes widened expressions. | EXPR-2, LEX-7, UNIT-7, TST-7 |
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
-| `code` | Hook blocks, binding modes, choices, publication and exit | EXPR-3, FN-7, FN-13, CTRL-10, TIME-7 |
+| `code` | Hook blocks, binding modes, choices, publication and exit, and what a call calls (`Target`) | EXPR-3, EXPR-19, FN-7, FN-13, GEN-5, CTRL-10, TIME-7 |
+| `operations` | The checked list of core's native functions, each by its name, form and declared types (a function's type parameters by position, GEN-8), with whether it can fail (`fails`) and whether it changes something outside its result (`changes`). `Operations` finds the row of a declaration, and `code::Target::Operation` names it. A row marked `ahead` is one that a runtime may have before the pinned core declares it | NATIVE-1, NATIVE-5, NATIVE-7, OPS-4, ERR-5 |
 | `nodes` | The interface, storage, checks and executable hooks of each written node. Also which inputs a `ref` result designates and how | FN-2, FN-16, FN-20, TIME-3 to TIME-10, GEN-2, ERR-15 |
 | `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and judges a temporal child by its connections or whole (`Children`). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` and `bytes` assignments append in place, which concatenations are written as ordered append pieces, and which constant expressions may make a `bytes` | TYPE-1, TYPE-24, EXPR-3 |
-| `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 49 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
+| `reasons` | The named forms lowering does not write. Each `Reason` has a name and display text, with a rule and tracking issue where known. Both emitters report lowering refusals as local unsupported diagnostics. The hgraph emitter also uses `Reason` for its own refusals. The Rust emitter accepts display text for its own refusals. See `EACH`, `SELECTION`, `WIRE` and `RUNS` in the [lowering refusal catalogues](../../crates/hgl_lower/src/reasons.rs). | the rule a reason names, if any |
 
 Two modules decide nothing, and a third almost nothing. They re-export
 what the analyser decides, so that a target names it through lowering:
@@ -59,7 +60,31 @@ A lifted call's arguments that are connections are its node's inputs,
 and the rest its configuration. The targets read them (compiler issue
 270).
 
+A target says from `operations` which operations its runtime has
+(NATIVE-7). The hgraph target names each (`names::operation`) and keeps
+the few that the library has no function for (`runtime::provides`). Tests
+compare the list with the pinned core, the hgraph target's answer with
+the library's headers, and each Rust body that can fail with `fails`.
+After a pin of core that adds a native function, add its row.
+
+A program can hold another core than the pinned one. A native of it that
+has no row is asked for by the name its declaration gives
+(`names::provider`), and the library's headers answer. It is reported
+where that name is an operation's of the list with other types.
+
+The Rust graph writer uses typed local names and variable kinds. Its test
+writer reads the time, value and publication kind of `hir::Cell` and
+delegates literal decoding to `simple`. The boundary check looks for
+zero `ExprKind::` and `Callee::` paths in the emitter sources.
+N3 (#3563) introduced lowered values for the written node hooks below.
+[Rust emitter boundary test](../../crates/hgl_rust/tests/boundary.rs)
+
 ## Written nodes
+
+`wire::readers::Collector` numbers each input variant as a run or graph
+wires the call (ERR-12, ERR-15). This includes the fresh locals of each
+expanded loop pass (CTRL-5). Once wiring ends, `Readers` keeps the reads
+in that order for node planning and emission.
 
 `Lowered::nodes` holds one `Node` per concrete body and input variant.
 `NodeId` names its declaration, optional instance suffix (GEN-2) and
@@ -68,7 +93,9 @@ Locals keep their body indices and roles. Settings and inputs follow
 the signature. The output may be a reference (FN-16). State and cache
 cells keep their initialisers in source order, before the start hook
 (TIME-5, TIME-6). Injections include the timer and any capability a target
-may decline.
+may decline. Since N1 (#3287), the C++ emitter reads these facts from the
+node plan. A `Typed` reference identifies a hook or cell initialiser by
+its statement position in the owning concrete body.
 
 `Work::Handlers` omits handlers that need a timer when none is injected
 (TIME-3). A header selects every input, named inputs or none. The last
@@ -90,9 +117,60 @@ A statement `If` has a block for each arm, with its tail dropped
 (CTRL-10). A whole assignment to `out` publishes and continues. A
 return publishes to the implicit output and leaves, or only leaves
 when bare (TIME-7, FN-7). Both actions keep the return's location.
-Expressions, endpoint bindings, designations, partial writes and
-loops still use typed code. Typed containers and lifted nodes use
-the same publication and binding decisions.
+
+A hook’s guards, bindings, conditions and publications carry `code::Value`
+trees (#3556). Each operation records its concrete type, source location
+and conservative failure and change flags (EXPR-2, ERR-17.3). Failure
+includes contextual reads, as the order of a call's arguments does.
+A block with statements or a call that can assign a place counts as a
+change, even inside a conditional operand (FN-15). The C++ writer
+separately checks whether a later exit can move past an earlier read.
+
+- `Read` and `Proved` name whole locals. `Ask` keeps the question and the
+  written input list, distinguishing all inputs from an empty list.
+  In a handler selected by `modified([])` the same question in the body
+  gives literal true (TIME-1, TIME-3, TIME-9).
+- `Literal` covers written values, named constants and enum members.
+  `Convert` widens an integer literal (EXPR-5). `OrNull` and `Take`
+  distinguish a failed result read as null from a checked or proved
+  payload read (ERR-3, ERR-5, ERR-12, ERR-15). The enclosing body
+  handles failure. A typed function keeps its propagation context
+  outside the take.
+- `TestNull` tests a binding as declared even after narrowing. `Not`,
+  `And` and `Or` preserve short-circuit order (EXPR-6).
+- `If` selects one value. `Do` keeps a block’s statements and optional
+  tail. `Flow` distinguishes plain choices, statement runs and exits
+  from the enclosing body (CTRL-10).
+
+- `Call` binds a call (#3713): what it calls (`Target`, or `Open` with
+  the reason), its instance, and each `Argument` with its parameter,
+  value and `Pass`. The arguments stand in the order they are evaluated:
+  those written, then the defaults of those left out, by parameter
+  (EXPR-2, EXPR-13, UNIT-8). A default has its own scope (`Source`,
+  UNIT-7). `order` is the order the callee takes them in (FN-18).
+
+| `Pass` | What the callee takes |
+| --- | --- |
+| `Value`, `Constant` | A value. A constant holds each `bytes` in one block (TYPE-24, FN-1) |
+| `Refer` | What a local or a constant holds, which outlives the call |
+| `Copy` | A copy, since the call changes the place it is read from (FN-15) |
+| `Entries` | The entries of a fixed list, given as a list (TYPE-10) |
+| `Place` | The place, looked up after the last argument. It says whether its index is evaluated in turn and whether another argument reads its local (FN-15) |
+| `CopyBack` | A copy, written back in the order of the parameters: another `var` argument shares its local (FN-15) |
+| `Endpoint` | An endpoint, lent to a native or captured (TIME-9, FN-14) |
+
+`Call::hold` answers whether a target may nest the arguments (`No`), or
+evaluates each before the next (`InTurn`), kept as a value where a later
+one can change what it read (`AsValue`). It is not stored. A target that
+copies a place for a reason of its own, as C++ does an element of a
+`list<bool>`, tells it so. A call that cannot be bound is data too:
+`stop` says why, and the target reports it.
+
+Constructions, formatted text, places, child paths, endpoint bindings,
+designations, partial writes and loops still have typed forms, as have
+calls in a graph's wiring. Typed containers use
+the same lowering entry for values, bindings and publications. The
+hgraph families still choose the physical view of a local or question.
 
 An input is active if any surviving handler subscribes. A hook that
 calls `activate` marks it switched (END-5). Common validity includes
@@ -140,8 +218,9 @@ Generic arguments that a generic binding's adaptor does not admit are
 reported as the `bind` would report them written (SVC-35), so they have
 the code of what they do not meet.
 
-A run that fails has no plan, and `Services::refused` gives a target the
-first report of it, as it does for a run that is only not written yet.
+A run that fails has no plan. `Services::refused(at)` gives a target the
+first admission report at the run's location, or its timing report when
+admission succeeds but lowering cannot write it.
 The target leaves out the test or the application that holds the run.
 
 ## Timing of a run's services
@@ -166,9 +245,11 @@ rank a temporal child as one node, so the check is made again with each
 outermost child as one vertex. A cycle that is only there is not written
 yet (`services.child_cycle`, #2601).
 
-`hgl check` admits a run that is only not written yet. It has no plan,
-and `Services::unwritten` keeps its report, with which a target leaves that
-run out and writes the others.
+`hgl check` admits a run when timing produces only build diagnostics.
+Lowering removes the timing plan and keeps the report at the run's
+location. When the hgraph emitter has no `ServicePlan`, it looks up
+`Services::refused(at)`. If the lookup returns a report, the emitter
+records it and omits the run. Otherwise it supplies empty run services.
 
 ## Printed form, checker and goldens
 
@@ -179,9 +260,10 @@ what lowering gives without a target (#1949, #1942 stage 1).
   instance by module, declaration and suffix, with its key, suffix and
   signature, then each reader variant, then the plan of each eval's run
   by module and test and of each application's run statement by module
-  (`=== runs`). `print::Printer` writes a `Run`,
-  a statement and the steps inside them, one line per step. A temp is
-  `%n`, a local is `name#n` and a held input is `in#n`.
+  (`=== runs`). When the program has services to print, `=== services`
+  follows with the instances, body sites and run plans. `print::Printer`
+  writes a `Run`, a statement and the steps inside them, one line per
+  step. A temp is `%n`, a local is `name#n` and a held input is `in#n`.
   A value of the typed tree is `[k]` on the line, and its text follows
   the line as `hgl_analyser::dump_payload` lays it out. Nothing printed
   is an address or a hash order.
@@ -192,25 +274,28 @@ what lowering gives without a target (#1949, #1942 stage 1).
   those its parent gives: a capture's inputs, a map's callback slots, or
   a reduction's accumulator, member and captures. The child's boundary
   numbers each of them once, and the child is one statement that ends in
-  its call. A run's plan gives inputs its
-  call takes exactly once, and no two plans of a test stand at one
-  place.
+  its call. In an available `RunPlan`, the call uses each input in `given`
+  once. A refusal step (`Wired::Alias { of: Err(_), .. }`), such as a
+  native call with no provider's body (NATIVE-7), allows zero uses.
+  The plan preserves evaluation of held arguments before the call
+  because an argument can fail in its own turn (EXPR-2). A second use always
+  violates `Rule::Taken`. No two plans of a test stand at one place.
   `Evaluate`, `Reserve`, `Leave` and `Refused` are each the one step of a
   statement, and value code holds no connection outside its `Inside`s,
   whose places differ. An arm, or a block, gives a connection where its
-  step does, taken in its last statement, and a branch a source for each
-  output its statements do not return. A choice's keys are those of its
-  form, and nothing follows a statement that ends its run. In a debug
-  build `wire::held_call`, `wire::lifted`, `body::GraphBody::of` and
-  `runs::Runs::of` check what they give, and
-  panic on a broken rule. So `cargo test --workspace` checks every run
-  that its fixtures and goldens lower. A release build checks nothing.
-  `tests/check.rs` breaks each rule of a run once, and `tests/runs.rs`
-  each rule of a run's plan. `check::nodes` checks distinct identities,
-  local roles, selectors, timer availability, activity, guard order,
-  branch conditions, binding and publication destinations, and the
-  leave after a publishing return.
-  `tests/check.rs` also breaks each node invariant in turn.
+  step does, taken in its last statement. A regular selection branch
+  supplies one source per non-returned output. `Key::Unmatched` must
+  supply zero sources, even for a selection that has an assigned output
+  (CTRL-6). A choice's keys are those of its form, and nothing follows a
+  statement that ends its run. With debug assertions enabled, lowering
+  checks the held and lifted calls, graph bodies, run plans and node
+  table it produces and panics on a broken invariant.
+  `check::nodes` checks distinct identities, local roles, selectors,
+  timer availability, activity, guard order, branch conditions, binding
+  and publication destinations, the leave after a publishing return, and
+  the order, passes and places of a call's arguments.
+  `tests/check.rs` and `tests/runs.rs` exercise the checker by breaking
+  run, plan and node invariants.
 
 The hidden `hgl dump-lowered ROOT...` prints `print::lowered` for a
 program, lowered under the default target's limits. It prints nothing
@@ -219,15 +304,26 @@ where analysis or lowering reports an error. Then it prints
 suffix (`=== graphs`). An anonymous function's follows its call.
 `print::nodes` follows with `=== nodes` in identity order, omitting defaults.
 
-Each fixture under `crates/hgl_lower/src/tests/fixtures/` has a golden
-in `crates/hgl_lower/src/tests/goldens/`. A golden holds the fixture's
-`Lowered`, then the graphs and node headers of module `m`. The node
-code fixture also records the guards and actions. Renew them with
+The fixture golden test lists the fixtures with full lowering snapshots.
+Each holds `print::lowered`, then the graphs and node headers of module `m`. The
+node code fixture adds guards and actions, and the node values and calls
+fixtures include the lowered value trees. The `golden` filter also selects the
+test-statements snapshot, which records just `=== runs`. Other fixtures
+can be covered by assertions alone.
+[Fixture golden test](../../crates/hgl_lower/src/tests/golden.rs)
+
+The service plan tests keep just `=== services`, replacing locations in
+the fixture files with short excerpts of source text. They cover the model (`market` and `live`
+together), `desk` and `wire`.
+[Service plan tests](../../crates/hgl_lower/src/tests/service_plans.rs)
+
+Renew both sets with
 
 ```sh
 HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower golden
+HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower service_plans::the_plan_of_
 ```
 
-and read the diff. Each changed line changes what lowering gives a
-target. The goldens hold core's instances and locations, so a pin
-update of `hgl_core` renews them too.
+Read the diff in `crates/hgl_lower/src/tests/goldens/`. The full snapshots
+hold core's instances and locations, so a pin update of `hgl_core` can
+require renewal too.

@@ -19,11 +19,13 @@ use super::selection::Settled;
 use super::slots::Takes;
 use super::unification::{infer, type_pack};
 use crate::constant::Fault;
-use crate::declared::{substitute_with_members, substitute_within, weight};
+use crate::declared::{same_type, substitute_with_members, substitute_within, weight};
 use crate::hir::{Callee, Expr, ExprKind, Form};
+use crate::instance_set::Decision;
 use crate::pack_types::MemberFault;
 use crate::program::{OperatorRef, Role};
 use crate::program_tables::{Given, Selecting};
+use crate::selections::{Basis, Requested};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Parameter, Signature, Type,
 };
@@ -144,7 +146,7 @@ pub(crate) fn select_in_instance(
         let selected =
             typer.select_at_instance(call, selection_env.instance(), packs, Some(values));
         let (chosen, given) = match selected {
-            AtInstance::Selected(chosen, given) => (chosen, given),
+            AtInstance::Selected(chosen, given, _) => (chosen, given),
             AtInstance::Rejected(report) => {
                 typer.results.diagnostics.emit(report);
                 return;
@@ -305,6 +307,7 @@ impl<'a> Typer<'a> {
         operator_generics: Vec<Argument>,
         (form, at): (Form, Location),
     ) -> (ExprKind, Type) {
+        let defaulted = chosen.defaulted().to_vec();
         let Chosen {
             module,
             declaration,
@@ -402,6 +405,7 @@ impl<'a> Typer<'a> {
                 declaration,
                 generics,
                 type_packs,
+                defaulted,
                 requirements,
                 test_candidates: self.env.test_candidates,
             },
@@ -515,15 +519,12 @@ impl<'a> Typer<'a> {
 
     /// The signature of `operator`, where the arguments of the call still
     /// say what its generic parameters are.
-    ///
-    /// The GEN-7 portion is held: generic-body calls keep their original
-    /// metadata even when this pass is reading a concrete instance.
     fn inferred_public(
         &self,
         operator: OperatorRef,
         operator_generics: &[Argument],
     ) -> Option<&'a Signature> {
-        if !self.env.signature.generics.is_empty() || operator_generics.is_empty() {
+        if operator_generics.is_empty() {
             return None;
         }
         match self.env.program.modules[operator.module]
@@ -862,6 +863,18 @@ impl<'a> Typer<'a> {
             .any(|given| mentions(given.ty(), own) || reflects_own(given.ty()))
     }
 
+    /// GEN-7b, GEN-10h: the type of a value bound by a generic field loop
+    /// also makes candidate selection depend on the instance's layout.
+    pub(super) fn uses_generic_field(&self, given: &[Given], place: Option<&Type>) -> bool {
+        self.flow.field_items().iter().any(|(at, _, _)| {
+            given
+                .iter()
+                .map(Given::ty)
+                .chain(place)
+                .any(|ty| mentions(ty, &[*at]))
+        })
+    }
+
     /// What a call of `operator` with the arguments `given`, which asks
     /// `wanted` of its result, comes to in the body of the generic
     /// declaration being read, where which candidates admit it is not
@@ -940,6 +953,7 @@ impl<'a> Typer<'a> {
             incomplete,
         }) = stated
         {
+            self.report_basis(name, Basis::Stated);
             // GEN-16h, condition 5: a requirement that names an option says
             // that the operator takes it.
             let configured = self.unnamed_configuration(operator, given, &named);
@@ -992,6 +1006,25 @@ impl<'a> Typer<'a> {
             (form, at, name),
             (untold, provisional),
         )
+    }
+
+    /// GEN-7b, GEN-17: the request and the decision of `record` for one
+    /// combination of the types its body admits, with the reflected members
+    /// it was `selected` with, where [`crate::open_calls`] asks.
+    fn listed_decision(&self, record: &Selecting, selected: &AtInstance<'_>) -> Option<Decision> {
+        let AtInstance::Selected(chosen, given, place) = selected else {
+            return None;
+        };
+        if !self.observes_every_call() {
+            return None;
+        }
+        let requested = place.clone().filter(whole).map(|ty| Requested {
+            ty,
+            written: record.explicit_result,
+        });
+        let chosen = std::slice::from_ref(&**chosen);
+        let outcome = self.report_outcome(record.operator, given, chosen, 0, None);
+        Some((requested, outcome))
     }
 
     /// [`Typer::select_per_instance`] for a call that names a generic
@@ -1151,7 +1184,7 @@ impl<'a> Typer<'a> {
         let mut tried = 0;
         // The type the selected candidate gives in each combination.
         let mut results: Vec<Type> = Vec::new();
-        self.with_position(Modes::TRYING_MEMBER, true, |typer| {
+        let waiting_for_member = self.with_position(Modes::TRYING_MEMBER, true, |typer| {
             for combination in &ordinary_trials {
                 let bindings: Vec<_> = bound
                     .iter()
@@ -1172,6 +1205,14 @@ impl<'a> Typer<'a> {
                 let mut member_trials = domains.member_trials(&member_choices);
                 if member_choices.is_empty() {
                     if memberships.is_empty() {
+                        // GEN-17, ERR-9: a pending pack lookup is judged in
+                        // the selected arm before the operation depends on it.
+                        if uses_member
+                            && typer.modes.admitting_branch()
+                            && typer.awaits_arm_pack_lookup(&evidence_types)
+                        {
+                            return true;
+                        }
                         failed = Some((Vec::new(), Vec::new(), unsettled(typer)));
                         break;
                     }
@@ -1211,10 +1252,11 @@ impl<'a> Typer<'a> {
                                 )
                             })
                         };
+                        let member = typer.listed_decision(&record, &selected);
                         let outcome = match selected {
                             // What a call is held to once its candidate is selected
                             // (`Typer::called`): a `var` parameter's place among them.
-                            AtInstance::Selected(chosen, given) => {
+                            AtInstance::Selected(chosen, given, _) => {
                                 let start = typer.results.diagnostics.len();
                                 let (_, ty) = typer.called(
                                     operator,
@@ -1232,6 +1274,9 @@ impl<'a> Typer<'a> {
                             AtInstance::Untold => Some(unsettled(typer)),
                         };
                         typer.take_back(mark, false);
+                        if let Some(member) = member {
+                            typer.report_member(name, None, member);
+                        }
                         outcome.map(|report| (combination.clone(), members, report))
                     })
                 });
@@ -1240,7 +1285,11 @@ impl<'a> Typer<'a> {
                     break;
                 }
             }
+            false
         });
+        if waiting_for_member {
+            return Settled::Deferred(Type::Unknown);
+        }
         if let Some((combination, pack_members, report)) = failed {
             let mut members: Vec<String> = combination
                 .iter()
@@ -1362,8 +1411,22 @@ impl<'a> Typer<'a> {
         // result type must recheck those consumers, just as a provisional
         // candidate's result does.
         record.result = Some(gives.clone());
+        self.report_basis(name, Basis::Listed);
         self.results.record_selection(record);
         Settled::Deferred(gives)
+    }
+
+    /// GEN-17, ERR-9: the operation needs a member whose lookup still waits
+    /// for an instance. The key is checked in the scope that read the type.
+    fn awaits_arm_pack_lookup(&self, types: &[&Type]) -> bool {
+        self.flow.arm_pack_lookups().iter().any(|lookup| {
+            types.iter().any(|ty| {
+                ty.any_part(
+                    &|part| same_type(part, &lookup.member) == Some(true),
+                    &|_| false,
+                )
+            }) && !self.admission_has_pack_key(&lookup.member, lookup.guards)
+        })
     }
 
     /// Apply the same place check where an instance is judged and
@@ -1522,6 +1585,7 @@ impl<'a> Typer<'a> {
             operands,
             places,
         } = required;
+        self.report_basis(at, Basis::Stated);
         let public = match &self.env.program.modules[operator.module].details[operator.declaration]
         {
             Detail::Callable(public) => public,

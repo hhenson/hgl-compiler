@@ -196,21 +196,8 @@ main() {
     # An SDK this script installed for the tag, at the expected commit,
     # configured as it configures one, is kept; anything else in the way is
     # not replaced.
-    local rpath_stamp="${HGL_HGRAPH_INSTALL_RPATH:+install-rpath=$HGL_HGRAPH_INSTALL_RPATH}"
-    # Each field is read as the stamp's one line of it, compared as text.
-    local stamped_tag= stamped_commit=
-    if [[ -f $stamp ]]; then
-        stamped_tag=$(stamp_field "$stamp" tag) || stamped_tag=
-        stamped_commit=$(stamp_field "$stamp" commit) || stamped_commit=
-    fi
-    if [[ -n $expected && $stamped_tag == "$tag" && $stamped_commit != "$expected" ]]; then
-        fail "$dir holds hgraph $tag's SDK built from ${stamped_commit:-no one commit}, and the tag is locked to $expected; remove it or name another directory"
-    fi
-    if [[ -f $stamp && $stamped_tag == "$tag" ]] &&
-        [[ $(stamp_field "$stamp" arrow || true) == "${CONFIGURATION#arrow=}" ]] &&
-        [[ $(stamp_field "$stamp" dependencies || true) == "$deps" ]] &&
-        [[ $(sed -n '/^install-rpath=/p' "$stamp") == "$rpath_stamp" ]] &&
-        stamp_matches_build "$stamp" "$build_type"; then
+    if [[ -f $stamp ]] && require_hgraph_stamp "$stamp" "$tag" "$expected" "$build_type" \
+        "$deps" "${HGL_HGRAPH_INSTALL_RPATH:-}"; then
         say "$dir already holds hgraph $tag's SDK"
         return 0
     fi

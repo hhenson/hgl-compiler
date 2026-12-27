@@ -1,0 +1,69 @@
+module returning_readers
+
+# ERR-12, END-4 (#3733): watch must see the loss of the original input.
+fn feed(flag: bool) -> i64? {
+    inject out
+    when {
+        if flag { return 7 }
+        else { invalidate(out) }
+    }
+}
+fn watch(x: i64, pulse: bool) -> bool {
+    when valid(pulse) { return valid(x) }
+}
+
+fn plain(flag: bool, gate: bool) -> bool {
+    let item = feed(flag)
+    let seen = watch(item, flag)
+    if gate { return seen }
+    return false
+}
+fn probe(flag: bool, gate: bool) -> bool {
+    for i in 0..<1 {
+        let item = feed(flag)
+        let seen = watch(item, flag)
+        if gate { return seen }
+    }
+    return false
+}
+
+# CTRL-5, CTRL-6: the second pass is in the first pass's continuation.
+fn arms(flag: bool, gate: bool, pass: i64) -> bool {
+    for i in 0..<2 {
+        if pass == i {
+            switch gate {
+                case true:
+                    let item = feed(flag)
+                    return watch(item, flag)
+            }
+        }
+    }
+    return false
+}
+
+# MAP-1, RED-5: each anonymous graph expands its own loop.
+fn mapped(flags: list<bool>, gate: bool) -> list<bool> =>
+    map(fn(flag: bool) -> bool {
+        for i in 0..<1 {
+            let item = feed(flag)
+            if gate { return watch(item, flag) }
+        }
+        return false
+    }, flags)
+fn folded(flags: list<bool>, gate: bool) -> bool =>
+    reduce(fn(acc: bool, flag: bool) -> bool {
+        for i in 0..<1 {
+            let item = feed(flag)
+            if gate { return watch(item, flag) }
+        }
+        return acc
+    }, flags, false)
+
+test withdrawal {
+    assert eval plain([true, false], [true]) == [true, false]
+    assert eval probe([true, false], [true]) == [true, false]
+    assert eval arms([true, false], [true], [1]) == [true, false]
+    assert eval mapped([[true], [false]], [true]) == [[true], [false]]
+    assert eval folded([[true], [false]], [true]) == [true, false]
+}
+# eval-run: compiler, 1 test: Reader variants use the locals assigned by loop expansion (#3733)

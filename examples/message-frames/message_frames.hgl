@@ -1,0 +1,72 @@
+module examples.message_frames
+
+/** A part of the message in one slot: the size its header gives, and the octets that have come. */
+export struct Piece {
+    slot: i64
+    size: i64
+    octets: bytes
+}
+
+/**
+The pieces of what a link has sent.
+
+Each has the octet of its slot, four octets of its size, and as many octets
+as that. The last may be cut short. One whose header is cut short is left
+out.
+*/
+export const fn pieces_of(read: bytes) -> list<Piece> {
+    var pieces: list<Piece> = []
+    var rest = read
+    while len(rest) >= 5 {
+        let size: i64 = convert<i64>{invalid: .fail}(rest[1:5])
+        append(pieces, Piece(slot: rest[0], size: size, octets: rest[5:5 + size]))
+        rest = rest[5 + size:]
+    }
+    return pieces
+}
+
+/** The message of each slot, from the pieces before the first that is not whole. */
+export const fn assembled(pieces: list<Piece>, slots: i64) -> list<bytes> {
+    var messages = [for slot in 0..<slots: convert<bytes>("")]
+    for piece in pieces {
+        messages[piece.slot] += if len(piece.octets) < piece.size {
+            return messages
+        } else {
+            piece.octets
+        }
+    }
+    return messages
+}
+
+const fn sent(slot: i64, text: str) -> bytes {
+    let octets = convert<bytes>(text)
+    return convert<bytes>{size: 1, invalid: .fail}(slot)
+        + convert<bytes>{size: 4, invalid: .fail}(len(octets))
+        + octets
+}
+
+const fn piece(slot: i64, size: i64, text: str) -> Piece =>
+    Piece(slot: slot, size: size, octets: convert<bytes>(text))
+
+test pieces_of_two_messages_are_mixed {
+    let read = [piece(0, 3, "BUY"), piece(1, 4, "SELL"), piece(0, 4, " 100")]
+    assert assembled(read, 2) == [convert<bytes>("BUY 100"), convert<bytes>("SELL")]
+}
+
+test a_piece_that_is_not_whole_ends_the_reading {
+    let read = [piece(0, 3, "BUY"), piece(1, 4, "SE"), piece(0, 4, " 100")]
+    assert assembled(read, 2) == [convert<bytes>("BUY"), convert<bytes>("")]
+}
+
+test a_read_is_cut_into_its_pieces {
+    let read = sent(0, "BUY") + sent(1, "SELL") + sent(0, " 100")
+    assert pieces_of(read) == [piece(0, 3, "BUY"), piece(1, 4, "SELL"), piece(0, 4, " 100")]
+    assert pieces_of(read[:-2]) == [piece(0, 3, "BUY"), piece(1, 4, "SELL"), piece(0, 4, " 1")]
+    assert pieces_of(read[:10]) == [piece(0, 3, "BUY")]
+    assert assembled(pieces_of(read), 2) == [convert<bytes>("BUY 100"), convert<bytes>("SELL")]
+}
+
+test a_size_counts_octets_and_not_characters {
+    let read = sent(0, "café") + sent(1, "SELL")
+    assert pieces_of(read) == [piece(0, 5, "café"), piece(1, 4, "SELL")]
+}

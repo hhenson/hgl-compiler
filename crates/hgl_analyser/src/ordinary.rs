@@ -344,19 +344,9 @@ impl Walk<'_> {
         let aside = if ordinary { Ask::Fit } else { ask };
         match ty {
             Type::RollingWindow { .. } | Type::Signal if ordinary => Goal::UNMET,
-            Type::Atomic(payload) if ordinary => {
-                // TYPE-9: "`atomic<S>` normalizes to S" for a scalar that
-                // the payload may be. One that names no pack and stands in
-                // no pattern counts whatever its payload is given (#3074).
-                let packed = !self.expanding.is_empty()
-                    || payload
-                        .any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
-                if packed && may_be_own_atomic(payload) {
-                    self.goal(payload, ask)
-                } else {
-                    Goal::UNMET
-                }
-            }
+            // SVC-41, TYPE-9: reject here only if the wrapper must remain.
+            // Otherwise check the payload below and each instance in turn.
+            Type::Atomic(payload) if ordinary && !may_be_own_atomic(payload) => Goal::UNMET,
             // A `delta` is ordinary whatever its argument is.
             Type::Delta(inner) => self.goal(inner, Ask::Fit),
             Type::Named {
@@ -396,14 +386,31 @@ impl Walk<'_> {
                 Goal::all(function.types().map(|ty| self.goal(ty, aside)).collect())
             }
             Type::Expansion { .. } => self.element(ty, ask),
-            // GEN-17: a pack has the member that a key asks for.
-            Type::PackMember { pack, key, .. } => {
-                let (Some(pack), ConstantValue::Int(index)) = (self.pack(*pack), &key.value) else {
+            // GEN-17, GEN-17a: a pack has the member that a key asks for.
+            Type::PackMember {
+                pack,
+                key,
+                by_position,
+                ..
+            } => {
+                let (Some(pack_index), ConstantValue::Int(index)) = (self.pack(*pack), &key.value)
+                else {
                     return Goal::MET;
                 };
-                u64::try_from(*index).map_or(Goal::MET, |index| {
-                    self.past(&Sum::default().with(Some(pack)), index)
-                })
+                if *index >= 0 {
+                    u64::try_from(*index).map_or(Goal::MET, |index| {
+                        self.past(&Sum::default().with(Some(pack_index)), index)
+                    })
+                } else if *by_position
+                    || !crate::pack_types::pack_is_keyed_by_name(self.program, *pack)
+                {
+                    self.past(
+                        &Sum::default().with(Some(pack_index)),
+                        index.unsigned_abs() - 1,
+                    )
+                } else {
+                    Goal::MET
+                }
             }
             Type::TypeValue
             | Type::Scalar(_)

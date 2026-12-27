@@ -54,12 +54,11 @@ fn waits_do_not_change_what_is_told_of_an_entry_that_leaves() {
 fn a_slot_has_so_many_entries_and_no_more() {
     let (seeds, steps) = if cfg!(miri) { (1, 12) } else { (5, 500) };
     for last in [1, 3] {
-        trial::allow_generations(last);
+        let _generations = trial::allow_generations(last);
         for seed in 0..seeds {
             random_refs(seed, steps);
         }
     }
-    trial::allow_generations(u32::MAX);
 }
 
 /// `map(fn(k) => item(d[k]), who)`
@@ -105,7 +104,7 @@ fn a_key_that_ticks_runs_its_readers_and_no_other() {
         ];
         let script = (0..).zip(d).map(|(time, (acts, _))| (time, acts.to_vec()));
         let wiring = chosen(vec![(0, who.collect())], script.collect());
-        let cycles = counted::<Dict<i64>>(wiring, |_| {});
+        let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
         assert_eq!(cycles.len(), d.len());
         for ((_, counts), (acts, runs)) in cycles.iter().zip(d) {
             let made = (counts.resolved, counts.members);
@@ -141,7 +140,7 @@ fn a_key_that_ticks_wakes_the_members_of_members_that_read_it() {
         })
     });
     wiring.result(made);
-    let cycles = counted::<Dict<Dict<i64>>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, Dict<i64, i64>>>(wiring, |_| {});
     let made = cycles[1..].iter();
     let made: Vec<_> = made
         .map(|(_, counts)| (counts.resolved, counts.members))
@@ -167,7 +166,7 @@ fn a_fixed_candidate_from_outside_runs_the_resolver_of_every_member() {
         inner.node::<Item>((), (picked,))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     let counts = cycles[1].1;
     println!("{} of {members} resolvers run", counts.resolved);
     assert_eq!(counts.resolved, members as usize);
@@ -191,7 +190,7 @@ fn a_dictionary_read_in_both_ways_is_told_once() {
         inner.node::<Size>((), (selected, again))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     assert_eq!(cycles[1].0, "{1: 31, 2: 40, 3: 20}");
     assert_eq!((cycles[1].1.told, cycles[1].1.resolved), (3, 1));
 }
@@ -223,7 +222,7 @@ fn an_entry_that_left_without_a_value_is_told_once() {
         })
     });
     wiring.result(made);
-    let cycles = counted::<Dict<Dict<i64>>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, Dict<i64, i64>>>(wiring, |_| {});
     let resolved: Vec<_> = cycles.iter().map(|(_, counts)| counts.resolved).collect();
     assert_eq!(resolved, [1, 1, 0, 0]);
 }
@@ -278,9 +277,8 @@ fn wants_live_with_their_members() {
             })
         });
         wiring.result(made);
-        trial::wait_one_in(waits, 5);
-        let wanted = wanted::<Dict<Dict<i64>>>(wiring);
-        trial::wait_one_in(None, 0);
+        let _waits = trial::wait_one_in(waits, 5);
+        let wanted = wanted::<Dict<i64, Dict<i64, i64>>>(wiring);
         assert_eq!(wanted, steps.map(|(_, count)| count));
     }
 }
@@ -314,7 +312,7 @@ fn a_saved_entry_is_wanted_until_it_goes() {
         inner.node::<Pair>((), (selected, here))
     });
     wiring.result(made);
-    assert_eq!(wanted::<Dict<i64>>(wiring), [1, 3, 1, 1, 3]);
+    assert_eq!(wanted::<Dict<i64, i64>>(wiring), [1, 3, 1, 1, 3]);
 }
 
 /// A passive `ref` parameter wakes nothing, also at a start: neither a cycle nor a
@@ -363,7 +361,7 @@ fn a_passive_reference_wakes_no_node_of_a_member_that_starts() {
         inner.node::<Item>((), (sampled,))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     let nodes = cycles.iter().map(|(_, counts)| counts.nodes);
     // A source and the host, then the resolvers, and then all of the members. The
     // last one finds `take` valid at its start (CTRL-2).
@@ -395,7 +393,7 @@ fn an_endpoint_of_another_type_is_no_candidate_further_on() {
                 inner.node::<Item>((), (v,))
             });
             wiring.result(made);
-            counted::<Dict<i64>>(wiring, |_| {})
+            counted::<Dict<i64, i64>>(wiring, |_| {})
         } else {
             let named = wiring.node::<SecondIn>((), (above, v));
             let v = wiring.follow(named);
@@ -463,7 +461,7 @@ fn an_entry_away_and_back_runs_no_resolver() {
 fn a_key_can_wake_who_wants_it_between_two_members() {
     let who = (1..=4).map(|member| Set(member, member % 2)).collect();
     let d = vec![(0, vec![Set(0, 10), Set(1, 11)]), (1, vec![Set(0, 12)])];
-    let cycles = counted::<Dict<i64>>(chosen(vec![(0, who)], d), |time| {
+    let cycles = counted::<Dict<i64, i64>>(chosen(vec![(0, who)], d), |time| {
         if time == 1 {
             // After the first of the members 2 and 4.
             trial::wake_wanting(1, &[1, 0, 7]);

@@ -264,7 +264,7 @@ pub fn row(wiring: &mut Wiring, row: &str) -> Wire<i64> {
 }
 
 /// A source with one row of acts on a dictionary.
-pub fn keyed(wiring: &mut Wiring, acts: &[&[Act]]) -> Wire<Dict<i64>> {
+pub fn keyed(wiring: &mut Wiring, acts: &[&[Act]]) -> Wire<Dict<i64, i64>> {
     let acts = (0..).zip(acts).filter(|(_, acts)| !acts.is_empty());
     dict(
         wiring,
@@ -686,7 +686,7 @@ fn all() {
             }
         });
         wiring.result(made);
-        gives::<Dict<i64>>(wiring, &expected);
+        gives::<Dict<i64, i64>>(wiring, &expected);
     }
 }
 
@@ -710,7 +710,7 @@ fn all_saved() {
             read::<Activity>(inner, sampled)
         });
         wiring.result(made);
-        gives::<Dict<i64>>(wiring, &["1 {2: 2}", "2 {2: -1}", "5 {2: 6}"]);
+        gives::<Dict<i64, i64>>(wiring, &["1 {2: 2}", "2 {2: -1}", "5 {2: 6}"]);
     }
 }
 
@@ -825,7 +825,7 @@ fn a_key_without_a_value() {
         inner.node::<CountRef>((), (selected,))
     });
     wiring.result(made);
-    gives::<Dict<i64>>(wiring, &["0 {7: 11}", "1 {7: 21}", "3 {7: 31}"]);
+    gives::<Dict<i64, i64>>(wiring, &["0 {7: 11}", "1 {7: 21}", "3 {7: 31}"]);
 }
 
 /// What counts is what a node names at the end of its evaluation: to name another

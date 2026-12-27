@@ -20,6 +20,7 @@
 //! broke N CODE        the run failed, with its execution code, or `-`
 //! passed N            the test ran to its end
 //! failed N STATEMENT TEXT  it failed at STATEMENT
+//! difference N STATEMENT TEXT  unequal traces (TST-4)
 //! unloaded N TEXT     the program has no test of that name
 //! ```
 //!
@@ -38,6 +39,10 @@
 
 #![forbid(unsafe_code)]
 
+mod assertions;
+
+pub use assertions::{Expected, TestFailure, TestResult};
+
 use std::any::Any;
 use std::ffi::OsString;
 use std::fs::File;
@@ -47,15 +52,21 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use hgl_engine::{
-    Driver, FOREVER, Failure, Failures, NEVER, Next, Plan, Run, Stored, Time, Wiring,
+    Bounds, Driver, FOREVER, Failure, Failures, Given, NEVER, Next, Place, Plan, Run, RunConfig,
+    Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
 pub const START: Time = NEVER + 1;
 
+const DEFAULT_BOUNDS: Bounds = Bounds {
+    start: START,
+    end: FOREVER,
+};
+
 /// A type of a result that a test records: its values have the text that a record
 /// gives them (`docs/architecture/runner.md`). `()` stands for no result.
-pub trait Recorded: Stored {
+pub trait Recorded: Stored + PartialEq {
     /// The value as the language writes it.
     fn text(&self) -> String;
 }
@@ -84,7 +95,7 @@ pub struct Test {
     pub name: &'static str,
     /// Its body. It ends early with the failure of a run that no statement of
     /// the test expects.
-    pub body: fn(&mut Running<'_>) -> Result<(), Failures>,
+    pub body: fn(&mut Running<'_>) -> TestResult,
 }
 
 /// A test as it runs: its body makes its runs through this.
@@ -148,14 +159,19 @@ fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<
         // What the test had is dropped, so no half-made value is seen again.
         let ended = catch_unwind(AssertUnwindSafe(|| (test.body)(&mut running)));
         let statement = running.statement;
-        let failed = match ended {
-            Ok(Ok(())) => None,
-            Ok(Err(failures)) => Some(failures.to_string()),
-            Err(said) => Some(format!("panicked: {}", panic_text(&*said))),
-        };
-        results.say(&match failed {
-            None => format!("passed {number}"),
-            Some(said) => format!("failed {number} {statement} {}", escaped(&said)),
+        results.say(&match ended {
+            Ok(Ok(())) => format!("passed {number}"),
+            Ok(Err(TestFailure::Difference(said))) => {
+                format!("difference {number} {statement} {}", escaped(&said))
+            }
+            Ok(Err(failures)) => format!(
+                "failed {number} {statement} {}",
+                escaped(&failures.to_string())
+            ),
+            Err(said) => format!(
+                "failed {number} {statement} panicked: {}",
+                escaped(panic_text(&*said))
+            ),
         });
     }
     if results.whole {
@@ -181,16 +197,37 @@ impl Running<'_> {
         &mut self,
         statement: usize,
         wire: impl FnOnce(&mut Wiring),
-    ) -> Result<(), Failures> {
+    ) -> TestResult {
+        self.evaluate::<T>(statement, None, None, wire)
+    }
+
+    /// CEVAL-1, TST-4: check the bounds before wiring and the trace only
+    /// after a successful run. Record even a run whose assertion fails.
+    pub fn evaluate<T: Recorded>(
+        &mut self,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        mut expected: Option<Expected<'_, T>>,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> TestResult {
         self.statement = statement;
         self.record("eval", &statement.to_string());
-        let mut wiring = Wiring::new();
-        wire(&mut wiring);
-        let plan = Arc::new(wiring.plan());
-        let ended = simulate(&plan, |time, run| {
-            if let Some(text) = published::<T>(run) {
-                self.record("cell", &format!("{time} {text}"));
-            }
+        let mut mismatch = None;
+        let ended = simulation_bounds(config).and_then(|bounds| {
+            let mut wiring = Wiring::new();
+            wire(&mut wiring);
+            simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
+                if let Some(value) = publication::<T>(run) {
+                    if self.recording {
+                        self.record("cell", &format!("{time} {}", value.text()));
+                    }
+                    if mismatch.is_none()
+                        && let Some(trace) = &mut expected
+                    {
+                        mismatch = trace.compare(time, value);
+                    }
+                }
+            })
         });
         match &ended {
             Ok(()) => self.record("ended", ""),
@@ -198,7 +235,11 @@ impl Running<'_> {
             Err(failures) if failures.first.code == Failure::PANIC => self.record("broke", "-"),
             Err(failures) => self.record("broke", failures.first.code),
         }
-        ended
+        ended.map_err(TestFailure::Run)?;
+        match expected {
+            Some(trace) => trace.finish(mismatch),
+            None => Ok(()),
+        }
     }
 
     /// Writes a line of the run under way, where runs are recorded.
@@ -214,29 +255,55 @@ impl Running<'_> {
 /// Simulates a graph from [`START`] until nothing is due before `latest_end`.
 /// After each cycle, even one that failed, `cycled` gets the time since
 /// the start and the run with its publications ([`published`]).
-pub fn simulate(plan: &Arc<Plan>, mut cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
+pub fn simulate(plan: &Arc<Plan>, cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
+    simulate_with(plan, DEFAULT_BOUNDS, cycled)
+}
+
+/// ERR-17.5: a configuration fails at its eval, even when the record
+/// belongs to an enclosing assertion.
+fn simulation_bounds(config: Option<(RunConfig, Place)>) -> Result<Bounds, Failures> {
+    let Some((config, at)) = config else {
+        return Ok(DEFAULT_BOUNDS);
+    };
+    config
+        .bounds(&Given::simulation())
+        .map_err(|failure| single(Failure { at, ..failure }))
+}
+
+fn single(first: Failure) -> Failures {
+    Failures { first, stop: None }
+}
+
+fn simulate_with(
+    plan: &Arc<Plan>,
+    bounds: Bounds,
+    mut cycled: impl FnMut(Time, &Run),
+) -> Result<(), Failures> {
     // CRUN-2, CRUN-3: even without a stated end, latest_end is exclusive.
-    let mut run = Run::start(plan, START, FOREVER - 1)?;
+    let mut run = Run::start(plan, bounds.start, bounds.end.min(FOREVER - 1))?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
         let done = run.cycle(now);
         // What a cycle published before it failed counts too.
-        cycled(now - START, &run);
+        cycled(now - bounds.start, &run);
         done?;
     }
-    run.end().map_err(|first| Failures { first, stop: None })
+    run.end().map_err(single)
 }
 
 /// The text of what the graph's result, a `T`, published in the cycle that just
 /// ran, if it published. A graph with no result publishes nothing. Panics where
 /// the result is of another type.
 pub fn published<T: Recorded>(run: &Run) -> Option<String> {
-    let result = run.root().result::<T>()?;
-    let value = result.modified().then(|| result.value())?;
-    value.map(T::text)
+    publication::<T>(run).map(T::text)
 }
 
-/// `text` on one line, as the driver reads it back.
-fn escaped(text: &str) -> String {
+fn publication<T: Recorded>(run: &Run) -> Option<&T> {
+    let result = run.root().result::<T>()?;
+    result.modified().then(|| result.value())?
+}
+
+/// `text` on one line, as the driver reads it back, and as a cell of a record is.
+pub fn escaped(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('\n', "\\n")
         .replace('\r', "\\r")

@@ -36,6 +36,8 @@
 //! * [`code`]: value bindings, branches and hook exits (EXPR-3, CTRL-10, FN-7);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
+//! * [`operations`]: the checked list of core's native functions, by which
+//!   a call names one and a target says what its runtime lacks (NATIVE-7);
 //! * [`references`]: which captured inputs of a runtime selection may flow
 //!   to a reference input or whole-parameter follower (CTRL-2, TIME-10, FN-16);
 //! * [`optimise`]: body optimisations, starting with in-place string
@@ -71,9 +73,11 @@ pub mod code;
 pub mod codes;
 pub mod copies;
 pub mod each;
+pub mod endpoints;
 pub mod graphs;
 pub mod instances;
 pub mod nodes;
+pub mod operations;
 pub mod optimise;
 mod packs;
 pub mod pieces;
@@ -98,7 +102,7 @@ use crate::body::Graphs;
 use crate::instances::Instances;
 use crate::runs::Runs;
 use crate::services::Services;
-use crate::wire::readers::Readers;
+use crate::wire::readers::{Collector, Readers};
 
 /// What lowering makes of an analysed program: the one value a
 /// transpiler takes (#1942).
@@ -132,6 +136,8 @@ pub struct Lowered<'a> {
     pub graphs: Graphs,
     /// Written nodes, their instances and input variants (FN-2, GEN-2, ERR-15).
     pub nodes: nodes::Nodes,
+    /// Which of core's operations each of its native functions is (NATIVE-7).
+    pub operations: operations::Operations,
 }
 
 /// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
@@ -139,9 +145,9 @@ pub struct Lowered<'a> {
 ///
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
-/// lowering then names them, collects the readers each needs, plans each
-/// eval's run and each application's run statement, and lowers each graph's
-/// body. The services of a run are planned with the instances, as each asks
+/// lowering then names them and collects reader variants while wiring runs
+/// and graph bodies, before planning the nodes that use those variants.
+/// The services of a run are planned with the instances, as each asks
 /// for the other. A run that fails admission is reported to `diagnostics`
 /// (RUN-2, SVC-11).
 ///
@@ -161,10 +167,12 @@ pub fn lower<'a>(
     let (made, mut services) = Services::of(program, limits, diagnostics);
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
-    let readers = Readers::of(program, &instances);
-    let nodes = nodes::Nodes::of(program, &instances, &readers);
+    let readers = Collector::default();
     let mut runs = Runs::of(program, &instances, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
+    let readers = readers.finish();
+    let operations = operations::Operations::of(program);
+    let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
         program,
@@ -174,6 +182,7 @@ pub fn lower<'a>(
         services,
         graphs,
         nodes,
+        operations,
     }
 }
 

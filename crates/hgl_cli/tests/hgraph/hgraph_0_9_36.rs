@@ -374,9 +374,8 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 
 /// The runtime library's project takes the SDK of the pinned tag and commit
 /// (`HGRAPH_TAG`, `HGRAPH_COMMIT`) built without Arrow, each on one line of
-/// its stamp, and refuses, before it looks for hgraph's package, the shared
-/// cases of `scripts/tests/sdk-stamps.txt` that break any of these or hold
-/// a NUL or CR byte. The package is the checked SDK's:
+/// its stamp, and refuses a wrong commit before it looks for hgraph's
+/// package. The package is the checked SDK's:
 /// a build directory configured for another SDK, reconfigured for this one,
 /// and a fresh one given another package directory, find it there, as one
 /// does an SDK and dependencies whose paths hold `=`, and the libraries it
@@ -386,6 +385,8 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 /// linked to another SDK's since the last build is refused when the runtime
 /// links again; a versioned library's link in its own `lib` is selected
 /// with a build type, without one, and by a multi-config generator.
+/// A path is resolved as the system follows it: `..` after the link before
+/// it, and a leading `~` as part of a name (hgl-compiler#1847).
 /// Each SDK it configures from is a private copy, and the caller's SDK,
 /// named through a symlink, is left as it was. Ninja is the dependency
 /// prefix's, or else the one CMake finds (hgl-compiler#1775).
@@ -456,6 +457,48 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
                 .output()
                 .expect("CMake runs")
         };
+
+    // The resolver those checks use, given a source directory that is not
+    // where CMake is launched: a link's target `~current` is a name and not
+    // an absolute path, and a relative path is the source directory's, a
+    // leading `~` in it or not (hgl-compiler#1847).
+    let source = root.join("paths");
+    std::fs::create_dir_all(source.join("actual")).unwrap();
+    for (link, target) in [
+        ("~current", "actual"),
+        ("plain", "actual"),
+        ("to-tilde", "~current"),
+    ] {
+        std::os::unix::fs::symlink(target, source.join(link)).unwrap();
+    }
+    let source = std::fs::canonicalize(&source).unwrap();
+    let resolve = root.join("resolve.cmake");
+    std::fs::write(
+        &resolve,
+        "include(\"${PATHS}\")\nset(CMAKE_CURRENT_SOURCE_DIR \"${SOURCE}\")\n\
+         _hglrt_real_path(\"${GIVEN}\" resolved)\nmessage(\"${resolved}\")\n",
+    )
+    .unwrap();
+    let paths = crate::common::workspace().join("runtime/hgraph/cmake/hglrtPaths.cmake");
+    let absolute = source.join("to-tilde").display().to_string();
+    for given in [absolute.as_str(), "~current", "plain"] {
+        let output = std::process::Command::new(&cmake)
+            .current_dir(&root)
+            .arg(format!("-DPATHS={}", paths.display()))
+            .arg(format!("-DSOURCE={}", source.display()))
+            .arg(format!("-DGIVEN={given}"))
+            .arg("-P")
+            .arg(&resolve)
+            .output()
+            .expect("CMake runs");
+        assert!(output.status.success(), "{given}: {}", text(&output.stderr));
+        assert_eq!(
+            text(&output.stderr).trim_end(),
+            source.join("actual").display().to_string(),
+            "{given}"
+        );
+    }
+
     let tag = crate::common::HGRAPH_TAG;
     let commit = crate::common::HGRAPH_COMMIT;
     let other = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
@@ -549,54 +592,13 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
         std::fs::canonicalize(to).unwrap()
     };
 
-    // Of the shared cases (`scripts/tests/sdk-stamps.txt`), the project
-    // refuses those that break the tag, the commit, Arrow or the bytes
-    // before it looks for a package, and takes the others, whatever their
-    // build type, which it does not read: those are put in a private SDK,
-    // which it configures from.
-    let cases =
-        std::fs::read_to_string(crate::common::workspace().join("scripts/tests/sdk-stamps.txt"))
-            .unwrap();
-    let stamped = private_sdk(&root.join("stamped-sdk"), &pinned);
-    let mut counted = 0;
-    for line in cases
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-    {
-        let parts: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
-        let [broken, _build, name, stamp] = parts[..] else {
-            panic!("a stamp case is BROKEN | BUILD | NAME | STAMP: {line}");
-        };
-        let stamp = stamp
-            .replace("{long}", &"x".repeat(100_000))
-            .replace("{tag-dashed}", &tag.replace('.', "-"))
-            .replace("{tag}", tag)
-            .replace("{commit}", commit)
-            .replace("{other}", other)
-            .replace("\\n", "\n")
-            .replace("\\r", "\r")
-            .replace("\\0", "\0");
-        counted += 1;
-        let build = format!("case-{name}");
-        if matches!(broken, "-" | "build-type") {
-            std::fs::write(stamped.join("hgl-sdk.txt"), stamp).unwrap();
-            let output = configure(&build, &stamped, &deps, &[]);
-            assert!(output.status.success(), "{name}: {}", text(&output.stderr));
-            continue;
-        }
-        let stub = root.join(&build);
-        std::fs::create_dir_all(&stub).unwrap();
-        std::fs::write(stub.join("hgl-sdk.txt"), stamp).unwrap();
-        let output = configure(&build, &stub, &deps, &[]);
-        // CMake wraps a message's lines.
-        let said = text(&output.stderr)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(!output.status.success(), "{name}: {said}");
-        assert!(said.contains("in hgl-sdk.txt, not one"), "{name}: {said}");
-    }
-    assert!(counted > 30, "{counted} cases");
+    // The project checks identity before trying to load any packages.
+    let stub = root.join("wrong-commit");
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::write(stub.join("hgl-sdk.txt"), pinned.replace(commit, other)).unwrap();
+    let output = configure("wrong-commit", &stub, &deps, &[]);
+    let said = text(&output.stderr);
+    assert!(!output.status.success() && said.contains(commit), "{said}");
 
     // A build directory's cached build type.
     let cached_build_type = |name: &str| {
@@ -875,6 +877,33 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             "{name}"
         );
     }
+    // Refused too: a foreign library for a configuration listed in mixed
+    // case, which nothing maps to and CMake reads in upper case; and one
+    // reached by `lib/jump/..`, which is the foreign `lib` that `jump` leads
+    // into, though as text it is the checked SDK's own.
+    let runtime_file = format!("libhgraph_runtime{suffix}");
+    std::fs::create_dir(false_like.join("old/lib/below")).unwrap();
+    std::os::unix::fs::symlink("../old/lib/below", false_like.join("lib/jump")).unwrap();
+    for (name, property, location) in [
+        (
+            "mixed-case",
+            "APPEND PROPERTY IMPORTED_CONFIGURATIONS OtherCfg)\n\
+             set_property(TARGET hgraph::runtime PROPERTY IMPORTED_LOCATION_OTHERCFG",
+            false_like.join("old/lib").join(&runtime_file),
+        ),
+        (
+            "link-and-parent",
+            "PROPERTY IMPORTED_LOCATION_RELEASE",
+            false_like.join("lib/jump/..").join(&runtime_file),
+        ),
+    ] {
+        let given = format!(
+            "set_property(TARGET hgraph::runtime {property} \"{}\")\n",
+            location.display()
+        );
+        std::fs::write(&targets, original.clone() + &given).unwrap();
+        refused(name, &false_like, &[]);
+    }
     std::fs::write(&targets, &original).unwrap();
 
     // Built, then built again once its library is gone, the runtime links;
@@ -893,6 +922,28 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     std::fs::remove_file(&runtime).unwrap();
     let output = build();
     assert!(output.status.success(), "again: {}", text(&output.stdout));
+    // The script each link runs takes the SDK's own library, and refuses
+    // another SDK's that `lib/jump/..` leads to.
+    std::fs::create_dir(relinked.join("old/lib/below")).unwrap();
+    std::os::unix::fs::symlink("../old/lib/below", relinked.join("lib/jump")).unwrap();
+    for (directory, own) in [("lib", true), ("lib/jump/..", false)] {
+        let output = std::process::Command::new(&cmake)
+            .arg(format!(
+                "-DLIBRARIES={}",
+                relinked.join(directory).join(&runtime_file).display()
+            ))
+            .arg(format!("-DDIRECTORY={}", relinked.join("lib").display()))
+            .arg("-P")
+            .arg(root.join("build-relinked/hglrt-check-linked.cmake"))
+            .output()
+            .expect("CMake runs");
+        let said = text(&output.stderr);
+        assert_eq!(output.status.success(), own, "{directory}: {said}");
+        assert!(
+            own || said.contains("the runtime links"),
+            "{directory}: {said}"
+        );
+    }
     let library = relinked.join(format!("lib/libhgraph_runtime{suffix}"));
     std::fs::remove_file(&library).unwrap();
     std::os::unix::fs::symlink(format!("../old/lib/libhgraph_runtime{suffix}"), &library).unwrap();
@@ -1000,7 +1051,7 @@ pub(super) fn private_file(root: &std::path::Path, path: &str) -> std::path::Pat
 /// `cp -a FROM INTO/`: `from`, which is not followed where it is a
 /// symlink, copied into the directory `into`.
 #[cfg(unix)]
-pub(super) fn copy(from: &std::path::Path, into: &std::path::Path) {
+fn copy(from: &std::path::Path, into: &std::path::Path) {
     let status = std::process::Command::new("cp")
         .arg("-a")
         .arg(from)
