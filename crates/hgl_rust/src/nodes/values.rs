@@ -48,7 +48,7 @@ fn block_leaves(block: &Block) -> bool {
         .statements
         .iter()
         .any(|statement| match &statement.kind {
-            StatementKind::Leave => true,
+            StatementKind::Leave | StatementKind::Give(_) => true,
             StatementKind::Let { value, .. }
             | StatementKind::Publish {
                 change: Change::Whole(value),
@@ -134,6 +134,10 @@ impl Writer<'_> {
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
                     let _ = writeln!(text, "{tab}return Ok(());");
+                }
+                // FN-7. Only a value function gives a value.
+                StatementKind::Give(_) => {
+                    self.decline(statement.at, "a value function's `return` in a node");
                 }
                 StatementKind::Typed(_) => self.decline(statement.at, "a `Typed` statement"),
             }
@@ -282,14 +286,7 @@ impl Writer<'_> {
                 &natives::BOOL_EQUAL
             }
             _ => {
-                if let Some(symbol) = program
-                    .source_text(at.file)
-                    .and_then(|source| source.get(at.span.range()))
-                    && symbol
-                        .chars()
-                        .all(|character| "+-*/%<>=!&|^~".contains(character))
-                    && !symbol.is_empty()
-                {
+                if let Some(symbol) = call.symbol {
                     return self.missing(
                         at,
                         format_args!("the `Target::Function` call of `{name}` (`{symbol}`)"),

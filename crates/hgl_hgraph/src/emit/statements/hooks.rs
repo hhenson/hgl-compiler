@@ -1,13 +1,15 @@
-//! Print a lowered hook using the same preludes, line directives and
-//! branch writer as typed value code (EXPR-2, CTRL-10, FN-7).
+//! Print the lowered statements of a hook or a value function, using the
+//! same preludes, line directives and branch writer as typed value code
+//! (EXPR-2, CTRL-10, FN-7).
 
 use super::{Alternatives, Emitter, INDENT, Scope};
 use crate::emit::{losses, nullables, windows};
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, ValueKind};
 
 impl Emitter<'_> {
+    /// The statements of a hook, a value function or one of their branches.
     /// TIME-5, FN-7. Stamp the publication and leave of one return together.
-    pub(in crate::emit) fn hook_block(
+    pub(in crate::emit) fn code_block(
         &mut self,
         scope: &mut Scope,
         block: &Block,
@@ -24,7 +26,7 @@ impl Emitter<'_> {
             let mut whole = String::new();
             self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, written| {
                 for statement in group {
-                    if !emitter.hook_action(scope, statement, depth, &indent, written) {
+                    if !emitter.code_action(scope, statement, depth, &indent, written) {
                         break;
                     }
                 }
@@ -35,7 +37,7 @@ impl Emitter<'_> {
 
     /// One action inside the original statement's prelude and line stamps.
     /// A refused publication also suppresses its leave.
-    pub(in crate::emit) fn hook_action(
+    pub(in crate::emit) fn code_action(
         &mut self,
         scope: &mut Scope,
         statement: &Statement,
@@ -81,6 +83,7 @@ impl Emitter<'_> {
                 let written = self.code_value(scope, value);
                 text.push_str(&self.publish_result(&result, &written, statement.at, indent));
             }
+            StatementKind::Give(value) => self.give(scope, value.as_ref(), indent, text),
             StatementKind::Leave => text.push_str(&format!("{indent}return;\n")),
             StatementKind::Typed(stmt) => self.statement_text(scope, stmt, depth, text),
         }
@@ -117,6 +120,6 @@ impl<'i> Alternatives<'i> for &'i Choice {
         depth: usize,
         text: &mut String,
     ) {
-        emitter.hook_block(scope, arm, depth, text);
+        emitter.code_block(scope, arm, depth, text);
     }
 }

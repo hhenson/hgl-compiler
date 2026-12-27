@@ -67,8 +67,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- Written scalar handlers widen fitted integer literals to `f64`.
-- Left: operations in written handlers.
+- Written scalar handlers widen fitted integer literals to `f64` and emit the
+  supported arithmetic and unary negation candidates.
+- Left: numeric operations without a Rust body and other value types.
 
 ## NUM-2
 
@@ -76,6 +77,13 @@ hgraph: done
 
 - Uses checked signed arithmetic and the runtime's exact mixed comparison. Floating
   payloads use the SDK binary64 type.
+
+hgl-rust: partial
+
+- Written scalar nodes use checked `i64` addition, subtraction, multiplication
+  and negation. Release cases check overflow and the operator’s location.
+  Binary64 arithmetic follows the native floating-point outcomes.
+- Left: mixed numeric comparison emission.
 
 ## NUM-3
 
@@ -202,6 +210,13 @@ hgraph: done
 
 - Passes comparison tolerances as ordinary arguments in value code and as scalar
   configuration of a lifted comparison.
+
+hgl-rust: partial
+
+- Written nodes and lifted scalar equality calls accept omitted tolerances and
+  numeric zero literals, including signed floating zero and fitted integer zero.
+  The target names a nondefault option before body selection or sharing.
+- Left: runtime tolerances, mixed numeric equality and configured inequality.
 
 ## NUM-12
 
@@ -462,8 +477,8 @@ hgl-rust: partial
 
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
-  The shared generic `compare_` declaration and HGL comparison defaults
-  still need dispatch and emission.
+  Scalar Boolean equality specializes core’s ordered equality default. Other
+  HGL comparison defaults and generic `compare_` dispatch remain open.
 
 ## OPS-13
 
@@ -824,8 +839,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
-- A window lends its arrival even below the minimum. An exit alone has no delta.
-  Reader sampling and checked reads remain open.
+- A window lends its arrival even below the minimum. At a sample or an
+  exit alone the checked delta read gives `value.unset_read` (#3798).
+  Propagating window deltas to parents remains open.
 
 ## END-4
 
@@ -858,8 +874,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
-- A hand-wired count window hides its history on loss and starts afresh
-  at the next arrival. Invalidation of window children remains open.
+- Hand-wired windows start afresh after withdrawal, cancelling pending
+  exits, including one due that cycle. Invalidation of window children remains open.
 
 ## END-5
 
@@ -882,8 +898,9 @@ hgl-rust: partial
 
 - The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
-  at most one value by count. Count windows notify active readers even below
-  the minimum. Duration window notifications remain open.
+  at most one value by count. Both kinds notify active readers even below
+  the minimum. A simultaneous arrival and exit give one tick (#3798).
+  Composite window notifications remain open.
 
 ## END-6
 
@@ -901,8 +918,8 @@ hgraph: done
 hgl-rust: partial
 
 - The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated reads remain open.
-- Window storage retains the time of the latest arrival or exit across silence.
-  Samples and reads of the pre-evaluation time of a window output remain open.
+- Window readers see the latest arrival, exit or member sample time.
+  Generated reads of a window output remain open.
 
 ## END-7
 
@@ -975,11 +992,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The ring retains arrivals in order, lends departures and tracks validity,
-  minimum span or count, last change and next exit. The caller requests exits.
-  In `bench.collections::count_window`, arrivals wake the reader, which
-  borrows the held values oldest first once `all_valid` holds.
-  Reader samples, duration wakes and checked reads remain open.
+- `bench.windows` reads count and duration windows in graphs and map members.
+  Readers borrow the held list once ready and see departures even alongside
+  arrivals. A joining member samples the contents without either change.
+  The plan drops an unread window with its exit wake (#3798).
+- Capture, selection through references, composite deltas and emission remain open.
 
 ## END-10
 
@@ -1357,7 +1374,9 @@ runner: planned
 
 hgl-rust: partial
 
-- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end. Inheritance, computed bounds and real time remain unsupported.
+- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end.
+  The engine and test host share the exclusive ceiling even with no end (#3797).
+  Inheritance, computed bounds and real time remain unsupported.
 
 ## CRUN-3
 
@@ -1375,8 +1394,8 @@ runner: planned
 hgl-rust: partial
 
 - Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
-- Window exits use the microsecond step and exclude deadlines at or beyond
-  `forever`. Scheduling those exits remains open.
+- A duration window schedules its oldest arrival's exit one microsecond
+  past the maximum age, excluding deadlines at or beyond `forever` (#3798).
 
 ## CRUN-4
 

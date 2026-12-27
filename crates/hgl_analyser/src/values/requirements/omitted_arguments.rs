@@ -280,6 +280,10 @@ impl Typer<'_> {
             held,
             typer: Some(self),
         };
+        let fitted = quantifiers::Witnesses {
+            packs: known,
+            ..search
+        };
         search.settle(&condition, found, &close, &|term, state| {
             let Some(callee) = *target else { return false };
             let holds = |trial: &[Option<Argument>]| {
@@ -288,7 +292,7 @@ impl Typer<'_> {
             match holds(state) {
                 Some(verdict) => !verdict,
                 None => self
-                    .trial_defaults(declaration, generics, held, state, &close)
+                    .trial_defaults(&fitted, state, &close)
                     .is_some_and(|trial| holds(&trial) == Some(false)),
             }
         })
@@ -300,13 +304,13 @@ impl Typer<'_> {
     /// with the caller, after the witnesses agree.
     fn trial_defaults(
         &self,
-        declaration: &Declaration,
-        generics: &[GenericParameter],
-        held: &[Location],
+        witnesses: &quantifiers::Witnesses<'_, '_>,
         state: &[Option<Argument>],
         close: &dyn Fn(&mut [Option<Argument>]),
     ) -> Option<Vec<Option<Argument>>> {
         let program = self.env.program;
+        let declaration = witnesses.declaration;
+        let generics = witnesses.generics;
         let any = quantifiers::positive_anys(program, declaration);
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         let mut trial = state.to_vec();
@@ -318,16 +322,16 @@ impl Typer<'_> {
                 let GenericKind::Value(ty) = &generic.kind else {
                     return None;
                 };
-                if held.contains(&generic.at) {
+                if witnesses.held.contains(&generic.at) {
                     return None;
                 }
                 let default =
                     crate::values::operands::generic_default(program, declaration, generic)?;
                 // A pending view can still bind this slot before a default.
-                if any
-                    .iter()
-                    .any(|term| self.witness_can_supply_value(term, generics, index))
-                {
+                if any.iter().any(|term| {
+                    self.witness_can_supply_value(term, generics, index)
+                        && !witnesses.membership_rules_out_binding(term, state, index)
+                }) {
                     return None;
                 }
                 let place = crate::values::inference::generic_value_place(ty, &own, found);

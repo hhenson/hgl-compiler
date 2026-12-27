@@ -33,7 +33,8 @@
 //! * [`statement`]: what each statement of a graph's body is (FN-3, CTRL-1);
 //! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
 //! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
-//! * [`code`]: value bindings, branches and hook exits (EXPR-3, CTRL-10, FN-7);
+//! * [`code`]: value bindings, branches and exits of hooks and of value
+//!   functions, with a function's `expect` lines (EXPR-3, CTRL-10, FN-7, FN-20);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`operations`]: the checked list of core's native functions, by which
@@ -136,6 +137,8 @@ pub struct Lowered<'a> {
     pub graphs: Graphs,
     /// Written nodes, their instances and input variants (FN-2, GEN-2, ERR-15).
     pub nodes: nodes::Nodes,
+    /// Value functions with a body and their instances (FN-1, GEN-2, GEN-4).
+    pub functions: code::Functions,
     /// Which of core's operations each of its native functions is (NATIVE-7).
     pub operations: operations::Operations,
 }
@@ -173,6 +176,7 @@ pub fn lower<'a>(
     let readers = readers.finish();
     let operations = operations::Operations::of(program);
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
+    let functions = code::Functions::of(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
         program,
@@ -182,6 +186,7 @@ pub fn lower<'a>(
         services,
         graphs,
         nodes,
+        functions,
         operations,
     }
 }

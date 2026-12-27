@@ -353,6 +353,22 @@ const fn size(xs: list<i64>) -> i64 => 7
     }
 }
 
+/// FN-19, CTRL-16, TYPE-18: a nested guard uses each computed entry's type.
+#[test]
+fn computed_entries_resolve_nested_type_guards_per_pass() {
+    let checked = module(
+        r#"const fn pair(number: i64, text: str) -> i64 => number
+const fn through<...Ts>(items: ...Ts) -> i64 =>
+    pair(...{for k in arg_keys(Ts): if k >= 0 {
+        let entry = if type(items[k]) == type("") { "text" } else { 1 }
+        entry
+    }})
+test computed { through(1, "x") }
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// UNIT-12: reusing a pass name reports the duplicate alone.
 #[test]
 fn duplicated_pack_pass_names_report_only_the_duplicate() {

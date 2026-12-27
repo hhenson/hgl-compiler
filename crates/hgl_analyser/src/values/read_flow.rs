@@ -1,6 +1,7 @@
 //! Local bindings, facts and control state of a typing read. A speculative
 //! read snapshots the whole value so each field participates in rollback.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::Location;
@@ -709,18 +710,32 @@ impl Flow {
     }
 }
 
+/// ERR-12, TYPE-9: proving the payload present leaves an atomic connection
+/// atomic. TYPE-14: an input's omission suffix says nothing about its value.
+/// Borrow the ordinary payload, rebuilding only the atomic wrapper.
+pub(crate) fn non_null_read(ty: &Type) -> Option<Cow<'_, Type>> {
+    match ty.omission_removed() {
+        Type::Nullable(inner) => Some(Cow::Borrowed(inner)),
+        Type::Atomic(payload) => match payload.as_ref() {
+            Type::Nullable(inner) => Some(Cow::Owned(Type::atomic((**inner).clone()))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Flow {
     /// ERR-12: the type visible at this read and whether the path proves
     /// presence. A generic graph can have that proof before it knows the type.
-    pub(super) fn local_read_type(&self, local: LocalId) -> (&Type, bool) {
+    pub(super) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
         // EXPR-34: "A null is no S".
         let present =
             self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some();
-        let ty = match &self.locals[local].ty {
-            Type::Nullable(inner) if present => inner.as_ref(),
-            ty => ty,
-        };
-        (ty, present)
+        let ty = &self.locals[local].ty;
+        if present && let Some(read) = non_null_read(ty) {
+            return (read, true);
+        }
+        (Cow::Borrowed(ty), present)
     }
 
     /// EXPR-34: the struct that tests have proved `local` holds here.

@@ -868,11 +868,11 @@ fn pick(side: bool, a: f64, b: f64) -> ref f64 {
         return b
     }
 }
-fn with_math(x: i64) -> i64 {
-    when { return x + 1 }
+fn with_math(x: i64) -> bool {
+    when { return x > 0 }
     stop { }
 }
-fn calls_math(x: i64) -> i64 => with_math(x)
+fn calls_math(x: i64) -> bool => with_math(x)
 test uses_math { eval calls_math([1]) }
 fn with_var(x: i64) -> i64 {
     when {
@@ -887,12 +887,15 @@ fn with_var(x: i64) -> i64 {
         [
             "2: the type `i64?` of the input `maybe`",
             "5: a `ref` result",
-            "13: a `stop` hook",
+            "12: the `Target::Function` call of `gt_` (`>`)",
             "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
-    assert_eq!(report.unsupported_form.as_deref(), Some("a `stop` hook"));
+    assert_eq!(
+        report.unsupported_form.as_deref(),
+        Some("the `Target::Function` call of `gt_` (`>`)")
+    );
     assert!(output.files.is_empty());
 }
 

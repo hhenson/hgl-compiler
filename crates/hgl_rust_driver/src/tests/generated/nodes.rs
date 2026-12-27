@@ -289,9 +289,9 @@ fn real(x: f64) -> bool {
         return (quotient == (12.0 / x)) && !(remainder == remainder)
     }
 }
-fn real_equal(x: f64, y: f64) -> bool { when { return x =={abs: -0.0} y } }
+fn real_equal(x: f64, y: f64) -> bool { when { return x =={abs: -0.0, rel: 0} y } }
 fn bool_equal(x: bool, y: bool) -> bool { when { return x == y } }
-fn lifted_equal(x: i64, y: i64) -> bool => x == y
+fn lifted_equal(x: i64, y: i64) -> bool => eq_{rel: 0, abs: 0}(x, y)
 test traces {
     assert eval twice([1, _, 2]) == [7, _, 11]
     assert eval named([0, 2], [0, 3], [false, true]) == [7, -3]
@@ -313,11 +313,12 @@ test neg_overflow { eval neg([-9223372036854775808]) }
 test remainder_failure { eval rem([0]) }
 "#;
     let directory = scratch();
-    let checked = Checked::from_source(directory.path(), source);
-    let (_, mut ran) = checked.run_records(&checked.output).unwrap();
-    assert_eq!(ran.len(), 10);
-    assert!(matches!(ran[0].0, CaseOutcome::Passed));
-    for ((outcome, _), (marker, code, node)) in ran[1..].iter().zip([
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), 10);
+    assert!(matches!(outcomes[0], CaseOutcome::Passed));
+    for (outcome, (marker, code, node)) in outcomes[1..].iter().zip([
         ("fn divides", "division_by_zero", "divides"),
         ("# positional first", "division_by_zero", "positional"),
         ("# named first", "division_by_zero", "named"),
@@ -338,15 +339,10 @@ test remainder_failure { eval rem([0]) }
             "{outcome:?}"
         );
     }
-    let (_, record) = ran.remove(1);
-    let path = directory.path().join("graph_failure.txt");
-    RecordFile::create(&path, TARGET)
-        .unwrap()
-        .write(&[("m::graph_failure", record)])
-        .unwrap();
-    let record = fs::read_to_string(path).unwrap();
+    let (_, failure) = record.split_once("\ntest m::graph_failure\n").unwrap();
+    let (failure, _) = failure.split_once("\ntest ").unwrap();
     assert!(
-        record.contains("\ncell 0 13\nbroke numeric.division_by_zero\n"),
-        "{record}"
+        failure.contains("\ncell 0 13\nbroke numeric.division_by_zero\n"),
+        "{failure}"
     );
 }

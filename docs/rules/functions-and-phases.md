@@ -17,6 +17,7 @@ analyser: partial
 
 lowering: done
 
+- A value function with a body, each instance of a generic one and an HGL value candidate has its statements in `hgl_lower::code::Functions` (GEN-2, GEN-4, #3782). Tested in the golden `functions` and `tests/check.rs`.
 - Graph and lifted inputs and the arguments held for a run retain the parameter's `const` mark, including on defaults (FN-6, EXPR-2). A `capture` or `map` parent reads that mark by the child's input position (ERR-7, MAP-1).
 
 hgraph: partial
@@ -35,7 +36,8 @@ hgl-rust: partial
 
 - Emits a piece and wiring function from the lowered node interface for
   non-generic scalar result-bearing nodes.
-- Left: other interfaces, hooks, storage and operations in handlers.
+- Written handlers emit supported scalar native operations and Boolean equality.
+- Left: other interfaces, hooks, storage and general HGL value calls in handlers.
 
 ## FN-3
 
@@ -171,6 +173,8 @@ analyser: partial
 lowering: partial
 
 - A written handler leaves after a publishing return. A bare return leaves without publishing (#3296).
+- A value function's `return` is `Give`, with its value or none (#3782). Tested in the golden `functions` and `tests/check.rs`.
+- Left: a `return` inside a value function's loop, `switch` or bare block, and the body of a function written in place, stay typed (#3782).
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
 - Left: a `return` with a value where a graph gives none is reported (`WIRE_RETURN`).
 
@@ -570,6 +574,7 @@ analyser: partial
 lowering: partial
 
 - Gives an instance's `expect` lines with its arguments in place, and stores each node check with its inputs, empty for a start check (`hgl_lower::nodes::Check`).
+- A value function's lines have their conditions lowered, with the function's own way to fail (`hgl_lower::code::Check`, `Raises`, ERR-5, #3782). Tested in the golden `functions` and `tests/check.rs`. Those of a node, a source and a graph stay typed.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

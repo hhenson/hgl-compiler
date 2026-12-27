@@ -406,7 +406,7 @@ impl<'a> Writer<'a> {
                     return String::new();
                 }
             };
-            if !natives::zero_tolerance(from.simple()) {
+            if !natives::zero_tolerance(from.fitted_literal()) {
                 self.decline(
                     at,
                     format!(

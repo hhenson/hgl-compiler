@@ -502,6 +502,11 @@ outlives the call. `Call::hold` asks none of them, so `Refer` holds nothing open
 whether its index is evaluated in turn. A default carries its scope (UNIT-7). What cannot be bound is data (`Open`, `stop`),
 since the target reports it. `Call.text` comes with slice 2.
 
+**2a, first part, as built (#3782).** `Function` has `of`, `locals`, `parameters` as a count, `result`, `checks`, `raises` and
+`body`. A check's condition numbers its locals apart, in `checked`. `propagates` is stored, since the C++ reads it for the
+function's catch. `captures` and `reports` wait for their readers. Left in 2a: `Set`, `Do`, `Var`, `For`, `While`, `Switch`,
+`Target::Anonymous` as a `Function`, and the checks of nodes, sources and graphs.
+
 **So that no slice rebuilds an earlier one:**
 1. N1 computes `required` once, as the rule's aggregate with references in (section 2). hgraph's own cases are no part of
    it, so neither #2157 nor slice 4 changes a stored value.

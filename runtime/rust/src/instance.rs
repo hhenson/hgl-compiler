@@ -67,10 +67,11 @@ impl Instance {
         // TIME-10. An ordinary wire gives its reference on the first possible
         // cycle. Start hooks and their timers still use the requested time.
         let first_cycle = sched.first_cycle(now);
-        let made = graph::make(plan, |inits| {
-            Frame::start(&plan.layout, first_cycle, |start| inits.run(start))
-        });
-        let mut frame = made.map_err(|first| Failures::new(*first, Ok(())))?;
+        let mut frame = Frame::empty(plan.frame_bytes());
+        graph::make(plan, |inits| {
+            frame.make(&plan.layout, first_cycle, |start| inits.run(start))
+        })
+        .map_err(|first| Failures::new(*first, Ok(())))?;
         let id = sched.number();
         let in_cycle = sched.began(now);
         let (hints, given) = sched.shared();
@@ -81,7 +82,7 @@ impl Instance {
         let first = plan.begins.first().filter(|_| !in_cycle);
         if let Some(first) = first {
             cx.node = *first;
-            cx.hint(now);
+            cx.update_hint(None, Some(now));
         }
         let begins = first.is_some();
         Ok(Instance {
@@ -169,7 +170,7 @@ impl Instance {
             return Ok(());
         }
         assert!(now >= self.now, "a cycle lies before the last one");
-        assert!(now < FOREVER, "a cycle lies before `forever`");
+        sched.check_end(now);
         if now != self.now {
             self.walk = 0;
         } else if self.completed {
