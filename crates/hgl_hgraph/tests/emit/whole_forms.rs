@@ -451,6 +451,38 @@ fn a_forwarded_pack_leaves_the_suffix_for_the_fixed_parameter() {
     );
 }
 
+/// GEN-10c.4, GEN-10d.3, TYPE-9: all-null fields need every applicable
+/// leaf. A bounded pack must fit and repeated occurrences must agree.
+#[test]
+fn inferred_packs_respect_cardinality_and_repeated_bindings() {
+    let unit = written(
+        "module m\n\
+         abstract struct Variadic<...Ts> { cells: tuple<...Ts> }\n\
+         struct One<...Us{1}> : Variadic<...Us> {}\n\
+         struct Twice<...Us> : Variadic<...Us, ...Us> {}\n\
+         struct Probe {\n\
+             \x20   single: Variadic<i64>? = null\n\
+             \x20   unequal: Variadic<i64, str>? = null\n\
+             \x20   repeated: Variadic<i64, str, i64, str>? = null\n\
+         }\n",
+    );
+    let leaves: Vec<_> = unit
+        .lines()
+        .filter(|line| line.contains("applied_leaf_"))
+        .collect();
+    assert_eq!(leaves.len(), 2, "{leaves:?}");
+    assert!(
+        leaves
+            .iter()
+            .any(|line| line.contains("One_hgl<::hgraph::Int>>::value_meta()"))
+    );
+    assert!(
+        leaves
+            .iter()
+            .any(|line| line.contains("Twice_hgl<::hgraph::Int, ::hgraph::Str>>::value_meta()"))
+    );
+}
+
 /// The C++ of `program`, all of whose forms are written.
 fn written(program: &str) -> String {
     let emitted = emit(&[("m.hgl", program)]);

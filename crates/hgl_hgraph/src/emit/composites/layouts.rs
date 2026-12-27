@@ -67,77 +67,12 @@ pub(crate) struct Layout {
 type Decl = (usize, usize);
 type ApplicationEntry<T> = (Vec<GenericArgument>, T);
 
-/// TYPE-3, GEN-2: recover a leaf's arguments from those it forwards to an
-/// ancestor. Check the entire substituted parent, including repeated
-/// parameters and constants. Never guess a parameter the parent leaves open.
+/// TYPE-3, GEN-10: only register a leaf when the analyser can infer
+/// a valid application from its parent, even for a silent endpoint.
 pub(crate) fn specialized_leaf(program: &Program, owner: Decl, parent: &Type) -> Option<String> {
-    let Type::Named {
-        module,
-        declaration,
-        arguments,
-        ..
-    } = parent
-    else {
-        return None;
-    };
-    let Detail::Struct(read) = program.modules[owner.0].details.get(owner.1)? else {
-        return None;
-    };
     ancestors(program, owner).iter().find_map(|pattern| {
-        let Type::Named {
-            module: m,
-            declaration: d,
-            arguments: pattern_args,
-            ..
-        } = pattern
-        else {
-            return None;
-        };
-        if (m, d) != (module, declaration) {
-            return None;
-        }
-        // GEN-10: a forwarded pack occupies one pattern position but
-        // takes a range in the application, possibly the empty range.
-        let Detail::Struct(above) = program.modules[*m].details.get(*d)? else {
-            return None;
-        };
-        let mut given = Vec::new();
-        for parameter in &read.generics {
-            let slot = pattern_args.iter().position(|argument| match argument {
-                GenericArgument::Type(Type::Parameter { at, .. }) => *at == parameter.at,
-                GenericArgument::Constant(c) => {
-                    matches!(c.value, ConstantValue::Parameter { at, .. } if at == parameter.at)
-                }
-                _ => false,
-            })?;
-            let index = (0..above.generics.len())
-                .find(|&i| above.taken(i, pattern_args.len()).contains(&slot))?;
-            let pattern_range = above.taken(index, pattern_args.len());
-            let actual = above.taken(index, arguments.len());
-            // In Parent<...Us, T> both Us and T can be arguments of
-            // the same parent pack. Count the suffix from its end.
-            let prefix = &pattern_args[pattern_range.start..slot];
-            let suffix = pattern_range.end - slot - 1;
-            let start = actual.start + prefix.len();
-            let end = actual.end.checked_sub(suffix)?;
-            let range = if matches!(parameter.kind, GenericKind::Pack { .. }) {
-                start..end
-            } else if prefix
-                .iter()
-                .any(|arg| matches!(arg, GenericArgument::Type(ty) if names_pack(program, ty)))
-            {
-                end.checked_sub(1)?..end
-            } else {
-                start..start + 1
-            };
-            given.extend_from_slice(arguments.get(range)?);
-        }
-        if program.checked_struct_type(read, &given, pattern)? != *parent
-            || !hgl_analyser::inferred_struct_fits(program, owner, &given)
-        {
-            return None;
-        }
-        struct_type(program, owner, &given, None, &mut Keeps::default())
+        let leaf = hgl_analyser::infer_struct_from_parent(program, owner, pattern, parent)?;
+        cpp_type(program, &leaf)
     })
 }
 

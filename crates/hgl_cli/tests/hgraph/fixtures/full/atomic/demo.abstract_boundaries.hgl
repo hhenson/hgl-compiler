@@ -125,6 +125,7 @@ test recursive_generic_leaf {
 struct Inner<T> { shape: GenericParent<T>? = null }
 abstract struct Variadic<...Ts> { cells: tuple<...Ts> }
 struct Missing<...Us> : Variadic<...Us> {}
+struct One<...Us{1}> : Variadic<...Us> {}
 struct NestedBox {
     inner: Inner<str>? = null
     packed: Variadic<i64, str>? = null
@@ -134,6 +135,21 @@ fn empty_nested(x: i64) -> atomic<NestedBox> {
 }
 test only_null_nested_and_pack {
     assert eval empty_nested(x: [1]) == [NestedBox()]
+}
+
+# GEN-10c.4, GEN-10d.3, TYPE-9: One fits only the single argument.
+# Twice is the only possible leaf here and neither value is constructed.
+abstract struct Repeated<...Ts> { cells: tuple<...Ts> }
+struct Twice<...Us> : Repeated<...Us, ...Us> {}
+struct PackBox {
+    single: Variadic<i64>? = null
+    repeated: Repeated<i64, str, i64, str>? = null
+}
+fn empty_packs(x: i64) -> atomic<PackBox> {
+    when { return PackBox() }
+}
+test only_null_constrained_and_repeated_packs {
+    assert eval empty_packs(x: [1]) == [PackBox()]
 }
 
 # TYPE-3, TYPE-9, TYPE-16: both whole and delta dictionary writes.
@@ -194,4 +210,4 @@ test fixed_and_nullable_positions {
     assert eval rows(x: [1, 0, 1]) == [["r": (1, r)], ["r": null], ["r": (1, r)]]
 }
 
-# eval-run: compiler, 12 tests: nominal bundle boundaries on hgraph (#3854)
+# eval-run: compiler, 13 tests: nominal bundle boundaries on hgraph (#3854)

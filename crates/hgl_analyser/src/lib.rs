@@ -166,4 +166,4 @@ pub use type_values::TypeValues;
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };
-pub use values::{inferred_struct_fits, interface_signature, interface_value, response_reply};
+pub use values::{infer_struct_from_parent, interface_signature, interface_value, response_reply};
