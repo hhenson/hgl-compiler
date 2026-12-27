@@ -134,6 +134,7 @@ analyser: partial
 - Bound with `let`, `.value` is the call's output and `.error` an `error`, both connections; `.value` of an outputless call is `capture.output_field`
 - A function parameter is a callable it names (FN-17, #2391): the call is checked against the parameter's function type, and a `const fn` parameter given no connection is `capture.phase` at the call that makes the instance
 - Checks a direct `.value` or `.error` read as well as projection from a `let` binding.
+- Core's captured `slice` rejects a constant zero step at the argument (EXPR-35). A live zero step fails inside the boundary. Tests: `slices`, `child_sinks`.
 - Any other use of a whole `capture`, bound with `var` among them, is `type.mismatch` at it: the name a `let` gives it is read only as `.value` or `.error`, and a second `let` takes neither.
 - Left: Dropping the whole `capture` is unchecked.
 
@@ -196,7 +197,8 @@ hgraph: partial
 
 - The host stops the failed part before its next sibling runs (TIME-2).
   A selector in the enclosing graph starts a fresh part on the next input
-  tick unless restart is disabled.
+  tick unless restart is disabled. Two distinct live switch branches share
+  one compiled graph so consecutive input ticks can each start a fresh part.
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The
