@@ -590,7 +590,8 @@ pub(super) struct ChildOrigin {
     pub(super) deferred: Option<Vec<WrittenStep>>,
     /// The steps to the collection the last step is into, where each is
     /// named when the program is compiled, whether or not the last one is:
-    /// `xs` of `xs[i]`. `None` for the input itself.
+    /// `xs` of `xs[i]`. A dependent dot path keeps its nearest known
+    /// ancestor here. `None` for the input itself.
     pub(super) parent: Option<Vec<Step>>,
     /// True where the last step is into a dictionary or an unsized list,
     /// which may not hold the child it names.

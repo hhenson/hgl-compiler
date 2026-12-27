@@ -119,3 +119,11 @@ hgraph: partial
 - Left: user-supplied native candidates, non-HGL temporal bodies,
   and native arguments with no provider representation are reported. Runtime providers
   for further core operations are tracked under those operations.
+
+hgl-rust: partial
+
+- Lifted scalar calls and written node handlers select a Rust body from the
+  checked core operation identity and policy. The table test matches each
+  native body to one checked operation.
+- The target reports unsupported operations by name. User providers and
+  composite argument and result types remain open.

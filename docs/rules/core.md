@@ -67,8 +67,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- Written scalar handlers widen fitted integer literals to `f64`.
-- Left: operations in written handlers.
+- Written scalar handlers widen fitted integer literals to `f64` and emit the
+  supported arithmetic and unary negation candidates.
+- Left: numeric operations without a Rust body and other value types.
 
 ## NUM-2
 
@@ -76,6 +77,13 @@ hgraph: done
 
 - Uses checked signed arithmetic and the runtime's exact mixed comparison. Floating
   payloads use the SDK binary64 type.
+
+hgl-rust: partial
+
+- Written scalar nodes use checked `i64` addition, subtraction, multiplication
+  and negation. Release cases check overflow and the operator’s location.
+  Binary64 arithmetic follows the native floating-point outcomes.
+- Left: mixed numeric comparison emission.
 
 ## NUM-3
 
@@ -101,9 +109,11 @@ hgraph: done
 
 hgl-rust: partial
 
-- The shared value rules implement exact and configured equality for numeric
-  pairs and report invalid tolerances. The emitter still needs to bind the
-  options and report the fault (#3274, R2.5).
+- Written nodes and lifted calls compare two `i64` values or two `f64` values
+  with the default zero tolerances. The target checks the options before
+  selecting or sharing a body and names a nonzero option when declining it.
+  Mixed numeric equality, configured
+  tolerances and `numeric.invalid_tolerance` emission remain open (#3274).
 
 ## NUM-5
 
@@ -200,6 +210,13 @@ hgraph: done
 
 - Passes comparison tolerances as ordinary arguments in value code and as scalar
   configuration of a lifted comparison.
+
+hgl-rust: partial
+
+- Written nodes and lifted scalar equality calls accept omitted tolerances and
+  numeric zero literals, including signed floating zero and fitted integer zero.
+  The target names a nondefault option before body selection or sharing.
+- Left: runtime tolerances, mixed numeric equality and configured inequality.
 
 ## NUM-12
 
@@ -460,8 +477,8 @@ hgl-rust: partial
 
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
-  The shared generic `compare_` declaration and HGL comparison defaults
-  still need dispatch and emission.
+  Scalar Boolean equality specializes core’s ordered equality default. Other
+  HGL comparison defaults and generic `compare_` dispatch remain open.
 
 ## OPS-13
 
@@ -871,6 +888,10 @@ analyser: partial
 hgraph: partial
 
 - Writes input activity control and suppresses silent no-change collection updates. A window result holds its last arrival until the handler's evaluation finishes (END-9).
+- A list's designation observer follows the input's activity. During evaluation,
+  the observer wake filter also admits publications and losses on other inputs
+  activated by a `when` handler (TIME-3, TIME-10). Input activity cannot be
+  changed in `start` (TIME-5).
 - A keyed map reports a cleared window and a departing key together in
   the parent delta's `removed` set (#2161).
 - A growing list position holding a valid empty child can be dropped and
@@ -1019,6 +1040,7 @@ analyser: partial
 
 - `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
 - A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
+- Left: admit `when { invalidate(out.b) }` for a node returning `Pair?` (TYPE-9, END-7, END-8, #1605, #3908).
 - Left: a place in an input is `endpoint.argument`, as an input itself is under END-4, where the text has `binding.immutable`.
 
 hgraph: partial
@@ -1026,7 +1048,7 @@ hgraph: partial
 - A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
-- Left: a dictionary's entry.
+- Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
 
 hgl-rust: partial
 
@@ -2340,7 +2362,7 @@ hgraph: partial
 - `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
 - An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
 - A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
-- A delta removing an unknown struct field, or naming an invalid removed part in a nullable struct or tuple, stays separate so publication reports the removal error (TYPE-16i.4–5).
+- A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026, #2586).
