@@ -454,18 +454,29 @@ impl<'a> Typer<'a> {
                     .types()
                     .all(|ty| whole(ty) && !crate::declared::names_parameter(ty))
             {
-                let fixed = &mut bindings.explicit.fixed;
-                let stated = self.singleton_callback_bindings(|at| {
-                    fixed.iter().flatten().any(
-                        |argument| matches!(argument, Argument::Type(ty) if mentions(ty, &[at])),
+                let written_types: Vec<_> = bindings
+                    .explicit
+                    .fixed
+                    .iter_mut()
+                    .filter_map(|argument| match argument {
+                        Some(Argument::Type(ty)) => Some(ty),
+                        _ => None,
+                    })
+                    .chain(
+                        bindings
+                            .explicit
+                            .pack
+                            .iter_mut()
+                            .flat_map(|pack| &mut pack.types),
                     )
+                    .collect();
+                let stated = self.singleton_callback_bindings(|at| {
+                    written_types.iter().any(|ty| mentions(ty, &[at]))
                 });
                 if !stated.is_empty() {
                     let map: Vec<_> = stated.iter().map(|(at, ty)| (*at, ty)).collect();
-                    for argument in fixed.iter_mut().flatten() {
-                        if let Argument::Type(ty) = argument {
-                            *ty = substitute_within(ty, &map);
-                        }
+                    for ty in written_types {
+                        *ty = substitute_within(ty, &map);
                     }
                 }
             }

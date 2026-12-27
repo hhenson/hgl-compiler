@@ -1552,6 +1552,23 @@ fn a_generic_body_uses_nested_operand_types_when_checking_a_pack_function_law() 
 }
 
 #[test]
+fn a_generic_body_uses_stated_types_for_a_written_operator_pack() {
+    // GEN-7c, GEN-8b, GEN-18, FN-17e: T supplies a written pack member.
+    let source = given_on(
+        "associative(g)",
+        concat!(
+            "operator pack_plus<...Ps>(a: i64, b: i64) -> i64\n",
+            "    requires each P in types(Ps) { P == i64 }\n",
+            "    properties<i64> { associative }\n",
+            "impl const fn pack_plus(a: i64, b: i64) -> i64 => a + b\n",
+            "const fn top<T>(a: T) -> T requires T == i64 => pass(twice_by<T>, pack_plus<T>, a)",
+        ),
+    );
+    let accepted = check(&[("m.hgl", &source)]);
+    assert_eq!(accepted.judged(), NONE, "{}", accepted.report);
+}
+
+#[test]
 fn a_function_given_on_without_its_law_is_unmet_at_that_call() {
     // GEN-3, GEN-18 conditions 3 and 4 (#2790): the condition is false, not
     // one this compiler cannot judge.
