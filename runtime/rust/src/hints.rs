@@ -402,7 +402,11 @@ pub(crate) struct RunHints(Mutex<Hints>);
 
 impl RunHints {
     pub(crate) fn new() -> Self {
-        Self(Mutex::new(Hints::new()))
+        let mut hints = Hints::new();
+        // Starts may share a deadline, then split into separate deadlines
+        // on the first walk. Prepare the first branch with the run queue.
+        hints.splits.reserve(1);
+        Self(Mutex::new(hints))
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Hints> {
