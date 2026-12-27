@@ -27,10 +27,12 @@
 #include <exception>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -80,6 +82,65 @@ struct Never {
 template <class S>
 hgraph::Port<S> never(hgraph::Wiring& wiring) {
     return hgraph::wire<Never<S>>(wiring);
+}
+
+// ---- Loss of a temporal if condition (CTRL-2, CTRL-13) ---------------------
+
+namespace detail {
+
+struct IfKey {
+    static constexpr auto name = "hgl.if_key";
+
+    static void eval(hgraph::In<"condition", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> condition,
+                     hgraph::Out<hgraph::TS<hgraph::Int>> out) {
+        // hgraph keeps its child on an invalid key. Give loss its own key
+        // so it stops the child even if the next condition has the old value.
+        out.set(condition.valid() ? static_cast<hgraph::Int>(condition.value()) : hgraph::Int{-1});
+    }
+};
+
+template <class S>
+hgraph::SwitchBranchGraph absent_if(hgraph::Wiring& wiring, std::span<const hgraph::WiringPortRef> inputs) {
+    auto child = wiring.child_wiring();
+    std::vector<const hgraph::TSValueTypeMetaData*> schemas;
+    schemas.reserve(inputs.size());
+    for (const auto& input : inputs) {
+        schemas.push_back(input.schema);
+    }
+    std::optional<hgraph::WiringPortRef> result;
+    if constexpr (!std::is_void_v<S>) {
+        result = never<S>(child).erased();
+    }
+    return {{}, std::move(child).finish_subgraph(std::move(result), std::move(schemas))};
+}
+
+inline hgraph::WiringPortRef if_key(hgraph::Wiring& wiring, hgraph::WiringPortRef condition,
+                                    std::vector<hgraph::SwitchBranchGraph>& branches) {
+    for (auto& branch : branches) {
+        branch.key = hgraph::Value{static_cast<hgraph::Int>(branch.key.view().checked_as<hgraph::Bool>())};
+    }
+    auto port = hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, std::move(condition)};
+    return hgraph::wire<IfKey>(wiring, port).erased();
+}
+
+} // namespace detail
+
+/// CTRL-2, CTRL-13: A missing condition retires the active branch and
+/// withdraws its result. Both Boolean cases are supplied by the compiler.
+template <class S>
+hgraph::WiringPortRef if_(hgraph::Wiring& wiring, hgraph::WiringPortRef condition,
+                          std::span<const hgraph::WiringPortRef> inputs, std::vector<hgraph::SwitchBranchGraph> branches) {
+    auto key = detail::if_key(wiring, std::move(condition), branches);
+    return hgraph::compiled::switch_(wiring, std::move(key), inputs, std::move(branches),
+                                     detail::absent_if<S>(wiring, inputs));
+}
+
+/// CTRL-2, CTRL-3: A missing condition also stops a branch of an outputless if.
+inline void if_sink_(hgraph::Wiring& wiring, hgraph::WiringPortRef condition,
+                     std::span<const hgraph::WiringPortRef> inputs, std::vector<hgraph::SwitchBranchGraph> branches) {
+    auto key = detail::if_key(wiring, std::move(condition), branches);
+    hgraph::compiled::switch_sink_(wiring, std::move(key), inputs, std::move(branches),
+                                   detail::absent_if<void>(wiring, inputs));
 }
 
 // ---- A deferred child's owned result (FN-9) ------------------------------

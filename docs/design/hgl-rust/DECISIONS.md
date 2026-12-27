@@ -3,8 +3,11 @@
 [README.md](README.md) records the owner's decisions, including value lifetime and the shared log.
 These comparisons inform the design (#3758). They change no engine behaviour.
 
-Run `cargo bench -p hgl_engine --bench decisions` from the root for D1–D3. Each row gives ns per
-publication, copy first. The current result and flag precede the Mac and three Linux runs
+Run `cargo bench -p hgl_engine --bench decisions` from the root. Linux and macOS also run
+the [D4 process comparison](#d4-deliver-the-latest-quote-between-processes).
+
+For D1–D3 each row gives ns per publication, copy first. The current result and flag
+precede the Mac and three Linux runs
 (v2 for D1 and D2, v3 for D3), then the original v1 pairs.
 The [bench](../../../runtime/rust/benches/decisions.rs) warms both paths, alternates their order
 and reports the median of seven samples each. `pairs` counts how often the chosen path took over
@@ -20,6 +23,7 @@ Rust 1.100.0. `idle` means no added work. `busy` adds workers to the existing lo
 
 | Recorded run | Machine | Starting conditions | Added workers |
 |---|---|---|---|
+| [D4 macOS, runs 1–3](../../../runtime/rust/benches/decisions/macos-process.txt) `f9434f4c3010` | Apple M5 Ultra, 36 cores | 93%, 88–90%, 93% CPU idle | 18 |
 | [v2/v3 Linux, runs 1–3](../../../runtime/rust/benches/decisions/linux-v2-v3.txt) `a7c0a1e4b9c9` | AMD Threadripper 9980X, 64 cores, 128 threads | Load averages 64.29, 78.02, 90.22 | 64 |
 | [v3 macOS, D3](../../../runtime/rust/benches/decisions/macos-d3-v3.txt) `350bdc56ab15` | Apple M5 Ultra, 36 cores | 74–78% CPU idle | 18 |
 | [v2 macOS](../../../runtime/rust/benches/decisions/macos-v2.txt) `f7d54d836d3c` | Apple M5 Ultra, 36 cores | 93% CPU idle | 18 |
@@ -161,9 +165,38 @@ At one reader it lost, 38.8 against 25.9 ns per cycle. That comparison included 
 
 ## D4. Deliver the latest quote between processes
 
-Keep the log (README decision 5). A separate overwritten slot could suit a reader that only wants the
-latest bid and ask, if copying and checking the slot beats reading a committed frame in place.
-The two-process comparison is the second part of #3758.
+**Keep the log** ([README decision 5](README.md)). A reader can use a committed quote in
+place and catch up after a pause. A display that needs just the latest bid and ask could use
+one overwritten slot. Each reader must copy it and retry if the writer changed the version.
+An update can disappear between reads.
+
+**macOS.** The 16 B bid and ask never flagged. With one reader and no added workers,
+the log p50 was 83 ns and the slot 83–84 ns. All three recorded runs flagged the log at
+8 B with ten readers and 32 B with four or ten readers without added workers. A fourth
+check repeated both 32 B flags but missed the margin at 8 B (334 vs 292 ns). At 32 B with
+ten readers the log p50 was 375–417 ns against 292 ns for the slot. With added workers,
+the slot skipped 23, 66 and 1 of 60,000 deliveries respectively. No busy flag repeated
+across all runs. Check those small sizes on Linux and with bursty quotes before adding
+a latest-only path (#3787). The smallest gaps approach one clock tick (about 42 ns).
+
+Linux: to be measured on a quiet server.
+
+The [bench](../../../runtime/rust/benches/decisions/process.rs) uses the prototype's single
+writer, commit word and spinning readers (`3e6df8586`). It touches the mapped pages before
+timing. No segment changes, sleeping or recovery. One process sends to 1, 4 or 10 others.
+The first word carries the send time and the last the sequence where it fits. The log reader
+uses those words directly. The slot reader copies every word atomically and checks the version.
+
+Each path sends 2,200 records at least 50 µs apart, or 220 at 500 µs for 1 MiB.
+Discard the first 200 or 20 respectively. Report ns from send to validated read.
+Take the middle reader by p50 (upper middle for four), then the middle of three trials
+by p50, keeping its p99. `skipped` sums missed slot updates across all readers and trials.
+The log must deliver every sequence in order.
+
+Each pair counts as a slot win if the log p50 exceeds 1.2 times the slot p50 and the slot
+p99 is no higher. Alternate which path runs first. `REVISIT` requires at least two wins out of three,
+the same advantage in the reported figures and no skips. The current result precedes three
+recorded Mac runs in the same column order.
 
 On 25 December 2026, [shared-memory §§1,7](shared-memory.md) (`986a8f045`, Linux x86, 64 cores,
 128 threads, load 42–188) reported a 34 ns median append and 25.9 million 64 B messages/s on tmpfs.

@@ -28,12 +28,13 @@ use crate::body::TokenSite;
 use crate::body::terms::CoreName;
 use crate::declared::WEIGHT;
 use crate::hir::{
-    BinaryOperator, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, Value, ValueCategory,
+    AnonymousFunction, AnonymousSpecialization, Argument, BinaryOperator, Body, Callee, Expr,
+    ExprKind, FIELD_LOOP_LOCAL_PREFIX, Form, Local, LocalId, Stmt, Value, ValueCategory,
 };
 use crate::program::LocalKind;
 use crate::program_tables::{Given, Key};
-use crate::types::{CallArguments, Constant, ConstantValue, Type};
-use crate::{codes, local_error};
+use crate::types::{CallArguments, Constant, ConstantValue, FunctionParameter, FunctionType, Type};
+use crate::{codes, error, local_error};
 
 impl<'a> Typer<'a> {
     /// `x[a:b:c]` (EXPR-35).
@@ -61,20 +62,17 @@ impl<'a> Typer<'a> {
             if !self.slices_stand(&base, node.at()) {
                 return unread;
             }
-            let given = self.slice_operands(&written, base);
-            // GEN-21h, condition 4: a lifted call would put a null or a step
-            // of 1 for one that has no value yet, where brackets wait.
-            if self.slices_connection(written.node, given.iter().map(|part| &part.value)) {
+            let Some(given) = self.slice_operands(&written, base) else {
                 return unread;
-            }
+            };
             return self.call_of_slice(node.at(), given, Type::Unknown, expected);
         }
         let base = self.index_receiver(base);
-        if self.slices_connection(written.node, [&base]) {
-            return unread;
-        }
         if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             return self.tuple_slice(base, &written);
+        }
+        if let Some(taken) = self.composed_slice(&base, &written, Vec::new(), expected) {
+            return taken;
         }
         if let Some(taken) = self.fixed_slice(&base, &written, expected) {
             return taken;
@@ -89,10 +87,13 @@ impl<'a> Typer<'a> {
             // Which elements it takes, and so whether it is fixed, is not known.
             return unread;
         }
-        if !stands {
+        if !stands || !self.lifts_row(&given) {
             return (ExprKind::Unread, ty);
         }
-        self.call_of_slice(node.at(), given, ty, None)
+        // GEN-21h: the row's value is what is sliced, and the table above
+        // says its type, which binds the call as a written place does.
+        let place = matches!(given[0].value.ty, Type::Atomic(_)).then(|| ty.clone());
+        self.call_of_slice(node.at(), given, ty, place.as_ref())
     }
 
     /// GEN-19f: core's `slice` called by its name, of a type whose slices
@@ -115,6 +116,11 @@ impl<'a> Typer<'a> {
         let Some([sequence, result]) = self.written_types(call, callee, public, generics) else {
             return unread;
         };
+        // EXPR-2: what is written before the row, `closed` among it, is
+        // evaluated before it, and is read there.
+        let reported = self.results.diagnostics.len();
+        let early = self.read_where(&written, |part| before_row(&written, part));
+        let clean = self.results.diagnostics.len() == reported;
         let base = match &sequence {
             Some(sequence) => self.read_source(&written.base.retain(), Some(sequence)),
             None => self.projection_base(written.base),
@@ -136,6 +142,12 @@ impl<'a> Typer<'a> {
             atomic_payload(sliced),
             Type::Tuple(_) | Type::List { size: Some(_), .. }
         );
+        if children && !clean {
+            // EXPR-3: a later reading of such a part comes after what the row
+            // assigns, so the reports of this one stand.
+            self.read_where(&written, |part| !before_row(&written, part));
+            return unread;
+        }
         let base = match sequence.filter(|_| children) {
             Some(sequence) => {
                 // GEN-19e: an S that is a row is the type of what the wrappers
@@ -158,16 +170,14 @@ impl<'a> Typer<'a> {
         let base = self.index_receiver(base);
         // GEN-21h: the children of a connection of either are put together,
         // by the call as by the brackets.
-        if children && self.composes(&base) {
-            self.unsupported_connection(call.at());
-            return unread;
-        }
         let taken = if !children {
             None
         } else if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             Some(self.tuple_slice(base.clone(), &written))
         } else {
-            self.fixed_slice(&base, &written, result.as_ref().or(expected))
+            let place = result.as_ref().or(expected);
+            self.composed_slice(&base, &written, early, place)
+                .or_else(|| self.fixed_slice(&base, &written, place))
         };
         if let Some((kind, ty)) = taken {
             // GEN-8: R is the type of the slice.
@@ -189,39 +199,63 @@ impl<'a> Typer<'a> {
     }
 
     /// The operands of a slice of a program's own type, each read as an
-    /// operand of the call it is (GEN-19f, condition 3).
-    fn slice_operands(&mut self, written: &WrittenSlice<'_>, base: Expr) -> Vec<Given> {
+    /// operand of the call it is (GEN-19f, condition 3). `None` where the
+    /// step is rejected.
+    fn slice_operands(&mut self, written: &WrittenSlice<'_>, base: Expr) -> Option<Vec<Given>> {
         let mut given = vec![Given::read(0, written.base.retain(), base)];
         for (key, part) in keys(written) {
             let mut operand = self.operand(0, part.retain());
             operand.key = key;
+            if written.is_step(part) && !self.steps(&operand.value) {
+                return None;
+            }
             given.push(operand);
         }
-        given
+        Some(given)
     }
 
     /// EXPR-35, conditions 1 and 4: the operands of core's `slice`, the ends
     /// each an `i64` or an `i64?` and the step an `i64`. An end written
     /// `null` "is as one left out". `None` where one of them is rejected.
     fn row_operands(&mut self, written: &WrittenSlice<'_>, base: Expr) -> Option<Vec<Given>> {
-        let written = &WrittenSlice {
-            begin: written.begin.filter(|end| !end.null()),
-            end: written.end.filter(|end| !end.null()),
-            ..*written
-        };
+        let written = &without_nulls(written);
+        let parts = self.read_where(written, |_| true);
+        self.operands_read(written, base, parts)
+    }
+
+    /// The operands of [`Typer::row_operands`], of `parts` that have been read.
+    fn operands_read(
+        &mut self,
+        written: &WrittenSlice<'_>,
+        base: Expr,
+        mut parts: Vec<PartRead<'_>>,
+    ) -> Option<Vec<Given>> {
+        let written = &without_nulls(written);
         let nullable = Type::Nullable(Box::new(INTEGER.clone()));
         let mut given = vec![Given::read(0, written.base.retain(), base)];
         let mut fits = true;
         for (key, part) in keys(written) {
+            let read = parts
+                .iter()
+                .position(|read| read.part.site() == part.site());
+            let Some(value) = read.and_then(|read| parts.swap_remove(read).value) else {
+                fits = false;
+                continue;
+            };
+            if matches!(key, Key::Configuration(_)) {
+                let mut option = Given::read(0, part.retain(), value);
+                option.key = key;
+                given.push(option);
+                continue;
+            }
             let step = written.is_step(part);
-            let value = self.read_part(part, step);
             fits &= self.admits(if step { INTEGER } else { &nullable }, &value.ty);
+            if step && fits {
+                fits = self.steps(&value);
+            }
             let mut operand = Given::read(0, part.retain(), value);
             operand.key = key;
             given.push(operand);
-        }
-        if self.slices_connection(written.node, given.iter().map(|part| &part.value)) {
-            return None;
         }
         if !fits {
             return None;
@@ -234,12 +268,60 @@ impl<'a> Typer<'a> {
         Some(given)
     }
 
+    /// GEN-21h, condition 4: a connected step is an `i64`. One of `i64?` is
+    /// reported, as a null has no step to be (ERR-12).
+    fn steps(&mut self, step: &Expr) -> bool {
+        let from = match &step.kind {
+            ExprKind::NullRead { value, .. } => value.as_ref(),
+            _ => step,
+        };
+        if !matches!(from.ty.omission_removed(), Type::Nullable(_)) || !self.composes(from) {
+            return true;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            step.at,
+            format!(
+                "the step of a slice is an `i64`, and this is a connection of `{}`",
+                from.ty
+            ),
+            "ERR-12",
+        ));
+        false
+    }
+
     /// Reads the parts of a slice whose base says nothing of it, so that
     /// what is wrong in them is reported.
     fn read_parts(&mut self, written: &WrittenSlice<'_>) {
-        for (_, part) in keys(written) {
-            self.read_part(part, written.is_step(part));
+        self.read_where(written, |_| true);
+    }
+
+    /// Reads the parts of `written` that `chosen` takes, in the order they are
+    /// written (EXPR-2).
+    fn read_where<'w>(
+        &mut self,
+        written: &WrittenSlice<'w>,
+        chosen: impl Fn(Written<'w>) -> bool,
+    ) -> Vec<PartRead<'w>> {
+        let mut parts = Vec::new();
+        for (key, part) in keys(written) {
+            if !chosen(part) {
+                continue;
+            }
+            let value = match key {
+                Key::Configuration(_) => self.read_closed(part),
+                _ => Some(self.read_part(part, written.is_step(part))),
+            };
+            // A block's own locals, and a `var` as it is here, say what it is.
+            let category = (value.as_ref()).map_or(ValueCategory::Value, |it| self.category(it));
+            parts.push(PartRead {
+                part,
+                value,
+                category,
+            });
         }
+        parts
     }
 
     /// EXPR-35: the slice of the tuple `base`, the tuple "of the types at
@@ -295,6 +377,21 @@ impl<'a> Typer<'a> {
         }
         let ty = Type::Tuple(taken.iter().map(|(_, ty)| ty.clone()).collect());
         let at = written.node.at();
+        if taken.is_empty()
+            && self.in_composition()
+            && matches!(base.ty.omission_removed(), Type::Atomic(_))
+        {
+            match self.category(&base) {
+                // GEN-21h: an atomic is waited for whole, and no child of it
+                // is wired that would wait.
+                ValueCategory::Connection => return (nothing_of(base, at), ty),
+                ValueCategory::Unsettled if !self.env.generic_locations().is_empty() => {
+                    self.defer_slice(written.node);
+                    return (ExprKind::Unread, ty);
+                }
+                _ => {}
+            }
+        }
         let kind = self.of_row(base, at, &ty, |_, row| {
             ExprKind::Tuple(
                 (taken.into_iter())
@@ -321,6 +418,10 @@ impl<'a> Typer<'a> {
         else {
             return None;
         };
+        if self.composes(base) {
+            // GEN-21h: the call that is lifted gives a `list<T>`.
+            return None;
+        }
         let wanted = match not_null(expected) {
             Some(Type::List {
                 size: Some(wanted), ..
@@ -384,14 +485,7 @@ impl<'a> Typer<'a> {
         written: &WrittenSlice<'_>,
     ) -> ExprKind {
         let at = written.node.at();
-        let index = self.flow.locals().len();
-        self.flow.declare_unnamed(Local {
-            name: format!("{FIELD_LOOP_LOCAL_PREFIX}{index}"),
-            at,
-            kind: LocalKind::Iteration,
-            ty: INTEGER.clone(),
-            category: ValueCategory::Value,
-        });
+        let index = self.position_local(at);
         let entry = made(ExprKind::Local(index), INTEGER.clone(), at);
         // Every position is in the row, so neither the end of the range nor
         // the arithmetic overflows.
@@ -409,11 +503,46 @@ impl<'a> Typer<'a> {
             lower: Box::new(integer(lower, at)),
             upper: Box::new(integer(upper, at)),
         };
+        let range = made(range, Type::list(INTEGER.clone(), None), at);
+        self.loop_of(row, index, range, Some(position), element)
+    }
+
+    /// The local that a loop form over positions binds, at `at`.
+    fn position_local(&mut self, at: Location) -> LocalId {
+        let index = self.flow.locals().len();
+        self.flow.declare_unnamed(Local {
+            name: format!("{FIELD_LOOP_LOCAL_PREFIX}{index}"),
+            at,
+            kind: LocalKind::Iteration,
+            ty: INTEGER.clone(),
+            category: ValueCategory::Value,
+        });
+        index
+    }
+
+    /// `[for index in over: row[position]]`, the position `index` itself
+    /// where none is given.
+    fn loop_of(
+        &self,
+        row: &Expr,
+        index: LocalId,
+        over: Expr,
+        position: Option<Expr>,
+        element: &Type,
+    ) -> ExprKind {
+        let at = over.at;
+        let position =
+            position.unwrap_or_else(|| made(ExprKind::Local(index), INTEGER.clone(), at));
+        self.each_position(index, over, element_at(row, position, element.clone()))
+    }
+
+    /// `[for index in over: entry]`.
+    fn each_position(&self, index: LocalId, over: Expr, entry: Expr) -> ExprKind {
         ExprKind::ListComprehension {
             composition: self.modes.graph(),
             names: vec![index],
-            sequence: Box::new(made(range, Type::list(INTEGER.clone(), None), at)),
-            entry: Box::new(element_at(row, position, element.clone())),
+            sequence: Box::new(over),
+            entry: Box::new(entry),
             ordinary_size: None,
             collection_size: None,
         }
@@ -440,7 +569,9 @@ impl<'a> Typer<'a> {
 
     /// What `shape` makes of the elements of `base`, a tuple or a list, as a
     /// value of `ty`. `x` is evaluated once (EXPR-35, condition 1): one that
-    /// is more than a name is held first.
+    /// is more than a name is held first. In composition each child is
+    /// selected through a `T?` as an index selects it (GEN-21h, condition 3),
+    /// so the connection is held, and not what a read of it gives.
     fn of_row(
         &mut self,
         base: Expr,
@@ -452,17 +583,34 @@ impl<'a> Typer<'a> {
             return shape(self, &base);
         }
         let mut statements = Vec::new();
-        let category = if self.modes.graph() {
-            self.category(&base)
-        } else {
-            ValueCategory::Value
-        };
-        let row = self.flow.hold(base, category, &mut statements);
+        let row = self.held_row(base, &mut statements);
         let kind = shape(self, &row);
         ExprKind::Block {
             statements,
             value: Some(Box::new(made(kind, ty.clone(), at))),
         }
+    }
+
+    /// `base` under a name that `statements` binds.
+    fn held_row(&mut self, base: Expr, statements: &mut Vec<Stmt>) -> Expr {
+        let category = if self.modes.graph() {
+            self.category(&base)
+        } else {
+            ValueCategory::Value
+        };
+        if self.in_composition()
+            && category == ValueCategory::Connection
+            && let ExprKind::NullRead { value, raise, code } = base.kind
+        {
+            let value = self.held_row(*value, statements);
+            let kind = ExprKind::NullRead {
+                value: Box::new(value),
+                raise,
+                code,
+            };
+            return Expr { kind, ..base };
+        }
+        self.flow.hold(base, category, statements)
     }
 
     /// Whether reading `value` again gives the same value and does nothing
@@ -493,12 +641,8 @@ impl<'a> Typer<'a> {
 
     /// Whether this compiler can call core's `slice` of `base` at `at`. It
     /// is reported where core declares none, which an older core that a
-    /// program holds itself may not, and where a connection is sliced.
+    /// program holds itself may not.
     fn slices_stand(&mut self, base: &Expr, at: Location) -> bool {
-        if self.composes(base) {
-            self.unsupported_connection(at);
-            return false;
-        }
         let program = self.env.program;
         let stands = self
             .selection
@@ -520,38 +664,179 @@ impl<'a> Typer<'a> {
         stands
     }
 
-    /// Whether one of `parts` of the slice `node`, written in brackets in a
-    /// graph, is a connection, which is reported. Where only an instance says
-    /// whether one is, the slice is read again there (GEN-7j, condition 5).
-    fn slices_connection<'e>(
-        &mut self,
-        node: Written<'_>,
-        parts: impl IntoIterator<Item = &'e Expr>,
-    ) -> bool {
-        let mut connected = false;
-        let mut open = false;
-        for part in parts {
-            connected |= self.composes(part);
-            open |= self.in_composition() && self.category(part) == ValueCategory::Unsettled;
+    /// GEN-21h, condition 3: "The lifted call takes no connection of a `T?` or
+    /// a `result`". Reports the row of `given` where it is read from one.
+    fn lifts_row(&mut self, given: &[Given]) -> bool {
+        let base = &given[0].value;
+        let from = match &base.kind {
+            ExprKind::NullRead { value, .. } => value,
+            ExprKind::Raised { result, .. } => result,
+            _ => return true,
+        };
+        if !self.composes(base) {
+            return true;
         }
-        if connected {
-            self.unsupported_connection(node.at());
-        } else if open && !self.env.generic_locations().is_empty() {
-            self.defer_slice(node);
-        }
-        connected
-    }
-
-    /// GEN-21h, which this compiler does not implement yet (#2936).
-    fn unsupported_connection(&mut self, at: Location) {
-        self.results.diagnostics.emit(local_error(
+        self.results.diagnostics.emit(error(
             Category::Type,
-            codes::local::SLICE_UNSUPPORTED,
-            at,
-            "a slice of a connection, or by one, is not supported yet: take it in a node"
-                .to_string(),
+            codes::TYPE_MISMATCH,
+            base.at,
+            format!(
+                "this is a connection of `{}`, and a slice is taken of a `{}`: read it in a \
+                 node, which says what a null or a failure does",
+                from.ty, base.ty
+            ),
             "GEN-21",
         ));
+        false
+    }
+
+    /// GEN-21h, the first two rows: the slice of a connection of a
+    /// `list<T, N>` whose ends, step and `closed` are known when the graph is
+    /// built. It is the children taken, put together. `None` where it is
+    /// another slice. `parts` are those written before what is sliced, which
+    /// have been read.
+    fn composed_slice<'w>(
+        &mut self,
+        base: &Expr,
+        written: &WrittenSlice<'w>,
+        mut parts: Vec<PartRead<'w>>,
+        expected: Option<&Type>,
+    ) -> Option<(ExprKind, Type)> {
+        let Type::List {
+            element,
+            size: Some(size),
+        } = atomic_payload(&base.ty)
+        else {
+            return None;
+        };
+        if matches!(base.ty.omission_removed(), Type::Atomic(_)) || !self.in_composition() {
+            return None;
+        }
+        let at = written.node.at();
+        let mark = self.mark();
+        let row = self.category(base);
+        let early = |part: Written<'_>| parts.iter().any(|read| read.part.site() == part.site());
+        let rest = self.read_where(written, |part| !early(part));
+        parts.extend(rest);
+        let any = |category| parts.iter().any(|read| read.category == category);
+        if (row == ValueCategory::Unsettled || any(ValueCategory::Unsettled))
+            && !self.env.generic_locations().is_empty()
+        {
+            // GEN-7e: the instance says which slice it is.
+            self.defer_slice(written.node);
+            let ty = expected.cloned().unwrap_or(Type::Unknown);
+            return Some((ExprKind::Unread, ty));
+        }
+        if row != ValueCategory::Connection || any(ValueCategory::Connection) {
+            // EXPR-14: a connected `closed` is reported by the call, too.
+            self.take_back(mark, false);
+            return None;
+        }
+        // A constant changes nothing, so a second reading of one adds nothing.
+        let mark = self.mark();
+        let walk = self.constant_walk(written, ConstantFor::Elements);
+        let later = self.left_to_instances(&size.value);
+        if matches!(walk, Part::Later) || later && matches!(walk, Part::Known(_)) {
+            self.defer_slice(written.node);
+            let ty = expected.cloned().unwrap_or(Type::Unknown);
+            return Some((ExprKind::Unread, ty));
+        }
+        let length = match size.value {
+            ConstantValue::Int(length) => length,
+            // Nothing is made of it here: the instance has the size.
+            _ if later => 0,
+            _ => return None,
+        };
+        if let Part::Known(walk) = walk {
+            let taken = walk.taken(length);
+            let size = Constant {
+                text: taken.count.to_string(),
+                value: ConstantValue::Int(taken.count),
+            };
+            let ty = Type::list(element.as_ref().clone(), Some(size));
+            let kind = self.of_row(base.clone(), at, &ty, |typer, row| {
+                typer.elements(row, taken, element.as_ref(), written)
+            });
+            return Some((kind, ty));
+        }
+        // What is no constant is no fault here, so nothing of it stands.
+        self.take_back(mark, false);
+        let made = self.built_slice(base, written, parts, (element, length));
+        if later && !matches!(made, Some((_, Type::Unknown))) {
+            // GEN-7: the parts have been read and judged, and the instance has
+            // the size.
+            self.defer_slice(written.node);
+            return Some((ExprKind::Unread, Type::list(element.as_ref().clone(), None)));
+        }
+        made
+    }
+
+    /// GEN-21h, the second row: the children of `base`, a list of `length`
+    /// of `element`, at the positions that core's `slice` takes of all of them
+    /// by `parts`. It fails for a step of 0 (condition 6) as the graph is
+    /// built.
+    fn built_slice(
+        &mut self,
+        base: &Expr,
+        written: &WrittenSlice<'_>,
+        mut parts: Vec<PartRead<'_>>,
+        (element, length): (&Type, i64),
+    ) -> Option<(ExprKind, Type)> {
+        let at = written.node.at();
+        let ty = Type::list(element.clone(), None);
+        let every = Type::list(INTEGER.clone(), None);
+        // `[for i in 0..<length: i]`: a type can name any length, so none of
+        // the positions is written out here.
+        let index = self.position_local(at);
+        let position = made(ExprKind::Local(index), INTEGER.clone(), at);
+        let range = ExprKind::Range {
+            lower: Box::new(integer(0, at)),
+            upper: Box::new(integer(length, at)),
+        };
+        let positions = self.each_position(index, made(range, every.clone(), at), position);
+        let positions = made(positions, every.clone(), at);
+        let stands = self.slices_stand(base, at);
+        // EXPR-2: the row and each part are evaluated once, in the order they
+        // are written, so what is written before the row is held before it.
+        let mut statements = Vec::new();
+        for read in &mut parts {
+            if let Some(value) = &mut read.value
+                && before_row(written, read.part)
+                && !self.is_literal(value)
+            {
+                *value = (self.flow).hold(value.clone(), read.category, &mut statements);
+            }
+        }
+        let Some(given) = self.operands_read(written, positions, parts) else {
+            return Some((ExprKind::Unread, Type::Unknown));
+        };
+        if !stands {
+            return Some((ExprKind::Unread, ty));
+        }
+        // A part can assign a `var`, and the row is what it was before that.
+        let row = match base.kind {
+            ExprKind::Local(local) if self.flow.locals()[local].kind != LocalKind::Var => {
+                base.clone()
+            }
+            _ => self.held_row(base.clone(), &mut statements),
+        };
+        let (kind, _) = self.call_of_slice(at, given, every.clone(), None);
+        let taken = made(kind, every, at);
+        let index = self.position_local(at);
+        let kind = self.loop_of(&row, index, taken, None, element);
+        if statements.is_empty() {
+            return Some((kind, ty));
+        }
+        let value = Some(Box::new(made(kind, ty.clone(), at)));
+        Some((ExprKind::Block { statements, value }, ty))
+    }
+
+    /// Whether `value` is written out, and so is the same wherever it stands.
+    fn is_literal(&self, value: &Expr) -> bool {
+        matches!(
+            value.kind,
+            ExprKind::Literal(_) | ExprKind::Constant { .. } | ExprKind::GenericValue { .. }
+        )
     }
 }
 
@@ -560,9 +845,63 @@ fn made(kind: ExprKind, ty: Type, at: Location) -> Expr {
     Expr::unsettled(kind, ty, at)
 }
 
-/// `value`, written out.
+/// `value`, written out. It is an ordinary value wherever it stands: an
+/// instance that looks for the parts still to settle, by their place (GEN-7),
+/// must not take the slice at the same place for one.
 fn integer(value: i64, at: Location) -> Expr {
-    made(ExprKind::Literal(Value::Int(value)), INTEGER.clone(), at)
+    Expr {
+        category: ValueCategory::Value,
+        ..made(ExprKind::Literal(Value::Int(value)), INTEGER.clone(), at)
+    }
+}
+
+/// `(const fn(row) => ())(base)`: the empty tuple, given when `base` is. It is
+/// lifted as any call of a value function with a connection is (FN-6).
+fn nothing_of(base: Expr, at: Location) -> ExprKind {
+    let row = atomic_payload(&base.ty).clone();
+    let nothing = Type::Tuple(Vec::new());
+    let function = AnonymousFunction {
+        at,
+        template: FunctionType {
+            value: true,
+            parameters: vec![FunctionParameter::Fixed {
+                name: None,
+                ty: row.clone(),
+            }],
+            named_pack: None,
+            result: Some(nothing.clone()),
+            result_admits_none: false,
+            reference: false,
+        },
+        body: Body {
+            locals: vec![Local {
+                name: "row".to_owned(),
+                at,
+                kind: LocalKind::Parameter,
+                ty: row,
+                category: ValueCategory::Value,
+            }],
+            statements: vec![Stmt::Return {
+                at,
+                value: Some(made(ExprKind::Tuple(Vec::new()), nothing, at)),
+            }],
+        },
+        captures: Vec::new(),
+        pack_captures: Vec::new(),
+        specialization: AnonymousSpecialization::default(),
+    };
+    ExprKind::Call {
+        callee: Callee::Anonymous(Box::new(function)),
+        arguments: vec![Argument {
+            parameter: Some(0),
+            pack: None,
+            value: base,
+        }],
+        form: Form::Named,
+        text: None,
+        braced: Vec::new(),
+        lifted: false,
+    }
 }
 
 /// `row[index]`, of type `ty`.
@@ -575,8 +914,26 @@ fn element_at(row: &Expr, index: Expr, ty: Type) -> Expr {
     made(kind, ty, at)
 }
 
-/// How the call names each written end and the step: by position while none
-/// before it is left out, and by name after (GEN-19f).
+/// A written part of a slice, as it is where it is written.
+struct PartRead<'w> {
+    part: Written<'w>,
+    /// `None` where it is the option `closed`, and is rejected.
+    value: Option<Expr>,
+    category: ValueCategory,
+}
+
+/// `written`, with an end written `null` left out (EXPR-35, condition 1).
+fn without_nulls<'w>(written: &WrittenSlice<'w>) -> WrittenSlice<'w> {
+    WrittenSlice {
+        begin: written.begin.filter(|end| !end.null()),
+        end: written.end.filter(|end| !end.null()),
+        ..*written
+    }
+}
+
+/// How the call names each written end, the step and the option `closed`, in
+/// the order they are written and evaluated (EXPR-2): an end and the step by
+/// position while none before it is left out, and by name after (GEN-19f).
 fn keys<'w>(written: &WrittenSlice<'w>) -> Vec<(Key, Written<'w>)> {
     let mut positional = true;
     let mut keys = Vec::new();
@@ -599,7 +956,17 @@ fn keys<'w>(written: &WrittenSlice<'w>) -> Vec<(Key, Written<'w>)> {
         };
         keys.push((key, part));
     }
+    if let Some(closed) = written.closed {
+        keys.push((Key::Configuration("closed".to_owned()), closed));
+    }
+    keys.sort_by_key(|(_, part)| part.at().span.start);
     keys
+}
+
+/// Whether `part` is written, and so evaluated, before what is sliced. A call
+/// by name can write either first (EXPR-2).
+fn before_row(written: &WrittenSlice<'_>, part: Written<'_>) -> bool {
+    part.at().span.start < written.base.at().span.start
 }
 
 /// EXPR-35's table: the type of the slice of a `ty` that is no tuple.
