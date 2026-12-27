@@ -169,3 +169,28 @@ On 25 December 2026, [shared-memory §§1,7](shared-memory.md) (`986a8f045`, Lin
 128 threads, load 42–188) reported a 34 ns median append and 25.9 million 64 B messages/s on tmpfs.
 One-way p50/p99 in µs were 0.11/7.65 spinning, 0.12/0.35 spinning with pages reserved and
 2.46/1,177 sleeping. The slot was unmeasured.
+
+## Bounded storage (#3797)
+
+Run `cargo test -p hgl_engine --test counts bounded_ -- --nocapture`.
+The counts below compare the same tests before and after the change.
+
+| Workload | Before | After |
+|---|---:|---:|
+| 1,000 timer requests, peak hints including replay | 1,001 | 2 |
+| Instance lookups on the final `next` after cancellation | 1,000 | 0 |
+| Growth after the first cycle | 25 allocations, 67,388 B | 0 |
+| First cycle of one map member, 1 scalar arm | 2,292 B | 2,332 B |
+| First cycle of one map member, 100 equal scalar arms | 12,588 B | 2,332 B |
+| Visiting the other 99 arms | 495 allocations, 31,680 B | 0 |
+
+**Timers (CAP-4, CRUN-4).** Replay sets the wake to `3000 - T` at T = 1 through 1,000
+and clears it at 1,001. Each timer keeps a stable entry number. Unlinking takes constant
+time. Adding or removing a distinct deadline repairs the indexed heap in logarithmic time.
+This pays for the change in the requesting cycle and keeps one entry per pending timer.
+
+**Switches (CTRL-2, CTRL-13).** Each arm contains one counter. Bytes include the whole
+cycle's retained storage, excluding the plan. A switch copies its scalar result and stops
+the old arm before the next starts. Reuse one frame sized for the largest arm and run
+initializers on every entry. This avoids a four-slot slab and an image per visited arm.
+Nested hosts still save their own buffers by arm because their typed offsets differ.

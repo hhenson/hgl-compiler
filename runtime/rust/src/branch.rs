@@ -1,13 +1,14 @@
 //! A temporal switch or if. The host owns the output and one queue of
 //! wakes. Only the selected branch has a live frame (CTRL-2, CTRL-13).
 
-use std::sync::Arc;
-
 use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
-use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
+use crate::memory::{
+    Called, Frame, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
+};
+use crate::numbers::ByNumber;
 use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up};
 use crate::piece::{Cx, Fault, NodeDesc};
 use crate::plan::Plan;
@@ -57,14 +58,8 @@ pub(crate) struct Host<K, V> {
     pub(crate) selector: Link<K>,
     pub(crate) branches: Box<[Branch<K, V>]>,
     pub(crate) omitted_else: bool,
-}
-
-/// Each visited alternative has one slot. While the frame is absent,
-/// keep the storage of its own hosts here, recursively (CTRL-2).
-struct Slot {
-    slab: Slab,
-    saved: Saved,
-    unseen: Box<[Option<Source>]>,
+    /// Size of the largest alternative, shared by all instances.
+    pub(crate) frame_bytes: u64,
 }
 
 /// Reusable host buffers for one branch or one map member. Exchange
@@ -80,7 +75,10 @@ impl Saved {
         if self.0.is_empty() {
             return;
         }
-        let mut frame = slab.one(slot).0;
+        self.swap(slab.one(slot).0);
+    }
+
+    fn swap(&mut self, mut frame: FrameMut<'_>) {
         for swap in &mut self.0 {
             swap(frame.again());
         }
@@ -89,19 +87,25 @@ impl Saved {
 
 /// Capacity that survives an enclosing switch away and back.
 struct Storage {
-    slots: Box<[Option<Slot>]>,
+    frame: Option<Frame>,
+    unseen: Vec<Option<Source>>,
+    /// Nested host buffers have typed offsets specific to their plan.
+    /// A scalar arm without a nested host needs no entry.
+    saved: ByNumber<usize, Saved>,
     hints: Hints,
     publications: Option<Box<Publications>>,
 }
 
 registered! {
-    [] Storage { Self { slots, hints, publications } }
+    [] Storage { Self { frame, unseen, saved, hints, publications } }
 }
 
 impl Storage {
     fn new() -> Self {
         Self {
-            slots: Box::default(),
+            frame: None,
+            unseen: Vec::new(),
+            saved: ByNumber::default(),
             hints: Hints::new(),
             publications: None,
         }
@@ -171,10 +175,10 @@ fn up<'a>(
 }
 
 /// A hint belongs to the current branch. The queue is emptied on a flip.
-fn find(plan: &Plan, slab: &mut Slab, at: Time, hint: Hint) -> Found {
+fn find(plan: &Plan, region: &mut Frame, at: Time, hint: Hint) -> Found {
     let mut found = Found::Nothing;
     plan.records
-        .call(hint.node, Job::Find(slab.one(0).0, at, &mut found));
+        .call(hint.node, Job::Find(region.write(), at, &mut found));
     found
 }
 
@@ -196,18 +200,16 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             return own.unstopped.take().map_or(Ok(()), Err);
         };
         let branch = &self.branches[index];
-        let slot = own.storage.slots[index]
-            .as_mut()
-            .expect("the branch is live");
+        let region = own.storage.frame.as_mut().expect("the branch is live");
         let up = up(
             host,
             cx,
-            slot.slab.read(0).started(),
+            region.read().started(),
             own.started_walk,
             true,
-            &slot.unseen,
+            &own.storage.unseen,
         );
-        let mut frame = slot.slab.one(0).0.inside(&up);
+        let mut frame = region.write().inside(&up);
         let stopped = graph::end(
             &branch.plan,
             &mut frame,
@@ -218,11 +220,13 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         );
         // A failed stop ends the run (ERR-8). Only save buffers for reuse
         // after every stop completed successfully.
-        if stopped.is_ok() {
-            slot.saved.exchange(&mut slot.slab, 0);
+        if stopped.is_ok()
+            && let Some(saved) = own.storage.saved.get_mut(&index)
+        {
+            saved.swap(region.write());
         }
         // Scalar results were copied. No reader needs the old frame (CTRL-13).
-        slot.slab.clear(0);
+        region.clear();
         while own.storage.hints.len() != 0 {
             own.storage.hints.drop_first();
         }
@@ -255,24 +259,27 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         let key = value.into();
         let branch = &self.branches[index];
         let plan = &branch.plan;
-        if own.storage.slots.is_empty() {
-            own.storage.slots = self.branches.iter().map(|_| None).collect();
-        }
-        let slot = own.storage.slots[index].get_or_insert_with(|| Slot {
-            slab: Slab::new(Arc::clone(&plan.layout)),
-            saved: Saved::new(&branch.nested),
-            unseen: vec![None; branch.ports.len()].into_boxed_slice(),
-        });
+        // CTRL-2, CTRL-13. Stops and the scalar copy release every reader
+        // before this start. One region fits every arm, with no saved image.
+        let region = own
+            .storage
+            .frame
+            .get_or_insert_with(|| Frame::empty(self.frame_bytes));
+        own.storage.unseen.resize(branch.ports.len(), None);
         graph::make(plan, |inits| {
-            slot.slab.start(0, cx.now(), |start| inits.run(start))
+            region.make(&plan.layout, cx.now(), |start| inits.run(start))
         })
         .map_err(|failure| self.inside(failure, key))?;
-        slot.saved.exchange(&mut slot.slab, 0);
+        if !branch.nested.is_empty() {
+            own.storage
+                .saved
+                .entry(index)
+                .or_insert_with(|| Saved::new(&branch.nested))
+                .swap(region.write());
+        }
         let up = up(host, cx, cx.now(), cx.walk, false, &[]);
-        let mut frame = slot.slab.one(0).0.inside(&up);
-        own.storage
-            .hints
-            .reserve_for_flip(plan.nodes(), plan.starts.len(), 1);
+        let mut frame = region.write().inside(&up);
+        own.storage.hints.reserve_for_flip(plan.nodes(), 1);
         let mut child =
             Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {
@@ -311,23 +318,25 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             ..
         } = &self.branches[index];
         let Storage {
-            slots,
+            frame,
+            unseen,
             hints,
             publications,
+            ..
         } = &mut own.storage;
-        let Slot { slab, unseen, .. } = slots[index].as_mut().expect("the branch is live");
+        let region = frame.as_mut().expect("the branch is live");
         let mut up = up(
             host,
             cx,
-            slab.read(0).started(),
+            region.read().started(),
             own.started_walk,
             false,
             &[],
         );
         let first = up.started == now;
         if !own.walking {
-            while let Some(hint) = hints.take_due(now, |at, hint| find(plan, slab, at, hint)) {
-                plan.levels.add(slab.one(0).0.due(), hint.node);
+            while let Some(hint) = hints.take_due(now, |at, hint| find(plan, region, at, hint)) {
+                plan.levels.add(region.write().due(), hint.node);
             }
         }
         let mut child = Cx::new(now, InstanceId(0), hints, true).of(plan, cx.given());
@@ -340,7 +349,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             child.publications = Some(all);
         }
         if !own.walking {
-            let mut frame = slab.one(0).0.inside(&up);
+            let mut frame = region.write().inside(&up);
             for (port, (source, tell)) in ports.iter().enumerate() {
                 let (news, valid) = tell(&frame.read(), now, child.report());
                 if first {
@@ -359,7 +368,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             report: cx.report(),
             unseen,
         });
-        let mut frame = slab.one(0).0.inside(&up);
+        let mut frame = region.write().inside(&up);
         let walked = graph::walk(plan, &mut frame, &mut child);
         own.walking = matches!(walked, Ok(Walked::Waits));
         if !own.walking {
@@ -376,7 +385,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
                 }
             }
             own.wakes.pending = hints
-                .first_wake(|at, hint| find(plan, slab, at, hint))
+                .first_wake(|at, hint| find(plan, region, at, hint))
                 .unwrap_or(NEVER);
         }
         walked.map_err(|failure| self.inside(failure, key))
@@ -406,9 +415,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
                     Err(failure) => return Flow::Fail(failure),
                     Ok(Walked::Done) => {}
                 }
-                if let Some(at) = own.wakes.after(cx.now() + 1) {
-                    cx.hint(at);
-                }
+                own.wakes.after(cx.now() + 1, cx);
                 if out.changed() {
                     return Flow::Ran(readers);
                 }

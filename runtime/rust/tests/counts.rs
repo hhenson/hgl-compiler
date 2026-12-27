@@ -1074,3 +1074,80 @@ fn text_shares_one_long_block_and_lends_the_layout() {
     assert_eq!(made, NOTHING);
     assert_eq!(first, Some(s));
 }
+
+stored! { struct Replace { wakes: hgl_engine::Wakes } }
+
+impl Piece for Replace {
+    const DESC: &'static NodeDesc = &common::branches::desc("replace", 1);
+    const SINK: bool = true;
+    type Consts = ();
+    type In = (i64,);
+    type Out = ();
+
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Self {
+            wakes: hgl_engine::Wakes::new(),
+        })
+    }
+
+    fn wakes(&mut self) -> Option<&mut hgl_engine::Wakes> {
+        Some(&mut self.wakes)
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (x,): (In<'_, i64>,),
+        _: &mut Out<'_, ()>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        match *x.value().unwrap() {
+            0 => self.wakes.clear(),
+            time => self.wakes.at(time),
+        }
+        Ok(())
+    }
+}
+
+/// CAP-4, CRUN-4. Replacing one pending wake must not leave a backlog
+/// for the first next() after cancellation (DESIGN §2).
+#[test]
+fn bounded_timer_replacements() {
+    let n = if cfg!(miri) { 10 } else { 1000 };
+    let mut w = Wiring::new();
+    let x = w.replay(
+        (1..=n)
+            .map(|t| (t - 1, 3 * n - t))
+            .chain([(n, 0)])
+            .collect(),
+    );
+    w.node::<Replace>((), (x,));
+    let mut sched = Sched::new(1, FOREVER);
+    let instance = Instance::start(&Arc::new(w.plan()), 1, &mut sched).unwrap();
+    let mut held = Held {
+        instances: vec![instance],
+        asked: 0,
+    };
+    let mut peak = 0;
+    let mut warm = counts();
+    for now in 1..=n + 1 {
+        assert_eq!(sched.next(&mut held, Driver::Simulation), Next::Cycle(now));
+        sched.begin(&mut held, now).unwrap();
+        held.instances[0].cycle(now, &mut sched).unwrap();
+        peak = peak.max(sched.hints());
+        if now == 1 {
+            warm = counts();
+        }
+    }
+    held.asked = 0;
+    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
+    let growth = counts() - warm;
+    println!(
+        "{n} replacements, peak {peak}, final lookups {}, growth {growth:?}",
+        held.asked
+    );
+    held.instances[0].end(sched.given()).unwrap();
+    assert_eq!(peak, 2); // Replay and the sink.
+    assert_eq!(held.asked, 0);
+    assert_eq!(growth, NOTHING);
+}

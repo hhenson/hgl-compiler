@@ -1,19 +1,10 @@
-//! A queue of hints: at which times a node may have to wake. The run has one,
-//! and each host has one for its members.
-//!
-//! A hint is no wake. It says where to look: the truth is what its node holds
-//! ([`Wakes`](crate::Wakes)). So a wake that is cancelled or moves later
-//! touches no hint, and [`Sched`](crate::Sched) checks a hint when it comes
-//! first.
-//!
-//! Hints of one time are a list, and only the times are ordered. So a burst of
-//! many hints at one time costs the same for each. What is freed is used
-//! again: once the queue has grown, it allocates nothing.
-
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+//! Hints for one run or for the members of one host. A timer holds its
+//! entry number so that a replacement can unlink it in constant time.
+//! Only distinct deadlines enter the indexed heap shared with `pending`.
+//! Adding or removing a deadline costs logarithmic time (DESIGN §2).
 
 use crate::numbers::ByNumber;
+use crate::pending::{Heap, Indexed, settle};
 use crate::sched::InstanceId;
 use crate::stored::registered;
 use crate::views::Time;
@@ -29,127 +20,201 @@ pub(crate) struct Hint {
 /// No entry follows.
 const NONE: u32 = u32::MAX;
 
-/// A hint in a list, or a free place in the list of those.
+/// A timer's stable place. Keeping the node beside the three links
+/// avoids the padding of a nested Hint (24 bytes per entry).
 struct Entry {
-    hint: Hint,
+    instance: InstanceId,
+    node: u32,
+    list: u32,
+    prev: u32,
     next: u32,
+}
+
+/// A list of hints at one time. When free, first links to the next free list.
+struct List {
+    first: u32,
+    place: u32,
+}
+
+impl Indexed for List {
+    fn set_place(&mut self, place: u32) {
+        self.place = place;
+    }
 }
 
 /// The hints of a run, or of the members of one host.
 pub(crate) struct Hints {
-    /// The times that have a hint, each once, the first on top.
-    times: BinaryHeap<Reverse<Time>>,
-    /// The first entry of each of these times. It is only looked up and never
-    /// walked.
-    lists: ByNumber<Time, u32>,
-    /// The time looked up last, with its first entry. Most hints of a burst
-    /// find it here.
-    last: Option<(Time, u32)>,
+    times: Heap,
+    by_time: ByNumber<Time, u32>,
+    lists: Vec<List>,
+    free_list: u32,
     entries: Vec<Entry>,
-    /// The first free entry.
     free: u32,
     count: usize,
 }
 
 registered! {
-    [] Hints { Self { times, lists, last, entries, free, count } }
+    [] Hints { Self { times, by_time, lists, free_list, entries, free, count } }
 }
 
 impl Hints {
     pub(crate) fn new() -> Self {
         Hints {
-            times: BinaryHeap::new(),
-            lists: ByNumber::default(),
-            last: None,
+            times: Heap::new(),
+            by_time: ByNumber::default(),
+            lists: Vec::new(),
+            free_list: NONE,
             entries: Vec::new(),
             free: NONE,
             count: 0,
         }
     }
 
-    /// How many it holds, with those that turn out to be out of date.
     pub(crate) fn len(&self) -> usize {
         self.count
     }
 
-    /// CTRL-2, TIME-11. A fresh start can arm a timer for the first time.
-    /// Each start hook and each first evaluation can push a hint. Moving
-    /// a wake earlier leaves the old hint queued until its time comes first.
-    pub(crate) fn reserve_for_flip(&mut self, nodes: usize, starts: usize, frames: usize) {
-        let hints = (nodes + starts) * frames;
-        // The free list already covers any unused entries. Each reserve
-        // takes an additional count relative to its container's length.
+    /// CTRL-2, TIME-11. A start and its first evaluation share one entry.
+    pub(crate) fn reserve_for_flip(&mut self, nodes: usize, frames: usize) {
+        let hints = nodes * frames;
         self.entries
             .reserve(hints.saturating_sub(self.entries.len()));
         self.times.reserve(hints.saturating_sub(self.times.len()));
-        // Removing deadlines one by one can leave deleted buckets. Draining
-        // the empty index restores their capacity before reserve can grow it.
-        if self.lists.is_empty() && self.lists.capacity() < hints {
-            drop(self.lists.drain());
-        }
         self.lists.reserve(hints.saturating_sub(self.lists.len()));
-    }
-
-    /// The first entry of `at`, if that time has a hint.
-    fn list(&mut self, at: Time) -> Option<u32> {
-        if let Some((time, first)) = self.last
-            && time == at
-        {
-            return Some(first);
+        // Removing deadlines can leave deleted buckets. Restore the capacity
+        // of the empty index before reserve can grow it.
+        if self.by_time.is_empty() && self.by_time.capacity() < hints {
+            drop(self.by_time.drain());
         }
-        let first = *self.lists.get(&at)?;
-        self.last = Some((at, first));
-        Some(first)
+        self.by_time
+            .reserve(hints.saturating_sub(self.by_time.len()));
     }
 
-    /// Adds a hint.
-    pub(crate) fn push(&mut self, at: Time, hint: Hint) {
-        let entry = Entry { hint, next: NONE };
+    /// Create the deadline only for its first hint.
+    fn list(&mut self, at: Time) -> u32 {
+        if let Some(&list) = self.by_time.get(&at) {
+            return list;
+        }
+        let list = if self.free_list == NONE {
+            let index = self.lists.len() as u32;
+            self.lists.push(List {
+                first: NONE,
+                place: 0,
+            });
+            index
+        } else {
+            let index = self.free_list;
+            self.free_list = std::mem::replace(&mut self.lists[index as usize].first, NONE);
+            index
+        };
+        self.by_time.insert(at, list);
+        let place = self.times.len();
+        self.times.push((at, list));
+        settle(&mut self.times, &mut self.lists, place);
+        list
+    }
+
+    /// Adds a hint, returning the number held by its timer.
+    fn push(&mut self, at: Time, hint: Hint) -> u32 {
+        let list = self.list(at);
+        let first = &mut self.lists[list as usize].first;
+        // Keep the first hint in place while the rest of a burst joins it.
+        let next = if *first == NONE {
+            NONE
+        } else {
+            self.entries[*first as usize].next
+        };
+        let entry = Entry {
+            instance: hint.instance,
+            node: hint.node,
+            list,
+            prev: *first,
+            next,
+        };
         let new = if self.free == NONE {
+            let index = u32::try_from(self.entries.len())
+                .ok()
+                .filter(|i| *i != NONE)
+                .expect("a run has fewer than 2^32 hints");
             self.entries.push(entry);
-            u32::try_from(self.entries.len() - 1).expect("a run has fewer than 2^32 hints")
+            index
         } else {
             let new = self.free;
             self.free = std::mem::replace(&mut self.entries[new as usize], entry).next;
             new
         };
         self.count += 1;
-        if let Some(first) = self.list(at) {
-            // Second in its list, so that the first stays where it is known.
-            let after = std::mem::replace(&mut self.entries[first as usize].next, new);
-            self.entries[new as usize].next = after;
+        if *first == NONE {
+            *first = new;
         } else {
-            self.times.push(Reverse(at));
-            self.lists.insert(at, new);
-            self.last = Some((at, new));
+            self.entries[*first as usize].next = new;
+        }
+        if next != NONE {
+            self.entries[next as usize].prev = new;
+        }
+        new
+    }
+
+    /// Move or cancel an outstanding hint. No other timer's number changes.
+    pub(crate) fn update(&mut self, old: Option<u32>, at: Option<Time>, hint: Hint) -> Option<u32> {
+        if let Some(index) = old {
+            let entry = &self.entries[index as usize];
+            debug_assert_eq!((entry.instance, entry.node), (hint.instance, hint.node));
+            let place = self.lists[entry.list as usize].place;
+            if at == Some(self.times[place as usize].0) {
+                return old;
+            }
+            self.remove(index);
+        }
+        at.map(|time| self.push(time, hint))
+    }
+
+    fn remove(&mut self, index: u32) {
+        let Entry {
+            prev, next, list, ..
+        } = self.entries[index as usize];
+        self.entries[index as usize].next = std::mem::replace(&mut self.free, index);
+        self.count -= 1;
+        let group = &mut self.lists[list as usize];
+        if prev == NONE {
+            group.first = next;
+        } else {
+            self.entries[prev as usize].next = next;
+        }
+        if next != NONE {
+            self.entries[next as usize].prev = prev;
+        }
+        if group.first == NONE {
+            group.first = std::mem::replace(&mut self.free_list, list);
+            let place = group.place as usize;
+            let (at, _) = self.times.swap_remove(place);
+            self.by_time.remove(&at);
+            if place < self.times.len() {
+                settle(&mut self.times, &mut self.lists, place);
+            }
         }
     }
 
     /// A hint of the earliest time.
-    pub(crate) fn first(&mut self) -> Option<(Time, Hint)> {
-        let Reverse(at) = *self.times.peek()?;
-        let first = self.list(at).expect("each time has a list");
-        Some((at, self.entries[first as usize].hint))
+    pub(crate) fn first(&self) -> Option<(Time, Hint)> {
+        let &(at, list) = self.times.first()?;
+        let first = self.lists[list as usize].first;
+        let Entry { instance, node, .. } = self.entries[first as usize];
+        Some((at, Hint { instance, node }))
     }
 
-    /// The first time at which a node wakes. `find` compares a hint with the
-    /// wake of its node. Hints that are out of date go.
+    /// A stopped instance or a retired member has no wake.
     pub(crate) fn first_wake(&mut self, mut find: impl FnMut(Time, Hint) -> Found) -> Option<Time> {
         while let Some((at, hint)) = self.first() {
-            match find(at, hint) {
-                Found::Due => return Some(at),
-                Found::Later(later) => {
-                    self.drop_first();
-                    self.push(later, hint);
-                }
-                Found::Nothing => self.drop_first(),
+            if find(at, hint) == Found::Due {
+                return Some(at);
             }
+            self.drop_first();
         }
         None
     }
 
-    /// Takes a hint whose node wakes at `now` or before, or gives `None` where
-    /// no more do.
+    /// Takes a hint whose node wakes at or before now.
     #[inline]
     pub(crate) fn take_due(
         &mut self,
@@ -160,10 +225,8 @@ impl Hints {
             && at <= now
         {
             self.drop_first();
-            match find(at, hint) {
-                Found::Due => return Some(hint),
-                Found::Later(later) => self.push(later, hint),
-                Found::Nothing => {}
+            if find(at, hint) == Found::Due {
+                return Some(hint);
             }
         }
         None
@@ -172,25 +235,9 @@ impl Hints {
     /// Takes away the hint that [`first`](Self::first) gives.
     #[inline]
     pub(crate) fn drop_first(&mut self) {
-        let Some(&Reverse(at)) = self.times.peek() else {
-            return;
-        };
-        let first = self.list(at).expect("each time has a list");
-        let second = self.entries[first as usize].next;
-        let freed = if second == NONE {
-            self.times.pop();
-            self.lists.remove(&at);
-            self.last = None;
-            first
-        } else {
-            // The second moves into the place of the first.
-            let Entry { hint, next } = self.entries[second as usize];
-            self.entries[first as usize] = Entry { hint, next };
-            second
-        };
-        self.entries[freed as usize].next = self.free;
-        self.free = freed;
-        self.count -= 1;
+        if let Some(&(_, list)) = self.times.first() {
+            self.remove(self.lists[list as usize].first);
+        }
     }
 }
 
@@ -251,6 +298,37 @@ mod tests {
         }
         assert_eq!(hints.entries.len(), 4);
         assert_eq!(all(&mut hints), [(1000, 3)]);
+    }
+
+    /// CAP-4, CRUN-4. Move the middle, head and tail of a shared
+    /// deadline. Removing the last also repairs a non-root heap position.
+    #[test]
+    fn replacements_preserve_other_timers() {
+        let mut hints = Hints::new();
+        let mut ids = [None; 48];
+        let mut expected = [None; 48];
+        for round in 0..40 {
+            for i in 0..48 {
+                let node = (i * 17 + round) % 48;
+                let time = (i % 5 != 0).then_some(((i + round) % 11 + 1) as Time);
+                ids[node] = hints.update(ids[node], time, hint(node as u32));
+                expected[node] = time;
+                assert_eq!(
+                    hints.first().map(|x| x.0),
+                    expected.iter().flatten().copied().min()
+                );
+            }
+        }
+        let mut sorted: Vec<_> = expected
+            .into_iter()
+            .enumerate()
+            .filter_map(|(node, time)| Some((time?, node as u32)))
+            .collect();
+        sorted.sort_unstable();
+        assert_eq!(all(&mut hints), sorted);
+        assert!(hints.times.is_empty() && hints.by_time.is_empty());
+        assert!(hints.entries.len() <= ids.len());
+        assert!(hints.lists.len() <= 11);
     }
 
     /// A hint that is added while those of its time are taken.

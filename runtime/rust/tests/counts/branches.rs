@@ -1,4 +1,4 @@
-//! CTRL-2. The host runs one child only and reuses each visited slab.
+//! CTRL-2. The host runs one child only and shares one frame across arms.
 //! Count the retained bytes separately from the allocation-free cycles.
 
 use super::counted;
@@ -271,7 +271,7 @@ fn member_alarms_on_return() {
 }
 
 /// CTRL-2, TIME-11. Five starts ask for 32, then five runs ask for 31.
-/// The stale hints must fit too, and must cause no cycle at 32.
+/// The replacement hints must fit and cause no cycle at 32.
 #[test]
 fn earlier_alarms_on_return() {
     check_member_alarms::<EarlierAlarm>();
@@ -585,4 +585,61 @@ fn count_flips(
         "{measured:?}"
     );
     (last, cycles)
+}
+
+/// CTRL-2, CTRL-13. One map member visits every equal-sized arm once.
+/// Each counter starts fresh in the same space (dynamic-children §3).
+#[test]
+fn bounded_member_switch_storage() {
+    let visit = |arms| {
+        let mut w = Wiring::new();
+        let inputs = (0..arms).map(|i| (i, vec![Set(1, i)])).collect();
+        let d = dict(&mut w, inputs);
+        let results = w.map(MAP, Join::Inner, (d,), |m, (x,)| {
+            m.switch(SWITCH, x, |cases| {
+                for i in 0..arms {
+                    cases.case(i, |b| {
+                        let x = b.outer(x);
+                        b.node::<Counted>((), (x,))
+                    });
+                }
+            })
+        });
+        let total = w.node::<Total>((), (results,));
+        w.result(total);
+        let mut before = super::counts();
+        let mut warm = before;
+        let mut last = before;
+        let mut visits = 0;
+        drive(
+            w,
+            |t| {
+                if t == 0 {
+                    before = super::counts();
+                }
+            },
+            |t, result: In<'_, i64>| {
+                assert_eq!(t, visits);
+                visits += 1;
+                assert!(result.modified());
+                assert_eq!(result.value(), Some(&1));
+                last = super::counts();
+                if t == 0 {
+                    warm = last;
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(visits, arms);
+        println!(
+            "{arms} arms, first {:?}, further {:?}",
+            warm - before,
+            last - warm
+        );
+        (warm - before, last - warm)
+    };
+    let (one, _) = visit(1);
+    let (first, further) = visit(100);
+    assert_eq!(further, super::NOTHING);
+    assert_eq!(first, one);
 }
