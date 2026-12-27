@@ -384,16 +384,18 @@ void stop_run() noexcept {
 
 std::pair<datetime, std::optional<datetime>> resolved(const Bounds& bounds, Mode mode) {
     if (bounds.end.has_value() && bounds.length.has_value()) {
-        fail(codes::end_and_length, "a run's configuration gives both an `end` and a `length`");
+        fail(codes::end_and_length, "a run's configuration gives both an `end` and a `length`", bounds.where);
     }
     const datetime unstated = mode == Mode::simulation
                                   ? earliest_start()
                                   : std::chrono::floor<duration>(hgraph::engine_clock::now());
     const datetime start = bounds.start.value_or(unstated);
     if (start < earliest_start()) {
-        fail(codes::run_bounds, "the run's start is before the earliest evaluation time");
+        fail(codes::run_bounds, "the run's start is before the earliest evaluation time", bounds.where);
     }
-    const auto past_latest_end = [] { fail(codes::run_bounds, "the run's end is after the latest end"); };
+    const auto past_latest_end = [&] {
+        fail(codes::run_bounds, "the run's end is after the latest end", bounds.where);
+    };
     std::optional<datetime> end = bounds.end;
     if (bounds.length.has_value()) {
         // A length that puts the end after the latest end, one too long for
@@ -518,14 +520,14 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
                 rethrow_as_construction(failure, construction->node, construction->evaluation_time,
                                         true);
             }
-            // ERR-8, ERR-17: a failed switch start can bypass the error
-            // stream entirely. Preserve the SDK's node, phase and time
-            // while restoring the HGL location lost in that conversion.
-            if (captures.pending && captures.pending->operation.hook &&
-                captures.pending->where.line() != 0 && !raised_at(escaped)) {
+            // ERR-8, ERR-17: the SDK replaces evaluation failures and
+            // some hook failures with canonical exceptions. Preserve its
+            // node, phase and time while restoring the first HGL location.
+            if (captures.pending && captures.pending->place.where.line() != 0 && !raised_at(escaped)) {
                 auto carried = carried_error(escaped);
                 if (carried) {
-                    std::throw_with_nested(Failure{std::move(*carried), captures.pending->where});
+                    carried->place = captures.pending->place;
+                    std::throw_with_nested(Failure{std::move(*carried), captures.pending->place.where});
                 }
             }
         } catch (...) {

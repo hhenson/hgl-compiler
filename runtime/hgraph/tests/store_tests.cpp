@@ -181,7 +181,7 @@ template <>
 struct hgraph::native_bundle<st::EventRecord> {
     using schema = NominalBundle<"test.store", "EventRecord", false, BundleParents<>, BundleArguments<>,
                                  Field<"local", CivilDateTime>, Field<"period", Tenor>,
-                                 Field<"err", CanonicalError>>;
+                                 Field<"err", hglrt::error>>;
     static constexpr auto members = ::hglrt::fields<st::EventRecord>::members;
 };
 

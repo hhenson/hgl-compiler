@@ -1,0 +1,96 @@
+module audit.failure_places
+
+const big: i64 = 9223372036854775807
+
+const fn lines(a: i64, b: i64) -> i64 {
+    return b
+        + a
+        * a  # site multiply
+}
+const fn scaled(n: i64, d: duration) -> duration => n * d  # site scale
+const fn named(kind: i64) -> i64 {
+    var found = 0
+    switch kind {  # site switch
+        case 1: found = 10
+        case 2: found = 20
+    }
+    return found
+}
+const fn indexed(values: list<i64>, i: i64) -> i64 {
+    return values[
+        i]  # site index
+}
+const fn raised(problem: error) -> i64 {
+    let outcome: result<i64, error> = err(problem)
+    return outcome  # site read
+}
+fn lines_node(a: i64, b: i64) -> i64 {
+    when { return lines(a, b) }
+}
+fn again(a: i64, b: i64) -> i64 {
+    let tried = capture(lines_node, a, b)
+    return raised(tried.error)
+}
+fn named_node(kind: i64) -> i64 {
+    when { return named(kind) }
+}
+fn ticking(const d: i64) -> i64 {
+    yield 1s: 1
+    yield 1s: 1 // d  # site tick
+}
+fn equal_calls(x: i64, b: i64) -> i64 {
+    let first = x // b  # site first
+    let second = x // b  # site second
+    return first + second
+}
+fn gated(step: i64, clear: bool) -> i64 {
+    inject out
+    when {
+        if clear { invalidate(out) }
+        out = step  # site write
+    }
+}
+fn ending(const divisor: i64) {
+    when {}
+    stop { let checked = 1 // divisor }  # site stop
+}
+
+# ERR-17.1-2. A selected child runs at its host's rank.
+fn pass(x: i64) -> i64 { when { return x } }
+fn gate(x: i64) -> i64 { when { return 10 // (8 - x) } }  # site gate
+fn grow(x: i64) -> i64 {
+    when {
+        if x == 8 { return big * x }  # site grow
+        return x
+    }
+}
+fn late(x: i64) -> i64 => grow(pass(pass(x)))
+fn flat(x: i64) -> i64 => late(x) + gate(pass(x))
+fn chosen(open: bool, x: i64) -> i64 {
+    let grown = if open { late(x) } else { x }
+    return grown + gate(pass(x))
+}
+fn member(x: i64) -> i64 {
+    when {
+        if x == 0 { return 1 // x }  # site zero
+        return big * x  # site large
+    }
+}
+fn members(xs: list<i64, 2>) -> list<i64, 2> => map(member, xs)
+
+test in_value_code { let r = lines(big, 0) }
+test through_core { let r = scaled(big, 5s) }
+test bad_index { let r = indexed([1], 2) }
+test no_label { let r = named(3) }
+test in_a_node { let r = eval lines_node(a: [big], b: [0]) }
+test raised_again { let r = eval again(a: [big], b: [0]) }
+test raised_data { let r = raised(error(message: "ordinary")) }
+test no_label_in_a_node { let r = eval named_node(kind: [3]) }
+test in_a_source { let r = eval{length: 5s} ticking(0) }
+test two_equal_calls { let r = eval equal_calls(x: [1], b: [0]) }
+test after_clear { eval gated(step: [1], clear: [true]) }
+test in_stop { eval{length: 0us} ending(divisor: 0) }
+test bounds { eval{start: never, length: 1us} ending(divisor: 0) }  # site bounds
+test branch { let r = eval chosen(open: [true, _], x: [7, 8]) }
+test outside_branch { let r = eval flat([7, 8]) }
+test two_members { let r = eval members(xs: [[0, 2]]) }

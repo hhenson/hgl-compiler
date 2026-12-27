@@ -75,7 +75,7 @@ impl Family for Sources {
                 time,
                 value,
                 publication,
-                ..
+                at,
             } => {
                 let time = emitter.expression(scope, time);
                 let result = emitter
@@ -124,9 +124,14 @@ impl Family for Sources {
                 // point; GCC 15.2 stops in `gimple_add_tmp_var` otherwise
                 // (hgl-compiler#2645).
                 let inner = INDENT.repeat(depth + 1);
+                let location = if emitter.position.is_some() {
+                    format!(", {}", emitter.source_location(*at))
+                } else {
+                    String::new()
+                };
                 text.push_str(&format!(
                     "{indent}{{\n\
-                     {inner}yielded_type_ yielded_{{{time}, {value}}};\n\
+                     {inner}yielded_type_ yielded_{{{time}, {value}{location}}};\n\
                      {inner}co_yield ::std::move(yielded_);\n\
                      {indent}}}\n"
                 ));
@@ -280,6 +285,10 @@ impl Emitter<'_> {
         };
         let library = runtime::NAMESPACE;
         let state = "::hgraph::State<state_type_> state_".to_string();
+        let core_site = placed.core_site(self);
+        if placed.caller && self.position.is_some() {
+            views.push(Placed::CALLER.to_string());
+        }
         let mut start = views.clone();
         start.push(state.clone());
         start.extend(hooked.start_parameters.iter().cloned());
@@ -302,6 +311,9 @@ impl Emitter<'_> {
         eval.extend(hooked.eval_parameters.iter().cloned());
         let mut stop = vec![state.clone()];
         stop.extend(hooked.stop_parameters.iter().cloned());
+        if !core_site.is_empty() {
+            stop.push(Placed::CALLER.to_string());
+        }
         // SOURCE-1/4: body completion must end a coroutine even when
         // expanding the source's loops and branches removes every yield.
         let closing = self.debug_end(at, end, format!("{INDENT}{INDENT}co_return;\n{INDENT}}}\n"));
@@ -353,7 +365,7 @@ impl Emitter<'_> {
              {INDENT}{INDENT}::std::optional<body_type_> frame_{{}};\n\
              {INDENT}{INDENT}::std::optional<body_type_::iterator> at_{{}};\n\
              {INDENT}}};\n{prepare}\n\
-             {INDENT}static void start({start})\n{INDENT}{{\n\
+             {INDENT}static void start({start})\n{INDENT}{{\n{core_site}\
              {INDENT}{INDENT}state_.set(state_type_{{}});\n\
              {INDENT}{INDENT}state_type_& kept_ = state_.modify();\n\
              {start_before}\
@@ -363,7 +375,7 @@ impl Emitter<'_> {
              {INDENT}}}\n\n\
              {INDENT}// SOURCE-3: what is due now is published, and the node asks for\n\
              {INDENT}// a wake at the next target.\n\
-             {INDENT}static void eval({eval})\n{INDENT}{{\n\
+             {INDENT}static void eval({eval})\n{INDENT}{{\n{core_site}\
              {INDENT}{INDENT}state_type_& kept_ = state_.modify();\n\
              {eval_before}\
              {output}\
@@ -387,7 +399,7 @@ impl Emitter<'_> {
              {INDENT}{INDENT}{INDENT}{publish});\n\
              {INDENT}}}\n\n\
              {INDENT}// SOURCE-4: the body's frame, and the locals in it, end with the run.\n\
-             {INDENT}static void stop({stop})\n{INDENT}{{\n\
+             {INDENT}static void stop({stop})\n{INDENT}{{\n{core_site}\
              {INDENT}{INDENT}state_type_& kept_ = state_.modify();\n\
              {INDENT}{INDENT}kept_.at_.reset();\n\
              {INDENT}{INDENT}kept_.frame_.reset();\n\

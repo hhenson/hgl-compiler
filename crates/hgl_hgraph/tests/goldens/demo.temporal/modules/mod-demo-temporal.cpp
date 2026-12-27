@@ -605,12 +605,14 @@ void sources_and_constants_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Int, ::hgraph::Str>>(now_, ::std::move(whole_));
             }

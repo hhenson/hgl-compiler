@@ -381,20 +381,10 @@ class Child {
 };
 
 /// The plain read of a held endpoint raises at the consuming use
-/// (ERR-14). hgraph keeps the canonical error but discards the
-/// exception subclass during node evaluation. Carry the HGL location in
-/// this read's message so it survives that boundary.
+/// (ERR-14, ERR-17). Keep the message visible to HGL unchanged.
 template <class T>
 T read_bound_child(result<T> read, std::source_location where) {
-    if (read.has_value()) {
-        return std::move(*read);
-    }
-    error failure = std::move(read).error();
-    if (std::string_view{where.file_name()}.ends_with(".hgl")) {
-        failure.message += std::format(", raised at {}:{}", where.file_name(), where.line());
-    }
-    count_failure(failure.context.has_value());
-    throw hgraph::ExecutionFailure{std::move(failure)};
+    return require_result(std::move(read), where);
 }
 
 namespace detail {

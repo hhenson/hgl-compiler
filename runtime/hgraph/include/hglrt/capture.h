@@ -28,19 +28,18 @@ namespace hglrt {
 /// What a capture of a call whose output is of the hgraph schema `S` gives:
 /// `.value`, the call's own output, and `.error`, a connection of `error`
 /// (ERR-7), as hgraph's `try_except_` names them.
-template <class S>
-using captured = hgraph::UnNamedTSB<hgraph::Field<"value", S>, hgraph::Field<"error", hgraph::TS<error>>>;
+template <class S, class E = error>
+using captured = hgraph::UnNamedTSB<hgraph::Field<"value", S>, hgraph::Field<"error", hgraph::TS<E>>>;
 
-/// How every capture asks hgraph to capture: with canonical errors, so that
-/// what the boundary publishes is HGL's `error` (ERR-4), and not hgraph's
-/// `NodeError`.
+/// The SDK hosts publish canonical errors. The public boundary adds
+/// the place of the captured operation before publishing HGL's error.
 inline constexpr hgraph::ErrorCaptureOptions capture_options{.canonical_errors = true};
 
 namespace detail {
 /// The port of the field `index` of the capture `boundary`, which is a node's
 /// output: the node, and the field's position after the output's own path.
-template <class Field, class S>
-hgraph::Port<Field> captured_field(const hgraph::Port<captured<S>>& boundary, std::size_t index) {
+template <class Field, class S, class E>
+hgraph::Port<Field> captured_field(const hgraph::Port<captured<S, E>>& boundary, std::size_t index) {
     std::vector<std::size_t> path = boundary.path();
     path.push_back(index);
     return hgraph::Port<Field>{boundary.checked_wiring(), boundary.node(), std::move(path)};
@@ -78,7 +77,8 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
 /// ERR-8 item 5: store both results outside the switch.
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
-                                     const hgraph::WiringPortRef* moved);
+                                     const hgraph::WiringPortRef* moved,
+                                     const hgraph::TSValueTypeMetaData* output);
 
 /// The initial host, and the switch that owns subsequent attempts.
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor = false);
@@ -124,7 +124,7 @@ struct CapturePart {
 
 struct EndCapture {
     static constexpr auto name = "hgl.end_capture";
-    static void eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::NodeView node,
+    static void eval(hgraph::In<"failure", hgraph::TS<hgraph::CanonicalError>> failure, hgraph::NodeView node,
                      hgraph::DateTime now);
 };
 
@@ -223,18 +223,27 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
             const hgraph::Port<void> boundary{
                 wiring, hgraph::compiled::try_except_(wiring, inputs, hgraph::CompiledSubGraph{*part}, capture_options)};
             if constexpr (std::is_void_v<R>) {
-                auto failure = boundary.template as<hgraph::TS<error>>();
+                auto failure = boundary.template as<hgraph::TS<hgraph::CanonicalError>>();
                 hgraph::wire<EndCapture>(wiring, failure);
                 return failure;
             } else {
-                auto result = boundary.template as<captured<typename R::schema>>();
-                hgraph::wire<EndCapture>(wiring, captured_error(result));
+                auto result = boundary.template as<captured<typename R::schema, hgraph::CanonicalError>>();
+                hgraph::wire<EndCapture>(wiring, captured_field<hgraph::TS<hgraph::CanonicalError>>(result, 1));
                 return result;
             }
         }
     };
 
     using Result = typename hgraph::StaticGraphSignature<Live>::output_type;
+
+    // ERR-4: only the two SDK hosts use the canonical error schema.
+    static auto published_schema() {
+        if constexpr (std::is_void_v<R>) {
+            return std::type_identity<hgraph::TS<error>>{};
+        } else {
+            return std::type_identity<captured<typename R::schema>>{};
+        }
+    }
     // ERR-8.6: identical calls still own separate lifetimes. Give nested_
     // the same unique selector input as switch_ so it cannot intern two
     // initial hosts together. The selector is not an argument of the call.
@@ -312,13 +321,17 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
     hgraph::SwitchBranchGraph fallback{{}, std::move(live.graph)};
     auto branch = hgraph::compiled::switch_(wiring, key.erased(), live.inputs, std::move(branches),
                                             std::move(fallback));
+    using Published = typename decltype(Branches::published_schema())::type;
+    const auto* output = hgraph::schema_descriptor<Published>::ts_meta();
     using Keys = key_ticks::KeyTicks<typename Result::schema>;
     if constexpr (Keys::any) {
         const auto moved = key_ticks::all_key_ticks(wiring, {
             Keys::of(wiring, Result{wiring, initial}), Keys::of(wiring, Result{wiring, branch})}).erased();
-        return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, &moved)};
+        return hgraph::Port<Published>{
+            wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, &moved, output)};
     } else {
-        return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr)};
+        return hgraph::Port<Published>{
+            wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr, output)};
     }
 }
 
@@ -334,8 +347,7 @@ auto capture(hgraph::Wiring& wiring, const Args&... args) {
 /// repeats") is registered with hgraph as an atomic, under `hgl.` and its
 /// HGL type's name, the first time hgraph asks for its schema: hgraph holds
 /// it whole and compares it with its own equality, which compares the tag,
-/// then the payload. An `error` is hgraph's `CanonicalError`, which hgraph
-/// registers itself.
+/// then the payload. The error scalar is registered in failure.h.
 template <class V, class E>
 struct hgraph::scalar_descriptor<std::expected<V, E>> {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }

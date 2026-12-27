@@ -15,7 +15,10 @@ TEST_CASE("an error is equal by its code and message, not its context (ERR-4)") 
     hglrt::error placed = plain;
     placed.context =
         hgraph::ErrorContext{"m::f@1", "evaluate", hglrt::datetime{std::chrono::microseconds{2}}};
+    placed.place.where = std::source_location::current();
     CHECK(plain == placed);
+    CHECK(hglrt::hash_of(plain) == hglrt::hash_of(placed));
+    CHECK(hglrt::text_of(plain) == hglrt::text_of(placed));
     CHECK_FALSE(plain == hglrt::make_error("broken"));
     CHECK_FALSE(plain == hglrt::make_error("other", "value.unset_read"));
 }

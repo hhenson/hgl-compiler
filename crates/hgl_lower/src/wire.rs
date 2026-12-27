@@ -17,7 +17,7 @@ mod written;
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
 pub(crate) use lifting::lifted;
-pub use lifting::{Admits, Lifted};
+pub use lifting::{Admits, Lifted, binary_symbol};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};

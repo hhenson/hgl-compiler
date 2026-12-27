@@ -424,6 +424,7 @@ impl Emitter<'_> {
             None => "void".to_string(),
         };
         let mut statements = String::new();
+        statements.push_str(&self.enter_body());
         if let Some(expectations) = expectations.filter(|lines| !lines.lines.is_empty()) {
             let names = names::LocalNames::with_parameters(
                 &local_names,
@@ -1126,15 +1127,7 @@ impl<'a> Printer<'a> {
                     }
                     _ => Called::Named(emitter.called(at, call, form)?),
                 };
-                return self.arguments(
-                    emitter,
-                    scope,
-                    call,
-                    wire.sequenced,
-                    called,
-                    demand,
-                    wire.gives.is_some(),
-                );
+                return self.arguments(emitter, scope, call, wire, called, demand);
             }
         };
         value.map(Ports::single)
@@ -1222,11 +1215,12 @@ impl<'a> Printer<'a> {
         emitter: &mut Emitter,
         scope: &mut Scope,
         call: &Call,
-        sequenced: bool,
+        wire: &Wire,
         called: Called,
         demand: Demand,
-        has_value_dest: bool,
     ) -> Option<Ports> {
+        let sequenced = wire.sequenced;
+        let has_value_dest = wire.gives.is_some();
         let mut written = vec![String::new(); call.inputs.len()];
         let routes = if scope.ref_ports.is_empty() && self.held.references.is_empty() {
             Default::default()
@@ -1356,7 +1350,7 @@ impl<'a> Printer<'a> {
                 emitter.anonymous_helper(function, &signature, Some((graph, used_split)))?
             }
         };
-        let call_text = format!("{called}({})", written.join(", "));
+        let call_text = emitter.located_call(wire.at, format!("{called}({})", written.join(", ")));
         if used_split && !routes.forwarded.is_empty() {
             // CTRL-1, FN-16: the form returns the value and the designation.
             let held = Self::hold(emitter, scope, "routes", "auto", call_text);

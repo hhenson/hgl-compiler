@@ -7,7 +7,7 @@
 //! node's configuration as `hgraph::Scalar<"name", T>`, and needs a scalar
 //! of its type registry for T, with `std::hash` and `==`, which its
 //! interning of identical nodes asks of it. It has one for its own
-//! scalars, `error` (`hgraph::CanonicalError`), and any struct hgraph holds
+//! scalars, `error` (`hglrt::error`), and any struct hgraph holds
 //! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`) that
 //! holds no `result`, which has no `std::hash` (`bundle`); the
 //! runtime library registers an enum, an unsized list of a value it names,

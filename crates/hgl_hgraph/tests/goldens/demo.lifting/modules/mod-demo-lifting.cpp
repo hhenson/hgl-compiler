@@ -1968,12 +1968,14 @@ void direct_error_properties_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Str>>(now_, ::std::move(whole_));
             }
@@ -2056,12 +2058,14 @@ void a_connection_of_i64_is_one_of_i64_nullable_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -2087,12 +2091,14 @@ void a_connection_of_i64_is_one_of_i64_nullable_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -2136,12 +2142,14 @@ void a_connection_of_i64_is_one_of_i64_nullable_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -2182,12 +2190,14 @@ void a_connection_of_i64_is_one_of_i64_nullable_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }

@@ -551,12 +551,14 @@ void a_list_of_tuples_is_relayed_whole_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Str>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Str>>>(now_, ::std::move(whole_));
             }
@@ -588,12 +590,14 @@ void a_list_of_tuples_is_published_by_a_delta_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Str>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Str>>>(now_, ::std::move(whole_));
             }
@@ -625,12 +629,14 @@ void a_list_of_tuples_replays_its_deltas_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Str>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Str>>>(now_, ::std::move(whole_));
             }
@@ -660,12 +666,14 @@ void a_fixed_list_of_tuples_is_relayed_whole_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>>(now_, ::std::move(whole_));
             }
@@ -700,12 +708,14 @@ void a_fixed_list_of_tuples_is_published_by_a_delta_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>>(now_, ::std::move(whole_));
             }
@@ -735,12 +745,14 @@ void a_tuple_of_a_list_is_relayed_whole_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>>(now_, ::std::move(whole_));
             }
@@ -770,12 +782,14 @@ void a_tuple_of_a_list_is_published_by_a_delta_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>>(now_, ::std::move(whole_));
             }
@@ -807,12 +821,14 @@ void a_tuple_of_a_list_replays_its_cells_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>>(now_, ::std::move(whole_));
             }
@@ -842,12 +858,14 @@ void a_dictionary_of_tuples_is_relayed_whole_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::dict<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>>(now_, ::std::move(whole_));
             }
@@ -879,12 +897,14 @@ void a_dictionary_of_tuples_is_published_by_a_delta_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::dict<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>>(now_, ::std::move(whole_));
             }
@@ -916,12 +936,14 @@ void a_dictionary_of_tuples_replays_its_deltas_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::dict<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>>(now_, ::std::move(whole_));
             }
@@ -951,12 +973,14 @@ void a_struct_with_a_list_field_is_relayed_whole_hgl()
                     return;
                 }
                 ::std::optional<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>(now_, ::std::move(whole_));
             }
@@ -986,12 +1010,14 @@ void a_struct_with_a_list_field_is_published_by_a_delta_hgl()
                     return;
                 }
                 ::std::optional<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>(now_, ::std::move(whole_));
             }
@@ -1035,12 +1061,14 @@ void a_child_of_a_list_of_tuples_is_wired_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Int, ::hgraph::Str>>(now_, ::std::move(whole_));
             }
@@ -1066,12 +1094,14 @@ void a_child_of_a_list_of_tuples_is_wired_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Int, ::hgraph::Str>>(now_, ::std::move(whole_));
             }
@@ -1101,12 +1131,14 @@ void a_key_child_of_a_dictionary_of_tuples_is_wired_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Int, ::hgraph::Str>>(now_, ::std::move(whole_));
             }

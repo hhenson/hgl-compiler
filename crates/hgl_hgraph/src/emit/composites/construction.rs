@@ -686,12 +686,13 @@ impl Emitter<'_> {
                         return None;
                     }
                     let (mut steps, written) = self.held_place(scope, base)?;
+                    let site = self.index_location(index);
                     let at = self.expression(scope, index);
                     let held = names::temporary("index", self.temporary());
                     steps.push_str(&format!("const ::hgraph::Int {held} = {at}; "));
                     Some((
                         steps,
-                        format!("::{}::item({written}, {held})", runtime::NAMESPACE),
+                        format!("::{}::item({written}, {held}{site})", runtime::NAMESPACE),
                     ))
                 }
                 Type::Dict { key, .. } => {
@@ -699,13 +700,17 @@ impl Emitter<'_> {
                         return None;
                     }
                     let (mut steps, written) = self.held_place(scope, base)?;
+                    let site = self.index_location(index);
                     let key = self.expression(scope, index);
                     let key_type = self.named_type(&index.ty)?;
                     let held = names::temporary("key", self.temporary());
                     steps.push_str(&format!("const {key_type} {held} = {key}; "));
                     Some((
                         steps,
-                        format!("::{}::entry_at({written}, {held})", runtime::NAMESPACE),
+                        format!(
+                            "::{}::entry_at({written}, {held}{site})",
+                            runtime::NAMESPACE
+                        ),
                     ))
                 }
                 _ => None,

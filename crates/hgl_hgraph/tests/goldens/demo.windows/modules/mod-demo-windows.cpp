@@ -1462,12 +1462,14 @@ void the_last_write_of_a_cycle_arrives_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1517,12 +1519,14 @@ void two_handlers_write_one_arrival_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hgraph::Int>>(now_, ::std::move(whole_));
             }

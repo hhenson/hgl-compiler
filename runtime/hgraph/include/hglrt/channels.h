@@ -54,6 +54,7 @@
 #include <mutex>
 #include <optional>
 #include <source_location>
+#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -86,6 +87,7 @@ struct Names {
     str channel{};
     /// The path it is bound at.
     str path{};
+    std::source_location bind{}; // ERR-17.5
 };
 
 /// What a channel instance is made with: the connector's options of its `bind`

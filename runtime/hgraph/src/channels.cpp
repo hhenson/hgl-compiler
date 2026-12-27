@@ -109,6 +109,9 @@ void Instance::open_and_start(Lock& held, const char* phase, datetime now) {
 void Instance::call(Lock& held, const char* phase, datetime now, const std::function<void()>& made) {
     caller_ = std::this_thread::get_id();
     held.unlock();
+    // ERR-17.5: a native adaptor operation is at its bind, including
+    // errors the provider raises before the SDK attaches a context.
+    const hglrt::CallSite site{settings_.names.bind};
     try {
         made();
     } catch (...) {

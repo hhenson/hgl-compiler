@@ -51,7 +51,7 @@ std::optional<hglrt::error> nested(std::size_t calls, std::string_view graph, vo
         const hglrt::ComposedGraph composed{graph};
         return body<Bytes>(calls - 1, graph, helper);
     } catch (const hglrt::Failure& failure) {
-        return failure.error();
+        return hglrt::error::from_sdk(failure.error(), failure.place());
     }
 }
 

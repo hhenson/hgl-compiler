@@ -234,9 +234,14 @@ impl Emitter<'_> {
             program.instance_text(instance.interface, &instance.generics, &instance.type_packs);
         run.opening.append(&mut made.declared);
         let opened = names::temporary("channel", self.temporary());
+        let site = if self.position.is_some() {
+            format!(", {}", self.source_location(bind.at))
+        } else {
+            String::new()
+        };
         run.opening.push(format!(
             "[[maybe_unused]] const auto {opened} = {LIBRARY}::serve<{provider}, {types}>({WIRING}, adaptors_, {}, \
-             {provider}::options{{{}}}, {{.names = {{{}, {}, {}}}{}}}{crossings});",
+             {provider}::options{{{}}}, {{.names = {{{}, {}, {}{site}}}{}}}{crossings});",
             names::string(&name),
             options.join(", "),
             names::string(adaptor),

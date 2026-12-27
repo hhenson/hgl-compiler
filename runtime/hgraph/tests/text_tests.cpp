@@ -21,7 +21,7 @@ hglrt::error raised(Call&& call) {
     try {
         call();
     } catch (const hglrt::Failure& failure) {
-        return failure.error();
+        return hglrt::error::from_sdk(failure.error(), failure.place());
     }
     return hglrt::make_error("nothing was raised", "none");
 }

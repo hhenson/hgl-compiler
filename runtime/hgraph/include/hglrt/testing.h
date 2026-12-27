@@ -148,6 +148,7 @@ struct Bounds {
     std::optional<datetime> start{};
     std::optional<datetime> end{};
     std::optional<duration> length{};
+    std::source_location where{}; // ERR-17.5: the run or eval
 };
 
 /// The start a run of `mode` has, and the end its bounds give it, none

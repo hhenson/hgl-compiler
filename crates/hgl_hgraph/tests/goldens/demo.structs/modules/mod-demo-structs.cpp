@@ -1447,12 +1447,14 @@ void a_struct_delta_keeps_the_final_write_to_each_field_hgl()
                     return;
                 }
                 ::std::optional<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>(now_, ::std::move(whole_));
             }
@@ -1526,12 +1528,14 @@ void a_whole_struct_is_a_trace_cell_hgl()
                     return;
                 }
                 ::std::optional<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>(now_, ::std::move(whole_));
             }
@@ -1569,12 +1573,14 @@ void a_tuple_is_valid_once_one_position_is_and_all_valid_once_both_are_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Bool, ::hgraph::Bool>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Bool, ::hgraph::Bool>>(now_, ::std::move(whole_));
             }
@@ -1609,12 +1615,14 @@ void a_struct_with_an_optional_field_is_all_valid_and_read_whole_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Bool, ::hgraph::Bool, ::hgraph::Bool>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Bool, ::hgraph::Bool, ::hgraph::Bool>>(now_, ::std::move(whole_));
             }
@@ -1644,12 +1652,14 @@ void a_whole_tuple_is_a_trace_cell_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Int, ::hgraph::Str>>(now_, ::std::move(whole_));
             }
@@ -1693,12 +1703,14 @@ void a_nested_struct_delta_is_recorded_hgl()
                     return;
                 }
                 ::std::optional<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>(now_, ::std::move(whole_));
             }
@@ -1728,12 +1740,14 @@ void a_struct_delta_reads_the_field_that_changed_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1782,12 +1796,14 @@ void a_published_null_has_a_delta_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1838,12 +1854,14 @@ void last_modified_follows_the_last_publication_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::DateTime>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::DateTime>>(now_, ::std::move(whole_));
             }
@@ -1930,12 +1948,14 @@ void an_atomic_struct_is_a_trace_cell_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>>(now_, ::std::move(whole_));
             }
@@ -2003,12 +2023,14 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>>(now_, ::std::move(whole_));
             }
@@ -2044,12 +2066,14 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Str>>(now_, ::std::move(whole_));
             }
@@ -2075,12 +2099,14 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl>>(now_, ::std::move(whole_));
             }
@@ -2124,12 +2150,14 @@ void an_atomic_eval_kept_in_a_let_is_compared_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>>(now_, ::std::move(whole_));
             }

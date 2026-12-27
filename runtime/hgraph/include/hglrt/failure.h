@@ -12,7 +12,7 @@
 // gives it at that call (the HGL file and line where the generated code
 // places them with `#line`).
 //
-// An `error` is the value ERR-4 describes, hgraph's `CanonicalError`, and a
+// An `error` extends the SDK payload with private provenance (ERR-4). A
 // `result<T, error>` is a `std::expected` of it (ERR-2), which hgraph's
 // `NodeResult<T>` is too.
 #pragma once
@@ -33,10 +33,54 @@
 
 namespace hglrt {
 
-/// `error` (ERR-4): a message, a code that may be null, and the context a
-/// graph failure gave it. Its equality is the code's and the message's:
-/// "Equality excludes provenance".
-using error = hgraph::CanonicalError;
+/// ERR-17: a false expectation also names the guard in the declaration.
+struct Place {
+    std::source_location where{};
+    std::source_location expectation{};
+};
+
+/// ERR-4: private provenance travels with the value. Only code and
+/// message participate in equality, hashing and HGL text.
+struct error {
+    std::optional<std::string> code;
+    std::string message;
+    std::optional<hgraph::ErrorContext> context;
+    Place place{};
+
+    static error from_sdk(const hgraph::CanonicalError& value, Place place = {}) {
+        return {value.code, value.message, value.context, place};
+    }
+
+    operator hgraph::CanonicalError() const {
+        return {.code = code, .message = message, .context = context};
+    }
+
+    bool operator==(const error& other) const {
+        return code == other.code && message == other.message;
+    }
+};
+
+/// FN-3, ERR-17.5: hgraph keeps the first configuration of an interned
+/// node. Its call location never distinguishes otherwise equal calls.
+struct Caller {
+    std::source_location where{};
+    bool operator==(const Caller&) const { return true; }
+};
+
+/// ERR-17.3-4: save the call across native code and core. User bodies
+/// start their own operations, but keep the caller for their guards.
+class CallSite {
+  public:
+    inline static thread_local std::source_location current{};
+    explicit CallSite(std::source_location at) : previous(std::exchange(current, at)) {}
+    ~CallSite() { current = previous; }
+    CallSite(const CallSite&) = delete;
+    CallSite& operator=(const CallSite&) = delete;
+    const std::source_location previous;
+};
+
+[[noreturn]] void failed_expect(std::string_view code, std::string message,
+                                std::source_location call, std::source_location declaration);
 
 /// `result<T, error>` (ERR-2): a success holding a `T`, or a failure holding
 /// an `error`.
@@ -115,10 +159,12 @@ class Failure : public hgraph::ExecutionFailure {
     Failure(hglrt::error failure, std::source_location where);
 
     /// Where it was raised: the call of what raised it.
-    [[nodiscard]] const std::source_location& where() const noexcept { return where_; }
+    [[nodiscard]] const std::source_location& where() const noexcept { return place_.where; }
+
+    [[nodiscard]] Place place() const noexcept { return place_; }
 
   private:
-    std::source_location where_;
+    Place place_;
 };
 
 /// How many failures this thread, which runs one graph, has raised. A node
@@ -249,11 +295,8 @@ T propagate_non_null(recursive<T> held) {
 /// None for any other failure.
 [[nodiscard]] std::optional<error> carried_error(const std::exception& failure);
 
-/// Where the HGL failure that `failure` carries or nests was raised, where
-/// it was raised by this library and the place survived to here. hgraph
-/// gives a failure of a node's `start` or `stop` with the failure nested,
-/// and one of its evaluation as a new `ExecutionFailure` with no place, so
-/// that one has none.
+/// ERR-17: where this failure or a failure it nests was raised. The run
+/// restores the first event's place when the SDK replaced its exception.
 [[nodiscard]] std::optional<std::source_location> raised_at(const std::exception& failure);
 
 /// `failure` as a person reads it: an HGL failure's code and message, the
@@ -313,3 +356,32 @@ struct value_form<std::expected<V, E>> {
 };
 
 } // namespace hglrt
+
+// ERR-4: the capture boundary converts the SDK payload once. Ordinary
+// temporal copies thereafter carry each error's own place, even for
+// errors that compare equal.
+template <>
+struct std::hash<hglrt::error> {
+    std::size_t operator()(const hglrt::error& value) const { return hglrt::hash_of(value); }
+};
+
+template <>
+struct hgraph::scalar_descriptor<hglrt::error> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<hglrt::error>();
+    }
+};
+
+template <>
+struct std::hash<hglrt::Caller> {
+    std::size_t operator()(const hglrt::Caller&) const { return 0; }
+};
+
+template <>
+struct hgraph::scalar_descriptor<hglrt::Caller> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<hglrt::Caller>([] { return std::string{"hgl.caller"}; });
+    }
+};

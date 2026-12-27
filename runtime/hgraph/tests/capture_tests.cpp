@@ -139,12 +139,15 @@ struct KeepErrors {
     }
 };
 
-/// `fn check(value: i64) { when { if value == 0 { fail } } }`, a sink.
+/// A sink with two distinct raise sites for equal errors (ERR-4, ERR-17).
 struct Check {
     static constexpr auto name = "test::check";
 
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value) {
         if (value.value() == 0) {
+            hglrt::fail(hglrt::codes::division_by_zero, "zero");
+        }
+        if (value.value() == -1) {
             hglrt::fail(hglrt::codes::division_by_zero, "zero");
         }
     }
@@ -164,11 +167,22 @@ TEST_CASE("a capture of a call with no result is its error alone, with where it 
     errors.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const hgraph::Port<hgraph::TS<hglrt::error>> boundary =
-            hglrt::capture<CapturedCheck>(wiring, replayed(wiring, Dense<i64>{1, 0, 2, 0}));
+            hglrt::capture<CapturedCheck>(wiring, replayed(wiring, Dense<i64>{1, 0, 2, -1}));
         hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
     });
     REQUIRE(errors.size() == 2);
     CHECK(errors[0].code == "numeric.division_by_zero");
+    CHECK(errors[0].message == "zero");
+    CHECK(errors[0] == errors[1]);
+    REQUIRE(errors[0].place.where.line() != 0);
+    REQUIRE(errors[1].place.where.line() != 0);
+    CHECK(errors[0].place.where.line() != errors[1].place.where.line());
+    // ERR-17.7: a later raise keeps the tick's place.
+    try {
+        hglrt::raise(errors[0]);
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.where().line() == errors[0].place.where.line());
+    }
     // ERR-4: "On first graph failure, attach original node identity, phase,
     // and evaluation time".
     REQUIRE(errors[0].context.has_value());

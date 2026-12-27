@@ -1186,12 +1186,13 @@ TEST_CASE("CAP-9: a connector gives its adaptor the pool of its run, on any thre
 TEST_CASE("CSVC-18: adaptors start in the order bound and stop in its reverse, whatever fails") {
     using Provider = Scripted<str, i64>;
     Log log;
+    const auto bind = std::source_location::current(); // ERR-17.5
     std::vector<Provider::Script> scripts(3);
     Adaptors adaptors;
     for (std::size_t index = 0; index < scripts.size(); ++index) {
         scripts[index].name = std::string(1, static_cast<char>('a' + index));
         scripts[index].log = &log;
-        adaptors.bind<Provider>({&scripts[index]}, {.names = {scripts[index].name, "wire"}});
+        adaptors.bind<Provider>({&scripts[index]}, {.names = {scripts[index].name, "wire", "", bind}});
     }
     const datetime now{1h};
     const auto fails = [](const char* what) {
@@ -1211,6 +1212,7 @@ TEST_CASE("CSVC-18: adaptors start in the order bound and stop in its reverse, w
         scripts[0].stop = fails("no stop of a");
         const error failure = failure_of([&] { adaptors.start(now); });
         CHECK(failure.message == "no b");
+        CHECK(failure.place.where.line() == bind.line());
         CHECK(failure.context->node == "b serving wire");
         CHECK(failure.context->phase == "start");
         CHECK(failure.context->evaluation_time == now);

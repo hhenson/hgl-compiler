@@ -980,7 +980,7 @@ fn configurations_are_written() {
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_)",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_)",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts_hgl",
-        // `error` (`hgraph::CanonicalError`) is a direct hgraph scalar
+        // `error` (`hglrt::error`) is a direct hgraph scalar
         // (hgraph#1880), and so are `error?` and `list<error>`.
         "::hgraph::Scalar<\"failure\", ::hglrt::error> failure_hgl",
         "::hgraph::Scalar<\"failure\", ::std::optional<::hglrt::error>> failure_hgl",
@@ -2947,7 +2947,7 @@ fn a_statement_names_its_hgl_file_and_line() {
     // built (FN-9).
     let put = lines
         .iter()
-        .position(|line| line.contains("put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{\"limit\"}), limit_hgl)"))
+        .position(|line| line.contains("put_GlobalState_str_V<::hgraph::Int>("))
         .expect("the graph's put is written");
     assert_eq!(lines[put - 1], "#line 26 \"demo.apps.hgl\"");
     // After each piece the unit's own numbering again, the line after the
@@ -2961,15 +2961,15 @@ fn a_statement_names_its_hgl_file_and_line() {
         }
     }
     assert!(module.contains("\"modules/mod-demo-apps.cpp\""));
-    // A test's statements are told to the test host by the unit's lines:
-    // none in its body sets an HGL line.
+    // ERR-17. Calls set their own lines inside a test. Its statements
+    // are still told to the test host by the unit's lines.
     let test_unit = text("modules/test-mod-demo-apps.cpp");
     let test = test_unit
         .split("void the_store_is_set_where_the_graph_is_built_hgl()")
         .nth(1)
         .unwrap();
     let body = &test[..test.find("\n}\n").unwrap()];
-    assert!(!body.contains("#line"), "{body}");
+    assert!(body.contains("#line 48 \"demo.apps.hgl\""), "{body}");
     for &(line, _) in emitted.output.tests[0].statements() {
         assert!(
             test_unit
@@ -2999,12 +2999,20 @@ fn a_statement_names_its_hgl_file_and_line() {
         .position(|line| line.contains("static const ::hgraph::Int value_ = 2;"))
         .unwrap();
     assert_eq!(lines[constant - 1], "#line 5 \"demo.apps.backtest.hgl\"");
+    // A nested operation can set another HGL line before the unit resumes.
     for mapped in [constant, recorded, stored] {
+        let restore = lines
+            .iter()
+            .enumerate()
+            .skip(mapped + 1)
+            .find(|(_, line)| line.ends_with("\"modules/mod-demo-apps-backtest.cpp\""))
+            .map(|(index, _)| index)
+            .unwrap();
         assert_eq!(
-            lines[mapped + 1],
+            lines[restore],
             format!(
                 "#line {} \"modules/mod-demo-apps-backtest.cpp\"",
-                mapped + 3
+                restore + 2
             )
         );
     }
@@ -3057,7 +3065,15 @@ fn a_tests_lines_are_the_units_after_a_node_written_ahead_of_it() {
         lines[last],
         format!("#line {} \"modules/mod-demo-ahead.cpp\"", last + 2)
     );
-    assert!(!lines[test..].iter().any(|line| line.starts_with("#line ")));
+    assert!(lines[test..].contains(&"#line 5 \"demo.ahead.hgl\""));
+    let restored = lines
+        .iter()
+        .rposition(|line| line.starts_with("#line "))
+        .unwrap();
+    assert_eq!(
+        lines[restored],
+        format!("#line {} \"modules/mod-demo-ahead.cpp\"", restored + 2)
+    );
 }
 
 /// A node whose result is a window writes its handlers inside the

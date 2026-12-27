@@ -95,6 +95,20 @@ impl<'g> Guard<'g> {
 }
 
 impl<'a> Emitter<'a> {
+    /// ERR-17.3-4. A user function reports its own operations. Its caller
+    /// remains available to a false expect.
+    pub(super) fn enter_body(&self) -> String {
+        if self.position.is_none() {
+            return String::new();
+        }
+        let site = if self.program.core() == Some(self.module) {
+            "::hglrt::CallSite::current"
+        } else {
+            "::std::source_location{}"
+        };
+        format!("{INDENT}const ::hglrt::CallSite body_site_{{{site}}};\n")
+    }
+
     /// FN-20, GEN-2: the `expect` lines of declaration `index` of the
     /// module, or of its instance whose suffix is `instance`
     /// ([`Instance::suffix`]), with the instance's arguments in place.
@@ -174,6 +188,15 @@ impl<'a> Emitter<'a> {
             let message = names::string(&format!("expect {}", line.written));
             let code = names::string(&line.code);
             let raise = match raising {
+                Raising::Fails if self.position.is_some() => {
+                    let site = self.source_location(line.at);
+                    let caller = if matches!(self.kind(), Some(super::nodes::Kind::Hook(_))) {
+                        "caller_.value().where"
+                    } else {
+                        "body_site_.previous"
+                    };
+                    format!("::{library}::failed_expect({code}, {message}, {caller}, {site});")
+                }
                 Raising::Fails => format!("::{library}::fail({code}, {message});"),
                 Raising::Returns => format!(
                     "return ::std::unexpected(::{library}::make_error({message}, ::std::string{{{code}}}));"

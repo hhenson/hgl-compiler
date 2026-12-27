@@ -139,7 +139,7 @@ hglrt::str signs_after(std::vector<T> before, const T& value) {
     return std::get<1>(entries[0]);
 }
 
-/// Configured directly with `hglrt::error` (`hgraph::CanonicalError`, FN-1,
+/// Configured directly with `hglrt::error` (FN-1,
 /// ERR-4, hgraph#1880).
 struct ErrorLabel {
     static constexpr auto name = "test::error_label";

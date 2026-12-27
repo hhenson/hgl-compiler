@@ -908,6 +908,7 @@ impl Emitter<'_> {
                     if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), index) {
                         return None;
                     }
+                    let site = self.index_location(index);
                     let item = format!("::{}::item", crate::runtime::NAMESPACE);
                     let listed = self.place_held(scope, base, holds)?;
                     let held = holds && !matches!(index.kind, ExprKind::Literal(_));
@@ -917,9 +918,9 @@ impl Emitter<'_> {
                         scope
                             .before
                             .push(format!("const ::hgraph::Int {name} = {written};"));
-                        return Some(format!("{item}({listed}, {name})"));
+                        return Some(format!("{item}({listed}, {name}{site})"));
                     }
-                    Some(format!("{item}({listed}, {written})"))
+                    Some(format!("{item}({listed}, {written}{site})"))
                 }
                 // EXPR-3: "A key the dictionary has not is added"
                 // (`composites`). FN-15: given to a `var` parameter, the

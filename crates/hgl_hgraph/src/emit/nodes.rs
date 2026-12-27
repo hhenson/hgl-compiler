@@ -863,11 +863,16 @@ impl Emitter<'_> {
             return;
         };
         text.push_str(&prepare);
-        let configs: Vec<String> = node
+        let mut configs: Vec<String> = node
             .settings
             .iter()
             .map(|&local| parameters[local].clone())
             .collect();
+        let core_site = placed.core_site(self);
+        if placed.caller && self.position.is_some() {
+            configs.push(Placed::CALLER.to_string());
+            parameters.push(Placed::CALLER.to_string());
+        }
         let state_parameter = format!("::hgraph::State<state_type_> {STATE}");
         // `start`: the state's first values, then the hook's statements
         // (TIME-5: "Start follows initialization").
@@ -950,7 +955,7 @@ impl Emitter<'_> {
             });
             let closing = self.debug_end(at, at.span.end, format!("{INDENT}}}\n"));
             text.push_str(&format!(
-                "\n{INDENT}static void start({})\n{INDENT}{{\n{written}{closing}",
+                "\n{INDENT}static void start({})\n{INDENT}{{\n{core_site}{written}{closing}",
                 maybe_unused(&hook)
             ));
         }
@@ -1203,13 +1208,14 @@ impl Emitter<'_> {
         }
         let closing = self.debug_end(placed_at, end, format!("{INDENT}}}\n"));
         text.push_str(&format!(
-            "\n{INDENT}static void eval({})\n{INDENT}{{\n{written}{closing}",
+            "\n{INDENT}static void eval({})\n{INDENT}{{\n{core_site}{written}{closing}",
             maybe_unused(&hook)
         ));
         // `stop` (TIME-5), given the node's parameters, its state, and
         // its output where it reads it (TIME-7: "`out` is read in a `when`
         // and in `stop`").
         if stop.is_some() || tracks_drops {
+            let core_site = if stop.is_some() { core_site } else { "" };
             let statements = stop.map_or(&[][..], |(statements, _)| statements);
             let mut hook = if stop.is_some() {
                 parameters.clone()
@@ -1278,7 +1284,7 @@ impl Emitter<'_> {
                 closing = self.debug_end(at, at.span.end, closing);
             }
             text.push_str(&format!(
-                "\n{INDENT}static void stop({})\n{INDENT}{{\n{written}{closing}",
+                "\n{INDENT}static void stop({})\n{INDENT}{{\n{core_site}{written}{closing}",
                 maybe_unused(&hook)
             ));
         }
@@ -1783,6 +1789,16 @@ impl Emitter<'_> {
                 };
                 split_wired_arguments.push((None, counted(&split_port)));
                 split_given.push(counted(&split_port));
+            }
+        }
+        if node && placed.caller && self.position.is_some() {
+            let site = "::hglrt::Caller{::hglrt::CallSite::current}".to_string();
+            let arg = (Some("hgl.caller".to_string()), site.clone());
+            wired_arguments.push(arg.clone());
+            given.push(site.clone());
+            if !split_params.is_empty() {
+                split_wired_arguments.push(arg);
+                split_given.push(site);
             }
         }
         if let Some((_, form)) = form {
@@ -2615,6 +2631,8 @@ pub(super) struct Placed {
     pub(super) wiring: String,
     /// The name of both: `count`, or `of_i64` for an instance.
     pub(super) name: String,
+    /// ERR-17. A core node or one with guards needs its wiring location.
+    pub(super) caller: bool,
     /// Its declaration's HGL name.
     hgl: String,
     /// The suffix of its instance, where it is one.
@@ -2624,6 +2642,18 @@ pub(super) struct Placed {
 }
 
 impl Placed {
+    pub(super) const CALLER: &'static str =
+        r#"::hgraph::Scalar<"hgl.caller", ::hglrt::Caller> caller_"#;
+
+    /// ERR-17.4: a core callback inherits the call that wired it.
+    pub(super) fn core_site(&self, emitter: &Emitter) -> &'static str {
+        if emitter.position.is_some() && emitter.program.core() == Some(emitter.module) {
+            "        const ::hglrt::CallSite core_site_{caller_.value().where};\n"
+        } else {
+            ""
+        }
+    }
+
     /// Distinguish a physical reader variant without changing the
     /// node identity that a failure reports (ERR-4, ERR-15).
     pub(super) fn add_input_variant(&mut self, number: usize) {
@@ -2650,6 +2680,11 @@ impl Placed {
             structs: format!("{}::{name}", under("n_")),
             wiring: under("w_"),
             name,
+            caller: program.core() == Some(module)
+                || program.modules[module]
+                    .expectations
+                    .get(declaration)
+                    .is_some_and(|lines| !lines.lines.is_empty()),
             hgl: program.modules[module].declarations[declaration]
                 .name
                 .clone(),

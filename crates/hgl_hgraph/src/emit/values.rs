@@ -182,6 +182,7 @@ impl Emitter<'_> {
         text: &mut String,
     ) -> Option<()> {
         let mut scope = Scope::with_names(self.program, body, local_names.clone());
+        text.push_str(&self.enter_body());
         scope.result = result.cloned();
         let mut propagation = scope.propagation();
         if let Some((expectations, _)) = guarded {

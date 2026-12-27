@@ -315,8 +315,9 @@ impl Emitter<'_> {
                          {inner}static void eval(::hgraph::In<\"result\", {schema}> result_, ::hgraph::DateTime now_)\n{inner}{{\n\
                          {body}if (!::{runtime}::fn_modified(result_))\n{body}{{\n{body}{INDENT}return;\n{body}}}\n\
                          {body}::std::optional<{written}> whole_;\n\
+                         {body}const auto before_ = ::{runtime}::failures_raised();\n\
                          {body}try\n{body}{{\n{body}{INDENT}whole_.emplace({read});\n{body}}}\n\
-                         {body}catch (const ::{runtime}::Failure&)\n{body}{{\n{body}}}\n\
+                         {body}catch (const ::{runtime}::Failure&)\n{body}{{\n{body}{INDENT}::{runtime}::discard_handled_failure(before_);\n{body}}}\n\
                          {body}{library}::hold<{written}>(now_, ::std::move(whole_));\n\
                          {inner}}}\n{indent}}};\n\
                          {indent}const auto {port} = {target};\n\

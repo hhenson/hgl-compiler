@@ -1564,9 +1564,9 @@ fn endpoint_read_forms_run_on_the_sdk() {
         )
         .and_then(|(_, tail)| tail.lines().next());
     assert!(
-        failure.is_some_and(|report| report.contains(&format!(
-            "value.unset_read: the child read has no complete value, raised at {file}:{line}"
-        ))),
+        failure.is_some_and(|report| report
+            .contains("value.unset_read: the child read has no complete value")
+            && report.ends_with(&format!(", raised at {file}:{line}"))),
         "{stdout}"
     );
     let child_line = fixture
@@ -1576,9 +1576,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
         + 1;
     assert!(
         stdout.contains("FAILED   executable  demo.endpoint_read_forms::unset_child_diagnostic_names_the_child\n")
-            && stdout.contains(&format!(
-                "value.unset_read: the child read has no complete value, raised at {file}:{child_line}"
-            )),
+            && stdout.contains(&format!(", raised at {file}:{child_line}")),
         "{stdout}"
     );
     for (case, marker) in [
@@ -1602,9 +1600,9 @@ fn endpoint_read_forms_run_on_the_sdk() {
             ))
             .and_then(|(_, tail)| tail.lines().next());
         assert!(
-            failure.is_some_and(|report| report.contains(&format!(
-                "value.unset_read: the child read has no complete value, raised at {file}:{line}"
-            ))),
+            failure.is_some_and(|report| report
+                .contains("value.unset_read: the child read has no complete value")
+                && report.ends_with(&format!(", raised at {file}:{line}"))),
             "{case}: {stdout}"
         );
     }
@@ -1617,6 +1615,79 @@ fn endpoint_read_forms_run_on_the_sdk() {
             .and_then(|(_, tail)| tail.lines().next())
             .is_some_and(|report| report.contains("value.unset_read: the child read has no complete value")),
         "{stdout}"
+    );
+}
+
+/// ERR-4, ERR-17. Inspect the report, including the site that survives
+/// capture, and allow either member to be the first to fail.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn first_failure_places_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("failure-places");
+    let fixture = include_str!("fixtures/audit.failure_places.hgl");
+    let file = write(&root, "src/audit.failure_places.hgl", fixture);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    let report = |case: &str| {
+        stdout
+            .split_once(&format!(
+                "FAILED   executable  audit.failure_places::{case}\n"
+            ))
+            .and_then(|(_, tail)| tail.lines().next())
+            .unwrap_or_else(|| panic!("{case}: {stdout}"))
+    };
+    let place = |marker: &str| {
+        let line = fixture
+            .lines()
+            .position(|row| row.ends_with(&format!("# site {marker}")))
+            .unwrap()
+            + 1;
+        format!(", raised at {file}:{line}")
+    };
+    let overflow = "numeric.out_of_range";
+    let zero = "numeric.division_by_zero";
+    for (case, code, marker) in [
+        ("in_value_code", overflow, "multiply"),
+        ("through_core", overflow, "scale"),
+        ("bad_index", "value.index_out_of_range", "index"),
+        ("no_label", "switch.unmatched", "switch"),
+        ("in_a_node", overflow, "multiply"),
+        ("raised_again", overflow, "multiply"),
+        ("raised_data", "ordinary", "read"),
+        ("no_label_in_a_node", "switch.unmatched", "switch"),
+        ("in_a_source", zero, "tick"),
+        ("two_equal_calls", zero, "first"),
+        ("after_clear", "value.write_after_invalidate", "write"),
+        ("in_stop", zero, "stop"),
+        ("bounds", "run.bounds", "bounds"),
+        ("branch", overflow, "grow"),
+        ("outside_branch", zero, "gate"),
+    ] {
+        let line = report(case);
+        assert!(
+            line.contains(code) && line.ends_with(&place(marker)),
+            "{case}: {line}"
+        );
+    }
+    assert!(report("raised_again").contains("::lines_node@"), "{stdout}");
+    assert!(
+        !report("two_equal_calls").contains(&place("second")),
+        "{stdout}"
+    );
+    let member = report("two_members");
+    assert!(
+        (member.contains(zero) && member.ends_with(&place("zero")))
+            || (member.contains(overflow) && member.ends_with(&place("large"))),
+        "{member}"
     );
 }
 
@@ -5946,6 +6017,14 @@ fn an_application_runs_on_the_sdk() {
             last.starts_with(&format!("hgl: {application} failed: {code}: ")),
             "{said}"
         );
+        if code == "run.end_and_length" {
+            // ERR-17.5: bounds fail at the eval, after the injected configuration.
+            let file = root.join("both.hgl");
+            assert!(
+                last.ends_with(&format!(", raised at {}:6", file.display())),
+                "{said}"
+            );
+        }
     }
 
     // CRUN-2: the run's own start, and an end that is exclusive; a field

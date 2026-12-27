@@ -40,7 +40,7 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         std::uint64_t sequence;
         Operation operation;
         bool propagated;
-        std::source_location where;
+        Place place;
     };
     std::optional<Raised> pending;
     const int in_flight = std::uncaught_exceptions();

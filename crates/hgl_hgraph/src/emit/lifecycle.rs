@@ -61,7 +61,7 @@ impl Emitter<'_> {
             }
             fields.push((field.name(), written));
         }
-        let given: Vec<String> = FIELDS
+        let mut given: Vec<String> = FIELDS
             .iter()
             .filter_map(|field| {
                 match fields.iter().find(|(named, _)| named == field) {
@@ -71,6 +71,9 @@ impl Emitter<'_> {
                 .map(|written| format!(".{field} = {written}"))
             })
             .collect();
+        if self.position.is_some() {
+            given.push(format!(".where = {}", self.source_location(at)));
+        }
         let bounds = format!("{}{{{}}}", names::testing("Bounds"), given.join(", "));
         held(steps, bounds)
     }

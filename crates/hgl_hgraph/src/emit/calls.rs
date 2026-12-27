@@ -686,12 +686,18 @@ impl Emitter<'_> {
         let has_steps = ordered
             .iter()
             .any(|(_, _, _, held)| matches!(held, Held::CopyOut { .. } | Held::Steps(_)));
-        if !changing && !has_steps && ordered.iter().filter(|(_, _, fails, _)| *fails).count() <= 1
+        // ERR-17.3: finish a fallible argument before entering the call's
+        // location, even when it is the only argument that can fail.
+        let site = hgl_lower::wire::binary_symbol(program, whole).unwrap_or(at);
+        let inline_failures = usize::from(self.position.is_none());
+        if !changing
+            && !has_steps
+            && ordered.iter().filter(|(_, _, fails, _)| *fails).count() <= inline_failures
         {
             for (index, value, _, _) in ordered {
                 given[index] = value;
             }
-            return format!("{called}({})", joined(given));
+            return self.located_call(site, format!("{called}({})", joined(given)));
         }
         // A place is held by a reference to it, and what something else
         // holds by a `const` reference; any other value as it is, so that
@@ -750,7 +756,7 @@ impl Emitter<'_> {
         for (ty, name, place) in places {
             steps.push_str(&format!("{ty} {name} = {place}; "));
         }
-        let call = format!("{called}({})", joined(given));
+        let call = self.located_call(site, format!("{called}({})", joined(given)));
         if writebacks.is_empty() {
             return format!("[&] {{ {steps}return {call}; }}()");
         }

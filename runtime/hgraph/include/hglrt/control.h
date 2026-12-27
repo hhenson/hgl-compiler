@@ -297,8 +297,8 @@ namespace detail {
 /// Fails with `switch.unmatched` for the selector `key` of a `switch` that
 /// no case has (CTRL-6).
 template <class K>
-[[noreturn]] void unmatched(const K& key) {
-    fail(codes::switch_unmatched, "no case of the `switch` has the value " + hglrt::text_of(key));
+[[noreturn]] void unmatched(const K& key, std::source_location where) {
+    fail(codes::switch_unmatched, "no case of the `switch` has the value " + hglrt::text_of(key), where);
 }
 } // namespace detail
 
@@ -310,8 +310,9 @@ template <class K, class S>
 struct Unmatched {
     static constexpr auto name = "hgl.unmatched";
 
-    static void eval(hgraph::In<"key", hgraph::TS<K>> key, [[maybe_unused]] hgraph::Out<S> out) {
-        detail::unmatched(key.value());
+    static void eval(hgraph::In<"key", hgraph::TS<K>> key, hgraph::Scalar<"hgl.caller", Caller> caller,
+                     [[maybe_unused]] hgraph::Out<S> out) {
+        detail::unmatched(key.value(), caller.value().where);
     }
 };
 
@@ -320,7 +321,9 @@ template <class K>
 struct UnmatchedSink {
     static constexpr auto name = "hgl.unmatched";
 
-    static void eval(hgraph::In<"key", hgraph::TS<K>> key) { detail::unmatched(key.value()); }
+    static void eval(hgraph::In<"key", hgraph::TS<K>> key, hgraph::Scalar<"hgl.caller", Caller> caller) {
+        detail::unmatched(key.value(), caller.value().where);
+    }
 };
 
 /// CTRL-6: "An unmatched selector uses default or fails." The branch a
@@ -328,14 +331,16 @@ struct UnmatchedSink {
 /// give a connection of `S`: it fails once it is selected, given the
 /// selector `key`, and its connection never ticks.
 template <class K, class S>
-hgraph::Port<S> unmatched(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<K>> key) {
-    return hgraph::wire<Unmatched<K, S>>(wiring, key);
+hgraph::Port<S> unmatched(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<K>> key,
+                           std::source_location where = std::source_location::current()) {
+    return hgraph::wire<Unmatched<K, S>>(wiring, key, Caller{where});
 }
 
 /// [`unmatched`] in a `switch` whose branches give nothing.
 template <class K>
-void unmatched_sink(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<K>> key) {
-    hgraph::wire<UnmatchedSink<K>>(wiring, key);
+void unmatched_sink(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<K>> key,
+                    std::source_location where = std::source_location::current()) {
+    hgraph::wire<UnmatchedSink<K>>(wiring, key, Caller{where});
 }
 
 // ---- Keeping a child-hosting node whose children hold a sink (FN-3) -------

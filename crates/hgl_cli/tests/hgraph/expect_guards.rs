@@ -690,7 +690,9 @@ fn a_false_line_is_reported_with_its_condition_on_the_sdk() {
         rows[..3],
         [
             "FAILED   executable  audit.expect_reported::in_a_value_function",
-            &format!("    {file}:18:5: order.price: expect (x > 0), raised at {file}:6"),
+            &format!(
+                "    {file}:18:5: order.price: expect (x > 0), raised at {file}:9, expect at {file}:6"
+            ),
             "FAILED   executable  audit.expect_reported::in_a_node",
         ],
         "{stdout}"
@@ -699,7 +701,9 @@ fn a_false_line_is_reported_with_its_condition_on_the_sdk() {
     assert!(
         rows[3].starts_with(&format!(
             "    {file}:22:5: order.price: expect price >= 0.0 (in audit.expect_reported::clipped@"
-        )) && rows[3].ends_with(", evaluate, at 1970-01-01T00:00:00.000001)"),
+        )) && rows[3].ends_with(&format!(
+            ", evaluate, at 1970-01-01T00:00:00.000001), raised at {file}:22, expect at {file}:12"
+        )),
         "{stdout}"
     );
 }
