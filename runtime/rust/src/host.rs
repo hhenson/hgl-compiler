@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use crate::branch::{Nested, Saved};
 use crate::due::Due;
-use crate::failure::{Failure, Phase, Step};
+use crate::failure::{Failure, Phase, Step, caught};
 use crate::flow::{Flow, Job};
 use crate::given::Given;
 use crate::graph::{self, Walked};
@@ -33,7 +33,7 @@ use crate::memory::{
     Called, FrameMut, Layout, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
 use crate::outer::{
-    ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot, slot_at_stop,
+    ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot,
 };
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
@@ -1037,10 +1037,23 @@ impl<K: Key> Template<K> {
                 let at = &mut turn.own.slots[slot * self.splits.len() + split];
                 if member.live() {
                     let key = turn.keys.key(slot as u32);
-                    let current = slot_at_stop(keys, key, member.current() & 1 << split != 0);
-                    // Preserve ABSENT and earlier loss marks if still missing.
-                    if is_slot(current) || is_slot(*at) {
+                    // CRUN-6. Native hashing or equality can panic. Still stop
+                    // every member, without reading a possibly reassigned slot.
+                    let current = caught(|| keys.member(key)).unwrap_or_else(|said| {
+                        if first.is_ok() {
+                            first = Err(Box::new(Failure::panicked(said, self.desc, Phase::Stop)));
+                        }
+                        None
+                    });
+                    if let Some(current) = current {
                         *at = current;
+                    } else if is_slot(*at) {
+                        // Preserve ABSENT and earlier loss marks if still missing.
+                        *at = if member.current() & 1 << split != 0 {
+                            GONE
+                        } else {
+                            LEFT
+                        };
                     }
                 }
             }

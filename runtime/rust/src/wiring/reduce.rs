@@ -96,13 +96,6 @@ fn grow<T: Default>(array: &mut Vec<T>, length: usize) {
     array.resize_with(length, T::default);
 }
 
-/// A map can lose its last value while retaining keys (MAP-10). Its
-/// dictionary still carries the delta, including which step to stop.
-fn source<K: Key, T: Stored>(items: In<'_, Dict<K, T>>) -> Option<&Dict<K, T>> {
-    let dict = items.place()?.inside();
-    (items.valid() || dict.is_mapped()).then_some(dict)
-}
-
 /// RED-2. Only Empty permits the identity at the root.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Mark {
@@ -151,7 +144,8 @@ impl<F: ReduceStep> Steps<F> {
         for steps in groups {
             for (live, step) in steps.live.iter_mut().zip(&mut steps.state) {
                 if std::mem::take(live) {
-                    // `and` evaluates its argument even after a failure.
+                    // `and` runs every stop. `caught` makes later panic
+                    // payloads safe to drop when keeping the first.
                     first = first.and(crate::failure::caught(|| step.stop()));
                 }
             }
@@ -379,7 +373,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Pie
         out: &mut Out<'_, T>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let Some(dict) = source(items) else {
+        let Some(dict) = items.delta_source() else {
             if self.seen.take().is_some() {
                 self.clear();
             }
@@ -570,7 +564,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
     ) -> Result<(), Fault> {
         let seed = zero.value().and_then(|input| input.value);
         let seeded = zero.modified() && zero.value().is_some_and(|input| input.walk == cx.walk);
-        let Some(dict) = source(items) else {
+        let Some(dict) = items.delta_source() else {
             if self.seen.take().is_some() {
                 self.clear();
             }

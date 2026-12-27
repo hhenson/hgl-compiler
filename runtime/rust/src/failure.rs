@@ -154,11 +154,27 @@ impl fmt::Display for Failures {
 
 impl Error for Failures {}
 
-/// Runs `body`, and gives what a panic in it was thrown with.
+/// Runs `body`, and gives the panic text, empty for a non-text payload.
 ///
 /// What the body borrowed may be left in the middle of a step. That is safe:
 /// generated code is safe Rust, so each value is still a whole one, and after
 /// a panic an instance only stops.
 pub(crate) fn caught<R>(body: impl FnOnce() -> R) -> Result<R, Box<dyn Any + Send>> {
-    catch_unwind(AssertUnwindSafe(body))
+    catch_unwind(AssertUnwindSafe(body)).map_err(reportable)
+}
+
+/// CRUN-6. A native panic payload can itself panic on drop. Dispose of
+/// it here so even a discarded failure cannot interrupt the remaining stops.
+fn reportable(payload: Box<dyn Any + Send>) -> Box<dyn Any + Send> {
+    let text = |p: &dyn Any| p.is::<String>() || p.is::<&str>();
+    if text(&*payload) {
+        return payload;
+    }
+    if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(payload)))
+        && !text(&*again)
+    {
+        // A second opaque destructor could repeat this indefinitely.
+        std::mem::forget(again);
+    }
+    Box::new("")
 }
