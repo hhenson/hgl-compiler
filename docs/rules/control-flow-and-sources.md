@@ -399,7 +399,11 @@ hgl-rust: partial
   and repeated walks. The hand-wired `Quote` checks two independent fields
   in `memory/tests.rs`. `loss_at_stop` checks split inputs across dictionary
   replacement (#3615).
-- Building the composite delta on a change of endpoint remains open (4e).
+- On a key change the hand-wired resolver samples valid fields and removes
+  previously held fields missing from the new entry, recursively. See
+  `graph::selections` for `examples.changed_endpoint.by_key` (#3860).
+- Whole struct and list references, branch samples of composites and
+  generated code remain open.
 
 ## CTRL-14
 

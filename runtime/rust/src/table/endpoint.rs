@@ -293,3 +293,23 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
         })
     }
 }
+
+impl<V: Stored> Out<'_, Dict<i64, V>> {
+    /// Publish the positions of a tuple or list for indexed readers (FN-16).
+    /// One evaluation preserves the identities of positions that remain,
+    /// and ends the designations of a dropped tail (END-5, END-10).
+    pub fn positions(&mut self, values: impl IntoIterator<Item = V>) {
+        self.clear();
+        for (position, value) in (0_i64..).zip(values) {
+            self.set(position, value);
+        }
+    }
+}
+
+impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
+    /// Read a child in a node (IDX-6). Both a missing key and a key with
+    /// no value give an invalid view. Use `get` to distinguish membership.
+    pub fn child(self, key: K) -> In<'c, V> {
+        self.get(key).unwrap_or_else(In::absent)
+    }
+}

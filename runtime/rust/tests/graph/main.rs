@@ -25,6 +25,7 @@ mod programs;
 mod reduce;
 mod refs;
 mod rewalk;
+mod selections;
 mod sources;
 mod timed;
 mod timers;
