@@ -332,12 +332,15 @@ fn bounded_member_timer_retirement() {
     let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     assert_eq!(cycles.len() as i64, 2 * n + 2);
     assert_eq!(cycles[0].1.member_hints, 1);
-    for pair in cycles[1..].chunks_exact(2) {
+    let (pairs, final_cycles) = cycles[1..].as_chunks::<2>();
+    for pair in pairs {
         assert_eq!(pair[0].1.member_hints, 2);
         assert_eq!(pair[1].1.member_hints, 1);
         assert_eq!(pair[1].1.hint_lookups, 1);
     }
-    let final_cycle = cycles.last().unwrap().1;
+    let [(_, final_cycle)] = final_cycles else {
+        panic!("expected one final removal cycle");
+    };
     assert_eq!((final_cycle.member_hints, final_cycle.hint_lookups), (0, 0));
 }
 
