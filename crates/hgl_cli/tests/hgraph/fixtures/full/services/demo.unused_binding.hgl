@@ -1,0 +1,14 @@
+module demo.unused_binding
+
+# eval-run: compiler, 1 test: emitting an unused generic service binding
+# SVC-3b, SVC-11
+
+feed latest<T>() -> T
+fn silent<T>() -> T { when { } }
+adaptor open<T> serves latest<T> { latest = silent<T>() }
+fn plain(x: i64) -> i64 => x
+
+test unused {
+    bind open
+    assert eval plain(x: [1]) == [1]
+}

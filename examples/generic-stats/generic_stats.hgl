@@ -96,12 +96,12 @@ impl const fn batch_total(values: list<f64>?) -> f64 {
     return batch_total(present)
 }
 
-/** Count a flagged observation once. */
+/** Count one observation of a Boolean flag. */
 operator observations<T>(flag: T) -> i64
 
 # GEN-3d, TYPE-16a: the delta of the non-null flag has type bool.
 impl const fn observations<T>(flag: T) -> i64
-    requires T == delta<strip_null(bool?)> => if flag { 1 } else { 0 }
+    requires T == delta<strip_null(bool?)> => 1
 
 test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
@@ -150,7 +150,7 @@ test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
-    assert observations(true) + observations(false) == 1
+    assert observations(true) + observations(false) == 2
 }
 
 test changed_fields_compares_each_field_by_name {
@@ -376,3 +376,18 @@ test reverse_active_fills {
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
     requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
+
+@suppress_warning("node.no_activation")
+fn retain_check<T>(input: T) { when modified([]) { } }
+
+fn checked_fills(fills: i64) -> i64 {
+    retain_check(100 // fills)
+    return fills
+}
+
+test a_ratio_check_runs_alongside_raw_fills {
+    assert eval checked_fills([2, 4]) == [2, 4]
+    assert raises("numeric.division_by_zero") {
+        eval checked_fills([2, 0])
+    }
+}

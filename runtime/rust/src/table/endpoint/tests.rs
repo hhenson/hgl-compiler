@@ -363,3 +363,37 @@ fn a_text_is_a_key() {
     assert!(view.get(text("a")).is_none());
     assert!(view.keys().eq([text("b")]));
 }
+
+/// END-4, END-10, END-11. The whole loses even this walk's edits. No
+/// delta survives, and the old designation never finds a returning key.
+#[test]
+fn invalidating_the_whole_retires_the_entries() {
+    let mut place = Stamped::never(Dict::default());
+    at(&mut place, 1, &|out| out.set(7, 42));
+    let saved = place.inside().slots().entry_id(0);
+    let lost = at(&mut place, 2, &|out| {
+        out.set(8, 51);
+        out.invalidate();
+    });
+    assert_eq!(lost, (News::Value, vec![], vec![]));
+    let view = In::new(&place, 2);
+    assert!(!view.valid());
+    assert!(view.get(7).is_none());
+    assert_eq!(view.keys().count(), 0);
+    let again = at(&mut place, 3, &|out| out.invalidate());
+    assert_eq!(again, (News::None, vec![], vec![]));
+    at(&mut place, 4, &|out| out.set(7, 43));
+    assert!(place.inside().named(saved).is_none());
+    assert!(In::new(&place, 4).get(8).is_none());
+}
+
+/// END-4. A later walk of the same cycle cannot turn a whole loss into removals.
+#[test]
+fn an_invalid_dictionary_stays_without_deltas_on_a_second_walk() {
+    let mut place = Stamped::never(Dict::default());
+    at(&mut place, 1, &|out| out.set(7, 42));
+    at(&mut place, 2, &|out| out.invalidate());
+    let (_, updated, removed) = at(&mut place, 2, &|out| out.remove(99));
+    assert!(!In::new(&place, 2).valid());
+    assert_eq!((updated, removed), (vec![], vec![]));
+}

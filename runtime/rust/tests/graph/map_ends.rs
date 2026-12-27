@@ -615,3 +615,177 @@ fn nested_start_escapes() {
 fn nested_stop_escapes() {
     nested_failure("stop", Phase::Stop);
 }
+
+node! {
+    /// END-11. Lose the whole dictionary on a loss of the key.
+    Book, 60, {},
+    (key: i64) -> Dict<i64, i64>,
+    |_own, out, _cx| {
+        match key.value() {
+            Some(&key) => out.set(key, 42),
+            None => out.invalidate(),
+        }
+    }
+}
+
+/// END-4, END-11, TIME-10, MAP-7. Selection and split both lose 7.
+/// It stays gone when 8 arrives, and on return gets a fresh member.
+#[test]
+fn invalidating_the_whole_ends_the_member_and_selection() {
+    use crate::common::members::drive;
+    use crate::common::refs::row;
+
+    let mut wiring = Wiring::new();
+    let keys = row(&mut wiring, "7 - 8 7");
+    let book = wiring.node::<Book>((), (keys,));
+    let seven = row(&mut wiring, "7");
+    let selected = wiring.select(book, seven);
+    let mapped = wiring.map(MAP, Join::Inner, (book,), |inner, (v,)| {
+        let key = inner.key();
+        inner.node::<Hooked>((), (key, v, key))
+    });
+    wiring.result(mapped);
+    let observed = wiring.node::<crate::nodes::Pass>(7, (selected,));
+    wiring.node::<crate::nodes::Quiet>((), (observed,));
+    crate::nodes::log();
+    said();
+    let mut rows = Vec::new();
+    drive(
+        wiring,
+        |_| {},
+        |_, result: In<'_, Dict<i64, i64>>| {
+            rows.push(Dict::whole(result));
+        },
+    )
+    .unwrap();
+    assert_eq!(rows, ["{7: 4271}", "{}", "{8: 4281}", "{7: 4271, 8: 4281}"]);
+    let reads: Vec<_> = crate::nodes::log()
+        .into_iter()
+        .filter(|s| s.starts_with("run"))
+        .collect();
+    assert_eq!(reads, ["run 7 42 new", "run 7 - lost", "run 7 42 new"]);
+    let stops: Vec<_> = said()
+        .into_iter()
+        .filter(|s| s.starts_with("stop 7"))
+        .collect();
+    assert_eq!(
+        stops,
+        ["stop 7 after 1 with None", "stop 7 after 1 with Some(42)"]
+    );
+}
+
+/// MAP-7, TIME-5. Right supplies a previously absent split in place.
+/// A failure at the host's rank ends the run before the host gathers.
+/// HGraph misses 42 here (#2151, records::engine_order_on_the_sdk).
+#[test]
+fn stop_finds_a_new_split_before_gather() {
+    let mut wiring = Wiring::new();
+    let trigger = value(&mut wiring, vec![(1, 1), (2, 0)]);
+    let broken = wiring.node::<Halves>((), (trigger,));
+    wiring.node::<crate::nodes::Quiet>((), (broken,));
+    let left = dict(&mut wiring, vec![(1, vec![Set(7, 11)])]);
+    let right = dict(
+        &mut wiring,
+        vec![(1, vec![Set(8, 12)]), (2, vec![Set(7, 42)])],
+    );
+    let made = wiring.map(OUTER, Join::Outer, (left, right), |inner, (a, b)| {
+        let key = inner.key();
+        inner.node::<Finds>((), (key, a, b, key))
+    });
+    wiring.result(made);
+    said();
+    let (_, ended) = cells(wiring, Dict::<i64, i64>::change);
+    assert_eq!(ended.unwrap_err().first.code, "test.zero");
+    let mut seven = said();
+    seven.retain(|line| line.contains(" 7:"));
+    assert_eq!(
+        seven,
+        [
+            "run 7: 11 0 ago new, -, 7 0 ago new",
+            "stop 7: 11 1 ago, 42 0 ago new, 7 1 ago"
+        ]
+    );
+}
+
+stored! {
+    /// A native key whose hash can fail during an edit and again at stop.
+    #[derive(Clone, Default, PartialEq, Eq)]
+    pub struct Fragile { id: i64 }
+}
+hgl_engine::value_struct! { impl Fragile, 1, bench::keys::Fragile { id: i64 } }
+
+thread_local! {
+    static HASH_PANIC: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+impl std::hash::Hash for Fragile {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        if let Some(message) = HASH_PANIC.get() {
+            HASH_PANIC.set(Some("refresh"));
+            panic!("{message}");
+        }
+        self.id.hash(state);
+    }
+}
+
+node! {
+    /// Edit the same table after both members have started.
+    FragileBook, 70, {},
+    (step: i64) -> Dict<Fragile, i64>,
+    |_own, out, _cx| {
+        if step.value() == Some(&1) {
+            out.set(Fragile { id: 7 }, 7);
+            out.set(Fragile { id: 8 }, 8);
+        } else {
+            HASH_PANIC.set(Some("edit"));
+            out.set(Fragile { id: 7 }, 42);
+        }
+    }
+}
+
+node! {
+    /// Remember the member independently of the split available at stop.
+    Remember, 71, { id: i64 = 0 },
+    (v: i64) -> i64,
+    |own, out, _cx| {
+        own.id = *v.value().unwrap();
+        out.write(own.id);
+    }
+    const STOPS: bool = true;
+
+    fn stop(
+        &mut self,
+        (): &(),
+        _: (In<'_, i64>,),
+        _: In<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        say(format!("stop {}", self.id));
+        Ok(())
+    }
+}
+
+/// CRUN-6, MAP-7. A failing lookup at stop cannot skip either member.
+#[test]
+fn a_panicking_hash_during_refresh_still_stops_every_member() {
+    let mut wiring = Wiring::new();
+    let step = value(&mut wiring, vec![(1, 1), (2, 2)]);
+    let book = wiring.node::<FragileBook>((), (step,));
+    let made = wiring.map(MAP, Join::Inner, (book,), |inner, (v,)| {
+        inner.node::<Remember>((), (v,))
+    });
+    wiring.result(made);
+    said();
+    let failed =
+        crate::common::members::drive(wiring, |_| {}, |_, _: In<'_, Dict<Fragile, i64>>| {})
+            .unwrap_err();
+    HASH_PANIC.set(None);
+    let mut stopped = said();
+    stopped.sort();
+    assert_eq!(stopped, ["stop 7", "stop 8"]);
+    assert_eq!(failed.first.phase, Phase::Run);
+    assert_eq!(failed.first.panic.as_deref(), Some("edit"));
+    let stop = failed.stop.unwrap();
+    assert_eq!(stop.phase, Phase::Stop);
+    assert_eq!(stop.panic.as_deref(), Some("refresh"));
+}

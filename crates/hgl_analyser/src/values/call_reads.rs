@@ -353,8 +353,10 @@ impl<'a> Typer<'a> {
         used: bool,
         fit: ExpressionFit,
     ) -> (ExprKind, Type) {
-        let (Some(callee), Some(list)) = (node.callee(), node.list_site().map(|_| node.clone()))
-        else {
+        let (Some(callee), Some(list)) = (
+            node.written_callable(),
+            node.list_site().map(|_| node.clone()),
+        ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         // EXPR-1: grouping preserves the callee's declaration or language form.

@@ -324,13 +324,15 @@ const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
 list written in the first call selects the `list<f64>` candidate.
 The `list<f64>?` candidate would widen it ([GEN-5][generics]).
 The second call supplies an optional batch, so the nullable candidate
-handles the missing value ([TYPE-14][types]).
+handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
+`observations` counts as one reading.
 
 ```hgl
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert observations(true) + observations(false) == 2
 }
 ```
 
@@ -673,6 +675,28 @@ test reverse_active_fills {
 }
 ```
 
+The raw fill stream can be returned while the same graph still checks that
+fills can be used as the denominator of a ratio. The generic sink keeps
+the calculation live and has no wake of its own
+([GEN-2][generics], [FN-3][functions], [TIME-3][temporal]).
+
+```hgl
+@suppress_warning("node.no_activation")
+fn retain_check<T>(input: T) { when modified([]) { } }
+
+fn checked_fills(fills: i64) -> i64 {
+    retain_check(100 // fills)
+    return fills
+}
+
+test a_ratio_check_runs_alongside_raw_fills {
+    assert eval checked_fills([2, 4]) == [2, 4]
+    assert raises("numeric.division_by_zero") {
+        eval checked_fills([2, 0])
+    }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -696,8 +720,9 @@ passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
+passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 rejection cases: 1 passed, 0 failed
-executable cases: 16 passed, 0 failed, 0 not run
+executable cases: 17 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

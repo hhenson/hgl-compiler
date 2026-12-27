@@ -8,6 +8,7 @@ use hgl_analyser::hir::LocalId;
 use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
+use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Kept, Node, Reason, Role, Work};
 
 use crate::graphs::{Piece, indent, scalar_type, unsupported};
@@ -17,13 +18,19 @@ use crate::program::place;
 mod values;
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
-pub(crate) fn write(lowered: &Lowered<'_>, names: &ProgramNames, node: &Node) -> Piece {
+pub(crate) fn write(
+    lowered: &Lowered<'_>,
+    names: &ProgramNames,
+    node: &Node,
+    instance: Option<&Instance>,
+) -> Piece {
     let (module, declaration) = node.of.declaration;
     let unit = &lowered.program.modules[module];
     let declared = &unit.declarations[declaration];
     let Detail::Callable(signature) = &unit.details[declaration] else {
         unreachable!("a declared node has a callable signature");
     };
+    let signature = instance.map_or(signature, |instance| &instance.signature);
     let mut writer = Writer {
         lowered,
         node,
@@ -71,16 +78,20 @@ pub(crate) fn write(lowered: &Lowered<'_>, names: &ProgramNames, node: &Node) ->
     if writer.piece.reach.broken.is_some() {
         return writer.piece;
     }
-    let Some(output) = &node.output else {
-        return Piece::left_out(
-            node.at,
-            format_args!("the node `{}` without a result", declared.name),
-        );
+    // FN-3: a sink has a unit output in the engine and roots its inputs.
+    let (output, result, sink, end) = match &node.output {
+        Some(output) if output.reference => return Piece::left_out(node.at, "a `ref` result"),
+        Some(output) => {
+            let output = writer.scalar(&output.ty, node.at, "result");
+            (output, format!(" -> Wire<{output}>"), "", "")
+        }
+        None => (
+            "()",
+            String::new(),
+            "        const SINK: bool = true;\n",
+            ";",
+        ),
     };
-    if output.reference {
-        return Piece::left_out(node.at, "a `ref` result");
-    }
-    let output = writer.scalar(&output.ty, node.at, "result");
     if writer.piece.reach.broken.is_some() {
         return writer.piece;
     }
@@ -94,7 +105,12 @@ pub(crate) fn write(lowered: &Lowered<'_>, names: &ProgramNames, node: &Node) ->
     let mut text = String::new();
     let visibility = if declared.exported { "pub " } else { "" };
     parameters.insert(0, "wiring: &mut Wiring".into());
-    let function = &names.functions[module][declaration];
+    let function = names.function((module, declaration), instance);
+    let (piece_type, lint) = if instance.is_some() {
+        (format!("Node_{function}"), ", non_camel_case_types")
+    } else {
+        ("Node".to_string(), "")
+    };
     let parameters = parameters.join(", ");
     let endpoints = node
         .inputs
@@ -109,7 +125,7 @@ pub(crate) fn write(lowered: &Lowered<'_>, names: &ProgramNames, node: &Node) ->
         .join(", ");
     let _ = writeln!(
         text,
-        "#[allow(unused_parens)]\n{visibility}fn {function}({parameters}) -> Wire<{output}> {{\n    stored! {{ struct Node {{}} }}"
+        "#[allow(unused_parens{lint})]\n{visibility}fn {function}({parameters}){result} {{\n    stored! {{ struct {piece_type} {{}} }}"
     );
     let (const_type, const_values) = writer.settings(&mut text, &settings);
     let input_types = tuple(inputs.into_iter());
@@ -118,10 +134,10 @@ pub(crate) fn write(lowered: &Lowered<'_>, names: &ProgramNames, node: &Node) ->
     let name = &declared.name;
     let _ = write!(
         text,
-        "    impl Piece for Node {{
+        "    impl Piece for {piece_type} {{
         const DESC: &'static NodeDesc = &NodeDesc {{ name: {name:?}, at: {desc} }};
         const PASSIVE: u64 = {passive:#b};
-        type In = {input_types};
+{sink}        type In = {input_types};
         type Out = {output};
         type Consts = {const_type};
 
@@ -154,12 +170,15 @@ pub(crate) fn write(lowered: &Lowered<'_>, names: &ProgramNames, node: &Node) ->
         }}
     }}
 
-    wiring.written::<Node, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}])
+    wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}]){end}
 }}"
     );
     writer.piece.engine.extend([
-        "Cx", "Fault", "NodeDesc", "Out", "Piece", "Place", "Wire", "Wiring", "stored",
+        "Cx", "Fault", "NodeDesc", "Out", "Piece", "Place", "Wiring", "stored",
     ]);
+    if node.output.is_some() || !node.inputs.is_empty() {
+        writer.piece.engine.insert("Wire");
+    }
     writer.piece.text = text;
     writer.piece
 }

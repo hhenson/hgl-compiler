@@ -1,0 +1,11 @@
+module demo.conversion
+
+# FMT-5, GEN-16
+struct Wrap<T> { x: T }
+impl const fn convert<T>(x: T) -> str requires T in struct => "base"
+impl const fn convert<T>(x: Wrap<T>) -> str requires convert(Wrap<T>) -> str => "derived"
+test alike {
+    let v = Wrap<i64>(x: 1)
+    assert convert<str>(v) == "derived"
+    assert format("{}", v) == convert<str>(v)
+}
