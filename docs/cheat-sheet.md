@@ -321,6 +321,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` is an input itself, not its value | a C++ node | [NATIVE-1][native], [TIME-9][time] |
+| `native const fn trim(value: str) -> str` | [`hgl prepare`](architecture/cli.md#preparing-providers) writes the module's header and creates its source once. It refuses to write inside `HGL_LIBRARY_CACHE` even before the directory exists and reports errors looking for old headers | a C++ function | [NATIVE-4][native], [NATIVE-7][native] |
 | `(fn() -> duration => age(price))()` | A hook lambda passes the endpoint to `age` even before the first price arrives. This example is checked only. The hgraph target requires a non-generic native function here | a callback | [FN-14][fn], [TIME-9][time], [TIME-1][time] |
 | `while left > 1 {` | In value code, a loop | `while` | [CTRL-12][ctrl] |
 | `2 <=> 3` | `CmpResult.less`, `.equivalent`, `.greater` or `.unordered`; the operator is `compare_` | `cmp_`, `CmpResult` | [EXPR-11][expr], [OPS-3][ops] |
