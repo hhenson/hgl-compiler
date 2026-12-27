@@ -36,6 +36,20 @@ impl Repr {
     }
 }
 
+/// CTRL-5. A tail following a leave on every path is a discarded expression.
+fn leaves(block: &Block) -> bool {
+    block
+        .statements
+        .iter()
+        .any(|statement| match &statement.kind {
+            StatementKind::Leave => true,
+            StatementKind::If(choice) => {
+                leaves(&choice.then) && choice.otherwise.as_ref().is_some_and(leaves)
+            }
+            _ => false,
+        })
+}
+
 impl Writer<'_> {
     /// CTRL-5. Preserve statement order, including Publish followed by Leave.
     pub(super) fn block(&mut self, block: &Block, depth: usize) -> String {
@@ -47,7 +61,7 @@ impl Writer<'_> {
                     // EXPR-3, FN-13. Supported ordinary values are Copy.
                     let ty = &self.node.locals[*local].ty;
                     if let Some(repr) = Repr::of(ty) {
-                        let from = self.fitted(value, repr, depth);
+                        let from = self.fitted(value, Some(repr), depth);
                         let name = &self.locals[*local];
                         let ty = repr.text();
                         let _ = writeln!(text, "{tab}let {name}: {ty} = {from};");
@@ -86,29 +100,20 @@ impl Writer<'_> {
         text
     }
 
-    /// TYPE-14, ERR-15. Supply a present scalar where an ordinary optional
-    /// is expected. Null and a branch that returns need no Some wrapper.
-    fn fitted(&mut self, value: &Value, repr: Repr, depth: usize) -> String {
-        if let (Repr::Optional(ty), ValueKind::Literal(Constant::Written(Literal::Null))) =
-            (repr, &value.kind)
-        {
-            return format!("None::<{ty}>");
-        }
-        let rust = self.value(value, depth);
-        if matches!(repr, Repr::Optional(_)) && matches!(Repr::of(&value.ty), Some(Repr::Scalar(_)))
-        {
-            format!("Some({rust})")
-        } else {
-            rust
-        }
-    }
-
     /// A value using Rust's evaluation order and short-circuiting forms.
     pub(super) fn value(&mut self, value: &Value, depth: usize) -> String {
+        self.fitted(value, None, depth)
+    }
+
+    /// TYPE-14, ERR-15. Propagate the expected representation into an
+    /// untyped null or branch, and wrap a present scalar where required.
+    fn fitted(&mut self, value: &Value, expected: Option<Repr>, depth: usize) -> String {
         use ValueKind as K;
         let at = value.at;
-        match &value.kind {
-            K::Literal(Constant::Written(literal)) => self.literal(literal, at),
+        let intrinsic = Repr::of(&value.ty);
+        let repr = intrinsic.or(expected);
+        let rust = match &value.kind {
+            K::Literal(Constant::Written(literal)) => self.literal(literal, repr, at),
             K::Literal(_) => self.missing(at, "a named constant or enum member"),
             K::Read(local) => self.read(*local, at),
             K::Proved(local) => {
@@ -122,6 +127,7 @@ impl Writer<'_> {
                 format!("({} as f64)", self.value(of, depth))
             }
             K::Take(Taken::Nullable, of) => {
+                // ERR-12. The operand carries the optional type, even if it folded to null.
                 let read = self.value(of, depth);
                 self.take(read, "value.null", at)
             }
@@ -138,12 +144,11 @@ impl Writer<'_> {
             K::If(arms, _) => {
                 // CTRL-10. Only the selected arm is evaluated.
                 let cond = self.value(&arms.cond, depth);
-                let repr = Repr::of(&value.ty);
-                let then = self.arm(&arms.then, repr, depth);
-                let other = arms
-                    .otherwise
-                    .as_ref()
-                    .map_or_else(|| String::from("None"), |arm| self.arm(arm, repr, depth));
+                let then = self.fitted(&arms.then, repr, depth);
+                let other = match &arms.otherwise {
+                    Some(arm) => self.fitted(arm, repr, depth),
+                    None => self.literal(&Literal::Null, repr, at),
+                };
                 format!("(if {cond} {{ {then} }} else {{ {other} }})")
             }
             K::Do(block, tail, _) => {
@@ -152,8 +157,13 @@ impl Writer<'_> {
                 let tail = tail
                     .as_ref()
                     .map(|tail| {
-                        let tail = self.arm(tail, Repr::of(&value.ty), depth + 1);
-                        format!("{tab}{tail}\n")
+                        if leaves(block) {
+                            let tail = self.value(tail, depth + 1);
+                            format!("{tab}let _ = {tail};\n")
+                        } else {
+                            let tail = self.fitted(tail, repr, depth + 1);
+                            format!("{tab}{tail}\n")
+                        }
                     })
                     .unwrap_or_default();
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
@@ -161,24 +171,29 @@ impl Writer<'_> {
             K::Call(_) => self.missing(at, "a call in a node handler"),
             K::Typed(_) => self.missing(at, "a `Typed` expression"),
             K::Take(..) | K::OrNull(_) => self.missing(at, "a result or child payload"),
+        };
+        if matches!(expected, Some(Repr::Optional(_))) && matches!(intrinsic, Some(Repr::Scalar(_)))
+        {
+            format!("Some({rust})")
+        } else {
+            rust
         }
     }
 
-    fn arm(&mut self, value: &Value, repr: Option<Repr>, depth: usize) -> String {
-        match repr {
-            Some(repr) => self.fitted(value, repr, depth),
-            None => self.value(value, depth),
-        }
-    }
-
-    /// LEX-7, TYPE-1. Write decoded literal scalars with their Rust types.
-    fn literal(&mut self, literal: &Literal, at: Location) -> String {
+    /// LEX-7, TYPE-1, TYPE-14. Write decoded literals with their Rust types.
+    fn literal(&mut self, literal: &Literal, repr: Option<Repr>, at: Location) -> String {
         match literal {
             Literal::Int(value) => format!("{value}_i64"),
             // Debug prints a round-trippable float with a decimal or an exponent.
             Literal::Float(value) => format!("{value:?}_f64"),
             Literal::Bool(value) => value.to_string(),
-            Literal::Null => "None::<()>".into(),
+            Literal::Null => {
+                let ty = match repr {
+                    Some(Repr::Optional(ty)) => ty,
+                    _ => "()",
+                };
+                format!("None::<{ty}>")
+            }
             _ => self.missing(at, "a literal outside the scalar node types"),
         }
     }

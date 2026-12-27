@@ -723,8 +723,9 @@ impl Wiring {
     /// Ends the wiring. A node whose output reaches no sink and not the
     /// result is left out (FN-3): it has no record, no memory and no hook.
     pub fn plan(mut self) -> Plan {
-        // Release the sharing table before allocating the plan.
+        // Release the sharing tables before allocating the plan.
         self.lifted = HashMap::new();
+        self.written = HashMap::new();
         plan::assemble(self)
     }
 }
