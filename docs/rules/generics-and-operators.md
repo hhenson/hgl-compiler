@@ -693,7 +693,7 @@ hgraph: planned
 
 analyser: unscheduled
 
-- Proposed: choice and coverage for a `mesh` by key. Its members await specification (#3022, #3754).
+- Proposed: choice and coverage for a `mesh` by key. The design is recorded in #3022 and #3754. Implementation issues await the rules for mesh members.
 
 ## GEN-41
 
@@ -705,4 +705,4 @@ analyser: planned
 
 diagnostics: partial
 
-- The catalogue lists the proposed source and execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Left: coverage (#3845), recursion checks (#3847), lowering (#3846) and mesh (#3022).
+- The catalogue lists the proposed codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Coverage (#3845), recursion checks (#3847) and lowering (#3846) remain. Mesh is unscheduled (GEN-40).

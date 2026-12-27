@@ -1285,7 +1285,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// EXPR-33: a set with an entry that is a connection, and a dictionary
+    /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary
     /// with a key that is one, are calls of core's `make_set_` and
     /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
     /// which hold for it. Where core's own candidate is selected it stays
