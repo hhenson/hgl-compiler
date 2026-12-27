@@ -5,6 +5,12 @@
 //! arguments in place, the selected parameter gives it a type (UNIT-8).
 
 use crate::hir::TypePackArgument;
+use crate::instance::InstanceDefaults;
+use crate::layout_queries::LayoutChecks;
+use crate::substitution::Specialization;
+use crate::values::constants::FieldDefaults;
+use crate::values::instance_requests::InstanceRequests;
+use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1076,6 +1082,8 @@ fn with_configuration_typer<T>(
     use_typer(&mut typer)
 }
 
+/// The reading of a field's default.
+#[ext(FieldDefaultReads)]
 impl Program {
     /// [`Program::specialize_field_default`], with what the arguments
     /// make wrong of the default reported into `reports`: the check of a
@@ -1175,6 +1183,8 @@ fn record_field_default_lambda_arguments(body: &mut Body, arguments: &[Argument]
     });
 }
 
+/// A configuration default an implementation inherits.
+#[ext(ConfigurationDefaults)]
 impl Program {
     /// The operator's configuration default inherited by a candidate's parameter
     /// at `slot` (GEN-6g, condition 3). There is none where the candidate
@@ -1212,7 +1222,11 @@ impl Program {
         }
         owner.defaults.get(operator.1)?.get(index)?.as_ref()
     }
+}
 
+/// The defaults an operator gives its candidates.
+#[ext(OperatorDefaultReads)]
+impl Program {
     /// GEN-4c, GEN-6g: the operator's default that a call of the candidate
     /// `callee` gives its parameter at `slot` where it is left out: a
     /// configuration parameter's, and that of a parameter in the

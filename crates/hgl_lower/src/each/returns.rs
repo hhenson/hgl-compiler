@@ -2,6 +2,7 @@
 //! (CTRL-5, CTRL-14, CTRL-15). Pass-local names are fresh in each copy,
 //! while every pass reads and rebinds the same enclosing locals.
 
+use hgl_analyser::ConstInputs;
 use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
 use hgl_analyser::hir::{

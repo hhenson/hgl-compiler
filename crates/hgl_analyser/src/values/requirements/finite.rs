@@ -7,6 +7,7 @@ use super::{
     conjoined_relations, pack_view, solving::resolved_argument, strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
+use crate::constant::ConstantSubstitution;
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::Binding;
 use crate::type_facts::stays_atomic;
@@ -14,6 +15,8 @@ use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type}
 use crate::values::Typer;
 use crate::values::fit::whole;
 use crate::values::inference::mentions;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;

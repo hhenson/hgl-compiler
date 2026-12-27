@@ -13,6 +13,14 @@ mod fields;
 mod finite;
 mod forwarded;
 mod identity;
+use crate::constant::ConstantSubstitution;
+use crate::declared::MemberTypes;
+use crate::substitution::Specialization;
+use crate::values::call_terms::CallKeys;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::tables::BranchTables;
+use easy_ext::ext;
 pub(crate) use identity::types_may_meet;
 mod instances;
 mod line_reports;
@@ -117,6 +125,8 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+/// The operands of a `requires`.
+#[ext(RequirementSource)]
 impl SourceUse {
     /// GEN-3: a comparison or membership between requirement operands.
     pub(super) fn relation(&self) -> bool {
@@ -143,7 +153,7 @@ impl SourceUse {
     }
 
     /// GEN-17: a direct pack index in a requirement.
-    fn index_operand(&self) -> bool {
+    pub(super) fn index_operand(&self) -> bool {
         self.direct()
             && matches!(
                 self.term(),
@@ -155,12 +165,12 @@ impl SourceUse {
     }
 
     /// GEN-3: a category literal on the right of a relation.
-    fn category_operand(&self) -> bool {
+    pub(super) fn category_operand(&self) -> bool {
         matches!(self.term(), Term::Atom(Literal::Category(_)))
     }
 
     /// GEN-13, EXPR-1: a type query, written inside any grouping.
-    fn type_query_operand(&self) -> bool {
+    pub(super) fn type_query_operand(&self) -> bool {
         self.ungrouped().direct()
             && matches!(
                 self.term(),
@@ -172,7 +182,7 @@ impl SourceUse {
     }
 
     /// GEN-13: the unqualified name in a direct type query.
-    fn queried_name(&self) -> Option<Self> {
+    pub(super) fn queried_name(&self) -> Option<SourceUse> {
         if !self.type_query_operand() {
             return None;
         }
@@ -181,7 +191,7 @@ impl SourceUse {
     }
 
     /// GEN-16: the written argument types, excluding the callee and result.
-    pub(super) fn requirement_operands(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn requirement_operands(&self) -> impl Iterator<Item = SourceUse> {
         self.view()
             .inputs()
             .iter()
@@ -207,7 +217,7 @@ impl SourceUse {
     }
 
     /// GEN-10 and GEN-15: the surrounding quantifiers and connectives.
-    fn enclosing_conditions(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn enclosing_conditions(&self) -> impl Iterator<Item = SourceUse> {
         self.body()
             .parents
             .ancestors(self.used.term)

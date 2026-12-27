@@ -24,6 +24,8 @@ use crate::hir::{
     self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
     ValueCategory,
 };
+use crate::layout_queries::LayoutChecks;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use crate::program::Equality;
@@ -33,6 +35,8 @@ use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, co
 use super::fit::whole;
 use super::{Env, Typer};
 
+/// The equality of each part of a value.
+#[ext(PartEqualities)]
 impl Program {
     /// How `==` compares two values of the part's type `ty`, with the
     /// candidates of `test_candidates` in view (OPS-2, TST-1): see

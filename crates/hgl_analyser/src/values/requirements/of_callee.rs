@@ -10,6 +10,7 @@ use crate::hir;
 use crate::program::Program;
 use crate::program_tables::Entry;
 use crate::types::{Argument, Type};
+use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 

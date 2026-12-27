@@ -1449,52 +1449,39 @@ fn equal_zeros_keep_the_first_type_witness() {
     }
 }
 
-/// GEN-2d, GEN-3c: a computed extent consumes m without inferring it.
+/// GEN-2d.2, GEN-3c.3, GEN-10b.1–3: a computed extent reads m.
+/// Only a matching string list in the membership can supply it.
 #[test]
 fn a_computed_extent_does_not_reserve_a_default() {
-    let offer = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
-    let test = "any T in types(Ts) { T == list<i64, m + 1> }";
-    for (a, b) in [(offer, test), (test, offer)] {
-        let checked = module(&format!(
-            "const fn first<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
-             requires {a} && {b} => n\n\
-             const fn key(xs: list<i64, 2>) -> i64 => first(xs, 8)\n"
-        ));
-        assert!(checked.findings.is_empty(), "{}", checked.report);
-        let values = constant_arguments(&checked, body(&checked, "key"), "first");
-        assert!(
-            matches!(
-                values.as_slice(),
-                [ConstantValue::Int(1), ConstantValue::Int(1)]
-            ),
-            "{values:?}"
-        );
-    }
-}
-
-/// GEN-2d.2, GEN-3c.3, GEN-10b.1–3: only the string list can
-/// supply m. Without it the key guard must see the default.
-#[test]
-fn a_failed_membership_alternative_leaves_the_default_visible() {
     let keys = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
+    let equality = "any T in types(Ts) { T == list<i64, m + 1> }";
     let member = "any T in types(Ts) { T in {list<i64, m + 1>, list<str, m>} }";
-    for (a, b) in [(keys, member), (member, keys)] {
-        let checked = module(&format!(
-            "const fn first<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
-             requires {a} && {b} => n\n\
-             const fn key(xs: list<i64, 2>) -> i64 => first(xs, 8)\n\
-             const fn bound(xs: list<i64, 2>, ys: list<str, 3>) -> i64 => first(xs, ys)\n"
-        ));
-        assert!(checked.findings.is_empty(), "{}", checked.report);
-        for (name, n, m) in [("key", 1, 1), ("bound", 0, 3)] {
-            let values = constant_arguments(&checked, body(&checked, name), "first");
-            assert!(
-                matches!(
-                    values.as_slice(),
-                    [ConstantValue::Int(x), ConstantValue::Int(y)] if (*x, *y) == (n, m)
-                ),
-                "{name}: {values:?}"
+    for test in [equality, member] {
+        for (a, b) in [(keys, test), (test, keys)] {
+            let mut source = format!(
+                "const fn first<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+                 requires {a} && {b} => n\n\
+                 const fn key(xs: list<i64, 2>) -> i64 => first(xs, 8)\n"
             );
+            let mut cases = vec![("key", 1, 1)];
+            if test == member {
+                source.push_str(
+                    "const fn bound(xs: list<i64, 2>, ys: list<str, 3>) -> i64 => first(xs, ys)\n",
+                );
+                cases.push(("bound", 0, 3));
+            }
+            let checked = module(&source);
+            assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+            for (name, n, m) in cases {
+                let values = constant_arguments(&checked, body(&checked, name), "first");
+                assert!(
+                    matches!(
+                        values.as_slice(),
+                        [ConstantValue::Int(x), ConstantValue::Int(y)] if (*x, *y) == (n, m)
+                    ),
+                    "{source}: {name}: {values:?}"
+                );
+            }
         }
     }
 }

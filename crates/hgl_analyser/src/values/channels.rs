@@ -5,6 +5,7 @@
 //! declared as, and where a status is assigned, is [`crate::channels`]'s;
 //! how many sites call one is [`crate::channel_sites`]'s.
 
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::operands::SourceUse;

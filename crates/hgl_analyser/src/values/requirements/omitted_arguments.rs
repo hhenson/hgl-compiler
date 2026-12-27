@@ -4,11 +4,15 @@
 //! `requires` checks ([`super`]).
 
 use crate::body::terms::Predicate;
+use crate::constant::ConstantTypes;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::Declaration;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
 use crate::values::inference::defaulted_argument;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer, quantifiers};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;

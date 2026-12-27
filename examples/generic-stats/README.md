@@ -440,6 +440,14 @@ const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
 ```
 
+The two negative positions in `from_end` make `N` a value parameter
+([GEN-13a][generics]). Position `-2` selects the first of the two readings.
+
+```hgl
+const fn from_end<N>(values: list<f64, 2>) -> f64
+    requires N in {-1, -2} => values[N]
+```
+
 The `reading` helper uses one module constant for the conversion policy
 in both the requirement and the call ([GEN-16][generics]).
 
@@ -668,7 +676,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:238 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:243 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
