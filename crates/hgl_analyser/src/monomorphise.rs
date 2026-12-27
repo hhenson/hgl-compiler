@@ -61,8 +61,8 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostics, Location};
 
 use crate::call_inputs::{
-    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out, native_collection_callback,
-    ordered_list_reduction, runtime_arguments,
+    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out,
+    native_collection_callback, ordered_list_reduction, runtime_arguments,
 };
 use crate::hir::{
     Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,

@@ -35,12 +35,12 @@ pub fn runtime_arguments(arguments: &[Argument]) -> impl Iterator<Item = (usize,
 }
 
 /// Find the checked static callback of a native core map or reduce (CTRL-7).
-pub(crate) fn native_collection_callback<'a>(
-    program: &'a Program,
+pub(crate) fn native_collection_callback<'p, 'a>(
+    program: &'p Program,
     callee: &Callee,
     arguments: &'a [Argument],
     name: &str,
-) -> Option<(&'a Signature, &'a Expr, &'a Callee)> {
+) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
     let (module, declaration) = callee.declaration()?;
     if Some(module) != program.core() {
         return None;
