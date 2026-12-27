@@ -31,6 +31,7 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
 use hgl_lower::types::read_with_children;
 
@@ -1978,15 +1979,22 @@ impl Emitter<'_> {
         }
     }
 
-    /// `call`, a call given `arguments`: a native's that takes `out` or a
-    /// part of it as a `var` endpoint fails where it gave the result a value
-    /// after the evaluation invalidated it (FN-15, TIME-7).
-    pub(super) fn lent(&self, callee: &Callee, arguments: &[Argument], call: String) -> String {
-        let role = |local: usize| self.role(local) == Role::Out;
-        if self.marks_invalidation() && lends_out(self.program, callee, arguments, &role) {
-            format!("{INVALIDATED}.lend({OUT}, [&]() -> decltype(auto) {{ return {call}; }})")
+    /// `call`, written as `text`: a native's that takes `out` or a part of it
+    /// as a `var` endpoint fails where it gave the result a value after the
+    /// evaluation invalidated it (FN-15, TIME-7).
+    pub(super) fn lent(&self, call: &Call, text: String) -> String {
+        let lends = |argument: &hgl_lower::code::Argument| match argument.pass {
+            Pass::Endpoint(Lent {
+                writes: true,
+                of: Endpoint::Whole(local) | Endpoint::Part(local),
+                ..
+            }) => self.role(local) == Role::Out,
+            _ => false,
+        };
+        if self.marks_invalidation() && call.arguments.iter().any(lends) {
+            format!("{INVALIDATED}.lend({OUT}, [&]() -> decltype(auto) {{ return {text}; }})")
         } else {
-            call
+            text
         }
     }
 
