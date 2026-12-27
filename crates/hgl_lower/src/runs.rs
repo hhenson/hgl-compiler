@@ -35,7 +35,7 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
-use crate::code::{Calls, Pending, Reads, Value, Values};
+use crate::code::{Pending, Value, Values};
 use crate::copies::Copies;
 use crate::instances::{Instances, core_function, run_result, run_wiring};
 use crate::operations::Operations;
@@ -462,19 +462,6 @@ fn value_form(statement: &Stmt, locals: &[Local]) -> &'static str {
     }
 }
 
-// TST-3: a test has ordinary locals. Only its runs have temporal inputs.
-struct TestReads;
-
-impl Reads for TestReads {
-    fn input(&self, _: LocalId) -> bool {
-        false
-    }
-
-    fn checked(&self, _: LocalId) -> bool {
-        false
-    }
-}
-
 /// The tests of a program and each application's run statement.
 #[derive(Default)]
 pub struct Runs {
@@ -516,21 +503,9 @@ impl Runs {
                     passes,
                 };
                 let copies = Copies::of(program, body);
-                let values = Values {
-                    program,
-                    locals: &body.locals,
-                    reads: &TestReads,
-                    selected_empty: false,
-                    calls: Calls {
-                        instances,
-                        operations,
-                        copies: &copies,
-                        pending: &Pending::default(),
-                        recorder: false,
-                        graph: false,
-                        written: None,
-                    },
-                };
+                let pending = Pending::default();
+                let values =
+                    Values::settled(program, body, instances, operations, &copies, &pending);
                 let mut plan = TestPlan::default();
                 // SVC-11: the analyser keeps bindings outside the body.
                 for bind in unit.binds.iter().filter(|bind| bind.test == Some(test)) {
