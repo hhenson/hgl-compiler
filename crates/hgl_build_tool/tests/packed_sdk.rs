@@ -3,18 +3,20 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::mem::MaybeUninit;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+
+use rustix::fs::inotify;
+use rustix::process::{Pid, Signal, kill_process};
 
 fn script(path: &Path, body: &str) {
     fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn gate(jobs: usize, sdk: &str, core: &str, hgl: &str) -> Output {
-    let tree = tempfile::tempdir().unwrap();
-    let root = tree.path();
+fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
     let debug = root.join("target/debug");
     fs::create_dir_all(&debug).unwrap();
     fs::create_dir(root.join("scripts")).unwrap();
@@ -34,14 +36,27 @@ fn gate(jobs: usize, sdk: &str, core: &str, hgl: &str) -> Output {
         .current_dir(root)
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())
         .env("FIXTURE", root)
+        .env("TMPDIR", root)
         .args(["packed-sdk", "gate"])
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap()
+}
+
+fn wait(mut child: Child) -> Output {
+    // wait_with_output closes stdin. Keep the write end here so the
+    // fixture's blocking read can only end when the launcher stops it.
+    let _writer = child.stdin.take().unwrap();
+    child.wait_with_output().unwrap()
 }
 
 #[test]
 fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
-    let output = gate(
+    let tree = tempfile::tempdir().unwrap();
+    let child = gate(
+        tree.path(),
         1,
         "exit 0",
         r#"echo $$ > "$FIXTURE/leader"
@@ -50,7 +65,7 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
         r#"if [ "$1" = build ]; then
                echo $$ > "$FIXTURE/worker"
                kill -KILL "$(cat "$FIXTURE/leader")"
-               exec sleep 15
+               read -r hold
            fi
            worker=$(cat "$FIXTURE/worker")
            if kill -0 "$worker" 2>/dev/null; then
@@ -61,6 +76,7 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
            fi
            echo '[{"module":"m","name":"example","kind":"executable","place":{"file":"m.hgl","line":5,"column":1},"outcome":"passed","reason":null,"cause":null}]' > "$6""#,
     );
+    let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1));
     assert!(log.contains("slot clear"), "{log}");
@@ -69,22 +85,34 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
 
 #[test]
 fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
-    let output = gate(
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    let events = inotify::init(inotify::CreateFlags::CLOEXEC).unwrap();
+    inotify::add_watch(&events, root, inotify::WatchFlags::DELETE).unwrap();
+    let child = gate(
+        root,
         2,
-        // The launcher removes the work directory after reading the JSON.
-        r#"i=0
-           while [ ! -s work ] || [ -d "$(cat work)" ]; do
-               i=$((i+1))
-               [ "$i" -lt 500 ] || exit 1
-               sleep 0.01
-           done
-           kill -TERM "$PPID"
-           exec sleep 10"#,
+        "read -r hold",
         "echo 'stale Core gap' >&2; exit 1",
-        r#"echo "$PWD" > "$FIXTURE/work"
+        r#"echo "${PWD##*/}" > "$FIXTURE/work"
            echo '[{"module":"m","name":"example","kind":"executable","place":{"file":"m.hgl","line":5,"column":1},"outcome":"failed","reason":"broken example","cause":null}]' > "$6"
            exit 1"#,
     );
+    // Core and docs each get a temporary directory. The launcher drops
+    // the docs directory after reading its JSON and recording the results.
+    let mut buffer = [MaybeUninit::uninit(); 512];
+    let mut reader = inotify::Reader::new(events, &mut buffer);
+    loop {
+        let event = reader.next().unwrap();
+        if event.events().contains(inotify::ReadFlags::ISDIR) {
+            let docs = fs::read_to_string(root.join("work")).unwrap();
+            if event.file_name().unwrap().to_bytes() == docs.trim_end().as_bytes() {
+                break;
+            }
+        }
+    }
+    kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+    let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     assert!(log.contains("stale Core gap"), "{log}");

@@ -17,9 +17,15 @@ use crate::Result;
 // Match the SDK pool's grace period for Ninja to stop its own builds.
 const GRACE: Duration = Duration::from_secs(5);
 
+/// Who escalates TERM to KILL for the active work.
+enum Escalation {
+    Launcher,
+    SdkPool,
+}
+
 #[derive(Default)]
 struct Groups {
-    active: Vec<Pid>,
+    active: Vec<(Pid, Escalation)>,
     stop_deadline: Option<Instant>,
 }
 
@@ -34,15 +40,18 @@ pub(super) fn watch() -> Result<()> {
             let mut groups = GROUPS.lock().unwrap();
             let groups = groups.as_mut().unwrap();
             groups.stop_deadline = Some(Instant::now() + GRACE);
-            for &group in &groups.active {
+            for &(group, _) in &groups.active {
                 let _ = kill_process_group(group, Signal::TERM);
             }
         }
         // A leader ignoring TERM can still be blocking waitid. Leave
         // the registry unlocked so cooperative groups can be reaped.
         sleep(GRACE);
-        for &group in &GROUPS.lock().unwrap().as_ref().unwrap().active {
-            let _ = kill_process_group(group, Signal::KILL);
+        let groups = GROUPS.lock().unwrap();
+        for (group, owner) in &groups.as_ref().unwrap().active {
+            if matches!(owner, Escalation::Launcher) {
+                let _ = kill_process_group(*group, Signal::KILL);
+            }
         }
     })?;
     Ok(())
@@ -57,8 +66,19 @@ pub(crate) fn stopped() -> bool {
         .is_some_and(|groups| groups.stop_deadline.is_some())
 }
 
-/// Start a new group without a window in which a stop could miss it.
+/// The SDK pool starts cases in separate sessions. Forward TERM and let
+/// the pool finish its own escalation and reaping before it exits.
+pub(super) fn spawn_sdk_pool(command: &mut Command) -> std::io::Result<Child> {
+    start(command, Escalation::SdkPool)
+}
+
+/// Supervise a command whose workers share its process group.
 pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    start(command, Escalation::Launcher)
+}
+
+/// Register a new group without a window in which a stop could miss it.
+fn start(command: &mut Command, owner: Escalation) -> std::io::Result<Child> {
     let mut groups = GROUPS.lock().unwrap();
     let Some(groups) = groups.as_mut() else {
         return command.spawn();
@@ -67,7 +87,7 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
         return Err(std::io::Error::other("packed tests interrupted"));
     }
     let child = command.process_group(0).spawn()?;
-    groups.active.push(Pid::from_child(&child));
+    groups.active.push((Pid::from_child(&child), owner));
     Ok(child)
 }
 
@@ -91,7 +111,7 @@ pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
         if groups.stop_deadline.is_none() && ended.and_then(|s| s.exit_status()) != Some(0) {
             let _ = kill_process_group(group, Signal::TERM);
         }
-        groups.active.retain(|pid| *pid != group);
+        groups.active.retain(|(pid, _)| *pid != group);
         (child.wait()?, groups.stop_deadline)
     };
     if !status.success() || stop_deadline.is_some() {
@@ -109,6 +129,7 @@ pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
 /// A failed leader can leave hgl or Ninja using its slots and writing
 /// the log. Hold the slots until the last process in the group has gone.
 fn drain(group: Pid, deadline: Instant) -> Result<()> {
+    let tick = Duration::from_secs(1) / u32::try_from(rustix::param::clock_ticks_per_second())?;
     loop {
         let now = Instant::now();
         let result = if now < deadline {
@@ -123,7 +144,7 @@ fn drain(group: Pid, deadline: Instant) -> Result<()> {
             Ok(()) if now >= deadline + GRACE => {
                 return Err("packed process group did not exit".into());
             }
-            Ok(()) => sleep(Duration::from_millis(10)),
+            Ok(()) => sleep(tick),
         }
     }
 }

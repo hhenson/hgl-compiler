@@ -33,6 +33,8 @@ pub(crate) mod children {
         command.spawn()
     }
 
+    pub(super) use spawn as spawn_sdk_pool;
+
     /// Wait for an ordinary test command.
     pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
         Ok(child.wait()?)
@@ -82,7 +84,7 @@ pub(crate) fn sdk(suite: Suite) -> Result<bool> {
         })
         .args(["--packed", "target/debug/tests/hgl_cli-test-hgraph"]);
     let mut log = tempfile::tempfile()?;
-    let child = children::spawn(&mut command)?;
+    let child = children::spawn_sdk_pool(&mut command)?;
     let core = || run_core((jobs / 2).max(1), &log);
     let (sdk, core) = if jobs == 1 {
         let status = children::wait(child)?;
