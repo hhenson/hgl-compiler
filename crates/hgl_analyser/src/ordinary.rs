@@ -50,31 +50,108 @@ type Id = (usize, usize);
 /// False where only a generic argument says, and where there is too much to
 /// look at (GEN-13).
 pub(crate) fn never(program: &Program, asked: &[(&Type, Ask<'_>)], beside: &[&Type]) -> bool {
-    let mut walk = Walk {
-        program,
-        fields: Fields::new(program),
-        packs: Vec::new(),
-        expanding: Vec::new(),
-        strict: true,
-    };
-    let mut asks = asked.iter();
-    if asks.all(|&(ty, ask)| walk.goal(ty, ask).is_met()) {
-        return false;
-    }
-    // Where no lengths are left by the types beside, or by what the fields
-    // of a struct apply, the types are judged by what they write themselves.
+    // Where the types beside the channel or inside a struct leave no
+    // lengths, judge the channel by what its types write themselves.
     [(true, beside), (false, &[])]
         .into_iter()
         .any(|(strict, beside)| {
-            walk.strict = strict;
-            // Only a pack that these types name has to have a length.
-            walk.packs.clear();
-            let types = asked.iter().map(|(ty, _)| ty).chain(beside);
-            let fit = Goal::all(types.map(|ty| walk.goal(ty, Ask::Fit)).collect());
-            let asked = asked.iter().map(|&(ty, ask)| walk.goal(ty, ask));
-            let asked = Goal::all(asked.collect());
-            walk.met(&[&fit]) == Ok(true) && walk.met(&[&fit, &asked]) == Ok(false)
+            let mut budget = KEY_TRIAL_LIMIT;
+            let evidence = try_keys(program, asked, beside, strict, &mut Vec::new(), &mut budget);
+            evidence == Evidence::Rejected
         })
+}
+
+/// A positional i64 key is either a tried index or outside the tried range.
+#[derive(Clone, Copy)]
+enum KeyTrial {
+    Index(i64),
+    Outside(i64),
+}
+
+/// Total walks across the branches of one declaration proof (GEN-13).
+const KEY_TRIAL_LIMIT: usize = 128;
+
+#[derive(PartialEq, Eq)]
+enum Evidence {
+    Impossible,
+    Rejected,
+    Possible,
+}
+
+/// Explore shared key choices under a GEN-13 work limit. Every use of a
+/// parameter gets the same trial, including field uses after substitution.
+fn try_keys(
+    program: &Program,
+    asked: &[(&Type, Ask<'_>)],
+    beside: &[&Type],
+    strict: bool,
+    trials: &mut Vec<(Location, KeyTrial)>,
+    budget: &mut usize,
+) -> Evidence {
+    if *budget == 0 {
+        return Evidence::Possible;
+    }
+    *budget -= 1;
+    let mut walk = Walk {
+        program,
+        fields: Fields::new(program, trials),
+        packs: Vec::new(),
+        expanding: Vec::new(),
+        strict,
+    };
+    let goals = Goal::all(asked.iter().map(|&(ty, ask)| walk.goal(ty, ask)).collect());
+    if trials.is_empty() && goals.is_met() && walk.fields.next_key().is_none() {
+        return Evidence::Possible;
+    }
+    let types = asked.iter().map(|(ty, _)| ty).chain(beside);
+    let fit = Goal::all(types.map(|ty| walk.goal(ty, Ask::Fit)).collect());
+    match walk.met(&[&fit]) {
+        Ok(false) => return Evidence::Impossible,
+        Err(_) => return Evidence::Possible,
+        Ok(true) => {}
+    }
+    if walk.met(&[&fit, &goals]) == Ok(false) {
+        return Evidence::Rejected;
+    }
+    let Some(key) = walk.fields.next_key() else {
+        return Evidence::Possible;
+    };
+    // Each trial needs fresh field summaries for its key choices.
+    drop(walk);
+    if !asked.iter().any(|(_, ask)| matches!(ask, Ask::Ordinary)) {
+        return Evidence::Possible;
+    }
+
+    let mut rejected = false;
+    for offset in 0..KEY_TRIAL_LIMIT as i64 {
+        // GEN-17a: the same offset can count from the front or the back.
+        // Rule out the untried offsets by their required pack lengths.
+        trials.push((key, KeyTrial::Outside(offset)));
+        let outside = try_keys(program, asked, beside, strict, trials, budget);
+        trials.pop();
+        // Establish a fitting key before reporting a channel fault.
+        if outside == Evidence::Impossible || (outside == Evidence::Rejected && rejected) {
+            break;
+        }
+        for index in [offset, -1 - offset] {
+            trials.push((key, KeyTrial::Index(index)));
+            let evidence = try_keys(program, asked, beside, strict, trials, budget);
+            trials.pop();
+            match evidence {
+                Evidence::Possible => return Evidence::Possible,
+                Evidence::Rejected => rejected = true,
+                Evidence::Impossible => {}
+            }
+        }
+    }
+    if *budget == 0 {
+        return Evidence::Possible;
+    }
+    if rejected {
+        Evidence::Rejected
+    } else {
+        Evidence::Impossible
+    }
 }
 
 /// What is asked of a type for some lengths of its packs.
@@ -393,23 +470,37 @@ impl Walk<'_> {
                 by_position,
                 ..
             } => {
-                let (Some(pack_index), ConstantValue::Int(index)) = (self.pack(*pack), &key.value)
-                else {
+                let Some(pack_index) = self.pack(*pack) else {
                     return Goal::MET;
                 };
-                if *index >= 0 {
-                    u64::try_from(*index).map_or(Goal::MET, |index| {
-                        self.past(&Sum::default().with(Some(pack_index)), index)
-                    })
-                } else if *by_position
-                    || !crate::pack_types::pack_is_keyed_by_name(self.program, *pack)
-                {
-                    self.past(
-                        &Sum::default().with(Some(pack_index)),
-                        index.unsigned_abs() - 1,
-                    )
-                } else {
-                    Goal::MET
+                let length = Sum::default().with(Some(pack_index));
+                let positional = || {
+                    *by_position || !crate::pack_types::pack_is_keyed_by_name(self.program, *pack)
+                };
+                match key.value {
+                    ConstantValue::Int(index) if index >= 0 => {
+                        self.past(&length, index.unsigned_abs())
+                    }
+                    ConstantValue::Int(index) if positional() => {
+                        self.past(&length, index.unsigned_abs() - 1)
+                    }
+                    ConstantValue::Parameter { at, .. } if positional() => {
+                        match self.fields.key_trial(at) {
+                            Some(KeyTrial::Index(index)) => {
+                                let offset = if index < 0 {
+                                    index.unsigned_abs() - 1
+                                } else {
+                                    index as u64
+                                };
+                                self.past(&length, offset)
+                            }
+                            Some(KeyTrial::Outside(offset)) => self.past(&length, offset as u64),
+                            None => self.past(&length, 0),
+                        }
+                    }
+                    // GEN-17b.5: even an unknown key needs a member.
+                    ConstantValue::Parameter { .. } => self.past(&length, 0),
+                    _ => Goal::MET,
                 }
             }
             Type::TypeValue
@@ -476,16 +567,45 @@ impl Walk<'_> {
         }
         if let Ask::Ordinary = ask {
             goals.extend(shown.found.iter().map(|run| self.avoids(&whole, run)));
+            let mut selected = Vec::new();
+            let selects = shown.selected.iter().next().is_some();
             for place in &places {
                 let Argument::Type(ty) = place.argument else {
                     continue;
                 };
                 let goal = self.element(ty, ask);
+                if selects
+                    && !goal.is_unmet()
+                    && let Some((slot, _)) = shape.pack
+                {
+                    // An ordinary argument is a possible member if its
+                    // segment reaches past the fixed parameters on both sides.
+                    let behind = read.generics.len() - slot - 1;
+                    let mut candidate = vec![
+                        goal.clone(),
+                        self.past(&place.front.with(place.pack), slot as u64),
+                        self.past(&place.back.with(place.pack), behind as u64),
+                    ];
+                    if let Some(pack) = place.pack {
+                        candidate.push(self.past(&Sum::default().with(Some(pack)), 0));
+                    }
+                    selected.push(Goal::all(candidate));
+                }
                 if !goal.is_met() {
                     let areas = shown.places.iter();
                     let hidden = areas.map(|area| self.hidden(place, &whole, area));
                     goals.push(Goal::any(vec![goal, Goal::all(hidden.collect())]));
                 }
+            }
+            if selects {
+                // The key selects one member, so an ordinary witness suffices
+                // here. The concrete instance still checks its actual key.
+                let ordinary_member = Goal::any(selected);
+                goals.extend(
+                    shown.selected.iter().map(|run| {
+                        Goal::any(vec![self.avoids(&whole, run), ordinary_member.clone()])
+                    }),
+                );
             }
         }
         Goal::all(goals)

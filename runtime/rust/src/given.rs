@@ -103,6 +103,8 @@ pub struct Given {
     pub(crate) level: Level,
     pub(crate) log: Option<Box<Log>>,
     pub(crate) store: Store,
+    /// The root currently walking lends its books to every nested graph.
+    pub(crate) services: std::cell::RefCell<crate::services::Books>,
 }
 
 /// The place for the records of a run.
@@ -120,6 +122,7 @@ impl Given {
             level: Level::Info,
             log: None,
             store: Store::default(),
+            services: Default::default(),
         }
     }
 

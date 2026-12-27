@@ -12,8 +12,8 @@
 //! The engine's own tests run them too, with walks that are left in the middle.
 
 use hgl_engine::{
-    Activity, Alarm, Cx, Dict, Fault, In, Join, Named, NodeDesc, Out, Parts, Piece, Place, Ref,
-    Scheduler, Time, Timer, Wire, Wiring, stored,
+    Activity, Alarm, Cx, Dict, Fault, Feed, In, Join, Named, NodeDesc, Out, Parts, Piece, Place,
+    Ref, Scheduler, Time, Timer, Wire, Wiring, stored,
 };
 
 use super::members::Act::{Remove, Set};
@@ -473,8 +473,10 @@ pub fn in_members(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
         &[Set(1, 4)],
     ];
     let (d, quote) = (keyed(wiring, &d), row(wiring, "_ 5 6 _ 7 8 _ 9 10 11"));
+    // SVC-4. Same hgraph record through the shared feed connection.
+    let quotes = Feed::post(quote);
     wiring.map(MAP, Join::Inner, (d,), |inner, (trade,)| {
-        let quote = inner.outer(quote);
+        let quote = quotes.in_member(inner).read();
         inner.node::<Trades>((), (trade, quote))
     })
 }
@@ -518,11 +520,15 @@ pub fn members_by_key(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
         &[Set(1, 7)],
     ];
     let (who, d) = (keyed(wiring, &who), keyed(wiring, &d));
-    wiring.map(MAP, Join::Inner, (who,), |inner, (on,)| {
-        let (d, key) = (inner.outer_dict(d), inner.key());
-        let x = inner.select(d, key);
-        inner.node::<Switched>((), (on, x))
-    })
+    // SVC-37. The hgraph record for d[key] also measures subscription delivery.
+    let (result, _) = wiring.subscription(d, |wiring, prices| {
+        wiring.map(MAP, Join::Inner, (who,), |inner, (on,)| {
+            let key = inner.key();
+            let x = prices.in_member(inner).call(inner, key);
+            inner.node::<Switched>((), (on, x))
+        })
+    });
+    result
 }
 
 /// A member whose key comes back hears its input again.
