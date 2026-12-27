@@ -10,6 +10,16 @@ use crate::types::{
 use crate::{Program, hir};
 use hgl_diagnostics::Location;
 
+/// GEN-3, GEN-6: two readings fix the same argument only when equality
+/// is known, including the value of a constant argument.
+pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
+    match (one, two) {
+        (Argument::Type(one), Argument::Type(two)) => crate::declared::same_type(one, two),
+        (Argument::Constant(one), Argument::Constant(two)) => one.value.same(&two.value),
+        _ => Some(one == two),
+    }
+}
+
 /// Finds what generic parameters stand for from a field's type,
 /// `pattern`, and the type of the value the field is given, `actual`:
 /// `T` is `i64` when `list<T>` is given a `list<i64>`, and `N` is 2

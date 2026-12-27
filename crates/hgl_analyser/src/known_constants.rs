@@ -122,6 +122,7 @@ pub(crate) struct Reader<'a> {
     /// Only switch labels may follow configured value implementations.
     read_configured: bool,
     /// Selected ordinary results in the HIR currently being walked (SVC-13).
+    /// This read may keep collections with unread entries for projection.
     composed: Option<&'a HashMap<*const Expr, Expr>>,
 }
 
@@ -407,7 +408,7 @@ impl<'a> Reader<'a> {
             {
                 let parts = parts
                     .iter()
-                    .map(|part| self.read(part, next, generics))
+                    .map(|part| self.collection_part(part, next, generics))
                     .collect::<Result<Vec<_>, _>>()?;
                 if matches!(expression.kind, ExprKind::Tuple(_)) {
                     ExprKind::Tuple(parts)
@@ -420,8 +421,8 @@ impl<'a> Reader<'a> {
                     .iter()
                     .map(|(key, value)| {
                         Ok((
-                            self.read(key, next, generics)?,
-                            self.read(value, next, generics)?,
+                            self.collection_part(key, next, generics)?,
+                            self.collection_part(value, next, generics)?,
                         ))
                     })
                     .collect::<Result<_, _>>()?;
@@ -550,6 +551,9 @@ impl<'a> Reader<'a> {
             }
             _ => return self.operation(expression, next, generics),
         };
+        if matches!(kind, ExprKind::Unread) {
+            return Err(Unread);
+        }
         Ok(Expr {
             kind,
             at: expression.at,
@@ -557,6 +561,26 @@ impl<'a> Reader<'a> {
             category: ValueCategory::Value,
             widened: false,
         })
+    }
+
+    /// EXPR-7, SVC-13: after the channel walk counts the operands, retain a
+    /// collection's shape and known entries without retaining unread code.
+    fn collection_part(
+        &mut self,
+        part: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        match self.read(part, depth, generics) {
+            Err(ConstInputFault::Unread) if self.composed.is_some() => Ok(Expr {
+                kind: ExprKind::Unread,
+                at: part.at,
+                ty: part.ty.clone(),
+                category: ValueCategory::Value,
+                widened: false,
+            }),
+            result => result,
+        }
     }
 
     /// EXPR-13, GEN-7 I8: evaluate the arguments in the caller's instance.
@@ -918,8 +942,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// A known ordinary dictionary supplies its last entry for a key
-    /// (EXPR-7, EXPR-9). Missing or unknown keys supply no fixed value.
+    /// An ordinary dictionary supplies its last entry for a key (EXPR-7,
+    /// EXPR-9). An unread key could replace earlier entries.
     fn dictionary_entry(
         &mut self,
         base: &Expr,
@@ -940,6 +964,9 @@ impl<'a> Reader<'a> {
         key_value(&index, &mut wanted)?;
         let mut read = String::new();
         for (key, value) in entries.into_iter().rev() {
+            if matches!(key.kind, ExprKind::Unread) {
+                return Err(Unread);
+            }
             if key.ty == index.ty {
                 read.clear();
                 key_value(&key, &mut read)?;
