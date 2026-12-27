@@ -506,10 +506,10 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired ring holds ordinary engine values by count or inclusive age
-  and checks the minimum. Count window wires carry both bounds in their type
-  and lend the held list under `all_valid` (#3628). Duration endpoints and
-  emission remain open.
+- Hand-wired count and duration endpoints carry both bounds in the wire
+  type. Readers borrow the held list oldest first under `all_valid` and
+  read arrivals and departures separately (#3628, #3798). Duration inputs
+  require a stored value type. Window emission remains open.
 
 ## TYPE-12
 
@@ -720,7 +720,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
-- Window storage distinguishes an arriving null from no arrival. Emitting
+- Count window reads distinguish a null arrival or departure from none. Emitting
   window deltas and propagating them to parents remain open.
 
 ## TYPE-17

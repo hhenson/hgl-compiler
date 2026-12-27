@@ -33,6 +33,7 @@ pub mod activity;
 pub mod activity_model;
 pub mod branches;
 pub mod waits_model;
+pub mod windows;
 
 /// When every run starts. A source gives its first value 1 us later.
 pub const START: Time = 1_000_000;

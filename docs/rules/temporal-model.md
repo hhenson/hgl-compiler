@@ -365,9 +365,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
-- The window ring reports validity and readiness by count or span.
-  A hand-wired count input distinguishes `valid` at the first arrival from
-  `all_valid` at the minimum.
+- Hand-wired windows distinguish `valid` at the first arrival from
+  `all_valid` at the minimum count or span. A duration window emptied by
+  exits stays valid and loses readiness (#3798).
 - Scalar whole-input queries use `valid`, `modified` and the lowered activity
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.
