@@ -10,93 +10,13 @@
 //! as a source file only, and must parse cleanly. A fenced block is read
 //! as a file, else as a run of declarations, else as a run of statements
 //! in a function's body; one that parses cleanly none of those ways must
-//! be one of [`UNPARSED`].
+//! be one of [`PENDING`].
+
+#[path = "../../../hgl_parser/tests/common/pending.rs"]
+mod pending;
 
 use crate::common;
-
-/// GEN-39 fragments blocked on the same declaration syntax as the parser corpus.
-const fn dispatch(opening: &'static str) -> (&'static str, &'static str, &'static str) {
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        opening,
-        "GEN-39, TST-1: dispatch declaration (#3844)",
-    )
-}
-
-/// The specification's fragments that do not parse cleanly yet, each
-/// as its document under `spec/` and its first line, trimmed: the
-/// parser corpus's pending samples (`hgl_parser/tests/corpus.rs`).
-const UNPARSED: &[(&str, &str, &str)] = &[
-    dispatch("module examples.dispatch_worth"),
-    dispatch("dispatch label(what: atomic<Instrument>) -> str { return what.id }"),
-    dispatch("module examples.dispatch_covered"),
-    dispatch("module examples.dispatch_generic"),
-    dispatch("module examples.dispatch_state"),
-    dispatch(r#"errors { "priced.no_price" }"#),
-    dispatch("module examples.dispatch_parts"),
-    dispatch("test by_block {"),
-    dispatch("module examples.dispatch_basket"),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "mesh price(what: atomic<Instrument>) -> result<f64, error> {",
-        "GEN-40: proposed mesh declaration (#3022)",
-    ),
-    (
-        "hgl_core/spec/compound-assignment.md",
-        "export operator iadd_<L, R>(var lhs: L, rhs: R)",
-        "ASG-1, ASG-5: `var` in a requirement's argument (#1051)",
-    ),
-    (
-        "hgl_core/spec/compound-assignment.md",
-        "struct Money { pence: i64 }",
-        "ASG-1, ASG-2: a configured compound operator (#1051)",
-    ),
-    (
-        "hgl_core/spec/diagnostics.md",
-        "export operator debug_print<...As, ...Ks>(",
-        "FN-19 pack spreading (#434)",
-    ),
-    (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "const fn tally(words: list<str>, step: i64) -> str {",
-        "EXPR-18: a configured compound operator (#1051)",
-    ),
-    (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "enum Mode { fast, exact }",
-        "EXPR-18: a configured compound operator (#1051)",
-    ),
-    (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
-        "EXPR-21: `x in c` at comparison precedence (#1339)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
-        "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
-    ),
-    (
-        "hgl_core/spec/collection-operations.md",
-        "export operator len<C>(values: C) -> i64",
-        "EXPR-21, COLL-7: illustrative reference declaration block",
-    ),
-    (
-        "hgl_core/spec/collection-operations.md",
-        "module examples.collections",
-        "EXPR-21: `x in c` at comparison precedence (#1339)",
-    ),
-    (
-        "hgl_core/spec/mapping.md",
-        "export enum Join { inner, outer, left }",
-        "EXPR-21: `in` inside `requires` and illustrative declarations",
-    ),
-    (
-        "hgl_spec/spec/language/source-documentation.md",
-        "/** Runs `started`. */",
-        "SDOC-1: a documentation comment before `application` (#2373)",
-    ),
-];
+use pending::PENDING;
 
 /// Returns the expected `(line, code)` `parse/...` annotations in `name`
 /// after excluding parser/analyser hand-off cases.
@@ -247,9 +167,9 @@ fn every_clean_parse_of_the_corpus_lowers_without_gaps() {
             None => unparsed.push((document.to_string(), opening.to_string())),
         }
     }
-    let mut expected: Vec<(String, String)> = UNPARSED
+    let mut expected: Vec<(String, String)> = PENDING
         .iter()
-        .map(|(document, opening, _)| (document.to_string(), opening.to_string()))
+        .map(|sample| (sample.file.to_string(), sample.opening.to_string()))
         .collect();
     unparsed.sort();
     expected.sort();

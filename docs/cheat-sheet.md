@@ -249,7 +249,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
 | `let checked_value: i64 = checked(value, value)` | How a failure is raised: an `err` taken where its value is expected. There is no `raise` to write | `raise` | [ERR-5][err], [ERR-15][err] |
 | `expect lots > 0 raises "lots.negative"` | A check of each call, before the body, that raises this code | an `if` and a `raise` | [FN-20][fn] |
-| `errors { "lots.negative" }` | The codes of a module's own failures | none | [ERR-16][err] |
+| `errors { "lots.negative" }` | Declare a module's own codes here. Use `"impl.unmatched"` and `"graph.instance_limit"` directly in `error(...)`. Declaring either gives `name/error_code.duplicate` | none | [ERR-16][err], [GEN-42][gen] |
 | `assert raises("lots.negative") { doubled(-1) }` | In a test, a failure that nothing captures | `pytest.raises` | [TST-10][tst] |
 | `assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]` | In a test, one that is captured: its message and code are compared, its `.context` is not | `eval_node` | [ERR-4][err] |
 
