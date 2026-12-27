@@ -10,7 +10,7 @@ use hgl_net::{
     link::Attempt,
     session::{Event, Session, Settings},
 };
-use hgl_net_tcp::{BLOCK, Driver, QUEUE, dial, listen, ready};
+use hgl_net_tcp::{BLOCK, CONTROL, Driver, QUEUE, SOCKET_LIMIT, dial, listen, ready};
 use rustix::time::{ClockId, clock_gettime};
 use serde_json::{Value, json};
 use std::env;
@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 mod credit;
 #[path = "recovery.rs"]
 mod recovery;
+#[cfg(test)]
+#[path = "scripted.rs"]
+mod scripted;
 
 const SETUP: Duration = Duration::from_secs(3);
 
@@ -43,11 +46,8 @@ fn drive(
             return Err(io::ErrorKind::TimedOut.into());
         }
         let until = now + MS;
-        let wake = endpoint
-            .traffic()
-            .schedule(now)
-            .min(endpoint.deadline()?)
-            .min(stop);
+        let scheduled = endpoint.traffic().schedule(now);
+        let deadline = endpoint.deadline()?.min(stop);
         let again = driver.turn(endpoint, until)?;
         if Instant::now() > until {
             overruns += 1;
@@ -56,6 +56,9 @@ fn drive(
             return Ok(overruns);
         }
         if !again {
+            let wake = endpoint
+                .traffic()
+                .wake(now, scheduled, driver.pending(), deadline);
             let wait = wake.saturating_duration_since(Instant::now());
             // Darwin poll rounds a fractional millisecond up. Sample readiness
             // without sleeping for the last fraction of a timer interval.
@@ -116,11 +119,38 @@ fn wait(fd: &impl std::os::fd::AsFd, writing: bool, until: Instant) -> io::Resul
 
 fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
     let stream = dial(addr)?;
-    wait(&stream, true, Instant::now() + SETUP)?;
-    if let Some(e) = stream.take_error()? {
-        return Err(e);
-    }
+    let until = Instant::now() + SETUP;
+    finish_connect(
+        || wait(&stream, true, until),
+        || stream.take_error(),
+        || stream.peer_addr(),
+    )?;
     Ok(stream)
+}
+
+// A writable wake may be stale. SO_ERROR reports refusal, but a clear
+// error alone does not establish a peer (#3652).
+fn finish_connect(
+    mut writable: impl FnMut() -> io::Result<()>,
+    mut error: impl FnMut() -> io::Result<Option<io::Error>>,
+    mut peer: impl FnMut() -> io::Result<SocketAddr>,
+) -> io::Result<()> {
+    loop {
+        writable()?;
+        if let Some(e) = error()? {
+            return Err(e);
+        }
+        match peer() {
+            Ok(_) => return Ok(()),
+            Err(e)
+                if e.kind() == io::ErrorKind::NotConnected
+                    || e.raw_os_error() == Some(rustix::io::Errno::INPROGRESS.raw_os_error()) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn accept(listener: &TcpListener) -> io::Result<TcpStream> {
@@ -162,7 +192,12 @@ fn session(caller: bool, server: ProcessId, blocks: usize) -> io::Result<Session
     settings.frame.max_pending_bytes = BLOCK as u32;
     settings.frame.max_message_bytes = BLOCK as u32;
     settings.mux.channels = 3;
-    settings.mux.queue_bytes = QUEUE;
+    settings.mux.queue_bytes = QUEUE - SOCKET_LIMIT;
+    settings.mux.control_bytes = CONTROL;
+    // hgl_std#134 §4. Even a burst of the largest controls (size offers)
+    // must fit the allowance ahead of an admitted ORDER.
+    settings.mux.control_burst = 8;
+    assert!(settings.mux.control_burst * (BLOCK - PIECE + 12) <= CONTROL);
     settings.mux.window = (blocks * PIECE) as u32;
     let client = ProcessId(1);
     let (local, peer) = if caller {
@@ -209,6 +244,8 @@ fn protocol(
             attempt,
             epoch,
             traffic,
+            order_open: false,
+            order_queued: false,
         },
     ))
 }
@@ -299,9 +336,9 @@ fn suite(
                 config.order_window() as usize,
                 config.loss_every as usize,
             );
-            let mut traffic = Traffic::new(caller, load, orders);
+            let window = if load.bulk() { credit.blocks } else { HOLD };
+            let mut traffic = Traffic::new(caller, load, orders, window);
             if load.bulk() {
-                traffic.image_window = credit.blocks;
                 traffic.setup_rtt_us = credit.rtt_us;
             }
             if config.probe {

@@ -16,7 +16,7 @@ use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
 use crate::program::LocalKind;
-use crate::types::{Argument, CallArguments, ConstantValue, Signature, Type};
+use crate::types::{Argument, CallArguments, ConstantValue, Scalar, Signature, Type};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 
@@ -535,10 +535,10 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-3, GEN-7: a generic parameter its requirement states is a
-    /// struct, of either kind, or one of listed structs that each have the
-    /// member. `getattr_(p, "x")` and `p.x` of one are read in each
-    /// instance. A parameter with no such requirement keeps the operator's
-    /// candidates its requirement may state.
+    /// struct, of either kind, or one of listed types that each have the
+    /// member: a struct, or a `bytes` (TYPE-24). `getattr_(p, "x")` and `p.x`
+    /// of one are read in each instance. A parameter with no such requirement
+    /// keeps the operator's candidates its requirement may state.
     fn generic_struct(&self, ty: &Type, name: &MemberName) -> bool {
         if !matches!(ty, Type::Parameter { .. } | Type::PackMember { .. }) {
             return false;
@@ -561,7 +561,8 @@ impl<'a> Typer<'a> {
                 parameter == at
                     && !choices.is_empty()
                     && choices.iter().all(|choice| {
-                        matches!(choice, Argument::Type(ty) if self.struct_member(ty, name))
+                        matches!(choice, Argument::Type(ty)
+                            if self.struct_member(ty, name) || bytes_member(ty, name))
                     })
             })
     }
@@ -619,6 +620,16 @@ fn language_member(ty: &Type, name: &MemberName) -> bool {
         },
         ty => super::members::has_members(ty),
     }
+}
+
+/// TYPE-24: true when `ty` is a `bytes` and `name` its one member, or one
+/// that only an instance names.
+fn bytes_member(ty: &Type, name: &MemberName) -> bool {
+    *ty == Type::Scalar(Scalar::Bytes)
+        && match name {
+            MemberName::Field(name) => name == hir::IS_CONTIGUOUS,
+            MemberName::Instance(_) => true,
+        }
 }
 
 /// GEN-19e: what a member or an element of a value of `ty` is read of,

@@ -11,7 +11,7 @@ pub(super) const ORDER: ChannelId = ChannelId(1);
 pub(super) const DELTA: ChannelId = ChannelId(3);
 pub(super) const IMAGE: ChannelId = ChannelId(5);
 pub(super) const PIECE: usize = BLOCK - frame::HEADER_LEN - mux::HEADER;
-// Two retained pieces are the reader hold, independent of transfer credit.
+// Minimum image window, including for the held reader.
 pub(super) const HOLD: usize = 2;
 pub(super) const MS: Duration = Duration::from_millis(1);
 const STEP: Duration = Duration::from_micros(100);
@@ -51,6 +51,8 @@ fn message(out: &mut [u8], id: ChannelId, sequence: u64) {
 }
 
 pub(super) struct Traffic {
+    #[cfg(test)]
+    pub clock: Instant,
     pub caller: bool,
     load: Load,
     start: Option<Instant>,
@@ -60,7 +62,7 @@ pub(super) struct Traffic {
     pub probe: Option<Probe>,
     pub deltas: u64,
     pub images: u64,
-    // Whole image blocks in flight. The two retained slots stay fixed.
+    // Whole image blocks in flight and retained at a held reader.
     pub image_window: usize,
     pub setup_rtt_us: Option<u64>,
     // Actual retained slots. Withhold byte credit for exactly these pieces.
@@ -73,8 +75,10 @@ pub(super) struct Traffic {
 }
 
 impl Traffic {
-    pub fn new(caller: bool, load: Load, orders: Orders) -> Self {
+    pub fn new(caller: bool, load: Load, orders: Orders, image_window: usize) -> Self {
         Self {
+            #[cfg(test)]
+            clock: Instant::now(),
             caller,
             load,
             start: None,
@@ -84,9 +88,9 @@ impl Traffic {
             probe: None,
             deltas: 0,
             images: 0,
-            image_window: HOLD,
+            image_window,
             setup_rtt_us: None,
-            slots: vec![0; HOLD * PIECE].into_boxed_slice(),
+            slots: vec![0; image_window * PIECE].into_boxed_slice(),
             release: 0,
             held_replies: 0,
             released: load != Load::Held,
@@ -95,45 +99,79 @@ impl Traffic {
         }
     }
 
+    // Scripted turns advance only when the test supplies a new instant.
+    #[cfg(test)]
+    pub fn now(&self) -> Instant {
+        self.clock
+    }
+
+    #[cfg(not(test))]
+    pub fn now(&self) -> Instant {
+        Instant::now()
+    }
+
     pub fn warmed(&self) -> bool {
-        self.start.is_some()
+        // The first echo also primes the listener's urgent slot queues.
+        self.start.is_some() && (self.caller || self.control.is_none())
     }
 
     pub fn elapsed(&self) -> Duration {
         self.start.unwrap().elapsed()
     }
 
-    pub fn schedule(&mut self, now: Instant) -> Instant {
-        let Some(start) = self.start else {
-            return now + MS;
-        };
-        let elapsed = now - start;
-        if !self.caller {
-            return if self.load != Load::Orders && !self.stopping {
-                start + STEP * self.deltas as u32
-            } else {
-                now + Duration::from_secs(1)
-            };
+    // Decide after the turn. Keep a timer that came due during the turn,
+    // but an already due delta that could not be sent needs I/O progress.
+    pub fn wake(
+        &self,
+        before: Instant,
+        scheduled: Option<Instant>,
+        pending: bool,
+        deadline: Instant,
+    ) -> Instant {
+        if self.caller {
+            return scheduled.unwrap_or(deadline).min(deadline);
         }
+        if !pending
+            && let Some(next) = self.next_delta()
+            && next > before
+        {
+            return next.min(deadline);
+        }
+        deadline
+    }
+
+    fn next_delta(&self) -> Option<Instant> {
+        if self.caller || self.stopping || self.load == Load::Orders {
+            return None;
+        }
+        Some(self.start? + STEP * self.deltas as u32)
+    }
+
+    pub fn schedule(&mut self, now: Instant) -> Option<Instant> {
+        let start = self.start?;
+        if !self.caller {
+            return None;
+        }
+        let elapsed = now - start;
         if !self.released && elapsed >= Duration::from_secs(1) {
             self.released = true;
             self.release = self.slots.len();
         }
         if elapsed < self.orders.duration() {
-            return start + self.orders.schedule(elapsed);
+            return Some(start + self.orders.schedule(elapsed));
         }
         if self.orders.idle() && !self.stopping {
             self.stopping = true;
             self.control = Some(FINISH);
         }
-        now + MS
+        Some(now + MS)
     }
 
     pub fn check(&self) -> io::Result<()> {
         if self.caller
             && self.load == Load::Held
             && ((self.held_replies == 0 && self.orders.count > self.orders.suppressed)
-                || self.images <= HOLD as u64)
+                || self.images <= self.image_window as u64)
         {
             return Err(io::Error::other("no progress during or after the hold"));
         }
@@ -150,26 +188,10 @@ impl Traffic {
         match id {
             ORDER => self.control.is_some() || self.orders.pending(),
             _ if self.caller || self.stopping => false,
-            DELTA => {
-                self.load != Load::Orders
-                    && self
-                        .start
-                        .is_some_and(|t| now >= t + STEP * self.deltas as u32)
-            }
-            // #3547, hgl_std#134. While the two slots are held, wait for
-            // actual returned credit even if the transport permits more.
-            IMAGE => {
-                self.load.bulk()
-                    && self.start.is_some()
-                    && (self.released || self.images < HOLD as u64)
-            }
+            DELTA => self.next_delta().is_some_and(|due| now >= due),
+            // #3652. Only transport credit stops a ready image producer.
+            IMAGE => self.load.bulk() && self.start.is_some(),
             _ => false,
-        }
-    }
-
-    pub fn image_credit(&mut self) {
-        if !self.caller {
-            self.released = true;
         }
     }
 
@@ -227,10 +249,10 @@ impl Traffic {
     }
 
     pub fn receive(&mut self, id: ChannelId, bytes: &[u8]) -> io::Result<()> {
+        let now = self.now();
         if bytes.len() != size(id)? || bytes[0] != id.0 as u8 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let now = Instant::now();
         let seq = number(bytes);
         if seq != FINISH && bytes[9..].iter().any(|&b| b != seq as u8) {
             return Err(io::Error::other("payload mismatch"));
@@ -283,10 +305,10 @@ impl Traffic {
             }
             DELTA if seq == self.deltas + 1 => self.deltas = seq,
             IMAGE if seq == self.images + 1 => {
-                if !self.released && seq > HOLD as u64 {
+                if !self.released && seq > self.image_window as u64 {
                     return Err(io::Error::other("image advanced while held"));
                 }
-                let offset = (self.images as usize % HOLD) * PIECE;
+                let offset = (self.images as usize % self.image_window) * PIECE;
                 self.slots[offset..offset + PIECE].copy_from_slice(bytes);
                 self.images = seq;
                 if self.released {
@@ -295,7 +317,12 @@ impl Traffic {
             }
             _ => return Err(io::Error::other("missing, repeated or unexpected message")),
         }
-        if self.echoed && (!self.load.bulk() || self.images >= HOLD as u64) {
+        let warm_pieces = match self.load {
+            Load::Held => self.image_window,
+            Load::Images => HOLD,
+            _ => 0,
+        };
+        if self.echoed && self.images >= warm_pieces as u64 {
             self.start.get_or_insert(now);
         }
         Ok(())
@@ -307,21 +334,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_wider_window_keeps_the_third_piece_waiting_for_release() {
-        // #3547 and hgl_std#134. A hold is a consumer limit, even with
-        // enough transport credit to send another two pieces.
+    fn a_wider_window_retains_every_piece_until_release() {
+        // #3652 changes the old two-slot control. Retain the third and
+        // fourth pieces too. Only the next piece must wait for release.
         let now = Instant::now();
-        let mut sender = Traffic::new(false, Load::Held, Orders::new(0, 1, 0));
+        let mut sender = Traffic::new(false, Load::Held, Orders::new(0, 1, 0), 4);
+        let mut reader = Traffic::new(true, Load::Held, Orders::new(2000, 1, 0), 4);
         sender.start = Some(now);
-        sender.image_window = 4;
+        reader.clock = now;
+        reader.echoed = true;
         let mut block = vec![0; PIECE];
-        for _ in 0..2 {
+        for _ in 0..4 {
             assert!(sender.wants(IMAGE, now));
             sender.fill(IMAGE, &mut block);
+            reader.receive(IMAGE, &block).unwrap();
         }
-        assert!(!sender.wants(IMAGE, now + Duration::from_secs(2)));
+        assert!(sender.wants(IMAGE, now));
         assert!(sender.wants(DELTA, now));
-        sender.image_credit();
-        assert!(sender.wants(IMAGE, now + Duration::from_secs(2)));
+        assert!(reader.warmed());
+        for (i, piece) in reader.slots.as_chunks::<PIECE>().0.iter().enumerate() {
+            assert_eq!(number(piece), i as u64 + 1);
+        }
+        sender.fill(IMAGE, &mut block);
+        assert!(reader.receive(IMAGE, &block).is_err());
+        reader.schedule(now + MS * 999);
+        assert_eq!(reader.release, 0);
+        reader.schedule(now + MS * 1000);
+        assert_eq!(reader.release, PIECE * 4);
+        reader.receive(IMAGE, &block).unwrap();
     }
 }

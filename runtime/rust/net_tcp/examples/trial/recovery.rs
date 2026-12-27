@@ -31,7 +31,7 @@ pub(super) fn serve(addr: SocketAddr, start: ProcessId) -> io::Result<()> {
         let (stream, mut ep) = protocol(
             addr,
             Some(&listener),
-            Traffic::new(false, Load::Orders, Orders::new(0, 1, 0)),
+            Traffic::new(false, Load::Orders, Orders::new(0, 1, 0), HOLD),
             pair,
             epoch,
         )?;
@@ -86,7 +86,7 @@ fn answer(addr: SocketAddr, pair: Session, epoch: Instant) -> io::Result<(Driver
     let (stream, mut ep) = protocol(
         addr,
         None,
-        Traffic::new(true, Load::Orders, Orders::new(0, 1, 0)),
+        Traffic::new(true, Load::Orders, Orders::new(0, 1, 0), HOLD),
         pair,
         epoch,
     )?;

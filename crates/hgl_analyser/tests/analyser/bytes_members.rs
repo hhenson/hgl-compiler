@@ -76,3 +76,29 @@ impl const fn getattr_{by: bytes = convert<bytes>("")}(value: bool, const name: 
 "#,
     )]);
 }
+
+/// GEN-7, GEN-19, conditions 3 and 6: of a parameter whose requirement lists
+/// `bytes`, alone or beside structs that have the field, each instance reads
+/// the member, by `getattr_` as by a dot. A type listed that has no such
+/// member leaves the call to the operator's candidates.
+#[test]
+fn a_generic_that_lists_bytes_reads_its_member_by_name() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Boxed { is_contiguous: bool }
+struct Plain { size: i64 }
+const fn only_bytes<T>(x: T) -> bool
+    requires T in {bytes}
+=> getattr_(x, "is_contiguous")
+const fn bytes_or_struct<T>(x: T) -> bool
+    requires T in {bytes, Boxed}
+=> getattr_(x, "is_contiguous")
+const fn used(x: bytes, y: Boxed) -> bool =>
+    only_bytes(x) && bytes_or_struct(x) && bytes_or_struct(y)
+const fn other_type<T>(x: T) -> bool
+    requires T in {bytes, Plain}
+=> getattr_(x, "is_contiguous") #! operator/operator.no_candidate GEN-5
+"#,
+    )]);
+}
