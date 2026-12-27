@@ -22,7 +22,7 @@ use object::read::macho::{LoadCommandVariant, MachHeader, MachOFile};
 use object::{FileKind, Object, ObjectSection, ObjectSegment, ReadRef};
 
 /// Each prefix, package, installed export stem and required library
-/// targets of the pinned SDK (`runtime/hgraph/cmake/hglrtImports.cmake`).
+/// targets of the pinned SDK (`runtime/hgraph/CMakeLists.txt`).
 const PACKAGES: [(&str, &str, &str, &[&str]); 4] = [
     (
         "hgraph-sdk",

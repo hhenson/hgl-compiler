@@ -1000,7 +1000,7 @@ pub(super) fn private_file(root: &std::path::Path, path: &str) -> std::path::Pat
 /// `cp -a FROM INTO/`: `from`, which is not followed where it is a
 /// symlink, copied into the directory `into`.
 #[cfg(unix)]
-pub(super) fn copy(from: &std::path::Path, into: &std::path::Path) {
+fn copy(from: &std::path::Path, into: &std::path::Path) {
     let status = std::process::Command::new("cp")
         .arg("-a")
         .arg(from)

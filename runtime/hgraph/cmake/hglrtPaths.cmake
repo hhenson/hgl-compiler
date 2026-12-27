@@ -1,5 +1,5 @@
-# How the library's configure, its link and its CMake package resolve a path
-# that they hold to the recorded SDK and dependencies (hgl-compiler#1805).
+# How the library's configure and its link resolve a path that they hold to
+# the checked SDK and dependencies (hgl-compiler#1805).
 
 # Sets `result` to the file or directory `path` leads to, as the system follows
 # it: each link where it is met, and `..` from where the path has led by then.
