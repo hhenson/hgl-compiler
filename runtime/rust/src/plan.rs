@@ -49,6 +49,8 @@ pub struct Plan {
     /// The `seq` of each wired node, or [`UNUSED`].
     seqs: Box<[u32]>,
     result: Option<AnyLink>,
+    pub(crate) result_seq: Option<u32>,
+    pub(crate) mesh_alias: bool,
     /// The readers of each port, in the order in which the ports were wired.
     pub(crate) ports: Box<[Hearers]>,
     /// The node that holds a member's key, if one reads it.
@@ -233,6 +235,7 @@ impl<P: Piece> Record<P> {
                     }
                 }
                 let mut out = Evaluation::new(out, cx.now());
+                out.mesh_result(&lower, cx.node);
                 if let Some(stamp) = resolved {
                     out.last = stamp;
                 }
@@ -351,7 +354,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let (mut starts, mut stops) = (Vec::new(), Vec::new());
     let mut room = Room::default();
     let levels = Levels::new(count);
-    layout.begin(levels.words(), count);
+    layout.begin(levels.words() + graph.retired_words(&used, count), count);
     for &node in &order {
         let (wired, seq) = (&graph.nodes[node as usize], seqs[node as usize]);
         let woken = readers.woken(node).count();
@@ -384,6 +387,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
 
     starts.sort_unstable();
     stops.sort_unstable();
+    let result_seq = result.as_ref().map(|r| seqs[r.node as usize]);
+    let mesh_alias = result
+        .as_ref()
+        .is_some_and(|r| wiring.mesh_aliases.contains(&r.node));
     let result = result.map(|result| {
         let node = &graph.nodes[result.node as usize];
         (result.link)(&kinds, node)
@@ -412,6 +419,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         starts: starts.into(),
         stops: stops.into(),
         seqs: seqs.into(),
+        result_seq,
+        mesh_alias,
         result,
         ports,
         key,

@@ -43,7 +43,12 @@ impl Wiring {
         key: Wire<K>,
         project: fn(&V) -> T,
     ) -> Wire<T> {
-        self.selection(instance, key, Arc::new(move |value, _, _| project(value)))
+        self.selection(
+            instance,
+            key,
+            false,
+            Arc::new(move |value, _, _| project(value)),
+        )
     }
 
     /// MESH-5. Use as the result of a mesh plan registered for V.
@@ -53,16 +58,19 @@ impl Wiring {
         instance: InstanceKey,
         key: Wire<K>,
     ) -> Wire<Alias<V>> {
-        self.selection(
+        let wire = self.selection(
             instance,
             key,
+            false,
             Arc::new(|_: &V, _, source| Alias(source, std::marker::PhantomData)),
-        )
+        );
+        self.mesh_aliases.push(wire.node.index);
+        wire
     }
 
     /// CTRL-13. On a move, also borrow the previously designated
-    /// endpoint if it still holds its old value. It may have lost
-    /// its last reader, but its frame survives the whole turn.
+    /// endpoint as it was before this turn, even if it publishes
+    /// again or loses its last reader during the move.
     pub fn ask_moving<K: Key, V: Stored, T: Stored + Default>(
         &mut self,
         instance: InstanceKey,
@@ -72,6 +80,7 @@ impl Wiring {
         self.selection(
             instance,
             key,
+            true,
             Arc::new(move |value, previous, _| project(value, previous)),
         )
     }
@@ -80,12 +89,14 @@ impl Wiring {
         &mut self,
         instance: InstanceKey,
         key: Wire<K>,
+        moving: bool,
         project: Projection<V, T>,
     ) -> Wire<T> {
         let (kind, Hosts(all)) = self.kinds.of::<Hosts<Selection<K, V, T>>>();
         let index = all.len() as u32;
         all.push(Selection {
             instance,
+            moving,
             project,
             place: HostPlace::new(true),
             key: std::marker::PhantomData,
@@ -106,6 +117,7 @@ struct SelectionState(State);
 type Projection<V, T> = Arc<dyn Fn(&V, Option<&V>, u32) -> T + Send + Sync>;
 struct Selection<K, V, T> {
     instance: InstanceKey,
+    moving: bool,
     project: Projection<V, T>,
     place: HostPlace<T, SelectionState>,
     key: std::marker::PhantomData<K>,
@@ -126,6 +138,7 @@ impl<K: Key, V: Stored, T: Stored + Default> PendingHost for Selection<K, V, T> 
                 at: self.place.at(),
                 key: from.next(),
                 instance: self.instance,
+                moving: self.moving,
                 project: self.project.clone(),
             },
             readers.all,
@@ -137,6 +150,7 @@ struct Ask<K, V, T> {
     at: Off<Node<T, SelectionState>>,
     key: Link<K>,
     instance: InstanceKey,
+    moving: bool,
     project: Projection<V, T>,
 }
 
@@ -160,6 +174,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                 let (lower, Node { out, own }) = frame.split(self.at);
                 let now = cx.now();
                 let mut out = Out::new(out, now);
+                out.mesh_result(&lower, cx.node);
                 if let Some(key) = lower.input(self.key, now).value() {
                     let mut path = vec![(cx.node, 0)];
                     let mut up = lower.up.expect("an inline ask has a member");
@@ -170,9 +185,14 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                     path.reverse();
                     let mesh = up.mesh.unwrap();
                     let lease = own.0.get_or_insert_with(|| Box::new(mesh.lease()));
-                    let Some(read) =
-                        mesh.ask(up.others.unwrap(), self.instance, key, path, lease.place)
-                    else {
+                    let Some(read) = mesh.ask(
+                        up.others.unwrap(),
+                        self.instance,
+                        key,
+                        path,
+                        lease.place,
+                        self.moving,
+                    ) else {
                         return Flow::Waits;
                     };
                     if !read.changed {

@@ -624,46 +624,193 @@ fn opaque_error(_: &i64) -> Opaque {
 }
 
 // CTRL-13, MESH-5. Both aliases move together. The reader must
-// compare against the old endpoint, even though it is retiring.
+// compare against the old endpoint, whether it retires or ticks.
 // The second alias reverses the edge to the first in the same turn.
 #[test]
 fn moving_opaque_aliases_borrow_the_old_and_new_endpoint() {
-    let mut host = Graphs::new(|_, key: &i64| (*key).min(3) as usize);
+    for republish in [false, true] {
+        let mut host = Graphs::new(|_, key: &i64| (*key).min(4) as usize);
+        host.wire(
+            |w, _| {
+                let key = w.replay(vec![(0, 1_i64)]);
+                w.ask_moving(id(), key, |now: &Opaque, old| {
+                    now.0[0] - old.map_or(0, |v| v.0[0])
+                })
+            },
+            error,
+        );
+        for script in [vec![(0, 2_i64), (1, 5)], vec![(0, 3_i64), (1, 1)]] {
+            host.implementation(
+                Wiring::mesh_plan::<i64, _>(|w, _| {
+                    let key = w.replay(script);
+                    w.mesh_alias::<_, Opaque>(id(), key)
+                }),
+                opaque_error,
+            );
+        }
+        host.wire(
+            |w, _| {
+                let value = w.replay(if republish {
+                    vec![(0, 3_i64), (1, 30)]
+                } else {
+                    vec![(0, 3_i64)]
+                });
+                w.node::<Box<Make>>((), (value,))
+            },
+            opaque_error,
+        );
+        host.wire(|w, key| w.node::<Box<Make>>((), (key,)), opaque_error);
+        host.request(id(), 0);
+        host.request(id(), 2);
+        if republish {
+            host.request(id(), 3);
+        }
+        host.cycle(1).unwrap();
+        let first = host.read::<Opaque>(id(), &1).unwrap().1.unwrap();
+        assert!(std::ptr::eq(
+            first,
+            host.read::<Opaque>(id(), &3).unwrap().1.unwrap()
+        ));
+        host.cycle(2).unwrap();
+        assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
+        assert!(std::ptr::eq(
+            host.read::<Opaque>(id(), &2).unwrap().1.unwrap(),
+            host.read::<Opaque>(id(), &5).unwrap().1.unwrap()
+        ));
+        if republish {
+            let (stamp, value) = host.read::<Opaque>(id(), &3).unwrap();
+            assert_eq!((stamp, value.unwrap().0[0]), (2, 30));
+        } else {
+            assert!(host.read::<Opaque>(id(), &3).is_none());
+        }
+        host.end().unwrap();
+    }
+}
+
+// CTRL-13. The old self-read names the error outside this frame.
+#[test]
+fn moving_away_from_a_self_circle_keeps_the_error() {
+    let mut host = Graphs::new(number);
     host.wire(
         |w, _| {
-            let key = w.replay(vec![(0, 1_i64)]);
-            w.ask_moving(id(), key, |now: &Opaque, old| {
-                now.0[0] - old.map_or(0, |v| v.0[0])
+            let target = w.replay(vec![(0, 0_i64), (1, 1)]);
+            w.ask_moving(id(), target, |value: &i64, prior| {
+                value - prior.copied().unwrap_or(0)
             })
         },
         error,
     );
-    for script in [vec![(0, 2_i64), (1, 5)], vec![(0, 3_i64), (1, 1)]] {
-        host.implementation(
-            Wiring::mesh_plan::<i64, _>(|w, _| {
-                let key = w.replay(script);
-                w.mesh_alias::<_, Opaque>(id(), key)
-            }),
-            opaque_error,
-        );
-    }
-    host.wire(|w, key| w.node::<Box<Make>>((), (key,)), opaque_error);
+    host.wire(|_, key| key, error);
     host.request(id(), 0);
-    host.request(id(), 2);
     host.cycle(1).unwrap();
-    let first = host.read::<Opaque>(id(), &1).unwrap().1.unwrap();
-    assert!(std::ptr::eq(
-        first,
-        host.read::<Opaque>(id(), &3).unwrap().1.unwrap()
-    ));
+    assert_eq!(host.read::<i64>(id(), &0), Some((1, Some(&-1))));
     host.cycle(2).unwrap();
     assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
-    assert!(std::ptr::eq(
-        host.read::<Opaque>(id(), &2).unwrap().1.unwrap(),
-        host.read::<Opaque>(id(), &5).unwrap().1.unwrap()
-    ));
-    assert!(host.read::<Opaque>(id(), &3).is_none());
     host.end().unwrap();
+}
+
+// Merely returning the same type from a projection creates no
+// designation. Even another genuine alias in the plan is insufficient.
+#[test]
+#[should_panic(expected = "forwarding requires a direct mesh_alias result")]
+fn default_alias_cannot_forward_slot_zero() {
+    let mut host = Graphs::new(number);
+    let plan = Wiring::mesh_plan::<i64, _>(|w, key| {
+        let _other = w.mesh_alias::<_, i64>(id(), key);
+        w.ask(id(), key, |_: &i64| super::Alias::<i64>::default())
+    });
+    host.implementation(plan, error);
+}
+
+struct FailsOnDrop;
+impl Drop for FailsOnDrop {
+    fn drop(&mut self) {
+        crate::common::members::say("drop".into());
+        panic!("frame drop");
+    }
+}
+impl Piece for Box<FailsOnDrop> {
+    const DESC: &'static crate::NodeDesc = MAP;
+    const STARTS: bool = true;
+    const STOPS: bool = true;
+    type Consts = bool;
+    type In = (i64,);
+    type Out = i64;
+    fn init(_: &bool) -> Result<Self, Fault> {
+        Ok(Box::new(FailsOnDrop))
+    }
+    fn start(&mut self, fail: &bool, _: &mut Cx<'_>) -> Result<(), Fault> {
+        if *fail {
+            return Err(Fault::new("value.missing_key", MAP.at));
+        }
+        Ok(())
+    }
+    fn run(
+        &mut self,
+        _: &bool,
+        (key,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.write(*key.value().unwrap());
+        Ok(())
+    }
+    fn stop(
+        &mut self,
+        _: &bool,
+        _: (In<'_, i64>,),
+        _: In<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        crate::common::members::say("ending".into());
+        Ok(())
+    }
+}
+
+// ERR-8, ERR-17. A frame is detached even if its destructor panics.
+// A start error remains primary and every started sibling stops once.
+#[test]
+fn drop_panic_during_retirement_shutdown_and_rollback() {
+    for (rollback, retire) in [(false, true), (false, false), (true, false)] {
+        said();
+        let mut host = Graphs::new(number);
+        host.wire(|w, key| w.node::<Box<FailsOnDrop>>(rollback, (key,)), error);
+        host.wire(|w, key| w.node::<Hooked>((), (key, key, key)), error);
+        if rollback {
+            host.request(id(), 1);
+        }
+        host.request(id(), 0);
+        if !rollback {
+            host.request(id(), 1);
+        }
+        let failure = if rollback {
+            host.cycle(1).unwrap_err()
+        } else {
+            host.cycle(1).unwrap();
+            if retire {
+                host.release(id(), 0);
+                host.cycle(2).unwrap_err()
+            } else {
+                host.end().unwrap_err()
+            }
+        };
+        assert_eq!(&*failure.path.steps[0].key, "0");
+        if rollback {
+            assert_eq!(failure.code, "value.missing_key");
+            assert_eq!(failure.phase, crate::Phase::Start);
+        } else {
+            assert_eq!(failure.code, crate::Failure::PANIC);
+            assert_eq!(failure.phase, crate::Phase::Stop);
+        }
+        host.end().unwrap();
+        let calls = said();
+        assert_eq!(calls.iter().filter(|s| s.as_str() == "drop").count(), 1);
+        assert_eq!(
+            calls.iter().filter(|s| s.as_str() == "ending").count(),
+            usize::from(!rollback)
+        );
+        assert_eq!(calls.iter().filter(|s| s.starts_with("stop 1 ")).count(), 1);
+    }
 }
 
 // MESH-6. The first circle crosses instances. Reading its error

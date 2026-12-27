@@ -779,7 +779,7 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
     // NUM-1: `/` of two `i64` is core's candidate `div_`, which the
     // library these tests take does not define.
     let division =
-        "demo.partial.hgl:4:35 the hgraph target does not write the candidate `div_(i64, i64)` yet";
+        "demo.partial.hgl:4:37 the hgraph target does not write the candidate `div_(i64, i64)` yet";
     assert_eq!(emitted.reported, [division]);
     assert_eq!(emitted.blocked("written"), None);
     assert_eq!(

@@ -155,6 +155,9 @@ struct Member {
     confirmed: Time,
     stamp: Time,
     source: Option<u32>,
+    // Once named by a moving selection, retain overwritten values
+    // until the end of each turn for the lifetime of this endpoint.
+    retain: bool,
     circle: Option<Box<Value>>,
     edges: HashMap<usize, Edge>,
     // Parallel to Links.inputs. Swap-removal moves at most one index.
@@ -204,6 +207,8 @@ pub(crate) struct Reading<'a> {
 /// after the exclusive frame borrow ends. Shared frame views can
 /// cross a scoped thread boundary (memory S7).
 pub(crate) trait Access: Sync {
+    fn retains(&self, node: u32) -> bool;
+    fn save(&self, old: Box<Value>);
     fn lease(&self) -> Lease;
     fn ask<'a>(
         &'a self,
@@ -212,6 +217,7 @@ pub(crate) trait Access: Sync {
         key: &dyn Any,
         path: Path,
         place: usize,
+        moving: bool,
     ) -> Option<Reading<'a>>;
 }
 
@@ -225,8 +231,9 @@ struct View<'a, K> {
     after: &'a [Implementation<K>],
     plan: &'a Plan,
     result: ResultOf,
-    old_errors: &'a HashMap<u32, Box<Value>>,
+    previous: &'a HashMap<u32, Box<Value>>,
     asks: Mutex<Vec<Ask<K>>>,
+    displaced: Mutex<Option<Box<Value>>>,
 }
 
 impl<K> View<'_, K> {
@@ -235,6 +242,11 @@ impl<K> View<'_, K> {
         if let Some(error) = &m.circle {
             return &**error;
         }
+        self.frame_value(others, s)
+    }
+
+    fn frame_value<'a>(&'a self, others: Others<'a>, s: u32) -> &'a Value {
+        let m = &self.members[s as usize];
         if m.kind == self.before.len() {
             return (self.result)(self.plan, others.read(m.local)).1;
         }
@@ -248,6 +260,17 @@ impl<K> View<'_, K> {
 }
 
 impl<K: Key> Access for View<'_, K> {
+    fn retains(&self, node: u32) -> bool {
+        let m = &self.members[self.reader as usize];
+        // A new circle can hide an ordinary publication later in this
+        // same walk. Its readers still held the frame value on entry.
+        m.retain
+            && (m.circle.is_none() || m.stamp == self.now)
+            && self.plan.result_seq == Some(node)
+    }
+    fn save(&self, old: Box<Value>) {
+        *self.displaced.lock().expect("mesh result") = Some(old);
+    }
     fn lease(&self) -> Lease {
         let departures = self.members[self.reader as usize].departures.clone();
         let place = {
@@ -265,6 +288,7 @@ impl<K: Key> Access for View<'_, K> {
         key: &dyn Any,
         path: Path,
         place: usize,
+        moving: bool,
     ) -> Option<Reading<'a>> {
         let address = Address(
             instance,
@@ -293,14 +317,20 @@ impl<K: Key> Access for View<'_, K> {
                 .edges
                 .get(&place)
                 .and_then(|edge| edge.held)
-                .filter(|&old| old != source && old != self.reader)
+                .filter(|&old| old != source)
                 .and_then(|old| {
-                    let prior = &self.members[old as usize];
-                    if prior.stamp.abs() == self.now {
-                        self.old_errors.get(&old).map(|v| &**v)
-                    } else {
-                        Some(self.value(others, old))
+                    if let Some(saved) = self.previous.get(&old) {
+                        return Some(&**saved);
                     }
+                    let prior = &self.members[old as usize];
+                    // A self-read can only have seen the circle error.
+                    // It lives outside the frame currently being written.
+                    if prior.stamp != self.now
+                        && let Some(error) = &prior.circle
+                    {
+                        return Some(&**error);
+                    }
+                    (old != self.reader).then(|| self.frame_value(others, old))
                 });
             Reading {
                 value,
@@ -314,7 +344,10 @@ impl<K: Key> Access for View<'_, K> {
             path,
             place,
             waited: reading.is_none(),
-            held: reading.as_ref().and_then(|r| r.value.map(|_| r.source)),
+            held: reading
+                .as_ref()
+                .filter(|_| moving)
+                .and_then(|r| r.value.map(|_| r.source)),
         });
         reading
     }
@@ -365,7 +398,7 @@ pub struct Graphs<K> {
     running: bool,
     root: Frame,
     work: Work,
-    old_errors: HashMap<u32, Box<Value>>,
+    previous: HashMap<u32, Box<Value>>,
 }
 
 impl<K: Key> Graphs<K> {
@@ -390,7 +423,7 @@ impl<K: Key> Graphs<K> {
             running: false,
             root,
             work: Work::default(),
-            old_errors: HashMap::new(),
+            previous: HashMap::new(),
         }
     }
 
@@ -407,7 +440,9 @@ impl<K: Key> Graphs<K> {
     }
 
     /// Add an implementation, giving the error value shown on a circle
-    /// (MESH-6). V need not be Copy or Clone.
+    /// (MESH-6). V need not be Copy or Clone. A plan forwarding V must
+    /// return the wire from [`Wiring::mesh_alias`] directly. Registration
+    /// panics for a different producer of the designation type.
     pub fn implementation<V: Stored>(&mut self, mut plan: Plan, circle: fn(&K) -> V) -> usize {
         assert!(!self.running, "wire before starting the mesh");
         fn output<'a, T: Stored>(plan: &Plan, frame: Lower<'a>) -> (Time, &'a Value) {
@@ -415,6 +450,10 @@ impl<K: Key> Graphs<K> {
             (out.stamp(), out.inside())
         }
         let (result, alias): (ResultOf, Option<Resolve>) = if plan.result_is::<Alias<V>>() {
+            assert!(
+                plan.mesh_alias,
+                "forwarding requires a direct mesh_alias result"
+            );
             (
                 output::<Alias<V>>,
                 Some(|v| v.downcast_ref::<Alias<V>>().unwrap().0),
@@ -533,9 +572,8 @@ impl<K: Key> Graphs<K> {
         .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Start)));
         if let Err(failed) = started {
             let failure = member_error(failed, &self.keys.key(s).1);
-            kind.slab.clear(local);
-            kind.free.push(local);
-            self.keys.leave(s);
+            // ERR-17. The start failure takes precedence over cleanup.
+            let _ = self.release_frame(s, index, local);
             return Err(failure);
         }
         self.members[i] = Member {
@@ -787,6 +825,9 @@ impl<K: Key> Graphs<K> {
             let p = ask.place;
             let target = self.ensure(ask.address, self.links[i].rank - 1)?;
             let mut held = ask.held;
+            if let Some(source) = held {
+                self.members[source as usize].retain = true;
+            }
             if let Some(edge) = self.members[i].edges.get_mut(&p) {
                 if ask.waited {
                     held = edge.held;
@@ -863,8 +904,9 @@ impl<K: Key> Graphs<K> {
             after,
             plan,
             result: kind.result,
-            old_errors: &self.old_errors,
+            previous: &self.previous,
             asks: Mutex::default(),
+            displaced: Mutex::default(),
         };
         let (frame, others) = kind.slab.one(m.local);
         let up = Up {
@@ -882,11 +924,14 @@ impl<K: Key> Graphs<K> {
         let mut frame = frame.inside(&up);
         let id = super::super::number(s, self.keys.generation(s));
         let mut cx = Cx::new(self.now, id, &mut self.hints, true).of(plan, &self.given);
-        let walked = graph::walk(plan, &mut frame, &mut cx)
-            .map_err(|f| member_error(*f, &self.keys.key(s).1))?;
+        let walked = graph::walk(plan, &mut frame, &mut cx);
         let (stamp, result) = (kind.result)(plan, frame.read());
         let source = kind.alias.map(|resolve| resolve(result));
         let asks = view.asks.into_inner().expect("mesh ask journal");
+        if let Some(old) = view.displaced.into_inner().expect("mesh result") {
+            self.previous.insert(s, old);
+        }
+        let walked = walked.map_err(|f| member_error(*f, &self.keys.key(s).1))?;
         self.apply(s, asks)?;
         if walked == Walked::Waits {
             self.work.pauses += 1;
@@ -896,7 +941,7 @@ impl<K: Key> Graphs<K> {
             let m = &mut self.members[i];
             if self.links[i].leader.is_none() && (m.circle.is_some() || stamp.abs() == self.now) {
                 if let Some(error) = m.circle.take() {
-                    self.old_errors.insert(s, error);
+                    self.previous.insert(s, error);
                 }
                 m.source = source;
                 m.stamp = if stamp > NEVER { self.now } else { -self.now };
@@ -933,6 +978,21 @@ impl<K: Key> Graphs<K> {
         }
     }
 
+    // Slab::clear marks the slot empty before running destructors.
+    // Detach it first so neither rollback nor end can retry this frame.
+    fn release_frame(&mut self, s: u32, index: usize, local: u32) -> Result<(), Failure> {
+        self.keys.leave(s);
+        let kind = &mut self.kinds[index];
+        let cleared = caught(|| kind.slab.clear(local));
+        kind.free.push(local);
+        cleared.map_err(|said| {
+            member_error(
+                Failure::panicked(said, MESH, Phase::Stop),
+                &self.keys.key(s).1,
+            )
+        })
+    }
+
     fn stop(&mut self, s: u32) -> Result<(), Failure> {
         let i = s as usize;
         let m = std::mem::take(&mut self.members[i]);
@@ -952,11 +1012,15 @@ impl<K: Key> Graphs<K> {
             &self.given,
         );
         let ended = ended.map_err(|failure| member_error(failure, &self.keys.key(s).1));
-        kind.slab.clear(m.local);
-        kind.free.push(m.local);
-        self.keys.leave(s);
+        let cleared = self.release_frame(s, m.kind, m.local);
+        let dropped = caught(|| drop(m.circle)).map_err(|said| {
+            member_error(
+                Failure::panicked(said, MESH, Phase::Stop),
+                &self.keys.key(s).1,
+            )
+        });
         self.work.stops += 1;
-        ended
+        ended.and(cleared).and(dropped)
     }
 
     fn turn(&mut self) -> Result<(), Failure> {
@@ -1012,7 +1076,7 @@ impl<K: Key> Graphs<K> {
         self.now = now;
         self.work = Work::default();
         self.keys.begin(now);
-        let result = caught(|| {
+        let mut result = caught(|| {
             if !self.running {
                 self.given.store = self.globals.snapshot();
                 self.running = true;
@@ -1022,8 +1086,16 @@ impl<K: Key> Graphs<K> {
             self.turn()
         })
         .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Run)));
+        for (slot, old) in self.previous.drain() {
+            let dropped = caught(|| drop(old)).map_err(|said| {
+                member_error(
+                    Failure::panicked(said, MESH, Phase::Run),
+                    &self.keys.key(slot).1,
+                )
+            });
+            result = result.and(dropped);
+        }
         self.keys.finish();
-        self.old_errors.clear();
         if let Err(failure) = result {
             let _ = self.end();
             return Err(failure);

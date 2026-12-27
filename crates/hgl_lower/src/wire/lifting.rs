@@ -424,7 +424,7 @@ impl Builder<'_, '_> {
 /// ERR-17.3, RUN-5: a named or prefix call already starts at its operation.
 /// For an infix call the typed tree gives the symbol and the two operand
 /// spans. Locate that symbol between them, before any configuration (EXPR-10).
-fn binary_symbol(program: &Program, value: &Expr) -> Option<Location> {
+pub(crate) fn binary_symbol(program: &Program, value: &Expr) -> Option<Location> {
     let (operator, left, right) = value.kind.binary()?;
     let mut at = value.at;
     if left.at.file != at.file || right.at.file != at.file {
