@@ -224,7 +224,7 @@ analyser: partial
 - A dependent call matches the supplied arguments to the selected callback, excluding the parameters named by `without`. A defaulted parameter is reflected and contributes no argument unless supplied. An argument that matches no parameter left, or a generic value rejected in the call's braces (an exclusion given twice), is reported at the call alone; no instance is made, so its body reports nothing that follows (#1628). A mistyped exclusion also leaves a callback's bounded reflected pack unchecked: its cardinality (GEN-10) is checked once the exclusion is known (#1745). A callback argument that fails to read suppresses its reflected pack's `pack.cardinality`; an empty reflection from a callback that reads is still checked (#1762). Left: a sibling parameter typed `Ps[key]` can still report a follow-on `pack.name` (#713).
 - Candidate inference reads the default of a `without` parameter before projecting a reflected pack. A written exclusion overrides that default (GEN-8).
 - An entry of the enclosing declaration's pack given on to another pack, `inner(n: args["n"])`, has its type in the instance, which resolves that pack (GEN-7, #686).
-- An operator call gives each entry of a pack declared for its callback as the callback's call would. A function entry is read against the callback parameter its key reaches. A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). A plain generic function's call reads its entries alike (FN-17e condition 2, #1624). Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
+- An operator call gives each entry of a pack declared for its callback as the callback's call would. A named or anonymous function entry is read against the callback parameter its key reaches. An anonymous entry takes its input types and kind there, and its body can resolve an open result (FN-17c, #3106). A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). A plain generic function's call reads its entries alike (FN-17e condition 2, #1624). Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
 
 lowering: partial
 
@@ -353,6 +353,7 @@ analyser: partial
 
 - A `var` parameter is a `var` of its function's body
 - A call gives it a place: a `var`, a `state` or a `cache`, or a field or an element of one; a `let`, any other parameter, an iteration binding and a constant are `binding.immutable`, and what is no place `argument.place`
+- A struct proof preserves the place of the tested binding, so giving the refined binding to a `var` parameter reports `binding.immutable` (EXPR-34, #3079). Tests: `is_values.rejected`.
 - No argument of such a call is a connection (`connection.as_constant`), and the function is no target of an eval (`eval.target`)
 - A value candidate of an operator may declare one too, and the candidate a call resolves to says which of its arguments are places (GEN-6); one of a temporal function, a temporal candidate or an operator, or of a capability's type or `endpoint<T>`, is `parameter.var`
 - It is not left out though its type is nullable (`argument.missing`)

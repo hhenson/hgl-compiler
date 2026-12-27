@@ -96,6 +96,9 @@ at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and 
 (ERR-8). It also tests tree and ordered reduction (RED-1 to RED-7) over
 dictionary entries and list positions by hand. Full capture, references to
 collections and reduction emission remain open.
+Hand-wired graphs check failure order through references (TIME-2, ERR-17)
+and loss of selections and members on whole dictionary invalidation
+(END-4, END-11, MAP-7).
 The hand-wired `Quote` and split-input stop tests check scalar validity before
 the cycle across repeated walks (CTRL-2, CTRL-13, #3615). Composite deltas
 on a change of endpoint remain open (4e).
@@ -117,6 +120,7 @@ sample in the parser corpus test.
 | --- | --- | --- |
 | Tokens: `source-text.md`, less `literal`, `NL` and `EOF` | lexer | done |
 | `expect_error`, `gap`, `error_category`: a comment's form | runner | done |
+| `dispatch_decl` in a module or test (GEN-39, #3844) | parser | planned |
 | All others | parser | partial |
 
 The parser reads `value_type` and its variants as `type`. Which types are
@@ -211,6 +215,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | Graph lowering describes unrolled `for` passes over positions of a fixed connection wired once, ordinary ranges and ordinary collections. Temporal returns in fixed positions and constant ranges select the rest of the passes and the graph tail as their continuation. A loop over changing members rejects in the analyser | CTRL-5, CTRL-7, CTRL-15 |
 | Core `map` composes each live dictionary or growing-list child on entry, with the shared store and fallible work before node startup. Removal stops the child. Results include local field and growing-list element projections and nullable widening. Fixed positions compose at wiring | FN-9, CTRL-7, MAP-7, MAP-10, CRUN-7, ERR-5, TYPE-14 |
 | A temporal struct, tuple and atomic struct: a field and a position a child of its own, read, given to an endpoint operation and written in a `when` (`out.bid = value`), and its connection in a graph; a whole read, `all_valid` one level deep with an optional child aside, a publication whole and by a delta, `delta_value`, trace cells | TYPE-9, TYPE-15, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-5 |
+| An abstract struct held whole in HGraph's polymorphic bundle, including a dictionary entry or a field of an atomic struct, and an atomic connection widened to its parent | TYPE-3, TYPE-9 |
 | A position of an atomic tuple or an ordinary index into an atomic list, including an input that may be omitted | TYPE-9, TYPE-14, EXPR-7 |
 | An atomic struct's set, dictionary and growing-list fields given whole to lifted helpers, with source-located diagnostics for unsupported dictionary fields | TYPE-9, FN-6, TST-5 |
 | A field of a struct or a constant position of a tuple of a `var` connection assigned in a graph: the `var` rebound to a structural port of its other children and the assigned one, an earlier `let` keeping what it took | EXPR-15, CTRL-14 |

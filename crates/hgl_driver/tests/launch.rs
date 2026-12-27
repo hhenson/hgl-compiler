@@ -185,7 +185,8 @@ fn a_results_file_with_the_records_identity_is_kept() {
     assert_eq!(fs::read_to_string(&results).unwrap(), expected);
 }
 
-/// A record at `path`. A pipe there has lost its last reader, so that a write fails.
+/// Opens a record in the isolated test child. A FIFO loses its only reader
+/// when this function returns, so the final write fails.
 fn record_at(path: &Path) -> RecordFile {
     // A pipe opens for writing alone only while it has a reader.
     let _reader = (path.metadata())
@@ -201,16 +202,26 @@ fn record_at(path: &Path) -> RecordFile {
 #[test]
 fn a_final_record_write_error_keeps_exit_one() {
     // Run this test in a child so its real stdout and stderr can be captured
-    // separately. The environment value selects the child branch and record.
+    // separately. Only the selected test runs there, so another test cannot
+    // spawn a process that inherits the FIFO reader before it closes.
     const RECORD_PATH: &str = "HGL_DRIVER_TEST_RECORD_PATH";
+    const START_WITH_SUCCESS: &str = "HGL_DRIVER_TEST_START_WITH_SUCCESS";
     if let Some(record_path) = std::env::var_os(RECORD_PATH) {
+        let record = record_at(Path::new(&record_path));
+        if std::env::var_os(START_WITH_SUCCESS).is_some() {
+            assert_eq!(
+                write_record(Some(record), &[], ExitCode::SUCCESS),
+                ExitCode::from(EXIT_REJECTED)
+            );
+            return;
+        }
+
         let directory = std::env::current_dir().unwrap();
         with_missing_executable(&directory, |host| {
             let mut rejected = runnable("rejected");
             rejected.kind = CaseKind::Rejection;
             rejected.action = Action::Checked(CaseOutcome::Failed("expected rejection".into()));
             let unrun = runnable("unrun");
-            let record = record_at(Path::new(&record_path));
             assert_eq!(
                 print_cases(&[&rejected, &unrun], Ok(host), Some(record), None),
                 ExitCode::from(EXIT_REJECTED)
@@ -223,8 +234,9 @@ fn a_final_record_write_error_keeps_exit_one() {
     let pipe = directory.path().join("pipe");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
     assert!(made.unwrap().success());
-    let run = |path: &Path| {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let run = |path: &Path, start_with_success| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--exact",
                 "a_final_record_write_error_keeps_exit_one",
@@ -232,16 +244,20 @@ fn a_final_record_write_error_keeps_exit_one() {
                 "--quiet",
             ])
             .env(RECORD_PATH, path)
-            .current_dir(directory.path())
-            .output()
-            .unwrap();
+            .current_dir(directory.path());
+        if start_with_success {
+            command.env(START_WITH_SUCCESS, "1");
+        } else {
+            command.env_remove(START_WITH_SUCCESS);
+        }
+        let output = command.output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(output.status.success(), "{stdout}\n{stderr}");
         (stdout, stderr)
     };
-    let (regular_output, regular_errors) = run(&directory.path().join("record.txt"));
-    let (broken_output, broken_errors) = run(&pipe);
+    let (regular_output, regular_errors) = run(&directory.path().join("record.txt"), false);
+    let (broken_output, broken_errors) = run(&pipe, false);
     // Libtest's elapsed-time line can differ between runs. Compare the
     // printed report up through its executable totals.
     let report = |stdout: String| {
@@ -267,17 +283,10 @@ fn a_final_record_write_error_keeps_exit_one() {
     );
     assert_eq!(report(broken_output), regular_report);
     assert!(regular_errors.is_empty(), "{regular_errors}");
-    assert!(
-        broken_errors.starts_with(&format!(
-            "hgl: the record {} cannot be written:",
-            pipe.display()
-        )),
-        "{broken_errors}"
-    );
-    assert_eq!(broken_errors.lines().count(), 1, "{broken_errors}");
-
-    assert_eq!(
-        write_record(Some(record_at(&pipe)), &[], ExitCode::SUCCESS),
-        ExitCode::from(EXIT_REJECTED)
-    );
+    let (_, success_path_errors) = run(&pipe, true);
+    let diagnostic = format!("hgl: the record {} cannot be written:", pipe.display());
+    for errors in [broken_errors, success_path_errors] {
+        assert!(errors.starts_with(&diagnostic), "{errors}");
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+    }
 }

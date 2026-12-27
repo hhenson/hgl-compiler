@@ -33,6 +33,8 @@ pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 use exact::callback_input_from_arguments;
 mod literals;
+mod parent_order;
+use parent_order::parent_order;
 mod public_conditions;
 mod report;
 mod sequence_readings;
@@ -2438,9 +2440,20 @@ impl<'a> Typer<'a> {
             |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
         let structurally_outranks = |left: &Chosen<'_>, right: &Chosen<'_>| {
             selection::outranks(
-                (left.declared, &left.type_packs),
-                (right.declared, &right.type_packs),
+                (left.declared, &left.taken, &left.type_packs),
+                (right.declared, &right.taken, &right.type_packs),
                 public,
+                &|supplied, left, right| parent_order(program, supplied, left, right),
+                |left_index, right_index| {
+                    given.iter().zip(&left.bound).zip(&right.bound).find_map(
+                        |((argument, left_place), right_place)| {
+                            (left_place.parameter() == Some(left_index)
+                                && right_place.parameter() == Some(right_index))
+                            .then(|| selection::Supplied::of(argument.ty(), &argument.value))
+                            .flatten()
+                        },
+                    )
+                },
             )
         };
         let (mut selected, pending) = selection::rank(
@@ -3281,6 +3294,14 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|&index| (checking[index].key.name(), &checking[index].value))
                     .collect();
+                let anonymous_entries: Vec<_> = reading
+                    .supplied
+                    .iter()
+                    .map(|&index| &checking[index])
+                    .filter(|argument| self.forwarded_function(argument))
+                    .filter_map(|argument| argument.node.as_ref())
+                    .filter(|node| node.ungrouped().lambda())
+                    .collect();
                 let excluded: Vec<_> = reading.excluded.iter().map(String::as_str).collect();
                 let Type::Function(written) = &parameter.ty else {
                     return None;
@@ -3332,6 +3353,7 @@ impl<'a> Typer<'a> {
                 let inferred = std::cell::Cell::default();
                 let inputs = CallbackInputs {
                     supplied: Some(&supplied),
+                    anonymous_entries: &anonymous_entries,
                     excluded: &excluded,
                     evidence: Some(&evidence),
                     inferred: Some(&inferred),

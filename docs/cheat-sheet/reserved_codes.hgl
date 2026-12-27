@@ -1,0 +1,10 @@
+module sheet.reserved_codes
+
+# ERR-16, GEN-42: neither execution code may be declared by a module.
+# TST-13 keeps this rejected block separate from the registry in sheet.failures.
+errors {
+    # expect-error(name, "error_code.duplicate")
+    "impl.unmatched",
+    # expect-error(name, "error_code.duplicate")
+    "graph.instance_limit",
+}

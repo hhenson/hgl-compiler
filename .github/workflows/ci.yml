@@ -42,6 +42,7 @@ jobs:
       # first cargo command.
       - run: cargo --version
       - run: scripts/check-release-tap.sh
+      - run: scripts/check-python.sh
       - run: cargo fmt --check
       - run: cargo run --locked --quiet -p hgl_build_tool -- check-file-length
       # The analyser's layer table may only fall against the pull request's
@@ -72,9 +73,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: /bin/bash scripts/check-staged-copy.sh
       - run: /bin/bash scripts/check-compare-emit.sh
-      - run: python3 scripts/tests/test_run_test_programs.py
-      - run: python3 scripts/tests/test_check_hgraph_sdk.py
-      - run: python3 scripts/tests/test_packed_sdk.py
 
   test:
     # Run the tests on both supported platforms.
@@ -114,26 +112,24 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-            target.test-times.json
           key: cargo-${{ runner.os }}-${{ runner.arch }}-rust-${{ steps.rust.outputs.version }}-${{ steps.rust.outputs.dependencies }}
-      # Cargo.toml builds dependencies at level 3. The runner builds the
-      # workspace at level 1, with debug assertions and overflow checks.
-      # Set HGL_TEST_SHARDS to 2 or 3 for small hosted runners. In that case
-      # run docs once here and share this build across the shards below.
+      # Set HGL_TEST_SHARDS to 2 or 3 to share the built programs across runners.
       - name: Run workspace tests or prepare shards
         env:
           SHARDS: ${{ vars.HGL_TEST_SHARDS }}
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
         shell: bash
         run: |
-          set --
-          case "$SHARDS" in 2|3) set -- --archive programs.tar ;; esac
-          python3 scripts/run-test-programs --locked "$@"
+          case "$SHARDS" in
+            2|3) CARGO_PROFILE_DEV_STRIP=symbols cargo run --locked -p hgl_build_tool -- pack-tests programs.tar.gz ;;
+            *) scripts/test-workspace.sh --locked --no-fail-fast ;;
+          esac
       - if: ${{ vars.HGL_TEST_SHARDS == '2' || vars.HGL_TEST_SHARDS == '3' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: programs-${{ matrix.os }}
           overwrite: true
-          path: programs.tar
+          path: programs.tar.gz
           if-no-files-found: error
       - name: Test the documentation site in Chrome
         if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
@@ -172,17 +168,13 @@ jobs:
         shard: ${{ fromJSON(vars.HGL_TEST_SHARDS == '3' && '[1,2,3]' || '[1,2]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: programs-${{ matrix.os }}
       - shell: bash
         run: |
-          tar -xf programs.tar
-          mkdir -p target/tmp
-          python3 scripts/run-test-programs --packed target/programs.json \
+          tar -xf programs.tar.gz
+          ./hgl-tests packed all \
             --shard ${{ matrix.shard }} --shards ${{ vars.HGL_TEST_SHARDS }}
 
   hgraph:
@@ -268,7 +260,7 @@ jobs:
         run: ctest --test-dir build/hgraph-${{ matrix.mode }} --output-on-failure
       - run: cargo --version
       # The hgraph target on the SDK: the tests that build and run what it
-      # writes. Cases share the runner's native build job budget.
+      # writes, with fixed test threads and native build jobs per case.
       - if: matrix.part == 'sdk'
         run: |
           jobs=$(nproc)

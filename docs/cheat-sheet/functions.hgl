@@ -6,6 +6,11 @@ impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As f
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
 
+# FN-8b, FN-17e: check an anonymous function in the callback's argument pack.
+const fn apply_to_lots(lots: i64, adjust: const fn(i64) -> i64) -> i64 => adjust(lots)
+const fn adjust_lots(lots: i64) -> i64 =>
+    applied(apply_to_lots, lots, adjust: fn(n) => n + 1)
+
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
 const fn reverse(lots: i64) -> i64 => transform(neg_, lots)
 
@@ -36,4 +41,19 @@ fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)
 
 test default_coordinates {
     assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
+}
+
+abstract struct Shape { name: str }
+abstract struct Flat : Shape { sides: i64 }
+struct Square : Flat {}
+struct Round : Shape {}
+
+operator kind<T>(value: T) -> str
+impl const fn kind(value: Shape) -> str => "shape"
+impl const fn kind(value: Flat) -> str => "flat"
+
+# GEN-41: the nearer parent wins when both candidates take a parent.
+test nearer_parent {
+    assert kind(Round(name: "a")) == "shape"
+    assert kind(Square(name: "b", sides: 4)) == "flat"
 }
