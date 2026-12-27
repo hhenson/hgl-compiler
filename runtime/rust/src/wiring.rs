@@ -711,7 +711,7 @@ impl Wiring {
 
     /// CEVAL-4, CEVAL-6. Observe the result through a dependent node, at
     /// the recorder's place in the schedule. Panics if the result has another type.
-    pub fn record_result<T: Stored + Clone>(&mut self) {
+    pub fn record_result<T: Stored + Clone + Default>(&mut self) {
         let Some(result) = self.result.take() else {
             return;
         };
@@ -757,7 +757,7 @@ registered! {
     [T: Stored] RecordResult<T> { Self { of } }
 }
 
-impl<T: Stored + Clone> Piece for RecordResult<T> {
+impl<T: Stored + Clone + Default> Piece for RecordResult<T> {
     const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
         name: "record",
         at: crate::Place {
