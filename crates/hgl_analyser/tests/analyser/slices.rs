@@ -265,11 +265,18 @@ fn instance(s: str) -> str => covered(s{ends})
         let mut files = vec![("m.hgl", source.as_str())];
         files.extend(hgl_analyser::CORE_FILES);
         let checked = check(&files);
-        let diagnostics = checked.summary();
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert!(
-            diagnostics[0].ends_with("type/slice.step EXPR-35"),
-            "{diagnostics:?}"
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let limits = hgl_analyser::CallableLimits {
+            size: 200_000,
+            depth: 512,
+            growth: 64,
+        };
+        let mut emitted = hgl_diagnostics::Diagnostics::new();
+        hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+        assert_eq!(emitted.len(), 1, "{emitted:?}");
+        assert_eq!(
+            emitted.as_slice()[0].code.as_str(),
+            hgl_analyser::codes::SLICE_STEP
         );
     }
 }

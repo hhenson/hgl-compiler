@@ -32,6 +32,7 @@ use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
+use super::slice_constants::Part;
 use super::slots::{Takes, null_is_omission};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
@@ -374,6 +375,31 @@ impl<'a> Typer<'a> {
             return (ExprKind::ParentList(Box::new(value)), ty);
         }
         self.resolve_operator_call(request, given, dictionary_fallback)
+    }
+
+    /// EXPR-35 and FN-19: once a spread is expanded, check the operand
+    /// bound to step. The written-slice reader handles calls without spreads.
+    fn reject_expanded_slice_step(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        given: &[Given],
+    ) -> bool {
+        if !self.slices_a_row(operator, public, given) {
+            return false;
+        }
+        let Some(step) = public
+            .parameters
+            .iter()
+            .position(|parameter| parameter.name == "step")
+        else {
+            return false;
+        };
+        given
+            .iter()
+            .find(|argument| argument.key.public_parameter(public) == Some(step))
+            .and_then(|argument| argument.node.as_ref())
+            .is_some_and(|source| matches!(self.constant_step(source.view()), Part::Rejected))
     }
 
     /// The public request of a named call: the generic arguments it

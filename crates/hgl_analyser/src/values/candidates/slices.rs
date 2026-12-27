@@ -14,7 +14,6 @@ use crate::values::candidates::GivenOperands;
 use crate::values::fit::{not_null, unsized_list};
 use crate::values::forms::{indexed_payload, is_row};
 use crate::values::operands::SourceOperands;
-use crate::values::slice_constants::Part;
 use easy_ext::ext;
 
 /// Whether `ty` is a list of a fixed size, or a `T?` of one.
@@ -45,7 +44,7 @@ impl Given {
 impl Typer<'_> {
     /// GEN-19f, conditions 1 and 2: whether this calls core's `slice` of a
     /// value whose slices are core's. Only core's candidates are admitted.
-    pub(super) fn slices_a_row(
+    pub(in crate::values) fn slices_a_row(
         &self,
         operator: OperatorRef,
         public: &Signature,
@@ -57,31 +56,6 @@ impl Typer<'_> {
                 given.key.public_parameter(public) == sequence(public)
                     && is_row(indexed_payload(given.ty()))
             })
-    }
-
-    /// EXPR-35 and FN-19: once a spread is expanded, check the operand
-    /// bound to step. The written-slice reader handles calls without spreads.
-    pub(in crate::values) fn reject_expanded_slice_step(
-        &mut self,
-        operator: OperatorRef,
-        public: &Signature,
-        given: &[Given],
-    ) -> bool {
-        if !self.slices_a_row(operator, public, given) {
-            return false;
-        }
-        let Some(step) = public
-            .parameters
-            .iter()
-            .position(|parameter| parameter.name == "step")
-        else {
-            return false;
-        };
-        given
-            .iter()
-            .find(|argument| argument.key.public_parameter(public) == Some(step))
-            .and_then(|argument| argument.node.as_ref())
-            .is_some_and(|source| matches!(self.constant_step(source.view()), Part::Rejected))
     }
 
     /// GEN-19f, condition 1: what core's `slice` called by its name is given
