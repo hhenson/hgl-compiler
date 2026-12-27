@@ -249,6 +249,46 @@ TEST_CASE("CSVC-11, TYPE-16: a batch of partial offers to a published nullable s
     CHECK(merged.held.back() == in_order.held.back());
 }
 
+TEST_CASE("CSVC-11, TYPE-16: partial offers to a nested nullable stay bounded and still check for a payload") {
+    using Schema = TS<Optional<t::Deep>>;
+    using D = Change<Schema>;
+    using PairChange = Change<TS<Optional<t::Pair>>>;
+    const auto initial = [](const PairChange& maybe) {
+        return D{t::d_::Deep{
+            .pair = PairD{.a = 10, .b = 20}, .maybe = maybe, .note = Change<TS<Optional<i64>>>{}}};
+    };
+    const auto partial = [](i64 value) {
+        return D{t::d_::Deep{.maybe = PairD{.a = value}}};
+    };
+    std::vector<D> offers;
+    for (i64 value = 3; value <= 100; ++value) {
+        offers.push_back(partial(value));
+    }
+    const auto changes = conflated<Schema>(offers);
+    REQUIRE(changes == std::vector<D>{partial(3), partial(100)});
+
+    auto& [in_order, merged] = sides<Schema>;
+    in_order = merged = {};
+    const D present = initial(PairD{.a = 1, .b = 2});
+    in_order.given = {{present}};
+    merged.given = {{present}};
+    for (const D& offer : offers) {
+        in_order.given.push_back({offer});
+        merged.given.emplace_back();
+    }
+    merged.given.back() = changes;
+    run_sides<Schema>();
+    REQUIRE(merged.held.size() == in_order.given.size());
+    CHECK(merged.held.back() == "10 20 100 2 _");
+    CHECK(merged.held.back() == in_order.held.back());
+
+    in_order = merged = {};
+    in_order.given = {{}};
+    merged.given = {{initial(PairChange{})},
+                    conflated<Schema>({partial(3), D{t::d_::Deep{.maybe = PairD{.b = 4}}}})};
+    CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
+}
+
 TEST_CASE("CSVC-11, TYPE-16: a complete nested initialization replaces a nested null in one offer") {
     using MaybeDeep = TS<Optional<t::Deep>>;
     using DeepD = Change<MaybeDeep>;
