@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{Heard, HostPlace, Hosts, PendingHost, Sources, Wire, Wiring};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, Link, Node, Off, Records, Stamped};
-use crate::mesh::{Alias, InstanceKey, Lease};
+use crate::mesh::{Alias, InstanceKey, Lease, Moving, Retention};
 use crate::{Key, NodeDesc, Out, Place, Plan, Stored};
 
 impl Wiring {
@@ -46,7 +46,7 @@ impl Wiring {
         self.selection(
             instance,
             key,
-            false,
+            None,
             Arc::new(move |value, _, _| project(value)),
         )
     }
@@ -61,7 +61,7 @@ impl Wiring {
         let wire = self.selection(
             instance,
             key,
-            false,
+            None,
             Arc::new(|_: &V, _, source| Alias(source, std::marker::PhantomData)),
         );
         self.mesh_aliases.push(wire.node.index);
@@ -70,8 +70,10 @@ impl Wiring {
 
     /// CTRL-13. On a move, also borrow the previously designated
     /// endpoint as it was before this turn, even if it publishes
-    /// again or loses its last reader during the move.
-    pub fn ask_moving<K: Key, V: Stored, T: Stored + Default>(
+    /// again or loses its last reader during the move. Whole outputs
+    /// need no clone. For dictionaries the entries must implement
+    /// `Clone` so a map can keep its live member frames during edits.
+    pub fn ask_moving<K: Key, V: Moving, T: Stored + Default>(
         &mut self,
         instance: InstanceKey,
         key: Wire<K>,
@@ -80,7 +82,7 @@ impl Wiring {
         self.selection(
             instance,
             key,
-            true,
+            Some(Retention::of::<V>()),
             Arc::new(move |value, previous, _| project(value, previous)),
         )
     }
@@ -89,7 +91,7 @@ impl Wiring {
         &mut self,
         instance: InstanceKey,
         key: Wire<K>,
-        moving: bool,
+        moving: Option<Retention>,
         project: Projection<V, T>,
     ) -> Wire<T> {
         let (kind, Hosts(all)) = self.kinds.of::<Hosts<Selection<K, V, T>>>();
@@ -117,7 +119,7 @@ struct SelectionState(State);
 type Projection<V, T> = Arc<dyn Fn(&V, Option<&V>, u32) -> T + Send + Sync>;
 struct Selection<K, V, T> {
     instance: InstanceKey,
-    moving: bool,
+    moving: Option<Retention>,
     project: Projection<V, T>,
     place: HostPlace<T, SelectionState>,
     key: std::marker::PhantomData<K>,
@@ -150,7 +152,7 @@ struct Ask<K, V, T> {
     at: Off<Node<T, SelectionState>>,
     key: Link<K>,
     instance: InstanceKey,
-    moving: bool,
+    moving: Option<Retention>,
     project: Projection<V, T>,
 }
 
@@ -174,7 +176,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                 let (lower, Node { out, own }) = frame.split(self.at);
                 let now = cx.now();
                 let mut out = Out::new(out, now);
-                out.mesh_result(&lower, cx.node);
+                out.mesh_result(&lower, self.at.link());
                 if let Some(key) = lower.input(self.key, now).value() {
                     let mut path = vec![(cx.node, 0)];
                     let mut up = lower.up.expect("an inline ask has a member");

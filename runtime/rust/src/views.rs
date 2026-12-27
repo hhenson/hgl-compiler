@@ -387,14 +387,17 @@ impl<'c, T> Out<'c, T> {
         }
     }
 
-    pub(crate) fn mesh_result(&mut self, lower: &crate::memory::Lower<'c>, node: u32)
-    where
+    pub(crate) fn mesh_result(
+        &mut self,
+        lower: &crate::memory::Lower<'c>,
+        link: crate::memory::Link<T>,
+    ) where
         T: Stored,
     {
         if self.entry.time() > NEVER
             && self.entry.time() < self.now
             && let Some(mesh) = lower.up.and_then(|up| up.mesh)
-            && mesh.retains(node)
+            && mesh.retain_replacement(link.offset(), &self.place.value)
         {
             self.retain = Some(Retain {
                 mesh,

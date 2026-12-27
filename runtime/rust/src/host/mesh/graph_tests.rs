@@ -687,6 +687,216 @@ fn moving_opaque_aliases_borrow_the_old_and_new_endpoint() {
     }
 }
 
+// CTRL-13. Member 1 publishes before the reader switches to 2.
+fn moving_reader<V: super::Moving>(project: fn(&V, Option<&V>) -> i64) -> Graphs<i64> {
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, _| {
+            let target = w.replay(vec![(0, 1_i64), (1, 2)]);
+            w.ask_moving(id(), target, project)
+        },
+        error,
+    );
+    host.request(id(), 0);
+    host.request(id(), 1);
+    host
+}
+
+#[test]
+fn moving_from_a_resolver_uses_the_old_entry() {
+    let mut host = moving_reader(|v: &i64, old| v - old.copied().unwrap_or(0));
+    host.wire(
+        |w, key| {
+            let d = crate::common::keys::play(
+                w,
+                vec![
+                    (0, vec![(1_i64, Some(3))]),
+                    (1, vec![(1, Some(30))]),
+                    (2, vec![(1, Some(31))]),
+                ],
+            );
+            w.select(d, key)
+        },
+        error,
+    );
+    host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
+    host.cycle(1).unwrap();
+    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
+    assert_eq!(host.read::<i64>(id(), &1), Some((2, Some(&30))));
+    assert_eq!(host.cycle(3).unwrap().retained, 0);
+    host.end().unwrap();
+}
+
+// ERR-8. The error is written by the host but has a different
+// output link and notification node from the captured value.
+#[test]
+fn moving_from_a_restarted_capture_keeps_the_first_failure() {
+    use crate::CapturedError;
+    let mut host = moving_reader(|_: &CapturedError, old| old.map_or(0, |e| e.evaluation_time));
+    for _ in 0..2 {
+        host.wire(
+            |w, _| {
+                let zero = w.replay(vec![(0, 0_i64), (1, 0)]);
+                w.capture(MAP, |part| {
+                    let x = part.outer(zero);
+                    part.node::<Div>((), (x,))
+                })
+                .error
+            },
+            |_| CapturedError::default(),
+        );
+    }
+    host.cycle(1).unwrap();
+    host.cycle(2).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&1))));
+    let (_, latest) = host.read::<CapturedError>(id(), &1).unwrap();
+    assert_eq!(latest.unwrap().evaluation_time, 2);
+    host.end().unwrap();
+    said();
+}
+
+type Prices = crate::Dict<i64, i64>;
+struct PricesOf;
+impl Piece for Box<PricesOf> {
+    const DESC: &'static crate::NodeDesc = MAP;
+    type Consts = ();
+    type In = (i64,);
+    type Out = Prices;
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Box::new(PricesOf))
+    }
+    fn run(
+        &mut self,
+        _: &(),
+        (price,): (In<'_, i64>,),
+        out: &mut Out<'_, Prices>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        match price.value().copied().unwrap() {
+            0 => out.invalidate(),
+            v => {
+                out.set(1, v);
+                if v == 30 {
+                    out.set(2, 4);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn price_total(d: &Prices) -> i64 {
+    let slots = d.slots();
+    (0..slots.count()).filter_map(|i| d.value(i)).sum()
+}
+
+// A moving alias retains the keys and values from before the edit,
+// including when the endpoint loses its entire dictionary.
+#[test]
+fn alias_moves_while_its_dictionary_changes() {
+    for (mapped, second) in [(false, 30), (true, 30), (false, 0)] {
+        let mut host = Graphs::new(number);
+        host.wire(
+            |w, _| {
+                let target = w.replay(vec![(0, 1_i64)]);
+                w.ask_moving(id(), target, |now: &Prices, old| {
+                    price_total(now) - old.map_or(0, price_total)
+                })
+            },
+            error,
+        );
+        host.implementation(
+            Wiring::mesh_plan::<i64, _>(|w, _| {
+                let target = w.replay(vec![(0, 2_i64), (1, 3)]);
+                w.mesh_alias::<_, Prices>(id(), target)
+            }),
+            |_| Prices::default(),
+        );
+        host.wire(
+            |w, _| {
+                let values = w.replay(vec![(0, 3_i64), (1, second)]);
+                let dict = w.node::<Box<PricesOf>>((), (values,));
+                if mapped {
+                    w.map(MAP, Join::Inner, (dict,), |inner, (x,)| {
+                        inner.node::<crate::common::Step>(0, (x,))
+                    })
+                } else {
+                    dict
+                }
+            },
+            |_| Prices::default(),
+        );
+        host.wire(
+            |w, _| {
+                let value = w.replay(vec![(0, 5_i64)]);
+                w.node::<Box<PricesOf>>((), (value,))
+            },
+            |_| Prices::default(),
+        );
+        host.request(id(), 0);
+        host.request(id(), 2);
+        host.cycle(1).unwrap();
+        assert_eq!(host.cycle(2).unwrap().retained, 1);
+        assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
+        let (_, current) = host.read::<Prices>(id(), &2).unwrap();
+        assert_eq!(current.map(price_total), (second != 0).then_some(34));
+        host.end().unwrap();
+    }
+}
+
+// MESH-4. Two independent readers need one displaced value. A
+// separately requested producer keeps ticking after both have left.
+#[test]
+fn only_live_moving_readers_retain_results() {
+    let mut host = Graphs::new(|_, k: &i64| usize::from(*k == 2));
+    host.wire(
+        |w, _| {
+            let target = w.replay(vec![(0, 2_i64)]);
+            w.ask_moving(id(), target, |v: &i64, _| *v)
+        },
+        error,
+    );
+    host.wire(|w, _| w.replay((0..6).map(|t| (t, t)).collect()), error);
+    for k in 0..3 {
+        host.request(id(), k);
+    }
+    host.cycle(1).unwrap();
+    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    host.release(id(), 0);
+    host.cycle(3).unwrap();
+    assert_eq!(host.cycle(4).unwrap().retained, 1);
+    host.release(id(), 1);
+    host.cycle(5).unwrap();
+    assert_eq!(host.cycle(6).unwrap().retained, 0);
+    assert_eq!(host.read::<i64>(id(), &2), Some((6, Some(&5))));
+    host.end().unwrap();
+}
+
+// The selection can stop even while its enclosing graph stays live.
+#[test]
+fn losing_the_selection_key_releases_retention() {
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, _| {
+            let key = crate::common::members::maybe(w, vec![(0, Some(1)), (1, None), (3, Some(1))]);
+            w.ask_moving(id(), key, |value: &i64, _| *value)
+        },
+        error,
+    );
+    host.wire(|w, _| w.replay((0..5).map(|t| (t, t)).collect()), error);
+    host.request(id(), 0);
+    host.request(id(), 1);
+    host.cycle(1).unwrap();
+    host.cycle(2).unwrap();
+    assert_eq!(host.cycle(3).unwrap().retained, 0);
+    assert_eq!(host.read::<i64>(id(), &0), Some((-2, None)));
+    host.cycle(4).unwrap();
+    assert_eq!(host.cycle(5).unwrap().retained, 1);
+    assert_eq!(host.read::<i64>(id(), &0), Some((5, Some(&4))));
+    host.end().unwrap();
+}
+
 // CTRL-13. The old self-read names the error outside this frame.
 #[test]
 fn moving_away_from_a_self_circle_keeps_the_error() {

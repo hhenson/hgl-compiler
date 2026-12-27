@@ -6,8 +6,8 @@
 
 mod order;
 mod plans;
-pub(crate) use plans::{Access, Lease, wake};
-pub use plans::{Alias, Graphs, InstanceKey, Instances, Limit, Work};
+pub(crate) use plans::{Access, Lease, Retention, wake};
+pub use plans::{Alias, Graphs, InstanceKey, Instances, Limit, Moving, Work};
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 

@@ -119,7 +119,30 @@ impl<V> Default for Alias<V> {
     }
 }
 
+/// A value that a moving selection can compare across endpoints.
+/// Whole publications transfer ownership on replacement. A collection
+/// edited in place supplies an independent view of its earlier contents.
+pub trait Moving: Stored + Sized {
+    /// Copy the visible state at the previous publication time, if needed.
+    #[doc(hidden)]
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = None;
+}
+
 type Value = dyn Any + Send + Sync;
+type Snapshot = fn(&Value, Time) -> Box<Value>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Retention(Option<Snapshot>);
+
+impl Retention {
+    pub(crate) fn of<V: Moving>() -> Self {
+        fn snapshot<V: Moving>(old: &Value, stamp: Time) -> Box<Value> {
+            let value = old.downcast_ref::<V>().expect("moving result type");
+            Box::new(V::SNAPSHOT.expect("in-place result")(value, stamp))
+        }
+        Self(V::SNAPSHOT.is_some().then_some(snapshot::<V>))
+    }
+}
 type Dispatch<K> = Box<dyn Fn(InstanceKey, &K) -> usize + Send + Sync>;
 type Circle<K> = Box<dyn Fn(&K) -> Box<Value> + Send + Sync>;
 type Resolve = fn(&Value) -> u32;
@@ -128,6 +151,7 @@ struct Implementation<K> {
     plan: Plan,
     slab: Slab,
     result: ResultOf,
+    offset: u32,
     alias: Option<Resolve>,
     circle: Circle<K>,
     free: Vec<u32>,
@@ -155,9 +179,9 @@ struct Member {
     confirmed: Time,
     stamp: Time,
     source: Option<u32>,
-    // Once named by a moving selection, retain overwritten values
-    // until the end of each turn for the lifetime of this endpoint.
-    retain: bool,
+    // Count concrete endpoints, even across chains of aliases.
+    moving: usize,
+    snapshot: Option<Snapshot>,
     circle: Option<Box<Value>>,
     edges: HashMap<usize, Edge>,
     // Parallel to Links.inputs. Swap-removal moves at most one index.
@@ -193,6 +217,7 @@ struct Ask<K> {
     path: Path,
     place: usize,
     waited: bool,
+    moving: Option<Retention>,
     held: Option<u32>,
 }
 
@@ -207,7 +232,7 @@ pub(crate) struct Reading<'a> {
 /// after the exclusive frame borrow ends. Shared frame views can
 /// cross a scoped thread boundary (memory S7).
 pub(crate) trait Access: Sync {
-    fn retains(&self, node: u32) -> bool;
+    fn retain_replacement(&self, offset: u32, value: &Value) -> bool;
     fn save(&self, old: Box<Value>);
     fn lease(&self) -> Lease;
     fn ask<'a>(
@@ -217,7 +242,7 @@ pub(crate) trait Access: Sync {
         key: &dyn Any,
         path: Path,
         place: usize,
-        moving: bool,
+        moving: Option<Retention>,
     ) -> Option<Reading<'a>>;
 }
 
@@ -231,6 +256,7 @@ struct View<'a, K> {
     after: &'a [Implementation<K>],
     plan: &'a Plan,
     result: ResultOf,
+    offset: u32,
     previous: &'a HashMap<u32, Box<Value>>,
     asks: Mutex<Vec<Ask<K>>>,
     displaced: Mutex<Option<Box<Value>>>,
@@ -260,13 +286,22 @@ impl<K> View<'_, K> {
 }
 
 impl<K: Key> Access for View<'_, K> {
-    fn retains(&self, node: u32) -> bool {
+    fn retain_replacement(&self, offset: u32, value: &Value) -> bool {
         let m = &self.members[self.reader as usize];
-        // A new circle can hide an ordinary publication later in this
-        // same walk. Its readers still held the frame value on entry.
-        m.retain
-            && (m.circle.is_none() || m.stamp == self.now)
-            && self.plan.result_seq == Some(node)
+        // The link identifies the actual output, including a capture's
+        // second field. On resumption keep the first pre-edit view.
+        if m.moving == 0
+            || offset != self.offset
+            || (m.circle.is_some() && m.stamp != self.now)
+            || self.previous.contains_key(&self.reader)
+        {
+            return false;
+        }
+        if let Some(snapshot) = m.snapshot {
+            self.save(snapshot(value, m.stamp));
+            return false;
+        }
+        true
     }
     fn save(&self, old: Box<Value>) {
         *self.displaced.lock().expect("mesh result") = Some(old);
@@ -288,7 +323,7 @@ impl<K: Key> Access for View<'_, K> {
         key: &dyn Any,
         path: Path,
         place: usize,
-        moving: bool,
+        moving: Option<Retention>,
     ) -> Option<Reading<'a>> {
         let address = Address(
             instance,
@@ -344,9 +379,10 @@ impl<K: Key> Access for View<'_, K> {
             path,
             place,
             waited: reading.is_none(),
+            moving,
             held: reading
                 .as_ref()
-                .filter(|_| moving)
+                .filter(|_| moving.is_some())
                 .and_then(|r| r.value.map(|_| r.source)),
         });
         reading
@@ -378,6 +414,8 @@ pub struct Work {
     pub rank_visits: usize,
     /// Selections visited for delivery, edits and reordering.
     pub edge_visits: usize,
+    /// Displaced results or collection snapshots saved for moving readers.
+    pub retained: usize,
 }
 
 /// Hand-wired joined meshes. K can be a tagged key for several meshes.
@@ -449,19 +487,21 @@ impl<K: Key> Graphs<K> {
             let out = frame.output(plan.result::<T>().unwrap());
             (out.stamp(), out.inside())
         }
-        let (result, alias): (ResultOf, Option<Resolve>) = if plan.result_is::<Alias<V>>() {
-            assert!(
-                plan.mesh_alias,
-                "forwarding requires a direct mesh_alias result"
-            );
-            (
-                output::<Alias<V>>,
-                Some(|v| v.downcast_ref::<Alias<V>>().unwrap().0),
-            )
-        } else {
-            plan.result::<V>().expect("mesh result");
-            (output::<V>, None)
-        };
+        let (result, alias, offset): (ResultOf, Option<Resolve>, u32) =
+            if plan.result_is::<Alias<V>>() {
+                assert!(
+                    plan.mesh_alias,
+                    "forwarding requires a direct mesh_alias result"
+                );
+                (
+                    output::<Alias<V>>,
+                    Some(|v| v.downcast_ref::<Alias<V>>().unwrap().0),
+                    plan.result::<Alias<V>>().unwrap().offset(),
+                )
+            } else {
+                let link = plan.result::<V>().expect("mesh result");
+                (output::<V>, None, link.offset())
+            };
         if plan.clocked {
             self.given.times_cycles();
         }
@@ -471,6 +511,7 @@ impl<K: Key> Graphs<K> {
             slab: Slab::new(plan.layout.clone()),
             plan,
             result,
+            offset,
             alias,
             circle: Box::new(move |key| Box::new(circle(key))),
             free: Vec::new(),
@@ -807,6 +848,18 @@ impl<K: Key> Graphs<K> {
         Ok(())
     }
 
+    fn release_previous(&mut self, held: Option<u32>) {
+        if let Some(source) = held
+            && self.keys.held(source)
+        {
+            let m = &mut self.members[source as usize];
+            m.moving -= 1;
+            if m.moving == 0 {
+                m.snapshot = None;
+            }
+        }
+    }
+
     fn remove_edge(&mut self, s: u32, p: usize) -> u32 {
         self.detach(s, p);
         let target = self.members[s as usize].edges.remove(&p).unwrap().target;
@@ -824,14 +877,19 @@ impl<K: Key> Graphs<K> {
             self.work.edge_visits += 1;
             let p = ask.place;
             let target = self.ensure(ask.address, self.links[i].rank - 1)?;
-            let mut held = ask.held;
-            if let Some(source) = held {
-                self.members[source as usize].retain = true;
+            let old = self.members[i].edges.get(&p).and_then(|edge| edge.held);
+            // Waiting replaces the ordering edge but the selection still
+            // needs the endpoint it saw on the preceding turn.
+            let held = if ask.waited { old } else { ask.held };
+            if held != old {
+                self.release_previous(old);
+                if let Some(source) = held {
+                    let m = &mut self.members[source as usize];
+                    m.moving += 1;
+                    m.snapshot = ask.moving.expect("moving reader").0;
+                }
             }
             if let Some(edge) = self.members[i].edges.get_mut(&p) {
-                if ask.waited {
-                    held = edge.held;
-                }
                 if edge.target == target {
                     edge.asked = self.now;
                     edge.held = held;
@@ -868,7 +926,8 @@ impl<K: Key> Graphs<K> {
         );
         for p in stopped {
             self.work.edge_visits += 1;
-            if self.members[i].edges.contains_key(&p) {
+            if let Some(edge) = self.members[i].edges.get(&p) {
+                self.release_previous(edge.held);
                 lost.push(self.remove_edge(s, p));
             }
         }
@@ -904,6 +963,7 @@ impl<K: Key> Graphs<K> {
             after,
             plan,
             result: kind.result,
+            offset: kind.offset,
             previous: &self.previous,
             asks: Mutex::default(),
             displaced: Mutex::default(),
@@ -929,6 +989,7 @@ impl<K: Key> Graphs<K> {
         let source = kind.alias.map(|resolve| resolve(result));
         let asks = view.asks.into_inner().expect("mesh ask journal");
         if let Some(old) = view.displaced.into_inner().expect("mesh result") {
+            self.work.retained += 1;
             self.previous.insert(s, old);
         }
         let walked = walked.map_err(|f| member_error(*f, &self.keys.key(s).1))?;
@@ -941,7 +1002,17 @@ impl<K: Key> Graphs<K> {
             let m = &mut self.members[i];
             if self.links[i].leader.is_none() && (m.circle.is_some() || stamp.abs() == self.now) {
                 if let Some(error) = m.circle.take() {
-                    self.previous.insert(s, error);
+                    if m.moving != 0 {
+                        self.work.retained += 1;
+                        self.previous.insert(s, error);
+                    } else {
+                        caught(|| drop(error)).map_err(|said| {
+                            member_error(
+                                Failure::panicked(said, MESH, Phase::Run),
+                                &self.keys.key(s).1,
+                            )
+                        })?;
+                    }
                 }
                 m.source = source;
                 m.stamp = if stamp > NEVER { self.now } else { -self.now };
@@ -997,6 +1068,9 @@ impl<K: Key> Graphs<K> {
         let i = s as usize;
         let m = std::mem::take(&mut self.members[i]);
         for (p, e) in m.edges {
+            if e.held != Some(s) {
+                self.release_previous(e.held);
+            }
             self.work.edge_visits += 1;
             self.links[e.target as usize].readers.remove(&(s, p));
             self.members[e.target as usize].holders.remove(&(s, p));

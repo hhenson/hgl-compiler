@@ -228,7 +228,7 @@ impl<V: CaptureValue> Host<V> {
         let mut news = News::None;
         let walked = {
             let mut out = Evaluation::new(&mut node.out, now);
-            out.mesh_result(&host, cx.node);
+            out.mesh_result(&host, self.at.link());
             self.walk(host, part, cx, &mut out, &mut news)
         };
         if news != News::None {
@@ -246,7 +246,9 @@ impl<V: CaptureValue> Host<V> {
                 if let Err(failure) = self.stop(host, state, cx) {
                     return Flow::Fail(failure);
                 }
-                Out::new(error, now).write(CapturedError {
+                let mut error = Out::new(error, now);
+                error.mesh_result(&host, self.at.second());
+                error.write(CapturedError {
                     failure,
                     evaluation_time: now,
                 });

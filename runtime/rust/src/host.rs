@@ -1240,6 +1240,7 @@ impl<K: Key, V: Stored> Host<K, V> {
         let (host, Node { out, own }) = frame.split(self.at);
         own.wakes.before(now);
         let mut out = Out::new(out, now);
+        out.mesh_result(&host, self.at.link());
         let mut turn = self.turn(host, out.inside(), own, cx);
         let failed = match self.template.run(&mut turn, cx.report()) {
             Ok(Walked::Done) => None,

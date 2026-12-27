@@ -325,7 +325,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
             Job::Run(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);
                 let mut out = Out::new(out, cx.now());
-                out.mesh_result(&host, cx.node);
+                out.mesh_result(&host, self.at.link());
                 let walked = self.walk(host, own, &mut out, cx);
                 if out.changed() {
                     cx.record(self.at.link(), News::Value);

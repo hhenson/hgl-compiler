@@ -14,7 +14,18 @@ pub struct Set<K> {
 }
 
 crate::stored::registered! {
-    [K: Stored] Set<K> { Self { table } }
+    @checked [K: Stored] Set<K> { Self { table } }
+}
+
+impl<K: Stored + Eq + Hash + Default + Clone> crate::mesh::Moving for Set<K> {
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|source, stamp| {
+        let mut copy = Self::default();
+        copy.begin(stamp);
+        copy.replace(source.keys(stamp).members().cloned())
+            .expect("fresh set");
+        copy.finish();
+        copy
+    });
 }
 
 impl<K: Stored + Eq + Hash + Default> Default for Set<K> {
