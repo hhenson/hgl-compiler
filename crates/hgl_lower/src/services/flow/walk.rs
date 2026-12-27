@@ -1,5 +1,6 @@
 //! The walk over a graph's statements and expressions.
 
+use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Case, Expr, ExprKind, LabelValue, LocalId, ServiceMember, Stmt, Value,
 };

@@ -12,7 +12,17 @@ use super::read_state::{self, Expected};
 use super::readings::plain;
 use crate::RESULT_FORMS;
 use crate::hir;
+use crate::instance::InstanceReads;
 use crate::program::OperatorRef;
+use crate::type_values::TypeValues;
+use crate::values::call_terms::GivenTerms;
+use crate::values::capabilities::KeyedFieldSource;
+use crate::values::deltas::DeltaProperties;
+use crate::values::evals::EvalSource;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::borrow::Cow;
 
 use super::lifting::sequence_element;
@@ -2079,6 +2089,8 @@ pub(super) fn holds_block(node: &SourceUse) -> bool {
         .any(|(_, origin)| origin.form == crate::body::WrittenForm::Block)
 }
 
+/// The entries of a literal.
+#[ext(EntrySource)]
 impl SourceUse {
     /// EXPR-5, EXPR-9: literals, aggregates and prefix operations
     /// that can be read against the lifted payload of a delta.
@@ -2096,9 +2108,10 @@ impl SourceUse {
     }
 
     /// EXPR-5, EXPR-9: entries in the aggregate's written order.
-    fn entries(&self) -> Vec<Self> {
+    fn entries(&self) -> Vec<SourceUse> {
         self.view().entries().map(Written::retain).collect()
     }
+
     /// EXPR-9: the key of a pair entry. A non-pair, which recovery keeps
     /// after the parser rejects a mixed sequence, has no key (#1618).
     fn pair_key(&self) -> Option<Written<'_>> {
@@ -2109,6 +2122,7 @@ impl SourceUse {
             None
         }
     }
+
     /// GEN-14, LEX-27: a rejected generic application suppresses a second
     /// bare-name diagnostic. A function's opening angle must touch its name.
     fn before_less(&self, attached: bool) -> bool {

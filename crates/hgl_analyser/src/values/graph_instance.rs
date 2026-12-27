@@ -1,7 +1,11 @@
 //! A graph was checked under its generic requirements (GEN-7). Check
 //! the destinations that depended on a category or type not then known.
 
+use crate::layout_queries::LayoutChecks;
 pub(crate) use crate::program_tables::GraphReturnCheck;
+use crate::values::deltas::DeltaProperties;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -1252,6 +1256,8 @@ impl GraphDestinations {
     }
 }
 
+/// Whether each path of a graph returns.
+#[ext(ReturnPaths)]
 impl GraphReturnCheck {
     /// CTRL-6: each switch identified by source flow must cover every
     /// enum member or both values of a `bool` in the instance for every

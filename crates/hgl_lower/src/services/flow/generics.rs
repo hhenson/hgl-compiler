@@ -1,6 +1,7 @@
 //! Known generic arguments active while walking a declared body of an unmade
 //! adaptor or graph (`SVC-23`, `SVC-39`, `EXPR-7`). Part of [`super`].
 
+use hgl_analyser::ConstantTypes;
 use std::borrow::Cow;
 
 use hgl_analyser::hir::{
@@ -264,6 +265,7 @@ fn constant_expr_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hgl_analyser::ConstInputs;
     use hgl_analyser::Scalar;
     use hgl_source::{SourceMap, Span};
 

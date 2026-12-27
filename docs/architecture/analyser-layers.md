@@ -6,17 +6,22 @@ each with its number of uses, and the list may only shrink (#1951, stage 0:
 #1957). This page says what the layers are and how to lower an entry. The
 passes themselves are in [Analyser](analyser.md).
 
+Layers 1 to 4 are the crate `hgl_program` (#3748). Cargo refuses a call up from it,
+so the table has no row for its modules. A layer above gives a type of that crate
+a method by a trait, which `#[ext(Name)]` of `easy-ext` writes from the `impl`
+block. The other layers follow, one cut at a time (#3727).
+
 ## The table
 
 `crates/hgl_analyser/layers.toml` holds, in order:
 
 - `families`: files that hold their private children. A *unit* is a file under
   `crates/hgl_analyser/src`, or a family root with the files below it, so a
-  large file split into children stays one unit. `values.rs` and `body.rs` are
-  units alone.
+  large file split into children stays one unit. `values.rs` is a unit alone.
+  `hgl_program` is one unit too: the guard reads it for its types.
 - `[[doors]]`: the upward calls that stay, one by one, each with its reason (below).
 - `[counts]`: the numbers held, below.
-- `[layers]`: every unit and its layer, 1 to 17.
+- `[layers]`: every unit and its layer, 1 to 17; `hgl_program` stands for 1 to 4.
 - `[exceptions]`: each dependency of a unit on a unit in a higher layer, with
   its uses: `[exceptions."from"]`, then `"to" = uses`.
 
@@ -112,7 +117,7 @@ defined, and what a macro expands to is not read.
 | --- | --- |
 | `functions_over_150`, `functions_over_400` | Functions longer than 150 and 400 lines, from `fn` to the closing brace, nested ones too |
 | `flow_writers`, `modes_writers`, `results_writers` | Units that assign a field of `Flow`, `Modes`, `Results` (or change it with `push`, `insert`, …) |
-| `program_writers` | The same for `Program` |
+| `program_writers` | The same for `Program`; each file of `hgl_program` counts on its own |
 | `largest_cycle` | The most units that reach one another |
 | `largest_cycle_without_doors` | The same, with the calls of the listed doors left out |
 

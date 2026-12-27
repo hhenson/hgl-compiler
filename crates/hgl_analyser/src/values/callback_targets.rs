@@ -8,6 +8,7 @@ use super::fit::takes_input_count;
 use super::modes::Modes;
 use super::read_state::{Expected, Read};
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;

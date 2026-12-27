@@ -7,6 +7,9 @@
 //! body. A default a selected operator leaves out is read in
 //! `operator_defaults`.
 
+use crate::values::operator_defaults::FieldDefaultReads;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
@@ -542,6 +545,8 @@ pub(crate) fn reread_parameter_default(
     typer.defaults().pop().flatten()
 }
 
+/// A field's default for its struct's arguments.
+#[ext(FieldDefaultInstances)]
 impl Program {
     /// TYPE-5 and UNIT-7: read the default in the defining struct's
     /// lexical scope, with its generic arguments and the applied field type.

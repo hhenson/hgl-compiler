@@ -2,6 +2,8 @@
 //! Part of analysis; display spelling is separate from identity so
 //! declarations with the same name in different modules stay distinct.
 
+use crate::declared::MemberTypes;
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
@@ -334,6 +336,8 @@ pub(crate) fn written_deltas(
     }
 }
 
+/// What types a type stores.
+#[ext(StoredTypeReads)]
 impl StoredTypes {
     fn include(&mut self, other: Self) {
         self.type_value |= other.type_value;
@@ -342,7 +346,11 @@ impl StoredTypes {
         self.keys.extend(other.keys);
     }
 
-    fn of(ty: &Type, program: &Program, structs: &HashMap<(usize, usize), Self>) -> Self {
+    fn of(
+        ty: &Type,
+        program: &Program,
+        structs: &HashMap<(usize, usize), StoredTypes>,
+    ) -> StoredTypes {
         let mut result = Self::default();
         let mut add = |ty: &Type| result.include(Self::of(ty, program, structs));
         match ty {
@@ -424,6 +432,8 @@ impl StoredTypes {
     }
 }
 
+/// What types each struct stores.
+#[ext(TypeStorageReads)]
 impl TypeStorage {
     fn new(program: &Program) -> Self {
         let mut structs = HashMap::new();
@@ -585,6 +595,8 @@ impl TypeStorage {
     }
 }
 
+/// Whether a value holds a type value.
+#[ext(TypeValues)]
 impl Program {
     /// Whether an ordinary value of `ty` is known to hold a Type (TYPE-18,
     /// Proposed). The declared fields are complete before the first query;
@@ -614,7 +626,7 @@ mod tests {
         let mut diagnostics = Diagnostics::new();
         ROOT_BUILDS.set(0);
         CONTAINMENT_CHECKS.set(0);
-        crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+        crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
         let reports = diagnostics
             .as_slice()
             .iter()

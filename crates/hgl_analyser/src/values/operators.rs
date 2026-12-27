@@ -13,6 +13,9 @@ use super::requests::{
     OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
 pub(super) use crate::program_tables::ReflectedCall;
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
 
 use super::SourceUse;
@@ -1701,11 +1704,11 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|given| (given.key.name(), &given.value))
             .collect();
-        let anonymous_entries: Vec<_> = dependent_positions
+        let anonymous_entries: Vec<_> = dependent_values
             .iter()
-            .map(|&index| &inputs[index])
-            .filter(|(_, node, ready)| ready.is_none() && node.ungrouped().lambda())
-            .map(|(_, node, _)| node)
+            .filter(|argument| self.forwarded_function(argument))
+            .filter_map(|argument| argument.node.as_ref())
+            .filter(|node| node.ungrouped().lambda())
             .collect();
         let excluded = dependent.map_or_else(Vec::new, |pack| pack_exclusions(pack, &map));
         let result_shapes = dependent

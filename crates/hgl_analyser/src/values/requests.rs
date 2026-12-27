@@ -25,6 +25,9 @@ use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::ReflectedCall;
 use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::DeclarationOperands;
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 

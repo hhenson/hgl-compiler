@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use petgraph::algo::tarjan_scc;
 use petgraph::graph::DiGraph;
 
-use super::model::{Crate, DefId, Kind};
+use super::model::{Crate, DefId, Kind, LOWER};
 use super::table::Door;
 use super::walk::Facts;
 
@@ -33,7 +33,7 @@ pub(crate) const STATES: &[(&str, &str, &str)] = &[
     ("flow_writers", "Flow", "values/read_flow"),
     ("modes_writers", "Modes", "values/modes"),
     ("results_writers", "Results", "values/read_results"),
-    ("program_writers", "Program", "program"),
+    ("program_writers", "Program", LOWER),
 ];
 
 /// What was measured.
@@ -86,7 +86,7 @@ pub(crate) fn measure(
         }
         let writers = def
             .and_then(|def| facts.writers.get(&def))
-            .map_or(0, |units| units.len());
+            .map_or(0, |writers| writers.len());
         counts.insert(count, writers as u64);
     }
     counts.insert("largest_cycle", largest_cycle(krate, &facts.uses) as u64);

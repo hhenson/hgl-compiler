@@ -56,6 +56,9 @@
 //! nothing and unequal to nothing. What is no compile-time constant at
 //! all, a local or a call, is [`Fault::NotConstant`].
 
+use crate::constant::parts::ConstantParts;
+use crate::substitution::Specialization;
+use easy_ext::ext;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -969,28 +972,12 @@ fn temporal(text: &str) -> Option<(Temporal, Scalar)> {
     Some((parts, scalar))
 }
 
-impl From<Value> for ConstantValue {
-    fn from(value: Value) -> ConstantValue {
-        match value {
-            Value::Type(ty) => ConstantValue::Type(ty),
-            Value::Int(value) => ConstantValue::Int(value),
-            Value::Float(value) => ConstantValue::Float(value),
-            Value::Bool(value) => ConstantValue::Bool(value),
-            Value::Str(value) => ConstantValue::Str(value),
-            Value::Null => ConstantValue::Null,
-            Value::Duration(value) => ConstantValue::Duration(value),
-            Value::Tenor(value) => ConstantValue::Tenor(value),
-            // LEX-12: it "is not known where the program is compiled".
-            Value::Temporal(value) if value.leaves_out_offset() => ConstantValue::Unevaluated,
-            Value::Temporal(value) => ConstantValue::Temporal(value),
-        }
-    }
-}
-
+/// A constant as the literal it is.
+#[ext(ConstantLiterals)]
 impl ConstantValue {
     /// The literal this constant is, where it is one: what the stages
     /// after the analyser write for a generic value parameter's value.
-    pub fn literal(&self) -> Option<Value> {
+    pub(crate) fn literal(&self) -> Option<Value> {
         Some(match self {
             ConstantValue::Type(ty) => Value::Type(ty.clone()),
             ConstantValue::Int(value) => Value::Int(*value),
@@ -3455,10 +3442,49 @@ pub(crate) fn fails_when_given(
 
 // ---- Giving parameters values ----
 
+/// The type of a constant, and whether it is known.
+#[ext(ConstantTypes)]
+impl ConstantValue {
+    /// The type inferred for a generic value argument written without an
+    /// expected type (GEN-13b), where the value determines one.
+    pub fn inferred_type(&self, program: &Program) -> Option<Type> {
+        given_type(program, self)
+    }
+
+    /// Gives the value after substituting known generic arguments (GEN-8),
+    /// including Boolean short-circuiting (EXPR-6). An expression or
+    /// aggregate that still needs a value at graph construction yields none.
+    pub fn known_after_substitution(
+        &self,
+        given: &dyn Fn(Location) -> Option<ConstantValue>,
+    ) -> Option<ConstantValue> {
+        fn known(value: &ConstantValue) -> bool {
+            match value {
+                ConstantValue::Int(_)
+                | ConstantValue::Float(_)
+                | ConstantValue::Bool(_)
+                | ConstantValue::Str(_)
+                | ConstantValue::Null
+                | ConstantValue::Duration(_)
+                | ConstantValue::Tenor(_)
+                | ConstantValue::Temporal(_)
+                | ConstantValue::Member(_) => true,
+                ConstantValue::List(items) | ConstantValue::Tuple(items) => items.iter().all(known),
+                _ => false,
+            }
+        }
+
+        let value = self.substituted(given);
+        known(&value).then_some(value)
+    }
+}
+
+/// A constant with arguments in the place of parameters.
+#[ext(ConstantSubstitution)]
 impl ConstantValue {
     /// The length of `lower..<upper`, as an i64 list size (EXPR-16,
     /// EXPR-17, TYPE-10), deferring arithmetic on generic bounds.
-    pub(crate) fn range_length(lower: Self, upper: Self) -> Self {
+    pub(crate) fn range_length(lower: Self, upper: Self) -> ConstantValue {
         if let (Self::Int(lower), Self::Int(upper)) = (&lower, &upper) {
             return if upper <= lower {
                 Self::Int(0)
@@ -3493,39 +3519,6 @@ impl ConstantValue {
         self.substituted_with_types(given, &Clone::clone)
     }
 
-    /// The type inferred for a generic value argument written without an
-    /// expected type (GEN-13b), where the value determines one.
-    pub fn inferred_type(&self, program: &Program) -> Option<Type> {
-        given_type(program, self)
-    }
-
-    /// Gives the value after substituting known generic arguments (GEN-8),
-    /// including Boolean short-circuiting (EXPR-6). An expression or
-    /// aggregate that still needs a value at graph construction yields none.
-    pub fn known_after_substitution(
-        &self,
-        given: &dyn Fn(Location) -> Option<ConstantValue>,
-    ) -> Option<ConstantValue> {
-        fn known(value: &ConstantValue) -> bool {
-            match value {
-                ConstantValue::Int(_)
-                | ConstantValue::Float(_)
-                | ConstantValue::Bool(_)
-                | ConstantValue::Str(_)
-                | ConstantValue::Null
-                | ConstantValue::Duration(_)
-                | ConstantValue::Tenor(_)
-                | ConstantValue::Temporal(_)
-                | ConstantValue::Member(_) => true,
-                ConstantValue::List(items) | ConstantValue::Tuple(items) => items.iter().all(known),
-                _ => false,
-            }
-        }
-
-        let value = self.substituted(given);
-        known(&value).then_some(value)
-    }
-
     /// Evaluate the constant after placing both ordinary generic values
     /// and Type-valued descriptors, including those inside aggregates.
     pub(crate) fn substituted_with_types(
@@ -3540,7 +3533,7 @@ impl ConstantValue {
     /// fails stays as it is written, with its operands in place: it is the
     /// right one of an `&&` or `||` whose left is not known yet, and fails
     /// only where that evaluates it (EXPR-6).
-    fn placed(
+    pub(crate) fn placed(
         &self,
         given: &dyn Fn(Location) -> Option<ConstantValue>,
         descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,

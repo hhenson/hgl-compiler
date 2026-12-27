@@ -3,6 +3,9 @@
 use super::modes::Modes;
 use crate::body::TokenSite;
 use crate::values::SourceUse;
+use crate::values::call_terms::CallKeys;
+use crate::values::operands::SourceOperands;
+use crate::values::tables::BranchTables;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Location};
@@ -1366,8 +1369,8 @@ pub(super) fn bind<'a>(
 mod tests {
     use super::*;
     use crate::Scalar;
-    use crate::body::tests::analyse_callback;
     use crate::hir::{Stmt, ValueCategory};
+    use crate::tests::analyse_callback;
 
     fn callback(program: &Program) -> (&FunctionType, &Expr) {
         let module = program.module("m").unwrap();

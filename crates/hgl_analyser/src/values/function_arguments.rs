@@ -12,6 +12,10 @@ use super::fit::{
 use super::modes::Modes;
 use crate::body::TokenSite;
 use crate::values::SourceUse;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::call_terms::{
