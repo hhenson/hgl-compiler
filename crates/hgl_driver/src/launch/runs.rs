@@ -3,7 +3,7 @@
 //! command ends them all (TST-17).
 
 use std::io::{self, Read as _};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -133,6 +133,13 @@ trait Threads {
         std::thread::Builder::new().spawn(work).map(drop)
     }
 
+    /// What a thread waits for an executable's end with. It blocks until
+    /// then and needs no signal: `hgl` may have been started with SIGCHLD
+    /// blocked.
+    fn waiter(&self) -> impl FnOnce(&SharedChild) -> io::Result<ExitStatus> + Send + 'static {
+        SharedChild::wait
+    }
+
     /// Waits for what a thread sends, up to `limit`.
     fn receive<T>(&self, sent: &Receiver<T>, limit: Duration) -> Result<T, RecvTimeoutError> {
         sent.recv_timeout(limit)
@@ -214,11 +221,11 @@ fn wait(
     };
     let (print, printed) = channel();
     threads.spawn(move || drop(print.send(read())))?;
-    // A thread of its own waits for the end, so that the limit needs no
-    // signal: `hgl` may have been started with SIGCHLD blocked.
+    // A thread of its own waits for the end, and this one for the limit.
     let (end, ended) = channel();
     let waited = Arc::clone(child);
-    threads.spawn(move || drop(end.send(waited.wait())))?;
+    let wait = threads.waiter();
+    threads.spawn(move || drop(end.send(wait(&waited))))?;
     let (status, timed_out) = match threads.receive(&ended, limit) {
         Ok(status) => (status?, false),
         Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("its wait was lost")),
@@ -430,27 +437,33 @@ mod tests {
         }
     }
 
-    /// Threads whose limit never passes, whatever the clock says. It tells
-    /// of the second one, which waits for the end, as that is about to.
+    /// Threads whose limit never passes, whatever the clock says.
     struct Unlimited {
-        spawned: Cell<usize>,
-        armed: Sender<()>,
+        /// Told as the wait for the executable's end is entered. It is gone
+        /// once the launch waits for its limit without having asked for one.
+        entered: Cell<Option<Sender<()>>>,
     }
 
     impl Threads for Unlimited {
         fn spawn(&self, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
-            self.spawned.set(self.spawned.get() + 1);
-            let armed = (self.spawned.get() == 2).then(|| self.armed.clone());
             System.spawn(move || {
                 assert!(child_signal_blocked());
-                if let Some(armed) = armed {
-                    armed.send(()).unwrap();
-                }
                 work();
             })
         }
 
+        fn waiter(&self) -> impl FnOnce(&SharedChild) -> io::Result<ExitStatus> + Send + 'static {
+            let entered = self.entered.take().expect("one wait for each launch");
+            let wait = System.waiter();
+            move |child: &SharedChild| {
+                assert!(child.try_wait()?.is_none(), "it ended before the wait");
+                entered.send(()).unwrap();
+                wait(child)
+            }
+        }
+
         fn receive<T>(&self, sent: &Receiver<T>, _: Duration) -> Result<T, RecvTimeoutError> {
+            drop(self.entered.take());
             sent.recv().map_err(|_| RecvTimeoutError::Disconnected)
         }
     }
@@ -496,32 +509,26 @@ mod tests {
         finished: Receiver<io::Result<(Output, bool)>>,
     }
 
-    /// Launches one, and returns once the thread that waits for it does.
+    /// Launches one, and returns once its blocking wait was entered. It fails
+    /// where the launch waits in another way.
     fn held(directory: &Path, runs: &TestRuns) -> Held {
         let pipe = pipe(directory);
         // Open for both, so that a byte written stays until it is read.
         let release = File::options().read(true).write(true).open(&pipe).unwrap();
         let mut command = Command::new("head");
         command.args(["-c", "1"]).arg(pipe);
-        let (armed, waiting) = channel();
+        let (enter, entered) = channel();
         let (finish, finished) = channel();
         let launched = runs.clone();
         // Not a scope's: after a stop it does not return.
         std::thread::spawn(move || {
             let threads = Unlimited {
-                spawned: Cell::new(0),
-                armed,
+                entered: Cell::new(Some(enter)),
             };
             let limit = Some(Duration::MAX);
             let _ = finish.send(finish_on(&threads, &mut command, limit, &launched));
         });
-        waiting.recv().expect("a thread waits for the executable");
-        // It said so just before its wait. A look at the executable that
-        // comes first would find an end that is already there, and hide a
-        // wait that misses a later one. So another launch, with no limit,
-        // runs from start to end before this one is let end.
-        let between = finish_on(&System, &mut Command::new("true"), None, runs);
-        assert!(between.unwrap().0.status.success());
+        entered.recv().expect("the launch enters its blocking wait");
         let id = runs.lock().running[0].id();
         Held {
             id,
