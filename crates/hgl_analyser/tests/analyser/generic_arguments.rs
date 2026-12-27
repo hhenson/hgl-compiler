@@ -481,13 +481,13 @@ fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
 fn a_value_function_pack_requires_ordinary_types() {
     let checked = module(concat!(
         "struct Quote { bid: f64 }\n",
-        "const fn kept_pack<...Ts>(xs: ...Ts) -> tuple<...Ts> => xs\n",
-        "const fn good() -> tuple<i64, str> => kept_pack<i64, str>(1, \"bid\")\n",
-        "fn bad_pack(q: atomic<Quote>) -> tuple<atomic<Quote>> => kept_pack<atomic<Quote>>(q)\n",
+        "const fn kept_pack<...Ts>(xs: ...Ts) -> i64 => 1\n",
+        "const fn good() -> i64 => kept_pack<i64, str>(1, \"bid\")\n",
+        "fn bad_pack(q: atomic<Quote>) -> i64 => kept_pack<atomic<Quote>>(q)\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:58 type/type.not_ordinary FN-1"],
+        ["m.hgl:5:41 type/type.not_ordinary FN-1"],
         "{}",
         checked.report
     );

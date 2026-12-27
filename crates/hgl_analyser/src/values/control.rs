@@ -656,7 +656,7 @@ impl<'a> Typer<'a> {
             Outcome::Value(ty) if !open(ty) => Some(ty.clone()),
             _ => None,
         };
-        let by_place = |branch: &SourceUse| branch_takes_its_type(branch);
+        let by_place = branch_needs_context;
         let (mut then, mut other) = match &otherwise {
             None => (self.branch(&then, expected, value_use, in_then, fit), None),
             Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
@@ -2325,20 +2325,31 @@ impl SourceUse {
     }
 }
 
-/// True when a branch's value takes its type from its place: `null` or
-/// `.member` or empty brackets, as the value of a block, of a branch
-/// of the `if` of an `else if`, or in parentheses (CTRL-10, EXPR-9).
+/// True when a branch's value is `null`, `.member` or another operand
+/// that needs its place (TYPE-7, TYPE-14, ERR-2).
 pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
+    branch_has_tail(branch, takes_its_type)
+}
+
+/// CTRL-10, EXPR-9: empty brackets can also take their type from a sibling.
+pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
+    branch_has_tail(branch, |tail| {
+        takes_its_type(tail) || (tail.sequence() && tail.empty_collection())
+    })
+}
+
+/// Looks through grouping, blocks and conditional branches to their values.
+fn branch_has_tail(branch: &SourceUse, test: impl Fn(&SourceUse) -> bool + Copy) -> bool {
     let branch = &ungrouped(branch.clone());
     match branch.term() {
         Term::Region { .. } if branch.block() => branch
             .tail()
-            .is_some_and(|value| branch_takes_its_type(&value)),
+            .is_some_and(|value| branch_has_tail(&value, test)),
         Term::Select { .. } if branch.conditional() => [true, false]
             .into_iter()
             .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_takes_its_type(&inner)),
-        _ => takes_its_type(branch) || (branch.sequence() && branch.empty_collection()),
+            .any(|inner| branch_has_tail(&inner, test)),
+        _ => test(branch),
     }
 }
 

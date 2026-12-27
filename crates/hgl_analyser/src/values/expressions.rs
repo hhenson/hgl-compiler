@@ -35,7 +35,9 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Location};
 
-use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
+use super::control::{
+    Outcome, ValueUse, branch_is_null, branch_needs_context, branch_takes_its_type,
+};
 use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
     is_integer_literal, not_null, nullable, open, whole,
@@ -1906,10 +1908,14 @@ impl<'a> Typer<'a> {
         // are read first only to learn their type, that reading taken
         // back, and every entry is then read where it is written.
         let ordered = items.iter().any(holds_block) && self.may_reread();
+        // EXPR-9: defer empty brackets when another entry can supply a
+        // type. Otherwise read them now so the missing type is reported
+        // at the empty brackets, including in `[[]]`.
+        let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()
             .map(|item| {
-                if branch_takes_its_type(item) {
+                if branch_takes_its_type(item) || has_typed_sibling && branch_needs_context(item) {
                     return None;
                 }
                 if !ordered {
