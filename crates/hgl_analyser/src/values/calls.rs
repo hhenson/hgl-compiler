@@ -14,8 +14,13 @@ use super::shared_packs::{
     supplies_pack, waiting_for_part, without_packs,
 };
 use crate::body::TokenSite;
+use crate::declared::MemberTypes;
 use crate::declared::is_optional;
+use crate::layout_queries::LayoutChecks;
+use crate::substitution::Specialization;
 use crate::values::SourceUse;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location};
@@ -3360,9 +3365,13 @@ impl<'a> Typer<'a> {
         dependent: &[usize],
     ) -> Option<DependentValues> {
         let call = self.retained_operand(Read::Defaults, at)?.retain();
-        let callee = call.callee().or_else(|| {
-            crate::body::walk::written_callee(call.body(), call.used).map(|used| call.to(used))
-        })?;
+        // EXPR-1: recover the declaration from the same name as the first read.
+        let callee = call
+            .callee()
+            .or_else(|| {
+                crate::body::walk::written_callee(call.body(), call.used).map(|used| call.to(used))
+            })?
+            .ungrouped();
         if !matches!(self.binding(&callee), Some(Binding::Declarations {
             module: bound_module,
             declarations,
@@ -4114,7 +4123,7 @@ pub(crate) mod tests {
         pub(crate) static ANONYMOUS_READS: Cell<usize> = const { Cell::new(0) };
     }
 
-    use crate::body::tests::{check_with_phase_count, check_with_read_counts};
+    use crate::tests::{check_with_phase_count, check_with_read_counts};
 
     /// FN-4: phase probes can cross a computed spread without probing
     /// the same three calls again during the selected call's reading.

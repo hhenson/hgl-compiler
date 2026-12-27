@@ -290,6 +290,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "easy-ext"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8072bec12b909b65aec01fa6518f387cfbf3427d4475409ad622898cd347522c"
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -375,15 +381,16 @@ version = "2026.12.16"
 name = "hgl_analyser"
 version = "2026.12.16"
 dependencies = [
+ "easy-ext",
  "hgl_diagnostics",
  "hgl_driver",
  "hgl_lexer",
  "hgl_parser",
+ "hgl_program",
  "hgl_source",
  "hgl_value_rules",
  "petgraph",
  "proc-macro2",
- "rowan",
  "stacker",
  "syn",
  "toml",
@@ -484,6 +491,9 @@ name = "hgl_engine"
 version = "2026.12.16"
 dependencies = [
  "hgl_value_rules",
+ "libc",
+ "rustix",
+ "tempfile",
 ]
 
 [[package]]
@@ -612,6 +622,19 @@ dependencies = [
  "hgl_source",
  "pulldown-cmark",
  "rowan",
+]
+
+[[package]]
+name = "hgl_program"
+version = "2026.12.16"
+dependencies = [
+ "hgl_diagnostics",
+ "hgl_lexer",
+ "hgl_parser",
+ "hgl_source",
+ "petgraph",
+ "rowan",
+ "stacker",
 ]
 
 [[package]]

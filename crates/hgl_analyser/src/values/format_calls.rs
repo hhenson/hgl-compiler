@@ -1,5 +1,7 @@
 //! FMT-1 to FMT-5, FMT-7 and FMT-9 at a selected native value call.
 
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, operands::ungrouped};
 use std::cell::RefCell;
 
@@ -597,7 +599,7 @@ fn admits_specifier(ty: &Type, specifier: &str) -> bool {
 /// cached reading must still publish that call for the late helper pass.
 #[test]
 fn pending_pattern_follows_a_rolled_back_and_reused_read() {
-    let mut program = crate::body::tests::analyse_callback(
+    let mut program = crate::tests::analyse_callback(
         r#"module core
 operator format<...As, ...Ks>(const fmt_str: str, args: ...As, kwargs: ...{Ks}) -> str
 native impl const fn format<...As, ...Ks>(const fmt_str: str, args: ...As, kwargs: ...{Ks}) -> str

@@ -41,6 +41,7 @@ Rules for every stage:
 | `hgl_diagnostics` | Diagnostic model, sink, terminal rendering | implemented |
 | `hgl_lexer` | Source text to tokens and literal text to values. Uses `hgl_value_rules::tenors::Tenor` for the counts decoded under LEX-28 and TYPE-17 | implemented; see [Lexer](architecture/lexer.md) |
 | `hgl_parser` | Tokens to a lossless syntax tree | implemented; see [Parser](architecture/parser.md) |
+| `hgl_program` | The first layers of the analyser: the body tree, the typed tree, the program and its tables, modules, imports and name resolution. `hgl_analyser` runs its passes; no later stage names it | implemented; see [Analyser layers](architecture/analyser-layers.md) |
 | `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests; the monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`): see [Analyser](architecture/analyser.md) |
 | `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12); `date`, `time`, `datetime`, `civil_datetime` and `duration`, and their arithmetic (OPS-1, OPS-4, OPS-10, OPS-13), but no zone; the text of these, of `i64`, `f64`, `bool` and `str`, with a specifier and with none (FMT-4, FMT-5, OPS-6); `write` (OUT-1, OUT-2). It also defines `tenor`, its arithmetic, order, text and calendar primitives (TYPE-17, TEN-1 to TEN-5, TEN-8, TEN-9). It has no dependency. The analyser's constant evaluator calls the arithmetic. The Rust engine uses the temporal values and scalar text (#2929). `scalar_cases.inc`, `temporal_cases.inc`, `tenor_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests` check it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
@@ -195,9 +196,11 @@ the job the way the design needs is dropped.
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block a signal and check that a child was reaped |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
 | `rustix` | `hgl_net_tcp` | safe nonblocking connect, socket limits, readiness and process CPU time |
-| `petgraph` | `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; the cycles among the adaptors of a run (SVC-39) |
-| `stacker` | `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
-| `rowan` | `hgl_parser`, `hgl_analyser` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
+| `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
+| `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
+| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; the cycles among the adaptors of a run (SVC-39) |
+| `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
+| `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `shlex` | `hgl_cli`'s tests | a checked document's `$ hgl ...` line split into arguments as a POSIX shell splits it |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
@@ -209,7 +212,7 @@ the job the way the design needs is dropped.
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
 | `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests | lexes Rust source to count `WrittenForm::` at the body-tree boundary (#1552) and `ExprKind::` and `Callee::` at the graph lowering boundary (#1656, #3097) |
-| `syn` | `hgl_analyser`'s tests | parses the analyser's own Rust files for the same check's items that would hide a `WrittenForm` tag: imports, renames, aliases, constants and `impl`s (#1552) |
+| `syn` | `hgl_analyser`'s tests | parses the Rust files of the analyser and `hgl_program` for the same check's items that would hide a `WrittenForm` tag: imports, renames, aliases, constants and `impl`s (#1552) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`

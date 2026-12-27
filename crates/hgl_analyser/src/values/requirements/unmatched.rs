@@ -2,6 +2,9 @@
 //! body records what each requirement states of it, and
 //! [`warn_unmatched`] warns of the rest once every body is read.
 
+use crate::values::call_terms::CallKeys;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use std::collections::BTreeSet;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};

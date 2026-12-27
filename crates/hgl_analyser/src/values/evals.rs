@@ -10,6 +10,11 @@ use crate::body::{
     terms::{Head, Literal, Operand, Primitive},
     walk,
 };
+use crate::values::control::StatementSource;
+use crate::values::node::NodeSource;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
 use hgl_source::FileId;
@@ -1129,9 +1134,11 @@ impl<'a> Typer<'a> {
 fn run_target(form: &SourceUse) -> Option<SourceUse> {
     form.operand(Operand::Target)
 }
+/// The parts of an `eval`.
+#[ext(EvalSource)]
 impl SourceUse {
     /// RUN-3: real-time execution as opposed to simulated evaluation.
-    fn real_time(&self) -> bool {
+    pub(super) fn real_time(&self) -> bool {
         matches!(
             self.term(),
             Term::Apply {
@@ -1140,6 +1147,7 @@ impl SourceUse {
             }
         )
     }
+
     /// TST-7: an absent publication.
     pub(super) fn hole(&self) -> bool {
         self.direct() && matches!(self.term(), Term::Atom(Literal::Absent))

@@ -294,7 +294,8 @@ fn the_envelopes_are_ordinary_atomic_values() {
         "}\n",
         "const fn proved(value: result<i64, error>?) -> bool {\n",
         "    if value == null { return false }\n",
-        "    return is_ok(value)\n",
+        // EXPR-1, ERR-13: a grouped result form uses contextual name resolution.
+        "    return ((is_ok))(value)\n",
         "}\n",
         "const fn nulled() -> result<i64, error> => null\n",
         "const fn untested(value: result<i64, error>?) -> bool => is_ok(value)\n",

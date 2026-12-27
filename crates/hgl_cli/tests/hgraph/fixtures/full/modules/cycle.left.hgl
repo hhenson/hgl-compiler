@@ -1,0 +1,4 @@
+module cycle.left
+# TYPE-7, GEN-2: instantiation makes both headers refer to the other module’s enum
+export enum Side { up, down }
+export const fn same<T>(value: T) -> T => value

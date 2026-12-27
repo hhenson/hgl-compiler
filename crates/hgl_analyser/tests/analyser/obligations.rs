@@ -4,6 +4,7 @@
 //! its rule and the issue its program comes from.
 
 use crate::common;
+use hgl_analyser::Obligations;
 
 use common::{Checked, module};
 use hgl_analyser::obligations::{Entry, Need};

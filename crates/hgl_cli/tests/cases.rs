@@ -1063,7 +1063,7 @@ fn dependent_call_packs_reject_invalid_arguments() {
     let declarations = write(
         &root,
         "demo.packdepends.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends.hgl"),
+        include_str!("hgraph/fixtures/full/packs/demo.packdepends.hgl"),
     );
     let cases = write(
         &root,
@@ -1178,7 +1178,7 @@ fn any_and_operator_law_rejections_are_checked() {
     write(
         &root,
         "demo.any_laws.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.any_laws.hgl"),
+        include_str!("hgraph/fixtures/operators/demo.any_laws.hgl"),
     );
     check_rejections(&root);
 }
