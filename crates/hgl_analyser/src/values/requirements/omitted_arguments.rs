@@ -103,8 +103,8 @@ impl Typer<'_> {
     /// default that it comes before, nor taken from one that is replaced.
     ///
     /// An argument still to settle may decide a parameter at one of `late`
-    /// (GEN-12): leave its type binding and its default open while reading
-    /// the pending argument.
+    /// (GEN-12): leave its type binding and any default value open while
+    /// reading the pending argument.
     pub(in crate::values) fn settle_omitted(
         &self,
         declaration: &Declaration,
@@ -144,17 +144,18 @@ impl Typer<'_> {
             found,
             |index, found| {
                 let at = generics[index].at;
-                // GEN-2d.2: leave a pending input's value slot open
-                // while typing that input.
-                if held.contains(&at) || late.contains(&at) {
+                if held.contains(&at) {
                     return None;
                 }
-                let argument = defaults
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .and_then(|default| {
-                        defaulted_argument(self.env.program, default.clone(), index, &own, found)
-                    });
+                let default = defaults.get(index)?.as_ref()?;
+                // GEN-2d.2: an available default could constrain a pending
+                // input. An unknown placeholder still supplies its type
+                // context and records a law default for GEN-18b checking.
+                if late.contains(&at) && !matches!(default.value, ConstantValue::Unknown) {
+                    return None;
+                }
+                let argument =
+                    defaulted_argument(self.env.program, default.clone(), index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -511,7 +512,7 @@ impl Typer<'_> {
         self.instance_value_with_keys(constant.view(), expected, bindings, keys)
             .ok()
             .filter(|value| {
-                !matches!(value, crate::types::ConstantValue::Unknown)
+                !crate::constant::contains_unknown(value)
                     && crate::constant::worked_out(value)
                     && !value.names_one_of(own)
             })
