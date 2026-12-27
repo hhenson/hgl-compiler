@@ -57,7 +57,7 @@ fn candidate(text: &str) -> bool {
 
 /// Only `- **ID.** text` defines a rule. Read visible text so a link
 /// or code span in bold cannot hide a malformed head.
-fn read_chapter(chapter: &Path, text: &str, rules: &mut BTreeMap<String, PathBuf>) {
+pub(crate) fn read_chapter(chapter: &Path, text: &str, rules: &mut BTreeMap<String, PathBuf>) {
     let mut bold = Vec::<String>::new();
     for (event, range, line) in markdown(text) {
         match event {
@@ -67,7 +67,8 @@ fn read_chapter(chapter: &Path, text: &str, rules: &mut BTreeMap<String, PathBuf
                     && candidate(head)
                 {
                     assert!(
-                        head.contains(".** "),
+                        head.split_once(".** ")
+                            .is_some_and(|(id, _)| rule_parts(id).is_some()),
                         "{}:{line}: malformed rule head",
                         chapter.display()
                     );

@@ -1297,12 +1297,61 @@ fn errors(stderr: &str) -> usize {
         .count()
 }
 
+fn without_annotations(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("# expect-error("))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// CTRL-12, CTRL-16, TYPE-18, FN-10, FN-17: insert the same annotated loop steps into a
+/// fixed and a reflected callback. Only the receiver and its type vary.
+fn comparisons() -> String {
+    let mut source = include_str!("part_equality/comparisons.hgl").to_owned();
+    let single = include_str!("part_equality/single.hgl");
+    let mark = [single, include_str!("part_equality/requirements.hgl")].concat();
+    let clean = without_annotations(single);
+    for (name, ty, steps) in [
+        (
+            "both",
+            "Pair<Grade, Mark>",
+            include_str!("part_equality/both.hgl"),
+        ),
+        ("mark", "Pair<Clear, Mark>", &mark),
+        ("grade", "Pair<Grade, Clear>", single),
+        // OPS-2: a repeated part is reported once per site (#1789).
+        ("repeated", "Pair<Grade, Grade>", single),
+        ("clean", "Pair<Clear, Clear>", &clean),
+        ("pack", "Packed", include_str!("part_equality/pack.hgl")),
+    ] {
+        let fixed = format!("fixed_{name}");
+        source.push_str(&format!(
+            "\nconst fn {fixed}(f: const fn({ty}) -> bool, x: {ty}) -> bool => f(x)\n"
+        ));
+        for (kind, receiver) in [("fixed", fixed.as_str()), ("reflected", "reflected")] {
+            source.push_str(&format!(
+                "export const fn {name}_{kind}(x: {ty}) -> bool => {receiver}(fn(p: {ty}) -> bool {{
+    var hit = false
+    for k, item in p {{
+{steps}
+    }}
+    return hit
+}}, x)\n"
+            ));
+        }
+    }
+    source
+}
+
 /// OPS-2, CTRL-12, GEN-3, GEN-17: each field's reading is checked at
 /// its own site (#1786, #1789). TST-13 checks category, code, line and
 /// multiplicity for both commands. Only the part names and their order
 /// and the GEN-6 warnings need checks beyond the annotations.
 #[test]
 fn a_field_loop_reports_each_distinct_part_at_one_site() {
+    let annotated = comparisons();
+    let raw = without_annotations(&annotated);
     for (order, fields, both) in [
         (
             "forward",
@@ -1317,11 +1366,7 @@ fn a_field_loop_reports_each_distinct_part_at_one_site() {
     ] {
         let root = scratch(&format!("part-equality-{order}"));
         write(&root, "src/fields.hgl", fields);
-        write(
-            &root,
-            "src/comparisons.hgl",
-            include_str!("part_equality/comparisons.hgl"),
-        );
+        write(&root, "src/comparisons.hgl", &annotated);
         let source = argument(&root.join("src"));
         let checked = hgl_in(&["check", "--json", &source], &[], &[]);
         assert!(
@@ -1370,6 +1415,30 @@ fn a_field_loop_reports_each_distinct_part_at_one_site() {
             "{order}: {}",
             text(&emitted.stderr)
         );
+
+        // TST-13 consumes expected diagnostics. Compare the raw reports
+        // too so emit cannot reorder parts or lose a GEN-6 warning.
+        let parts: Vec<_> = entries
+            .iter()
+            .filter(|d| d["code"] == "operator.no_candidate")
+            .map(|d| part_name(d["message"].as_str().unwrap()).unwrap())
+            .collect();
+        for run in reported_parts(
+            &root,
+            "raw",
+            &[("fields.hgl", fields), ("comparisons.hgl", &raw)],
+        ) {
+            let command = run.command;
+            assert_eq!(run.code, Some(1), "{order} {command}: {}", run.stderr);
+            assert_eq!(run.parts, parts, "{order} {command}");
+            assert_eq!(
+                run.stderr
+                    .matches("warning[operator.candidates_tie]")
+                    .count(),
+                4,
+                "{order} {command}"
+            );
+        }
     }
 }
 

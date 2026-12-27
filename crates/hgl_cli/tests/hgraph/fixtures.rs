@@ -1,16 +1,9 @@
 //! Run whole directories of HGL tests on the native SDK. Each directory
 //! is one program, including its library modules and rejection cases.
 
-use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
 
-use hgl_driver::case_outcome::Status;
-use hgl_driver::case_results::CaseResult;
-use hgl_driver::source::parse_program_as_written;
-use hgl_driver::tree::SourcePath;
-
-use super::common::cases::sources_below;
+use super::common::cases::{Suite, check_results};
 use super::{argument, hgl_in, sdk_named, text};
 
 /// TST-12 to TST-15, TST-17: account for every parsed case, even one
@@ -19,13 +12,6 @@ pub(super) fn run(root: &Path, integration: bool) {
     if !sdk_named() {
         return;
     }
-    // UNIT-1: enumerate files independently so a missed directory entry
-    // in the CLI cannot also disappear from the expected cases.
-    let files: Vec<_> = sources_below(root)
-        .into_iter()
-        .map(SourcePath::given)
-        .collect();
-    let parsed = parse_program_as_written(&files, Default::default(), true).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let report = scratch.path().join("results.json");
     let directory = argument(root);
@@ -48,25 +34,7 @@ pub(super) fn run(root: &Path, integration: bool) {
         text(&output.stdout),
         text(&output.stderr)
     );
-    let cases: Vec<CaseResult> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
-    let mut expected: HashSet<_> = hgl_runner::inventory(
-        &parsed.sources,
-        &parsed.files,
-        &parsed.diagnostics,
-        integration,
-    )
-    .into_iter()
-    .collect();
-    assert!(!expected.is_empty(), "no cases in {}", root.display());
-    for case in cases {
-        let site = case.site;
-        assert_eq!(case.outcome, Status::Passed, "{site:?}: {:?}", case.reason);
-        assert!(
-            expected.remove(&(case.kind, site.place.clone())),
-            "unexpected or duplicate case: {site:?}"
-        );
-    }
-    assert!(expected.is_empty(), "missing cases: {expected:?}");
+    check_results(root, &report, Suite::Native { integration });
 }
 
 // Each folder has its own libtest name so the SDK pool can schedule

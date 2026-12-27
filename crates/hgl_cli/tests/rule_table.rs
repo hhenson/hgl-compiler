@@ -259,3 +259,13 @@ fn the_rows_of_a_rule_are_together_and_a_family_is_in_order() {
         previous = Some(row);
     }
 }
+
+#[test]
+#[should_panic(expected = "malformed rule head")]
+fn a_code_span_cannot_close_a_rule_head() {
+    common::rules::read_chapter(
+        Path::new("new.md"),
+        "- **NEW-1. See `x.** y` here.",
+        &mut Default::default(),
+    );
+}

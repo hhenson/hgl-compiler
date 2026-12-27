@@ -11,9 +11,10 @@ mod common;
 use common::checked::{
     Checked, Document, architecture_stage_links, cheat_sheet, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, shown_code, sources_accepted, table_code,
+    examples_index, index, links, run_commands, shown_code, sources_accepted, table_code,
+    unregistered,
 };
-use common::workspace;
+use common::{scratch, workspace, write};
 
 /// Fails with every problem found, one to a line.
 fn assert_none(problems: Vec<String>) {
@@ -95,4 +96,113 @@ fn hgl_test_accepts_the_sources_of_every_document() {
             .flat_map(sources_accepted)
             .collect(),
     );
+}
+
+/// Each independent check in docs/examples.md must reject stale documentation.
+fn rejects(problems: &[String], reason: &str) {
+    assert!(
+        problems.iter().any(|p| p.contains(reason)),
+        "expected {reason} in {problems:?}"
+    );
+}
+
+#[test]
+fn stale_example_and_table_entries_fail() {
+    let root = scratch("stale");
+    let demo = root.join("demo");
+    write(&demo, "demo.hgl", "module demo\n");
+    write(&demo, "not_yet.hgl", "module future\nday.year\n");
+    write(
+        &demo,
+        "README.md",
+        "# Demo
+
+## Problem
+TST-3 and TST-99999.
+
+```hgl
+module old
+```
+
+| Write | Get |
+| --- | --- |
+| `module old` | |
+| `day.year` | |
+| `module demo` | Not yet |
+
+## Features
+## Run it
+```console
+$ hgl test .
+? 2
+```
+",
+    );
+    let checked = Checked::example(&demo);
+    let document = Document::read(&checked);
+    rejects(
+        &shown_code(&document),
+        "is not consecutive lines of a source",
+    );
+    let citations = links(&document);
+    rejects(&citations, "TST-3 is cited with no link");
+    rejects(&citations, "TST-99999 is not a rule");
+    let sections = example_sections(&document);
+    rejects(&sections, "an example's sections are");
+    rejects(&sections, "`Run it` shows no command");
+    let rows = table_code(&checked);
+    rejects(&rows, "`module old` is in no source");
+    rejects(&rows, "does not say \"not yet\"");
+    rejects(&rows, "none of its code is in a source named");
+    write(&root, "README.md", "# Examples\n");
+    rejects(
+        &index(&root.join("README.md"), &[demo]),
+        "demo is linked 0 times",
+    );
+}
+
+#[test]
+fn a_document_needs_an_ignored_sdk_test() {
+    let docs = [Checked::example("examples/pricing")];
+    let registered = [("pricing_runs", "examples/pricing/README.md")];
+    rejects(
+        &unregistered(&docs, &[], "documents::pricing_runs: test"),
+        "no SDK test",
+    );
+    rejects(
+        &unregistered(&docs, &registered, "documents::not_pricing_runs: test"),
+        "is not ignored",
+    );
+}
+
+/// TST-15: no target yields status 2. The first command shows the wrong
+/// status alone, the second the wrong output alone.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn wrong_status_and_wrong_output_fail_independently() {
+    let root = scratch("wrong-console");
+    write(
+        &root,
+        "demo.hgl",
+        "module demo\ntest holds { assert true }\n",
+    );
+    write(
+        &root,
+        "README.md",
+        "```console
+$ hgl test .
+not run  executable  demo::holds
+rejection cases: 0 passed, 0 failed
+executable cases: 1 not run: no target was given to run a test on
+$ hgl test .
+? 2
+wrong output
+```
+",
+    );
+    let document = Document::read(&Checked::example(&root));
+    let problems = run_commands(&document, &scratch("wrong-console-run"));
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    rejects(&problems, "exited with status 2, and the document shows 0");
+    rejects(&problems, "printed other output than the document shows");
 }

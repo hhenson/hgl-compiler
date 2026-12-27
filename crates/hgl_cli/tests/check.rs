@@ -169,11 +169,8 @@ fn a_rejected_program_reports_each_error_and_exits_one() {
 #[test]
 fn a_warning_is_reported_and_does_not_reject() {
     let root = scratch("warned");
-    let file = write(
-        &root,
-        "a.hgl",
-        "module m\nfn dormant(a: f64) -> f64 {\n    when modified([]) { return a }\n}\n",
-    );
+    let function = "fn dormant(a: f64) -> f64 {\n    when modified([]) { return a }\n}\n";
+    let file = write(&root, "a.hgl", &format!("module m\n{function}"));
     let output = hgl(&["check", &argument(&root)]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -192,6 +189,27 @@ fn a_warning_is_reported_and_does_not_reject() {
     assert!(stderr.contains(&format!("{file}:3:10")), "{stderr}");
     assert!(stderr.contains("rule TIME-3"), "{stderr}");
     assert!(!stderr.contains("error["), "{stderr}");
+    // --modules must keep both locations and the plural warning total.
+    let second = function.replace("dormant", "idle");
+    write(&root, "a.hgl", &format!("module m\n{function}{second}"));
+    let output = hgl(&["check", "--modules", &argument(&root)]);
+    assert!(output.status.success());
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "checked 1 file in 1 module: no errors, 2 warnings"),
+        "{stdout}"
+    );
+    let stderr = text(&output.stderr);
+    assert_eq!(
+        stderr.matches("warning[node.no_activation]").count(),
+        2,
+        "{stderr}"
+    );
+    for line in [3, 6] {
+        assert!(stderr.contains(&format!("{file}:{line}:10")), "{stderr}");
+    }
 }
 
 /// UNIT-10: "A name that none of these binds rejects (`name.unknown`)":

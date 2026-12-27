@@ -10,21 +10,8 @@ use common::{argument, hgl, scratch, text, write};
 /// TST-12 to TST-15: match each fixture result to the runner's source
 /// inventory. These fixtures are outside the core gate's suites.
 fn check_rejections(root: &std::path::Path) {
-    use hgl_driver::case_outcome::Status;
-    use hgl_driver::case_results::CaseResult;
-    use hgl_driver::source::parse_program_as_written;
-    use hgl_driver::tree::SourcePath;
-    use hgl_runner::CaseKind;
+    use common::cases::{Suite, check_results};
 
-    let parsed =
-        parse_program_as_written(&[SourcePath::given(root.into())], Default::default(), true)
-            .unwrap();
-    let mut expected: std::collections::HashSet<_> =
-        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics)
-            .into_iter()
-            .filter(|(kind, _)| *kind == CaseKind::Rejection)
-            .collect();
-    assert!(!expected.is_empty(), "no rejections in {}", root.display());
     let json = root.join("results.json");
     let output = hgl(&[
         "test",
@@ -39,16 +26,7 @@ fn check_rejections(root: &std::path::Path) {
         text(&output.stdout),
         text(&output.stderr)
     );
-    let rows: Vec<CaseResult> = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
-    for row in rows {
-        assert_eq!(row.outcome, Status::Passed);
-        assert!(
-            expected.remove(&(row.kind, row.site.place)),
-            "unexpected or duplicate case {}",
-            row.site.name
-        );
-    }
-    assert!(expected.is_empty(), "missing rejections: {expected:?}");
+    check_results(root, &json, Suite::Rejections);
 }
 
 /// A program of rejection cases that pass, with one test to run.

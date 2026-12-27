@@ -100,12 +100,17 @@ fn verify(
     gaps: &Gaps<'_>,
     found: &mut BTreeMap<String, String>,
 ) -> Result<Vec<String>> {
-    let parsed = parse_program_as_written(
-        &[SourcePath::given(directory.into())],
-        Default::default(),
-        true,
-    )
-    .map_err(|_| "cannot parse core suite")?;
+    // UNIT-1, #2685: a file missed by the runner's directory walk must
+    // still contribute its cases to the gate.
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
+        let entry = entry?;
+        if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "hgl") {
+            files.push(SourcePath::given(entry.into_path()));
+        }
+    }
+    let parsed = parse_program_as_written(&files, Default::default(), true)
+        .map_err(|_| "cannot parse core suite")?;
     let mut inventory: HashSet<_> =
         hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
             .into_iter()
