@@ -145,7 +145,7 @@ impl Parser<'_> {
             // LEX-5, LEX-14: a binary operator at the start of a line
             // continues the line before, `-` among them. Only a blank
             // line stops it.
-            if self.nl() {
+            if self.nl() || self.field_after_default() {
                 break;
             }
             if bare_fn {
@@ -361,19 +361,8 @@ impl Parser<'_> {
         // A body can also start with a name and a colon, as in a
         // struct following a constraint. Only the call has `(` after
         // the closing brace. Entries may themselves contain braces.
-        let mut depth = 1;
-        for offset in brace + 1.. {
-            match self.nth(offset) {
-                LBrace => depth += 1,
-                RBrace if depth == 1 => {
-                    return self.nth(offset + 1) == LParen && !self.nl_at(offset + 1);
-                }
-                RBrace => depth -= 1,
-                Eof => break,
-                _ => {}
-            }
-        }
-        false
+        self.matching_brace(brace)
+            .is_some_and(|close| self.nth(close + 1) == LParen && !self.nl_at(close + 1))
     }
 
     /// Reports the opening parenthesis as the token expected after configuration.
@@ -393,6 +382,23 @@ impl Parser<'_> {
         }
     }
 
+    /// The expression suffix introduced at this offset, with the same
+    /// line-break rules used when parsing it.
+    pub(super) fn postfix_kind_at(&self, offset: usize) -> Option<SyntaxKind> {
+        let kind = match self.nth(offset) {
+            // LEX-27: a call or index bracket on the same line still
+            // belongs to the operand, and its spacing is checked later.
+            LParen if self.suffix_at(offset) => CallExpr,
+            LBrace if self.call_configuration_at(offset) => CallExpr,
+            LBracket if self.suffix_at(offset) => IndexExpr,
+            // LEX-5: `.` can continue the preceding line.
+            Dot if !self.nl_at(offset) => MemberExpr,
+            // TYPE-15: `?` is only a type suffix.
+            _ => return None,
+        };
+        Some(kind)
+    }
+
     /// True when what was parsed is a bare function expression (FN-10).
     fn postfix_expr(&mut self) -> bool {
         let mark = self.mark();
@@ -404,22 +410,8 @@ impl Parser<'_> {
             return false;
         }
         while self.comparison_end != Some(self.position) {
-            let mut kind = match self.current() {
-                // LEX-27: a call's `(` and an index's `[` touch what they
-                // apply to. On a later line they begin a statement of
-                // their own (LEX-5); apart on the same line they are
-                // reported, and read.
-                LParen if self.suffix_at(0) => CallExpr,
-                LBrace if self.call_configuration_at(0) => CallExpr,
-                LBracket if self.suffix_at(0) => IndexExpr,
-                // LEX-5: `.` cannot begin a statement, so it may start a
-                // line.
-                Dot if !self.nl() => MemberExpr,
-                // TYPE-15: "`?` is written only in a type, where it
-                // declares nullability; no expression takes it." One after
-                // an expression is no suffix, and is reported where the
-                // expression ends.
-                _ => break,
+            let Some(mut kind) = self.postfix_kind_at(0) else {
+                break;
             };
             if bare_fn {
                 // The thing called: `fn(x) { ... }(7)`.
@@ -565,6 +557,9 @@ impl Parser<'_> {
             }
             LParen => self.paren_expr(),
             LBracket => self.sequence_expr(),
+            // FN-10, UNIT-13: a named function on the next line is
+            // a declaration, even when the previous value is missing.
+            KwFn if self.broken() && self.nth(1) == Ident => self.expected("an expression"),
             KwFn => {
                 self.function_expr();
                 return true;
@@ -1346,7 +1341,7 @@ impl Parser<'_> {
                 parser.body_block();
                 parser.block_read(&mut start);
                 // LEX-5: the matching `else` may start a line.
-                if !parser.at(KwElse) || parser.nl() {
+                if !parser.at(KwElse) || parser.nl() || parser.field_after_default() {
                     break;
                 }
                 parser.bump();
