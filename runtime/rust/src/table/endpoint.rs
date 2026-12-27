@@ -65,6 +65,9 @@ registered! {
     fn keys_at(&self) -> Time {
         each!(self, table => table.keys_changed_at())
     }
+    fn invalidate_children(out: &mut Out<'_, Self>) {
+        out.edit().table.invalidate_all();
+    }
 }
 
 impl<K: Key, V> Default for Dict<K, V> {
@@ -228,7 +231,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             self.publish();
             News::Value
         } else if !valid && was {
-            self.invalidate();
+            self.lose_value();
             News::Value
         } else {
             self.take_back();
@@ -264,7 +267,12 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
     /// The slots to look at. Without a dictionary there is none.
     fn looked_at(self) -> LookedAt<'c, K, V> {
         let (now, all) = (self.now(), self.first_seen());
-        let dict = self.place().map(Stamped::inside);
+        // END-4. The host needs the touched slots to retire members,
+        // but a whole invalidation carries no delta for ordinary readers.
+        let dict = self
+            .place()
+            .map(Stamped::inside)
+            .filter(|dict| !each!(dict, table => table.invalidated));
         dict.map_or(
             LookedAt {
                 dict: None,

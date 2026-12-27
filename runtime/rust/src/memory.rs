@@ -81,6 +81,14 @@ pub unsafe trait Stored: 'static + Send + Sync {
     fn keys_at(&self) -> Time {
         NEVER
     }
+
+    /// END-11. Retire any children on whole-output invalidation.
+    #[doc(hidden)]
+    fn invalidate_children(_out: &mut Out<'_, Self>)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 /// `Clone` and `Copy`, whatever `T` is: `derive` would ask that `T` has them.

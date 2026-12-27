@@ -96,6 +96,9 @@ at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and 
 (ERR-8). It also tests tree and ordered reduction (RED-1 to RED-7) over
 dictionary entries and list positions by hand. Full capture, references to
 collections and reduction emission remain open.
+Hand-wired graphs check failure order through references (TIME-2, ERR-17)
+and loss of selections and members on whole dictionary invalidation
+(END-4, END-11, MAP-7).
 The hand-wired `Quote` and split-input stop tests check scalar validity before
 the cycle across repeated walks (CTRL-2, CTRL-13, #3615). Composite deltas
 on a change of endpoint remain open (4e).

@@ -15,3 +15,31 @@ fn raced(x: i64) -> i64 => near(relay(relay(x))) + deep(pass(pass(pass(x))))
 test reference_rank {
     assert raises("order.near") { eval raced([0]) }
 }
+
+# END-4, END-11, TIME-10, MAP-7. The selection loses 7 and the
+# member that returns with 7 starts with a fresh count.
+fn book(k: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if k == 0 { invalidate(out) } else { out[k] = 42 }
+    }
+}
+fn visit(key: i64, v: i64) -> i64 {
+    state seen: i64 = 0
+    when {
+        seen += 1
+        return v * 100 + key * 10 + seen
+    }
+}
+fn members(k: i64) -> dict<i64, i64> => map(visit, book(k))
+fn selected(k: i64) -> i64 => book(k)[7]
+
+test whole_loss {
+    assert eval selected([7, 0, 8, 7]) == [42, _, _, 42]
+    assert eval members([7, 0, 8, 7]) == [
+        {7: 4271},
+        delta<dict<i64, i64>>(removed: {7,}),
+        delta<dict<i64, i64>>(updated: {8: 4281}),
+        delta<dict<i64, i64>>(updated: {7: 4271}),
+    ]
+}

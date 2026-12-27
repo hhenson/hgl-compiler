@@ -615,3 +615,61 @@ fn nested_start_escapes() {
 fn nested_stop_escapes() {
     nested_failure("stop", Phase::Stop);
 }
+
+node! {
+    /// END-11. Lose the whole dictionary on a loss of the key.
+    Book, 60, {},
+    (key: i64) -> Dict<i64, i64>,
+    |_own, out, _cx| {
+        match key.value() {
+            Some(&key) => out.set(key, 42),
+            None => out.invalidate(),
+        }
+    }
+}
+
+/// END-4, END-11, TIME-10, MAP-7. Selection and split both lose 7.
+/// It stays gone when 8 arrives, and on return gets a fresh member.
+#[test]
+fn invalidating_the_whole_ends_the_member_and_selection() {
+    use crate::common::members::drive;
+    use crate::common::refs::row;
+
+    let mut wiring = Wiring::new();
+    let keys = row(&mut wiring, "7 - 8 7");
+    let book = wiring.node::<Book>((), (keys,));
+    let seven = row(&mut wiring, "7");
+    let selected = wiring.select(book, seven);
+    let mapped = wiring.map(MAP, Join::Inner, (book,), |inner, (v,)| {
+        let key = inner.key();
+        inner.node::<Hooked>((), (key, v, key))
+    });
+    wiring.result(mapped);
+    let observed = wiring.node::<crate::nodes::Pass>(7, (selected,));
+    wiring.node::<crate::nodes::Quiet>((), (observed,));
+    crate::nodes::log();
+    said();
+    let mut rows = Vec::new();
+    drive(
+        wiring,
+        |_| {},
+        |_, result: In<'_, Dict<i64, i64>>| {
+            rows.push(Dict::whole(result));
+        },
+    )
+    .unwrap();
+    assert_eq!(rows, ["{7: 4271}", "{}", "{8: 4281}", "{7: 4271, 8: 4281}"]);
+    let reads: Vec<_> = crate::nodes::log()
+        .into_iter()
+        .filter(|s| s.starts_with("run"))
+        .collect();
+    assert_eq!(reads, ["run 7 42 new", "run 7 - lost", "run 7 42 new"]);
+    let stops: Vec<_> = said()
+        .into_iter()
+        .filter(|s| s.starts_with("stop 7"))
+        .collect();
+    assert_eq!(
+        stops,
+        ["stop 7 after 1 with None", "stop 7 after 1 with Some(42)"]
+    );
+}

@@ -854,6 +854,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- Whole dictionary invalidation retires the entries and their designations.
+  A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
 - A hand-wired count window hides its history on loss and starts afresh
   at the next arrival. Invalidation of window children remains open.
@@ -1025,7 +1027,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A writer can invalidate a dictionary entry alone. Invalidation of a part inside that entry remains open.
+- A writer can invalidate a whole dictionary or an entry alone. Invalidation of a part inside that entry remains open.
 
 ## ASG-1
 
