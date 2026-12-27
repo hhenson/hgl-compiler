@@ -149,7 +149,8 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "endpoint.position"),
     (Category::Type, "nullable.key"),
     (Category::Type, "key.unstable"),
-    (Category::Type, "key.form"), // TYPE-25, pending #3884
+    (Category::Type, "mesh.result"), // MESH-10, pending #3899
+    (Category::Type, "key.form"),    // TYPE-25, pending #3884
     (Category::Type, "generic.argument_count"),
     (Category::Type, "list.size"),
     (Category::Type, "generic.kind_conflict"),
@@ -267,6 +268,7 @@ pub const EXECUTION_CODES: &[&str] = &[
     "struct.unknown", // TIME-9a, pending #3868
     "switch.unmatched",
     "impl.unmatched", // GEN-42
+    "mesh.circle",    // MESH-10, pending #3903 and #3905
     "store.key_type",
     "store.reserved_key",
     "numeric.division_by_zero",
@@ -297,7 +299,8 @@ pub const WARNING_CODES: &[&str] = &[
     // LEX-12: the run's log has it, from `libhglrt`.
     "date_time.offset_chosen",
     "key.unstable_struct", // TYPE-1, pending #3878
-    "mesh.key_struct",     // GEN-40, design #3022
+    "mesh.key_struct",     // GEN-40, pending #3884 and #3900
+    "mesh.no_ask",         // MESH-10, pending #3901
     "name.hides_function",
     "name.hides_declaration",
     "node.no_activation",

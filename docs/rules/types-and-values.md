@@ -837,7 +837,7 @@ hgl-rust: partial
 
 parser: planned
 
-- `with key {type, .field}` on a set element, dictionary key, subscribe parameter or generic argument (#3884).
+- `with key {type, .field}` on a key and within nested tuple, list, dictionary or result keys. A field part can be a path such as `.what.id` (#3884).
 
 analyser: planned
 

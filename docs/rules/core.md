@@ -334,13 +334,15 @@ hgl-rust: partial
 
 ## OPS-5
 
-analyser: done
+analyser: partial
 
 - Boolean forms take bools. Composition selects `and_`, `or_` or `not_`, and an unparenthesized chain of three or more operands selects `all_` or `any_` over the whole chain.
+- Configured links still need eager operand checking in value code (EXPR-6, EXPR-20, #3886).
 
-hgraph: done
+hgraph: partial
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
+- Eager value-code emission for configured links remains pending (#3886).
 
 hgl-rust: partial
 

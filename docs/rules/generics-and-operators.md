@@ -699,9 +699,9 @@ hgraph: planned
 
 ## GEN-40
 
-analyser: unscheduled
+analyser: planned
 
-- Proposed: choice and coverage for a `mesh` by key, including `mesh.key_struct`. The design is recorded in #3022 and #3754. The member rules are tracked in hgl_spec#682.
+- Choice and coverage for a `mesh` by key (#3900). The `mesh.key_struct` warning also needs key parts (#3884).
 
 ## GEN-41
 
@@ -713,4 +713,4 @@ analyser: planned
 
 diagnostics: partial
 
-- The catalogue lists the dispatch codes. ERR-16 already reserves both execution codes. Dispatch diagnostics and failures await declarations (#3844), coverage (#3845), recursion checks (#3847) and lowering (#3846). Mesh is unscheduled (GEN-40).
+- The catalogue lists the dispatch codes. ERR-16 already reserves both execution codes. Dispatch diagnostics and failures await declarations (#3844), coverage (#3845), recursion checks (#3847) and lowering (#3846). Mesh candidates and diagnostics are tracked under GEN-40 (#3900).

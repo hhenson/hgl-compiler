@@ -86,7 +86,7 @@ generic_parameters = "<", generic_parameter, { ",", generic_parameter }, [ "," ]
 generic_parameter = IDENTIFIER | "...", IDENTIFIER, [ cardinality ] | "const", IDENTIFIER, ":", value_type, [ "=", const_expression ] ;
 cardinality = "{", INTEGER_LITERAL, [ ":", ( INTEGER_LITERAL | "*" ) ], "}" ;
 generic_arguments = "<", generic_argument, { ",", generic_argument }, [ "," ], ">" ;
-generic_argument = type, [ key_parts ] | const_expression | type_expansion ;
+generic_argument = type, [ key_parts ] | key_holder, [ "?" ], [ key_parts ] | const_expression | type_expansion ;
 type_expansion = "...", type ;
 requires_clause = "requires", constraint_expression ;
 constraint_expression = constraint_or ;
@@ -107,7 +107,9 @@ operator_properties = "properties", "<", value_type, { ",", value_type }, ">", "
 operator_property = "associative" | "commutative" | "identity", "=", const_expression ;
 instantiate_decl = "instantiate", instantiation, { ",", instantiation }, [ "," ] ;
 instantiation = callable_name, "<", materialization_argument, { ",", materialization_argument }, [ "," ], ">" ;
-materialization_argument = type, [ key_parts ] | const_expression | "_" ;
+materialization_argument = type, [ key_parts ] | key_holder, [ "?" ], [ key_parts ] | const_expression | "_" ;
+# meshes.md
+mesh_decl = [ "export" ], "mesh", callable_name, [ generic_parameters ], [ configuration_parameters ], "(", IDENTIFIER, ":", key_argument, ")", "->", type, [ requires_clause ], [ function_body ] ;
 # native-boundaries.md
 native_type_decl = [ "export" ], "native", "type", IDENTIFIER, [ native_type_body ] ;
 native_type_body = "{", [ NL ], [ native_property, { NL, native_property }, [ NL ] ], "}" ;
@@ -122,7 +124,8 @@ run_target = ( IDENTIFIER | qualified_name ), [ generic_arguments ], call_suffix
 # services-and-adaptors.md
 interface_decl = [ "export" ], ( feed_decl | subscribe_decl | request_decl | publish_decl | channel_decl ) ;
 feed_decl = "feed", callable_name, [ generic_parameters ], "(", ")", "->", type, [ requires_clause ] ;
-subscribe_decl = "subscribe", callable_name, [ generic_parameters ], "(", IDENTIFIER, ":", type, [ key_parts ], ")", "->", type, [ requires_clause ] ;
+subscribe_decl = "subscribe", callable_name, [ generic_parameters ], "(", IDENTIFIER, ":", key_argument, ")", "->", type, [ requires_clause ] ;
+key_argument = type, [ key_parts ] | "atomic", "<", key_holder, [ "?" ], ">", [ "?" ], [ key_parts ] ;
 request_decl = "request", callable_name, [ generic_parameters ], configuration_parameters, "(", IDENTIFIER, ":", type, ")", "->", type, [ requires_clause ] ;
 publish_decl = "publish", callable_name, [ generic_parameters ], "(", IDENTIFIER, ":", type, ")", [ requires_clause ] ;
 channel_decl = "channel", callable_name, [ generic_parameters ], "(", [ IDENTIFIER, ":", type ], ")", [ "->", type ], [ requires_clause ] ;
@@ -149,7 +152,7 @@ when_statement = "when", [ expression ], block ;
 # tests-and-eval.md
 test_decl = "test", IDENTIFIER, test_block | [ timeout_annotation, NL ], "integration_test", IDENTIFIER, test_block ;
 test_block = "{", [ NL ], { test_declaration, NL }, { bind_statement, NL }, [ statement, { NL, statement }, [ NL ] ], "}" ;
-test_declaration = function_decl | constant_decl | struct_decl | enum_decl | operator_decl | dispatch_decl | adaptor_decl ;
+test_declaration = function_decl | constant_decl | struct_decl | enum_decl | operator_decl | dispatch_decl | mesh_decl | adaptor_decl ;
 timeout_annotation = "@", "timeout", "(", TEMPORAL_LITERAL, ")" ;
 test_context = "test", "{", [ NL ], [ test_item, { NL, test_item }, [ NL ] ], "}" ;
 test_item = function_decl | struct_decl | enum_decl | test_decl ;
@@ -175,11 +178,14 @@ value_tuple_member = value_type | "...", value_type ;
 list_type = "list", "<", type, [ ",", size_expression ], ">" ;
 value_list_type = "list", "<", value_type, [ ",", size_expression ], ">" ;
 size_expression = additive_expr | "unbounded" ;
-set_type = "set", "<", value_type, [ key_parts ], ">" ;
-dict_type = "dict", "<", value_type, [ key_parts ], ",", type, ">" ;
-value_dict_type = "dict", "<", value_type, [ key_parts ], ",", value_type, ">" ;
+set_type = "set", "<", key_type, ">" ;
+dict_type = "dict", "<", key_type, ",", type, ">" ;
+value_dict_type = "dict", "<", key_type, ",", value_type, ">" ;
+key_type = value_type, [ key_parts ] | key_holder, [ "?" ], [ key_parts ] ;
+key_holder = "tuple", "<", key_position, { ",", key_position }, ">" | "list", "<", key_type, [ ",", size_expression ], ">" | "dict", "<", key_type, ",", key_type, ">" | "result", "<", key_type, ",", key_type, ">" ;
+key_position = key_type | "...", value_type ;
 key_parts = "with", "key", "{", key_part, { ",", key_part }, [ "," ], "}" ;
-key_part = "type" | ".", member_name ;
+key_part = "type" | ".", member_name, { ".", member_name } ;
 rolling_window_type = "rolling_window", "<", value_type, ",", const_expression, [ ",", const_expression ], ">" ;
 endpoint_type = "endpoint", "<", type, ">" ;
 result_type = "result", "<", value_type, ",", value_type, ">" ;
@@ -199,7 +205,7 @@ import_set = "{", import_name, { ",", import_name }, [ "," ], "}" ;
 import_name = IDENTIFIER ;
 top_level_item = use_decl | declaration | store_statement | bind_statement | run_statement ;
 store_statement = inject_decl | IDENTIFIER, call_suffix ;
-declaration = function_decl | struct_decl | enum_decl | operator_decl | dispatch_decl | instantiate_decl | native_type_decl | native_function_decl | constant_decl | test_decl | test_context | error_codes_decl | interface_decl | adaptor_decl | native_adaptor_decl ;
+declaration = function_decl | struct_decl | enum_decl | operator_decl | dispatch_decl | mesh_decl | instantiate_decl | native_type_decl | native_function_decl | constant_decl | test_decl | test_context | error_codes_decl | interface_decl | adaptor_decl | native_adaptor_decl ;
 constant_decl = [ "export" ], "const", IDENTIFIER, ":", value_type, "=", const_expression ;
 member_name = IDENTIFIER | ? a hard reserved word ? ;
 callable_name = IDENTIFIER ;

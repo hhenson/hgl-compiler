@@ -25,6 +25,8 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
+const MESHES: &str = "hgl_spec/spec/language/meshes.md";
+
 const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
 const TEMPORAL: &str = "hgl_spec/spec/language/temporal-model.md";
@@ -55,7 +57,17 @@ pub const PENDING: &[Pending] = &[
     Pending {
         file: GENERICS,
         opening: "mesh price(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> {",
-        reason: "GEN-40: mesh member rules pending (design #3022), TYPE-25: `with key` (#3884)",
+        reason: "MESH-1, GEN-40: mesh declaration and candidates (#3899, #3900), TYPE-25: `with key` (#3884)",
+    },
+    Pending {
+        file: MESHES,
+        opening: "fn needed(price: result<f64, error>) -> f64 {",
+        reason: "MESH-1, MESH-6: a mesh declaration in the circle example (#3899)",
+    },
+    Pending {
+        file: MESHES,
+        opening: "module examples.meshes",
+        reason: "MESH-1: mesh declaration and asks (#3899)",
     },
     Pending {
         file: EXPRESSIONS,
@@ -76,6 +88,11 @@ pub const PENDING: &[Pending] = &[
         file: TYPES,
         opening: "module examples.key_parts",
         reason: "TYPE-25: `with key` (#3884)",
+    },
+    Pending {
+        file: TYPES,
+        opening: "module examples.key_places",
+        reason: "TYPE-25: nested key types and dotted key parts (#3884)",
     },
     Pending {
         file: DIAGNOSTICS,

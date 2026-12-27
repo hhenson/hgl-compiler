@@ -138,6 +138,7 @@ analyser: partial
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
 - In a handler with manual validity, a leading `valid(input)` guards a read of
   that input on the right of `&&`. The reversed order reports `payload.unguarded`.
+- Configured `&&` and `||` still let the left operand guard the right in value code. Eager evaluation without that guard remains pending (#3886).
 
 lowering: partial
 
@@ -453,6 +454,7 @@ analyser: partial
 
 - Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
 - In graph composition a configured link selects its own `and_` or `or_` call. Adjacent unconfigured links can still form a chain (hgl_spec#640).
+- Value code still needs the configured call with both operands evaluated in source order (#3886).
 
 ## EXPR-21
 

@@ -129,6 +129,11 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/expressions-and-bindings.md",
+        "examples.configured_values",
+        "EXPR-6, EXPR-20: configured Boolean links give no guard facts (#3886)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
         "examples.is_test",
         "EXPR-34: the `as` cast (#3868)",
     ),
@@ -143,9 +148,19 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "GEN-39g, TYPE-6: dispatch through cross-module recursive fields (#3844, #3847, #3865)",
     ),
     (
+        "hgl_spec/spec/language/meshes.md",
+        "examples.meshes",
+        "MESH-1: mesh declaration and asks (#3899)",
+    ),
+    (
         "hgl_spec/spec/language/types-and-values.md",
         "examples.key_parts",
         "TYPE-25: `with key` (#3884)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.key_places",
+        "TYPE-25: nested key types and dotted key parts (#3884)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
