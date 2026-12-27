@@ -67,7 +67,7 @@ fn comprehension_has_separate_source_and_entry_runs() {
 /// enclosing pass, even through a second ordinary switch.
 #[test]
 fn tail_selection_captures_the_case_binding() {
-    let source = include_str!("../../fixtures/comprehension/switch/m.hgl");
+    let source = include_str!("../../../../../hgl_cli/tests/hgraph/fixtures/elements/m.hgl");
     let program = program(&[("m.hgl", source)]);
     for name in ["selected", "nested_selected"] {
         let at = At::new(&program, name, 0);
