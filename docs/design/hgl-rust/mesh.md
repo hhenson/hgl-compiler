@@ -10,7 +10,7 @@ results".
 | --- | --- |
 | Decided by the owner, 25 and 27 December, on the issue | The spelling, and that a mesh takes no input, only the function ("In HGL"). Which keys a result shows, that equal calls are one mesh, that a result is a `mesh<K, V>`, which is a `dict<K, V>`, and who can extend it (section 1). Circles and errors (section 2). **Where nothing else is said, a `mesh` behaves as a `map`** |
 | Proposed, in no rule yet | What is reported when a whole reader stands before one who asks (section 1). The draft of the rule text is on the issue |
-| Where `mesh` departs from a rule that stands | MAP-7: a member can have run in the cycle in which its last reader lets go. MAP-9: the key goes to the first parameter, whatever its name. MAP-10: a member that only another member asked for is not in the result. FN-3, "What is not shared": two equal calls share their members. TIME-10: a missing key asks, where it would give the empty designation. TIME-2, items 2 to 4: a mesh, and a `map` whose member returns one, can be entered again after a node of a higher rank has run (section 1). MAP-1 to MAP-6 and MAP-8 are about inputs, and a mesh has none |
+| Where `mesh` departs from a rule that stands | MAP-7: a member can have run in the cycle in which its last reader lets go. MAP-9: the key goes to the first parameter, whatever its name. MAP-10: a member that only another member asked for is not in the result. FN-3, "What is not shared": two equal calls share their members. TIME-10: a missing key asks, where it would give the empty designation. TIME-2, items 2 to 4: a mesh, and each host whose child returns one, can be entered again after a node of a higher rank has run (section 1). MAP-1 to MAP-6 and MAP-8 are about inputs, and a mesh has none |
 
 **Main case: pricing and risk.** Members are prices or risk measures. An option asks for its underlying and a volatility, a
 basket for its shares, a portfolio for its positions. Many members read the same few at the bottom. The depth is a few levels.
@@ -190,14 +190,20 @@ set)", and "mesh<K,V> is dict<K,V> (i.e. it is subclass of dict)".
 - **`mesh<K, V>` goes wherever a `dict<K, V>` goes,** with no conversion, and stays a mesh there: through a binding, a parameter, also one of
   `dict<K, V>`, the result of a graph, and a temporal `if` or `switch`. A node that hands it on as a `ref`, a field of a struct, a list or a
   service gives a plain dictionary, which no place declared `mesh<K, V>` takes.
-- **A mesh that a member of a `map` returns** is asked in that member: `books["eu"]["VOD"]`. The host of the `map` is then entered again. In
-  `books["eu"][k]`, `k` may be worked out from `keys(books)`, so this has an order (proposed, not run): the host gives its own keys when it is
-  first entered, and does not change them any more in that cycle. Entered again, it runs only the mesh in that member, and after the last ask what
-  reads that mesh there as a whole. Who asks may not depend on that, nor on `books` read as a whole: that is the error of "The whole of a result"
-  below.
+- **A mesh that a child returns** is asked in that child: `books["eu"]["VOD"]` for a member of a `map`, and the same for a branch of a temporal `if`
+  or `switch`, or a `capture`, at any depth. Each host on the way is then entered again (proposed, not run). What it settled when it was first
+  entered stays for that cycle: its keys, or its branch, and which mesh each entry is. So in `books["eu"][k]`, `k` may be worked out from
+  `keys(books)`. Entered again, it runs only that mesh, and after the last ask what reads there what is in it.
+- **Whatever leaves a mesh that is entered again comes after the last ask,** and after `keys` that come late (proposed, not run). Who asks may
+  depend on none of it: that is the circle of "The whole of a result" below.
+  - The result as a whole. Of `books`: what is in its meshes, but not `keys(books)`.
+  - What its members send or publish. So `spot_of.keys` is gathered after the last ask, and not only after the hosts that hold clients
+    (`services.md`, "Order").
+  - `.error` of a `capture` around it.
 - **To be entered again departs from TIME-2, items 2 to 4,** and from `dynamic-children.md` 0: a child runs whole at the rank of its host, before
-  every node of a higher rank. It holds for each mesh that is asked from outside, or gets keys, after its first turn. Each node inside still runs
-  at most once a cycle, and nothing that ran before depends on what comes later. The rule text needs this exception.
+  every node of a higher rank. It holds for each mesh that is asked from outside, or gets keys, after its first turn, and for each host whose child
+  returns one. Each node inside still runs at most once a cycle, and in the order above nothing that ran before depends on what comes later. The
+  rule text needs this exception.
 - **So a read asks the mesh that is chosen while the program runs.** With `a` and `b` called without `keys`:
   ```hgl
   let chosen = if live { a } else { b }
@@ -654,6 +660,8 @@ random runs. These shapes must be among them:
   the error where that cannot be, also by way of a second mesh;
 - a mesh as the adaptor of a `subscribe`, after 6a: a key that comes one cycle later, and one whose member already lives for another;
 - a chain of new members that learn their links from a `subscribe`: one level in a cycle, and no value before;
+- a late ask whose new member subscribes: its key is in the `keys` of that cycle, gathered once; one whose new member fails under a `capture` around
+  the mesh: who reads `.error` sees it in that cycle;
 - a reader several levels below the graph of the mesh, one that asks two meshes at different levels, and one that asks a mesh inside a
   member of a `map` (not run in the trial). Expected: a walk
   that gets "waits" goes on while a mesh of its own graph has an ask, and otherwise answers "waits" itself.
