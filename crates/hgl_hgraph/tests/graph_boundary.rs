@@ -44,6 +44,11 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("endpoints.rs", 38, 16),
 ];
 
+// N5 at f9069c4ce8 (#3781). The two declarations in tests.rs distinguish
+// hoisted storage from its initializer (UNIT-12). statements.rs still
+// refuses assertions outside a test.
+const STATEMENT_FORMS: &[(&str, usize, usize)] = &[("tests.rs", 2, 2), ("statements.rs", 25, 23)];
+
 // At 063d53667 hooks already had no expression paths. Count the
 // remaining escapes to a typed value in both hook writers too (#3556).
 // The observer walk uses handler.typed(body), with an argument.
@@ -99,6 +104,7 @@ fn graph_form_reads_match_the_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit");
     for (forms, access) in [
         (TYPED_VALUES, Access::TypedValue),
+        (STATEMENT_FORMS, Access::Path(&["Stmt"])),
         (GRAPH_FORMS, Access::Path(&["ExprKind", "Callee"])),
         (
             TYPE_FORMS,

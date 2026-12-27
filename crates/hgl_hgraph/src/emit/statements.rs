@@ -509,33 +509,6 @@ impl Emitter<'_> {
                     text,
                 );
             }
-            Stmt::Assert { condition, .. } if scope.testing => {
-                if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
-                {
-                    return;
-                }
-                let condition = self.expression(scope, condition);
-                let check = names::testing("check");
-                text.push_str(&format!("{indent}{check}({condition});\n"));
-            }
-            // TST-10: the block is run, and the test fails unless it
-            // fails with that code; it goes on after the assertion where
-            // it does.
-            Stmt::AssertRaises {
-                code: Some(code),
-                body: statements,
-                ..
-            } if scope.testing => {
-                let raises = names::testing("raises");
-                text.push_str(&format!(
-                    "{indent}{raises}({}, [&] {{\n",
-                    names::string(code)
-                ));
-                // TST-11: the harness tests the escaping failure rather
-                // than treating a failed inner assertion as one.
-                self.statements(scope, statements, depth + 1, text);
-                text.push_str(&format!("{indent}}});\n"));
-            }
             Stmt::Assert { at, .. } => self.refuse(*at, &reasons::VALUE_ASSERT),
             Stmt::AssertRaises { at, .. } => self.refuse(*at, &reasons::VALUE_ASSERT_RAISES),
             Stmt::While { at, .. } => self.refuse(*at, &reasons::WHILE_CONDITION),
