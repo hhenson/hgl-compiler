@@ -196,6 +196,23 @@ fn every_hgl_fence_an_outdented_fence_displaces_warns() {
             (format!("{no_run}\nProse.\n\n{hgl}"), 0, vec![]),
             (format!("{no_run}\nReturns:\n    One.\n\n{hgl}"), 0, vec![]),
             (format!("{no_run}\nExamples:\n{indented}"), 1, vec![]),
+            // The section's lines before the outdented fence still say
+            // what is a fence after it: a list's content is indented
+            // further, and an open fence is closed and not opened anew.
+            (
+                format!("    - Sample\n{no_run}{}", fence("        ", "hgl")),
+                0,
+                // A fence at the margin ends the list as well, and what
+                // follows is indented code, which never ran.
+                if margin.is_empty() { vec![] } else { vec![0] },
+            ),
+            (
+                format!("    ~~~~text\n{no_run}    ~~~~\n{indented}"),
+                0,
+                vec![0],
+            ),
+            // The outdented opener is text of the fence around it.
+            (format!("    ~~~~text\n{hgl}    ~~~~\n"), 0, vec![]),
             // An opener inside another fence is that fence's text.
             (format!("{margin}~~~~text\n{hgl}{margin}~~~~\n"), 0, vec![]),
         ] {

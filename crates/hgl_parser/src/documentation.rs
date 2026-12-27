@@ -182,9 +182,10 @@ impl<'a> Comment<'a> {
             heading: None,
             lines: vec![lines[0]],
         }];
-        // The runs of lines that outdented fences took out of an
-        // `Examples:` section, and whether the last run is still open.
-        let mut displaced: Vec<Vec<Line<'a>>> = Vec::new();
+        // Each `Examples:` section that an outdented fence ended: its own
+        // lines and those the fence displaced, with the number of its own.
+        // `displacing` says whether the last one still takes lines.
+        let mut displaced: Vec<(Vec<Line<'a>>, usize)> = Vec::new();
         let mut displacing = false;
         for (&line, fence) in lines[1..].iter().zip(fence_lines(&normalized).skip(1)) {
             let current = sections.last_mut().expect("a comment has a summary");
@@ -200,11 +201,11 @@ impl<'a> Comment<'a> {
                     displacing = false;
                 } else if current.heading == Some("Examples:") {
                     displacing = true;
-                    displaced.push(Vec::new());
+                    displaced.push((current.lines.clone(), current.lines.len()));
                 }
             }
-            if displacing && let Some(run) = displaced.last_mut() {
-                run.push(line);
+            if displacing && let Some((former, _)) = displaced.last_mut() {
+                former.push(line);
             }
             if at_boundary {
                 if fence.is_none()
@@ -232,7 +233,10 @@ impl<'a> Comment<'a> {
         Comment {
             lines,
             sections,
-            outdented_examples: displaced.iter().flat_map(|run| hgl_openers(run)).collect(),
+            outdented_examples: displaced
+                .iter()
+                .flat_map(|(former, own)| hgl_openers(former, *own))
+                .collect(),
         }
     }
 
@@ -605,14 +609,17 @@ fn fence_lines(text: &str) -> impl Iterator<Item = Option<FenceLine>> {
     })
 }
 
-/// The span of each `hgl` fence opener in `lines`, read with a section's
-/// four-space margin removed, as they were while the section held them.
-fn hgl_openers(lines: &[Line<'_>]) -> Vec<Span> {
+/// The span of each `hgl` fence opener after the first `own` lines of a
+/// section. All of `lines` are read, with the section's four-space margin
+/// removed: a list or a fence that opens in its own lines decides what is
+/// a fence in the later ones.
+fn hgl_openers(lines: &[Line<'_>], own: usize) -> Vec<Span> {
     let text = joined(lines, |line| without_margin(line.text));
     lines
         .iter()
         .map(|line| line.without_margin())
         .zip(fence_lines(&text))
+        .skip(own)
         .filter_map(|(line, fence)| match fence {
             Some(FenceLine::Opening { offset, hgl: true }) => Some(Span::new(
                 line.start + offset as u32,
