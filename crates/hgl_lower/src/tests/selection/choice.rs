@@ -69,6 +69,42 @@ fn choice(at: &At, index: usize) -> Choice {
     }
 }
 
+/// CTRL-5, CTRL-10: both guards leave one declaration in the block's
+/// fallthrough, in scope for the result.
+#[test]
+fn wiring_time_returns_leave_the_block_tail_in_scope() {
+    let program = program(&[("m.hgl", include_str!("wiring_time_block.hgl"))]);
+    for name in ["guarded_if", "guarded_switch"] {
+        let at = At::new(&program, name, 0);
+        let lowered = at.lower(0);
+        let Some(Step::Block(block)) = lowered.steps.first() else {
+            panic!("{name}: expected a connection block");
+        };
+        let [guard, binding, tail] = block.body.as_slice() else {
+            panic!("{name}: expected the guard, one binding, and the tail");
+        };
+        assert!(block.body.iter().all(|statement| !statement.ends), "{name}");
+        assert!(matches!(guard.steps.as_slice(), [Step::Choice(_)]), "{name}");
+        let local = at.local("v");
+        assert!(
+            matches!(
+                binding.steps.last(),
+                Some(Step::Wire(Wire {
+                    gives: Some(Output::Var(bound)),
+                    declares: Some(_),
+                    ..
+                })) if *bound == local
+            ),
+            "{name}"
+        );
+        assert!(tail.steps.is_empty(), "{name}");
+        assert!(
+            matches!(&block.from, Some(Operand::Local { local: from }) if *from == local),
+            "{name}"
+        );
+    }
+}
+
 /// The one choice of the run that is the result of graph `name`.
 fn result(at: &At) -> Choice {
     let run = crate::tests::value(&at.site(false, true), returned(at.body)).expect("it lowers");
