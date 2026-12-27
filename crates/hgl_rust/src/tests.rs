@@ -545,6 +545,32 @@ fn a_loop_over_a_range_is_rusts() {
     assert!(text.contains(expected), "{text}");
 }
 
+/// CTRL-15, FN-3, CTRL-5: a trailing `for` loop after `return` in a
+/// value-returning graph ends in `;` so Rust does not take its `()` as the
+/// function's result. A void graph's trailing loop needs none.
+#[test]
+fn a_trailing_loop_after_return_ends_with_a_semicolon() {
+    let (text, said) = module(
+        "module m\n\
+         fn after_return(x: i64, const n: i64) -> i64 {\n    \
+             return x\n    \
+             for k in 0..<n { }\n\
+         }\n\
+         fn quiet(const n: i64) {\n    \
+             for k in 0..<n { }\n\
+         }\n",
+    );
+    assert_eq!(said, [""; 0]);
+    let returning = "fn after_return(\
+                     wiring: &mut Wiring, x: Wire<i64>, n: i64) -> Wire<i64> {\n    \
+                     return x;\n    \
+                     for k in 0_i64..n {\n    };\n}\n";
+    assert!(text.contains(returning), "{text}");
+    let void = "fn quiet(wiring: &mut Wiring, n: i64) {\n    \
+                for k in 0_i64..n {\n    }\n}\n";
+    assert!(text.contains(void), "{text}");
+}
+
 /// A crate names only what it uses. The driver gets the file of a test
 /// in another part of the module (UNIT-1). No directory is in the code.
 #[test]
