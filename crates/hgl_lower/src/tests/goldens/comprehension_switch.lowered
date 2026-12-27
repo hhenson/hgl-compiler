@@ -133,7 +133,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 3 `join` @s3:174902..174906 line 4523
+--- core instance 3 `join` @s3:175969..175973 line 4548
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -154,7 +154,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:174907..174916,
+          at: @s3:175974..175983,
           configuration: true,
           constant: false,
           var: false,
@@ -166,7 +166,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:174929..174935,
+          at: @s3:175996..176002,
           configuration: false,
           constant: false,
           var: false,
@@ -924,7 +924,7 @@ run @0:764..827 sequenced simulation
                           operator_generics: [],
                           operator_type_packs: [],
                           module: 0,
-                          declaration: 439,
+                          declaration: 452,
                           generics: [],
                           type_packs: [],
                           defaulted: [],
@@ -955,7 +955,7 @@ run @0:764..827 sequenced simulation
                                       operator_generics: [],
                                       operator_type_packs: [],
                                       module: 0,
-                                      declaration: 439,
+                                      declaration: 452,
                                       generics: [],
                                       type_packs: [],
                                       defaulted: [],
@@ -1033,7 +1033,7 @@ run @0:764..827 sequenced simulation
                                 operator_generics: [],
                                 operator_type_packs: [],
                                 module: 0,
-                                declaration: 439,
+                                declaration: 452,
                                 generics: [],
                                 type_packs: [],
                                 defaulted: [],
@@ -1064,7 +1064,7 @@ run @0:764..827 sequenced simulation
                                             operator_generics: [],
                                             operator_type_packs: [],
                                             module: 0,
-                                            declaration: 439,
+                                            declaration: 452,
                                             generics: [],
                                             type_packs: [],
                                             defaulted: [],

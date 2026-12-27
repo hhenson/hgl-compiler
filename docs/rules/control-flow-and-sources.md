@@ -308,6 +308,14 @@ hgraph: partial
   before it reads. A call, a constructed struct, a set and a dictionary count as
   ones that may fail.
 
+hgl-rust: partial
+
+- Written scalar handlers use Rust branches as statements and values, with
+  scoped locals and early returns. Null-only arms and blocks take the expected
+  optional type, and a tail after an unconditional return is discarded.
+  The generated node tests exercise both arms and early exits.
+- Left: branches whose expressions or statements have unsupported forms.
+
 ## CTRL-11
 
 analyser: done

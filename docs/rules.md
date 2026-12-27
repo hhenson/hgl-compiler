@@ -85,7 +85,9 @@ execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
 supported forms and [Core](rules/core.md) for simulation bounds.
 
 The Rust target tests sharing of lifted scalar natives and the first call's
-failure location in generated graphs (FN-3, FN-6, ERR-17).
+failure location in generated graphs (FN-3, FN-6, ERR-17). Generated scalar
+nodes exercise ordered handlers, passive inputs, validity and whole
+publication (TIME-3, TIME-4, TIME-7).
 The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
 graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
@@ -269,7 +271,7 @@ the runtime case counts.
 | The text of an `i64`, an `f64`, a `bool`, a `str`, a `date`, a `time`, a `datetime` and a `duration` with a specifier and with none, by the table that `hgl_value_rules` reads too; `#` alone, more than 767 digits, `?` beside a width or a precision and a wide character between directives are not in it (`rules/core.md`, FMT-4) | FMT-4, FMT-5, OPS-6 | `formatting.h`, `conversions.h` | `formatting_tests.cpp` |
 | A tenor, hgraph's `Tenor`: its arithmetic, count by count and checked; its order and `compare_`; its text; and the parts core's calendar candidates are written with, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-6, TEN-8, TEN-9 | `tenors.h` | `tenor_tests.cpp` |
 | `append`, `extend` | LIST-1, LIST-2, LIST-3 | `lists.h` | `capabilities_tests.cpp` |
-| `fn_slice_str`, `fn_slice_bytes` and `fn_slice_walk` with `ClosedEnds`, for core's `slice` (hgl_core#835): what Python's slices take, any `i64` an end and any but 0 a step, a step of 0 `numeric.out_of_range` | EXPR-35 | `slices.h` | `slices_tests.cpp` |
+| `fn_slice_str`, `fn_slice_bytes` and `fn_slice_walk` with `ClosedEnds`, for core's `slice`: what Python's slices take, any `i64` an end and any but 0 a step, a step of 0 `numeric.out_of_range` | EXPR-35, IDX-10 | `slices.h` | `slices_tests.cpp` |
 | `len` of a list, a set, a dictionary, a `str` and a `bytes`; `has` of a dictionary and of a set; `remove` of a dictionary key and of a set member | COLL-1, COLL-2, COLL-3, COLL-4, COLL-5 | `collection_operations.h` | `collection_operations_tests.cpp` (`COLL-1` to `COLL-4`); `COLL-5` lifting and connection rejection in `crates/hgl_cli/tests/hgraph/collection_operations.rs` (lines 195 and 239) |
 | A set and a dictionary, hash containers equal where their members are; a key told apart by `==` of its type, and its hash; a strict read, `value.missing_key`; the place an assignment adds a key at; core's `get`; the deltas of a set and a dictionary, and a list's delta's properties; what a struct names of its fields, a value of an abstract struct, and what a struct inherits from; an enum's member made from a value | TYPE-3, TYPE-7, TYPE-14, TYPE-16, EXPR-3, ERR-6, OPS-2 | `collections.h` | `collections_tests.cpp` |
 | `compare_<S>` of two values typed as one abstract struct: `unordered` for different structs or generic arguments, otherwise field by field, a field whose type has no core `compare_` by `==` | OPS-14, OPS-3, TYPE-3, TYPE-6 | `parent_order.h` | `collections_tests.cpp` |

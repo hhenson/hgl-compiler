@@ -336,9 +336,9 @@ same module.
 
 ### The baseline programs
 
-The Rust target writes no node of HGL yet. So the record of its engine
-(`hgl_engine`) for these programs is made from graphs wired by hand, and compared
-with hgraph's in every `cargo test`:
+The engine's baseline programs use hand-wired graphs and compare their records
+with hgraph in every `cargo test`. The Rust driver also checks records from
+generated scalar nodes in `crates/hgl_rust_driver/tests/goldens/nodes`.
 
 | File | Holds |
 | --- | --- |

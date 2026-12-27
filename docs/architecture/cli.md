@@ -55,9 +55,11 @@ ignoring case.
 ## The hgl-rust target
 
 `--target hgl-rust` is accepted, and neither the help nor the list of possible
-values names it. Its transpiler writes graphs with core's native arithmetic
-between connections. Tests can run an `eval`, compare its result with a literal
-[trace](runner.md#a-trace-on-the-hgl-rust-target) or check an escaping failure. It writes no node of HGL yet ([the plan](../design/hgl-rust/PLAN.md), slices R2.1 to R2.7).
+values names it. Its transpiler writes scalar nodes with `when` handlers
+and graphs with core's native arithmetic between connections. Tests can run an
+`eval`, compare its result with a literal
+[trace](runner.md#a-trace-on-the-hgl-rust-target) or check an escaping failure.
+The [plan](../design/hgl-rust/PLAN.md) tracks further forms.
 
 | Command | What it does |
 | --- | --- |
