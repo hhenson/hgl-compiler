@@ -170,7 +170,7 @@ fn a_record_has_the_runs_of_each_test() {
          start 1\neval 1 1\ncell 1 1 1\ncell 1 2 2\nended 1\n\
          eval 1 2\ncell 1 1 1\ncell 1 2 2\nbroke 1 demo.past_the_last\n\
          failed 1 2 demo.hgl:3: demo.past_the_last, in run of `counts`\n\
-         start 2\neval 2 1\ncell 2 1 1\ncell 2 2 2\ncell 2 3 3\nbroke 2 -\n\
+         start 2\neval 2 1\ncell 2 1 1\ncell 2 2 2\nbroke 2 -\n\
          failed 2 1 demo.hgl:2: engine.panic, in run of `counts`: a node\\npanicked\n\
          start 3\neval 3 1\nfailed 3 1 panicked: no graph\n\
          start 4\neval 4 1\ncell 4 0 true\ncell 4 2 false\nended 4\n\

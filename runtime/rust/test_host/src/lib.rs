@@ -216,8 +216,10 @@ impl Running<'_> {
         let ended = simulation_bounds(config).and_then(|bounds| {
             let mut wiring = Wiring::new();
             wire(&mut wiring);
-            simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
-                if let Some(value) = publication::<T>(run) {
+            simulate_with(&Arc::new(wiring.plan()), bounds, |time, run, completed| {
+                // CEVAL-4: the test recorder runs after evaluation of the
+                // cycle. Earlier writes can still be visible on a failed run.
+                if completed && let Some(value) = publication::<T>(run) {
                     if self.recording {
                         self.record("cell", &format!("{time} {}", value.text()));
                     }
@@ -255,8 +257,8 @@ impl Running<'_> {
 /// Simulates a graph from [`START`] until nothing is due before `latest_end`.
 /// After each cycle, even one that failed, `cycled` gets the time since
 /// the start and the run with its publications ([`published`]).
-pub fn simulate(plan: &Arc<Plan>, cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
-    simulate_with(plan, DEFAULT_BOUNDS, cycled)
+pub fn simulate(plan: &Arc<Plan>, mut cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
+    simulate_with(plan, DEFAULT_BOUNDS, |time, run, _| cycled(time, run))
 }
 
 /// ERR-17.5: a configuration fails at its eval, even when the record
@@ -277,14 +279,13 @@ fn single(first: Failure) -> Failures {
 fn simulate_with(
     plan: &Arc<Plan>,
     bounds: Bounds,
-    mut cycled: impl FnMut(Time, &Run),
+    mut cycled: impl FnMut(Time, &Run, bool),
 ) -> Result<(), Failures> {
     // CRUN-2, CRUN-3: even without a stated end, latest_end is exclusive.
     let mut run = Run::start(plan, bounds.start, bounds.end.min(FOREVER - 1))?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
         let done = run.cycle(now);
-        // What a cycle published before it failed counts too.
-        cycled(now - bounds.start, &run);
+        cycled(now - bounds.start, &run, done.is_ok());
         done?;
     }
     run.end().map_err(single)

@@ -216,6 +216,7 @@ feed:
   the cycle that failed among them where the target still has them. The hgraph
   target has: hgraph stops a failed graph's nodes, core's `record` puts its
   entries in the store as it stops, and the host reads the store after that.
+  The Rust test host records the result after each completed cycle.
 - **A run cut short**, as its process stopped or its test reached its time
   limit (TST-17), has no `ended` or `broke`.
 - **A failure's message** is in no line: it names a target's nodes.
