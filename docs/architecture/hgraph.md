@@ -701,7 +701,22 @@ stem. In a multi-file module, part `rates` of `desk` produces
 `mod-desk-rates.cpp`. Above 128 KiB the assembler halves the sequence of
 pieces until each unit fits or holds one piece. Further units use suffixes
 `.2.cpp`, `.3.cpp` and so on. Each has its own line mappings (TST-15).
-The linker takes all units of each reachable module and view.
+The linker takes all units of each reachable module and view. Most
+definitions in a shared module can be unused in any one executable.
+After the provider object checks (NATIVE-7), Apple's linker discards
+unreachable definitions with `-dead_strip`. On Linux the compiler gives
+each function and datum its own section (`-ffunction-sections`,
+`-fdata-sections`) for GNU ld or lld to discard with `--gc-sections`.
+
+Measurements for #3789 use macOS arm64, Apple clang 21, SDK 0.9.41 and
+a release CLI, one run per variant. CPU includes descendants. To repeat,
+run `hgl test spec/hgl_core/tests/core_conformance --target hgraph -j8
+--keep DIR --record FILE` in a fresh workspace per variant.
+
+- With 137 objects common to 20 test links, removing the executables and
+  replaying only the link edges with `ninja -j8` took 1.60 → 0.59 s
+  (41.98 → 17.02 CPU s). Executables totalled 4,104,323,344 →
+  173,534,416 bytes. All 456 results and the recording matched byte for byte.
 
 `hgl build --compile-commands` writes `compile_commands.json` in the
 workspace using `ninja -t compdb` for its module, entry and provider rules.
@@ -779,7 +794,7 @@ a precompiled header. A test entry uses the light host header
 (`hglrt/host.h`). A test
 executable links its entry, its module's definition and test units where
 present, and their transitive dependencies. An application executable links
-its entry and its reachable production units. A unit is linked whole.
+its entry and its reachable production units.
 Executables run side by side. File stems replace each dot of a module
 or application path with a hyphen and mark folded uppercase letters
 with `+`. The `mod-`, `type-`, `test-mod-`, `test-` and `app-` prefixes

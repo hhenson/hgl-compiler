@@ -170,8 +170,8 @@ pub struct Executable {
     /// Its entry unit's file, one of [`Output::files`]: its `main`.
     pub source: String,
     /// The units it links, as positions in [`Output::units`]: its module's
-    /// units and their transitive dependencies. A unit is linked whole,
-    /// so every function it holds needs what it calls.
+    /// units and their transitive dependencies. Include every callee
+    /// before the native linker discards unused definitions.
     pub units: Vec<usize>,
     /// The providers it links, as positions in [`Output::providers`]: its
     /// units' modules' own, and those its units call.

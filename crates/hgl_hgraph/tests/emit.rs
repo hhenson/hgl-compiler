@@ -5123,9 +5123,8 @@ integration_test live_helper {
     }
 }
 
-/// A unit holds every function of its module that is written, and is
-/// linked whole. The test has a separate entry (TST-2) and links every
-/// unit its own calls into, even for callees the test never uses.
+/// The test has a separate entry (TST-2) and supplies every unit its
+/// own calls into, even for callees the linker may discard.
 #[test]
 fn an_executable_links_what_its_units_call() {
     let emitted = emit(&[
