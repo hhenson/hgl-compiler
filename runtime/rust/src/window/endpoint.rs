@@ -108,7 +108,10 @@ impl<T: Value, const MAX: Time, const MIN: Time> Out<'_, TimeWindow<T, MAX, MIN>
     }
 
     /// END-4. Forget the history, including any departure due now.
-    pub(super) fn clear_window(&mut self) {
+    pub(super) fn clear_window(&mut self)
+    where
+        T: Send + Sync,
+    {
         self.invalidate();
         *self.inside().0 = Window::by_time(MAX, MIN);
     }

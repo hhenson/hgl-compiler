@@ -33,23 +33,11 @@ pub(crate) mod children {
         command.spawn()
     }
 
-    pub(super) use spawn as spawn_sdk_pool;
+    pub(super) use spawn as spawn_sdk;
 
     /// Wait for an ordinary test command.
     pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
         Ok(child.wait()?)
-    }
-}
-
-/// Run the packed workspace with its original scheduler.
-pub(crate) fn workspace() -> Result<bool> {
-    children::watch()?;
-    let mut command = Command::new("scripts/run-test-programs");
-    command.args(["--packed", "target/debug/programs.json"]);
-    if cfg!(target_os = "linux") {
-        crate::list_checks::workspace(&mut command)
-    } else {
-        Ok(children::wait(children::spawn(&mut command)?)?.success())
     }
 }
 
@@ -84,7 +72,7 @@ pub(crate) fn sdk(suite: Suite) -> Result<bool> {
         })
         .args(["--packed", "target/debug/tests/hgl_cli-test-hgraph"]);
     let mut log = tempfile::tempfile()?;
-    let child = children::spawn_sdk_pool(&mut command)?;
+    let child = children::spawn_sdk(&mut command)?;
     let core = || run_core((jobs / 2).max(1), &log);
     let (sdk, core) = if jobs == 1 {
         let status = children::wait(child)?;

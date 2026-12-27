@@ -536,7 +536,8 @@ fn a_loop_keeps_what_no_pass_moves() {
         first(&part(three, "2", &sized(two, "2"))),
     ]
     .join("\n");
-    // The list that no pass moves has two positions, and then none.
+    // The inner reduction drops at most two positions and always empties
+    // its list. The sibling that no pass moves also empties after the loop.
     let last = format!("out = (null, {})", sized(one, "-2"));
     assert_eq!(
         in_handler(
@@ -544,7 +545,7 @@ fn a_loop_keeps_what_no_pass_moves() {
             &format!("tuple<{three}, {one}>"),
             &format!("{start}\nfor i in 0..<step {{\n{body}\n}}\n{last}")
         ),
-        [16]
+        [12, 16]
     );
 }
 

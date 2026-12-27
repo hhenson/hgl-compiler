@@ -67,6 +67,13 @@ hgraph: partial
 - Writes the feedbacks of the services an adaptor of HGL serves (SVC-23, SVC-24).
 - A `rolling_window` crosses a feedback as core's `CSVC-5` says (SVC-53).
 
+hgl-rust: partial
+
+- The engine follows a reference within its producer's rank, before its
+  readers (TIME-10, ERR-17, #3796).
+- A dictionary map counts even unread arguments for rank before dropping
+  unused ports (item 3, FN-3, #3796). Feedback is left.
+
 ## TIME-3
 
 analyser: partial
@@ -179,6 +186,11 @@ hgraph: partial
 - An endpoint query on a captured input in an anonymous function written in
   `stop` is written; `is_active` is `false` there too (#397).
 
+hgl-rust: partial
+
+- A hand-wired map member reads the current cycle's split inputs at stop
+  (MAP-7, #3796). Emitting these hooks remains open.
+
 ## TIME-6
 
 hgraph: partial
@@ -209,6 +221,7 @@ lowering: partial
 
 hgraph: partial
 
+- Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
 - Left: compute one net change for every output shape (END-5, #2026), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
