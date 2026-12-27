@@ -745,7 +745,15 @@ impl<'a> Typer<'a> {
                 PackKey::Name(name) => input.name() == Some(name.as_str()) && packed.is_none(),
                 PackKey::Position(_) => packed == Some(Pack::Positional),
             }
-        })?;
+        });
+        let Some(reached) = reached else {
+            // A matched name in the callback's own named pack has no
+            // function template. Read the lambda as a value (FN-17).
+            return node
+                .ungrouped()
+                .lambda()
+                .then(|| self.read_source(node, Some(&Type::Unknown)));
+        };
         let Type::Function(template) = reached.ty() else {
             // FN-17: the parameter it reaches takes no function, and
             // the entry is read there as a value is.

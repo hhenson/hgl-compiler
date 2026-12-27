@@ -870,6 +870,13 @@ fn a_dependent_pack_reads_anonymous_functions_in_context() {
     let checked = module(
         r#"const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
 const fn mapped<R>(f: const fn(i64) -> R, value: i64) -> R => f(value)
+const fn record(value: i64) { }
+const fn visited<R>(f: const fn(i64) -> R, value: i64) -> i64 {
+    f(value)
+    return value
+}
+const fn chained<T, R>(first: const fn(T) -> R, second: const fn(i64) -> T) -> R =>
+    first(second(1))
 const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
     requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => g(...args)
 const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
@@ -897,6 +904,9 @@ test entries {
     assert count_dependent_entries(apply, fn(x) => x + 1, 2) == 2
     let inferred = picked(mapped, fn(x) => x + 1, 2)
     assert inferred == 3
+    assert picked(visited, fn(x) => record(x), 2) == 2
+    let inferred_in_steps = picked(chained, fn(x) => x + 1, fn(x) => x + 1)
+    assert inferred_in_steps == 3
 }"#,
     );
     assert!(checked.findings.is_empty(), "{}", checked.report);
@@ -906,6 +916,7 @@ test entries {
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {
     let declarations = r#"const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn target<...Fields>(x: i64, fields: ...{Fields}) -> i64 => x
 const fn named(f: const fn(price: i64) -> i64, value: i64) -> i64 => f(value)
 const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
 operator pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
@@ -921,6 +932,7 @@ impl const fn pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for 
                 "apply, fn(x) => x + 1, fn(n: i64) => n",
                 "type/function.value",
             ),
+            ("target, 2, extra: fn(n: i64) => n", "type/function.value"),
             ("apply, fn(x) => missing_name, 2", "name/name.unknown"),
         ] {
             let checked = module(&format!(

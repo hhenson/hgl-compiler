@@ -984,13 +984,28 @@ impl<'a> Typer<'a> {
             Some((&signature.parameters[index].ty, given.inference_type()))
         }));
         infer_equations(&equations, &signature.generics, &mut found);
-        for argument in given.unwrap_or_default() {
-            if let Some(source) = anonymous_entries
-                .iter()
-                .find(|source| source.at() == argument.value.at)
-                && let Some(slot) = callback_parameter(signature, &argument.key)
-            {
-                self.infer_pack_function_result(source, signature, slot, &mut found);
+        let anonymous_slots: Vec<_> = given
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|argument| {
+                let source = anonymous_entries
+                    .iter()
+                    .find(|source| source.at() == argument.value.at)?;
+                Some((*source, callback_parameter(signature, &argument.key)?))
+            })
+            .collect();
+        if !anonymous_slots.is_empty() {
+            // GEN-3, FN-17c: a later lambda's result can provide an earlier
+            // lambda's input type. Repeat while a new generic is bound.
+            loop {
+                let unresolved = found.iter().filter(|value| value.is_none()).count();
+                for &(source, slot) in &anonymous_slots {
+                    self.infer_pack_function_result(source, signature, slot, &mut found);
+                }
+                let remaining = found.iter().filter(|value| value.is_none()).count();
+                if remaining == 0 || remaining == unresolved {
+                    break;
+                }
             }
         }
         // GEN-13: fit dependent public options once their type arguments
@@ -1142,11 +1157,7 @@ impl<'a> Typer<'a> {
         let mark = self.mark();
         let value = self.function_argument(node, &template);
         if self.take_back(mark, false) {
-            if let (Some(pattern), Type::Function(actual)) = (&written.result, &value.ty)
-                && let Some(result) = &actual.result
-            {
-                infer(pattern, result, &signature.generics, found);
-            }
+            infer(pattern, &value.ty, &signature.generics, found);
         } else if let Some(Type::Parameter { at, .. }) = &written.result
             && let Some(index) = signature
                 .generics
