@@ -1108,6 +1108,19 @@ fn facts_met(
         {
             true
         }
+        // GEN-7a: keep the fixed selector and typed path when an
+        // alternative's constant parameter could select that same entry.
+        (
+            Fact::ChildValid(guard) | Fact::ChildAdmitted(guard),
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child),
+        ) if matches!(guard.entry, Some(EntryKey::Parameter(_)))
+            && child.entry.is_some()
+            && !matches!(child.entry, Some(EntryKey::Parameter(_)))
+            && guard.input == child.input
+            && guard.steps == child.steps =>
+        {
+            true
+        }
         // TIME-1: `all_valid` of an entry that waits admits each child of it.
         (
             Fact::DeferredPackGuard {
