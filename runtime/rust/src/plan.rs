@@ -279,6 +279,7 @@ impl<P: Piece> Record<P> {
                 }
                 Ok(())
             }
+            Job::Mesh(..) => unreachable!("a piece has no child plan"),
             Job::Describe(node) => {
                 *node = Some(P::DESC);
                 Ok(())

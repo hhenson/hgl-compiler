@@ -642,9 +642,12 @@ impl Called for Loud {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
             Job::Run(..) => Flow::Ran(readers),
-            Job::Init(_) | Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Describe(_) => {
-                Flow::Idle
-            }
+            Job::Init(_)
+            | Job::Start(..)
+            | Job::Stop(..)
+            | Job::Mesh(..)
+            | Job::Find(..)
+            | Job::Describe(_) => Flow::Idle,
         }
     }
 }
@@ -762,6 +765,8 @@ fn up(host: Lower<'_>) -> Up<'_> {
         valid: 0,
         started: 5,
         stops: false,
+        mesh: None,
+        step: (0, 0),
         others: None,
     }
 }

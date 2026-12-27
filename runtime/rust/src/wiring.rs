@@ -27,6 +27,7 @@ use crate::stored::registered;
 mod branch;
 mod lifted;
 mod map;
+mod mesh;
 mod reduce;
 mod refs;
 

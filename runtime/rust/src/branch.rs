@@ -170,6 +170,8 @@ fn up<'a>(
         valid: 0,
         started: if later { -started } else { started },
         stops,
+        mesh: None,
+        step: (cx.node, 0),
         others: None,
     }
 }
@@ -427,6 +429,12 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
                 if let Err(failure) = self.stop(host, &mut node.own, cx) {
                     return Flow::Fail(failure);
                 }
+            }
+            Job::Mesh(frame, path) => {
+                let own = &mut frame.split(self.at).1.own;
+                let (_, index) = own.active.expect("a live selection");
+                let region = own.storage.frame.as_mut().expect("live branch");
+                crate::mesh::wake(&self.branches[index].plan, region.write(), &path[1..]);
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);

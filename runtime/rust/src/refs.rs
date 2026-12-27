@@ -557,7 +557,7 @@ impl<T: Stored + Copy + Default> Called for Resolver<T> {
                 node.own.own.out.replace_stamp(stamp);
             }
             Job::Describe(node) => *node = Some(DESC),
-            Job::Start(..) | Job::Find(..) => {}
+            Job::Start(..) | Job::Mesh(..) | Job::Find(..) => {}
         }
         Flow::Idle
     }
