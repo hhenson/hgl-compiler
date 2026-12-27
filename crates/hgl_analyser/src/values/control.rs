@@ -27,9 +27,7 @@ use super::read_flow::LoopMark;
 use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer, children};
 use crate::constant::Fault;
-use crate::hir::{
-    self, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt, ValueCategory,
-};
+use crate::hir::{self, Expr, ExprKind, IfInference, LocalId, Stmt, ValueCategory};
 use crate::program::{LocalKind, Program};
 use crate::program_tables::Entry;
 use crate::type_facts::{mentions_any, type_has_instance_query};
@@ -1099,26 +1097,8 @@ impl<'a> Typer<'a> {
         let body = node.iteration_body();
         let mut statements = Vec::new();
         let base = sequence.map(|sequence| {
-            let held = self.flow.locals().len();
-            let base = Expr {
-                kind: ExprKind::Local(held),
-                ty: sequence.ty.clone(),
-                at: sequence.at,
-                category: ValueCategory::Value,
-                widened: false,
-            };
-            self.flow.declare_unnamed(Local {
-                name: format!("{FIELD_LOOP_LOCAL_PREFIX}{held}"),
-                at: base.at,
-                kind: LocalKind::Let,
-                ty: base.ty.clone(),
-                category: ValueCategory::Value,
-            });
-            statements.push(Stmt::Declare {
-                local: held,
-                value: Some(sequence),
-            });
-            base
+            self.flow
+                .hold(sequence, ValueCategory::Value, &mut statements)
         });
         let name = &names[0];
         let name_at = Location::new(self.env.file, name.span);

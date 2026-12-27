@@ -17,7 +17,9 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
-use super::read_state::{DeferredProof, EntryKey, WrittenStep, opposite_sign_possible_length};
+use super::read_state::{
+    ChildPath, DeferredProof, EntryKey, Step, WrittenStep, opposite_sign_possible_length,
+};
 use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
@@ -730,7 +732,11 @@ impl<'a> Typer<'a> {
 
     /// What holds where `paths` meet ([`facts_met`]).
     pub(super) fn facts_met(&self, paths: &[&[Fact]]) -> Vec<Fact> {
-        facts_met(&|ty, parent| self.is_or_stated(ty, parent), paths)
+        facts_met(
+            &|ty, parent| self.is_or_stated(ty, parent),
+            &|guard, child| self.path_may_admit(guard, child),
+            paths,
+        )
     }
 
     /// GEN-7d, condition 3: whether the `requires` says that a `ty`, a
@@ -976,12 +982,61 @@ fn deferred_children_at_fixed_entries(paths: &[&[Fact]]) -> Vec<Fact> {
     candidates
 }
 
+/// FN-19d, GEN-7a: whether `guard`, a child of an entry of a slice, may be the
+/// child `wanted` of an entry of the pack, in one instance for the whole path
+/// (`one_child`). A step that waits may be any, and is given by no other.
+fn gives_sliced(
+    one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
+    guard: &ChildPath,
+    wanted: &ChildPath,
+) -> bool {
+    guard.entry == Some(EntryKey::Sliced)
+        && (guard.steps.iter())
+            .zip(&wanted.steps)
+            .all(|(guard, wanted)| guard == wanted || *wanted != Step::Awaited)
+        && one_child(guard, wanted)
+}
+
+/// TIME-1, FN-19d: `valid` of a child of a slice's entry and `all_valid` of
+/// what that child may be of. Where they meet they admit that child of the
+/// entry the second names.
+fn sliced_children_of_parents(
+    one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
+    paths: &[&[Fact]],
+) -> Vec<Fact> {
+    let facts = paths.iter().copied().flatten();
+    let mut candidates = Vec::new();
+    for fact in facts.clone() {
+        let (Fact::ChildValid(child) | Fact::ChildAdmitted(child)) = fact else {
+            continue;
+        };
+        let Some(last) = child.steps.last() else {
+            continue;
+        };
+        for fact in facts.clone() {
+            if let Fact::AllValid(parent) = fact
+                && gives_sliced(one_child, &child.parent(), parent)
+            {
+                let mut admitted = parent.clone();
+                admitted.steps.push(last.clone());
+                candidates.push(Fact::ChildAdmitted(admitted));
+            }
+        }
+    }
+    candidates
+}
+
 /// What holds where `paths` meet: each fact that all of them have (ERR-3,
 /// ERR-12), and of a binding's structs, with `within` as GEN-3e's relation,
 /// EXPR-34's: "the struct that one of them has proved and each other has proved
 /// too, as that struct or as one that inherits from it." The closest of a
 /// binding comes last. Of two that are apart the rule names neither.
-pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]) -> Vec<Fact> {
+/// `one_child` tells whether two paths can name one child in an instance.
+fn facts_met(
+    within: &dyn Fn(&Type, &Type) -> bool,
+    one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
+    paths: &[&[Fact]],
+) -> Vec<Fact> {
     let gives = |found: &Fact, fact: &Fact| match (found, fact) {
         (Fact::Struct(at, found), Fact::Struct(local, ty)) => at == local && within(found, ty),
         (
@@ -1001,6 +1056,33 @@ pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]
         {
             parent.input == child.input && gives_entry(parent.entry.as_ref(), child.entry.as_ref())
         }
+        (
+            Fact::ChildValid(guard) | Fact::ChildAdmitted(guard),
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child),
+        )
+        | (Fact::AllValid(guard), Fact::AllValid(child))
+            if gives_sliced(one_child, guard, child) =>
+        {
+            true
+        }
+        (Fact::AllValid(guard), Fact::ChildValid(child) | Fact::ChildAdmitted(child))
+            if child.steps.last().is_some_and(|last| {
+                // The child is in the collection both guards name.
+                let mut guard = guard.clone();
+                guard.steps.push(last.clone());
+                gives_sliced(one_child, &guard, child)
+            }) =>
+        {
+            true
+        }
+        // TIME-1: `all_valid` of an entry that waits admits each child of it.
+        (
+            Fact::DeferredPackGuard {
+                pack,
+                all_valid: true,
+            },
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child),
+        ) if child.steps.len() == 1 => *pack == child.input && child.entry.is_some(),
         // GEN-7a: keep the fixed constraint when an unresolved alternative
         // may admit the same whole entry. A fitted join compares real keys.
         (Fact::DeferredPackGuard { pack, .. }, Fact::ChildValid(child))
@@ -1024,7 +1106,8 @@ pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]
         _ => found == fact,
     };
     let mut met: Vec<&Fact> = Vec::new();
-    let candidates = deferred_children_at_fixed_entries(paths);
+    let mut candidates = deferred_children_at_fixed_entries(paths);
+    candidates.extend(sliced_children_of_parents(one_child, paths));
     for fact in paths.iter().copied().flatten().chain(&candidates) {
         let on_each = |path: &&[Fact]| path.iter().any(|found| gives(found, fact));
         if !met.contains(&fact) && paths.iter().all(on_each) {
@@ -1407,6 +1490,11 @@ pub(super) fn not_null(expected: Option<&Type>) -> Option<&Type> {
         Some(Type::Nullable(inner)) => not_null(Some(inner)),
         other => other,
     }
+}
+
+/// Whether `ty` is a list of no size, or a `T?` of one.
+pub(super) fn unsized_list(ty: &Type) -> bool {
+    matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
 }
 
 /// TYPE-10: true when `actual` supplies an unsized list at a position

@@ -389,9 +389,9 @@ impl<'a> Typer<'a> {
         self.check_written(result.as_ref(), value.ty.omission_removed(), value.at);
     }
 
-    /// GEN-8: the written types of core's `getattr_<C, V>` or
+    /// GEN-8: the written types of core's `getattr_<C, V>`, `slice<S, R>` or
     /// `getitem_<C, K, V>`, leaving omitted arguments to the read.
-    fn written_types<const N: usize>(
+    pub(super) fn written_types<const N: usize>(
         &mut self,
         call: Written<'_>,
         callee: &TokenSite,
@@ -462,6 +462,17 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// True where the field read, of type `ty`, is of the type `written`
+    /// for it: the field's own, or the one its value is read as (TYPE-9,
+    /// TYPE-11). A result is not converted, so a V that a `V?` or an `f64`
+    /// could take is another type.
+    pub(super) fn is_written(&self, written: &Type, ty: &Type) -> bool {
+        let held = held_type(self.env.program, ty);
+        [ty, &held]
+            .into_iter()
+            .any(|ty| same_type(written, ty) != Some(false) && self.admits(written, ty))
+    }
+
     /// GEN-8, TYPE-9/11, TIME-9: V describes the endpoint when it
     /// is named, and the held value when a hook reads its payload.
     fn written_result(
@@ -501,7 +512,7 @@ impl<'a> Typer<'a> {
     }
 
     /// Reports the type `written` for what is a `ty`, at `at`.
-    fn written_mismatch(&mut self, written: &Type, ty: &Type, at: Location) {
+    pub(super) fn written_mismatch(&mut self, written: &Type, ty: &Type, at: Location) {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,

@@ -21,7 +21,7 @@ use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
 use super::forms::{atomic_payload, index_collection, index_result, received_type};
 use super::held::held_type;
-use super::read_state::BoundPack;
+use super::read_state::{BoundPack, PackSlice};
 use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
@@ -273,7 +273,7 @@ impl AnonymousIndexContext<'_> {
                 return;
             }
             Term::Apply {
-                head: Head::Identity(CoreName::GetItem),
+                head: Head::Identity(CoreName::GetItem | CoreName::Slice),
                 ..
             } => evidence.index = true,
             Term::Ref(NameKey::Lexical(_)) => {
@@ -781,13 +781,21 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         let root = base.ungrouped();
-        if let Some(named) = self.local_use(root).filter(|&local| self.names_pack(local)) {
+        if let Some(named) = self.pack_named(root) {
             self.retain_read(Read::Pack, node.at(), node);
-            let pack = self.pack_origin(named);
+            if root.slices() && !self.check_pack_slice(root) {
+                return (ExprKind::Unread, Type::Unknown);
+            }
+            // FN-19d: an entry of a slice is one of the parameter pack.
+            let slice = self.sliced_pack(root);
+            let pack = (slice.as_ref()).map_or_else(|| self.pack_origin(named), |of| of.origin);
             if self.flow.bound_packs().contains_key(&pack) {
                 return self.bound_pack_entry(pack, named, node, index);
             }
-            let (kind, ty) = self.pack_entry(pack, named, index);
+            let (kind, ty) = match &slice {
+                Some(slice) => self.sliced_entry(slice, root, index),
+                None => self.pack_entry(pack, named, index),
+            };
             let at = node.at();
             let input = self.is_temporal_input(pack);
             let child = self.reads_children()
@@ -995,6 +1003,54 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// FN-19d, condition 1: the entry of `slice`, written `named`, at a
+    /// constant position, which counts from 0 and, below zero, from its end.
+    fn sliced_entry(
+        &mut self,
+        slice: &PackSlice,
+        named: Written<'_>,
+        index: Written<'_>,
+    ) -> (ExprKind, Type) {
+        // As `pack_entry` of the whole pack.
+        if self.modes.naming_tests() {
+            return self.pack_member(slice.origin, index);
+        }
+        let key = match self.pack_entry_key(index) {
+            PackEntryKey::Known(_, key) => key,
+            PackEntryKey::Deferred => return self.deferred_sliced_entry(slice.origin),
+            PackEntryKey::Rejected => return (ExprKind::Unread, Type::Unknown),
+        };
+        let (Some(inputs), Some(taken)) = (&self.env.inputs.pack_inputs, &slice.taken) else {
+            return self.deferred_sliced_entry(slice.origin);
+        };
+        let of = match key.value {
+            ConstantValue::Int(position) => crate::hir::resolve_index(position, taken.len()),
+            _ => None,
+        };
+        let Some(entry) = of.map(|of| &inputs.values[taken[of]]) else {
+            let pack = named.text().to_owned();
+            self.pack_member_fault(index.at(), &MemberFault::Missing { pack, key });
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        let kind = ExprKind::PackEntry {
+            pack: slice.origin,
+            key: entry.key.clone(),
+        };
+        (kind, entry.ty.clone())
+    }
+
+    /// An entry of a slice of `pack` that only an instance selects. In a hook
+    /// a child of an input is known by its entry (TIME-1), so there one that
+    /// has children has no type until then.
+    fn deferred_sliced_entry(&self, pack: usize) -> (ExprKind, Type) {
+        let (kind, ty) = self.deferred_pack_entry(pack);
+        if self.is_temporal_input(pack) && self.reads_children() && super::children::collection(&ty)
+        {
+            return (kind, Type::Unknown);
+        }
+        (kind, ty)
+    }
+
     /// FN-19, GEN-17: the unspecialized parameter identifies the type
     /// pack even after substitution has erased the name of its slot.
     fn queried_pack_entry(&self, pack: usize, key: &ConstantValue) -> Option<Type> {
@@ -1081,16 +1137,7 @@ impl<'a> Typer<'a> {
                 return PackEntryKey::Rejected;
             }
         };
-        let value = source.substituted(&|at| {
-            self.env
-                .instance()
-                .iter()
-                .chain(self.flow.bound())
-                .find_map(|(declared, given)| match given {
-                    Argument::Constant(given) if *declared == at => Some(given.value.clone()),
-                    _ => None,
-                })
-        });
+        let value = self.in_this_pass(&source);
         // GEN-17 reports the written key. A generic parameter used as
         // the key instead names the value this instance supplies.
         let text = if matches!(source, ConstantValue::Parameter { .. }) {

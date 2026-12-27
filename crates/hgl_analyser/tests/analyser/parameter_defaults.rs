@@ -277,7 +277,7 @@ fn an_omitted_default_keeps_the_helper_constant_failure() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:28 type/generic.argument_constant GEN-8"],
+        ["m.hgl:4:28 type/constant.failure GEN-8"],
         "{}",
         checked.report
     );

@@ -23,6 +23,40 @@ pub(super) struct Written<'a> {
     pub(super) used: Use,
 }
 
+/// The parts of a slice as they are written, in brackets or in a call.
+#[derive(Clone, Copy)]
+pub(super) struct WrittenSlice<'w> {
+    /// The whole slice.
+    pub(super) node: Written<'w>,
+    /// What is sliced.
+    pub(super) base: Written<'w>,
+    pub(super) begin: Option<Written<'w>>,
+    pub(super) end: Option<Written<'w>>,
+    pub(super) step: Option<Written<'w>>,
+    /// The option `closed`, which a written call alone gives.
+    pub(super) closed: Option<Written<'w>>,
+}
+
+impl<'w> WrittenSlice<'w> {
+    /// The parts of `x[a:b:c]`, `None` where `x` is missing.
+    pub(super) fn brackets(node: Written<'w>) -> Option<Self> {
+        Some(Self {
+            node,
+            base: node.operand(Operand::Base)?,
+            begin: node.operand(Operand::Begin),
+            end: node.operand(Operand::End),
+            step: node.operand(Operand::Step),
+            closed: None,
+        })
+    }
+
+    /// Whether `part` is the step, which is an `i64`, and not an end, which
+    /// is an `i64?` (EXPR-35).
+    pub(super) fn is_step(&self, part: Written<'_>) -> bool {
+        self.step.is_some_and(|step| step.site() == part.site())
+    }
+}
+
 impl Program {
     /// Read a term without borrowing any of the typer's mutable results.
     pub(super) fn operand_use(&self, owner: OwnerId, used: Use) -> Written<'_> {
@@ -101,6 +135,18 @@ impl<'a> Written<'a> {
     /// The operation at this use, common to all its groups.
     pub(super) fn term(self) -> &'a Term {
         self.body().term(self.own().used.term)
+    }
+
+    /// EXPR-35: `x[a:b:c]`, and no grouping around one.
+    pub(super) fn slices(self) -> bool {
+        self.direct()
+            && matches!(
+                self.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::Slice),
+                    ..
+                }
+            )
     }
 
     /// The exact written occurrence including parentheses.

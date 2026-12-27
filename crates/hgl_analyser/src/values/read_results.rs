@@ -493,6 +493,17 @@ impl<'a> Results<'a> {
         clean
     }
 
+    /// Drops what a trial has reported since `reported` where all of it has
+    /// the code `code`. True where it had reported that, and nothing else.
+    pub(super) fn drop_reports_of(&mut self, code: &str, reported: usize) -> bool {
+        let found = &self.diagnostics.as_slice()[reported..];
+        let only = !found.is_empty() && found.iter().all(|found| found.code.as_str() == code);
+        if only {
+            self.diagnostics.truncate(reported);
+        }
+        only
+    }
+
     /// Keeps the cold read's reports and other results, dropping its runtime selections.
     pub(super) fn discard_selections(&mut self, mark: &ResultsMark) {
         self.discard(mark, Change::changes_selection);
