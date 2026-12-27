@@ -7,13 +7,13 @@ use super::candidates::{parameter_types, payload_fits, result_in_candidate};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 
-use hgl_diagnostics::{Category, Diagnostics, Severity};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Severity};
 
 use crate::body::Slot;
 use crate::constant::{Constants, Scope};
 use crate::declared::{bind_result, result_types_differ, substitute_within};
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
-use crate::types::{Argument, Detail, GenericKind, NamedKind, Parameter, Scalar, Signature, Type};
+use crate::types::{Argument, Detail, GenericKind, NamedKind, Scalar, Signature, Type};
 use crate::{codes, error};
 
 use super::forms::index_collection;
@@ -63,18 +63,8 @@ pub(crate) fn check_candidate_contracts(
             } else {
                 None
             };
-            if let Some((parameter, given, mode)) = missing_modifier(public, signature) {
-                // GEN-23: candidate parameter omits the operator's `const` or `var`.
-                diagnostics.emit(
-                    error(
-                        Category::Operator,
-                        codes::IMPL_PARAMETER,
-                        given.at,
-                        format!("parameter `{}` must keep the operator's {mode}", given.name),
-                        "GEN-6",
-                    )
-                    .with_related(parameter.at, "the operator's parameter"),
-                );
+            if let Some(problem) = missing_modifier(public, signature) {
+                diagnostics.emit(problem);
                 continue;
             }
             // GEN-19, GEN-19c to GEN-19e: core's own candidates are core's to
@@ -296,10 +286,7 @@ fn language_members(ty: &Type) -> bool {
 
 /// GEN-6 and FN-15: a candidate preserves const. Only the candidate
 /// can mark a parameter var, so a public var has its own declaration error.
-fn missing_modifier<'a>(
-    public: &'a Signature,
-    candidate: &'a Signature,
-) -> Option<(&'a Parameter, &'a Parameter, &'static str)> {
+fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
         .parameters
         .iter()
@@ -316,7 +303,17 @@ fn missing_modifier<'a>(
             } else {
                 return None;
             };
-            Some((parameter, given, mode))
+            // GEN-23: point to the candidate and relate the public parameter.
+            Some(
+                error(
+                    Category::Operator,
+                    codes::IMPL_PARAMETER,
+                    given.at,
+                    format!("parameter `{}` must keep the operator's {mode}", given.name),
+                    "GEN-6",
+                )
+                .with_related(parameter.at, "the operator's parameter"),
+            )
         })
 }
 
