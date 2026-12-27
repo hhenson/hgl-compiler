@@ -14,16 +14,13 @@ use super::{argument, hgl_in, sdk_named, text};
 
 /// TST-12 to TST-15, TST-17: account for every parsed case, even one
 /// omitted entirely from an otherwise successful run.
-fn run(folder: &str) {
+pub(super) fn run(root: &Path, integration: bool) {
     if !sdk_named() {
         return;
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/hgraph/fixtures")
-        .join(folder);
     let scratch = tempfile::tempdir().unwrap();
     let report = scratch.path().join("results.json");
-    let directory = argument(&root);
+    let directory = argument(root);
     let json = argument(&report);
     let mut args = vec![
         "test",
@@ -33,7 +30,6 @@ fn run(folder: &str) {
         "--results-json",
         &json,
     ];
-    let integration = folder == "integration";
     if integration {
         args.push("--integration");
     }
@@ -45,8 +41,12 @@ fn run(folder: &str) {
         text(&output.stderr)
     );
     let cases: Vec<CaseResult> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
-    let parsed =
-        parse_program_as_written(&[SourcePath::given(root)], Default::default(), true).unwrap();
+    let parsed = parse_program_as_written(
+        &[SourcePath::given(root.to_owned())],
+        Default::default(),
+        true,
+    )
+    .unwrap();
     let mut expected: HashSet<_> = hgl_runner::inventory(
         &parsed.sources,
         &parsed.files,
@@ -55,7 +55,7 @@ fn run(folder: &str) {
     )
     .into_iter()
     .collect();
-    assert!(!expected.is_empty(), "no cases in {folder}");
+    assert!(!expected.is_empty(), "no cases in {}", root.display());
     for case in cases {
         let site = case.site;
         assert_eq!(case.outcome, Status::Passed, "{site:?}: {:?}", case.reason);
@@ -74,7 +74,10 @@ macro_rules! suite {
         #[test]
         #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
         fn $name() {
-            run($folder);
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/hgraph/fixtures")
+                .join($folder);
+            run(&root, $folder == "integration");
         }
     };
 }
