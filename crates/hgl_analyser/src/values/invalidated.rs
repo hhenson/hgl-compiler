@@ -386,8 +386,8 @@ impl Handler<'_> {
     /// later pass finds the lists as the one before it left them, so the
     /// body is read until what the head holds is what every pass finds.
     ///
-    /// That ends: each reading but the last forgets, for good, the size of
-    /// a list or what is known of its other parts, and the body names a
+    /// That ends: each reading but the last forgets, for good, a list's
+    /// exact size, its upper bound or what is known of its parts. The body names a
     /// finite number of lists. A loop inside another is read again in each
     /// reading of the outer one, which finds no more known than the one
     /// before it did. So the inner one starts from the head it came to, and
@@ -405,7 +405,11 @@ impl Handler<'_> {
             if !head.live {
                 return;
             }
-            let lists = head.clone().meet(ended).lists;
+            let lists = if ended.live {
+                head.lists.widen(&ended.lists)
+            } else {
+                head.lists.clone()
+            };
             if lists == head.lists {
                 self.heads.insert(at, lists);
                 return;
@@ -546,18 +550,31 @@ impl Handler<'_> {
         let (base, step) = match &value.kind {
             ExprKind::Field { base, member } => {
                 let part = i64::try_from(*member).ok();
-                (base, Step { part, grows: false })
+                (
+                    base,
+                    Step {
+                        part,
+                        grows: false,
+                        dictionary: false,
+                    },
+                )
             }
             ExprKind::Index { base, index } => {
                 let of = self.place(base)?;
-                let part = self.position(&of, index);
-                let grows = match of {
-                    Type::List { size, .. } => size.is_none(),
-                    Type::Tuple(_) => false,
-                    // A dictionary's keys are not told apart.
+                let (part, grows, dictionary) = match of {
+                    Type::List { ref size, .. } => (self.position(&of, index), size.is_none(), false),
+                    Type::Tuple(_) => (self.position(&of, index), false, false),
+                    Type::Dict { .. } => (None, false, true),
                     _ => return None,
                 };
-                (base, Step { part, grows })
+                (
+                    base,
+                    Step {
+                        part,
+                        grows,
+                        dictionary,
+                    },
+                )
             }
             ExprKind::CheckedChild { read, .. } => return self.steps(read),
             ExprKind::PresentChild(inner)
@@ -962,8 +979,20 @@ impl Handler<'_> {
                     Some(_) => held,
                     None => self.resized(arguments, held),
                 };
-                if self.property(arguments, 1).is_some() {
-                    held.may_drop();
+                // TYPE-16h: empty removals and removals of absent positions
+                // do nothing. A removal can affect only the position it names.
+                match self.property(arguments, 1).map(|removed| &removed.kind) {
+                    Some(ExprKind::Sequence(entries)) => {
+                        for entry in entries {
+                            let Some(at) = self.constant(entry) else {
+                                held.may_drop();
+                                break;
+                            };
+                            held.may_remove(at);
+                        }
+                    }
+                    Some(_) => held.may_drop(),
+                    None => {}
                 }
                 let Some(entries) = self.property(arguments, 0) else {
                     return held;
@@ -1012,13 +1041,10 @@ impl Handler<'_> {
     /// written with `arguments`, leaves it (TYPE-16e).
     fn resized(&self, arguments: &[Argument], mut held: Extent) -> Extent {
         if let Some(size) = self.property(arguments, 2) {
-            held.resize(match self.constant(size) {
-                // A count below zero drops positions.
-                Some(count) if count < 0 => {
-                    held.size().map(|size| size.saturating_add(count).max(0))
-                }
-                size => size,
-            });
+            match self.constant(size) {
+                Some(count) if count < 0 => held.reduce(count),
+                size => held.resize(size),
+            }
         } else if let Some(entries) = self.property(arguments, 0) {
             match pairs(entries) {
                 Some(pairs) => {

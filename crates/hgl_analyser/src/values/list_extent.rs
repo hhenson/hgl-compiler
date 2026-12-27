@@ -20,6 +20,8 @@ pub(super) struct Extent {
     /// The positions of the list that is here; none where the program does
     /// not show how many.
     size: Option<i64>,
+    /// The maximum size when paths may disagree on the exact size.
+    upper: Option<i64>,
     /// The parts that differ from [`Extent::rest`], by position or by a
     /// field's place in its struct. A `BTreeMap` keeps them in order, so
     /// two that say the same compare equal.
@@ -37,6 +39,8 @@ pub(super) struct Step {
     /// Whether it is a position of a list that grows to hold it
     /// (TYPE-16e).
     pub(super) grows: bool,
+    /// A dictionary key, whose entry is left to the run.
+    pub(super) dictionary: bool,
 }
 
 impl Extent {
@@ -44,6 +48,7 @@ impl Extent {
     pub(super) fn empty() -> Extent {
         Extent {
             size: Some(0),
+            upper: Some(0),
             parts: BTreeMap::new(),
             open: false,
         }
@@ -53,6 +58,7 @@ impl Extent {
     pub(super) fn unknown() -> Extent {
         Extent {
             size: None,
+            upper: None,
             parts: BTreeMap::new(),
             open: true,
         }
@@ -86,8 +92,23 @@ impl Extent {
 
     /// What is known where either of two may hold: what they agree on.
     pub(super) fn join(&self, other: &Extent) -> Extent {
+        self.merge(other, false)
+    }
+
+    /// Joins successive loop heads and forgets a changing bound so that
+    /// the analysis reaches a fixed point without counting loop passes.
+    pub(super) fn widen(&self, other: &Extent) -> Extent {
+        self.merge(other, true)
+    }
+
+    fn merge(&self, other: &Extent, widen: bool) -> Extent {
         let mut met = Extent {
             size: self.size.filter(|_| self.size == other.size),
+            upper: self
+                .upper
+                .zip(other.upper)
+                .filter(|(one, other)| !widen || one == other)
+                .map(|(one, other)| one.max(other)),
             parts: BTreeMap::new(),
             open: self.open || other.open,
         };
@@ -100,7 +121,7 @@ impl Extent {
             .copied()
             .collect();
         for at in places {
-            met.put(at, self.part(Some(at)).join(&other.part(Some(at))));
+            met.put(at, self.part(Some(at)).merge(&other.part(Some(at)), widen));
         }
         met
     }
@@ -118,6 +139,7 @@ impl Extent {
     /// empty (TYPE-16e); where the size is not known, any may have been.
     pub(super) fn resize(&mut self, size: Option<i64>) {
         self.size = size;
+        self.upper = size;
         match size {
             // `retain` keeps the entries that the closure is true of.
             Some(size) => self.parts.retain(|at, _| *at < size),
@@ -125,18 +147,38 @@ impl Extent {
         }
     }
 
+    /// Drops a tail of length `-count`, clamping the size at zero (TYPE-16e).
+    pub(super) fn reduce(&mut self, count: i64) {
+        let reduce = |size: i64| size.saturating_add(count).max(0);
+        let upper = self.upper.map(reduce);
+        self.resize(self.size.map(reduce).or(upper.filter(|&upper| upper == 0)));
+        self.upper = upper;
+        if let Some(upper) = upper {
+            self.parts.retain(|at, _| *at < upper);
+        }
+    }
+
     /// Gives the list here positions up to `last`, where the program shows
     /// it, and drops none (TYPE-16e).
     pub(super) fn grow(&mut self, last: Option<i64>) {
-        self.size = self
-            .size
-            .zip(last)
-            .map(|(size, last)| size.max(last.saturating_add(1)));
+        let grow = |size: Option<i64>| {
+            size.zip(last)
+                .map(|(size, last)| size.max(last.saturating_add(1)))
+        };
+        self.size = grow(self.size);
+        self.upper = grow(self.upper);
     }
 
     /// Any part may have been dropped, and be empty.
     pub(super) fn may_drop(&mut self) {
         for (at, part) in std::mem::take(&mut self.parts) {
+            self.put(at, part.join(&Extent::empty()));
+        }
+    }
+
+    /// A removal may clear the value at this position (TYPE-16h).
+    pub(super) fn may_remove(&mut self, at: i64) {
+        if let Some(part) = self.parts.get(&at) {
             self.put(at, part.join(&Extent::empty()));
         }
     }
@@ -187,8 +229,12 @@ impl Extent {
 
     /// What is known of the place that `steps` lead to from here.
     pub(super) fn at(&self, steps: &[Step]) -> Extent {
-        steps
-            .iter()
-            .fold(self.clone(), |here, step| here.part(step.part))
+        steps.iter().fold(self.clone(), |here, step| {
+            if step.dictionary {
+                Extent::unknown()
+            } else {
+                here.part(step.part)
+            }
+        })
     }
 }

@@ -290,6 +290,54 @@ fn a_list_delta_is_read_with_the_size_an_earlier_write_leaves() {
     ));
 }
 
+/// TIME-7, TYPE-16e/h: an empty or out-of-range removal leaves a nested
+/// list's size alone.
+#[test]
+fn ignored_list_removals_keep_child_sizes() {
+    for removed in ["[]", "[1]"] {
+        let before = format!(
+            "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])\n\
+             out = delta<list<list<i64>>>(removed: {removed})"
+        );
+        assert!(after(
+            "x: i64",
+            "list<list<i64>>",
+            &before,
+            "delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: -2)])"
+        ));
+    }
+}
+
+/// TIME-7: a write through a dictionary key leaves its siblings alone.
+#[test]
+fn a_dictionary_write_keeps_sibling_list_sizes() {
+    assert!(after(
+        "xs: list<i64>",
+        "tuple<dict<i64, list<i64>>, list<i64>>",
+        "out[0][0] = xs",
+        "(null, delta<list<i64>>())"
+    ));
+}
+
+/// TIME-7, TYPE-16e: a reduction can empty a list on every path even
+/// when the paths disagree on its size.
+#[test]
+fn a_reduction_uses_the_upper_size_across_branches() {
+    let before = "if flag { out = delta<list<i64>>(size_modified: 1) } \
+                  else { out = delta<list<i64>>(size_modified: 2) }";
+    for (count, rejects) in [(-1, false), (-2, true)] {
+        assert_eq!(
+            after(
+                "flag: bool",
+                "list<i64>",
+                before,
+                &format!("delta<list<i64>>(size_modified: {count})")
+            ),
+            rejects
+        );
+    }
+}
+
 /// TIME-7, TYPE-16e: the size each list has is its own, and what the writes
 /// before it leave it with.
 #[test]
