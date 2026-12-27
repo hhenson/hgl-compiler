@@ -72,6 +72,16 @@ fn closed_first(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> {
         ends
     }}(xs, p, 2)
 }
+fn closed_assigns(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> {
+    var p: i64
+    return slice{closed: {
+        p = 1
+        ends
+    }}({
+        let k = p
+        [xs[k], xs[0], xs[2]]
+    }, 0, p)
+}
 
 # GEN-7: a generic size, its ends known as the graph is built.
 fn of_size<N>(xs: list<i64, N>, const n: i64) -> list<i64> => xs[:n]
@@ -149,6 +159,8 @@ test in_written_order {
     assert eval rebound_live(xs: [[1, 2, 3]], ys: [[4, 5, 6]], n: [2]) == [[1, 2]]
     assert eval end_first(xs: [[1, 2, 3]]) == [[]]
     assert eval closed_first(xs: [[1, 2, 3]], ends: .both) == [[2, 3]]
+    assert eval closed_assigns(xs: [[1, 2, 3]], ends: .both) == [[2, 1]]
+    assert eval closed_assigns(xs: [[1, 2, 3]], ends: .begin) == [[2]]
 }
 
 test a_generic_size {

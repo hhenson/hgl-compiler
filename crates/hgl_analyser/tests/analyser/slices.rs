@@ -1494,3 +1494,91 @@ const fn elsewhere_named(x: result<str?, str>) -> str => slice(x, 1) #! type/res
 "#,
     );
 }
+
+/// EXPR-2, EXPR-3, EXPR-13: `closed`, the parts and what is sliced are read in
+/// the order written, so one written first reads no `var` that a later one
+/// assigns, and what it assigns is read by a later one.
+#[test]
+fn a_named_slice_in_a_graph_is_read_in_the_order_written() {
+    sliced(
+        r#"module m
+fn ordered(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> {
+    var p: i64
+    return slice{closed: {
+        p = 1
+        ends
+    }}({
+        let k = p
+        xs
+    }, 0, 2)
+}
+fn end_first(xs: list<i64, 3>, const n: i64) -> list<i64> {
+    var p: i64
+    return slice(end: {
+        p = n
+        p
+    }, sequence: {
+        let k = p
+        xs
+    }, begin: p)
+}
+fn late(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> {
+    var p: ClosedEnds
+    return slice{closed: p}({ #! name/binding.unassigned EXPR-3
+        p = ends
+        xs
+    }, 0, 2)
+}
+fn late_end(xs: list<i64, 3>) -> list<i64> {
+    var p: i64
+    return slice(end: p, sequence: { #! name/binding.unassigned EXPR-3
+        p = 2
+        xs
+    })
+}
+fn unassigned(xs: list<i64, 3>) -> list<i64> {
+    var n: i64
+    return slice(end: n, sequence: xs) #! name/binding.unassigned EXPR-3
+}
+fn unassigned_step(xs: list<i64, 3>) -> list<i64> {
+    var n: i64
+    return slice(step: n, sequence: xs, end: 2) #! name/binding.unassigned EXPR-3
+}
+fn unassigned_last(xs: list<i64, 3>) -> list<i64> {
+    var n: i64
+    return slice(xs, end: n) #! name/binding.unassigned EXPR-3
+}
+fn unassigned_row(xs: list<i64, 3>, const n: i64) -> list<i64> {
+    var ys: list<i64, 3>
+    return slice(end: n, sequence: ys) #! name/binding.unassigned EXPR-3
+}
+fn of_a_tuple(xs: tuple<i64, str>) -> tuple<str> {
+    var n: i64
+    return slice(begin: n, sequence: xs) #! name/binding.unassigned EXPR-3
+}
+fn of_any_list(xs: list<i64>) -> list<i64> {
+    var n: i64
+    return slice(end: n, sequence: xs) #! name/binding.unassigned EXPR-3
+}
+"#,
+    );
+}
+
+/// EXPR-14: a connection given to `closed` rejects, whatever the ends are and
+/// however it is written.
+#[test]
+fn a_connected_closed_of_a_slice_rejects() {
+    sliced(
+        r#"module m
+fn constant_ends(xs: list<i64, 3>, ends: ClosedEnds) -> list<i64> => slice{closed: ends}(xs, 0, 2) #! phase/connection.as_constant EXPR-14
+fn built_end(xs: list<i64, 3>, ends: ClosedEnds, const n: i64) -> list<i64> => slice{closed: ends}(xs, 0, n) #! phase/connection.as_constant EXPR-14
+fn live_end(xs: list<i64, 3>, ends: ClosedEnds, n: i64) -> list<i64> => slice{closed: ends}(xs, 0, n) #! phase/connection.as_constant EXPR-14
+fn any_list(xs: list<i64>, ends: ClosedEnds) -> list<i64> => slice{closed: ends}(xs, 0, 2) #! phase/connection.as_constant EXPR-14
+fn in_a_local(xs: list<i64, 3>, ends: ClosedEnds) -> list<i64> {
+    let how = ends
+    return slice{closed: how}(xs, 0, 2) #! phase/connection.as_constant EXPR-14
+}
+fn configured(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> => slice{closed: ends}(xs, 0, 2)
+"#,
+    );
+}
