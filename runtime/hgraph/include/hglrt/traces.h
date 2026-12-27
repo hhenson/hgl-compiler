@@ -806,7 +806,7 @@ class Publisher<list<V>> {
             positions_.resize(size);
             for (const i64 position : delta.removed) {
                 if (position >= 0 && static_cast<std::size_t>(position) < size) {
-                    positions_[static_cast<std::size_t>(position)] = Publisher<V>{};
+                    lose(positions_[static_cast<std::size_t>(position)]);
                 }
             }
             for (const auto& [position, change] : delta.updated) {
@@ -857,7 +857,7 @@ class Publisher<std::array<V, N>> {
             const list_delta<std::array<V, N>>& delta = std::get<0>(cell);
             for (const i64 position : delta.removed) {
                 if (position >= 0 && static_cast<std::size_t>(position) < N) {
-                    positions_[static_cast<std::size_t>(position)] = Publisher<V>{};
+                    lose(positions_[static_cast<std::size_t>(position)]);
                 }
             }
             for (const auto& [position, change] : delta.updated) {
@@ -1090,7 +1090,7 @@ class Writer<list<V>, list_delta<list<V>, DV>> {
         positions_.resize(size);
         for (const i64 position : change.removed) {
             if (position >= 0 && static_cast<std::size_t>(position) < size) {
-                positions_[static_cast<std::size_t>(position)] = Writer<V, DV>{};
+                lose(positions_[static_cast<std::size_t>(position)]);
             }
         }
         for (const auto& [position, part] : change.updated) {
@@ -1136,7 +1136,7 @@ class Writer<std::array<V, N>, list_delta<std::array<V, N>, DV>> {
         given_ = true;
         for (const i64 position : change.removed) {
             if (position >= 0 && static_cast<std::size_t>(position) < N) {
-                positions_[static_cast<std::size_t>(position)] = Writer<V, DV>{};
+                lose(positions_[static_cast<std::size_t>(position)]);
             }
         }
         for (const auto& [position, part] : change.updated) {

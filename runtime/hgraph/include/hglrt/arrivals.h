@@ -30,7 +30,9 @@
 // list which grows. Of one that has no value it takes nothing, and such a list
 // keeps its size (TYPE-16h); of any other it takes the size as well. Where the
 // deltas do not say which it is, what one names of the field and what another
-// removes of it are steps apart.
+// removes of it are steps apart. A list delta that removes a position whose
+// type can hold such a size also stays in its own step: the preceding changes
+// determine whether that position has a value when the removal is applied.
 //
 // And a removal from a nullable struct or tuple, which fails where that has a value
 // (`apply_whole_delta`, structs.h). Unless it is known to be null, the offer is a step of
@@ -276,13 +278,19 @@ struct MergedEntry {
 template <class D, class... M>
 class MergedParts {
   public:
-    static constexpr bool takes_any = (M::takes_any && ...);
+    // A struct delta can name an unknown field even when every child takes any delta.
+    static constexpr bool takes_any = !hglrt::struct_change<D> && (M::takes_any && ...);
     static constexpr bool keeps_size = (M::keeps_size || ...);
 
     explicit MergedParts(bool fresh) : fresh_(fresh) {}
 
     [[nodiscard]] bool takes(const D& change) const {
-        if constexpr (takes_any) {
+        if constexpr (hglrt::struct_change<D>) {
+            if (hglrt::detail::has_unknown_removed(change)) {
+                return false;
+            }
+        }
+        if constexpr ((M::takes_any && ...)) {
             return true;
         } else {
             const auto taken = [&]<class Part>(const MergedEntry<Part>& held, const auto& given, bool removed) {
@@ -520,6 +528,13 @@ class MergedList {
                 return false;
             }
         }
+        if constexpr (M::keeps_size) {
+            // Publish the removal in order (CSVC-11). An invalid position can
+            // still hold a list's size, including within a tuple (TYPE-16h.6).
+            if (!change.removed.empty()) {
+                return false;
+            }
+        }
         if constexpr (!M::takes_any) {
             for (const auto& [position, given] : change.updated) {
                 const auto held = entries_.find(position);
@@ -529,6 +544,30 @@ class MergedList {
                 }
             }
         }
+        return true;
+    }
+
+    /// Accumulates consecutive valid removal-only offers. With no update or
+    /// resize between them, each position needs one removal (TYPE-16h.6, CSVC-11).
+    static bool merge_removals(D& earlier, D& later)
+        requires M::keeps_size
+    {
+        const auto valid_removals_only = [](const D& change) {
+            if (change.size_modified.has_value() || !change.updated.empty() || change.removed.empty() ||
+                *change.removed.begin() < 0) {
+                return false;
+            }
+            if constexpr (Shape::growing) {
+                // A nonnegative position outside a growing list is ignored.
+                return true;
+            } else {
+                return static_cast<std::uint64_t>(*change.removed.rbegin()) < Shape::size;
+            }
+        };
+        if (!valid_removals_only(earlier) || !valid_removals_only(later)) {
+            return false;
+        }
+        earlier.removed.merge(later.removed);
         return true;
     }
 
@@ -665,6 +704,12 @@ class MergedNullable {
             return true;
         }
         const D& given = *change.value;
+        // Keep an invalid offer on its own for publication to report (CSVC-11).
+        if (hglrt::detail::any_removed_part<T>(given, [](const auto& part) {
+                return hglrt::detail::has_unknown_removed(part);
+            })) {
+            return false;
+        }
         const bool null = null_ && !there_;
         if (null && !hglrt::detail::sets_part<T>(given)) {
             return true;
@@ -831,8 +876,13 @@ class Merging {
     void merge(D&& delta) {
         if (!steps_.empty()) {
             Step& last = steps_.back();
-            // One alone is held, and published, as it was offered.
+            // Keep a separate step when the offer cannot merge.
             if (D* alone = std::get_if<D>(&last); alone != nullptr) {
+                if constexpr (requires { Merged::merge_removals(*alone, delta); }) {
+                    if (Merged::merge_removals(*alone, delta)) {
+                        return;
+                    }
+                }
                 if (Merged merged(false); merged.takes(*alone)) {
                     merged.merge(std::move(*alone));
                     last.template emplace<Merged>(std::move(merged));

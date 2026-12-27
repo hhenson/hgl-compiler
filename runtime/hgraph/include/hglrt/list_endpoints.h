@@ -803,7 +803,11 @@ struct publisher<hgraph::TSL<C, N>> {
         }
         for (const i64 index : delta.removed) {
             if (static_cast<std::uint64_t>(index) < size) {
-                detail::invalidated(out[static_cast<std::size_t>(index)]);
+                const auto part = out[static_cast<std::size_t>(index)];
+                // An invalid position keeps what it holds, including a growing list's size (TYPE-16h.6).
+                if (fn_valid(part)) {
+                    detail::invalidated(part);
+                }
             }
         }
         for (const auto& [index, element] : delta.updated) {
