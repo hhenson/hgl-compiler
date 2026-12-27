@@ -23,7 +23,7 @@ use crate::declared::names_parameter;
 use crate::hir::{BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, PackKey, ValueCategory};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef};
 use crate::program_tables::Given;
-use crate::selections::Basis;
+use crate::selections::{Basis, Outcome};
 use crate::types::{CallArguments, Detail, Pack, Scalar, Signature, Type};
 use crate::values::fit::{is_integer_literal, whole};
 
@@ -193,7 +193,9 @@ impl Typer<'_> {
     /// FN-19: a call with a spread whose entries are all of one known type
     /// and have no names differs between instances in their number alone.
     /// The first number an instance can have in each range over which the
-    /// candidates admit the call alike is tried.
+    /// candidates admit the call alike is tried, and apart for each of the
+    /// spreads that have an entry where some give a connection and others
+    /// none (GEN-5o).
     pub(super) fn report_spread_call(
         &mut self,
         name: &TokenSite,
@@ -206,43 +208,49 @@ impl Typer<'_> {
             return;
         }
         let spreads: Vec<_> = spread_operands(list).collect();
-        let Some(entry) = self.spread_entry(&spreads) else {
+        let Some(entries) = self.spread_entries(&spreads) else {
             return;
         };
-        let Some((counts, occur)) = self.spread_counts(&spreads, list, operator) else {
+        let category = self.category(&entries[0]);
+        let alike = (entries.iter()).all(|entry| self.category(entry) == category);
+        let Some(trials) = self.spread_trials(&spreads, list, operator, alike) else {
             return;
         };
         let at = Location::new(self.env.file, name.span);
-        for count in counts {
-            let entries: Vec<_> = (0..count)
-                .map(|_| (spreads[0].clone(), entry.clone()))
+        for lengths in &trials.lengths {
+            let supposed: Vec<_> = (spreads.iter().zip(&entries).zip(lengths))
+                .flat_map(|(given, &length)| (0..length).map(move |_| given))
+                .map(|(spread, entry)| (spread.clone(), entry.clone()))
                 .collect();
-            self.report_case(at, occur, |typer| {
-                let read = OperatorRead::Supposed(&entries);
+            self.report_case(at, trials.occur, |typer| {
+                let read = OperatorRead::Supposed(&supposed);
                 typer.call_operator_with(name, list, operator, expected, generics, read);
             });
         }
+        if trials.untried {
+            let reason = "The analyser does not try as many entries as a spread can have.";
+            self.report_member(at, None, (None, Outcome::NotJudged { reason }));
+        }
     }
 
-    /// An entry of `spreads`, where each is of the same type whatever the
-    /// instance, and as a connection or a value where they all are (FN-6).
-    fn spread_entry(&mut self, spreads: &[SourceUse]) -> Option<Expr> {
-        let mut entries = Vec::new();
+    /// An entry of each of `spreads`, where all are of one type whatever the
+    /// instance. A literal beside an entry that is none is ranked by where it
+    /// stands (GEN-5h), which the lengths alone do not say: `None`.
+    fn spread_entries(&mut self, spreads: &[SourceUse]) -> Option<Vec<Expr>> {
+        let mut entries: Vec<Expr> = Vec::new();
         for spread in spreads {
             let mut entry = None;
             // The entries of a pass are read again: apart, as a case is.
             self.observed_apart(|typer| entry = typer.one_spread_entry(&spread.ungrouped()));
-            entries.push(entry.filter(|entry| whole(&entry.ty) && !names_parameter(&entry.ty))?);
+            let entry = entry.filter(|entry| whole(&entry.ty) && !names_parameter(&entry.ty))?;
+            if let Some(first) = entries.first()
+                && (first.ty != entry.ty || is_integer_literal(first) != is_integer_literal(&entry))
+            {
+                return None;
+            }
+            entries.push(entry);
         }
-        let mut one = entries.pop()?;
-        if entries.iter().any(|other| other.ty != one.ty) {
-            return None;
-        }
-        let category = self.category(&one);
-        if (entries.iter()).any(|other| self.category(other) != category) {
-            one.kind = ExprKind::DeferredPackRead;
-        }
-        Some(one)
+        (!entries.is_empty()).then_some(entries)
     }
 
     /// An entry of `spread` as an instance reads it (FN-19): of a pack, one
@@ -367,27 +375,84 @@ impl Typer<'_> {
         })
     }
 
-    /// The numbers of entries to try, and whether instances are known to have
-    /// them: the first that `spreads` can have together of each range over
-    /// which no parameter fills up and no pack starts or stops taking the
-    /// call (FN-18, FN-19, GEN-10). `None` where a range that they may reach
-    /// lies past what a call's own rereads would read.
-    fn spread_counts(
+    /// The lengths of `spreads` to try: for each range of
+    /// [`Typer::entry_ranges`] the first number that they can have together,
+    /// and, unless their entries are `alike`, for each choice of those that
+    /// have any. `None` where the lengths of one are not known.
+    fn spread_trials(
         &mut self,
         spreads: &[SourceUse],
         list: &SourceUse,
         operator: OperatorRef,
-    ) -> Option<(Vec<u64>, bool)> {
-        let mut lengths: Vec<(Length, u64)> = Vec::new();
+        alike: bool,
+    ) -> Option<Trials> {
+        let mut packs: Vec<(Length, u64)> = Vec::new();
+        // The pack of each spread. One given twice has one length.
+        let mut of = Vec::new();
         for spread in spreads {
             let length = self.spread_length(spread)?;
-            match lengths.iter_mut().find(|(known, _)| known.of == length.of) {
-                // One pack given twice has one length.
-                Some((_, times)) => *times += 1,
-                None => lengths.push((length, 1)),
+            let known = packs.iter().position(|(known, _)| known.of == length.of);
+            let known = known.unwrap_or_else(|| {
+                packs.push((length, 0));
+                packs.len() - 1
+            });
+            packs[known].1 += 1;
+            of.push(known);
+        }
+        let ranges = self.entry_ranges(list, operator)?;
+        let allowed = u64::from(allowance(
+            self.env.tree().origin(list.site()).written_node_count,
+        ));
+        let mut trials = Trials {
+            lengths: Vec::new(),
+            occur: packs.iter().all(|(length, _)| length.occurs),
+            untried: false,
+        };
+        // Those that an instance can leave empty, or not.
+        let optional: Vec<_> = (0..packs.len())
+            .filter(|&pack| !alike && packs[pack].0.least == 0 && packs[pack].0.most != Some(0))
+            .collect();
+        let choices = u32::try_from(optional.len())
+            .ok()
+            .and_then(|count| 1u64.checked_shl(count))
+            .filter(|choices| *choices <= allowed);
+        trials.untried |= choices.is_none();
+        for choice in 0..choices.unwrap_or(0) {
+            let bounds: Vec<_> = (packs.iter().enumerate())
+                .map(|(pack, (length, times))| {
+                    let (least, most) = match optional.iter().position(|&one| one == pack) {
+                        Some(place) if choice >> place & 1 == 0 => (0, Some(0)),
+                        Some(_) => (1, length.most),
+                        None => (length.least, length.most),
+                    };
+                    Bounds {
+                        least,
+                        most,
+                        times: *times,
+                    }
+                })
+                .collect();
+            let most = most_together(&bounds);
+            let sums = Sums::of(bounds, allowed);
+            for &(first, last) in &ranges {
+                let last = most.map_or(last, |most| last.min(most));
+                let found = (first..=last.min(allowed)).find_map(|count| sums.lengths(count));
+                // The rest of a range past the limit is not known to be empty.
+                trials.untried |= found.is_none() && first <= last && last > allowed;
+                if let Some(lengths) = found {
+                    let each = of.iter().map(|&pack| lengths[pack]).collect();
+                    trials.lengths.push(each);
+                }
             }
         }
-        let occur = lengths.iter().all(|(length, _)| length.occurs);
+        Some(trials)
+    }
+
+    /// The ranges of the number of entries the spreads of `list` give, the
+    /// first and the last of each, over which no parameter fills up and no
+    /// pack starts or stops taking the call (FN-18, FN-19, GEN-10), within
+    /// what the operator itself takes.
+    fn entry_ranges(&mut self, list: &SourceUse, operator: OperatorRef) -> Option<Vec<(u64, u64)>> {
         let program = self.env.program;
         let Detail::Callable(public) =
             &program.modules[operator.module].details[operator.declaration]
@@ -439,25 +504,12 @@ impl Typer<'_> {
             };
             (least.unwrap_or(u64::MAX), most.and_then(entries))
         });
-        let most = [most, most_together(&lengths)].into_iter().flatten().min();
-        let allowed = u64::from(allowance(
-            self.env.tree().origin(list.site()).written_node_count,
-        ));
-        let reached = lengths_together(&lengths, allowed);
-        let mut counts = Vec::new();
-        let ends = (starts.iter().skip(1).copied().map(Some)).chain([None]);
-        for (&start, end) in starts.iter().zip(ends) {
-            // The last of the range, within what the call and its spreads
-            // can have.
-            let last = (end.map(|end| end - 1).into_iter().chain(most).min()).unwrap_or(u64::MAX);
-            let first = start.max(least);
-            let found = (first..=last.min(allowed)).find(|count| reached[*count as usize]);
-            if found.is_none() && first <= last && last > allowed {
-                return None;
-            }
-            counts.extend(found);
-        }
-        Some((counts, occur))
+        let most = most.unwrap_or(u64::MAX);
+        let ends = (starts.iter().skip(1).map(|next| next - 1)).chain([u64::MAX]);
+        let ranges = (starts.iter().zip(ends))
+            .map(|(&start, end)| (start.max(least), end.min(most)))
+            .filter(|(first, last)| first <= last);
+        Some(ranges.collect())
     }
 }
 
@@ -491,34 +543,75 @@ struct Length {
     occurs: bool,
 }
 
-/// The most entries that `lengths` have together, each as many times as it
-/// is spread, or `None` for no limit.
-fn most_together(lengths: &[(Length, u64)]) -> Option<u64> {
-    lengths.iter().try_fold(0u64, |total, (length, times)| {
-        total.checked_add(length.most?.checked_mul(*times)?)
+/// The lengths of a call's spreads that are tried.
+struct Trials {
+    /// For each trial, the length of each spread as they are written.
+    lengths: Vec<Vec<u64>>,
+    /// Whether instances are known to have them.
+    occur: bool,
+    /// Whether an instance may have others that a call's own rereads would
+    /// not read, which stay undecided.
+    untried: bool,
+}
+
+/// How many entries a pack has in one trial, and how often it is spread.
+struct Bounds {
+    least: u64,
+    most: Option<u64>,
+    times: u64,
+}
+
+/// The most entries that `packs` give together, or `None` for no limit.
+fn most_together(packs: &[Bounds]) -> Option<u64> {
+    packs.iter().try_fold(0u64, |total, pack| {
+        total.checked_add(pack.most?.checked_mul(pack.times)?)
     })
 }
 
-/// Which numbers up to `limit` are the sum of a number of each of `lengths`.
-fn lengths_together(lengths: &[(Length, u64)], limit: u64) -> Vec<bool> {
-    let mut reached: Vec<_> = (0..=limit).map(|count| count == 0).collect();
-    for (length, times) in lengths {
-        let least = length.least.checked_mul(*times);
-        let more = length.most.map(|most| most.checked_sub(length.least));
-        // The fewest entries of this pack past its least that give a number.
-        let mut past: Vec<Option<u64>> = Vec::new();
-        for count in 0..=limit {
-            let least = least.and_then(|least| count.checked_sub(least));
-            past.push(if least.is_some_and(|rest| reached[rest as usize]) {
-                Some(0)
-            } else {
-                (count.checked_sub(*times))
-                    .and_then(|before| past[before as usize])
-                    .map(|entries| entries + 1)
-                    .filter(|entries| more.is_none_or(|more| more >= Some(*entries)))
-            });
+/// The numbers of entries that some packs give together, up to a limit.
+struct Sums {
+    packs: Vec<Bounds>,
+    /// For each pack, by the number that it and those before it give, the
+    /// fewest entries it then has past its least.
+    past: Vec<Vec<Option<u64>>>,
+}
+
+impl Sums {
+    fn of(packs: Vec<Bounds>, limit: u64) -> Self {
+        let mut past: Vec<Vec<Option<u64>>> = Vec::new();
+        for pack in &packs {
+            let least = pack.least.checked_mul(pack.times);
+            let more = pack.most.map(|most| most.checked_sub(pack.least));
+            let reached = |rest: u64| match past.last() {
+                Some(before) => before[rest as usize].is_some(),
+                None => rest == 0,
+            };
+            let mut own: Vec<Option<u64>> = Vec::new();
+            for count in 0..=limit {
+                let rest = least.and_then(|least| count.checked_sub(least));
+                own.push(if rest.is_some_and(reached) {
+                    Some(0)
+                } else {
+                    (count.checked_sub(pack.times))
+                        .and_then(|before| own[before as usize])
+                        .map(|entries| entries + 1)
+                        .filter(|entries| more.is_none_or(|more| more >= Some(*entries)))
+                });
+            }
+            past.push(own);
         }
-        reached = past.iter().map(Option::is_some).collect();
+        Self { packs, past }
     }
-    reached
+
+    /// A length of each pack with which they give `count` entries together.
+    fn lengths(&self, mut count: u64) -> Option<Vec<u64>> {
+        let mut lengths = Vec::new();
+        for (pack, past) in self.packs.iter().zip(&self.past).rev() {
+            let length = pack.least + past[count as usize]?;
+            count -= length * pack.times;
+            lengths.push(length);
+        }
+        lengths.reverse();
+        Some(lengths)
+    }
 }

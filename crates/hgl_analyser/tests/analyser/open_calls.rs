@@ -647,6 +647,24 @@ export const fn on(rest: ...i64{{{bounds}}}) -> i64 => place(...rest)
     assert_eq!(rows(&library("1:*")), [is_undecided("place(...rest)")]);
 }
 
+/// CORE-11: a range of lengths that is not tried leaves the ones that are.
+/// One entry is widened, so the call is open whatever the largest pack is.
+#[test]
+fn an_untried_length_hides_no_open_one() {
+    let library = |one: &str| {
+        format!(
+            "module lib
+export operator place<...As>(parts: ...As) -> i64
+impl const fn place(parts: ...{one}{{1}}) -> i64 => 1
+impl const fn place(parts: ...i64{{2:9223372036854775806}}) -> i64 => 1
+export const fn on(rest: ...i64{{1:*}}) -> i64 => place(...rest)
+"
+        )
+    };
+    assert_eq!(rows(&library("any")), [is_open("place(...rest)")]);
+    assert_eq!(rows(&library("i64")), [is_undecided("place(...rest)")]);
+}
+
 /// GEN-6, GEN-10a: a candidate's pack can be bounded by its operator, and a
 /// type pack by a `requires`. A length that these may exclude shows no open
 /// call, but a closed one where every length is closed.
@@ -744,6 +762,44 @@ export const fn use_it<...Ps>(f: const fn(...{Ps}) -> i64, a: Ps[KEY]) -> Ps[KEY
     );
     let selected = open[0].selected().unwrap();
     assert_eq!(selected.parameters[0].arguments[0].ty.to_string(), "f64");
+}
+
+/// GEN-5o, FN-6: the entries of each spread keep their own category. One
+/// connection prefers the temporal role, whatever the other spread gives;
+/// where its pack can be empty, that is a case apart.
+#[test]
+fn spreads_of_two_categories_are_not_mixed() {
+    let library = |bounds: &str, entry: &str| {
+        format!(
+            "module lib
+export operator lifted<...As>(parts: ...As) -> i64
+impl const fn lifted(parts: ...i64) -> i64 => 1
+export operator live<...As>(parts: ...As) -> i64
+impl fn live(parts: ...i64) -> i64 {{ when {{ return 1 }} }}
+operator either<T>(const x: T) -> i64
+impl const fn either<T>(const x: T) -> i64 requires T != i64 => 5
+impl fn either<T>(const x: T) -> i64 requires T == i64 {{ yield 0us: 10 }}
+export fn two<...Ts>(const y: tuple<...Ts>, const c: i64, xs: ...i64{{{bounds}}}) -> i64 {{
+    let a = lifted(...xs, ...{{for i in arg_keys(Ts): {entry}}})
+    return live(...xs, ...{{for i in arg_keys(Ts): {entry}}})
+}}
+"
+        )
+    };
+    let call = |name: &str, entry: &str| {
+        is_open(&format!(
+            "{name}(...xs, ...{{for i in arg_keys(Ts): {entry}}})"
+        ))
+    };
+    // Every length has the connection, so the temporal candidate is closed.
+    for entry in ["c", "either(y[i])"] {
+        assert_eq!(rows(&library("1", entry)), [call("lifted", entry)]);
+    }
+    // With no entry of `xs`, no operand is a connection.
+    assert_eq!(
+        rows(&library("0:1", "c")),
+        [call("lifted", "c"), call("live", "c")]
+    );
 }
 
 /// GEN-9: an identity is read for each domain of its clause, so its call is
