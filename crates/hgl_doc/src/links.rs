@@ -1,6 +1,6 @@
 //! Finds declarations named by code spans in their source file (SDOC-8).
-//! The analysed module scopes provide the bindings. An unresolved span
-//! stays code and produces no diagnostic.
+//! The analysed module and test declarations provide the bindings. An
+//! unresolved span stays code and produces no diagnostic.
 
 use hgl_analyser::{Declaration, Detail, ImportKind, Module, ModuleFile, Program};
 use hgl_diagnostics::Location;
@@ -46,11 +46,16 @@ pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -
         });
     }
 
-    let in_test = enclosing.is_some_and(|(_, declaration)| declaration.test_only)
-        || module.tests.iter().any(|test| test.at == context.at);
-    if let Some(location) =
-        subject_location(name, |name| lookup(program, module, file, name, in_test))
-    {
+    // SDOC-8, TST-1: the test header and declarations within it see
+    // that test's own bindings. An unnamed context has no test owner.
+    let test_owner = enclosing
+        .and_then(|(_, declaration)| declaration.test_owner)
+        .or_else(|| module.tests.iter().position(|test| test.at == context.at));
+    let in_test =
+        test_owner.is_some() || enclosing.is_some_and(|(_, declaration)| declaration.test_only);
+    if let Some(location) = subject_location(name, |name| {
+        lookup(program, module, file, name, test_owner, in_test)
+    }) {
         return Some(location);
     }
 
@@ -109,6 +114,7 @@ fn lookup<'a>(
     module: &'a Module,
     file: &ModuleFile,
     name: &str,
+    test_owner: Option<usize>,
     in_test: bool,
 ) -> Option<(&'a Module, &'a Declaration)> {
     if let Some(import) = file.imports.iter().find(|import| import.name == name) {
@@ -117,6 +123,12 @@ fn lookup<'a>(
         }
         let target = &program.modules[import.module?];
         return public(target, name).map(|item| (target, item));
+    }
+    if let Some(owner) = test_owner {
+        let mut declarations = module.lookup_in_test(owner, name).peekable();
+        if declarations.peek().is_some() {
+            return unique(declarations).map(|item| (module, item));
+        }
     }
     if module.lookup(name).next().is_some() {
         return local(module, name, in_test).map(|item| (module, item));

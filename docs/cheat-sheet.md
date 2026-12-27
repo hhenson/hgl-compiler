@@ -261,6 +261,13 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
 
+## Source documentation
+
+| Write | Get | Rule |
+| --- | --- | --- |
+| `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. An outdented fence ends the section: it and the `hgl` fences after it are display-only, and each `hgl` opener warns. Start a prose paragraph at the margin first to show a fence without a warning. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
+| `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
+
 ## In a node
 
 | Write | Get | In hgraph | Rule |
@@ -388,6 +395,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 [ten]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[sdoc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-documentation.md
 [native]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

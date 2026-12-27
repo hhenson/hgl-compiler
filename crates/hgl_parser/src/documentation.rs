@@ -140,6 +140,9 @@ impl Line<'_> {
 pub struct Comment<'a> {
     lines: Vec<Line<'a>>,
     sections: Vec<Section<'a>>,
+    /// The `hgl` openers that an outdented fence took out of `Examples:`:
+    /// its own, and each later one before a heading or prose at the margin.
+    outdented_examples: Vec<Span>,
 }
 
 impl<'a> Comment<'a> {
@@ -179,13 +182,37 @@ impl<'a> Comment<'a> {
             heading: None,
             lines: vec![lines[0]],
         }];
-        for (&line, fenced) in lines[1..].iter().zip(fenced_lines(&normalized).skip(1)) {
+        // Each `Examples:` section that an outdented fence ended: its own
+        // lines and those the fence displaced, with the number of its own.
+        // `displacing` says whether the last one still takes lines.
+        let mut displaced: Vec<(Vec<Line<'a>>, usize)> = Vec::new();
+        let mut displacing = false;
+        for (&line, fence) in lines[1..].iter().zip(fence_lines(&normalized).skip(1)) {
             let current = sections.last_mut().expect("a comment has a summary");
-            if !fenced && !line.blank() && indent(line.text) == 0 {
-                if let Some(heading) = HEADINGS
-                    .iter()
-                    .copied()
-                    .find(|heading| *heading == line.text.trim_end())
+            // SDOC-3, SDOC-9: a fence needs the section's four-space
+            // margin to belong to it. Only its opener can end a section.
+            let at_boundary = match fence {
+                None => !line.blank() && indent(line.text) == 0,
+                Some(FenceLine::Opening { .. }) => indent(line.text) < 4,
+                Some(FenceLine::Continuation) => false,
+            };
+            if at_boundary {
+                if fence.is_none() {
+                    displacing = false;
+                } else if current.heading == Some("Examples:") {
+                    displacing = true;
+                    displaced.push((current.lines.clone(), current.lines.len()));
+                }
+            }
+            if displacing && let Some((former, _)) = displaced.last_mut() {
+                former.push(line);
+            }
+            if at_boundary {
+                if fence.is_none()
+                    && let Some(heading) = HEADINGS
+                        .iter()
+                        .copied()
+                        .find(|heading| *heading == line.text.trim_end())
                 {
                     sections.push(Section {
                         heading: Some(heading),
@@ -203,7 +230,14 @@ impl<'a> Comment<'a> {
             }
             current.lines.push(line);
         }
-        Comment { lines, sections }
+        Comment {
+            lines,
+            sections,
+            outdented_examples: displaced
+                .iter()
+                .flat_map(|(former, own)| hgl_openers(former, *own))
+                .collect(),
+        }
     }
 
     /// All text in source order, including headings, after SDOC-2 normalization.
@@ -531,27 +565,69 @@ impl Entry<'_> {
 /// block, including its delimiters (SDOC-7). The input is normalized
 /// Markdown without any enclosing SDOC section's four-space margin.
 pub fn fenced_lines(text: &str) -> impl Iterator<Item = bool> {
+    fence_lines(text).map(|line| line.is_some())
+}
+
+enum FenceLine {
+    Opening { offset: usize, hgl: bool },
+    Continuation,
+}
+
+fn fence_lines(text: &str) -> impl Iterator<Item = Option<FenceLine>> {
     let mut fences = Parser::new_ext(text, Options::ENABLE_TABLES)
         .into_offset_iter()
-        .filter_map(|(event, range)| {
-            matches!(
-                event,
-                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
-            )
-            .then_some(range)
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                Some((range, info.as_ref() == "hgl"))
+            }
+            _ => None,
         })
         .peekable();
     let mut start = 0;
     text.split('\n').map(move |line| {
         let end = start + line.len();
-        while fences.peek().is_some_and(|fence| fence.end <= start) {
+        while fences.peek().is_some_and(|(range, _)| range.end <= start) {
             fences.next();
         }
-        // A fenced blank line still belongs to the block.
-        let fenced = fences.peek().is_some_and(|fence| fence.start <= end);
+        // The range starts on the opener. Blank lines through the
+        // closing delimiter also belong to the block.
+        let fenced = fences
+            .peek()
+            .filter(|(range, _)| range.start <= end)
+            .map(|(range, hgl)| {
+                if range.start >= start {
+                    FenceLine::Opening {
+                        offset: range.start - start,
+                        hgl: *hgl,
+                    }
+                } else {
+                    FenceLine::Continuation
+                }
+            });
         start = end + 1;
         fenced
     })
+}
+
+/// The span of each `hgl` fence opener after the first `own` lines of a
+/// section. All of `lines` are read, with the section's four-space margin
+/// removed: a list or a fence that opens in its own lines decides what is
+/// a fence in the later ones.
+fn hgl_openers(lines: &[Line<'_>], own: usize) -> Vec<Span> {
+    let text = joined(lines, |line| without_margin(line.text));
+    lines
+        .iter()
+        .map(|line| line.without_margin())
+        .zip(fence_lines(&text))
+        .skip(own)
+        .filter_map(|(line, fence)| match fence {
+            Some(FenceLine::Opening { offset, hgl: true }) => Some(Span::new(
+                line.start + offset as u32,
+                line.start + line.text.len() as u32,
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 fn comment_lines(text: &str, start: u32) -> Vec<Line<'_>> {
