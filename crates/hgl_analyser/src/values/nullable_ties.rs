@@ -1972,7 +1972,7 @@ impl Typer<'_> {
             &program.modules[trial.operator.module].declarations[trial.operator.declaration];
         let (widening, converting) = trial.fit;
         if !self.fits_call(
-            (module, candidate, &at_read.taken),
+            (module, candidate, trial.declared, &at_read.taken),
             (operator, trial.public),
             &at_read.type_packs,
             (&given, trial.bound, &wanted),
