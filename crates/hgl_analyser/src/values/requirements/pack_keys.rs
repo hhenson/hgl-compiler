@@ -14,6 +14,7 @@ use crate::values::dependent_packs::reads_names;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::keyed_by_name;
+use crate::values::shared_packs::reflected_widths;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
 
@@ -38,16 +39,6 @@ fn pack_key(value: &ConstantValue) -> Option<PackKey> {
         ConstantValue::Int(position) => usize::try_from(*position).ok().map(PackKey::Position),
         _ => None,
     }
-}
-
-/// The bounds that a parameter's function type gives `pack`, which it reads
-/// as its named pack, `const fn(...{Us}{1:*})` (GEN-10, GEN-17).
-fn reflected_bounds(ty: &Type, pack: Location) -> Option<(u64, Option<u64>)> {
-    let Type::Function(function) = ty else {
-        return None;
-    };
-    let named = function.named_pack.as_ref()?;
-    (named.at == pack).then_some(named.bounds)
 }
 
 /// GEN-17a: whether a call of `signature` may give the type pack at `pack`
@@ -246,18 +237,14 @@ impl Typer<'_> {
     pub(super) fn stated_pack(&self, pack: Location) -> StatedPack {
         let program = self.env.program;
         let signature = self.env.signature;
-        let (fewest, most) = type_pack_bounds(program, pack).unwrap_or((0, None));
+        let declared = type_pack_bounds(program, pack).unwrap_or((0, None));
+        let (fewest, most) = reflected_widths(signature, pack, declared);
         let mut stated = StatedPack {
             fewest,
             most,
             named: takes_names(signature, pack),
             keys: Vec::new(),
         };
-        let parameters = signature.parameters.iter();
-        for (low, high) in parameters.filter_map(|given| reflected_bounds(&given.ty, pack)) {
-            stated.fewest = stated.fewest.max(low);
-            stated.most = stated.most.into_iter().chain(high).min();
-        }
         let Some(own) = self.env.declaration.written_condition(program) else {
             return stated;
         };

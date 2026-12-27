@@ -44,10 +44,10 @@ use crate::types::{
 use crate::{codes, error};
 
 /// Public input evidence known before candidate matching (GEN-2, TYPE-5).
-#[derive(Default)]
 struct OperatorContext<'a> {
     generics: Option<&'a [Option<Argument>]>,
     brace_schemas: &'a [Option<Type>],
+    probing_callback: bool,
     /// One for each of the operator's parameters ([`lambda_kinds`]).
     lambda_kinds: &'a [LambdaKind],
 }
@@ -588,6 +588,7 @@ impl<'a> Typer<'a> {
                 OperatorContext {
                     generics: Some(&inferred),
                     brace_schemas,
+                    probing_callback: true,
                     lambda_kinds: &request.lambda_kinds,
                 },
                 request.pack.as_ref(),
@@ -729,6 +730,7 @@ impl<'a> Typer<'a> {
             OperatorContext {
                 generics: context.as_deref(),
                 brace_schemas: &brace_schemas,
+                probing_callback: false,
                 lambda_kinds: &request.lambda_kinds,
             },
             request.pack.as_ref(),
@@ -1611,6 +1613,7 @@ impl<'a> Typer<'a> {
         OperatorContext {
             generics: context,
             brace_schemas,
+            probing_callback,
             lambda_kinds,
         }: OperatorContext,
         pack: Option<&hir::TypePackArgument>,
@@ -1952,7 +1955,13 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
-                    self.give_in(key, node.clone(), Some(schema))
+                    let mut given = self.give_in(key, node.clone(), Some(schema));
+                    if probing_callback {
+                        // TYPE-5, FN-17: a schema makes the shorthand readable.
+                        // It does not make neighboring literals explicit evidence.
+                        given.explicit = None;
+                    }
+                    given
                 } else if dependent_positions.contains(&position)
                     && self.deferred_pack_function(&node)
                 {

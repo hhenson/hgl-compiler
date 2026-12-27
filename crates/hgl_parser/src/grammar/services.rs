@@ -42,7 +42,7 @@ impl Parser<'_> {
 
     /// True when the token `n` places after the cursor is a name on the
     /// line of the token before it.
-    fn named_at(&self, n: usize) -> bool {
+    pub(super) fn named_at(&self, n: usize) -> bool {
         self.nth(n) == Ident && !self.nl_at(n)
     }
 

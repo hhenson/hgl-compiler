@@ -1281,6 +1281,9 @@ fn callback_context_keeps_a_written_sibling_schema() {
         "operator pick<U, T>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool\n",
         "impl const fn pick<U, T>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool requires T == list<f64, 2> => f(y)\n",
         "const fn run_it(items: list<f64, 2>) -> bool => pick<Row>(fn(a) => true, ([1, 2], {value: 1}), items)\n",
+        "operator seeded<U, T>(f: const fn(T) -> bool, seed: T, x: tuple<T, U>, y: T) -> bool\n",
+        "impl const fn seeded<U, T>(f: const fn(T) -> bool, seed: i64, x: tuple<i64, U>, y: T) -> bool requires T == f64 => f(y)\n",
+        "const fn run_seeded() -> bool => seeded<Row>(fn(a) => true, 1, (1, {value: 1}), 2.5)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
