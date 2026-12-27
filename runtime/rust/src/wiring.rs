@@ -148,7 +148,8 @@ pub(crate) struct Wired {
     /// Its type, as an index into [`Kinds`], and its index among those.
     kind: u32,
     of_kind: u32,
-    /// One more than the highest rank it reads, and 0 for a source (TIME-2).
+    /// One above its highest input, 0 for a source. A reference follower
+    /// shares its producer's rank (TIME-2, TIME-10).
     pub(crate) rank: u32,
     /// Where its inputs begin in [`Graph::edges`]. They end where those of the
     /// next node begin.
@@ -561,6 +562,8 @@ pub struct Wiring {
     /// What the calls so far put in the store of the run. While the graph of a member is
     /// wired, that one has it.
     pub(crate) globals: Store,
+    /// A slot is reserved while its clients are wired.
+    pub(crate) services: Vec<Option<crate::services::Service>>,
 }
 
 impl Default for Wiring {
@@ -586,6 +589,7 @@ impl Wiring {
             begins: Vec::new(),
             outer: None,
             globals: Store::default(),
+            services: Vec::new(),
         }
     }
 

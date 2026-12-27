@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -43,9 +44,10 @@ namespace hglrt::channels {
 struct Absent {};
 
 /// What the enum To has for `value`, a member of From: a provider's header
-/// declares each enum again, and `members` pairs the two (NATIVE-7).
-template <class From, class To, std::size_t N>
-[[nodiscard]] To member(From value, const std::pair<From, To> (&members)[N]) {
+/// declares each enum again, and `members` pairs the two (SVC-30, NATIVE-7).
+/// An enum with no members (TYPE-7) has an empty mapping.
+template <class From, class To>
+[[nodiscard]] To member(From value, std::initializer_list<std::pair<From, To>> members) {
     for (const auto& [from, to] : members) {
         if (from == value) {
             return to;

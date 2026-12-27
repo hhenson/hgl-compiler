@@ -525,7 +525,8 @@ fn a_listed_condition_on_the_keys_is_read_by_every_instance() {
     );
 }
 
-/// GEN-7c: the general reader takes a pack passed on for one type with one key.
+/// GEN-7c: the general reader uses a representative key for pack-member proofs.
+/// Singleton key existence tests instead use the admitted pack lengths (#2989).
 /// It reads the whole condition if any part is unlisted. A defaulted value
 /// parameter counts with its default (GEN-2d). Some answers accept what an
 /// instance fails (#3010), and the call of that instance is rejected.
@@ -751,7 +752,7 @@ fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
                 "each k in arg_keys(Ts) { !(k in arg_keys(Vs)) || list<Vs[k]> != i64 }",
             ),
             ("++-+++++-+", "any k in arg_keys(Ts) { k in arg_keys(Vs) }"),
-            ("--------+-", "any k in arg_keys(Ts) { k == 1 }"),
+            ("-+--+---+-", "any k in arg_keys(Ts) { k == 1 }"),
             ("+-m------+", "any k in arg_keys(Ts) { Vs[k] == Ts[k] }"),
             ("--------+-", "!each k in arg_keys(Ts) { k == 0 }"),
             ("++++++++-+", "!any k in arg_keys(Ts) { k != 0 }"),
@@ -777,7 +778,7 @@ fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
                 "each k in arg_keys(Ts) { k in arg_keys(Vs) } && each k in arg_keys(Ts) { !(list<Vs[k]> in struct) }",
             ),
             (
-                "++-+++++-+",
+                "-+--+-----",
                 "each k in arg_keys(Ts) { k in arg_keys(Vs) } && any k in arg_keys(Ts) { k == 0 }",
             ),
             (

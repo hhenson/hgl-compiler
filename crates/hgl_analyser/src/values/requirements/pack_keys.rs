@@ -30,13 +30,6 @@ pub(super) struct StatedPack {
     keys: Vec<(PackKey, bool)>,
 }
 
-impl StatedPack {
-    /// Whether the declaration admits only an empty pack.
-    pub(super) fn is_empty(&self) -> bool {
-        self.most == Some(0)
-    }
-}
-
 /// The key that a constant is: a `str`, or an `i64` that is no less than 0
 /// (GEN-17a).
 fn pack_key(value: &ConstantValue) -> Option<PackKey> {

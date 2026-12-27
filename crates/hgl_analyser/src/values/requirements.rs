@@ -4713,6 +4713,8 @@ struct ConstraintKey<'a> {
     argument: Argument,
     /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
     entry: Option<PackEntry>,
+    /// Whether this pass uses a concrete pack key.
+    exact: bool,
 }
 
 impl ConstraintKey<'_> {
@@ -4942,6 +4944,13 @@ fn holds_with_packs(
                     return None;
                 }
                 let pack = (scope.pack)(&view, &pack)?;
+                // The general quantifier reader uses a representative key
+                // to compare forwarded pack members.
+                let bound =
+                    option(left).and_then(|name| keys.iter().rev().find(|key| key.name == name));
+                if bound.is_some_and(|key| !key.exact) {
+                    return Some(pack.member(&left_key).is_some());
+                }
                 let names = (scope.takes_names)(pack);
                 return pack_keys::has_key(pack, &left_key, names, scope.caller_pack);
             }
@@ -5250,19 +5259,7 @@ fn each_holds(
                 .map(|has| has == present);
         }
         let mut nested = keys.to_vec();
-        for (position, (key, ty)) in pack.keys.iter().zip(&pack.types).enumerate() {
-            // A splice has no single key, and the positions after it
-            // may change when the caller supplies its entries.
-            if pack.element_source(ty).0.is_some() {
-                if pack.types[position..].iter().all(|ty| {
-                    pack.element_source(ty)
-                        .0
-                        .is_some_and(|source| (scope.caller_pack)(source).is_empty())
-                }) {
-                    return held;
-                }
-                return None;
-            }
+        for (position, key) in pack.keys.iter().enumerate() {
             let value = match key {
                 hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
                 hir::PackKey::Position(position) => {
@@ -5284,6 +5281,7 @@ fn each_holds(
                     position,
                     key: Some(key.clone()),
                 }),
+                exact,
             });
             // GEN-17: written operands such as Field<key> take this
             // pass's key before falling back to an enclosing type binding.
