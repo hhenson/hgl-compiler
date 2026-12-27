@@ -1,0 +1,269 @@
+//! A dictionary as the output of a node: what [`Out`] and [`In`] show of the
+//! table, and what a host and the members' views ask of it.
+//!
+//! One [`Table`] owns the keys, their slots and what an evaluation changed,
+//! whoever writes the entries:
+//!
+//! - A node writes each as a whole. They lie in the table's slots.
+//! - A `map` gives its members' results. They stay in the frames of the members,
+//!   in the slot of a slab with the number of the key's, and are not copied.
+//!
+//! Keys and entries change apart (MAP-10): a key that comes or goes without a
+//! value is no tick of the dictionary, but a `map` over it must hear of it.
+
+use std::any::Any;
+use std::hash::Hash;
+
+use super::slots::Slots;
+use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
+use crate::memory::{Link, Slab, Stamped, Stored};
+use crate::outer::Divided;
+use crate::stored::registered;
+use crate::types::Value;
+use crate::views::{In, News, Out, Time};
+
+#[cfg(test)]
+mod tests;
+
+/// Does the same with the table of either store.
+macro_rules! each {
+    ($dict:expr, $table:ident => $what:expr) => {
+        match &$dict.store {
+            Store::Own(dict::Dict { table: $table }) => $what,
+            Store::Members($table, ..) => $what,
+        }
+    };
+}
+
+/// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
+/// with Rust's own equality and hash. That [`Value::KEY`] holds too is checked
+/// where a dictionary is made.
+pub trait Key: Stored + Value + Eq + Hash + Default {}
+impl<K: Stored + Value + Eq + Hash + Default> Key for K {}
+
+/// A dictionary with keys of `K`, as the output of a node.
+///
+/// A node writes one with [`Out::set`] and [`Out::remove`]. Where an entry
+/// is itself a dictionary, `set` replaces it whole (TYPE-16).
+/// [`Wiring::map`](crate::Wiring::map) gives one too.
+pub struct Dict<K, V> {
+    store: Store<K, V>,
+}
+
+enum Store<K, V> {
+    Own(dict::Dict<K, V>),
+    /// The keys, the frames of a `map`'s members, and where the result lies in
+    /// each.
+    Members(Table<K>, Slab, Link<V>),
+}
+
+registered! {
+    [K: Key, V: Stored] Store<K, V> { Self::Own(dict), Self::Members(keys, slab, result) }
+}
+registered! {
+    [K: Key, V: Stored] Dict<K, V> { Self { store } }
+    fn keys_at(&self) -> Time {
+        each!(self, table => table.keys_changed_at())
+    }
+}
+
+impl<K: Key, V> Default for Dict<K, V> {
+    /// A dictionary with no key. It allocates nothing.
+    fn default() -> Self {
+        Dict {
+            store: Store::Own(dict::Dict::default()),
+        }
+    }
+}
+
+impl<K: Key, V: Stored> Dict<K, V> {
+    /// The result of a `map` whose members lie in `slab`.
+    pub(crate) fn of_members(slab: Slab, result: Link<V>) -> Self {
+        const { assert!(K::KEY, "not a dictionary key") };
+        Dict {
+            store: Store::Members(Table::empty(), slab, result),
+        }
+    }
+
+    /// The keys and the frames of a `map`'s result, for its host.
+    pub(crate) fn members(&mut self) -> (&mut Table<K>, &mut Slab) {
+        let Store::Members(keys, slab, _) = &mut self.store else {
+            unreachable!("nothing replaces the result of a `map`");
+        };
+        (keys, slab)
+    }
+
+    fn own(&mut self) -> &mut dict::Dict<K, V> {
+        let Store::Own(dict) = &mut self.store else {
+            unreachable!("a node does not write the result of a `map`");
+        };
+        dict
+    }
+
+    /// Its keys, for a reader that knows nothing of the entries.
+    pub(crate) fn slots(&self) -> &dyn Slots<K> {
+        each!(self, table => table)
+    }
+
+    /// What lies in a slot that holds a key. `None` where that has had no value
+    /// since the key came, or lost it in an earlier cycle.
+    fn place(&self, at: u32) -> Option<&Stamped<V>> {
+        match &self.store {
+            Store::Own(dict) => dict.table.slots[at].entry.place(),
+            Store::Members(_, slab, result) => Some(slab.read(at).output(*result)),
+        }
+    }
+
+    /// The entry in a slot, if there is such a slot and it has a value.
+    pub(crate) fn value(&self, at: u32) -> Option<&V> {
+        if each!(self, table => at < table.slots() && table.valid(at)) {
+            self.place(at).map(Stamped::inside)
+        } else {
+            None
+        }
+    }
+
+    /// What lies at that entry, if it is still there (END-10).
+    pub(crate) fn named(&self, entry: EntryId) -> Option<&Stamped<V>> {
+        self.place(each!(self, table => table.resolve(entry))?)
+    }
+
+    /// Whether its entries are the results of a `map`'s members.
+    pub(crate) fn is_mapped(&self) -> bool {
+        matches!(self.store, Store::Members(..))
+    }
+
+    /// The slots that a reader looks at in the cycle at `now`, each with its
+    /// marks: those touched in it, or, for one that is new to the dictionary,
+    /// all that hold a key.
+    fn looked_at(&self, now: Time, all: bool) -> impl Iterator<Item = (u32, u32)> {
+        let slots = 0..if all { self.slots().count() } else { 0 };
+        let touched = if all {
+            &[]
+        } else {
+            each!(self, table => table.touched_at(now))
+        };
+        let slots = slots.chain(touched.iter().copied());
+        slots
+            .map(|at| (at, each!(self, table => table.word(at).state)))
+            .filter(move |(_, state)| !all || state & HELD != 0)
+    }
+
+    fn key(&self, at: u32) -> K {
+        each!(self, table => table.key(at)).clone()
+    }
+}
+
+impl<K: Key, V: Stored> Divided for Dict<K, V> {
+    fn held(&self, at: u32) -> bool {
+        each!(self, table => table.held(at))
+    }
+
+    fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)> {
+        self.place(at).map(|place| place as _)
+    }
+}
+
+impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
+    /// All edits through one output belong to one evaluation (END-5). It ends
+    /// with the [`Evaluation`](crate::views::Evaluation), on every way out of the
+    /// body (ERR-5).
+    fn edit(&mut self) -> &mut dict::Dict<K, V> {
+        if self.finish.is_none() {
+            let now = self.now();
+            self.inside().own().begin(now);
+            self.finish = Some(|dict| dict.own().finish());
+        }
+        self.inside().own()
+    }
+
+    /// Sets the entry of a key: `out[key] = value`.
+    pub fn set(&mut self, key: K, value: V) {
+        self.edit().set(key, value);
+        self.settle();
+    }
+
+    /// Takes a key and its entry out, if it is there: `remove(out, key)`.
+    pub fn remove(&mut self, key: K) {
+        if self.edit().remove(&key) {
+            self.settle();
+        }
+    }
+
+    /// Takes all keys out, and publishes the empty dictionary: `out = {:}`.
+    pub fn clear(&mut self) {
+        self.edit().table.remove_all();
+        self.settle();
+    }
+
+    /// Stamps the dictionary with what this evaluation did so far, and gives
+    /// what its readers find (MAP-10, END-5).
+    pub(crate) fn settle(&mut self) -> News {
+        let was = self.was_valid();
+        let (valid, (ticks, keyed)) =
+            each!(self.inside(), table => (table.has_value(), table.so_far()));
+        if valid && (ticks || !was) {
+            self.publish();
+            News::Value
+        } else if !valid && was {
+            self.invalidate();
+            News::Value
+        } else {
+            self.take_back();
+            if keyed { News::Keys } else { News::None }
+        }
+    }
+}
+
+/// None of these promises an order of the keys.
+impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
+    /// The keys whose entry was published in this cycle, with the entry
+    /// (TIME-7). For a graph that started in it, all that are valid.
+    pub fn updated(self) -> impl Iterator<Item = (K, In<'c, V>)> {
+        self.looked_at().filter_map(move |(dict, at, state)| {
+            if state & HELD == 0 {
+                return None;
+            }
+            let entry = self.part(dict.place(at)?);
+            entry.modified().then(|| (dict.key(at), entry))
+        })
+    }
+
+    /// The keys whose entry had a value before this cycle and has none now:
+    /// the key left, or only the value (MAP-10).
+    pub fn removed(self) -> impl Iterator<Item = K> {
+        let first = self.first_seen();
+        self.looked_at().filter_map(move |(dict, at, state)| {
+            let lost = !first && state & (WAS_VALID | VALID) == WAS_VALID;
+            lost.then(|| dict.key(at))
+        })
+    }
+
+    /// The slots to look at, with their dictionary and their marks.
+    fn looked_at(self) -> impl Iterator<Item = (&'c Dict<K, V>, u32, u32)> {
+        let (now, all) = (self.now(), self.first_seen());
+        let dict = self.place().map(Stamped::inside);
+        dict.into_iter().flat_map(move |dict| {
+            let slots = dict.looked_at(now, all);
+            slots.map(move |(at, state)| (dict, at, state))
+        })
+    }
+
+    /// The entry of a key, or `None` where the dictionary has not the key. An
+    /// entry may be there and not be valid.
+    pub fn get(self, key: K) -> Option<In<'c, V>> {
+        let dict = self.place()?.inside();
+        let at = each!(dict, table => table.find(&key))?;
+        let entry = dict.place(at);
+        Some(entry.map_or_else(In::absent, |entry| self.part(entry)))
+    }
+
+    /// The keys, also those whose entry has no value.
+    pub fn keys(self) -> impl Iterator<Item = K> {
+        let dict = self.place().map(Stamped::inside);
+        dict.into_iter().flat_map(|dict| {
+            let held = (0..dict.slots().count()).filter(|at| dict.held(*at));
+            held.map(|at| dict.key(at))
+        })
+    }
+}

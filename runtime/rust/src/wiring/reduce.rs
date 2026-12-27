@@ -2,9 +2,12 @@
 //! one node. The dictionary already holds the leaves, including their validity.
 //! Only inner results and the state of live steps need space here.
 
+use std::marker::PhantomData;
+
 use super::{Wire, Wiring};
-use crate::dict::{Dict, Entries, Seen};
 use crate::stored::registered;
+use crate::table::endpoint::{Dict, Key};
+use crate::table::slots::{Look, Seen};
 use crate::views::News;
 use crate::{Cx, Fault, In, NodeDesc, Out, Piece, Place, Stored};
 
@@ -48,11 +51,20 @@ impl Wiring {
     /// identity is read only with no valid members (RED-2, RED-6).
     pub fn reduce<F: ReduceStep<Member = T, Acc = T>, T: Stored + Copy + Default>(
         &mut self,
-        items: Wire<Dict<T>>,
+        items: Wire<Dict<impl Key, T>>,
         zero: Option<Wire<T>>,
     ) -> Wire<T> {
         let zero = zero.unwrap_or_else(|| self.replay(Vec::new()));
-        self.node::<Tree<F>>((), (items, zero))
+        self.tree::<F, _, _>(items, zero)
+    }
+
+    /// Names the type of the keys, which the caller of `reduce` need not.
+    fn tree<F: ReduceStep<Member = T, Acc = T>, T: Stored + Copy + Default, K: Key>(
+        &mut self,
+        items: Wire<Dict<K, T>>,
+        zero: Wire<T>,
+    ) -> Wire<T> {
+        self.node::<Tree<F, K>>((), (items, zero))
     }
 
     /// Ordered list fold (RED-5). Until there is a list in the engine, a
@@ -60,7 +72,7 @@ impl Wiring {
     /// position is a gap. Storage is by position, independent of slot order.
     pub fn reduce_ordered<F: ReduceStep>(
         &mut self,
-        positions: Wire<Dict<F::Member>>,
+        positions: Wire<Dict<i64, F::Member>>,
         zero: Wire<F::Acc>,
     ) -> Wire<F::Acc> {
         let seed = self.node::<WatchSeed<F::Acc>>((), (zero,));
@@ -86,9 +98,9 @@ fn grow<T: Default>(array: &mut Vec<T>, length: usize) {
 
 /// A map can lose its last value while retaining keys (MAP-10). Its
 /// dictionary still carries the delta, including which step to stop.
-fn source<T>(items: In<'_, Dict<T>>) -> Option<&Dict<T>> {
+fn source<K: Key, T: Stored>(items: In<'_, Dict<K, T>>) -> Option<&Dict<K, T>> {
     let dict = items.place()?.inside();
-    (items.valid() || matches!(dict.entries, Entries::Members(..))).then_some(dict)
+    (items.valid() || dict.is_mapped()).then_some(dict)
 }
 
 /// RED-2. Only Empty permits the identity at the root.
@@ -186,13 +198,9 @@ impl<F: ReduceStep> Level<F> {
 
 /// RED-1. A slot may be vacant, invalid, or beyond the current dictionary
 /// after a replacement. In particular a stopped map member has no frame.
-fn leaf<T: Stored + Copy + Default>(dict: &Dict<T>, i: usize) -> (Mark, T) {
-    let slot = i as u32;
-    if slot < dict.keys.slots() && dict.keys.has_value(slot) {
-        (Mark::Value, *dict.entry(slot).inside())
-    } else {
-        (Mark::Empty, T::default())
-    }
+fn leaf<T: Stored + Copy + Default>(dict: &Dict<impl Key, T>, i: usize) -> (Mark, T) {
+    let value = dict.value(i as u32);
+    value.map_or_else(|| (Mark::Empty, T::default()), |value| (Mark::Value, *value))
 }
 
 impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Level<F> {
@@ -228,17 +236,18 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Level<F> {
     }
 }
 
-struct Tree<F: ReduceStep> {
+struct Tree<F: ReduceStep, K> {
     seen: Option<Seen>,
     levels: Vec<Level<F>>,
     due: Vec<u32>,
+    of: PhantomData<fn(K) -> K>,
 }
 
 registered! {
-    [F: ReduceStep] Tree<F> { Self { seen, levels, due } }
+    [F: ReduceStep, K: Key] Tree<F, K> { Self { seen, levels, due, of } }
 }
 
-impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Tree<F> {
+impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Tree<F, K> {
     fn clear(&mut self) {
         for level in &mut self.levels {
             for (i, pair) in level.pairs.iter_mut().enumerate() {
@@ -251,8 +260,8 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Tree<F> {
 
     /// RED-3. New levels see the old root on the left even if a sparse
     /// arrival crosses several powers of two. No old step moves to a new pair.
-    fn grow(&mut self, dict: &Dict<T>) {
-        let mut width = dict.keys.slots() as usize;
+    fn grow(&mut self, dict: &Dict<K, T>) {
+        let mut width = dict.slots().count() as usize;
         if width <= 1 {
             return;
         }
@@ -289,7 +298,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Tree<F> {
 
     /// Walk from the bottom. The list of parent indices fits in the space
     /// just read. Return whether the root changed or published a value.
-    fn walk(&mut self, dict: &Dict<T>) -> Result<bool, Fault> {
+    fn walk(&mut self, dict: &Dict<K, T>) -> Result<bool, Fault> {
         for depth in 0..self.levels.len() {
             // Split the slice to read the level below while writing this one.
             let (below, rest) = self.levels.split_at_mut(depth);
@@ -327,11 +336,13 @@ fn publish<T>(out: &mut Out<'_, T>, result: Option<T>) {
     }
 }
 
-impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for Tree<F> {
+impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Piece
+    for Tree<F, K>
+{
     const DESC: &'static NodeDesc = REDUCE;
     const STOPS: bool = true;
     type Consts = ();
-    type In = (Dict<T>, T);
+    type In = (Dict<K, T>, T);
     type Out = T;
 
     fn init(_: &()) -> Result<Self, Fault> {
@@ -339,13 +350,14 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
             seen: None,
             levels: Vec::new(),
             due: Vec::new(),
+            of: PhantomData,
         })
     }
 
     fn run(
         &mut self,
         _: &(),
-        (items, zero): (In<'_, Dict<T>>, In<'_, T>),
+        (items, zero): (In<'_, Dict<K, T>>, In<'_, T>),
         out: &mut Out<'_, T>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
@@ -360,7 +372,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
         let (replaced, slots) = self
             .seen
             .get_or_insert_default()
-            .gather(&dict.keys, cx.now());
+            .gather(dict.slots(), cx.now());
         self.grow(dict);
         // TIME-7, RED-2. Rescan every pair on replacement. Only the
         // pairs that lose an input stop their steps in Level::pair.
@@ -373,7 +385,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
                 }
             } else {
                 for &slot in slots {
-                    if dict.keys.news(slot) == News::Value && bottom.queue(slot) {
+                    if dict.slots().look(slot).news == News::Value && bottom.queue(slot) {
                         self.due.push(slot / 2);
                     }
                 }
@@ -382,7 +394,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
         let changed = if self.levels.is_empty() {
             all || slots
                 .iter()
-                .any(|&slot| dict.keys.news(slot) == News::Value)
+                .any(|&slot| dict.slots().look(slot).news == News::Value)
         } else {
             !self.due.is_empty() && self.walk(dict)?
         };
@@ -402,7 +414,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
     fn stop(
         &mut self,
         _: &(),
-        _: (In<'_, Dict<T>>, In<'_, T>),
+        _: (In<'_, Dict<K, T>>, In<'_, T>),
         _: In<'_, T>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
@@ -414,7 +426,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Piece for T
 /// TIME-2, TIME-3. This node hears only the seed. Stamp each notification,
 /// including a loss or an equal write, with its walk within the cycle.
 /// The ordinary input stamp alone covers every walk at that time.
-struct WatchSeed<T>(std::marker::PhantomData<fn(T) -> T>);
+struct WatchSeed<T>(PhantomData<fn(T) -> T>);
 
 #[derive(Default)]
 struct Seed<T> {
@@ -436,7 +448,7 @@ impl<T: Stored + Copy + Default> Piece for WatchSeed<T> {
     type Out = Seed<T>;
 
     fn init(_: &()) -> Result<Self, Fault> {
-        Ok(Self(std::marker::PhantomData))
+        Ok(Self(PhantomData))
     }
 
     fn run(
@@ -489,7 +501,7 @@ impl<F: ReduceStep> Chain<F> {
     /// withdrawal of its member. Only a missing member passes the prefix on.
     fn fold(
         &mut self,
-        items: In<'_, Dict<F::Member>>,
+        items: In<'_, Dict<i64, F::Member>>,
         seed: Option<F::Acc>,
         from: usize,
     ) -> Result<Option<F::Acc>, Fault> {
@@ -519,7 +531,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
     const DESC: &'static NodeDesc = REDUCE;
     const STOPS: bool = true;
     type Consts = ();
-    type In = (Dict<F::Member>, Seed<F::Acc>);
+    type In = (Dict<i64, F::Member>, Seed<F::Acc>);
     type Out = F::Acc;
 
     fn init(_: &()) -> Result<Self, Fault> {
@@ -534,7 +546,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
     fn run(
         &mut self,
         _: &(),
-        (items, zero): (In<'_, Dict<F::Member>>, In<'_, Seed<F::Acc>>),
+        (items, zero): (In<'_, Dict<i64, F::Member>>, In<'_, Seed<F::Acc>>),
         out: &mut Out<'_, F::Acc>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
@@ -547,7 +559,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
             publish(out, seed);
             return Ok(());
         };
-        let keys = &dict.keys;
+        let keys = dict.slots();
         let first = self.seen.is_none();
         let (replaced, slots) = self.seen.get_or_insert_default().gather(keys, cx.now());
         // RED-5. A replacement changes the slots. Positions that still
@@ -555,22 +567,22 @@ impl<F: ReduceStep> Piece for Chain<F> {
         let all = first || replaced;
         let mut from = if all || seeded { 0 } else { self.last.len() };
         let mut length = if all { 0 } else { self.last.len() };
-        let mut visit = |slot| {
-            let key = keys.key(slot);
+        let mut visit = |look: Look<'_, i64>| {
+            let key = *look.key;
             assert!((0..i64::from(BLOCKED)).contains(&key), "a list position");
             let i = key as usize;
             from = from.min(i);
-            if keys.has_value(slot) {
+            if look.valid {
                 length = length.max(i + 1);
             }
         };
         if all {
-            keys.looked_at(cx.now(), true).for_each(&mut visit);
+            let looks = (0..keys.count()).map(|slot| keys.look(slot));
+            looks.filter(|look| look.held).for_each(&mut visit);
         } else {
-            slots
-                .iter()
-                .copied()
-                .filter(|&i| keys.news(i) == News::Value)
+            let looks = slots.iter().map(|&slot| keys.look(slot));
+            looks
+                .filter(|look| look.news == News::Value)
                 .for_each(&mut visit);
         }
         // Shortening the list also drops the withdrawn steps. Later
@@ -588,7 +600,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
     fn stop(
         &mut self,
         _: &(),
-        _: (In<'_, Dict<F::Member>>, In<'_, Seed<F::Acc>>),
+        _: (In<'_, Dict<i64, F::Member>>, In<'_, Seed<F::Acc>>),
         _: In<'_, F::Acc>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {

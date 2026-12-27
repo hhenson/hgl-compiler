@@ -160,7 +160,7 @@ fn members_start_in_the_middle_of_a_walk() {
         let wiring = hooked(d, vec![(1, 0), (3, 5)]);
         said();
         let _waits = trial::wait_one_in(Some(3), seed);
-        let cycles = counted::<Dict<i64>>(wiring, |time| {
+        let cycles = counted::<Dict<i64, i64>>(wiring, |time| {
             if time == 2 {
                 trial::start_members(1, &more);
             }
@@ -232,9 +232,9 @@ fn a_member_with_no_key_is_not_in_the_result() {
     let mut wiring = Wiring::new();
     let d = vec![(1, vec![Set(1, 1)]), (2, vec![Set(1, 2)])];
     let d = dict(&mut wiring, d);
-    let made = wiring.map(MAP, Join::Inner, (d,), |inner, _| inner.key());
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, _| inner.key::<i64>());
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |time| {
+    let cycles = counted::<Dict<i64, i64>>(wiring, |time| {
         if time == 2 {
             trial::start_members(0, &[7]);
         }
@@ -255,7 +255,7 @@ fn a_passive_connection_from_outside_wakes_no_host() {
         inner.node::<Sampled>((), (v, base))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     // The source alone.
     assert_eq!(cycles[1].1.nodes, 1);
 }
@@ -279,7 +279,7 @@ fn a_passive_connection_from_outside_is_told_to_no_member() {
         inner.node::<Pair>((), (sum, active))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     assert_eq!(cycles[1].0, "{3: 2200}");
     assert_eq!((cycles[1].1.members, cycles[1].1.told), (1, 0));
     // One that an active input reads is told to all.
@@ -305,7 +305,7 @@ fn a_key_without_a_value_from_outside_is_told_to_no_member() {
         inner.node::<Size>((), (v, other))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     // It sees the key all the same.
     assert_eq!(cycles[1].0, "{3: 22}");
     assert_eq!(cycles[1].1.told, 0);
@@ -335,7 +335,7 @@ fn a_member_starts_in_the_turn_in_which_one_of_its_key_stopped() {
         said();
         trial::numbers();
         let mut woke = Vec::new();
-        let mut cycles = counted::<Dict<i64>>(wiring, |time| {
+        let mut cycles = counted::<Dict<i64, i64>>(wiring, |time| {
             woke.extend(said().into_iter().map(|told| (told, time)));
             if time == 3 {
                 trial::start_members(0, &[1]);
@@ -402,7 +402,7 @@ fn a_key_with_another_slot_keeps_what_is_known_of_it() {
     });
     wiring.result(made);
     said();
-    counted::<Dict<i64>>(wiring, |_| {});
+    counted::<Dict<i64, i64>>(wiring, |_| {});
     let expected = [
         "run 1: 1 0 ago new, 3 0 ago new, 3 0 ago new",
         "stop 1: - lost, 3 1 ago, 3 1 ago",

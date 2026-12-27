@@ -3,10 +3,16 @@
 
 use std::ops::{Index, IndexMut};
 
+use crate::stored::registered;
+
 pub(super) struct Blocks<T> {
     first: Vec<T>,
     rest: Vec<Vec<T>>,
     len: u32,
+}
+
+registered! {
+    [T: 'static + Send + Sync] Blocks<T> { Self { first, rest, len } }
 }
 
 impl<T> Default for Blocks<T> {
@@ -29,13 +35,21 @@ impl<T> Blocks<T> {
         if at < 64 {
             self.first.push(item);
         } else {
-            if at.is_power_of_two() {
+            let block = place(at).0;
+            if block == self.rest.len() {
                 // Reserve the address range. Only the slot being added is written.
                 self.rest.push(Vec::with_capacity(at as usize));
             }
-            self.rest.last_mut().unwrap().push(item);
+            self.rest[block].push(item);
         }
         self.len += 1;
+    }
+
+    /// Drops the items and keeps the space.
+    pub(super) fn clear(&mut self) {
+        self.first.clear();
+        self.rest.iter_mut().for_each(Vec::clear);
+        self.len = 0;
     }
 
     #[cfg(test)]

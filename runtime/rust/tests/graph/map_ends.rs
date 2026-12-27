@@ -37,7 +37,7 @@ fn may_fail(hook: &'static str) -> Result<(), Fault> {
 stored! {
     /// Gives its value. Each hook may fail. It has a dictionary of its own, so a
     /// copy of it is made anew.
-    struct Weak { own: Dict<i64> }
+    struct Weak { own: Dict<i64, i64> }
 }
 impl Piece for Weak {
     const DESC: &'static NodeDesc = &desc("Weak", 50);
@@ -101,7 +101,7 @@ fn weak(hook: &'static str, after: i64, acts: Vec<(i64, Vec<Act>)>) -> (Failures
     wiring.result(made);
     said();
     LEFT.set((hook, after));
-    let (_, ended) = cells(wiring, Dict::<i64>::change);
+    let (_, ended) = cells(wiring, Dict::<i64, i64>::change);
     LEFT.set(("", 0));
     let mut told = said();
     told.sort_unstable();
@@ -191,10 +191,13 @@ fn two_members_fail() {
         (1, vec![Set(1, 1), Set(2, 2), Set(3, 3)]),
         (2, vec![Set(1, 0), Set(2, 0), Set(3, 4)]),
     ];
-    let (cells, ended) = cells(over::<Halves>(acts), Dict::<i64>::change);
+    let (cells, ended) = cells(over::<Halves>(acts), Dict::<i64, i64>::change);
     assert_eq!(cells, ["1 {1: 12, 2: 6, 3: 4}"]);
     let failed = ended.expect_err("it fails").first;
-    assert!([1, 2].contains(&failed.path.steps[0].key), "{failed}");
+    assert!(
+        ["1", "2"].contains(&&*failed.path.steps[0].key),
+        "{failed}"
+    );
 }
 
 node! {
@@ -226,7 +229,7 @@ fn a_panic_in_a_member_of_a_member() {
         })
     });
     wiring.result(made);
-    let (cells, ended) = cells(wiring, Dict::<Dict<i64>>::change);
+    let (cells, ended) = cells(wiring, Dict::<i64, Dict<i64, i64>>::change);
     assert_eq!(cells, ["1 {7: {0: 12, 1: 4}}"]);
     let failed = ended.expect_err("it panics").first;
     assert_eq!((failed.code, failed.node), (Failure::PANIC, Halves::DESC));
@@ -252,7 +255,7 @@ node! {
 fn a_panic_is_reported_before_a_failure() {
     for (zero, minus) in [(1, 2), (2, 1)] {
         let acts = vec![(1, vec![Set(zero, 0), Set(minus, -1)])];
-        let (_, ended) = cells(over::<Halves>(acts), Dict::<i64>::change);
+        let (_, ended) = cells(over::<Halves>(acts), Dict::<i64, i64>::change);
         let failed = ended.expect_err("it fails").first;
         assert_eq!(
             (failed.code, steps(&failed)),
@@ -306,7 +309,7 @@ fn a_run_that_fails_before_the_turn_of_a_map() {
         });
         wiring.result(made);
         said();
-        let (_, ended) = cells(wiring, Dict::<i64>::change);
+        let (_, ended) = cells(wiring, Dict::<i64, i64>::change);
         let failed = ended.expect_err("it fails").first;
         assert_eq!((failed.code, failed.path.steps.len()), ("test.zero", 0));
         let mut told = said();
@@ -322,7 +325,7 @@ fn a_run_that_fails_before_the_turn_of_a_map() {
 fn a_member_that_comes_back_is_new() {
     let turn = [vec![Set(1, 1)], vec![Remove(1)]];
     let acts = (1..=6).zip(turn.into_iter().cycle()).collect();
-    let (cells, ended) = cells(over::<Count>(acts), Dict::<i64>::change);
+    let (cells, ended) = cells(over::<Count>(acts), Dict::<i64, i64>::change);
     assert_eq!(ended, Ok(()));
     let expected = [
         "1 {1: 101}",
@@ -380,7 +383,7 @@ fn a_stop_after_a_start_that_failed_fails() {
         inner.node::<Unstartable>((), (first,))
     });
     wiring.result(made);
-    let (_, ended) = cells(wiring, Dict::<i64>::change);
+    let (_, ended) = cells(wiring, Dict::<i64, i64>::change);
     let Failures { first, stop } = ended.expect_err("it fails");
     let stop = stop.expect("a `stop` failed too");
     for (failure, code, phase) in [
@@ -395,7 +398,7 @@ fn a_stop_after_a_start_that_failed_fails() {
 node! {
     /// Fails at the second key.
     Narrow, 55, {},
-    (d: Dict<i64>) -> i64,
+    (d: Dict<i64, i64>) -> i64,
     |_own, _out, _cx| {
         if d.keys().count() > 1 {
             return Err(Fault::new("test.narrow", Self::DESC.at));
@@ -456,7 +459,7 @@ fn a_stop_before_the_turn_loses_only_what_had_a_value() {
     });
     wiring.result(made);
     said();
-    let (_, ended) = cells(wiring, Dict::<i64>::change);
+    let (_, ended) = cells(wiring, Dict::<i64, i64>::change);
     assert_eq!(ended.expect_err("it fails").first.code, "test.zero");
     let mut told = said();
     told.retain(|told| told.starts_with("stop"));
@@ -492,7 +495,7 @@ fn a_dictionary_that_leaves_loses_only_what_had_a_value() {
     });
     wiring.result(made);
     // `Both` counts how often it ran.
-    gives::<Dict<Dict<i64>>>(wiring, &["1 {7: {0: 10002}}", "3 {7: {0: 20003}}"]);
+    gives::<Dict<i64, Dict<i64, i64>>>(wiring, &["1 {7: {0: 10002}}", "3 {7: {0: 20003}}"]);
 }
 
 /// What the other members did in the turn that fails stands (MAP-12, ERR-8). The
@@ -512,7 +515,7 @@ fn a_map_that_fails_settles_its_result() {
         Run::start(&Arc::new(wiring.plan()), 10, 100).expect("it starts")
     };
     let result = |run: &Run| {
-        let result = run.root().result::<Dict<i64>>().expect("a result");
+        let result = run.root().result::<Dict<i64, i64>>().expect("a result");
         let ticks = (result.valid(), result.modified(), result.lost());
         (ticks, Dict::whole(result))
     };
@@ -562,7 +565,7 @@ node! {
 node! {
     /// Zero fails the outer member. The sign elsewhere adds or removes a key.
     SplitOrFail, 57, {},
-    (v: i64) -> Dict<i64>,
+    (v: i64) -> Dict<i64, i64>,
     |_own, out, _cx| {
         match v.value() {
             Some(0) => return Err(Fault::new("test.zero", Self::DESC.at)),
@@ -594,7 +597,7 @@ fn nested_failure(hook: &'static str, phase: Phase) {
     });
     wiring.result(result);
     LEFT.set((hook, 0));
-    let (_, ended) = cells(wiring, Dict::<Dict<i64>>::change);
+    let (_, ended) = cells(wiring, Dict::<i64, Dict<i64, i64>>::change);
     LEFT.set(("", 0));
     let first = ended.unwrap_err().first;
     assert_eq!((first.code, first.phase), ("test.weak", phase));

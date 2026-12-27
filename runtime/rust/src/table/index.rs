@@ -4,6 +4,7 @@
 //! Each split still moves at most one member per step.
 
 use super::{Blocks, Field, Slot, record};
+use crate::stored::registered;
 
 pub(super) const NONE: u32 = u32::MAX;
 const SMALL: u32 = 16;
@@ -127,7 +128,27 @@ pub(super) struct Index {
     pub(super) moves: usize,
 }
 
+registered! {
+    [] Bucket { Self { tags, slots, overflow } }
+}
+#[cfg(not(test))]
+registered! {
+    [] Index { Self { heads, links, buckets, pending } }
+}
+#[cfg(test)]
+registered! {
+    [] Index { Self { heads, links, buckets, pending, moves } }
+}
+
 impl Index {
+    /// Forgets the members and keeps the space.
+    pub(super) fn clear(&mut self) {
+        self.heads.clear();
+        self.links.clear();
+        self.buckets = 0;
+        self.pending = None;
+    }
+
     /// Before the next slot is filled. Promote the small scan just once.
     pub(super) fn extend<K, E>(&mut self, slots: &Blocks<Slot<K, E>>) {
         let at = slots.len();

@@ -9,10 +9,10 @@
 use std::any::{Any, TypeId};
 
 use super::{Edge, Edges, Heard, Hooks, Kind, NodeId, Sources, Wire, Wiring};
-use crate::dict::Dict;
 use crate::memory::{Layout, Link, Off, Records, Room, Stored};
 use crate::numbers::ByNumber;
 use crate::refs::{self, Follower, KeyedLink, NamedLink, Ref, Resolver, Source};
+use crate::table::endpoint::Dict;
 
 /// One endpoint, or one dictionary of endpoints, that a reference may name.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -110,7 +110,7 @@ impl Edges<'_> {
     }
 
     /// Adds a dictionary whose entries the node may name.
-    pub(crate) fn add_keyed<T: Stored>(&mut self, dict: Wire<Dict<T>>) {
+    pub(crate) fn add_keyed<T: Stored>(&mut self, dict: Wire<Dict<i64, T>>) {
         let node = dict.node.of(self.wiring);
         self.candidates.push(Some(Candidate::new::<T>(node, true)));
         self.add(dict);
@@ -259,7 +259,7 @@ impl Wiring {
     /// Panics if a wire is of another `Wiring`.
     pub fn select<T: Stored + Copy + Default>(
         &mut self,
-        dict: Wire<Dict<T>>,
+        dict: Wire<Dict<i64, T>>,
         key: Wire<i64>,
     ) -> Wire<T> {
         let dict = dict.node.of(self.layout.id());

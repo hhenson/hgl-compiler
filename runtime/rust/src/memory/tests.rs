@@ -20,14 +20,14 @@ use super::{
     Called, Frame, In, Layout, Link, Lower, Node, Off, Out, Records, Room, Slab, Stamped, Start,
     Stored, Time,
 };
-use crate::dict::Dict;
 use crate::flow::{Flow, Job};
 use crate::hints::Hints;
-use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Split, Splits, Up, tell};
+use crate::outer::{ABSENT, GONE, LEFT, Found, MOST_SPLITS, Splits, Up, tell};
+use crate::table::endpoint::Dict;
 use crate::piece::Cx;
 use crate::replay::Cells;
 use crate::sched::InstanceId;
-use crate::views::News;
+use crate::views::{Evaluation, News};
 use values::{Gibibyte, Loud, Sum, Text, Token, Wide, dropped};
 
 /// Values that a test places. Each `Drop` tells the test's thread.
@@ -714,7 +714,7 @@ fn the_room_of_records_past_4_gib_panics() {
 
 // --- The graphs around ---
 
-const NO_SPLITS: Splits<'static> = [Split::NONE; MOST_SPLITS];
+const NO_SPLITS: Splits<'static> = [None; MOST_SPLITS];
 
 /// What a member sees of a host that sees `host` and splits nothing.
 fn up(host: Lower<'_>) -> Up<'_> {
@@ -807,7 +807,7 @@ fn the_link_of_an_entry_names_no_output() {
     let mut layout = Layout::new();
     let dict = layout.place();
     let root = start(&Arc::new(layout), |start| {
-        let out = Stamped::never(Dict::<bool>::default());
+        let out = Stamped::never(Dict::<i64, bool>::default());
         start.make(dict, Node { out, own: () });
     });
     let lower = root.read();
@@ -830,10 +830,10 @@ fn a_node_reads_the_entry_of_its_key() {
         start.make(node, Loud(0));
     });
     // Slot 0 is key 7, and slot 1 key 8, which leaves at 12.
-    let mut out = |now, set: &dyn Fn(&mut Out<'_, Dict<i64>>)| {
+    let mut out = |now, set: &dyn Fn(&mut Out<'_, Dict<i64, i64>>)| {
         let mut frame = root.write();
         let place = &mut frame.again().split(dict).1.out;
-        set(&mut Out::new(place, now));
+        set(&mut Evaluation::new(place, now));
     };
     out(10, &|out| {
         out.set(7, 70);
@@ -842,8 +842,8 @@ fn a_node_reads_the_entry_of_its_key() {
     out(12, &|out| out.remove(8));
 
     let (host, _) = root.write().split(node);
-    let split = Split::of(host.input(dict.link(), 12));
-    let splits = [split, Split::NONE];
+    let split = Found::of(host.input(dict.link(), 12)).dict;
+    let splits = [split, None];
     let (leaf, ..) = self::host(0);
     // `valid` says in which dictionaries the entry had a value before.
     let seen_with = |valid, splits: &Splits<'_>, slot, (started, stops), split| {
@@ -1197,7 +1197,7 @@ fn outside_history_starts_with_the_reader() {
 #[test]
 fn a_split_keeps_its_history_without_giving_it_to_a_child() {
     let mut place = Stamped::never(Dict::default());
-    Out::new(&mut place, 10).set(1, 42_i64);
+    Evaluation::new(&mut place, 10).set(1, 42_i64);
     let split = In::new(&place, 10).for_reader(9, true);
     assert!(split.held_before());
     assert!(!split.get(1).unwrap().held_before());

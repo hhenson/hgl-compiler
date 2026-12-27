@@ -30,7 +30,7 @@ stored! {
 
 /// A dictionary with so many keys from 0 on. The value of a key is the key and
 /// the number of the cycle, below `values`.
-pub fn churn(wiring: &mut Wiring, keys: i64, values: i64, turn: Turn) -> Wire<Dict<i64>> {
+pub fn churn(wiring: &mut Wiring, keys: i64, values: i64, turn: Turn) -> Wire<Dict<i64, i64>> {
     let turn = turn as i64;
     let load = Load { keys, values, turn };
     wiring.node::<Churn>(load, ())
@@ -45,7 +45,7 @@ impl Piece for Churn {
     const STARTS: bool = true;
     type Consts = Load;
     type In = ();
-    type Out = Dict<i64>;
+    type Out = Dict<i64, i64>;
 
     fn init(_: &Load) -> Result<Self, Fault> {
         let wakes = Wakes::new();
@@ -65,7 +65,7 @@ impl Piece for Churn {
         &mut self,
         load: &Load,
         (): (),
-        out: &mut Out<'_, Dict<i64>>,
+        out: &mut Out<'_, Dict<i64, i64>>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         let (at, keys) = (self.at, load.keys);
@@ -94,7 +94,7 @@ impl Piece for Churn {
 }
 
 /// `map(fn(k) => item(d[k]), who)`
-pub fn chosen(wiring: &mut Wiring, who: Wire<Dict<i64>>, d: Wire<Dict<i64>>) -> Wire<Dict<i64>> {
+pub fn chosen(wiring: &mut Wiring, who: Wire<Dict<i64, i64>>, d: Wire<Dict<i64, i64>>) -> Wire<Dict<i64, i64>> {
     wiring.map(MAP, Join::Inner, (who,), |inner, (key,)| {
         let d = inner.outer_dict(d);
         let selected = inner.select(d, key);
@@ -103,7 +103,7 @@ pub fn chosen(wiring: &mut Wiring, who: Wire<Dict<i64>>, d: Wire<Dict<i64>>) -> 
 }
 
 /// The same without the selection: `map(item, who)`.
-pub fn owned(wiring: &mut Wiring, who: Wire<Dict<i64>>) -> Wire<Dict<i64>> {
+pub fn owned(wiring: &mut Wiring, who: Wire<Dict<i64, i64>>) -> Wire<Dict<i64, i64>> {
     wiring.map(MAP, Join::Inner, (who,), |inner, (value,)| {
         inner.node::<Item>((), (value,))
     })
@@ -113,10 +113,10 @@ pub fn owned(wiring: &mut Wiring, who: Wire<Dict<i64>>) -> Wire<Dict<i64>> {
 /// keys `who`.
 pub fn chosen_inside(
     wiring: &mut Wiring,
-    rows: Wire<Dict<i64>>,
-    who: Wire<Dict<i64>>,
-    d: Wire<Dict<i64>>,
-) -> Wire<Dict<Dict<i64>>> {
+    rows: Wire<Dict<i64, i64>>,
+    who: Wire<Dict<i64, i64>>,
+    d: Wire<Dict<i64, i64>>,
+) -> Wire<Dict<i64, Dict<i64, i64>>> {
     wiring.map(MAP, Join::Inner, (rows,), |inner, _| {
         let (who, d) = (inner.outer(who), inner.outer_dict(d));
         inner.map(INNER, Join::Inner, (who,), |inner, (key,)| {

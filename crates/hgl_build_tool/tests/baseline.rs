@@ -375,7 +375,7 @@ fn waited(wiring: &mut Wiring, program: fn(&mut Wiring, &str) -> Wire<i64>, x: &
 }
 
 /// Wires a program of `waits` that gives a dictionary, whose keys have `names`.
-fn waited_by_key(wiring: &mut Wiring, program: fn(&mut Wiring) -> Wire<Dict<i64>>, names: Names) {
+fn waited_by_key(wiring: &mut Wiring, program: fn(&mut Wiring) -> Wire<Dict<i64, i64>>, names: Names) {
     let made = program(wiring);
     wiring.node::<Published>(names, (made,));
 }
@@ -632,7 +632,7 @@ fn listed(texts: impl Iterator<Item = String>) -> String {
     format!("[{}]", texts.join(", "))
 }
 
-impl<V: Text> Text for Dict<V> {
+impl<V: Text> Text for Dict<i64, V> {
     fn type_of(names: &Names) -> String {
         let key = if names.keys == NUMBER { "i64" } else { "str" };
         format!("dict<{key}, {}>", V::type_of(&names_inside(names)))
@@ -705,8 +705,8 @@ macro_rules! published {
         }
     };
 }
-published!(Published, Dict<i64>);
-published!(PublishedRows, Dict<Dict<i64>>);
+published!(Published, Dict<i64, i64>);
+published!(PublishedRows, Dict<i64, Dict<i64, i64>>);
 
 /// The configuration of the run in a test's line, where it gives one:
 /// `eval{start: latest_end - 2us, length: 2us}`.

@@ -2,11 +2,15 @@
 //! identity and the deltas of both planes. The slots hold
 //! ordinary 3a values, each published as a whole. A mapped member can
 //! live without a value (MAP-10). Nested endpoint writes belong to 3c.
+//! What a node of a graph sees of it is in [`endpoint`](super::endpoint).
 
 use super::{
     EntryId, Field, HELD, INVALIDATED, NEVER, Table, Time, VALID, WRITTEN, hash, record, set::Keys,
 };
+use crate::memory::Stamped;
+use crate::stored::registered;
 use crate::types::{Str, Value};
+use crate::views::Stamp;
 use crate::{FOREVER, Stored};
 use std::hash::Hash;
 
@@ -38,10 +42,14 @@ impl Default for Str {
 /// let _ = Dict::<Price, i64>::default();
 /// ```
 pub struct Dict<K, V> {
-    table: Table<K, Cell<V>>,
+    pub(super) table: Table<K, Cell<V>>,
 }
 
-impl<K: Stored + Value + Eq + Hash + Default, V: Value> Default for Dict<K, V> {
+registered! {
+    [K: 'static + Send + Sync, V: 'static + Send + Sync] Dict<K, V> { Self { table } }
+}
+
+impl<K: Stored + Value + Eq + Hash + Default, V> Default for Dict<K, V> {
     fn default() -> Self {
         // TYPE-1, TYPE-14. Rust equality and hashing alone do not admit a key.
         const { assert!(K::KEY, "not a dictionary key") };
@@ -52,51 +60,64 @@ impl<K: Stored + Value + Eq + Hash + Default, V: Value> Default for Dict<K, V> {
 }
 
 /// The payload of a dictionary slot. Only the key view exposes its type.
-pub struct Cell<V> {
-    stamp: Stamp,
-    // Retain a removed value through the cycle. Only VALID permits a read.
-    // Option also represents a slot that has never owned a V. For f64
-    // its tag and padding cost 8 B beyond the study in memory-types §3.
-    value: Option<V>,
+pub struct Cell<V>(Payload<V>);
+
+/// A removed value stays through the cycle, and only VALID permits a read. Its
+/// stamp stays while the key is held. For f64 the tag costs 8 B beyond the
+/// study in memory-types §3.
+enum Payload<V> {
+    /// No value since the drain, and the stamp of its loss, or of a slot that
+    /// never owned a V.
+    Empty(Stamp),
+    Full(Stamped<V>),
 }
 
 impl<V> Default for Cell<V> {
     fn default() -> Self {
-        Self {
-            stamp: Stamp::default(),
-            value: None,
-        }
+        Cell(Payload::Empty(Stamp::default()))
     }
 }
 
-// references.md §4.1. The low bit records absence before the cycle.
-// Shifting right restores even a negative (loss) time. The engine's
-// microsecond range leaves the high bit free for the sign.
-#[derive(Default, Clone, Copy)]
-struct Stamp(Time);
-
 const _: () = assert!(FOREVER <= Time::MAX / 2);
 
-impl Stamp {
-    fn time(self) -> Time {
-        self.0 >> 1
+impl<V> Cell<V> {
+    fn stamp(&self) -> Stamp {
+        match &self.0 {
+            Payload::Empty(stamp) => *stamp,
+            Payload::Full(entry) => *entry.history(),
+        }
     }
 
-    fn held_before(self, now: Time) -> bool {
-        let time = self.time();
-        if time.abs() == now {
-            self.0 & 1 == 0 && time != NEVER
-        } else {
-            time > NEVER
+    /// The value with its stamp, for a reader in a graph.
+    pub(super) fn place(&self) -> Option<&Stamped<V>> {
+        match &self.0 {
+            Payload::Empty(_) => None,
+            Payload::Full(entry) => Some(entry),
+        }
+    }
+
+    /// Until the evaluation ends the stamp is the one from before (END-6).
+    fn put(&mut self, value: V) {
+        match &mut self.0 {
+            Payload::Empty(stamp) => self.0 = Payload::Full(Stamped::with(*stamp, value)),
+            Payload::Full(entry) => *entry.inside_mut() = value,
         }
     }
 
     fn publish(&mut self, now: Time, valid: bool) {
+        let stamp = match &mut self.0 {
+            Payload::Empty(stamp) => stamp,
+            Payload::Full(entry) => entry.history_mut(),
+        };
+        record(Field::Stamp, stamp);
         // On a rewalk even a loss can follow a first publication at now.
-        record(Field::Stamp, self);
-        let absent = !self.held_before(now);
-        let time = if valid { now } else { -now };
-        self.0 = (time << 1) | Time::from(absent);
+        *stamp = stamp.changed(if valid { now } else { -now });
+    }
+
+    /// The cycle in which the value left is over.
+    fn release(&mut self, held: bool) {
+        let stamp = if held { self.stamp() } else { Stamp::default() };
+        self.0 = Payload::Empty(stamp);
     }
 }
 
@@ -152,16 +173,51 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     /// on every exit, including an early error or an unwinding panic.
     pub fn evaluate<R>(&mut self, now: Time, run: impl FnOnce(&mut Write<'_, K, V>) -> R) -> R {
         assert!(now <= FOREVER);
-        self.table.begin_with(now, |cell, held| {
-            cell.value = None;
-            if !held {
-                cell.stamp = Stamp::default();
-            }
-        });
+        self.begin(now);
         run(&mut Write {
             dict: self,
             barred: false,
         })
+    }
+
+    /// The start of an evaluation. [`finish`](Self::finish) ends it.
+    pub(super) fn begin(&mut self, now: Time) {
+        self.table.begin_with(now, Cell::release);
+    }
+
+    pub(super) fn finish(&mut self) {
+        let now = self.table.open;
+        self.table
+            .finish_with(|cell, valid| cell.publish(now, valid));
+    }
+
+    fn slot(&mut self, key: K) -> u32 {
+        let (at, retired) = self.table.slot(key);
+        let slots = &mut self.table.slots;
+        if let Some(old) = retired {
+            // END-10. New identity on a rewalk, same cycle baseline. Nobody can
+            // read the value that left, and no drain comes by that slot again.
+            let stamp = std::mem::take(&mut slots[old].entry).stamp();
+            slots[at].entry = Cell(Payload::Empty(stamp));
+        }
+        at
+    }
+
+    fn put(&mut self, at: u32, value: V) {
+        self.table.slots[at].entry.put(value);
+        self.table.mark(at, 0, HELD | VALID | WRITTEN);
+    }
+
+    /// Publishes one entry in a dictionary that bars nothing (TIME-7).
+    pub(super) fn set(&mut self, key: K, value: V) {
+        let at = self.slot(key);
+        self.put(at, value);
+    }
+
+    /// END-5. Drops the key as well as its value. Gives whether it was there.
+    pub(super) fn remove(&mut self, key: &K) -> bool {
+        let at = self.table.find(key);
+        at.inspect(|at| self.table.leave(*at)).is_some()
     }
 
     /// MAP-10. Membership and its own publication time and delta.
@@ -194,7 +250,7 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     pub fn entry(&self, key: &K, now: Time) -> Entry<'_, V> {
         let at = self.table.locate(key, hash(key));
         Entry {
-            stamp: at.map_or_else(Stamp::default, |at| self.table.slots[at].entry.stamp),
+            stamp: at.map_or_else(Stamp::default, |at| self.table.slots[at].entry.stamp()),
             value: at.and_then(|at| self.value(at)),
             now,
         }
@@ -205,9 +261,9 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     }
 
     fn published(&self, at: u32) -> &V {
-        let value = &self.table.slots[at].entry.value;
-        record(Field::Entry, value);
-        value.as_ref().unwrap()
+        let cell = &self.table.slots[at].entry;
+        record(Field::Entry, cell);
+        cell.place().expect("a valid entry has a value").inside()
     }
 
     /// TIME-1. Whole reads omit members that hold no value.
@@ -252,9 +308,7 @@ pub struct Write<'a, K: Eq + Hash + Default, V> {
 
 impl<K: Eq + Hash + Default, V> Drop for Write<'_, K, V> {
     fn drop(&mut self) {
-        let table = &mut self.dict.table;
-        let now = table.open;
-        table.finish_with(|cell, valid| cell.stamp.publish(now, valid));
+        self.dict.finish();
     }
 }
 
@@ -265,20 +319,10 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
         self.dict
     }
 
-    fn slot(&mut self, key: K) -> u32 {
-        let (at, retired) = self.dict.table.slot(key);
-        let slots = &mut self.dict.table.slots;
-        if let Some(old) = retired {
-            // END-10. New identity on a rewalk, same cycle baseline.
-            slots[at].entry.stamp = slots[old].entry.stamp;
-        }
-        at
-    }
-
     /// MAP-10. Start a member without publishing an entry value.
     pub fn enter(&mut self, key: K) -> Result<(), &'static str> {
         self.dict.table.check_write()?;
-        let at = self.slot(key);
+        let at = self.dict.slot(key);
         self.dict.table.mark(at, 0, HELD);
         Ok(())
     }
@@ -286,7 +330,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
     /// TIME-7. Publish one entry. A removal permits a later write.
     pub fn set(&mut self, key: K, value: V) -> Result<(), &'static str> {
         self.dict.table.check_write()?;
-        let at = self.slot(key);
+        let at = self.dict.slot(key);
         self.publish(at, value)
     }
 
@@ -305,23 +349,19 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
         if self.barred {
             self.dict.table.check_entry(at)?;
         }
-        self.dict.table.slots[at].entry.value = Some(value);
-        self.dict.table.mark(at, 0, HELD | VALID | WRITTEN);
+        self.dict.put(at, value);
         Ok(())
     }
 
     /// END-5. Drop the key as well as its value, if present.
     pub fn remove(&mut self, key: &K) {
-        let table = &mut self.dict.table;
-        if let Some(at) = table.find(key) {
-            table.leave(at);
-        }
+        self.dict.remove(key);
     }
 
     /// END-11, END-4. Invalidate only this child. Remember the barrier
     /// even for an absent key, without publishing or adding that key.
     pub fn invalidate_entry(&mut self, key: K) {
-        let at = self.slot(key);
+        let at = self.dict.slot(key);
         let table = &mut self.dict.table;
         if table.held(at) {
             table.invalidate(at);

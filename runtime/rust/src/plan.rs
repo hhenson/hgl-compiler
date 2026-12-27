@@ -21,11 +21,11 @@ use crate::due::Levels;
 use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
 use crate::memory::{
-    Called, In, Layout, Link, Node, Off, Out, Records, Room, Stamped, Stored, Time,
+    Called, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time,
 };
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
 use crate::store::Entries;
-use crate::views::{NEVER, News};
+use crate::views::{Evaluation, NEVER, News};
 use crate::wakes::Timer;
 use crate::wiring::{AnyLink, Edge, Graph, Heard, NodeId, Storage, Wiring};
 
@@ -82,7 +82,8 @@ impl Hearers {
 
 /// Where a member's key lies, and who reads it.
 pub(crate) struct KeyNode {
-    pub(crate) at: Off<Node<i64, ()>>,
+    /// An `Off<Node<K, ()>>`: the host knows the type of its keys.
+    pub(crate) at: Box<dyn Any + Send + Sync>,
     pub(crate) readers: Box<[u32]>,
 }
 
@@ -225,7 +226,7 @@ impl<P: Piece> Record<P> {
                         return Flow::Idle;
                     }
                 }
-                let mut out = Out::new(out, cx.now());
+                let mut out = Evaluation::new(out, cx.now());
                 if let Some(stamp) = resolved {
                     out.last = stamp;
                 }
@@ -388,12 +389,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     });
     let ports = ports.collect();
     let key = outer.as_ref().and_then(|outer| outer.key);
-    let key = key
-        .map(|key| key.node().index)
-        .filter(|key| used[*key as usize]);
+    let key = key.filter(|key| used[key.node as usize]);
     let key = key.map(|key| KeyNode {
-        at: kinds.key(),
-        readers: readers.hear(key, &seqs, &mut woken).all.into(),
+        at: (key.at)(&mut kinds),
+        readers: readers.hear(key.node, &seqs, &mut woken).all.into(),
     });
     let begins = begins.iter().map(|node| seqs[*node as usize]);
     let mut begins: Vec<u32> = begins.filter(|seq| *seq != UNUSED).collect();

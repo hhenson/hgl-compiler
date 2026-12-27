@@ -34,12 +34,12 @@ pub struct Path {
 }
 
 /// One graph in another: the node that holds it, and which of its graphs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     /// The node: a `map`.
     pub node: &'static NodeDesc,
-    /// The key of the member.
-    pub key: i64,
+    /// The key of the member, as text (FMT-5).
+    pub key: Box<str>,
 }
 
 impl fmt::Display for Path {

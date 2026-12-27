@@ -6,15 +6,19 @@
 //! The public constructor requires a Stored key. The implementation itself
 //! needs only ordinary Rust values, so the laws can also exercise String
 //! before the engine stores text in frames.
-
-#![forbid(unsafe_code)]
+//!
+//! A host of members keeps a slot of its own beside each slot here. It may
+//! reserve one for a key that is no member yet (`keep`), and readers that do
+//! not know the payload see the keys through [`Slots`](slots::Slots).
 
 mod blocks;
 pub mod dict;
+pub(crate) mod endpoint;
 mod index;
 #[doc(hidden)]
 pub mod reads;
 pub mod set;
+pub(crate) mod slots;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +26,8 @@ use std::hash::{BuildHasher, BuildHasherDefault, Hash};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::numbers::{ByNumber, NumberHasher};
+use crate::stored::registered;
+use crate::views::News;
 use crate::{NEVER, Stored, Time};
 use blocks::Blocks;
 use index::{Index, NONE};
@@ -38,10 +44,16 @@ const REMOVED: u32 = WRITTEN;
 const TOUCHED: u32 = 32;
 const INVALIDATED: u32 = 64;
 const RETIRED: u32 = 128;
-const GENERATION: u32 = 256;
+// A retired slot never holds a key. In one that does, the same bit says that
+// only keys changed in the entry, which is a dictionary itself (MAP-10).
+const KEYED: u32 = RETIRED;
+// A host needs the slot, whether its key is a member or not. It stays in the
+// index and is not freed.
+const KEPT: u32 = 256;
+const GENERATION: u32 = 512;
 const MARKS: u32 = GENERATION - 1;
 
-/// One word beside each key. The high 24 bits of state are the generation.
+/// One word beside each key. The high 23 bits of state are the generation.
 /// A free slot uses the hash field as the link to the next free slot.
 #[derive(Clone, Copy)]
 struct Word {
@@ -53,11 +65,21 @@ const _: () = assert!(size_of::<Word>() == 8);
 
 impl Word {
     fn occupied(self) -> bool {
-        self.state & (HELD | TOUCHED) != 0
+        self.state & (HELD | TOUCHED | KEPT) != 0
     }
 
     fn generation(self) -> u32 {
         self.state / GENERATION
+    }
+
+    /// END-10. No designation of the slot so far names what it has next. The last
+    /// generation may finish its tenure, never wrap.
+    fn end(&mut self) {
+        if self.generation() < last_generation() {
+            self.state += GENERATION;
+        } else {
+            self.state |= RETIRED;
+        }
     }
 }
 
@@ -65,8 +87,20 @@ impl Word {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct EntryId {
     table: u64,
-    slot: u32,
+    pub(crate) slot: u32,
     generation: u32,
+}
+
+registered! {
+    [] EntryId { Self { table, slot, generation } }
+}
+
+/// The last generation of a slot: the next number would be one that it had.
+fn last_generation() -> u32 {
+    #[cfg(test)]
+    return crate::trial::last_generation().min(u32::MAX / GENERATION);
+    #[cfg(not(test))]
+    (u32::MAX / GENERATION)
 }
 
 /// TIME-7, END-5. One slot can change on either plane, both, or neither.
@@ -98,6 +132,22 @@ fn change(state: u32) -> Change {
     }
 }
 
+/// MAP-10. Whether only keys changed in the entry of a held slot.
+fn keyed(state: u32) -> bool {
+    state & (HELD | KEYED) == HELD | KEYED
+}
+
+/// What the readers of the entry find.
+fn news(state: u32) -> News {
+    if change(state).entry {
+        News::Value
+    } else if keyed(state) {
+        News::Keys
+    } else {
+        News::None
+    }
+}
+
 fn baseline(state: u32) -> u32 {
     let live = state & (HELD | VALID);
     live | (live << 2)
@@ -122,6 +172,15 @@ struct Later {
     marks: ByNumber<u32, u32>,
     touched: Vec<u32>,
     net: Net,
+    /// How many entries have a change of their own keys.
+    keyed: u32,
+}
+
+registered! {
+    [] Later { Self { marks, touched, net, keyed } }
+}
+registered! {
+    [] Net { Self { keys, entries } }
 }
 
 // Place fields read together on an update in one block. Sets use () for
@@ -146,10 +205,20 @@ pub struct Table<K, E = ()> {
     entries_at: Time,
     touched: Vec<u32>,
     net: Net,
+    keyed: u32,
     later: Later,
     again: bool,
     wrote: bool,
     invalidated: bool,
+}
+
+registered! {
+    [K: 'static + Send + Sync, E: 'static + Send + Sync] Table<K, E> {
+        Self {
+            identity, revision, slots, index, free, held, valid, open, keys_at,
+            entries_at, touched, net, keyed, later, again, wrote, invalidated,
+        }
+    }
 }
 
 impl<K: Stored + Eq + Hash + Default> Default for Table<K> {
@@ -158,7 +227,7 @@ impl<K: Stored + Eq + Hash + Default> Default for Table<K> {
     }
 }
 
-// Slot numbers and the 24-bit generation are separate (END-10).
+// Slot numbers and the 23-bit generation are separate (END-10).
 fn check_slot(at: u32) {
     assert!(crate::outer::is_slot(at), "table slot limit exceeded");
 }
@@ -181,13 +250,18 @@ fn published(stamp: Time, now: Time) -> bool {
     now > NEVER && stamp == now
 }
 
+/// An identity that no table of this process has had. Uniqueness alone matters,
+/// so no ordering between tables is needed.
+fn next_identity() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+    id.expect("table identity exhausted")
+}
+
 impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
     fn empty() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        // Uniqueness alone matters. No ordering between tables is needed.
-        let id = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
         Self {
-            identity: id.expect("table identity exhausted"),
+            identity: next_identity(),
             revision: 0,
             slots: Blocks::default(),
             index: Index::default(),
@@ -199,6 +273,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             entries_at: NEVER,
             touched: Vec::new(),
             net: Net::default(),
+            keyed: 0,
             later: Later::default(),
             again: false,
             wrote: false,
@@ -226,7 +301,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         for at in self.later.touched.drain(..) {
             self.later.marks.remove(&at);
         }
-        self.later.net = Net::default();
+        (self.later.net, self.later.keyed) = (Net::default(), 0);
         self.wrote = false;
         self.invalidated = false;
     }
@@ -242,7 +317,9 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
                 release(&mut slot.entry, word.state & HELD != 0);
             }
             if word.state & HELD != 0 {
-                word.state = (word.state & !MARKS) | baseline(word.state);
+                word.state = (word.state & (!MARKS | KEPT)) | baseline(word.state);
+            } else if word.state & KEPT != 0 {
+                word.state &= !MARKS | KEPT | RETIRED;
             } else if word.occupied() {
                 self.index.remove(at, word.hash);
                 slot.key = K::default();
@@ -254,7 +331,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             }
         }
         self.touched.clear();
-        self.net = Net::default();
+        (self.net, self.keyed) = (Net::default(), 0);
     }
 
     /// END-10. Only a removal that survives this evaluation ends a target.
@@ -288,12 +365,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             // Use this walk's marks. A previous walk may have already
             // ended the target whose key is still indexed for the delta.
             if state & (HELD | REMOVED) == REMOVED {
-                // The last generation may finish its tenure, never wrap.
-                if let Some(next) = word.state.checked_add(GENERATION) {
-                    word.state = next;
-                } else {
-                    word.state |= RETIRED;
-                }
+                word.end();
             }
         }
         if self.wrote {
@@ -308,7 +380,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
 
     fn entries_valid(&self) -> bool {
         if self.wrote {
-            !self.invalidated && (self.valid != 0 || self.held == 0)
+            self.has_value()
         } else {
             self.entries_at > NEVER
         }
@@ -330,6 +402,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         adjust(&mut self.held, before & HELD != 0, after & HELD != 0);
         adjust(&mut self.valid, before & VALID != 0, after & VALID != 0);
         self.net.replace(before, after);
+        adjust(&mut self.keyed, keyed(before), keyed(after));
         if self.again {
             let later = &mut self.later;
             let marks = later.marks.entry(at).or_insert_with(|| {
@@ -339,6 +412,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             let old = *marks;
             *marks = (old & !clear) | set;
             later.net.replace(old, *marks);
+            adjust(&mut later.keyed, keyed(old), keyed(*marks));
         }
     }
 
@@ -396,25 +470,187 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         let hash = hash(&key);
         match self.locate(&key, hash) {
             None => (self.allocate(key, hash), None),
-            Some(at) if self.word(at).state & RETIRED == 0 => (at, None),
+            Some(at) if !self.retired(at) => (at, None),
             Some(old) => {
-                // A rewalk restored an exhausted key. Carry its cycle
-                // baseline to the new slot so the delta names it once.
+                // An exhausted key came back. Carry its cycle baseline to
+                // the new slot so the delta names it once, and in one place.
                 self.index.remove(old, hash);
-                let was = self.slots[old].word.state & (WAS_HELD | WAS_VALID);
+                let was = self.slots[old].word.state & (WAS_HELD | WAS_VALID | TOUCHED);
                 self.slots[old].word.state &= !MARKS | RETIRED;
                 self.slots[old].key = K::default();
                 let at = self.allocate(key, hash);
                 self.slots[at].word.state |= was;
+                if was & TOUCHED != 0 {
+                    let lists = [&mut self.touched, &mut self.later.touched];
+                    for slot in lists.into_iter().flatten().filter(|slot| **slot == old) {
+                        *slot = at;
+                    }
+                    if let Some(marks) = self.later.marks.remove(&old) {
+                        self.later.marks.insert(at, marks);
+                    }
+                }
                 (at, Some(old))
             }
+        }
+    }
+
+    /// The slot that the key has in the index: that of a member, one that a
+    /// host keeps, or one whose key left in this cycle.
+    pub(crate) fn indexed(&self, key: &K) -> Option<u32> {
+        self.locate(key, hash(key))
+    }
+
+    /// Whether the slot has had its last key (END-10). [`reserve`](Self::reserve)
+    /// gives that key another one.
+    pub(crate) fn retired(&self, at: u32) -> bool {
+        self.word(at).state & (HELD | RETIRED) == RETIRED
+    }
+
+    /// Reserves a slot for a key that need not be a member, until the host
+    /// [releases](Self::release) it. Where the key had one that is retired, that
+    /// one is given back too, and is no longer kept.
+    ///
+    /// A key that left in this same evaluation may come back for another member
+    /// of the host (#3022). That is a new tenure, though no reader finds a change
+    /// of the keys (END-5).
+    pub(crate) fn reserve(&mut self, key: K) -> (u32, Option<u32>) {
+        if let Some(at) = self.indexed(&key)
+            && self.latest_state(at) & (HELD | REMOVED) == REMOVED
+        {
+            let word = &mut self.slots[at].word;
+            word.end();
+            word.state &= !REMOVED;
+            if let Some(marks) = self.later.marks.get_mut(&at) {
+                *marks &= !REMOVED;
+            }
+        }
+        // As in `mark`: a host can reserve many before it marks one.
+        self.index.advance(&self.slots);
+        let (at, old) = self.slot(key);
+        self.slots[at].word.state |= KEPT;
+        (at, old)
+    }
+
+    /// The host needs the slot no more. If its key is no member then, the next
+    /// cycle frees it. A slot that [`reserve`](Self::reserve) gave back is free
+    /// already.
+    pub(crate) fn release(&mut self, at: u32) {
+        if self.word(at).state & KEPT == 0 {
+            return;
+        }
+        self.slots[at].word.state &= !KEPT;
+        // This is no write of the collection.
+        let wrote = self.wrote;
+        self.mark(at, 0, 0);
+        self.wrote = wrote;
+    }
+
+    /// Makes the key of a reserved slot a member (MAP-10).
+    pub(crate) fn join(&mut self, at: u32) {
+        self.mark(at, 0, HELD);
+    }
+
+    /// What happened to the entry of a member, which now is valid or not. The
+    /// entry itself lies in the member's frame.
+    pub(crate) fn note(&mut self, at: u32, news: News, valid: bool) {
+        match (news, valid) {
+            (News::None, _) => {}
+            (News::Keys, _) => self.mark(at, 0, KEYED),
+            (News::Value, true) => self.mark(at, 0, VALID | WRITTEN),
+            (News::Value, false) => self.mark(at, VALID | WRITTEN, 0),
+        }
+    }
+
+    /// CTRL-2. A returning map can touch every slot in one turn.
+    pub(crate) fn reserve_for_flip(&mut self) {
+        // It takes an additional count. Each slot occurs at most once.
+        let slots = self.slots.len() as usize;
+        self.touched.reserve(slots - self.touched.len());
+    }
+
+    /// CTRL-2, END-10. After a branch has stopped its map only allocated space
+    /// survives. Even the same key in the same slot has a new identity.
+    pub(crate) fn reset(&mut self) {
+        use std::mem::take;
+
+        let mut empty = Self::empty();
+        self.slots.clear();
+        self.index.clear();
+        self.touched.clear();
+        self.later.marks.clear();
+        self.later.touched.clear();
+        empty.slots = take(&mut self.slots);
+        empty.index = take(&mut self.index);
+        empty.touched = take(&mut self.touched);
+        empty.later.marks = take(&mut self.later.marks);
+        empty.later.touched = take(&mut self.later.touched);
+        *self = empty;
+    }
+
+    /// The marks of the latest evaluation alone.
+    fn latest_state(&self, at: u32) -> u32 {
+        if self.again {
+            self.later.marks.get(&at).copied().unwrap_or(0)
+        } else {
+            self.word(at).state
+        }
+    }
+
+    /// Whether the latest evaluation made the key of the slot a member.
+    pub(crate) fn entered(&self, at: u32) -> bool {
+        self.latest_state(at) & (HELD | WAS_HELD) == HELD
+    }
+
+    /// How many members or entries the slot has had before this one.
+    pub(crate) fn generation(&self, at: u32) -> u32 {
+        self.word(at).generation()
+    }
+
+    /// How many slots there are, held or not.
+    pub(crate) fn slots(&self) -> u32 {
+        self.slots.len()
+    }
+
+    /// A host publishes also where no key came: an empty collection is a value
+    /// (TIME-9).
+    pub(crate) fn publish(&mut self) {
+        self.wrote = true;
+    }
+
+    /// What this evaluation has changed so far: of the entries, and of keys
+    /// alone, here or in an entry (MAP-10).
+    fn so_far(&self) -> (bool, bool) {
+        let (net, keyed) = if self.again {
+            (self.later.net, self.later.keyed)
+        } else {
+            (self.net, self.keyed)
+        };
+        (net.entries != 0, net.keys != 0 || keyed != 0)
+    }
+
+    /// TIME-9, MAP-10. Whether the edits so far leave a value: a valid entry,
+    /// or no key at all.
+    fn has_value(&self) -> bool {
+        !self.invalidated && (self.valid != 0 || self.held == 0)
+    }
+
+    /// When a key last came or went, here or in an entry. Only two answers
+    /// matter to a reader: never, and in this cycle.
+    pub(crate) fn keys_changed_at(&self) -> Time {
+        if self.net.keys != 0 || self.keyed != 0 {
+            self.open
+        } else if self.keys_at == self.open {
+            // The first publication of an empty set changed no key.
+            -self.open
+        } else {
+            self.keys_at
         }
     }
 
     /// Remove a held key. The key stays readable for the cycle delta (END-5).
     pub fn leave(&mut self, at: u32) {
         assert!(self.held(at));
-        self.mark(at, HELD | VALID, REMOVED);
+        self.mark(at, HELD | VALID | KEYED, REMOVED);
     }
 
     /// Report a publication by slot. TIME-7 forbids restoring a value after
@@ -467,7 +703,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         self.index.advance(&self.slots);
         for at in 0..self.slots.len() {
             if self.held(at) {
-                self.edit(at, HELD | VALID, REMOVED);
+                self.edit(at, HELD | VALID | KEYED, REMOVED);
             }
         }
         self.wrote = true;
@@ -560,14 +796,14 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         })
     }
 
+    /// The slots that the cycle at `now` touched: none if there was none.
+    fn touched_at(&self, now: Time) -> &[u32] {
+        if self.open == now { &self.touched } else { &[] }
+    }
+
     // Delta readers need both the marks and the final validity.
     fn touched_states(&self, now: Time) -> impl Iterator<Item = (u32, u32)> + '_ {
-        let slots = if self.open == now {
-            &self.touched[..]
-        } else {
-            &[]
-        };
-        slots.iter().map(|slot| {
+        self.touched_at(now).iter().map(|slot| {
             record(Field::Touched, slot);
             (*slot, self.word(*slot).state)
         })
@@ -628,20 +864,4 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         };
         change(state)
     }
-}
-
-/// For the table benchmark only. Give Dict the same work without timing
-/// the graph loop. The benchmark crate cannot construct an Out.
-#[doc(hidden)]
-pub fn dict_step(
-    place: &mut crate::memory::Stamped<crate::Dict<i64>>,
-    now: Time,
-    remove: Option<i64>,
-    key: i64,
-) {
-    let mut out = crate::Out::new(place, now);
-    if let Some(old) = remove {
-        out.remove(old);
-    }
-    out.set(key, now);
 }

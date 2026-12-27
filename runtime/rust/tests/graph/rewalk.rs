@@ -15,7 +15,7 @@ use crate::common::refs::{Item, Sample};
 node! {
     /// Records every value notification, including a repeated publication.
     Heard, 1, {},
-    (d: Dict<i64>) -> (),
+    (d: Dict<i64, i64>) -> (),
     |_own, _out, _cx| {
         say(Dict::whole(d));
     }
@@ -84,7 +84,7 @@ fn repeated_writes_to_one_slot_reach_wants() {
         run.wake(d.node());
         run.cycle(10).unwrap();
         assert_eq!(
-            Dict::<i64>::whole(run.result().unwrap()),
+            Dict::<i64, i64>::whole(run.result().unwrap()),
             format!("{{1: {expected}}}")
         );
     }
@@ -175,7 +175,7 @@ fn a_whole_input_can_deliver_keys_twice() {
     });
     let keys = graph.map(MAP, Join::Inner, (who,), |outer, _| {
         let silent = outer.outer(silent);
-        outer.map(INNER, Join::Inner, (silent,), |inner, _| inner.key())
+        outer.map(INNER, Join::Inner, (silent,), |inner, _| inner.key::<i64>())
     });
     graph.result(keys);
     let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
@@ -184,7 +184,7 @@ fn a_whole_input_can_deliver_keys_twice() {
     for expected in ["{1: {1: 1}}", "{1: {1: 1, 2: 2}}"] {
         run.wake(d.node());
         run.cycle(10).unwrap();
-        assert_eq!(Dict::<Dict<i64>>::whole(run.result().unwrap()), expected);
+        assert_eq!(Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()), expected);
     }
     run.stop().unwrap();
 }
@@ -213,7 +213,7 @@ fn a_saved_entry_expires_without_a_second_designation() {
     for _ in 0..2 {
         run.wake(d.node());
         run.cycle(10).unwrap();
-        assert_eq!(Dict::<i64>::whole(run.result().unwrap()), "{1: 1}");
+        assert_eq!(Dict::<i64, i64>::whole(run.result().unwrap()), "{1: 1}");
     }
     run.stop().unwrap();
 }
@@ -300,7 +300,7 @@ fn a_renewed_key_has_one_cycle_delta() {
     ] {
         run.wake(d.node());
         run.cycle(now).unwrap();
-        let view = run.result::<Dict<i64>>().unwrap();
+        let view = run.result::<Dict<i64, i64>>().unwrap();
         assert_eq!(Dict::whole(view), whole);
         assert_eq!(Dict::change(view), change);
     }
@@ -356,7 +356,7 @@ fn a_member_entering_on_a_later_walk_hears_its_inputs_once() {
     ] {
         run.wake(node);
         run.cycle(10).unwrap();
-        let view = run.result::<Dict<i64>>().unwrap();
+        let view = run.result::<Dict<i64, i64>>().unwrap();
         assert_eq!(view.get(1).unwrap().value(), Some(&expected));
     }
     run.stop().unwrap();

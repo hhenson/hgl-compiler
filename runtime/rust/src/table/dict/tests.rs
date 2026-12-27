@@ -196,7 +196,8 @@ fn retirement_rewalk_and_drain() {
     d.table.slots[at].word.state |= !MARKS;
     let id = d.table.id(at);
     d.evaluate(2, |out| out.remove(&1));
-    assert!(d.table.slots[at].entry.value.as_ref().unwrap().equal(&long));
+    let kept = d.table.slots[at].entry.place().unwrap();
+    assert!(kept.inside().equal(&long));
     assert!(d.entry(&1, 2).held_before());
     d.evaluate(2, |out| out.enter(1)).unwrap();
     assert!(d.entry(&1, 2).held_before());
@@ -212,7 +213,7 @@ fn retirement_rewalk_and_drain() {
     );
     assert_eq!(d.delta(2).unwrap().count(), 1);
     d.evaluate(3, |out| out.remove(&1));
-    assert!(d.table.slots[at].entry.value.is_none());
+    assert!(d.table.slots[at].entry.place().is_none());
     let slots = d.table.slots.len();
     d.evaluate(4, |out| {
         out.set(9, long).unwrap();

@@ -1,5 +1,5 @@
 //! Whole dictionaries written as entries (TYPE-16). Only a unit test
-//! can build the replacement through the engine's private Out::new.
+//! can build the replacement through the engine's private Evaluation.
 
 use std::sync::Arc;
 
@@ -11,16 +11,17 @@ use crate::common::members::{
 };
 use crate::common::refs::{Item, Sample};
 use crate::memory::Stamped;
+use crate::views::Evaluation;
 use crate::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Wiring};
 
 /// The node builds each book in a fresh place before moving it into the output.
-type Books = Stamped<Dict<i64>>;
+type Books = Stamped<Dict<i64, i64>>;
 
 impl Piece for Books {
     const DESC: &'static NodeDesc = &desc("books", 1);
     type Consts = ();
     type In = (i64,);
-    type Out = Dict<Dict<i64>>;
+    type Out = Dict<i64, Dict<i64, i64>>;
 
     fn init(_: &()) -> Result<Self, Fault> {
         Ok(Stamped::never(Dict::default()))
@@ -38,10 +39,10 @@ impl Piece for Books {
         if key == 5 {
             // The replacement still holds key 1, but only key 5 was
             // touched by the last evaluation of its writer.
-            Out::new(self, cx.now()).set(1, 500);
-            Out::new(self, cx.now()).set(5, 50);
+            Evaluation::new(self, cx.now()).set(1, 500);
+            Evaluation::new(self, cx.now()).set(5, 50);
         } else if key != 0 {
-            let mut book = Out::new(self, cx.now());
+            let mut book = Evaluation::new(self, cx.now());
             book.set(key, key * 100);
             if key == 3 {
                 book.set(4, 400);
@@ -69,7 +70,7 @@ fn split_replacement(key: i64, expected: &str) {
         })
     });
     graph.result(result);
-    gives::<Dict<Dict<i64>>>(graph, &["0 {10: {1: 10001}}", expected]);
+    gives::<Dict<i64, Dict<i64, i64>>>(graph, &["0 {10: {1: 10001}}", expected]);
 }
 
 #[test]
@@ -97,7 +98,7 @@ fn a_stop_before_gather_does_not_read_another_key() {
     });
     graph.result(result);
     said();
-    let (_, ended) = cells(graph, Dict::<Dict<i64>>::change);
+    let (_, ended) = cells(graph, Dict::<i64, Dict<i64, i64>>::change);
     let failure = ended.unwrap_err();
     assert_eq!(failure.first.code, "test.after_write");
     assert_eq!(failure.stop, None);
@@ -123,7 +124,7 @@ fn a_replacement_wakes_those_who_want_the_old_key() {
         })
     });
     graph.result(result);
-    gives::<Dict<Dict<i64>>>(
+    gives::<Dict<i64, Dict<i64, i64>>>(
         graph,
         &[
             "0 {10: {1: 20100}}",
@@ -160,7 +161,7 @@ fn a_shorter_book_at_the_same_time_retires_both_members() {
         } else {
             done.unwrap();
             assert_eq!(
-                Dict::<Dict<i64>>::whole(run.result().unwrap()),
+                Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()),
                 "{10: {2: 22001}}"
             );
         }
@@ -200,7 +201,7 @@ fn another_book_at_the_same_time_expires_an_entry() {
     for expected in ["{10: {1: 20100}}", "{10: {1: 30000}}"] {
         run.wake(tick.node());
         run.cycle(10).unwrap();
-        assert_eq!(Dict::<Dict<i64>>::whole(run.result().unwrap()), expected);
+        assert_eq!(Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()), expected);
     }
     run.stop().unwrap();
 }
@@ -258,12 +259,8 @@ impl Piece for StopLoss {
 /// and the second map must start from the last walk's two empty entries.
 #[test]
 fn repeated_flips_queue_each_member_once() {
-    let starts = || {
-        crate::trial::numbers()
-            .into_iter()
-            .map(crate::host::slot_of)
-            .collect::<Vec<_>>()
-    };
+    let starts = crate::trial::numbers;
+    let slot = crate::host::slot_of;
     let mut graph = Wiring::new();
     let both = |value| vec![Set(1, value), Set(2, value)];
     let mut script = vec![(1, both(1))];
@@ -312,17 +309,20 @@ fn repeated_flips_queue_each_member_once() {
     assert_eq!(step(11), ["tick held false"; 2]);
     assert_eq!(step(11), ["lost true held false"; 2]);
 
-    // A return at 11 needs fresh slots. At 12 a different key can use
-    // the ones released by the two removals (MAP-7).
+    // A return at 11 is another member in the slot of its key (END-10). At 12
+    // a different key can use the one that the other removal released (MAP-7).
     assert_eq!(step(11), ["start 11", "tick held false"]);
     let fresh = starts();
     assert_eq!(fresh.len(), 2);
-    assert!(fresh.iter().all(|slot| !first.contains(slot)));
+    assert!(fresh.iter().all(|number| !first.contains(number)));
+    let first: Vec<_> = first.into_iter().map(slot).collect();
+    assert!(fresh.iter().all(|number| first.contains(&slot(*number))));
     assert_eq!(step(11), ["loss held false"]);
     assert_eq!(step(12), ["start 12", "tick held false", "tick held false"]);
     let reused = starts();
     assert_eq!(reused.len(), 2);
-    assert!(reused.iter().all(|slot| first.contains(slot)));
+    assert!(reused.iter().all(|number| !fresh.contains(number)));
+    assert!(reused.iter().all(|number| first.contains(&slot(*number))));
     assert_eq!(step(13), ["loss held true"; 2]);
     run.stop().unwrap();
     assert_eq!(said(), ["lost true held true"; 2]);
@@ -465,7 +465,7 @@ fn a_quiet_replacement_slot_keeps_the_old_slots_notification() {
         run.wake(tick.node());
         run.cycle(10).unwrap();
         assert_eq!(
-            Dict::<Dict<Dict<i64>>>::whole(run.result().unwrap()),
+            Dict::<i64, Dict<i64, Dict<i64, i64>>>::whole(run.result().unwrap()),
             expected
         );
     }
