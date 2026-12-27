@@ -5,7 +5,8 @@ use super::*;
 const SOURCE: &str = include_str!("../../../tests/goldens/sinks/sinks.hgl");
 
 /// Compare the cells and fault from #3103, plus the direct-graph case of
-/// hgl_spec#643. The last test wires one generic sink with three scalar types.
+/// hgl_spec#643. The `three` case wires one generic sink with three scalar
+/// types. The `late_fault` case keeps the cell captured before division fails.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn scalar_sink_records_match_hgraph() {
