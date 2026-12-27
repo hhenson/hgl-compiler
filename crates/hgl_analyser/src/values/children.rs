@@ -345,12 +345,22 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 let dependent = dependent_projection(value);
+                let field = if dependent {
+                    let receiver = self.declaration_child_type(base);
+                    match receiver {
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        } => self.field_at(&receiver, name),
+                        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+                        _ => return None,
+                    }
+                } else {
+                    None
+                };
                 if origin.steps.is_some() || !dependent {
                     origin.parent.clone_from(&origin.steps);
                 }
-                let field = dependent
-                    .then(|| self.field_at(&self.declaration_child_type(base), name))
-                    .flatten();
                 origin.steps = origin.steps.zip(field).map(|(mut steps, member)| {
                     steps.push(Step::Field(member));
                     steps
@@ -1544,30 +1554,8 @@ impl<'a> Typer<'a> {
         // TIME-9: "`all_valid` takes only a type with children or a
         // window; another endpoint, a set's among them, is rejected
         // (`endpoint.argument`)".
-        if operation == EndpointOperation::AllValid
-            && !collection(&child.ty)
-            && !matches!(
-                child.ty,
-                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
-            )
-        {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::ENDPOINT_ARGUMENT,
-                    child.at,
-                    format!(
-                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
-                         dictionary) or a window, and `{}` is neither",
-                        child.ty
-                    ),
-                    "TIME-9",
-                )
-                .with_note(
-                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
-                     is a `rolling_window`",
-                ),
-            );
+        if operation == EndpointOperation::AllValid {
+            self.check_child_all_valid(&child);
         }
         // FN-16: a child of a `ref` parameter is an endpoint, and "the
         // endpoint operations take them (TIME-9), `delta_value` aside".
@@ -1650,6 +1638,41 @@ impl<'a> Typer<'a> {
             },
             ty,
         )
+    }
+
+    /// TIME-9: check the recovered shape without settling the child HIR.
+    fn check_child_all_valid(&mut self, child: &Expr) {
+        let recovered;
+        let ty = if dependent_projection(child) {
+            recovered = self.declaration_child_type(child);
+            &recovered
+        } else {
+            &child.ty
+        };
+        if !collection(ty)
+            && !matches!(
+                ty,
+                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
+            )
+        {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::ENDPOINT_ARGUMENT,
+                    child.at,
+                    format!(
+                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
+                         dictionary) or a window, and `{}` is neither",
+                        ty
+                    ),
+                    "TIME-9",
+                )
+                .with_note(
+                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
+                     is a `rolling_window`",
+                ),
+            );
+        }
     }
 
     /// `invalidate` of `argument`, where that is written as a place in the

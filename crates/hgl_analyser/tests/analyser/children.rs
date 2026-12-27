@@ -2014,6 +2014,15 @@ fn atomic_property<T>(data: T) -> bool requires T in {bytes} {
     when { return valid(data.is_contiguous) } #! phase/endpoint.argument TIME-9
 }
 
+struct Buffer { data: bytes }
+
+fn nested_atomic_property<T>(buffer: T) -> bool requires T == Buffer {
+    when { return valid(buffer.data.is_contiguous) } #! phase/endpoint.argument TIME-9
+}
+fn scalar_all_valid<T>(quote: T) -> bool requires T == Quote {
+    when { return all_valid(quote.bid) } #! phase/endpoint.argument TIME-9
+}
+
 fn observe(book: Book) -> i64 => observed<Book>(book)
 fn designate(quote: Quote) -> i64 => designated<Quote>(quote)
 "#,
