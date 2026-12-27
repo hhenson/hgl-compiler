@@ -1121,6 +1121,7 @@ impl<'a> Typer<'a> {
                 let left = Given::read(0, place.clone(), left);
                 let right = self.operand(1, value.clone());
                 let identity = self.symbol_operator(operator.identity(), operator_at);
+                self.report_compound_site(identity, node.at(), operator_at);
                 // What the sum is given to says what it is to be.
                 let (kind, result) = self.symbol(
                     (operator, operator_at),
@@ -1403,6 +1404,7 @@ impl<'a> Typer<'a> {
                 let left = Given::read(0, place.clone(), target.clone());
                 let right = self.operand(1, value.clone());
                 let identity = self.symbol_operator(operator.identity(), operator_at);
+                self.report_compound_site(identity, node.at(), operator_at);
                 let (kind, result) = self.symbol(
                     (operator, operator_at),
                     identity,

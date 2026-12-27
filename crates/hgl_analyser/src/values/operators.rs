@@ -67,17 +67,20 @@ enum LambdaKind {
 /// A deferred named call's arguments and its place as written in the
 /// generic body. Requirement matching still uses that source place.
 #[derive(Clone, Copy)]
-struct ReplayedCall<'a> {
+pub(super) struct ReplayedCall<'a> {
     arguments: &'a [hir::Argument],
     contextual: &'a [bool],
     source_expected: Option<&'a Type>,
 }
 
 /// Whether a named operator can select its candidate with the current inputs.
-enum OperatorRead<'a> {
+pub(super) enum OperatorRead<'a> {
     Source,
     /// FN-19: read the written arguments while a computed spread awaits its keys.
     BeforeSpread,
+    /// CORE-11: each spread's entries supposed, for one case of the call
+    /// (`values::open_cases`): where the spread is written, and the entry.
+    Supposed(&'a [(SourceUse, Expr)]),
     /// GEN-7: a graph operand has acquired its instance type.
     Replay(ReplayedCall<'a>),
 }
@@ -99,6 +102,8 @@ struct OperatorCall<'c, 'a> {
     generics: Option<&'c CallArguments>,
     /// FN-19: true while a computed spread awaits its keys.
     before_spread: bool,
+    /// The entries supposed of the spreads ([`OperatorRead::Supposed`]).
+    supposed: Option<&'c [(SourceUse, Expr)]>,
     /// GEN-7: the readings an instance settles the call with.
     replay: Option<ReplayedCall<'c>>,
 }
@@ -229,6 +234,7 @@ impl<'a> Typer<'a> {
                 )
                 .0
         }) {
+            self.report_spread_call(name, list, operator, expected, generics);
             return call;
         }
         self.call_operator_with(
@@ -242,7 +248,7 @@ impl<'a> Typer<'a> {
     }
 
     /// Read the named call, reusing settled argument readings in an instance.
-    fn call_operator_with(
+    pub(super) fn call_operator_with(
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
@@ -265,6 +271,10 @@ impl<'a> Typer<'a> {
             expected,
             generics,
             before_spread: matches!(reading, OperatorRead::BeforeSpread),
+            supposed: match reading {
+                OperatorRead::Supposed(entries) => Some(entries),
+                _ => None,
+            },
             replay: match reading {
                 OperatorRead::Replay(call) => Some(call),
                 _ => None,
@@ -431,7 +441,7 @@ impl<'a> Typer<'a> {
             ),
             &options,
             pack.as_ref(),
-            call.before_spread,
+            (call.before_spread, call.supposed),
         );
         if self.declined_specialization(&written) {
             return None;
@@ -1232,7 +1242,7 @@ impl<'a> Typer<'a> {
         let formal_law = self.selection_asks_formal_law(candidates, given);
         if formal_law {
             let at = Location::new(self.env.file, call.name.span);
-            self.report_decision(at, call.operator, report, given, selected, excluded);
+            self.report_decision((at, None), call.operator, report, given, selected, excluded);
             self.report_branch_admission(self.no_one_candidate(
                 (call.name.text.as_ref(), at),
                 call.public,
@@ -1282,7 +1292,7 @@ impl<'a> Typer<'a> {
         let at = Location::new(self.env.file, name.span);
         // GEN-8: retain a real selection before any diagnostic-only retry.
         if selected.len() == 1 {
-            self.report_decision(at, operator, report, given, &selected, excluded);
+            self.report_decision((at, None), operator, report, given, &selected, excluded);
         }
         if selected.is_empty() && function_errors.is_empty() && nullable_place {
             // A nonfallible bare candidate may have no place-based
@@ -1303,7 +1313,7 @@ impl<'a> Typer<'a> {
                 self.report_failure(function_errors);
                 return None;
             }
-            self.report_decision(at, operator, report, given, &selected, excluded);
+            self.report_decision((at, None), operator, report, given, &selected, excluded);
             let diagnostic = self.no_one_candidate(
                 (name.text.as_ref(), at),
                 public,
@@ -2506,7 +2516,7 @@ impl<'a> Typer<'a> {
         (public, dependent): (&Signature, Option<(usize, Option<usize>)>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
-        before_spread: bool,
+        (before_spread, supposed): (bool, Option<&[(SourceUse, Expr)]>),
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
         let (dependent, function) = dependent.unzip();
         let function = function.flatten();
@@ -2526,6 +2536,19 @@ impl<'a> Typer<'a> {
         let mut named = Vec::new();
         let spreads = if before_spread {
             Vec::new()
+        } else if let Some(entries) = supposed {
+            entries
+                .iter()
+                .enumerate()
+                .map(
+                    |(position, (source, value))| super::pack_entries::ForwardedArgument {
+                        key: hir::PackKey::Position(position),
+                        input: None,
+                        source: source.clone(),
+                        value: value.clone(),
+                    },
+                )
+                .collect()
         } else {
             self.forwarded_arguments(list)
         };

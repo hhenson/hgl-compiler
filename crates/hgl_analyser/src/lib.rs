@@ -109,6 +109,7 @@ mod lookup;
 pub mod monomorphise;
 pub mod obligations;
 pub mod octets;
+pub mod open_calls;
 mod ordinary;
 pub mod pack_slots;
 mod pack_types;
@@ -140,7 +141,8 @@ mod typed_dump;
 pub use body::input::*;
 pub use body::written;
 pub use pipeline::{
-    RejectionChecks, analyse, analyse_for_rejections, analyse_production, analyse_with_selections,
+    RejectionChecks, analyse, analyse_every_call, analyse_for_rejections, analyse_open_calls,
+    analyse_production, analyse_with_selections,
 };
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};

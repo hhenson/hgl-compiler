@@ -3648,7 +3648,7 @@ impl<'a> Typer<'a> {
                             .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
                 }
             }
-            return AtInstance::Selected(Box::new(chosen), given);
+            return AtInstance::Selected(Box::new(chosen), given, place);
         }
         if let Err(report) = self.dictionary_get_fallback(operator, public, &candidates, &given) {
             return AtInstance::Rejected(*report);
@@ -3749,9 +3749,9 @@ impl<'a> Typer<'a> {
 /// What a call selected for each instance ([`Selecting`]) selects in one
 /// instance ([`Typer::select_at_instance`]).
 pub(super) enum AtInstance<'a> {
-    /// The one most-specific candidate admitted, and the call's
-    /// arguments as it takes them.
-    Selected(Box<Chosen<'a>>, Vec<Given>),
+    /// The one most-specific candidate admitted, the call's arguments as
+    /// it takes them, and the output it was asked for (GEN-8).
+    Selected(Box<Chosen<'a>>, Vec<Given>, Option<Type>),
     /// None is admitted, or more than one most-specific candidate is
     /// admitted equally: the report, at the call's operator.
     Rejected(hgl_diagnostics::Diagnostic),

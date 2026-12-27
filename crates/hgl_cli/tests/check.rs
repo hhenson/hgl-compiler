@@ -821,6 +821,96 @@ fn json_clean_warning_and_invocation_failure() {
     }
 }
 
+/// CORE-11: `--open-calls` lists the calls a program could redirect, in place
+/// of the summary. Diagnostics and the exit status are those of `hgl check`.
+#[test]
+fn open_calls_are_listed_beside_the_ordinary_check() {
+    use serde_json::{Value, json};
+    let root = scratch("open-calls");
+    let file = root.join("lib.hgl");
+    let check = |lines: &str| {
+        let head = "module lib\nexport operator plus_one<T>(value: T) -> i64\n";
+        write(&root, "lib.hgl", &format!("{head}{lines}"));
+        hgl(&["check", "--open-calls", &argument(&root)])
+    };
+    let read = |stdout: &[u8]| serde_json::from_slice::<Value>(stdout).unwrap();
+    let call = "export const fn use_it(x: i64) -> i64 => plus_one(x)\n";
+
+    let closed = "impl const fn plus_one(value: i64) -> i64 => 1\n";
+    let output = check(&format!("{closed}{call}"));
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(read(&output.stdout), json!({"version": 1, "calls": []}));
+
+    let generic = "impl const fn plus_one<T>(value: T) -> i64 => 1\n";
+    let output = check(&format!("{generic}{call}"));
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stderr), "");
+    let at = |line: u32, from: u32, to: u32| place(&argument(&file), (line, from), (line, to));
+    let reason = "the candidate is generic: one for these types alone outranks it (GEN-5n)";
+    let entry = json!({
+        "finding": "open",
+        "reason": reason,
+        "operator": "plus_one",
+        "rule": null,
+        "location": at(3, 41, 52),
+        "operands": ["i64"],
+        "requested": "i64",
+        "candidate": at(2, 14, 22),
+    });
+    assert_eq!(
+        read(&output.stdout),
+        json!({"version": 1, "calls": [entry]})
+    );
+
+    // GEN-9: the request shown is that of the domain the finding is of,
+    // whichever comes last.
+    for domains in ["f64, i64", "i64, f64"] {
+        let law = format!(
+            "export operator unit_of<T>(by: str) -> T
+impl const fn unit_of(by: str) -> i64 => 0
+impl const fn unit_of(by: any) -> f64 => 0.0
+export operator merged<T>(x: T, y: T) -> T
+    properties<{domains}> {{ identity = unit_of(\"0\") }}
+"
+        );
+        let calls = read(&check(&law).stdout)["calls"].take();
+        assert_eq!(calls.as_array().unwrap().len(), 1, "{calls}");
+        assert_eq!(calls[0]["requested"], "f64");
+        assert_eq!(calls[0]["candidate"], at(4, 14, 21));
+    }
+
+    // FMT-5: a call no name shows says which rule makes it.
+    let output = check("export const fn text(xs: list<i64>) -> str => format(\"{}\", xs)\n");
+    let calls = read(&output.stdout)["calls"].take();
+    let rules: Vec<_> = calls
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| &call["rule"])
+        .collect();
+    assert_eq!(rules, [&json!(null), &json!("FMT-5")], "{calls}");
+
+    // A warning goes to standard error, beside the list.
+    let warned = "fn dormant(a: f64) -> f64 {\n    when modified([]) { return a }\n}\n";
+    let output = check(&format!("{generic}{call}{warned}"));
+    assert_eq!(output.status.code(), Some(0));
+    assert!(text(&output.stderr).contains("node.no_activation"));
+    assert_eq!(read(&output.stdout)["calls"].as_array().unwrap().len(), 1);
+
+    // A program with an error has no list.
+    let output = check(&format!("{generic}{call}const fn wrong() -> i64 => true\n"));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(text(&output.stderr).contains("type.mismatch"));
+
+    for other in ["--json", "--modules"] {
+        let output = hgl(&["check", "--open-calls", other, &argument(&root)]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+}
+
 /// TYPE-11: "Its maximum and minimum have one constant kind: tick count
 /// or duration." A local annotation's minimum read as a live `i64`
 /// connection is a tick count under the duration maximum, so the check

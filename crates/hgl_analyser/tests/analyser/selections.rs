@@ -17,16 +17,11 @@ fn checked_program(text: &str, errors: &[&str]) -> (hgl_analyser::Program, Vec<C
         file.compiler_supplied = true;
     }
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let mut plain = diagnostics.clone();
-    let ordinary = analyse(&files, &mut plain);
-    let (program, calls) = analyse_with_selections(&files, &mut diagnostics);
-    assert_eq!(diagnostics, plain);
-    for (before, after) in ordinary.modules.iter().zip(&program.modules) {
-        assert_eq!(before.bodies, after.bodies);
-        assert_eq!(before.constants, after.constants);
-        assert_eq!(before.test_bodies, after.test_bodies);
-        assert_eq!(before.defaults, after.defaults);
-    }
+    let (program, calls) = crate::common::beside_ordinary(
+        &mut diagnostics,
+        |diagnostics| analyse(&files, diagnostics),
+        |diagnostics| analyse_with_selections(&files, diagnostics),
+    );
     let codes: Vec<_> = diagnostics
         .as_slice()
         .iter()
@@ -371,6 +366,33 @@ const fn use_it() -> i64 => apply(id, x: 1)
     assert_eq!(calls[1].form, Form::Bare);
     assert_eq!(selected(&calls[1]).candidate.identity.name, "id");
     assert!(calls[1].requested.is_none());
+}
+
+/// FN-17: the template says the phase its function is selected in, not the
+/// body that gives it.
+#[test]
+fn a_bare_operator_has_the_phase_of_its_template() {
+    let calls = check(
+        "module m
+operator id<T>(x: T) -> T
+impl const fn id(x: i64) -> i64 => x
+const fn applied(f: const fn(i64) -> i64, const x: i64) -> i64 => f(x)
+fn wired(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn use_it(x: i64) -> i64 {
+    let y = applied(id, 1)
+    return wired(id, x)
+}
+",
+        &[],
+    );
+    let bare: Vec<_> = calls.iter().map(|call| (call.form, call.setting)).collect();
+    assert_eq!(
+        bare,
+        [
+            (Form::Bare, Setting::ValueBody),
+            (Form::Bare, Setting::Composition)
+        ]
+    );
 }
 
 /// GEN-5, GEN-19 to GEN-21 and EXPR-18. Compound updates select no

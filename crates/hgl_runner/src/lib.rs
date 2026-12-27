@@ -55,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 pub use annotation::Expectation;
 use annotation::{MatchRegion, match_line};
-pub use checked::{Analysis, Checked, check_program, surviving_program};
+pub use checked::{Analysis, Checked, check_program, open_calls, surviving_program};
 use discovery::Discovery;
 use owner::file_owner;
 

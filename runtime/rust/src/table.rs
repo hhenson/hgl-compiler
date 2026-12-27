@@ -225,9 +225,9 @@ impl Later {
         self.visits.get(&at).map_or(0, |visit| visit.marks)
     }
 
-    /// END-10, TIME-7. A key can move before its removal reaches finish,
-    /// or after a later walk removes it. Cache each position we pass so
-    /// across all such moves we search the cycle's list at most once.
+    /// END-10, TIME-7. Only a move needs the cycle positions. Cache each
+    /// position we pass so all moves together search the list at most once.
+    /// A stop without a return needs no index allocation (G2).
     fn relocate(&mut self, cycle: &mut [u32], old: u32, at: u32) {
         let mut visit = self.visits.remove(&old).unwrap_or_default();
         if visit.cycle == NONE {
@@ -387,11 +387,13 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             self.drain(release);
             self.open = now;
         } else {
-            for at in self.later.touched.drain(..) {
-                let visit = self.later.visits.get_mut(&at).unwrap();
+            for at in &self.later.touched {
+                record(Field::Touched, at);
+                let visit = self.later.visits.get_mut(at).unwrap();
                 visit.walk = NONE;
                 visit.marks = 0;
             }
+            self.later.touched.clear();
         }
         (self.later.net, self.later.keyed) = (Net::default(), 0);
         self.wrote = false;
@@ -456,7 +458,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         } else {
             (&self.touched, self.net)
         };
-        for (nth, slot) in touched.iter().enumerate() {
+        for slot in touched {
             record(Field::Touched, slot);
             let at = *slot;
             let slot = &mut self.slots[at];
@@ -475,11 +477,6 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             // ended the target whose key is still indexed for the delta.
             if state & (HELD | REMOVED) == REMOVED {
                 word.end();
-                // The first walk already visits each cycle position. Save
-                // only removals, leaving ordinary updates allocation-free.
-                if !self.again && touched.len() > 1 {
-                    self.later.visits.entry(at).or_default().cycle = nth as u32;
-                }
             }
         }
         if self.wrote {
