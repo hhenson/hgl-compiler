@@ -375,6 +375,34 @@ fn deeply_nested_abstract_atomic_generic_emits_without_depth_cutoff() {
     );
 }
 
+/// TYPE-3, TYPE-6, TYPE-9, TYPE-18: a temporal parent can receive leaves
+/// with no delta. A nullable field can need a leaf never constructed.
+#[test]
+fn whole_leaves_are_described_independently_of_delta_and_construction() {
+    let source = include_str!("../../../hgl_cli/tests/fixtures/demo.abstract_boundaries.hgl");
+    let emitted = super::emit_with(
+        &[("demo.abstract_boundaries.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit: String = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    for expected in [
+        "::hgraph::value_schema_descriptor<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Unused_hgl>::value_meta()",
+        "NominalBundle<\"demo.abstract_boundaries\", \"Link\", false, ::hgraph::BundleParents<::hgl::",
+        "NominalBundle<\"demo.abstract_boundaries\", \"Typed\", true, ::hgraph::BundleParents<::hgl::",
+        "NominalBundle<\"demo.abstract_boundaries\", \"Stamp\", false, ::hgraph::BundleParents<::hgl::",
+        "NominalBundle<\"demo.abstract_boundaries\", \"Child\", false, ::hgraph::BundleParents<>",
+        "Field<\"held\", ::hglrt::bundle_value<::std::optional<::hglrt::list<::hgraph::Int>>>>",
+    ] {
+        assert!(unit.contains(expected), "missing {expected}");
+    }
+}
+
 /// The C++ of `program`, all of whose forms are written.
 fn written(program: &str) -> String {
     let emitted = emit(&[("m.hgl", program)]);

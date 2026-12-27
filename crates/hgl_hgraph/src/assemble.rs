@@ -929,6 +929,13 @@ fn types_header(
         for layout in &ordered {
             text.push_str(&layout.traits);
         }
+        let registrations: String = ordered
+            .iter()
+            .map(|layout| layout.registration.as_str())
+            .collect();
+        if !registrations.is_empty() {
+            text.push_str(&within(registrations));
+        }
     }
     text
 }

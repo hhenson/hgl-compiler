@@ -121,3 +121,15 @@ fn atomic_abstract_structs_run_on_the_sdk() {
         8,
     );
 }
+
+/// TYPE-3, TYPE-9 (#3854): nominal leaves through ordinary conversions,
+/// fields, collections and a parent whose own delta cannot be written.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn abstract_bundle_boundaries_run_on_the_sdk() {
+    runs(
+        "demo.abstract_boundaries",
+        include_str!("../fixtures/demo.abstract_boundaries.hgl"),
+        6,
+    );
+}

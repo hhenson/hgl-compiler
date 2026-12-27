@@ -55,6 +55,8 @@ pub(crate) struct Layout {
     /// definition: its fields (`hglrt::fields`) and its hash
     /// (`std::hash`).
     pub(crate) traits: String,
+    /// Nominal descendants to register once every schema is defined.
+    pub(crate) registration: String,
     /// The module's structs its definition needs defined before it: each
     /// it holds, and for an abstract one each it inherits from.
     pub(crate) holds: BTreeSet<usize>,
@@ -1325,16 +1327,13 @@ impl Emitter<'_> {
         // the actual fields supplied by its leaf. TYPE-6: name even a struct
         // without a delta. Independently, result_or_null (ERR-15) needs
         // nullable_of to agree with the ordinary nullable representation.
-        // TYPE-18: a leaf with Type-valued fields has no delta of its
-        // own. It can still be published whole through a parent (#3088).
-        let whole_leaf = !has_delta
-            && !is_abstract
-            && !recursive_properties
-            && !ancestors.is_empty()
-            && ancestors
+        // TYPE-6, TYPE-18: a whole leaf and the intermediate schemas
+        // connecting it to a temporal parent need no delta of their own.
+        if has_delta
+            || ancestors
                 .iter()
-                .all(|parent| self::has_delta(program, parent));
-        if has_delta || whole_leaf {
+                .any(|parent| self::has_delta(program, parent))
+        {
             let bundle = self.bundle_traits(
                 index,
                 &qualified,
@@ -1347,6 +1346,14 @@ impl Emitter<'_> {
             // list is (values.h).
             if bundle.is_empty() && !is_abstract {
                 traits.push_str(&named_scalar(&specialized, &qualified));
+            }
+            // TYPE-3, TYPE-9: a silent input or an all-null field can
+            // need the hierarchy before any leaf constructor is used.
+            // Generic leaves register at specialization (structs.h).
+            if !is_abstract && !bundle.is_empty() && parameters.is_empty() && !parents.is_empty() {
+                layout.registration = format!(
+                    "inline const auto* const leaf_{index}_ = ::hgraph::value_schema_descriptor<{qualified}>::value_meta();\n"
+                );
             }
             traits.push_str(&bundle);
         } else if recursive_properties && !is_abstract {

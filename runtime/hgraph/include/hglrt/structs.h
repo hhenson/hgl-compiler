@@ -94,6 +94,17 @@ struct hgraph::native_value_detail::container<S> {
     }
 };
 
+// TYPE-9: an atomic tuple uses the SDK's tuple packer. Its destination
+// must include the same leaf alternatives as its mapped elements.
+template <class... E>
+    requires (hgraph::NativeMappedValue<E> || ...)
+struct hgraph::native_value_detail::container<std::tuple<E...>>
+    : hgraph::native_value_detail::tuple_container<std::tuple<E...>, E...> {
+    static void resolve(resolved_type& type) {
+        type.binding = value_type_for_wiring(type.schema);
+    }
+};
+
 namespace hglrt {
 
 /// TYPE-3, TYPE-16: HGraph exposes the leaf on a TS read. Its delta and
@@ -1701,6 +1712,12 @@ struct bundle_value { using type = T; };
 template <hgraph::NativeBundleValue T>
 struct bundle_value<T> { using type = typename hgraph::native_bundle<T>::schema; };
 
+/// TYPE-18: a type argument may be an ordinary-only struct (e.g. one
+/// containing Type). Use the same schema for the argument and its field.
+template <written_struct T>
+    requires (!hgraph::NativeBundleValue<T>)
+struct bundle_value<T> { using type = configured<T>; };
+
 template <class T>
 struct bundle_value<std::optional<T>> { using type = hgraph::Optional<typename bundle_value<T>::type>; };
 
@@ -2026,8 +2043,7 @@ struct keyed_member;
 template <class K>
 struct keyed_member<set<K>> {
     static hgraph::Value pack(const set<K>& value, const hgraph::ValueTypeMetaData& schema) {
-        auto& plans = hgraph::ValuePlanFactory::instance();
-        hgraph::SetBuilder builder{plans.type_for(schema.element_type)};
+        hgraph::SetBuilder builder{hgraph::value_type_for_wiring(schema.element_type)};
         for (const K& member : value) {
             static_cast<void>(builder.insert(hgraph::Value{member}.view()));
         }
@@ -2046,8 +2062,8 @@ struct keyed_member<set<K>> {
 template <class K, class V>
 struct keyed_member<dict<K, V>> {
     static hgraph::Value pack(const dict<K, V>& value, const hgraph::ValueTypeMetaData& schema) {
-        auto& plans = hgraph::ValuePlanFactory::instance();
-        hgraph::MapBuilder builder{plans.type_for(schema.key_type), plans.type_for(schema.element_type)};
+        hgraph::MapBuilder builder{hgraph::value_type_for_wiring(schema.key_type),
+                                   hgraph::value_type_for_wiring(schema.element_type)};
         for (const auto& [key, entry] : value) {
             builder.set_item(hgraph::Value{key}.view(), list_member_element<V>(entry, *schema.element_type).view());
         }
@@ -2079,13 +2095,13 @@ hgraph::Value list_member_element(const T& value, const hgraph::ValueTypeMetaDat
     if constexpr (list_member<T>) {
         return list_member_value(value, schema);
     } else if constexpr (is_tuple<T>::value) {
-        return tuple_member_value(value, hgraph::ValuePlanFactory::instance().type_for(&schema));
+        return tuple_member_value(value, hgraph::value_type_for_wiring(&schema));
     } else if constexpr (is_set<T>::value || is_dict<T>::value) {
         return keyed_member<T>::pack(value, schema);
     } else if constexpr (is_optional<T>::value) {
         // A nullable element's schema is hgraph's `Optional<...>`, not the
         // named scalar hglrt registers `std::optional` as (nullables.h).
-        const hgraph::ValueTypeRef binding = hgraph::ValuePlanFactory::instance().type_for(&schema);
+        const hgraph::ValueTypeRef binding = hgraph::value_type_for_wiring(&schema);
         hgraph::Value out{binding};
         if (value.has_value()) {
             hgraph::Value payload = list_member_element(*value, *schema.element_type);
@@ -2101,7 +2117,7 @@ hgraph::Value list_member_element(const T& value, const hgraph::ValueTypeMetaDat
 template <class T>
 hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema,
                                 hgraph::ValueTypeRef target) {
-    const hgraph::ValueTypeRef element = hgraph::ValuePlanFactory::instance().type_for(schema.element_type);
+    const hgraph::ValueTypeRef element = hgraph::value_type_for_wiring(schema.element_type);
     hgraph::ListBuilder list{element, schema};
     // Each element as the list's value type: libc++ gives an element of a
     // `const std::vector<bool>` as a reference to its bit, which this binds
@@ -2114,7 +2130,7 @@ hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData&
 
 template <class T>
 hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema) {
-    return list_member_value(value, schema, hgraph::ValuePlanFactory::instance().type_for(&schema));
+    return list_member_value(value, schema, hgraph::value_type_for_wiring(&schema));
 }
 
 /// The list `view`, unpacked into its C++ value.
@@ -2293,6 +2309,21 @@ struct native_ts_field<std::tuple<T...>, ::hglrt::tuple_value<E...>> {
 } // namespace hgraph::static_schema_detail
 
 namespace hgraph::native_bundle_detail {
+
+/// TYPE-3, TYPE-9: an inherited T? specialized to a collection uses the
+/// field's collection schema, even if T alone also has a scalar spelling.
+template <class T, class Schema>
+    requires (::hglrt::detail::list_member<T> || ::hglrt::detail::is_set<T>::value ||
+              ::hglrt::detail::is_dict<T>::value)
+struct field_access<std::optional<T>, Optional<Schema>> {
+    static void pack(BundleBuilder& builder, std::size_t index, const std::optional<T>& value) {
+        builder.set(index, ::hglrt::detail::list_member_element(value, *builder.field_binding(index).schema()));
+    }
+
+    static std::optional<T> unbox(const ValueView& value) {
+        return ::hglrt::detail::list_member_read<std::optional<T>>(value);
+    }
+};
 
 /// TYPE-18: preserve an ordinary-only field in an atomic descendant (#3088).
 template <class T>

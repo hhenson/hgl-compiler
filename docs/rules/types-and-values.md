@@ -90,7 +90,7 @@ hgraph: partial
   a concrete subtype.
 - Writes `atomic<Shape>` (alone, as `atomic<Shape?>`, in a dictionary or list, and as
   a field of an atomic struct `atomic<Box>`). HGraph's nominal bundles record
-  each immediate parent. A whole value retains its concrete type and fields
+  the nearest parents with schemas. A whole value retains its concrete type and fields
   through an upcast, even when the concrete type changes on the next tick (#3854).
 - Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
   structs (#2778 part 2), unsupported fields or bases, and
@@ -365,7 +365,9 @@ hgraph: partial
   a dictionary or list, and as a field of an atomic struct (`atomic<Box>`), converting
   `atomic<Child>` connections to `atomic<Parent>` with HGraph's nominal
   `copy_value_from` and projecting fields in a graph with `hglrt::atomic_field`
-  (#3854).
+  (#3854). A whole leaf can carry a recursive nullable or a `Type` field
+  through a supported parent. Nested list and dictionary fields, atomic
+  tuples and atomic dictionary entries preserve a field's concrete leaf.
 - Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a

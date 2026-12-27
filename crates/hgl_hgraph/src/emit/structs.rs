@@ -47,11 +47,10 @@
 //! nullable's, a list's, a window's, a set's, a dictionary's or another of
 //! this family's, and a read of a part of `out`.
 
-use hgl_analyser::TypeValues;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
-    NamedKind, Program, Scalar, Type,
+    LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues,
 };
 use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
@@ -220,6 +219,75 @@ fn bundle_generics(generics: &[GenericParameter]) -> bool {
         |wanted: fn(&GenericKind) -> bool| generics.iter().any(|generic| wanted(&generic.kind));
     !(has(|kind| matches!(kind, GenericKind::Pack { .. }))
         && has(|kind| matches!(kind, GenericKind::Value(_))))
+}
+
+/// TYPE-3, GEN-10: an ordinary C++ parent can lack a nominal schema (a
+/// value beside a pack). Keep the nearest representable parents on each
+/// path, with the arguments given to them. Held and ordinary forms must
+/// name the same origins in the same order.
+fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
+    let mut result = Vec::new();
+    let mut pending = parents.iter().rev().cloned().collect::<Vec<_>>();
+    while let Some(parent) = pending.pop() {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = &parent
+        else {
+            return None;
+        };
+        let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
+            return None;
+        };
+        if bundle_generics(&read.generics) {
+            if !result.contains(&parent) {
+                result.push(parent);
+            }
+        } else {
+            for above in read.parents.iter().rev() {
+                pending.push(program.checked_struct_type(read, arguments, above)?);
+            }
+        }
+    }
+    Some(result)
+}
+
+/// TYPE-9: HGraph checks each held parent against its ordinary origin.
+/// Project even an empty parent, with the same field forms as the child.
+fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let program = emitter.program;
+    let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
+        return None;
+    };
+    let mut parents = Vec::new();
+    for parent in nominal_parents(program, &read.parents)? {
+        let parent = program.checked_struct_type(read, arguments, &parent)?;
+        let origin = emitter.named_type(&parent)?;
+        let above = held_parents(emitter, &parent)?;
+        let mut fields = String::new();
+        for (member, field) in fields_of(program, &parent)? {
+            let schema = part_schema(emitter, &field)?;
+            fields.push_str(&format!(
+                ", ::hgraph::Field<{}, {schema}>",
+                names::string(&member.name)
+            ));
+        }
+        parents.push(format!(
+            "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {above}{fields}>{fields}>"
+        ));
+    }
+    Some(format!("::hgraph::BundleParents<{}>", parents.join(", ")))
 }
 
 /// The type of a field of type `ty` in a struct's nominal schema, as
@@ -625,8 +693,9 @@ impl Family for Structs {
                     };
                     // A struct with no field has no part to separate.
                     let parts: String = parts.iter().map(|part| format!(", {part}")).collect();
+                    let parents = held_parents(emitter, ty)?;
                     Some(format!(
-                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, ::hgraph::BundleParents<>{parts}>{parts}>"
+                        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {parents}{parts}>{parts}>"
                     ))
                 } else if !native {
                     Some(format!(
@@ -1180,6 +1249,17 @@ impl Emitter<'_> {
                 // TYPE-18: a concrete leaf can carry ordinary-only fields
                 // through an atomic parent, without a delta of its own.
                 ty if !read.parents.is_empty() && program.holds_type_value(ty) == Ok(true) => None,
+                // A parent's generic optional collection must keep the
+                // same schema after substitution in a concrete leaf.
+                Type::Nullable(inner)
+                    if (is_abstract || !read.parents.is_empty())
+                        && matches!(
+                            **inner,
+                            Type::List { .. } | Type::Set(_) | Type::Dict { .. }
+                        ) =>
+                {
+                    generic_field(program, &member.ty, within)
+                }
                 ty if generic => generic_field(program, ty, within),
                 ty => bundle_field(program, ty, 0, &mut checked),
             };
@@ -1237,8 +1317,10 @@ impl Emitter<'_> {
         };
         // TYPE-3: HGraph derives transitive ancestry from the immediate
         // parents. Giving it every ancestor would shorten nominal distances.
-        let Some(parents) = read
-            .parents
+        let Some(parents) = nominal_parents(program, &read.parents) else {
+            return String::new();
+        };
+        let Some(parents) = parents
             .iter()
             .map(|parent| cpp_type_in(program, parent, Some(within)))
             .collect::<Option<Vec<_>>>()

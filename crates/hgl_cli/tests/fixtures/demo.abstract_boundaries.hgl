@@ -1,0 +1,97 @@
+module demo.abstract_boundaries
+
+# TYPE-3, TYPE-4, TYPE-18: ordinary widening must also work when a generic
+# argument has no temporal form, or a field is specialized to a collection.
+abstract struct Slot<T> { held: T? }
+struct Filled : Slot<list<i64>> { held = [] }
+const fn present(slot: Slot<list<i64>>) -> bool => slot.held != null
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: i64 }
+struct TaggedShape<T> : Shape { tag: T }
+struct Schema { item: Type }
+const fn label_of(shape: Shape) -> str => shape.name
+
+test ordinary_widening {
+    assert present(Filled())
+    assert label_of(TaggedShape<Schema>(name: "ok", tag: Schema(item: type(1)))) == "ok"
+}
+
+# TYPE-3, TYPE-6, TYPE-9, TYPE-18: whole leaves need no delta.
+abstract struct Base { id: i64 }
+struct Link : Base { next: Link? = null }
+abstract struct Typed : Base { item: Type }
+struct Stamp : Typed { value: i64 }
+
+fn leaf(x: i64) -> atomic<Base> {
+    when {
+        if x == 1 { return Link(id: x, next: Link(id: 0)) }
+        return Stamp(id: x, item: type(x), value: 7)
+    }
+}
+
+test whole_without_delta {
+    assert eval leaf(x: [1, 2]) == [
+        Link(id: 1, next: Link(id: 0)), Stamp(id: 2, item: type(2), value: 7)]
+}
+
+# GEN-10, TYPE-9: a value parameter beside a pack has no nominal schema.
+abstract struct Packed<const N: i64, ...Ts> {
+    cells: tuple<...Ts>
+    sizes: list<i64, N>
+}
+struct Child : Packed<2, i64, str> {}
+fn child(x: i64) -> atomic<Child> {
+    when { return Child(cells: (x, "a"), sizes: [1, 2]) }
+}
+test concrete_below_a_pack {
+    assert eval child(x: [3]) == [Child(cells: (3, "a"), sizes: [1, 2])]
+}
+
+# TYPE-3, TYPE-9, TYPE-14: no conversion or construction of Unused anywhere.
+abstract struct Parent { id: i64 }
+struct Unused : Parent {}
+struct EmptyBox { shape: Parent? = null }
+fn empty_box(x: i64) -> atomic<EmptyBox> {
+    when { return EmptyBox() }
+}
+test only_null {
+    assert eval empty_box(x: [1]) == [EmptyBox()]
+}
+
+# TYPE-3, TYPE-9, TYPE-16: both whole and delta dictionary writes.
+struct Box { shape: Shape }
+fn boxes(x: i64) -> dict<str, atomic<Box>> {
+    when {
+        let b = Box(shape: Round(name: "r", radius: x))
+        if x == 1 { return ["r": b] }
+        return delta<dict<str, atomic<Box>>>(updated: ["r": b])
+    }
+}
+test dictionary_of_boxes {
+    assert eval boxes(x: [1, 2]) == [
+        ["r": Box(shape: Round(name: "r", radius: 1))],
+        ["r": Box(shape: Round(name: "r", radius: 2))]]
+}
+
+# TYPE-3, TYPE-9: a polymorphic element at each whole-value boundary.
+struct Batch {
+    items: list<Shape>
+    by_name: dict<str, Shape>
+}
+fn batch(x: i64) -> atomic<Batch> {
+    when {
+        let r = Round(name: "r", radius: x)
+        return Batch(items: [r], by_name: ["r": r])
+    }
+}
+fn pair(x: i64) -> atomic<tuple<i64, Shape>> {
+    when { return (x, Round(name: "r", radius: x)) }
+}
+test nested_collections {
+    let r = Round(name: "r", radius: 7)
+    assert eval batch(x: [7]) == [Batch(items: [r], by_name: ["r": r])]
+    assert eval pair(x: [7]) == [(7, r)]
+}
+
+# eval-run: compiler, 6 tests: nominal bundle boundaries on hgraph (#3854)

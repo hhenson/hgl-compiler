@@ -1854,7 +1854,7 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl>
 template <>
 struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
 {
-    using schema = ::hgraph::NominalBundle<"demo.composites", "Filled", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<::hglrt::list<::hgraph::Int>>>, ::hgraph::BundleArguments<>, ::hgraph::Field<"held", ::hglrt::configured<::std::optional<::hglrt::list<::hgraph::Int>>>>>;
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Filled", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<::hglrt::list<::hgraph::Int>>>, ::hgraph::BundleArguments<>, ::hgraph::Field<"held", ::hglrt::bundle_value<::std::optional<::hglrt::list<::hgraph::Int>>>>>;
     static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>::members;
 };
 template <>
@@ -1912,3 +1912,12 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl>
     static constexpr ::std::array<::std::string_view, 1> fields{"level"};
     static constexpr bool delta = true;
 };
+
+namespace hgl::demo_hgl::composites_hgl::m_
+{
+inline const auto* const leaf_12_ = ::hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>::value_meta();
+inline const auto* const leaf_15_ = ::hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>::value_meta();
+inline const auto* const leaf_18_ = ::hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>::value_meta();
+inline const auto* const leaf_24_ = ::hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>::value_meta();
+
+}  // namespace hgl::demo_hgl::composites_hgl::m_
