@@ -166,7 +166,7 @@ fn a_loop_over_a_pack_takes_its_parts() {
         })
         .expect("`summed` for two entries");
     let body = &instance.body;
-    let readers = crate::wire::readers::Readers::of(&program, &instances);
+    let readers = crate::wire::readers::Collector::default();
     let bound: Vec<_> = (0..instance.signature.parameters.len()).collect();
     let site = crate::selection::Site {
         program: &program,
