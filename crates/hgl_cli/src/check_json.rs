@@ -111,7 +111,7 @@ fn related_entry(sources: &SourceMap, related: &Related) -> Value {
 /// roots gave it. A file of the core the compiler supplies was read
 /// from no path, and carries the display name the compiler gives it,
 /// such as `<core>/core/core.hgl`, which is not a path.
-fn location(sources: &SourceMap, at: Location) -> Value {
+pub(super) fn location(sources: &SourceMap, at: Location) -> Value {
     let file = sources.file(at.file);
     json!({
         "file": file.name(),

@@ -21,9 +21,11 @@ use super::unification::{infer, type_pack};
 use crate::constant::Fault;
 use crate::declared::{same_type, substitute_with_members, substitute_within, weight};
 use crate::hir::{Callee, Expr, ExprKind, Form};
+use crate::instance_set::Decision;
 use crate::pack_types::MemberFault;
 use crate::program::{OperatorRef, Role};
 use crate::program_tables::{Given, Selecting};
+use crate::selections::{Basis, Requested};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Parameter, Signature, Type,
 };
@@ -144,7 +146,7 @@ pub(crate) fn select_in_instance(
         let selected =
             typer.select_at_instance(call, selection_env.instance(), packs, Some(values));
         let (chosen, given) = match selected {
-            AtInstance::Selected(chosen, given) => (chosen, given),
+            AtInstance::Selected(chosen, given, _) => (chosen, given),
             AtInstance::Rejected(report) => {
                 typer.results.diagnostics.emit(report);
                 return;
@@ -951,6 +953,7 @@ impl<'a> Typer<'a> {
             incomplete,
         }) = stated
         {
+            self.report_basis(name, Basis::Stated);
             // GEN-16h, condition 5: a requirement that names an option says
             // that the operator takes it.
             let configured = self.unnamed_configuration(operator, given, &named);
@@ -1003,6 +1006,25 @@ impl<'a> Typer<'a> {
             (form, at, name),
             (untold, provisional),
         )
+    }
+
+    /// GEN-7b, GEN-17: the request and the decision of `record` for one
+    /// combination of the types its body admits, with the reflected members
+    /// it was `selected` with, where [`crate::open_calls`] asks.
+    fn listed_decision(&self, record: &Selecting, selected: &AtInstance<'_>) -> Option<Decision> {
+        let AtInstance::Selected(chosen, given, place) = selected else {
+            return None;
+        };
+        if !self.observes_every_call() {
+            return None;
+        }
+        let requested = place.clone().filter(whole).map(|ty| Requested {
+            ty,
+            written: record.explicit_result,
+        });
+        let chosen = std::slice::from_ref(&**chosen);
+        let outcome = self.report_outcome(record.operator, given, chosen, 0, None);
+        Some((requested, outcome))
     }
 
     /// [`Typer::select_per_instance`] for a call that names a generic
@@ -1230,10 +1252,11 @@ impl<'a> Typer<'a> {
                                 )
                             })
                         };
+                        let member = typer.listed_decision(&record, &selected);
                         let outcome = match selected {
                             // What a call is held to once its candidate is selected
                             // (`Typer::called`): a `var` parameter's place among them.
-                            AtInstance::Selected(chosen, given) => {
+                            AtInstance::Selected(chosen, given, _) => {
                                 let start = typer.results.diagnostics.len();
                                 let (_, ty) = typer.called(
                                     operator,
@@ -1251,6 +1274,9 @@ impl<'a> Typer<'a> {
                             AtInstance::Untold => Some(unsettled(typer)),
                         };
                         typer.take_back(mark, false);
+                        if let Some(member) = member {
+                            typer.report_member(name, None, member);
+                        }
                         outcome.map(|report| (combination.clone(), members, report))
                     })
                 });
@@ -1385,6 +1411,7 @@ impl<'a> Typer<'a> {
         // result type must recheck those consumers, just as a provisional
         // candidate's result does.
         record.result = Some(gives.clone());
+        self.report_basis(name, Basis::Listed);
         self.results.record_selection(record);
         Settled::Deferred(gives)
     }
@@ -1558,6 +1585,7 @@ impl<'a> Typer<'a> {
             operands,
             places,
         } = required;
+        self.report_basis(at, Basis::Stated);
         let public = match &self.env.program.modules[operator.module].details[operator.declaration]
         {
             Detail::Callable(public) => public,

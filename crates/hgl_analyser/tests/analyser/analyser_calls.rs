@@ -16,6 +16,7 @@ mod lifted_callbacks;
 mod literal_precision;
 mod nullable_reads;
 mod obligations;
+mod open_calls;
 mod operator_defaults;
 mod operator_literal_options;
 mod pack_key_loops;
