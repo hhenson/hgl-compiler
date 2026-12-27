@@ -267,10 +267,9 @@ impl Typer<'_> {
             return None;
         }
         let map: Vec<_> = bindings.iter().map(|(at, ty)| (*at, ty)).collect();
-        let Type::Function(projected) = crate::declared::substitute_within(
-            &Type::Function(Box::new(template.clone())),
-            &map,
-        ) else {
+        let Type::Function(projected) =
+            crate::declared::substitute_within(&Type::Function(Box::new(template.clone())), &map)
+        else {
             return None;
         };
         Some(projected)
