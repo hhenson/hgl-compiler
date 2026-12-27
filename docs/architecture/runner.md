@@ -321,7 +321,11 @@ It prints the first difference of each test, then the counts. A test that ran
 on one side alone differs too, unless the other side's target lists it as not
 run yet (its `unsupported_cases.toml`). A test that ran on neither side needs
 an entry in both targets' lists. A listed test that did run must be taken off
-its target's list. `pending` counts the tests whose skips were all listed.
+its target's list. A listed test absent from both records must also be removed
+if either record covers its module. The Rust baseline additionally checks every
+entry in its list against the full kept HGraph record. A case can occur only once
+in a target's list. The Rust list accepts only the top-level executable entries.
+`pending` counts the tests whose skips were all listed.
 Status 0 requires at least one comparison and no unresolved differences.
 Status 1 reports a failed comparison. Status 2 reports unreadable or invalid
 input, including a record with only a target header.

@@ -153,6 +153,42 @@ fn a_test_of_one_side_differs_unless_the_other_target_is_not_to_run_it() {
     assert_eq!((found.pending, found.only_right), (0, 1), "{found:?}");
 }
 
+#[test]
+fn absent_pending_cases_fail_only_for_modules_in_the_records() {
+    let rust = on_rust(RECORD);
+    for (left, right, side) in [
+        (RECORD, rust.as_str(), "right"),
+        (rust.as_str(), RECORD, "left"),
+    ] {
+        let found = compared(left, right, "");
+        assert_eq!(
+            found.problems,
+            [format!(
+                "demo::pending: listed as not run yet by hgl-rust on the {side}, \
+                 and absent from both records: take it off the list"
+            )]
+        );
+    }
+    let other = RECORD.replace("demo::", "other::");
+    assert!(compared(&other, &on_rust(&other), "").problems.is_empty());
+}
+
+/// The checked-in baseline covers the whole Rust list, including modules
+/// that may disappear entirely between revisions.
+#[test]
+fn rust_pending_cases_are_in_the_baseline_record() -> Result<()> {
+    let baseline = parse(include_str!(
+        "../../../../runtime/rust/tests/baseline/hgraph.txt"
+    ))?;
+    for name in pending_cases(CoreTarget::HglRust)? {
+        assert!(
+            baseline.tests.contains_key(name.as_str()),
+            "{name} is absent from the baseline"
+        );
+    }
+    Ok(())
+}
+
 /// #3047: an explicit skip does not hide an unlisted omission on either side.
 #[test]
 fn a_test_that_neither_target_ran_needs_both_lists() {
@@ -172,6 +208,8 @@ fn a_test_that_neither_target_ran_needs_both_lists() {
         [
             "demo::unlisted: did not run on the left, and hgraph does not list it as not run yet",
             "demo::unlisted: did not run on the right, and hgl-rust does not list it as not run yet",
+            "demo::pending: listed as not run yet by hgl-rust on the right, \
+             and absent from both records: take it off the list",
         ]
     );
     let rust = on_rust(&skipped);

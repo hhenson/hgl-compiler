@@ -392,7 +392,7 @@ paths = [
     "crates/hgl_analyser/src/**", "crates/hgl_value_rules/src/**", "crates/hgl_lower/src/**",
     "crates/hgl_runner/src/**",
     "crates/hgl_build_tool/src/main.rs", "crates/hgl_build_tool/src/core_gate*",
-    "crates/hgl_build_tool/src/core_gate/**",
+    "crates/hgl_build_tool/src/core_gate/**", "crates/hgl_build_tool/src/core_target*",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests pool target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
 platforms = ["macos"]

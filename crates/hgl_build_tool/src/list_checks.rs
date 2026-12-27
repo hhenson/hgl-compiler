@@ -103,14 +103,20 @@ const STATIC: &[Check] = &[
         krate: "hgl_build_tool",
         program: Program::Bin,
         tests: &[
+            "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
+            "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
+            "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::verifiers_match_publish_dependencies",
         ],
     },
     Check {
         krate: "hgl_build_tool",
         program: Program::Test("baseline"),
-        tests: &["the_configurations_are_those_of_the_program"],
+        tests: &[
+            "the_configurations_are_those_of_the_program",
+            "the_engine_publishes_what_hgraph_does",
+        ],
     },
     Check {
         krate: "hgl_cli",
