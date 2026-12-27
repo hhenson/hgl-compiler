@@ -1,0 +1,22 @@
+target hgraph
+test bench.nodes::gated
+eval 18
+cell 0 5
+cell 1 2
+cell 2 6
+cell 3 3
+ended
+passed
+test bench.nodes::both
+eval 19
+cell 1 2
+cell 2 0
+cell 3 3
+ended
+passed
+test bench.nodes::quiet
+eval 20
+cell 1 2
+cell 3 3
+ended
+passed

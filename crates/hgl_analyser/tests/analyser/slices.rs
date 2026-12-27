@@ -2,37 +2,34 @@
 //! hgl_spec#634, hgl-compiler#2936): its type, what it is made of, and what
 //! is refused. `pack_slices` has those of a pack (FN-19d).
 //!
-//! The pinned core declares no `slice` yet (hgl_core#835), so these are read
-//! with [`CORE_SLICE`] beside it. A source with `#!` comments says what is
-//! reported of each line, and nothing else is (`common::marked`).
+//! A source with `#!` comments says what is reported of each line, and nothing
+//! else is (`common::marked`).
 
 use hgl_analyser::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Node, Value, walk_statement_nodes,
 };
 
-use super::common::{Checked, body, marked, module};
+use super::common::{Checked, body, check, marked};
 
-/// `slice` and `ClosedEnds` as hgl_core#835 declares them, with a candidate
-/// for each type whose slices core computes. The bodies stand in.
-const CORE_SLICE: &str = "module core part slices
-
-export enum ClosedEnds { begin, end, both, neither }
-
-export operator slice<S, R>{closed: ClosedEnds = .begin}(sequence: S, begin: i64? = null, end: i64? = null, step: i64 = 1) -> R
-
-impl const fn slice{closed: ClosedEnds = .begin}(sequence: str, begin: i64? = null, end: i64? = null, step: i64 = 1) -> str => sequence
-
-impl const fn slice{closed: ClosedEnds = .begin}(sequence: bytes, begin: i64? = null, end: i64? = null, step: i64 = 1) -> bytes => sequence
-
-impl const fn slice<T>{closed: ClosedEnds = .begin}(sequence: list<T>, begin: i64? = null, end: i64? = null, step: i64 = 1) -> list<T> => sequence
-";
-
-/// Checks `text`, module `m`, against its marks, with core's `slice`.
+/// Checks `text`, module `m`, against its marks.
 #[track_caller]
 pub fn sliced(text: &str) -> Checked {
-    let mut files = vec![("m.hgl", text), ("<core>/slice.hgl", CORE_SLICE)];
+    let mut files = vec![("m.hgl", text)];
     files.extend(hgl_analyser::CORE_FILES);
     marked(&files)
+}
+
+/// `text`, the module `m`, read with a core that declares no `slice`, as one
+/// from before hgl_core#835 that a program holds itself (UNIT-11).
+fn without_cores_slice(text: &str) -> Checked {
+    let text = format!("module m\n{text}");
+    let mut files = vec![("m.hgl", text.as_str())];
+    files.extend(
+        hgl_analyser::CORE_FILES
+            .into_iter()
+            .filter(|(name, _)| !name.ends_with("/slices.hgl")),
+    );
+    check(&files)
 }
 
 /// The constant positions the function `name` of module `m` reads, in order:
@@ -435,6 +432,86 @@ fn a_const_input(const row: tuple<i64, str>, const text: str) -> str => row[1:][
     );
 }
 
+/// GEN-21h, condition 4, GEN-19f: brackets wait for an end or a step that is a
+/// connection, of a program's own type too, and a lifted call of its candidate
+/// would not: `n` has the default null there (FN-11). The call by name is that
+/// lifted call. In a node, and with ends that are no connections, a slice is
+/// the call of the candidate.
+#[test]
+fn a_slice_of_a_programs_own_type_by_a_connection_waits_for_its_part() {
+    sliced(
+        r#"module m
+struct Track { points: list<f64> }
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track => sequence
+fn by_end(n: i64, const t: Track) -> Track => t[:n] #! local:type/slice.unsupported GEN-21
+fn by_begin(n: i64, const t: Track) -> Track => t[n:] #! local:type/slice.unsupported GEN-21
+fn by_step(k: i64, const t: Track) -> Track => t[::k] #! local:type/slice.unsupported GEN-21
+fn by_both(n: i64, k: i64, const t: Track) -> Track => t[:n:k] #! local:type/slice.unsupported GEN-21
+fn by_nullable(const t: Track, n: i64?) -> Track => t[:n] #! local:type/slice.unsupported GEN-21
+fn by_sum(n: i64, const t: Track) -> Track => t[:n + 1] #! local:type/slice.unsupported GEN-21
+fn connected(t: Track) -> Track => t[1:] #! local:type/slice.unsupported GEN-21
+fn in_an_instance<T>(n: i64, const t: T) -> T => t[:n]
+fn of_a_track(n: i64, const t: Track) -> Track => in_an_instance(n, t) #! local:type/slice.unsupported GEN-21
+fn named(n: i64, k: i64, const t: Track) -> Track => slice(t, end: n, step: k)
+fn configured(const n: i64, const t: Track) -> Track => t[:n]
+fn in_a_node(n: i64, const t: Track) -> Track {
+    when { return t[:n] }
+}
+"#,
+    );
+}
+
+/// GEN-21h, condition 4, GEN-7j: a part of a known type can be a connection in
+/// one instance and an ordinary value in another. Brackets are read again in
+/// each, and refused where one is a connection. The call by name is not.
+#[test]
+fn a_slice_by_a_part_whose_category_an_instance_settles_is_read_there() {
+    let source = |result: &str, row: &str, slice: &str, temporal: &str| {
+        format!(
+            r#"module m
+struct Track {{ points: list<f64> }}
+impl const fn slice{{closed: ClosedEnds = .begin}}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track => sequence
+operator pick<T>(value: T, late: bool) -> i64
+impl const fn pick(value: list<i64>, late: bool) -> i64 => 1
+impl fn pick(value: list<f64>, late: bool) -> i64 {{ when valid(late) {{ if late {{ return 1 }} }} }}
+operator held<T>(value: T) -> {result}
+impl const fn held(value: list<i64>) -> {result} => {row}
+impl fn held(value: list<f64>) -> {result} {{ when valid(value) {{ return {row} }} }}
+
+fn cut<T>() -> {result} requires pick(list<T>, bool) -> i64 && held(list<T>) -> {result} {{
+    let empty: list<T> = []
+    let row: {result} = {row}
+    let other = held(empty)
+    let n = pick(empty, false)
+    let k = pick(empty, true)
+    return {slice}
+}}
+
+fn ordinary() -> {result} => cut<i64>()
+fn temporal() -> {result} => cut<f64>(){temporal}
+"#
+        )
+    };
+    let refused = " #! local:type/slice.unsupported GEN-21";
+    for (result, row) in [
+        ("Track", "Track(points: [1.0])"),
+        ("list<i64>", "[1, 2]"),
+        ("str", "\"ab\""),
+    ] {
+        for slice in [
+            "row[:n:k]",
+            "row[n:]",
+            "row[::k]",
+            "row[:n + 1]",
+            "other[1:]",
+        ] {
+            sliced(&source(result, row, slice, refused));
+        }
+        sliced(&source(result, row, "slice(row, end: n, step: k)", ""));
+        sliced(&source(result, row, "row[1:]", ""));
+    }
+}
+
 /// The module of EXPR-35, with the two rejections it lists.
 #[test]
 fn the_specifications_module_is_read_as_it_says() {
@@ -457,7 +534,7 @@ fn the_specifications_module_is_read_as_it_says() {
 /// what else is wrong in it.
 #[test]
 fn a_slice_that_calls_waits_for_cores_operator() {
-    let checked = module(concat!(
+    let checked = without_cores_slice(concat!(
         "const fn row(row: tuple<i64, str>) -> tuple<str> => row[1:]\n",
         "const fn fixed(xs: list<i64, 3>) -> list<i64, 2> => xs[1:]\n",
         "const fn text(text: str) -> str => text[1:]\n",
@@ -494,7 +571,9 @@ fn a_slice_that_calls_waits_for_cores_operator() {
 /// reports.
 #[test]
 fn a_default_and_its_body_each_report_their_slice() {
-    let checked = module("const fn head(text: str, n: i64 = [1, 2][1:][0]) -> str => text[:n]\n");
+    let checked = without_cores_slice(
+        "const fn head(text: str, n: i64 = [1, 2][1:][0]) -> str => text[:n]\n",
+    );
     assert_eq!(
         checked.summary(),
         [
@@ -510,7 +589,7 @@ fn a_default_and_its_body_each_report_their_slice() {
 /// is reported for the reading taken alone, once.
 #[test]
 fn a_slice_of_an_undecided_run_is_reported_once() {
-    let checked = module(concat!(
+    let checked = without_cores_slice(concat!(
         "struct Box<T> { rows: list<T> }\n",
         "const fn built(c: list<i64>) -> bool => Box<Box>(c)[1:3] == c\n",
         "const fn compared(a: i64, b: i64, c: list<i64>) -> bool => a<b>(c)[1:3]\n",
@@ -623,10 +702,10 @@ fn unguarded(xs: list<i64, 3>) -> i64 {
     assert_eq!(candidate_calls(&checked, "unsized"), 2);
 }
 
-/// The same with the core this compiler has: a fixed-size slice calls nothing.
+/// The same with a core that declares no `slice`: a fixed-size slice calls nothing.
 #[test]
 fn a_fixed_list_slice_for_a_candidate_needs_no_operator_of_cores() {
-    let checked = module(concat!(
+    let checked = without_cores_slice(concat!(
         "operator take(xs: list<i64, 2>) -> i64\n",
         "impl const fn take(xs: list<i64, 2>) -> i64 => xs[0]\n",
         "operator all(xs: list<i64>) -> i64\n",
@@ -825,9 +904,9 @@ const fn beside(xs: list<i64, 3>, ys: list<i64, 2>, c: bool) -> i64 => pick((if 
 const fn listed_beside(xs: list<i64, 3>, ys: list<i64, 2>) -> i64 => each_of([ys, xs[:2]])
 const fn grouped(xs: list<i64, 3>) -> i64 => pick(((xs[1:]), 0))
 "#;
-    let checked = module(text);
+    let checked = without_cores_slice(text);
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
-    let refused = module(&format!(
+    let refused = without_cores_slice(&format!(
         "{text}{}",
         "operator every(v: tuple<list<i64>, i64>) -> i64\n\
          impl const fn every(v: tuple<list<i64>, i64>) -> i64 => 1\n\
@@ -893,7 +972,7 @@ const fn bad(xs: list<i64, 3>) -> i64 => fail(err(xs[1:]))
 const fn branch(xs: list<i64, 3>, c: bool) -> i64 => take(if c { ok(xs[:2]) } else { ok(xs[1:]) })
 const fn within(xs: list<i64, 3>) -> i64 => pair((ok(xs[:2]), 0))
 "#;
-    let checked = module(text);
+    let checked = without_cores_slice(text);
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
     for (name, positions) in [("good", [0, 1]), ("bad", [1, 2]), ("within", [0, 1])] {
         assert_eq!(taken(&checked, name), positions, "{name}");
@@ -956,7 +1035,7 @@ const fn assigned(xs: list<i64, 3>) -> i64 {
     })[:2], y)
 }
 "#;
-    let checked = module(text);
+    let checked = without_cores_slice(text);
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
     for (name, positions) in [
         ("inferred", &[0, 1][..]),
@@ -1164,7 +1243,7 @@ const fn good_none<T>(x: T) -> T => x[::2]
 const fn good_null_ends<T>(x: T) -> T => x[null:null:-1]
 "#;
     sliced(&format!("module m\n{text}"));
-    let mismatches = module(text).summary();
+    let mismatches = without_cores_slice(text).summary();
     assert_eq!(mismatches.len(), 5, "{mismatches:?}");
 }
 
@@ -1173,7 +1252,7 @@ const fn good_null_ends<T>(x: T) -> T => x[null:null:-1]
 /// list where one is expected, needs no candidate of core's.
 #[test]
 fn a_slice_reads_a_result_and_a_nullable_in_either_order() {
-    let checked = module(
+    let checked = without_cores_slice(
         r#"
 const fn outer(x: result<tuple<i64, str>, error>?) -> tuple<str> => x[1:]
 const fn inner(x: result<tuple<i64, str>?, error>) -> tuple<str> => x[1:]
