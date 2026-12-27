@@ -1,5 +1,5 @@
 module demo.returning_values
-# eval-run: compiler, 5 tests: a block or an `if` read as a value with an arm that returns, on the hgraph runtime
+# eval-run: compiler, 7 tests: a block or an `if` read as a value with an arm that returns, on the hgraph runtime
 
 # CTRL-10, CTRL-5: `return` in an arm leaves the function, and another arm gives the value.
 const fn returned_branch(open: bool) -> i64 {
@@ -127,4 +127,63 @@ test in_order {
     assert before(true) == 10
     assert before(false, 3) == 4
     assert raises("value.null") { before(false) }
+}
+
+# CTRL-5, CTRL-10 (#3833): only the continuing arm binds z and adds one.
+fn after_block(cond: bool, x: i64, y: i64) -> i64 {
+    let z = {
+        if cond { return y }
+        x
+    }
+    return z + 1
+}
+
+# TYPE-14: the block's non-null tail widens to the graph result.
+fn nullable_block(cond: bool, x: i64) -> i64? {
+    return {
+        if cond { return null }
+        x
+    }
+}
+
+# CTRL-5, EXPR-2: a wiring-time return can precede the call.
+fn echo(x: i64) -> i64 => x
+fn operand(x: i64, y: i64, const gate: bool) -> i64 {
+    return echo({
+        if gate { return y }
+        x
+    }) + 1
+}
+
+test continuing_arm_runs_outer_graph {
+    assert eval after_block([true, false], [10, 20], [99, 99]) == [99, 21]
+    assert eval nullable_block([true, false], [10, 20]) == [null, 20]
+    assert eval operand(x: [10], y: [99], gate: true) == [99]
+    assert eval operand(x: [10], y: [99], gate: false) == [11]
+}
+
+# CTRL-5, FN-14, MAP-1: the callback owns the return in both calls.
+fn direct(cond: bool, x: i64) -> i64 {
+    return (fn(v: i64) -> i64 {
+        let z = {
+            if cond { return v }
+            v + 1
+        }
+        return z * 2
+    })(x) + 10
+}
+
+fn mapped(items: list<i64>) -> list<i64> {
+    return map(fn(v: i64) -> i64 {
+        let z = {
+            if v < 0 { return v }
+            v + 1
+        }
+        return z * 2
+    }, items)
+}
+
+test returns_target_the_callback {
+    assert eval direct([true, false], [3, 4]) == [13, 20]
+    assert eval mapped([[-3, 4]]) == [[-3, 10]]
 }
