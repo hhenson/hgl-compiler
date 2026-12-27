@@ -1563,6 +1563,12 @@ hgraph: partial
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
 
+hgl-rust: partial
+
+- Dictionary members see current splits in stop, including a key that
+  arrived before a failure prevented the host from running (TIME-5, #3796).
+  Split growing lists remain open.
+
 ## MAP-8
 
 hgraph: partial

@@ -181,6 +181,11 @@ hgraph: partial
 - An endpoint query on a captured input in an anonymous function written in
   `stop` is written; `is_active` is `false` there too (#397).
 
+hgl-rust: partial
+
+- A hand-wired map member reads the current cycle's split inputs at stop
+  (MAP-7, #3796). Emitting these hooks remains open.
+
 ## TIME-6
 
 hgraph: partial

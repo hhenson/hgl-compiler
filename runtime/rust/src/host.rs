@@ -1021,20 +1021,21 @@ impl<K: Key> Template<K> {
         }
         turn.own.wakes = Wakes::new();
         let mut first = turn.own.unstopped.take().map_or(Ok(()), Err);
-        // CTRL-2, MAP-7. A flip can precede gather. Resolve each live
-        // member against the current splits, even where it had no entry.
-        // Outside branches only a replacement can invalidate an old slot.
+        // MAP-7, TIME-5. A flip or failure can precede gather. Even an
+        // in-place edit can supply a split that was absent last time.
+        // Skip only a table already gathered at this revision outside
+        // a branch (a flip can change the binding, CTRL-2).
         let in_branch = !self.sources.is_empty();
         for split in 0..self.splits.len() {
             let Some(keys) = turn.from(split) else {
                 continue;
             };
-            if !in_branch && !turn.own.splits[split].replaced(keys) {
+            if !in_branch && turn.own.splits[split] == keys.stamp() {
                 continue;
             }
             for (slot, member) in turn.own.members.iter().enumerate() {
                 let at = &mut turn.own.slots[slot * self.splits.len() + split];
-                if member.live() && (in_branch || is_slot(*at)) {
+                if member.live() {
                     let key = turn.keys.key(slot as u32);
                     let current = slot_at_stop(keys, key, member.current() & 1 << split != 0);
                     // Preserve ABSENT and earlier loss marks if still missing.

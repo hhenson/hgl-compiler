@@ -673,3 +673,36 @@ fn invalidating_the_whole_ends_the_member_and_selection() {
         ["stop 7 after 1 with None", "stop 7 after 1 with Some(42)"]
     );
 }
+
+/// MAP-7, TIME-5. Right supplies a previously absent split in place.
+/// A failure at the host's rank ends the run before the host gathers.
+/// HGraph misses 42 here (#2151, records::engine_order_on_the_sdk).
+#[test]
+fn stop_finds_a_new_split_before_gather() {
+    let mut wiring = Wiring::new();
+    let trigger = value(&mut wiring, vec![(1, 1), (2, 0)]);
+    let broken = wiring.node::<Halves>((), (trigger,));
+    wiring.node::<crate::nodes::Quiet>((), (broken,));
+    let left = dict(&mut wiring, vec![(1, vec![Set(7, 11)])]);
+    let right = dict(
+        &mut wiring,
+        vec![(1, vec![Set(8, 12)]), (2, vec![Set(7, 42)])],
+    );
+    let made = wiring.map(OUTER, Join::Outer, (left, right), |inner, (a, b)| {
+        let key = inner.key();
+        inner.node::<Finds>((), (key, a, b, key))
+    });
+    wiring.result(made);
+    said();
+    let (_, ended) = cells(wiring, Dict::<i64, i64>::change);
+    assert_eq!(ended.unwrap_err().first.code, "test.zero");
+    let mut seven = said();
+    seven.retain(|line| line.contains(" 7:"));
+    assert_eq!(
+        seven,
+        [
+            "run 7: 11 0 ago new, -, 7 0 ago new",
+            "stop 7: 11 1 ago, 42 0 ago new, 7 1 ago"
+        ]
+    );
+}

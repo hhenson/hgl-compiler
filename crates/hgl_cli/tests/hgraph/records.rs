@@ -208,4 +208,16 @@ fn engine_order_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(made.contains("broke order.near\n"), "{made}");
+
+    // MAP-7, TIME-5. Stop observations are outside the result trace.
+    let split = super::formatting::run_test_case(
+        &kept,
+        &root.join("results"),
+        "probe.engine_order",
+        "split_at_stop",
+    );
+    assert!(split.status.success(), "{}", text(&split.stderr));
+    // HGraph #2151 misses the first arrival. The Rust engine checks
+    // MAP-7's 42 in map_ends::stop_finds_a_new_split_before_gather.
+    assert_eq!(text(&split.stdout), "run 7\nstop absent\n");
 }

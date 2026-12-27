@@ -43,3 +43,26 @@ test whole_loss {
         delta<dict<i64, i64>>(updated: {7: 4271}),
     ]
 }
+
+# MAP-7, TIME-5. Make the failure a dependency so the host cannot
+# run first. The right-hand split of 7 arrives before stop.
+fn watch(key: i64, a: i64, b: i64, gate: i64) -> i64 {
+    when valid(key, gate) {
+        if key == 7 { debug_print("run {}", key) }
+        return key
+    }
+    stop {
+        if valid(key) && key == 7 {
+            if valid(b) { debug_print("stop {}", b) }
+            else { debug_print("stop absent") }
+        }
+    }
+}
+fn joined(a: dict<i64, i64>, b: dict<i64, i64>, x: i64) -> dict<i64, i64> =>
+    map{join: .outer}(watch, a, b, near(x))
+
+test split_at_stop {
+    assert raises("order.near") {
+        eval joined([{7: 11}], [{8: 12}, delta<dict<i64, i64>>(updated: {7: 42})], [1, 0])
+    }
+}
