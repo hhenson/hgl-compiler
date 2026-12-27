@@ -89,9 +89,12 @@ hgraph: partial
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Writes `atomic<Shape>` (alone, as `atomic<Shape?>`, in a dictionary or list, and as
-  a field of an atomic struct `atomic<Box>`) by registering the abstract struct class
-  with hgraph as an atomic value and converting `atomic<Child>` connections with
-  `hglrt::atomic_parent` (#2778 part 1).
+  a field of an atomic struct `atomic<Box>`). HGraph's nominal bundles record
+  the nearest parents with schemas. A whole value retains its concrete type and fields
+  through an upcast, even when the concrete type changes on the next tick (#3854).
+  A null field can require a generic leaf before any constructor runs.
+  Registration follows substituted fields. The analyser infers leaf arguments
+  from the parent and checks pack bounds, repeated captures, sizes and requirements.
 - Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
   structs (#2778 part 2), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
@@ -275,6 +278,7 @@ analyser: partial
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
+- A constructor in an eval trace cell takes ordinary values for fields that hold atomics, including literal and bound dictionaries and lists (TST-5, #3838, analyser `evals` tests).
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
 - Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
@@ -363,8 +367,12 @@ hgraph: partial
   element, and takes partial deltas, the nullable field's among them.
 - Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
   a dictionary or list, and as a field of an atomic struct (`atomic<Box>`), converting
-  `atomic<Child>` connections to `atomic<Parent>` with `hglrt::atomic_parent` and
-  projecting fields in a graph with `hglrt::atomic_field` (#2778 part 1).
+  `atomic<Child>` connections to `atomic<Parent>` with HGraph's nominal
+  `copy_value_from` and projecting fields in a graph with `hglrt::atomic_field`
+  (#3854). A whole leaf can carry a recursive nullable or a `Type` field
+  through a supported parent. Nested list and dictionary fields, atomic
+  tuples (including fixed lists) and nullable atomic tuple entries in
+  dictionaries preserve a field's concrete leaf.
 - Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a

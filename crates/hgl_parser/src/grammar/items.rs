@@ -21,6 +21,7 @@ enum Item {
     Module,
     Use,
     Function,
+    Dispatch,
     Struct,
     Enum,
     Operator,
@@ -248,6 +249,8 @@ impl Parser<'_> {
             KwAbstract | KwStruct => Item::Struct,
             KwEnum => Item::Enum,
             KwOperator => Item::Operator,
+            // LEX-10, GEN-39a: only before a declaration's name.
+            Ident if self.nth_word(n, "dispatch") && self.named_at(n + 1) => Item::Dispatch,
             KwInstantiate => Item::Instantiate,
             KwTest if self.nth(n + 1) == LBrace => Item::TestContext,
             KwTest => Item::Test,
@@ -295,6 +298,16 @@ impl Parser<'_> {
             Item::Module => self.module_decl(),
             Item::Use => self.use_decl(),
             Item::Function => self.function_decl(),
+            Item::Dispatch => {
+                // GEN-39 (GEN-39a): a graph signature with an optional default body.
+                self.start(FnDecl);
+                self.eat(KwExport);
+                self.bump();
+                self.expect_name("a dispatch name");
+                self.callable_header();
+                self.function_body(false);
+                self.finish();
+            }
             Item::Struct => self.struct_decl(),
             Item::Enum => self.enum_decl(),
             Item::Operator => self.operator_decl(),
@@ -561,15 +574,19 @@ impl Parser<'_> {
         self.expect_name("a function name");
         self.callable_header();
         self.expect_clauses();
+        self.function_body(true);
+        self.finish();
+    }
+
+    fn function_body(&mut self, required: bool) {
         // LEX-5: `=>` cannot begin a declaration, so it may start a line.
         if self.at(FatArrow) && !self.cut() {
             self.arrow_body();
         } else if self.at(LBrace) {
             self.body_block();
-        } else {
+        } else if required {
             self.expected("`=>` or `{`");
         }
-        self.finish();
     }
 
     /// `{ expect_clause }` after a declaration's signature and its
@@ -1466,6 +1483,7 @@ impl Parser<'_> {
             | Item::Struct
             | Item::Enum
             | Item::Operator
+            | Item::Dispatch
             | Item::Adaptor
             | Item::Use
             | Item::NativeType

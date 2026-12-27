@@ -5,6 +5,9 @@
 use super::*;
 use crate::declared::{names_one_of, result_types_differ, same_type, substitute_with_packs};
 use crate::types::Parameter;
+use crate::values::dependent_packs::{covers_widths, reflected_bounds};
+use crate::values::shared_packs::reflected_widths;
+use crate::values::unification::same_argument;
 
 /// GEN-6 and GEN-17: a reflected result uses the corresponding pack
 /// in the candidate's callback parameter, including a shared option key.
@@ -80,15 +83,18 @@ fn reflected_member(
 }
 
 /// Bind the operator's generics from the corresponding candidate parameters.
-/// Conflicting bindings leave the contract unresolved for this declaration.
+/// For GEN-39b the selector contributes its applied parent. On a conflict
+/// return the location of the input that prevented a consistent binding.
 pub(in crate::values) fn parameter_types<'a>(
     public: &Signature,
     candidate: &'a Signature,
     role: Role,
-) -> Option<ParameterTypes<'a>> {
+    selector_parents: Option<&(Location, Vec<Type>)>,
+) -> Result<ParameterTypes<'a>, Location> {
     let mut arguments = vec![None; public.generics.len()];
     let mut from_parameter = arguments.clone();
     let mut inputs = Vec::new();
+    let mut parents = Vec::new();
     let mut packs = HashMap::new();
     let mut tuple_pack = None;
     for (parameter, slot) in public
@@ -96,9 +102,9 @@ pub(in crate::values) fn parameter_types<'a>(
         .iter()
         .zip(public.candidate_parameters(candidate))
     {
-        let given = &candidate.parameters[slot?];
+        let given = &candidate.parameters[slot.ok_or(parameter.at)?];
         if parameter.pack != given.pack {
-            return None;
+            return Err(given.at);
         }
         if parameter.pack == Some(Pack::Positional) {
             tuple_pack = homogeneous_candidate_pack(public, candidate, parameter, given);
@@ -108,74 +114,80 @@ pub(in crate::values) fn parameter_types<'a>(
             continue;
         }
         // Both templates reflect the same suffix of this callback.
-        if let (Type::Function(parameter), Type::Function(given)) = (&parameter.ty, &given.ty)
-            && parameter.parameters.len() == given.parameters.len()
-            && let (Some(expected), Some(actual)) = (&parameter.named_pack, &given.named_pack)
+        if let (Type::Function(parameter), Type::Function(callback)) = (&parameter.ty, &given.ty)
+            && parameter.parameters.len() == callback.parameters.len()
+            && let (Some(expected), Some(actual)) = (&parameter.named_pack, &callback.named_pack)
             && packs
                 .insert(expected.at, actual)
                 .is_some_and(|previous: &ReflectedPack| previous.at != actual.at)
         {
-            return None;
+            return Err(given.at);
         }
-        infer(
-            &parameter.ty,
-            &given.ty,
-            &public.generics,
-            &mut from_parameter,
-        );
+        let alternatives = selector_parents
+            .filter(|(at, _)| *at == given.at)
+            .map_or_else(
+                || std::slice::from_ref(&given.ty),
+                |(_, parents)| parents.as_slice(),
+            );
+        if let [actual] = alternatives {
+            infer(&parameter.ty, actual, &public.generics, &mut from_parameter);
+            inputs.push((&parameter.ty, actual, given.at));
+        } else {
+            // GEN-39b.2: only common bindings constrain the other inputs.
+            // Keep each parent's own reading for the GEN-6b check below.
+            for (index, actual) in alternatives.iter().enumerate() {
+                let mut reading = vec![None; public.generics.len()];
+                infer(&parameter.ty, actual, &public.generics, &mut reading);
+                if index == 0 {
+                    from_parameter.clone_from(&reading);
+                } else {
+                    for (shared, next) in from_parameter.iter_mut().zip(&reading) {
+                        if !matches!((&*shared, next), (Some(a), Some(b)) if same_argument(a, b) == Some(true))
+                        {
+                            *shared = None;
+                        }
+                    }
+                }
+                parents.push(((&parameter.ty, actual, given.at), reading));
+            }
+        }
         for (known, next) in arguments.iter_mut().zip(&mut from_parameter) {
             if let Some(next) = next.take() {
-                match (&*known, &next) {
-                    (Some(Argument::Type(left)), Argument::Type(right))
-                        if same_type(left, right) == Some(true) => {}
-                    (Some(Argument::Constant(left)), Argument::Constant(right))
-                        if left.value.same(&right.value) == Some(true) => {}
-                    (Some(Argument::NoResult), Argument::NoResult) => {}
-                    (None, _) => *known = Some(next),
-                    _ => return None,
+                match known {
+                    Some(previous) if same_argument(previous, &next) != Some(true) => {
+                        return Err(given.at);
+                    }
+                    Some(_) => {}
+                    None => *known = Some(next),
                 }
             }
         }
-        inputs.push((&parameter.ty, &given.ty));
     }
-    let bindings: Vec<_> = public
-        .generics
-        .iter()
-        .zip(&arguments)
-        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
-        .collect();
-    let values: Vec<_> = bindings
-        .iter()
-        .filter_map(|&(at, argument)| matches!(argument, Argument::Constant(_)).then_some(at))
-        .collect();
-    let member = |at, _: &str, key: &Constant| {
-        packs
-            .get(&at)
-            .and_then(|pack| reflected_member(public, candidate, pack, key))
-    };
-    // Inference retains the first binding within an input and does not
-    // solve equations. Once all inputs have contributed, check repeats
-    // and expressions before trusting the bindings for diagnostics.
-    for (pattern, given) in inputs {
-        if !needs_binding_check(pattern, &bindings, &values) {
-            continue;
-        }
-        let mut bound = substitute_with_members(pattern, &bindings, &member, 1);
-        // GEN-17: the corresponding callback packs have different source
-        // locations but come from the same reflected suffix. Keep the
-        // template's own shape and bounds when checking repeated bindings.
-        if let Type::Function(callback) = &mut bound
-            && let Some(pack) = &mut callback.named_pack
-            && let Some(actual) = packs.get(&pack.at)
-        {
-            pack.at = actual.at;
-            pack.name.clone_from(&actual.name);
-        }
-        if same_type(&bound, given) != Some(true) {
-            return None;
-        }
+    // GEN-6b: a sibling can supply N in a parent's N + 1. Fill only
+    // missing slots so repeats still use this particular parent's types.
+    for (input, reading) in &parents {
+        let complete = reading
+            .iter()
+            .zip(&arguments)
+            .map(|(local, shared)| local.as_ref().or(shared.as_ref()));
+        check_bindings(
+            public,
+            candidate,
+            &packs,
+            complete,
+            true,
+            std::slice::from_ref(input),
+        )?;
     }
-    Some(ParameterTypes {
+    check_bindings(
+        public,
+        candidate,
+        &packs,
+        arguments.iter().map(Option::as_ref),
+        selector_parents.is_some(),
+        &inputs,
+    )?;
+    Ok(ParameterTypes {
         arguments: arguments
             .into_iter()
             .map(|argument| argument.unwrap_or(Argument::Type(Type::Unknown)))
@@ -185,11 +197,120 @@ pub(in crate::values) fn parameter_types<'a>(
     })
 }
 
+/// GEN-6b: use the bindings of this reading for both repeated parameters
+/// and expressions that depend on another argument.
+fn check_bindings<'a>(
+    public: &Signature,
+    candidate: &Signature,
+    packs: &HashMap<Location, &ReflectedPack>,
+    arguments: impl Iterator<Item = Option<&'a Argument>>,
+    dispatch: bool,
+    inputs: &[(&Type, &Type, Location)],
+) -> Result<(), Location> {
+    let bindings: Vec<_> = public
+        .generics
+        .iter()
+        .zip(arguments)
+        .filter_map(|(generic, argument)| Some((generic.at, argument?)))
+        .collect();
+    let values: Vec<_> = bindings
+        .iter()
+        .filter_map(|&(at, argument)| matches!(argument, Argument::Constant(_)).then_some(at))
+        .collect();
+    // Inference retains the first binding within an input and does not
+    // solve equations. Once all inputs have contributed, check repeats
+    // and expressions before trusting the bindings for diagnostics.
+    for &(pattern, given, at) in inputs {
+        if !needs_binding_check(pattern, &bindings, &values) {
+            continue;
+        }
+        let bound = bound_input(
+            public,
+            candidate,
+            &bindings,
+            packs,
+            pattern,
+            dispatch.then_some(given),
+        )
+        .ok_or(at)?;
+        if same_type(&bound, given) != Some(true) {
+            return Err(at);
+        }
+    }
+    Ok(())
+}
+
+/// GEN-17: express the callback and references to its members in the
+/// candidate's scope. Operator trials retain their own pack bounds.
+fn bound_input(
+    public: &Signature,
+    candidate: &Signature,
+    bindings: &[(Location, &Argument)],
+    packs: &HashMap<Location, &ReflectedPack>,
+    pattern: &Type,
+    dispatch_input: Option<&Type>,
+) -> Option<Type> {
+    let member = |at, _: &str, key: &Constant| {
+        packs
+            .get(&at)
+            .and_then(|pack| reflected_member(public, candidate, pack, key))
+    };
+    let mut bound = substitute_with_members(pattern, bindings, &member, 1);
+    if let Type::Function(callback) = &mut bound
+        && let Some(pack) = &mut callback.named_pack
+        && let Some(actual) = packs.get(&pack.at)
+    {
+        // GEN-10c, GEN-39b.7: bounds may be on the generic, the
+        // reflection or both. Compare them before changing pack scope.
+        if let Some(Type::Function(given)) = dispatch_input
+            && let Some(reflected) = &given.named_pack
+        {
+            let effective = |pack: &ReflectedPack, signature: &Signature| {
+                let bounds = signature
+                    .generics
+                    .iter()
+                    .find(|g| g.at == pack.at)
+                    .map_or(pack.bounds, |g| reflected_bounds(pack, g));
+                reflected_widths(signature, pack.at, bounds)
+            };
+            if !covers_widths(effective(reflected, candidate), effective(pack, public)) {
+                return None;
+            }
+            pack.bounds = reflected.bounds;
+        }
+        pack.at = actual.at;
+        pack.name.clone_from(&actual.name);
+    }
+    Some(bound)
+}
+
 /// What a candidate's parameters bind of the operator's generic parameters.
 pub(in crate::values) struct ParameterTypes<'a> {
     pub(in crate::values) arguments: Vec<Argument>,
     packs: HashMap<Location, &'a ReflectedPack>,
     tuple_pack: Option<HomogeneousPack<'a>>,
+}
+
+impl ParameterTypes<'_> {
+    /// GEN-39b: compare dispatch inputs with the same GEN-17 pack
+    /// correspondence used to infer the result.
+    pub(in crate::values) fn dispatch_input(
+        &self,
+        public: &Signature,
+        candidate: &Signature,
+        bindings: &[(Location, &Argument)],
+        pattern: &Type,
+        given: &Type,
+    ) -> Option<Type> {
+        bound_input(
+            public,
+            candidate,
+            bindings,
+            &self.packs,
+            pattern,
+            Some(given),
+        )
+    }
 }
 
 /// A candidate's positional pack of one element type, given to a type pack of
@@ -266,7 +387,7 @@ pub(in crate::values) fn guarantees_success(
     let Some(implementation) = &candidate.result else {
         return false;
     };
-    let Some(parameters) = parameter_types(public, candidate, role) else {
+    let Ok(parameters) = parameter_types(public, candidate, role, None) else {
         return false;
     };
     let bindings: Vec<_> = public

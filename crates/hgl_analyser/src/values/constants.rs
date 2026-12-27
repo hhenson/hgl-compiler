@@ -936,19 +936,25 @@ impl<'a> Typer<'a> {
     /// GEN-3 and GEN-7: the one concrete type a positive requirement allows
     /// for a generic parameter of this declaration.
     pub(super) fn singleton_type_bound(&self, ty: &Type) -> Option<Type> {
-        let Type::Parameter { at, .. } = ty else {
-            return None;
-        };
-        let own: Vec<Location> = self.env.generic_locations();
-        if !own.contains(at) {
-            return None;
-        }
-        let condition = self.env.declaration.written_condition(self.env.program)?;
-        let bound = self.type_bound(&condition, *at, &own)?;
+        let bound = self.declared_type_bound(ty)?;
         let [only] = bound.as_slice() else {
             return None;
         };
         Some(only.clone())
+    }
+
+    /// GEN-7 D1: the finite set of types a positive requirement allows
+    /// for a generic parameter of this declaration.
+    pub(super) fn declared_type_bound(&self, ty: &Type) -> Option<Vec<Type>> {
+        let Type::Parameter { at, .. } = ty else {
+            return None;
+        };
+        let own = self.env.generic_locations();
+        if !own.contains(at) {
+            return None;
+        }
+        let condition = self.env.declaration.written_condition(self.env.program)?;
+        self.type_bound(&condition, *at, &own)
     }
 
     /// A positive bound on `parameter` in `condition`. A conjunction

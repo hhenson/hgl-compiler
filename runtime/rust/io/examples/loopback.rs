@@ -3,54 +3,19 @@
 
 use std::io;
 use std::net::{Shutdown, TcpListener};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use hgl_engine::{
-    Cx, Fault, Given, Next, NodeDesc, Out, Piece, Place, Run, RunConfig, Wiring, stored,
-};
-use hgl_io::{Completion, Done, Inbox, Kind, Loop, Op, Settings};
-
-type Seen = Arc<Mutex<Vec<Completion>>>;
-
-stored! { struct Source {} }
-
-impl Piece for Source {
-    const DESC: &'static NodeDesc = &NodeDesc {
-        name: "tcp",
-        at: Place {
-            file: "loopback",
-            line: 1,
-        },
-    };
-    const SINK: bool = true;
-    type Consts = Box<(Inbox, Seen)>;
-    type In = ();
-    type Out = ();
-
-    fn init(_: &Self::Consts) -> Result<Self, Fault> {
-        Ok(Self {})
-    }
-
-    fn run(
-        &mut self,
-        c: &Self::Consts,
-        (): (),
-        _: &mut Out<'_, ()>,
-        _: &mut Cx<'_>,
-    ) -> Result<(), Fault> {
-        let batch = c.0.take();
-        assert_eq!(batch.len(), 1);
-        c.1.lock().unwrap().extend(batch);
-        Ok(())
-    }
-}
+use hgl_engine::{Given, Next, Run, RunConfig, Wiring};
+use hgl_io::{Admitted, Completion, Done, Kind, Loop, Op, Settings};
 
 /// CRUN-5, CSVC-1: only the graph's walk can put a result in `seen`.
-fn next(turns: &mut Loop<'_>, seen: &Seen) -> io::Result<Completion> {
+fn next(turns: &mut Loop<'_>, seen: &Admitted) -> io::Result<Completion> {
     loop {
         match turns.turn()? {
             Next::Cycle(_) => {
-                let c = seen.lock().unwrap().pop().unwrap();
+                let mut batch = seen.take();
+                assert_eq!(batch.len(), 1);
+                let c = batch.pop().unwrap();
                 assert!(c.cleanup_error.is_none());
                 return Ok(c);
             }
@@ -62,9 +27,7 @@ fn next(turns: &mut Loop<'_>, seen: &Seen) -> io::Result<Completion> {
 
 fn trial(kind: Kind) -> Result<(), Box<dyn std::error::Error>> {
     let mut wiring = Wiring::new();
-    let seen = Seen::default();
-    let inbox = Inbox::default();
-    let source = wiring.node::<Source>(Box::new((inbox.clone(), seen.clone())), ());
+    let (source, inbox, seen) = Admitted::wire(&mut wiring);
     // CRUN-5: exercise the backend's wall timer with no socket traffic.
     // Check the evaluation timestamp, never how long the host took.
     let timer = wiring.replay(vec![(10_000, 1_i64)]);
@@ -78,7 +41,7 @@ fn trial(kind: Kind) -> Result<(), Box<dyn std::error::Error>> {
         batch: 1.try_into()?,
         ..Settings::default()
     };
-    let mut turns = Loop::new(&mut run, source.node(), inbox, settings)?;
+    let mut turns = Loop::new(&mut run, source, inbox, settings)?;
     if let Some(reason) = turns.fallback() {
         println!("fallback from {kind:?} to {:?} ({reason})", turns.kind());
     }
