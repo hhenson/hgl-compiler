@@ -368,6 +368,33 @@ const fn use_it() -> i64 => apply(id, x: 1)
     assert!(calls[1].requested.is_none());
 }
 
+/// FN-17: the template says the phase its function is selected in, not the
+/// body that gives it.
+#[test]
+fn a_bare_operator_has_the_phase_of_its_template() {
+    let calls = check(
+        "module m
+operator id<T>(x: T) -> T
+impl const fn id(x: i64) -> i64 => x
+const fn applied(f: const fn(i64) -> i64, const x: i64) -> i64 => f(x)
+fn wired(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn use_it(x: i64) -> i64 {
+    let y = applied(id, 1)
+    return wired(id, x)
+}
+",
+        &[],
+    );
+    let bare: Vec<_> = calls.iter().map(|call| (call.form, call.setting)).collect();
+    assert_eq!(
+        bare,
+        [
+            (Form::Bare, Setting::ValueBody),
+            (Form::Bare, Setting::Composition)
+        ]
+    );
+}
+
 /// GEN-5, GEN-19 to GEN-21 and EXPR-18. Compound updates select no
 /// reportable identity yet. The operator in the subscript is still a call.
 #[test]

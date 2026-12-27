@@ -277,17 +277,16 @@ impl Typer<'_> {
                 .parent()
                 .and_then(|parent| parent.guard())
                 .is_some_and(|guard| guard.ungrouped().predicate() == Some(Predicate::Membership));
-            // CORE-11: the calls of a part no instance has read yet are asked for.
-            let observing = self.observes_every_call();
-            if !admit
-                && !observing
-                && !part
-                    .operations()
-                    .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner))
-            {
+            let asked = admit
+                || (part.operations())
+                    .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner));
+            // CORE-11: the calls of a part no instance has read yet are asked
+            // for. Read for them alone, it says nothing else.
+            if !asked && !self.observes_every_call() {
                 continue;
             }
             let program = self.env.program;
+            let _apart = (!asked).then(|| program.read_apart());
             let mark = self.mark();
             let reports = self.results.diagnostics.len();
             let rejected = program.rejected_instances.borrow().len();
@@ -326,7 +325,7 @@ impl Typer<'_> {
                 self.results.drop_diagnostics(reports);
             }
             program.keep_rejected(rejected);
-            for report in kept {
+            for report in kept.into_iter().filter(|_| asked) {
                 if !self.results.diagnostics.as_slice().contains(&report) {
                     self.report_branch_admission(report);
                 }

@@ -1089,7 +1089,10 @@ pass (CTRL-16), or its cases, each with its request and decision in
 `Call::members`: the passes over a struct's fields, the domains of a law, the
 types of a membership, and the pack keys and spread lengths that
 `values/open_cases.rs` tries. A trial has a reader of its own
-(`Typer::observed_apart`) and spends nothing of the body's allowances.
+(`Typer::observed_apart`): it spends nothing of the body's allowances, and
+`Program::read_apart` puts back the tables it writes in the program. A case
+that no instance is shown to have, `Basis::Supposed`, can show a call closed
+and not open.
 `open_calls.rs` then asks of each decision which step of GEN-5 could prefer
 another candidate. A candidate's parameter may have any
 type (GEN-6b is not enforced), so an operator's own concrete type closes no

@@ -59,6 +59,9 @@ pub enum Basis {
     /// domains of a law (GEN-9), or the passes over a struct's fields
     /// (CTRL-12).
     Listed,
+    /// A case that no instance is shown to have, as one of a spread's lengths
+    /// that a `requires` may exclude. Closed it needs no other proof.
+    Supposed,
 }
 
 /// A declaration's source identity, including its named test scope (TST-1).

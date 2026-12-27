@@ -60,16 +60,22 @@ fn every_call(files: &[(&str, &str)]) -> (Vec<Call>, Vec<String>) {
     (calls, errors)
 }
 
-/// The open and undecided calls of the library `text`, which has no error.
-fn open_calls(text: &str) -> Vec<OpenCall> {
+/// The open and undecided calls of `files`, and their diagnostics, which are
+/// those of the ordinary analysis, as the typed bodies are.
+fn listed(files: &[(&str, &str)]) -> (Vec<OpenCall>, Diagnostics) {
     let mut diagnostics = Diagnostics::new();
-    let library = [("lib.hgl", text)];
-    let files = files_with_core(&mut SourceMap::new(), &library, &mut diagnostics);
+    let files = files_with_core(&mut SourceMap::new(), files, &mut diagnostics);
     let (_, calls) = beside_ordinary(
         &mut diagnostics,
         |diagnostics| analyse(&files, diagnostics),
         |diagnostics| analyse_open_calls(&files, diagnostics),
     );
+    (calls, diagnostics)
+}
+
+/// The open and undecided calls of the library `text`, which has no error.
+fn open_calls(text: &str) -> Vec<OpenCall> {
+    let (calls, diagnostics) = listed(&[("lib.hgl", text)]);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     calls
 }
@@ -188,15 +194,30 @@ export fn grow(x: i64) -> i64 {
     return x + total
 }
 ";
-    let library = [("lib.hgl", text)];
-    let files = files_with_core(&mut SourceMap::new(), &library, &mut Diagnostics::new());
-    let mut diagnostics = Diagnostics::new();
-    beside_ordinary(
-        &mut diagnostics,
-        |diagnostics| analyse(&files, diagnostics),
-        |diagnostics| analyse_open_calls(&files, diagnostics),
-    );
+    let (_, diagnostics) = listed(&[("lib.hgl", text)]);
     assert!(diagnostics.has_errors(), "`wrong` is rejected");
+}
+
+/// EXPR-34, GEN-7: the test `x is Square` waits for the spread's instance,
+/// which rejects it. A case tried for the list reads the test too, and
+/// leaves the declaration's judgement of it as it was.
+#[test]
+fn a_case_leaves_the_program_as_it_was() {
+    let text = "module lib
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+export operator place<...As>(held: bool, parts: ...As) -> i64
+impl const fn place(held: bool, parts: ...i64) -> i64 => 1
+const fn wrapped<T>(value: T, x: Round, rest: ...i64{1}) -> i64 =>
+    place(x is Square, ...rest)
+export const fn use_it(x: Round) -> i64 => wrapped(true, x, 1)
+";
+    let (_, diagnostics) = listed(&[("lib.hgl", text)]);
+    let errors: Vec<_> = (diagnostics.as_slice().iter())
+        .map(|found| (found.code.as_str(), found.rule))
+        .collect();
+    assert_eq!(errors, [("type.mismatch", Some("EXPR-34"))]);
 }
 
 /// GEN-5, FN-6: an operand that is an ordinary value in every selection
@@ -444,6 +465,44 @@ test not_asked { assert any_of(\"a\") == 1 }
     assert!(phase.contains("GEN-5o"), "{phase}");
 }
 
+/// FN-6, FN-19: an entry of a graph's pack is a connection, as one a pass
+/// reads from it is. One whose category only an instance settles is not
+/// taken for a value.
+#[test]
+fn a_spread_entry_keeps_its_category() {
+    let library = |body: &str| {
+        format!(
+            "module lib
+export operator lifted<T>(value: T) -> i64
+impl const fn lifted(value: i64) -> i64 => 1
+operator either<T>(const x: T) -> i64
+impl const fn either<T>(const x: T) -> i64 requires T != i64 => 5
+impl fn either<T>(const x: T) -> i64 requires T == i64 {{ yield 0us: 10 }}
+export {body}
+"
+        )
+    };
+    let two = library("fn two(xs: ...i64{1}) -> i64 => lifted(...xs)");
+    let open = open_calls(&two);
+    assert_eq!(rows(&two), [is_open("lifted(...xs)")]);
+    assert!(
+        matches!(open[0].finding, Finding::Open(reason) if reason.contains("GEN-5o")),
+        "{open:?}"
+    );
+    let value = library("const fn two(xs: ...i64{1}) -> i64 => lifted(...xs)");
+    assert_eq!(rows(&value), []);
+    let computed = library(
+        "fn two<...Ts>(const y: tuple<...Ts>) -> i64 =>
+    lifted(...{for i in arg_keys(Ts): either(y[i])})",
+    );
+    assert_eq!(
+        rows(&computed),
+        [is_undecided(
+            "lifted(...{for i in arg_keys(Ts): either(y[i])})"
+        )]
+    );
+}
+
 /// GEN-7, GEN-16, GEN-7b: a generic body. A call its `requires` states is
 /// closed (way 4), one a membership admits is judged for each type, and one
 /// that leans on neither as in any other body.
@@ -524,6 +583,93 @@ export const fn on(rest: ...{parameter}) -> i64 => place(...rest)
     assert_eq!(rows(&unbounded), [is_open("place(...rest)")]);
 }
 
+/// A library whose `place` takes numbers as they are in packs of `exact`
+/// bounds, and widened in others, with the function `body`.
+fn placing(configuration: [&str; 2], exact: &[&str], widened: &str, body: &str) -> String {
+    let [public, own] = configuration;
+    let pack = |ty: &str, bounds: &str| {
+        format!("impl const fn place{own}(parts: ...{ty}{{{bounds}}}) -> i64 => 1\n")
+    };
+    let exact: String = exact.iter().map(|bounds| pack("i64", bounds)).collect();
+    let widened = pack("any", widened);
+    format!(
+        "module lib
+export operator place{public}<...As>(parts: ...As) -> i64
+{exact}{widened}export const fn on{body}
+"
+    )
+}
+
+/// FN-18, EXPR-10: configuration takes no position, so three entries reach
+/// the pack of three.
+#[test]
+fn a_spread_fills_no_configuration() {
+    let text = "module lib
+export operator place<...As>{tag: i64 = 0}(parts: ...As) -> i64
+impl const fn place{tag: i64}(parts: ...i64{1:2}) -> i64 => 1
+impl const fn place{tag: i64}(parts: ...any{3}) -> i64 => 1
+export const fn on(rest: ...i64{2:3}) -> i64 => place(...rest)
+";
+    assert_eq!(rows(text), [is_open("place(...rest)")]);
+    // Two entries at most: no instance has the third.
+    let two = text.replace("i64{2:3}", "i64{1:2}");
+    assert_eq!(rows(&two), []);
+}
+
+/// FN-19: a pack spread twice has one length, so its entries are an even
+/// number; two packs have each their own.
+#[test]
+fn a_pack_spread_twice_has_one_length() {
+    let library = |body: &str| placing(["", ""], &["2", "4"], "3", body);
+    let twice = "(rest: ...i64{1:2}) -> i64 => place(...rest, ...rest)";
+    assert_eq!(rows(&library(twice)), []);
+    let after = "(rest: ...i64{1:2}) -> i64 => place(1, ...rest, ...rest)";
+    assert_eq!(
+        rows(&library(&after.replace("1:2", "1"))),
+        [is_open("place(1, ...rest, ...rest)")]
+    );
+}
+
+/// GEN-10: a candidate's bound near the largest number is past every length
+/// of a short pack. An unbounded one may reach it, which is left undecided.
+#[test]
+fn a_bound_past_every_length_is_no_case() {
+    let library = |bounds: &str| {
+        format!(
+            "module lib
+export operator place<...As>(first: i64, parts: ...As) -> i64
+impl const fn place(first: i64, parts: ...i64{{0:9223372036854775806}}) -> i64 => 1
+export const fn on(rest: ...i64{{{bounds}}}) -> i64 => place(...rest)
+"
+        )
+    };
+    assert_eq!(rows(&library("1:3")), []);
+    assert_eq!(rows(&library("1:*")), [is_undecided("place(...rest)")]);
+}
+
+/// GEN-6, GEN-10a: a candidate's pack can be bounded by its operator, and a
+/// type pack by a `requires`. A length that these may exclude shows no open
+/// call, but a closed one where every length is closed.
+#[test]
+fn a_length_that_may_not_occur_is_undecided() {
+    let library = |requires: &str| {
+        format!(
+            "module lib
+export operator place<...As>(parts: ...As) -> i64
+impl const fn place(parts: ...i64{{1}}) -> i64 => 1
+impl const fn place(parts: ...any{{2}}) -> i64 => 1
+export const fn on<...Ts>(values: tuple<...Ts>) -> i64
+    requires {requires} => place(...{{for i in arg_keys(Ts): 1}})
+"
+        )
+    };
+    let call = "place(...{for i in arg_keys(Ts): 1})";
+    assert_eq!(
+        rows(&library("any k in arg_keys(Ts) { Ts[k] == i64 }")),
+        [is_undecided(call)]
+    );
+}
+
 /// CTRL-16, GEN-17: `arg == key` that selects the branch of a pass is a
 /// constant expression, and no candidate. As a value it is a call, whose key
 /// is an `i64` or a `str`.
@@ -553,6 +699,51 @@ export const fn use_it<...Ps, const key: str = \"key\">(args: ...{{Ps}}) -> i64 
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(written(&value, &open[0].call), "arg == key");
     assert!(matches!(open[0].finding, Finding::Open(_)), "{open:?}");
+}
+
+/// CTRL-16, GEN-17: each pass has the kinds of key of its own pack. A number
+/// and a name are never equal, so two numbers alone are compared here.
+#[test]
+fn keys_of_two_passes_are_compared() {
+    let library = |second: &str| {
+        format!(
+            "module lib
+const fn each_of<...Ps>(rest: ...Ps) -> i64 => 1
+const fn told<T>(value: T) -> i64 => 1
+export const fn use_it<...Ts, ...Ps>(values: tuple<...Ts>, args: ...{second}) -> i64 {{
+    var out = 0
+    for i in arg_keys(Ts) {{ for j in arg_keys(Ps) {{ out = told(i == j) }} }}
+    return out
+}}
+"
+        )
+    };
+    assert_eq!(rows(&library("{Ps}")), []);
+    assert_eq!(rows(&library("Ps")), []);
+    let names = library("{Ps}").replace("i in arg_keys(Ts)", "i in arg_keys(Ps)");
+    assert_eq!(rows(&names), [is_open("i == j")]);
+}
+
+/// GEN-7b, GEN-17: a case asks for the member's type that it is tried with.
+#[test]
+fn a_reflected_member_is_named_in_the_request() {
+    let text = "module lib
+const KEY: str = \"item\"
+export operator wide<T>(value: T) -> T
+impl const fn wide(value: i64) -> i64 => value
+impl const fn wide(value: f64?) -> f64 => 1.0
+export const fn use_it<...Ps>(f: const fn(...{Ps}) -> i64, a: Ps[KEY]) -> Ps[KEY]
+    requires Ps[KEY] in {i64, f64} => wide(a)
+";
+    let open = open_calls(text);
+    assert_eq!(rows(text), [is_open("wide(a)")]);
+    let requested = open[0].case.requested.as_ref();
+    assert_eq!(
+        requested.map(|asked| asked.ty.to_string()),
+        Some("f64".to_string())
+    );
+    let selected = open[0].selected().unwrap();
+    assert_eq!(selected.parameters[0].arguments[0].ty.to_string(), "f64");
 }
 
 /// GEN-9: an identity is read for each domain of its clause, so its call is
@@ -842,11 +1033,10 @@ impl const fn take<T>(value: T) -> i64 => 1
     let application = "application app
 use lib::{take}
 const fn inner(x: i64) -> i64 => take(x)
-fn main() { let y = inner(1) }
+fn main() { debug_print(format(\"{}\", inner(1))) }
+run main()
 ";
-    let files = [("app.hgl", application), ("lib.hgl", library)];
-    let mut diagnostics = Diagnostics::new();
-    let files = files_with_core(&mut SourceMap::new(), &files, &mut diagnostics);
-    let (_, open) = analyse_open_calls(&files, &mut diagnostics);
+    let (open, diagnostics) = listed(&[("app.hgl", application), ("lib.hgl", library)]);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     assert_eq!(open, []);
 }

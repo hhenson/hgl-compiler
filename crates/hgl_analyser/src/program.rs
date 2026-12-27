@@ -132,7 +132,59 @@ impl Drop for WitnessAllowance<'_> {
     }
 }
 
+/// A table of the program as it stood, put back where this is dropped.
+struct Saved<'a, T> {
+    table: &'a std::cell::RefCell<T>,
+    /// `Option`: `drop` moves the value out of a borrowed `self`.
+    value: Option<T>,
+}
+
+impl<'a, T: Clone> Saved<'a, T> {
+    fn of(table: &'a std::cell::RefCell<T>) -> Self {
+        let value = Some(table.borrow().clone());
+        Self { table, value }
+    }
+}
+
+impl<T> Drop for Saved<'_, T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            self.table.replace(value);
+        }
+    }
+}
+
 impl Program {
+    /// Keeps what is read while the result lives apart from the program: a
+    /// reading writes these tables through a shared reference, and a reading
+    /// made only to be observed (CORE-11) leaves nothing in them that a
+    /// later one could answer to. It has its own witness allowance too.
+    /// `body::boundary` checks that no such table is missing here, but for
+    /// those that a reading or a scope puts back itself.
+    #[must_use]
+    pub(crate) fn read_apart(&self) -> impl Sized + use<'_> {
+        (
+            WitnessAllowance::enter(self),
+            (
+                Saved::of(&self.instance_set),
+                Saved::of(&self.instance_call_fits),
+                Saved::of(&self.rejected_instances),
+                Saved::of(&self.deferred_uses),
+                Saved::of(&self.requirement_uses),
+                Saved::of(&self.query_sources),
+                Saved::of(&self.cold_pool_reads),
+            ),
+            (
+                Saved::of(&self.equalities),
+                Saved::of(&self.private_operator_uses),
+                Saved::of(&self.reported_parts),
+                Saved::of(&self.declared_tests),
+                Saved::of(&self.judged_branches),
+                Saved::of(&self.skipped_branches),
+            ),
+        )
+    }
+
     /// Reserve one GEN-10b path before constructing its trial.
     pub(crate) fn start_witness_path(&self) -> bool {
         let left = self.witness_paths.get().expect("a scoped witness search");

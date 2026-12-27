@@ -146,7 +146,7 @@ pub(crate) fn select_in_instance(
         let selected =
             typer.select_at_instance(call, selection_env.instance(), packs, Some(values));
         let (chosen, given) = match selected {
-            AtInstance::Selected(chosen, given) => (chosen, given),
+            AtInstance::Selected(chosen, given, _) => (chosen, given),
             AtInstance::Rejected(report) => {
                 typer.results.diagnostics.emit(report);
                 return;
@@ -1008,31 +1008,20 @@ impl<'a> Typer<'a> {
         )
     }
 
-    /// GEN-7b: the request and the decision of `record` for one
-    /// `combination` of the types its body admits, where
-    /// [`crate::open_calls`] asks.
-    fn listed_decision(
-        &self,
-        record: &Selecting,
-        combination: &[(Location, Argument)],
-        selected: &AtInstance<'_>,
-    ) -> Option<Decision> {
-        let AtInstance::Selected(chosen, given) = selected else {
+    /// GEN-7b, GEN-17: the request and the decision of `record` for one
+    /// combination of the types its body admits, with the reflected members
+    /// it was `selected` with, where [`crate::open_calls`] asks.
+    fn listed_decision(&self, record: &Selecting, selected: &AtInstance<'_>) -> Option<Decision> {
+        let AtInstance::Selected(chosen, given, place) = selected else {
             return None;
         };
         if !self.observes_every_call() {
             return None;
         }
-        let bindings: Vec<_> = combination.iter().map(|(at, arg)| (*at, arg)).collect();
-        let requested = record
-            .place
-            .as_ref()
-            .map(|ty| substitute_within(ty, &bindings))
-            .filter(whole)
-            .map(|ty| Requested {
-                ty,
-                written: record.explicit_result,
-            });
+        let requested = place.clone().filter(whole).map(|ty| Requested {
+            ty,
+            written: record.explicit_result,
+        });
         let chosen = std::slice::from_ref(&**chosen);
         let outcome = self.report_outcome(record.operator, given, chosen, 0, None);
         Some((requested, outcome))
@@ -1263,11 +1252,11 @@ impl<'a> Typer<'a> {
                                 )
                             })
                         };
-                        let member = typer.listed_decision(&record, combination, &selected);
+                        let member = typer.listed_decision(&record, &selected);
                         let outcome = match selected {
                             // What a call is held to once its candidate is selected
                             // (`Typer::called`): a `var` parameter's place among them.
-                            AtInstance::Selected(chosen, given) => {
+                            AtInstance::Selected(chosen, given, _) => {
                                 let start = typer.results.diagnostics.len();
                                 let (_, ty) = typer.called(
                                     operator,
@@ -1286,7 +1275,7 @@ impl<'a> Typer<'a> {
                         };
                         typer.take_back(mark, false);
                         if let Some(member) = member {
-                            typer.report_member(name, member);
+                            typer.report_member(name, None, member);
                         }
                         outcome.map(|report| (combination.clone(), members, report))
                     })

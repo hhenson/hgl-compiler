@@ -114,10 +114,15 @@ fn decision(case: &Case) -> Option<Finding> {
                 "each instance selects its own candidate",
             ));
         }
-        None => {}
+        Some(Basis::Supposed) | None => {}
     }
     match &case.outcome {
-        Outcome::Selected(selected) => outranked(selected),
+        Outcome::Selected(selected) => match outranked(selected)? {
+            Finding::Open(_) if case.basis == Some(Basis::Supposed) => Some(Finding::Undecided(
+                "it is open in a case that no instance is shown to have",
+            )),
+            finding => Some(finding),
+        },
         Outcome::Rejected { .. } => Some(Finding::Undecided("no one candidate takes this call")),
         Outcome::NotJudged { reason } => Some(Finding::Undecided(reason)),
     }

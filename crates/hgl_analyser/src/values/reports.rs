@@ -430,10 +430,15 @@ impl<'a> Typer<'a> {
     }
 
     /// One of the cases of a [`Basis::Listed`] call, and its decision.
-    pub(super) fn report_member(&self, at: Location, (requested, outcome): Decision) {
+    pub(super) fn report_member(
+        &self,
+        at: Location,
+        basis: Option<Basis>,
+        (requested, outcome): Decision,
+    ) {
         if let Some(reports) = self.results.reports() {
             let case = Case {
-                basis: None,
+                basis,
                 requested,
                 outcome,
             };
@@ -442,16 +447,15 @@ impl<'a> Typer<'a> {
     }
 
     /// What `read` observes in a private reader with the locals in scope
-    /// here. Nothing else of it stays: no diagnostic, and none of the
-    /// rereads and witness paths the body's own readings are allowed
-    /// (EXPR-5, GEN-10b).
+    /// here. Nothing else of it stays: no diagnostic, nothing it wrote in
+    /// the program ([`crate::Program::read_apart`]), and none of the rereads
+    /// and witness paths the body's own readings are allowed (EXPR-5,
+    /// GEN-10b).
     pub(super) fn observed_apart(&self, read: impl FnOnce(&mut Typer<'_>)) -> Box<[Event]> {
         let Some(reports) = self.results.reports() else {
             return Box::default();
         };
-        let program = self.env.program;
-        let _apart = crate::program::WitnessAllowance::enter(program);
-        let rejected = program.rejected_instances.borrow().len();
+        let _apart = self.env.program.read_apart();
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics)
@@ -463,13 +467,17 @@ impl<'a> Typer<'a> {
         read(&mut reader);
         let seen = reports.since(start);
         reader.take_back(mark, false);
-        program.keep_rejected(rejected);
         seen
     }
 
     /// Reads one case of the call at `at` apart, and keeps what is decided
-    /// for it.
-    pub(super) fn report_case(&self, at: Location, read: impl FnOnce(&mut Typer<'_>)) {
+    /// for it. `occurs` is whether an instance is known to have the case.
+    pub(super) fn report_case(
+        &self,
+        at: Location,
+        occurs: bool,
+        read: impl FnOnce(&mut Typer<'_>),
+    ) {
         let seen = self.observed_apart(read);
         let decided = seen.iter().rev().find_map(|event| match event {
             Event::Decision(site, _, decision) if *site == at => Some((**decision).clone()),
@@ -478,7 +486,8 @@ impl<'a> Typer<'a> {
         let unjudged = Outcome::NotJudged {
             reason: "The inputs or output did not settle candidate selection.",
         };
-        self.report_member(at, decided.unwrap_or((None, unjudged)));
+        let basis = (!occurs).then_some(Basis::Supposed);
+        self.report_member(at, basis, decided.unwrap_or((None, unjudged)));
     }
 
     /// [`Typer::take_back`], but the calls observed since `mark` stay where
@@ -541,6 +550,7 @@ impl<'a> Typer<'a> {
 
     // Keep the private reader off the stack of an ordinary default.
     fn report_default_slots(&self, reports: &Reports, written: Written<'_>, declared: &Type) {
+        let _apart = self.env.program.read_apart();
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics)
