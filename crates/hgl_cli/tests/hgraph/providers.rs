@@ -711,18 +711,14 @@ fn selected_launches_check_providers() {
     let spare = "native/hgraph/demo/spare.cpp";
     let stub = fs::read_to_string(root.join(spare)).unwrap();
     let source = "native/hgraph/demo/twice.cpp";
+    // #3789: run first so production owns build and tests use its child.
     for (arguments, target) in [
+        (&["run", "--keep", "build"][..], "run/app-demo-app"),
         (
             &[
                 "test", "--target", "hgraph", "--test", "probe", "--keep", "build",
             ][..],
-            "bin/test-demo-twice",
-        ),
-        // #3789: tests took the outer workspace, so the application
-        // is built in its production inventory.
-        (
-            &["run", "--keep", "build"],
-            ".hgl-production/run/app-demo-app",
+            ".hgl-tests/bin/test-demo-twice",
         ),
     ] {
         let executable = root
