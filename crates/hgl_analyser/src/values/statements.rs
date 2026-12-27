@@ -674,7 +674,8 @@ impl<'a> Typer<'a> {
     /// outside the hooks, and hold values too (TIME-5, TIME-6).
     fn ordinary_local(&mut self, ty: Type, kind: LocalKind, at: Location) -> Type {
         let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
-        if !kept && self.modes.hook().is_none() {
+        // SOURCE-1: ordinary locals in a source hold values too.
+        if !kept && self.modes.hook().is_none() && !self.modes.generating() {
             return ty;
         }
         let Some(structure) = struct_with_a_window(self.env.program, &ty) else {
@@ -731,7 +732,8 @@ impl<'a> Typer<'a> {
         // ERR-7: "What it gives is bound with `let`".
         let binds_capture = annotation.is_none() && kind == LocalKind::Let;
         let reports_before = self.results.diagnostics.len();
-        let value = binder.default.and_then(|v| node.child(v)).map(|value| {
+        let written = binder.default.and_then(|v| node.child(v));
+        let value = written.as_ref().map(|value| {
             let initializer = Some(value.ungrouped().at());
             let binding = if binds_child {
                 initializer
@@ -751,7 +753,7 @@ impl<'a> Typer<'a> {
             let value = self.with_position(Modes::BINDING_CHILD, binding, |typer| {
                 typer.with_position(Modes::HOLDING_FUNCTION, holding_function, |typer| {
                     typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
-                        typer.expression(&value, annotation.as_ref())
+                        typer.expression(value, annotation.as_ref())
                     })
                 })
             });
@@ -764,18 +766,17 @@ impl<'a> Typer<'a> {
         // Its initializer evaluates the receiver and index, and every
         // read of the payload is represented at the consuming use.
         let child = binds_child
-            .then(|| self.child_origin(value.as_ref()?))
+            .then(|| {
+                let value = value.as_ref()?;
+                self.child_origin(value)
+                    .or_else(|| self.deferred_child_origin(value))
+                    .or_else(|| self.deferred_binding_origin(value, written.as_ref()?.view()))
+            })
             .flatten();
         let value = value.map(|value| {
             if child.is_some() {
                 let (ty, at) = (Type::Endpoint(Box::new(value.ty.clone())), value.at);
-                Expr {
-                    kind: ExprKind::ChildEndpointOf(Box::new(value)),
-                    ty,
-                    at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                }
+                Expr::unsettled(ExprKind::ChildEndpointOf(Box::new(value)), ty, at)
             } else {
                 value
             }
@@ -789,17 +790,22 @@ impl<'a> Typer<'a> {
         // is declared with no value ... it is assigned from there". Asked of
         // the type written, whether or not a local may have it.
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
-        // An untyped `let` can hold the endpoint, which is passed on (ERR-14).
-        let holds_value = annotation.is_some() || kind != LocalKind::Let;
-        let ty = if holds_value {
+        // ERR-14, TIME-7: only the input or child itself is an endpoint.
+        // An expression computed from it (an if, a list) holds a value.
+        let whole = value
+            .as_ref()
+            .filter(|_| binds_child && child.is_none())
+            .and_then(|value| self.whole_input_origin(value))
+            .filter(|_| struct_with_a_window(self.env.program, &ty).is_some());
+        let ty = if child.is_some() || whole.is_some() {
+            ty
+        } else {
             let written = binder
                 .annotation
                 .and_then(|written| node.child(written))
                 .map(|written| written.at());
             let at = written.or_else(|| value.as_ref().map(|value| value.at));
             self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
-        } else {
-            ty
         };
         let at = Location::new(self.env.file, name.span);
         if kind == LocalKind::Var && binder.annotation.is_none() {
@@ -824,7 +830,7 @@ impl<'a> Typer<'a> {
         {
             self.flow.record_untyped(local, parameter);
         }
-        if let Some(origin) = child {
+        if let Some(origin) = child.or(whole) {
             self.flow.record_child(local, origin);
         }
         // TIME-8: a local a capability is bound to is that capability.

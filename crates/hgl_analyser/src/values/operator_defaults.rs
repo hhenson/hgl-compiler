@@ -1091,12 +1091,26 @@ impl Program {
         let member = read.fields.get(field.field)?;
         let initialized = field_initializer(self, declared, member)?;
         let map = read.single_arguments(arguments);
+        let type_packs = crate::key_types::struct_packs(read, arguments);
+        let packs = crate::pack_types::PackTypes::new(&read.generics, &type_packs);
         let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
-        tables::field_default(owner, initialized, &map, |defaults| {
+        let active = !map.is_empty() || !type_packs.is_empty();
+        let project = |ty: &Type| {
+            self.resolve_instance_type(
+                packs
+                    .project(ty, &map)
+                    .unwrap_or_else(|_| crate::declared::substitute_within(ty, &map)),
+            )
+        };
+        tables::field_default(owner, initialized, active, &map, project, |defaults| {
             let mut diagnostics = Diagnostics::new();
             let env = super::Env {
                 inputs: super::InstanceInputs {
                     arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+                    pack_inputs: (!type_packs.is_empty()).then_some(super::PackInputs {
+                        values: &[],
+                        types: &packs,
+                    }),
                     ..Default::default()
                 },
                 ..super::Env::new(self, owner, declared, &signature, defaults)

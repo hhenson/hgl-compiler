@@ -386,14 +386,31 @@ impl Walk<'_> {
                 Goal::all(function.types().map(|ty| self.goal(ty, aside)).collect())
             }
             Type::Expansion { .. } => self.element(ty, ask),
-            // GEN-17: a pack has the member that a key asks for.
-            Type::PackMember { pack, key, .. } => {
-                let (Some(pack), ConstantValue::Int(index)) = (self.pack(*pack), &key.value) else {
+            // GEN-17, GEN-17a: a pack has the member that a key asks for.
+            Type::PackMember {
+                pack,
+                key,
+                by_position,
+                ..
+            } => {
+                let (Some(pack_index), ConstantValue::Int(index)) = (self.pack(*pack), &key.value)
+                else {
                     return Goal::MET;
                 };
-                u64::try_from(*index).map_or(Goal::MET, |index| {
-                    self.past(&Sum::default().with(Some(pack)), index)
-                })
+                if *index >= 0 {
+                    u64::try_from(*index).map_or(Goal::MET, |index| {
+                        self.past(&Sum::default().with(Some(pack_index)), index)
+                    })
+                } else if *by_position
+                    || !crate::pack_types::pack_is_keyed_by_name(self.program, *pack)
+                {
+                    self.past(
+                        &Sum::default().with(Some(pack_index)),
+                        index.unsigned_abs() - 1,
+                    )
+                } else {
+                    Goal::MET
+                }
             }
             Type::TypeValue
             | Type::Scalar(_)

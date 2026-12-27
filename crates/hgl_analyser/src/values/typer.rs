@@ -23,8 +23,8 @@ use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
-    AnonymousFlow, ChildPath, EntryKey, ImmediateBindings, NullableTies, PairPhases, Readings,
-    WrittenStep,
+    AnonymousFlow, ChildPath, DeferredProof, EntryKey, ImmediateBindings, NullableTies, PairPhases,
+    Readings, WrittenStep,
 };
 #[cfg(debug_assertions)]
 use super::requirement_solver::SolverSnapshot;
@@ -114,6 +114,8 @@ pub(super) struct Typer<'a> {
     /// reports at, as its reading reports there. Source structure, so a
     /// reading taken back leaves it as it is.
     pub(super) symbol_tokens: HashMap<Location, Location>,
+    /// GEN-10b: the symbol whose operand probes or replay own the allowance.
+    pub(super) scoped_symbol: Option<Location>,
     /// TYPE-16: the constant each position and property written in a
     /// list's delta comes to, by where it is written; none where two
     /// passes of a loop over a pack give two. A reading taken back leaves
@@ -153,6 +155,35 @@ pub(super) const REREADS: u32 = 10_000;
 pub(super) const REREADS_PER_NODE: u32 = 16;
 
 impl<'a> Typer<'a> {
+    /// GEN-10b, ERR-9: an incomplete search gives no result. Report it
+    /// once at the call, replacing any tentative inference diagnostics.
+    pub(super) fn with_witness_limit<T>(
+        &mut self,
+        at: Location,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        let _call = crate::program::WitnessAllowance::enter(self.env.program);
+        let before = self.results.mark();
+        let answer = read(self);
+        if self.env.program.witness_paths.get() != Some(0) {
+            return Some(answer);
+        }
+        self.results.discard_selections(&before);
+        if let Some(reports) = self.results.reports() {
+            reports.discard_decision(before.reports, at);
+        }
+        self.results.drop_diagnostics(before.diagnostics);
+        self.results.diagnostics.emit(crate::error(
+            hgl_diagnostics::Category::Type,
+            crate::codes::GENERIC_UNRESOLVED,
+            at,
+            "too many combinations of types to decide this call; write the type arguments out"
+                .to_string(),
+            "GEN-10b",
+        ));
+        None
+    }
+
     /// Report a declaration check and keep it across a deferred-arm read.
     pub(super) fn report_branch_admission(&mut self, report: Diagnostic) {
         if self.modes.admitting_branch() {
@@ -203,6 +234,7 @@ impl<'a> Typer<'a> {
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),
+            scoped_symbol: None,
             delta_constants: HashMap::new(),
             rereads,
             expressing: 0,
@@ -744,6 +776,9 @@ pub(super) enum Fact {
     /// This child of a type with children is valid: `valid(parts[1])`,
     /// which admits "that one" (TIME-1).
     ChildValid(ChildPath),
+    /// TIME-1, ERR-14: each branch admits this child, but a parent's
+    /// `all_valid` on one branch leaves its presence unproved.
+    ChildAdmitted(ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },
     /// A guard names a child of this entry before its shape is fitted, by
@@ -751,7 +786,9 @@ pub(super) enum Fact {
     /// admission (TIME-4, GEN-7).
     DeferredChildGuard {
         pack: LocalId,
-        key: EntryKey,
+        /// Only the instance can identify the entry when this is None.
+        key: Option<EntryKey>,
         path: Vec<WrittenStep>,
+        proof: DeferredProof,
     },
 }

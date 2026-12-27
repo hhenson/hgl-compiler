@@ -3205,7 +3205,7 @@ impl<'a> Typer<'a> {
         let missing = |found: &[Option<Argument>]| found.iter().filter(|v| v.is_none()).count();
         loop {
             let before = missing(found);
-            super::quantifiers::bind(program, declared, generics, packs, found);
+            self.bind_by_requirement(declared, generics, packs, found);
             if let Some(values) = &mut values {
                 let ready = ready_values(generics, &mut values.supplied, found);
                 if !ready.is_empty() {
@@ -3217,7 +3217,6 @@ impl<'a> Typer<'a> {
                     continue;
                 }
             }
-            self.generic_value_equalities(declared, generics, packs, found);
             if missing(found) < before {
                 continue;
             }

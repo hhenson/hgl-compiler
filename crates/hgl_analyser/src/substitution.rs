@@ -454,6 +454,16 @@ fn constant_weight(value: &ConstantValue) -> usize {
 /// replaced by the constant given for it, and one that holds such a
 /// parameter, `N + 1` or `[N]`, worked out with it.
 pub(crate) fn placed(argument: &Argument, map: &[(Location, &Argument)]) -> Argument {
+    placed_with(argument, map, &|ty| substitute_within(ty, map))
+}
+
+/// GEN-8, GEN-10: use the caller's type projection for both type
+/// arguments and type descriptors passed as constants.
+pub(crate) fn placed_with(
+    argument: &Argument,
+    map: &[(Location, &Argument)],
+    project: &dyn Fn(&Type) -> Type,
+) -> Argument {
     let given = |at: Location| {
         map.iter().find_map(|(declared, given)| match given {
             Argument::Constant(given) if *declared == at => Some(given),
@@ -461,12 +471,12 @@ pub(crate) fn placed(argument: &Argument, map: &[(Location, &Argument)]) -> Argu
         })
     };
     match argument {
-        Argument::Type(ty) => Argument::Type(substitute_within(ty, map)),
+        Argument::Type(ty) => Argument::Type(project(ty)),
         Argument::NoResult => Argument::NoResult,
         Argument::Constant(constant) => match &constant.value {
             ConstantValue::Type(ty) => Argument::Constant(Constant {
                 text: constant.text.clone(),
-                value: ConstantValue::Type(Box::new(substitute_within(ty, map))),
+                value: ConstantValue::Type(Box::new(project(ty))),
             }),
             ConstantValue::Parameter { at, .. } => given(*at)
                 .map(|given| Argument::Constant(given.clone()))
