@@ -2,6 +2,9 @@
 //! for the runtime design, outside the graph and the test gate.
 //! Run cargo bench -p hgl_engine --bench decisions.
 
+#[path = "decisions/typed.rs"]
+mod typed;
+
 use std::hint::black_box;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,51 +22,57 @@ fn time(rounds: usize, mut publish: impl FnMut(usize)) -> f64 {
 
 // D1. One output and a previous value per holder. Retaining an inline
 // array copies its bytes. Rc::clone_from takes another counted share.
-fn local<T: Clone + AsRef<[u8]>>(
+fn local<T: Clone>(
     mut output: T,
     readers: usize,
-    changes: &[Vec<u8>; 2],
-    write: impl Fn(&mut T, &[u8]),
+    bytes: usize,
+    mut write: impl FnMut(&mut T, usize),
+    check: impl Fn(&T, usize) + Sync,
 ) -> f64 {
     let mut held = vec![output.clone(); readers];
-    let rounds = (32 * 1024 * 1024 / (output.as_ref().len() * readers)).clamp(16, 20_000);
+    let rounds = (32 * 1024 * 1024 / (bytes * readers)).clamp(16, 20_000);
     let ns = time(rounds, |i| {
         for slot in &mut held {
             slot.clone_from(&output);
         }
-        write(&mut output, &changes[i]);
+        write(&mut output, i);
         black_box(&held);
         black_box(&output);
     });
-    check(output.as_ref(), changes, rounds);
+    check(&output, rounds);
     for slot in held {
-        check(slot.as_ref(), changes, rounds - 1);
+        check(&slot, rounds - 1);
     }
     ns
 }
 
 // The retained version must still have the previous prefix. Both it
 // and the new version must have the original suffix.
-fn check(value: &[u8], changes: &[Vec<u8>; 2], version: usize) {
+fn check<T: std::fmt::Debug + PartialEq + Default>(
+    value: &[T],
+    changes: &[Vec<T>; 2],
+    version: usize,
+) {
     let expected = &changes[(version - 1) % 2];
     let (prefix, tail) = value.split_at(expected.len());
     assert_eq!(prefix, expected);
-    assert!(tail.iter().all(|&b| b == 0));
+    assert!(tail.iter().all(|b| *b == T::default()));
 }
 
 // D2. Each reader keeps the old batch through the next write. Measure
 // inside each lock, outside the barriers. The parallel read phase costs
 // the longest reader's work, followed by the writer's work.
-fn across<T: Clone + AsRef<[u8]> + Send + Sync>(
+fn across<T: Clone + Send + Sync>(
     new: impl Fn() -> T,
     readers: usize,
-    changes: &[Vec<u8>; 2],
-    write: impl Fn(&mut T, &[u8]),
+    bytes: usize,
+    mut write: impl FnMut(&mut T, usize),
+    check: impl Fn(&T, usize) + Sync,
 ) -> f64 {
     // The first write leaves a shared previous generation to release
     // during the next read. Discard that first round before summarising.
     const ROUNDS: usize = 32;
-    let batch = (512 * 1024 / new().as_ref().len()).clamp(1, 1024);
+    let batch = (512 * 1024 / bytes).clamp(1, 1024);
     let outputs = RwLock::new((0..batch).map(|_| new()).collect::<Vec<_>>());
     let phase = Barrier::new(readers + 1);
     let mut work: [Duration; ROUNDS] = thread::scope(|scope| {
@@ -72,7 +81,7 @@ fn across<T: Clone + AsRef<[u8]> + Send + Sync>(
             // Arc readers begin with the publisher's blocks. No private
             // allocations to free when the first batch arrives.
             let mut held = outputs.read().unwrap().clone();
-            let (outputs, phase) = (&outputs, &phase);
+            let (outputs, phase, check) = (&outputs, &phase, &check);
             workers.push(scope.spawn(move || {
                 let mut reads = [Duration::ZERO; ROUNDS];
                 for elapsed in &mut reads {
@@ -87,7 +96,7 @@ fn across<T: Clone + AsRef<[u8]> + Send + Sync>(
                 }
                 phase.wait();
                 for slot in held {
-                    check(slot.as_ref(), changes, ROUNDS - 1);
+                    check(&slot, ROUNDS - 1);
                 }
                 reads
             }));
@@ -99,7 +108,7 @@ fn across<T: Clone + AsRef<[u8]> + Send + Sync>(
             let mut published = outputs.write().unwrap();
             let start = Instant::now();
             for output in published.iter_mut() {
-                write(output, &changes[i % 2]);
+                write(output, i % 2);
             }
             *elapsed = start.elapsed();
         }
@@ -113,7 +122,7 @@ fn across<T: Clone + AsRef<[u8]> + Send + Sync>(
         std::array::from_fn(|i| longest[i] + writes[i])
     });
     for output in outputs.into_inner().unwrap() {
-        check(output.as_ref(), changes, ROUNDS);
+        check(&output, ROUNDS);
     }
     let measured = &mut work[1..];
     measured.sort_unstable();
@@ -123,43 +132,75 @@ fn across<T: Clone + AsRef<[u8]> + Send + Sync>(
 // A complete replacement can skip copying the old bytes. For a patch,
 // make_mut preserves them by cloning the shared block before the write.
 fn retain<const N: usize>(n: usize, changed: usize, threaded: bool, share: bool) -> f64 {
-    let size = N;
     let changes = [vec![1; changed], vec![2; changed]];
     if !share && N <= 256 {
         // A generated small value lives in its slot. Keep N visible to
         // rustc and store each batch as a contiguous array of values.
-        let patch = |v: &mut [u8; N], bytes: &[u8]| v[..changed].copy_from_slice(bytes);
-        return if threaded {
-            across(|| [0; N], n, &changes, patch)
-        } else {
-            local([0; N], n, &changes, patch)
-        };
+        return measure(
+            threaded,
+            n,
+            N,
+            || [0; N],
+            |v, i| v[..changed].copy_from_slice(&changes[i]),
+            |v, version| check(v, &changes, version),
+        );
     }
     // For the larger buffers clone_from reuses equal-sized allocations.
-    let empty = || vec![0; size].into_boxed_slice();
-    let patch = |v: &mut Box<[u8]>, bytes: &[u8]| v[..changed].copy_from_slice(bytes);
-    match (threaded, share) {
-        (false, false) => local(empty(), n, &changes, patch),
-        (true, false) => across(empty, n, &changes, patch),
-        (false, true) => local(Rc::<[u8]>::from(empty()), n, &changes, |v, bytes| {
-            if changed == size {
-                *v = Rc::from(bytes);
-            } else {
-                Rc::make_mut(v)[..changed].copy_from_slice(bytes);
-            }
-        }),
-        (true, true) => across(
+    let empty = || vec![0; N].into_boxed_slice();
+    if !share {
+        measure(
+            threaded,
+            n,
+            N,
+            empty,
+            |v, i| v[..changed].copy_from_slice(&changes[i]),
+            |v, version| check(v, &changes, version),
+        )
+    } else if threaded {
+        across(
             || Arc::<[u8]>::from(empty()),
             n,
-            &changes,
-            |v, bytes| {
-                if changed == size {
-                    *v = Arc::from(bytes);
+            N,
+            |v, i| {
+                if changed == N {
+                    *v = Arc::from(&changes[i][..]);
                 } else {
-                    Arc::make_mut(v)[..changed].copy_from_slice(bytes);
+                    Arc::make_mut(v)[..changed].copy_from_slice(&changes[i]);
                 }
             },
-        ),
+            |v, version| check(v, &changes, version),
+        )
+    } else {
+        local(
+            Rc::<[u8]>::from(empty()),
+            n,
+            N,
+            |v, i| {
+                if changed == N {
+                    *v = Rc::from(&changes[i][..]);
+                } else {
+                    Rc::make_mut(v)[..changed].copy_from_slice(&changes[i]);
+                }
+            },
+            |v, version| check(v, &changes, version),
+        )
+    }
+}
+
+// Use the same representation on either thread for every case except
+// the original D1 Rc control. Only the publisher needs mutable scratch.
+fn measure<T: Clone + Send + Sync>(
+    threaded: bool,
+    readers: usize,
+    bytes: usize,
+    new: impl Fn() -> T,
+    write: impl FnMut(&mut T, usize),
+    check: impl Fn(&T, usize) + Sync,
+) -> f64 {
+    if threaded {
+        across(new, readers, bytes, write, check)
+    } else {
+        local(new(), readers, bytes, write, check)
     }
 }
 
@@ -244,6 +285,10 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
         _ => "-",
     };
     let prefix = format!("{key} ");
+    if key.starts_with("D1-") || key.starts_with("D2-") {
+        println!("{key} {copy:.2} {other:.2} {pairs}/7 {flag}");
+        return;
+    }
     let recorded_mac = if key.starts_with("D3 ") {
         include_str!("decisions/macos-d3-v3.txt")
     } else {
@@ -292,13 +337,14 @@ fn matrix(load: &str) {
     size::<256>(load);
     size::<4096>(load);
     size::<1048576>(load);
+    typed::matrix(load);
 }
 
 fn main() {
     if !std::env::args().any(|arg| arg == "--bench") {
         return;
     }
-    println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
+    println!("ns/publication, other = D1 Rc, D2 Arc, D3 link, -list and -str Arc");
     println!("Recorded macOS and Linux runs 1–3 = v2 for D1 and D2, v3 for D3");
     println!(
         "id load bytes readers changed current_copy current_other pairs current_flag    \
