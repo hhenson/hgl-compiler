@@ -2,7 +2,7 @@
 //! GEN-19d, GEN-21a condition 7; hgl-compiler#2935): each is read by the
 //! runtime library in value code, and of a connection in a lifted node.
 
-use super::made::module;
+use super::module;
 
 #[test]
 fn an_element_is_read_by_the_runtime_library() {

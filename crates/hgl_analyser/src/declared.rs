@@ -671,9 +671,10 @@ impl Program {
         // `Ts[key]` (GEN-17): the member at the key the struct's
         // arguments give, as a read of the field finds it.
         let indexed = |parameter: Location, _: &str, key: &Constant| match key.value {
-            ConstantValue::Int(position) if parameter == pack.at => usize::try_from(position)
-                .ok()
-                .and_then(|position| pack.types.get(position).cloned()),
+            ConstantValue::Int(position) if parameter == pack.at => {
+                crate::hir::resolve_index(position, pack.types.len())
+                    .and_then(|position| pack.types.get(position).cloned())
+            }
             _ => None,
         };
         // Only a tuple expansion spends the sequence's combined weight;

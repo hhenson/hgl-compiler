@@ -570,10 +570,11 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|(at, argument)| (*at, argument))
             .collect();
-        Some((
-            substitute_within(expected, &map),
-            substitute_within(ty, &map),
-        ))
+        let mut expected = substitute_within(expected, &map);
+        let mut ty = substitute_within(ty, &map);
+        super::pack_lengths::normalize_pack_members(self.env.program, &mut expected);
+        super::pack_lengths::normalize_pack_members(self.env.program, &mut ty);
+        Some((expected, ty))
     }
 
     /// True when a value of type `ty` is a value of `expected`: the same

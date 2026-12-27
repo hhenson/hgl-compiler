@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_source::{FileId, Span};
 
+use super::pack_lengths::states_a_member;
 use super::{Typer, tables};
 use crate::constant::{
     Constants, Fault, QueryType, Scope, has_deferred_type_query, type_has_deferred_query,
@@ -197,7 +198,7 @@ fn query_type_with_bindings_inner(
         module,
         &roots,
         !map.is_empty(),
-        &generic_map,
+        |argument| crate::instance::placed(argument, &generic_map),
         |ty| program.specialize_type(ty, &generic_map),
         |found| {
             let mut discard = Diagnostics::new();
@@ -352,10 +353,11 @@ pub(crate) fn resolve_declared_type_queries(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
 ) -> bool {
+    let mut any_struct_changed =
+        crate::read::normalize_read_pack_members(program, Some(states_a_member));
     if !has_any_declared_deferred(program) {
-        return false;
+        return any_struct_changed;
     }
-    let mut any_struct_changed = false;
     // Each update replaces a deferred query with a resolved constant. A chain
     // may cross any number of declarations; a cycle makes no further progress.
     loop {
@@ -984,26 +986,30 @@ fn resolve_type_declared(
             name,
             key,
             by_position,
-        } => Type::PackMember {
-            pack: *pack,
-            name: name.clone(),
-            key: if has_deferred_type_query(&key.value) {
-                Constant {
-                    text: key.text.clone(),
-                    value: resolve_constant_declared(
-                        program,
-                        &key.value,
-                        None,
-                        None,
-                        sink.as_deref_mut(),
-                        pass,
-                    ),
-                }
-            } else {
-                key.clone()
-            },
-            by_position: *by_position,
-        },
+        } => {
+            let mut resolved = Type::PackMember {
+                pack: *pack,
+                name: name.clone(),
+                key: if has_deferred_type_query(&key.value) {
+                    Constant {
+                        text: key.text.clone(),
+                        value: resolve_constant_declared(
+                            program,
+                            &key.value,
+                            None,
+                            None,
+                            sink.as_deref_mut(),
+                            pass,
+                        ),
+                    }
+                } else {
+                    key.clone()
+                },
+                by_position: *by_position,
+            };
+            super::pack_lengths::normalize_pack_members(program, &mut resolved);
+            resolved
+        }
         Type::Tuple(elements) => Type::Tuple(
             elements
                 .iter()
