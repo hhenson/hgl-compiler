@@ -1,0 +1,74 @@
+//! Report the cost of reaching three members in a book of independent
+//! chains. Virtual time drives the host. Only the report uses the clock.
+
+use std::hint::black_box;
+use std::time::Instant;
+
+use hgl_engine::Time;
+use hgl_engine::mesh::{Change, Member, Mesh, Output, Sample};
+
+struct Chain;
+
+impl Member for Chain {
+    type Key = i64;
+    type Feed = i64;
+    type Value = i64;
+    type Error = ();
+
+    fn start(_: i64) -> Self {
+        Self
+    }
+
+    fn select(key: i64, _: &i64, asks: &mut Vec<i64>) {
+        if key % 3 != 0 {
+            asks.push(key - 1);
+        }
+    }
+
+    fn circle(_: i64) {}
+
+    fn compute<'a>(
+        &mut self,
+        _: Time,
+        key: i64,
+        feed: &i64,
+        mut inputs: impl ExactSizeIterator<Item = Sample<'a, i64, ()>>,
+    ) -> Output<i64, ()> {
+        let n = match inputs.next() {
+            Some(input) => *input.value.unwrap().unwrap() + 1,
+            None if key == 0 => *feed,
+            None => key,
+        };
+        Output::Publish(Ok(n))
+    }
+}
+
+pub(super) fn report(keys: Option<i64>, rounds: i64) {
+    println!("\nmesh members\tstart ns/member\tns/tick of three");
+    for size in keys.map_or_else(|| vec![1000, 100_000], |n| vec![n.max(3)]) {
+        let mut start = f64::INFINITY;
+        let mut tick = f64::INFINITY;
+        for _ in 0..rounds {
+            let mut host = Mesh::<Chain>::default();
+            for key in (2..size).step_by(3) {
+                host.request(key);
+            }
+            if size % 3 != 0 {
+                host.request(size - 1);
+            }
+            let at = Instant::now();
+            let first = host.cycle(1, &1, []);
+            start = start.min(at.elapsed().as_nanos() as f64 / size as f64);
+            assert_eq!(first.starts, size as usize);
+
+            const TICKS: i64 = 1000;
+            let at = Instant::now();
+            for now in 2..=TICKS + 1 {
+                black_box(host.cycle(now, &now, [Change::Tick(0)]));
+            }
+            tick = tick.min(at.elapsed().as_nanos() as f64 / TICKS as f64);
+            assert_eq!(host.read(2).unwrap().value, Some(Ok(&(TICKS + 3))));
+        }
+        println!("{size}\t{start:.1}\t{tick:.1}");
+    }
+}

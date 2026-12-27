@@ -1019,7 +1019,7 @@ analyser: partial
 
 - `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
 - A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
-- Left: writable places through a nullable composite (TYPE-9, END-7, END-8, #1605).
+- Left: admit `when { invalidate(out.b) }` for a node returning `Pair?` (TYPE-9, END-7, END-8, #1605, #3908).
 - Left: a place in an input is `endpoint.argument`, as an input itself is under END-4, where the text has `binding.immutable`.
 
 hgraph: partial
@@ -1027,7 +1027,7 @@ hgraph: partial
 - A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
-- Left: a dictionary's entry and places through a nullable composite (#1605).
+- Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
 
 hgl-rust: partial
 
@@ -2280,6 +2280,10 @@ hgraph: done
 - Item 6: carries the dictionary of a `publish`, a window's times shifted by the one step (`crossing.cpp`).
 - The arrivals of a channel are CSVC-12's.
 
+hgl-rust: partial
+
+- The hand-wired subscription schedules one wake for a nonempty key delta. Other forms and generation remain.
+
 ## CSVC-6
 
 analyser: done
@@ -2289,6 +2293,10 @@ analyser: done
 hgraph: done
 
 - `services.h` gives each client a `requestor_id` and each request a `request_id`, keeps a key that one client leaves as another joins, and drops an outcome for a key no longer outstanding.
+
+hgl-rust: partial
+
+- The hand-wired book coalesces joins and leaves of i64 keys. Request tracking and generation remain.
 
 ## CSVC-7
 
@@ -2435,6 +2443,10 @@ hgraph: done
 
 - `keys` and `requests` are valid and empty in the first cycle (`services.h`).
 
+hgl-rust: partial
+
+- The hand-wired keys input starts valid even without clients. Requests and generation remain.
+
 ## CSVC-25
 
 hgraph: done
@@ -2458,6 +2470,10 @@ hgraph: done
 hgraph: done
 
 - `services.h` holds a client's key while its argument is valid.
+
+hgl-rust: partial
+
+- Hand-wired subscriptions release invalid arguments and sample on rejoining. Window samples and generation remain.
 
 ## CSVC-30
 
