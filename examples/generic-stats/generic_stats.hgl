@@ -380,3 +380,18 @@ test reverse_active_fills {
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
     requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
+
+@suppress_warning("node.no_activation")
+fn retain_check<T>(input: T) { when modified([]) { } }
+
+fn checked_fills(fills: i64) -> i64 {
+    retain_check(100 // fills)
+    return fills
+}
+
+test a_ratio_check_runs_alongside_raw_fills {
+    assert eval checked_fills([2, 4]) == [2, 4]
+    assert raises("numeric.division_by_zero") {
+        eval checked_fills([2, 0])
+    }
+}

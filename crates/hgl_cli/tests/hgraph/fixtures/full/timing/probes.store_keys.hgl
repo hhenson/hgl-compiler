@@ -1,0 +1,24 @@
+module probes.store_keys
+const fn select_key(prefix: str) -> str => prefix + ".key"
+
+fn write_key(const key: str) {
+    inject global_state
+    put(global_state, key, 7)
+    put(global_state, key, "wrong")
+}
+
+fn read_key(value: i64, const key: str) -> i64 {
+    inject global_state
+    put(global_state, key, 7)
+    let saved: i64 = get(global_state, key)
+    value + saved
+}
+
+test ordinary {
+    assert eval read_key(value: [2], key: "run.output.mine") == [9]
+}
+
+test resolved_at_run {
+    assert raises("store.key_type") { eval write_key(key: select_key(prefix: "dynamic")) }
+}
+# eval-run: compiler, 2 tests: CAP-6: check dynamic store keys when building the native graph

@@ -10,7 +10,9 @@ use common::check;
 fn finite_forwarded_callbacks_keep_their_contexts() {
     let checked = check(&[(
         "callbacks.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/demo.forwarded_callback_contexts.hgl"),
+        include_str!(
+            "../../../hgl_cli/tests/hgraph/fixtures/full/generics/demo.forwarded_callback_contexts.hgl"
+        ),
     )]);
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }

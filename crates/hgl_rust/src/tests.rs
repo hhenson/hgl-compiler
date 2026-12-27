@@ -114,7 +114,7 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
     let (common, scalar) = (golden("hgl/common.hgl"), golden("hgl/scalar.hgl"));
     let files = [("hgl/common.hgl", &*common), ("hgl/scalar.hgl", &*scalar)];
     lowered(&files, |lowered| {
-        let names = ProgramNames::of(lowered.program);
+        let names = ProgramNames::of(lowered);
         let index = |path| lowered.program.module_index(path).unwrap();
         let (common, scalar) = (index("bench.common"), index("bench.scalar"));
 
@@ -396,7 +396,7 @@ test unbound { eval client(1) }
         });
         let blocked: Vec<_> = blocked.collect();
         // What the last run is declined for itself, and not for its client.
-        let names = ProgramNames::of(lowered.program);
+        let names = ProgramNames::of(lowered);
         let made = pieces(lowered, &names, lowered.program.module_index("m").unwrap());
         let broken = made.tests.last().unwrap().piece.reach.broken.as_ref();
         let broken = broken.map(|report| said_at(lowered, report));
@@ -637,15 +637,13 @@ fn instance(value: i64) -> i64 => generic(value)
             "7: an ordinary value as a connection",
             "8: the lifted call of `gt_`",
             "9: an `if` over a connection",
-            "10: the generic function `generic`",
             "11: the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: the type `list<i64, 2>`",
-            "22: a call of the generic `generic`",
         ]
     );
-    assert_eq!(text, "");
+    assert!(text.contains("fn generic_i64(") && text.contains("fn instance("));
 }
 
 /// What the module text `source` has in each of its tests, without the lines that
@@ -897,4 +895,67 @@ fn with_var(x: i64) -> i64 {
         Some("a call in a node handler")
     );
     assert!(output.files.is_empty());
+}
+
+/// UNIT-11, GEN-2 and FN-3. Until core supplies null_sink, give the prelude a
+/// fixture sink and verify that only the reachable specialization is emitted.
+#[test]
+fn a_reached_core_sink_gets_its_own_crate() {
+    let core = "module core part sink_fixture
+@suppress_warning(\"node.no_activation\")
+fn fixture_sink<T>(input: T) { when modified([]) { } }
+export fn fixture_keep<T>(input: T) { fixture_sink(input) }
+export fn fixture_unused(input: i64) -> i64 => input
+";
+    let (output, said) = written(&[
+        ("sink_fixture.hgl", core),
+        (
+            "m.hgl",
+            "module m\nfn kept(x: i64, flag: bool) -> i64 {\n    fixture_keep(x)\n    fixture_keep(flag)\n    return x\n}\n",
+        ),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    let m = output
+        .crates
+        .iter()
+        .find(|krate| krate.name == "m")
+        .unwrap();
+    assert_eq!(m.uses, ["core_", "hgl_engine"]);
+    let core_file = output
+        .files
+        .iter()
+        .find(|file| file.path == "crates/core_/src/lib.rs")
+        .unwrap();
+    for suffix in ["i64", "bool"] {
+        assert!(
+            core_file
+                .text
+                .contains(&format!("pub fn fixture_keep_{suffix}("))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("fn fixture_sink_{suffix}("))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("struct Node_fixture_sink_{suffix}"))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("crate::fixture_sink_{suffix}(wiring, input)"))
+        );
+    }
+    assert!(core_file.text.contains("const PASSIVE: u64 = 0b1;"));
+    assert!(core_file.text.contains("const SINK: bool = true;"));
+    assert!(!core_file.text.contains("fn fixture_unused("));
+
+    let (output, said) = written(&[
+        ("sink_fixture.hgl", core),
+        ("m.hgl", "module m\nfn kept(x: i64) -> i64 => x\n"),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    assert!(output.crates.iter().all(|krate| krate.name != "core_"));
 }

@@ -675,6 +675,28 @@ test reverse_active_fills {
 }
 ```
 
+The raw fill stream can be returned while the same graph still checks that
+fills can be used as the denominator of a ratio. The generic sink keeps
+the calculation live and has no wake of its own
+([GEN-2][generics], [FN-3][functions], [TIME-3][temporal]).
+
+```hgl
+@suppress_warning("node.no_activation")
+fn retain_check<T>(input: T) { when modified([]) { } }
+
+fn checked_fills(fills: i64) -> i64 {
+    retain_check(100 // fills)
+    return fills
+}
+
+test a_ratio_check_runs_alongside_raw_fills {
+    assert eval checked_fills([2, 4]) == [2, 4]
+    assert raises("numeric.division_by_zero") {
+        eval checked_fills([2, 0])
+    }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -699,8 +721,9 @@ passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
+passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 rejection cases: 1 passed, 0 failed
-executable cases: 17 passed, 0 failed, 0 not run
+executable cases: 18 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
