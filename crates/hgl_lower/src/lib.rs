@@ -171,10 +171,10 @@ pub fn lower<'a>(
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
     let readers = Collector::default();
-    let mut runs = Runs::of(program, &instances, &readers, passes);
+    let operations = operations::Operations::of(program);
+    let mut runs = Runs::of(program, &instances, &operations, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
     let readers = readers.finish();
-    let operations = operations::Operations::of(program);
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     let functions = code::Functions::of(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);

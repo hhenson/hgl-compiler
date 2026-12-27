@@ -240,14 +240,21 @@ export fn describe(status: Status, filled: i64) -> str {
 A text such as `"filled"` is wired as a constant, published once when
 its case starts ([FN-3][functions]). In the part filled case, `format`
 is given a connection, so it makes a text each time `filled` ticks
-([FMT-6][core-formatting]). Only this case reads `filled`:
+([FMT-6][core-formatting]). In `visible_text`, hiding the status stops
+the selected case. When the status returns, the fresh case reads the
+latest fill, even if the status itself is unchanged ([CTRL-2][control]).
 
 ```hgl
+fn visible_text(visible: bool, status: Status, filled: i64) -> str =>
+    describe(if visible { status }, filled)
+
 test the_text_follows_the_status {
     assert eval describe(
         status: [Status.part_filled,                  _, Status.filled],
         filled: [                40,                 50,           100],
     ) ==        [ "part filled: 40", "part filled: 50",      "filled"]
+    assert eval visible_text([true, false, true], [Status.part_filled], [40, 50])
+        == ["part filled: 40", _, "part filled: 50"]
 }
 ```
 

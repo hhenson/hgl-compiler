@@ -9,6 +9,7 @@ use crate::hir::{
 };
 use crate::program::LocalKind;
 use crate::types::Type;
+use std::borrow::Cow;
 
 /// The immutable name a tag or null test can prove. An inferred child
 /// binding keeps its identity through an endpoint read (ERR-3, ERR-12, ERR-14).
@@ -29,6 +30,13 @@ pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
 }
 
 impl<'a> Typer<'a> {
+    /// ERR-12, TYPE-14: read a local using the omission rules established
+    /// by the declaration's bounds, including when capturing a type query.
+    pub(super) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
+        self.flow
+            .local_read_type(local, |ty| self.omission_removed(ty))
+    }
+
     /// An ordinary binding may still be unknown where a generic
     /// graph is read. Keep its null test until this instance is known.
     pub(super) fn deferred_presence(&self, local: LocalId) -> bool {

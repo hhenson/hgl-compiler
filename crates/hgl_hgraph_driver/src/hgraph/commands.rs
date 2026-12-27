@@ -19,8 +19,8 @@ use super::application::{self, RanApplication};
 use super::build::Interrupt;
 use super::plan;
 use super::providers::{self, Providers};
-use super::stamp::debug_source_path;
-use super::{BuildSession, BuiltProgram, DEBUG_SOURCES, Replacements, Written, sdk};
+use super::stamp::{Request, debug_source_path};
+use super::{BuildPlan, BuildSession, BuiltProgram, DEBUG_SOURCES, Replacements, Written, sdk};
 use crate::{
     BuildArgs, BuildFormat, EXIT_FAILED, EXIT_REJECTED, LimitArgs, ProgramSources, RunArgs,
     TestArgs, count,
@@ -110,7 +110,24 @@ impl<'a> BuildRequest<'a> {
 
     /// Hold the same lock from discovery through cleanup and publication.
     pub(super) fn lock(&self) -> Result<super::Workspace, String> {
-        super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)
+        let mut workspace =
+            super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)?;
+        // A clean retires both inventories. Select production for runs
+        // before discovery or SDK failure can withdraw the wrong stamp.
+        if !self.clean
+            && let Some(previous) = super::PreviousBuild::read(&workspace)
+            && previous.includes_tests() == Some(!self.tests)
+        {
+            match workspace.other(self.tests, true) {
+                Ok(Some(other)) => return Ok(other),
+                Ok(None) => {}
+                // Keep the outer lock through verification. This mixed
+                // inventory can supply a hit but cannot be rebuilt by a run.
+                Err(reason) if self.running => workspace.production_error = Some(reason),
+                Err(reason) => return Err(reason),
+            }
+        }
+        Ok(workspace)
     }
 
     /// Recheck even a selector's snapshot under the workspace lock. A
@@ -127,7 +144,8 @@ impl<'a> BuildRequest<'a> {
             Ok(paths) => return Ok(paths),
             Err(status) => status,
         };
-        if let Some(workspace) = workspace {
+        if let Some(workspace) = workspace.filter(|workspace| workspace.production_error.is_none())
+        {
             super::PreviousBuild::withdraw_if_safe(workspace).map_err(build_error)?;
         }
         Err(status)
@@ -174,6 +192,7 @@ impl<'a> BuildRequest<'a> {
         &self,
         paths: Option<&[SourcePath]>,
         interrupt: &Interrupt,
+        selection: Option<&Selection>,
     ) -> Result<BuildStart, ExitCode> {
         // Keep source diagnostics ahead of a failure to open the workspace.
         let workspace = self.lock();
@@ -194,9 +213,25 @@ impl<'a> BuildRequest<'a> {
             Ok((mut session, key)) => {
                 // A build reports the requested inventory. A run can use
                 // the same verified application from either inventory.
-                let tests = (!self.running).then_some(self.tests);
+                let request = if self.running {
+                    Request::Run(self.replacements.application)
+                } else if let Some(selection) =
+                    selection.filter(|selection| !selection.tests.is_empty())
+                {
+                    Request::Named(selection)
+                } else {
+                    Request::Build(self.tests)
+                };
                 if (!self.compile_commands || session.workspace.manifest().is_file())
-                    && let Some(built) = session.reused(&key, tests)
+                    && let Some(built) = session.reused(&key, request)
+                {
+                    return Ok(BuildStart::Hit(session, built));
+                }
+                if let Some(reason) = session.workspace.production_error {
+                    return Ok(BuildStart::Miss(inputs, Err(reason)));
+                }
+                if self.running
+                    && let Some(built) = session.run_inventory(&key, request)
                 {
                     return Ok(BuildStart::Hit(session, built));
                 }
@@ -208,7 +243,7 @@ impl<'a> BuildRequest<'a> {
     }
 
     fn build(&self, interrupt: &Interrupt) -> Result<(BuildSession, BuiltProgram), ExitCode> {
-        let (inputs, session) = match self.start(None, interrupt)? {
+        let (inputs, session) = match self.start(None, interrupt, None)? {
             BuildStart::Hit(session, built) => {
                 interrupt.finish().map_err(build_error)?;
                 return Ok((session, built));
@@ -228,9 +263,15 @@ impl<'a> BuildRequest<'a> {
                 .check_compile_commands()
                 .map_err(build_error)?;
         }
-        let description = session
-            .finish_build(&key, &written, &program, interrupt)
-            .map_err(|reason| self.failed(chosen.as_deref(), reason))?;
+        let description = if self.running
+            && let Some(path) = &chosen
+        {
+            BuildPlan::application(&written.output, path)
+                .and_then(|plan| session.finish_native(&key, &written, &program, interrupt, plan))
+        } else {
+            session.finish_build(&key, &written, &program, interrupt)
+        }
+        .map_err(|reason| self.failed(chosen.as_deref(), reason))?;
         Ok((
             session,
             BuiltProgram {
@@ -283,6 +324,10 @@ impl<'a> BuildRequest<'a> {
             &checked.sources,
             &inputs.trees,
             checked.original_source.as_ref(),
+            checked
+                .chosen
+                .as_deref()
+                .filter(|_| self.running && !self.debug),
         );
         let program = plan::Program::new(&written.output, None, &checked.sources);
         Ok((written, program, checked.chosen))
@@ -305,7 +350,7 @@ impl<'a> BuildRequest<'a> {
                 matches!(failure, TestFailure::Summary),
             ));
         };
-        let written = self.lower(&program, &sources, trees, original_source);
+        let written = self.lower(&program, &sources, trees, original_source, None);
         let program = plan::Program::new(&written.output, Some(&checked.report), &sources);
         let chosen = self
             .replacements
@@ -321,6 +366,7 @@ impl<'a> BuildRequest<'a> {
         sources: &SourceMap,
         trees: &SourceTrees,
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
+        application: Option<&str>,
     ) -> Written {
         hgl_driver::progress::begin(hgl_driver::progress::Phase::Lowering);
         let bundled = RefCell::new(BTreeMap::new());
@@ -356,7 +402,15 @@ impl<'a> BuildRequest<'a> {
             hgl_hgraph::RETURNING_PASSES,
             &mut unwritten,
         );
-        let mut output = if !self.tests {
+        let mut output = if let Some(path) = application {
+            hgl_hgraph::transpile_entries(
+                &lowered,
+                &position,
+                kept,
+                hgl_hgraph::Entries::Application(path),
+                &mut unwritten,
+            )
+        } else if !self.tests {
             hgl_hgraph::transpile_production(&lowered, &position, self.debug, kept, &mut unwritten)
         } else if self.debug {
             hgl_hgraph::transpile_for_debugger(&lowered, &position, kept, &mut unwritten)

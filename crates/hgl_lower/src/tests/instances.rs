@@ -752,7 +752,7 @@ fn instantiate_adds_no_call_or_export() {
 
 /// Spec #390 P4, shared with the analyser's test and the native run.
 const PACK_SIGNATURES: &str =
-    include_str!("../../../hgl_hgraph/tests/fixtures/demo.pack_signatures.hgl");
+    include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/packs/demo.pack_signatures.hgl");
 
 /// GEN-8 and GEN-10 (Spec #390 P4): each call of `manifest` in `docket`
 /// asks for its own instance. Its signature has the fixed `serial: i64`,

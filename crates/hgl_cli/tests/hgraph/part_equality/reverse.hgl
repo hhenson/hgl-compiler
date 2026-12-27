@@ -1,0 +1,10 @@
+module field_loops part fields
+struct Pair<A, B> {
+    b: tuple<B, i64>
+    a: tuple<A, i64>
+}
+
+struct Packed {
+    b: tuple<Grade, i64>
+    a: i64
+}
