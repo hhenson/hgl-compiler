@@ -21,6 +21,8 @@
 //! each key in the first cycle: once with the `map`, and once without it, for
 //! what the source, the check and a tick take in both.
 //!
+//! Then a mesh of chains, reporting start per member and a tick of three.
+//!
 //! Then the members that select from a dictionary around them, `d[k]`, with the
 //! nanoseconds of a cycle: with the `map` and without it, and the difference for
 //! each member that has something to do. `--keys N` is the most members and keys.
@@ -58,6 +60,8 @@ use hgl_engine::{
 #[path = "../tests/common/mod.rs"]
 #[expect(dead_code, reason = "of the baseline programs this takes the nodes")]
 mod common;
+#[path = "graph/mesh.rs"]
+mod mesh;
 
 /// Writes the types of step, and `chain`, which wires one of each in a row.
 macro_rules! steps {
@@ -654,6 +658,7 @@ fn main() {
         println!("{name}\t{:.1}", times.fold(f64::INFINITY, f64::min));
     }
     maps(keys, rounds);
+    mesh::report(keys, rounds);
     selects(keys, rounds);
     services(keys, rounds);
     waits(keys, rounds);

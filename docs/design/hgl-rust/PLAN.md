@@ -121,6 +121,7 @@ The generated program still has to match hgraph.
 | 4d | S | `capture`: the end of a part, its new start, `restart`, `.value` and `.error` held by the host; failures in members, a cut-short walk through hosts | Pack ERR, CAP; lifecycle L2's program; `examples.captured_lifetimes` (ERR-8); a restart by an input that the part reads only passively; a new part whose `dict` result lacks an old key | no scan in a cut-short walk; a `map` finishes its due members (MAP-12); `restart: false`: a million later ticks evaluate nothing (count) | 4b |
 | 4e.1 to 4e.4 | S each | References through a scalar resolver, selections and keys, whole structs and lists, then `switch` and `if` with collections and references | `reference_ticks.hgl`, `reference_children.hgl`, the row tests, random graphs against the model; `examples.changed_endpoint` in 4e.2 to 4e.4; the four tests of references 4.1 in 4e.3 and 4e.4 | ns a reader reported; watch 24 B | 4a, R1b.2 |
 | 4f | M | References in members of `map` and `reduce`; `reduce(map)`, `map` in `map`, a result of designations | Row 6; the composed programs before any host figure is quoted | bytes a member of five nodes with one reference | 4c, 4e.4 |
+| Mesh by hand (#3857) | M | One host for joined meshes. Keyed feeds choose reads before stateful computation. Outside requests, inline creation, changing ranks, circles and retirement. Nested graph walks and service wiring follow separately | [mesh.md](mesh.md) §2 traces and a recursive model, including reversals, handovers and repairs | Three computations per sparse tick at 1,000 and 100,000 members. One visit per member per pass to count holds on a ring, one membership list per ring. Times in the graph bench | R1b.2 |
 
 **Stages 5 to 9.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
@@ -225,4 +226,4 @@ service binding. Generating HGL `feed` and `subscribe` follows the hand-wired 6a
 
 ## 9. Not in this plan
 A checkpoint; threads in a graph; merging (after its note); giving chunks back and compaction of a slab; a proactor for macOS
-and Windows; narrow stamps; users' observers; `mesh`, which will come later. Each is kept possible by section 4.
+and Windows; narrow stamps; users' observers; generated `mesh`. Each is kept possible by section 4.

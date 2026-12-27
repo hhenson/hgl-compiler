@@ -114,7 +114,7 @@ pub use alarm::Alarm;
 pub use config::{Bounds, RunConfig};
 pub use failure::{Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};
-pub use host::Join;
+pub use host::{Join, mesh};
 pub use instance::Instance;
 pub use log::{Level, LogRecord, Logger, Said};
 pub use memory::{Stored, Wakes};
