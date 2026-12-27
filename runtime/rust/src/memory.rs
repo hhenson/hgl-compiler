@@ -1,10 +1,6 @@
-//! Values in blocks of memory, and the views of them.
-//!
-//! An instance of a graph keeps the values of its nodes in one piece of memory,
-//! its frame. A `Layout`, shared by the instances of the graph, says where each
-//! value lies: every node after its inputs. To run a node, the engine splits the
-//! frame there. All below is shared (`Lower`), the node's own struct is
-//! exclusive: what a node reads and what it writes never overlap.
+//! Each graph instance stores node values in a frame. A shared `Layout` places
+//! each node after its inputs. Splitting the frame at that node gives it shared
+//! access to earlier values (`Lower`) and exclusive access to its own.
 //!
 //! ```text
 //! | time of the start | due words | node | node | ...
