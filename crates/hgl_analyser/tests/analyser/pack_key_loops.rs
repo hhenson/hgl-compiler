@@ -413,7 +413,7 @@ fn placed_tuple_forwarding_keeps_callback_keys() {
 const fn single(a: i64) -> i64 => a
 const fn pair(a: i64, b: i64) -> i64 => a + b
 
-const fn keys<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> str {
+const fn collect_pack_labels<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> str {
     var out = ""
     for key in arg_keys(Ts) {
         if key == "a" { out += "first" }
@@ -423,7 +423,7 @@ const fn keys<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> str {
 }
 
 const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{Us}) -> i64) -> str
-=> keys(rest, f)
+=> collect_pack_labels(rest, f)
 
 test t {
     assert relay((1,), single) == "first"
@@ -437,6 +437,6 @@ test t {
         vec![("a", int.clone())],
         vec![("a", int.clone()), ("b", int)],
     ] {
-        instance_with_keys(&checked, "keys", &keys);
+        instance_with_keys(&checked, "collect_pack_labels", &keys);
     }
 }

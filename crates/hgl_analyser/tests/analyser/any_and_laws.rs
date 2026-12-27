@@ -2204,10 +2204,10 @@ fn deferred_requirements_use_placed_callback_keys() {
     let source = r#"module m
 const fn one_a(a: i64) -> i64 => a
 const fn need<R, ...Ts, ...Ps>(
-    rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64, g: const fn(...{Ps}) -> R
+    rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64, g: const fn(i64, i64, ...{Ps}) -> R
 ) -> i64 requires associative(g) && KEY in arg_keys(Ts) => 1
 const fn relay<R, ...Us, ...Ps>(
-    rest: tuple<...Us>, f: const fn(...{Us}) -> i64, g: const fn(...{Ps}) -> R
+    rest: tuple<...Us>, f: const fn(...{Us}) -> i64, g: const fn(i64, i64, ...{Ps}) -> R
 ) -> i64 requires associative(g) => need(rest, f, g)
 const fn used() -> i64 => relay((1,), one_a, add_<i64>)
 "#;

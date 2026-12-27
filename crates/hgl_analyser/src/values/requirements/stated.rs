@@ -26,7 +26,7 @@ use crate::values::fit::{is_or_inherits, known_same, parents_above, whole};
 use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::pack_lengths::keyed_by_name;
+use crate::values::pack_lengths::{keyed_by_name, normalize_pack_members, pack_lengths};
 use crate::values::read_flow::StatedOf;
 use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
@@ -576,6 +576,24 @@ impl Typer<'_> {
         for ty in &own {
             subjects.push((StatedOf::Type(ty.clone()), ty, None));
         }
+        // One subject represents the universal fact for a pack. Its
+        // minimum may be large, so retain the fact once for all indices.
+        for generic in generics {
+            let Some((minimum, _)) = pack_lengths(program, generic.at) else {
+                continue;
+            };
+            if minimum > 0 {
+                subjects.push((
+                    StatedOf::PackElements {
+                        pack: generic.at,
+                        minimum,
+                        positional: !keyed_by_name(program, generic.at),
+                    },
+                    &field,
+                    None,
+                ));
+            }
+        }
         let questions = Questions::new(program);
         for (of, ty, fields_of) in subjects {
             for parent in &named {
@@ -589,6 +607,10 @@ impl Typer<'_> {
                     asked: Question::Inherits,
                     questions: &questions,
                     fields_of,
+                    all_elements_of: match of {
+                        StatedOf::PackElements { pack, .. } => Some(pack),
+                        _ => None,
+                    },
                     condition: &condition,
                 };
                 let holds = !found.iter().any(known)
@@ -622,9 +644,13 @@ impl Typer<'_> {
         let members = |ty: &Type| {
             ty.any_part(
                 &|part| {
-                    let mut found = found.borrow_mut();
-                    if matches!(part, Type::PackMember { .. }) && !found.contains(part) {
-                        found.push(part.clone());
+                    if matches!(part, Type::PackMember { .. }) {
+                        let mut member = part.clone();
+                        normalize_pack_members(self.env.program, &mut member);
+                        let mut found = found.borrow_mut();
+                        if !found.contains(&member) {
+                            found.push(member);
+                        }
                     }
                     false
                 },
@@ -746,7 +772,7 @@ pub(super) fn stated_equality(
 /// GEN-3e: whether `ty` is `parent`, or a struct that inherits from it. A type
 /// that names a generic parameter of the caller is told by what the caller
 /// states of it (GEN-7c). `None` where that does not say.
-pub(in crate::values) fn is_or_inherits_as_stated(
+pub(super) fn is_or_inherits_as_stated(
     program: &Program,
     ty: &Type,
     parent: &Type,
@@ -911,6 +937,7 @@ impl<'a> Questions<'a> {
                         asked,
                         questions: self,
                         fields_of: None,
+                        all_elements_of: None,
                         condition: &condition,
                     };
                     return subject.said_by(&condition, true);
@@ -955,6 +982,9 @@ struct Subject<'a> {
     /// The struct parameter that `ty` is the type of a field of, in a loop
     /// over them.
     fields_of: Option<Location>,
+    /// A universal pack subject is established by an `each`, which
+    /// binds the subject to a single element for checking its body.
+    all_elements_of: Option<Location>,
     /// The whole `requires` that states it.
     condition: &'a SourceUse,
 }
@@ -1059,7 +1089,17 @@ impl Subject<'_> {
 
     /// Whether `ty`, as a `requires` writes it, is the type asked about.
     fn is_subject(&self, ty: &Type) -> bool {
-        names_parameter(ty) && same_type(ty, self.ty) == Some(true)
+        self.all_elements_of.is_none()
+            && names_parameter(ty)
+            && (same_type(ty, self.ty) == Some(true)
+                || matches!(
+                    (ty, self.ty),
+                    (Type::PackMember { .. }, Type::PackMember { .. })
+                ) && {
+                    let mut written = ty.clone();
+                    normalize_pack_members(self.program, &mut written);
+                    same_type(&written, self.ty) == Some(true)
+                })
     }
 
     /// The answer of a type that is `ty`.
@@ -1162,23 +1202,31 @@ impl Subject<'_> {
         else {
             return None;
         };
-        let Type::PackMember {
-            pack: of,
-            key,
-            name,
-            by_position,
-        } = self.ty
-        else {
-            return None;
+        let name = if let Some(of) = self.all_elements_of {
+            if of != *pack {
+                return None;
+            }
+            name.bare_name()?.to_string()
+        } else {
+            let Type::PackMember {
+                pack: of,
+                key,
+                name,
+                by_position,
+            } = self.ty
+            else {
+                return None;
+            };
+            // An `each` says nothing of a member the pack may not have.
+            if of != pack || !self.present(*pack, key, *by_position) {
+                return None;
+            }
+            name.clone()
         };
-        // An `each` says nothing of a member the pack may not have.
-        if of != pack || !self.present(*pack, key, *by_position) {
-            return None;
-        }
         let ty = if view.bare_name() == Some("arg_keys") {
             Type::PackMember {
                 pack: *pack,
-                name: name.clone(),
+                name,
                 key: Constant {
                     text: bound.text.to_string(),
                     value: ConstantValue::Parameter {
@@ -1191,7 +1239,12 @@ impl Subject<'_> {
         } else {
             one
         };
-        Subject { ty: &ty, ..*self }.said_by(&body, true)
+        Subject {
+            ty: &ty,
+            all_elements_of: None,
+            ..*self
+        }
+        .said_by(&body, true)
     }
 }
 

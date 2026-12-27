@@ -448,6 +448,15 @@ impl Wiring {
             "the result of a member is a node of its own graph"
         );
 
+        // TIME-2 item 3. Every argument counts for rank. Compute it
+        // before FN-3 drops ports with no live readers, so those ports
+        // still need neither a record nor a subscription.
+        let rank = member
+            .ports()
+            .iter()
+            .map(|port| self.graph.nodes[port.around as usize].rank + 1)
+            .max()
+            .expect("a map has at least one split");
         let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
         let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<S::Key, V>>();
         let of_kind = hosts.len() as u32;
@@ -459,7 +468,9 @@ impl Wiring {
             })),
             place: HostPlace::new(uses.stops),
         });
-        self.host(kind, of_kind, edges, uses)
+        let host = self.host(kind, of_kind, edges, uses);
+        self.graph.nodes[host.node.index as usize].rank = rank;
+        host
     }
 
     /// Begins a member, with the type of its key, or a branch. It borrows the outer graph's reference

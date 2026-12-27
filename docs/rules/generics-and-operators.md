@@ -633,7 +633,7 @@ parser: done
 
 analyser: done
 
-- An expansion gives a pack's types without keys. Where a tuple decides a pack that a named pack of the declaration also takes, the named arguments give the types their keys, and are held to them: another count is `pack.cardinality`, another type `type.mismatch` (`defaulted((0, ""), size: 2, side: "bid")` reads `arg_keys(Ks)` as `size`, `side`). An operator's candidate keeps the keys the same way. A tuple that holds the caller's pack is held to it: the named arguments are as many as it holds, each of the type at its place.
+- An expansion gives a pack's types without keys. Where a tuple decides a pack that a named pack of the declaration also takes, the pack arguments give the types their keys, by name when supplied and by position otherwise, and are held to those types: another count is `pack.cardinality`, another type `type.mismatch` (`defaulted((0, ""), size: 2, side: "bid")` reads `arg_keys(Ks)` as `size`, `side`). An operator's candidate keeps the keys the same way. A tuple that holds the caller's pack is held to it: the named arguments are as many as it holds, each of the type at its place.
 
 ## GEN-33
 

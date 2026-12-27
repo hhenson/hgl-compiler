@@ -1901,8 +1901,9 @@ impl<'a> Typer<'a> {
             pack_and_callback(&self.env.program.modules[module], signature)
         });
         let assigning = self.results.diagnostics.len();
+        let assignment = (dependent, self.tuple_named_slot(places));
         let (assigned, computed) =
-            self.assign_dependent(name, list, places.slots, takes, places.aside, dependent);
+            self.assign_dependent(name, list, places.slots, takes, places.aside, assignment);
         // FN-8: an argument the assignment rejected, given twice for
         // one, is not in the pack declared for the callback either.
         let rejected_dependent = dependent.is_some() && self.results.diagnostics.len() != assigning;
@@ -2828,51 +2829,21 @@ impl<'a> Typer<'a> {
                         })
                         .collect();
                 }
-                // FN-19: the first read may have the whole source pack
-                // but none of its entries assigned yet.
                 if input.pack == Some(Pack::Named)
                     && !callback_names
                     && (given.computed || self.env.inputs.pack_inputs.is_none())
-                    && sites.is_empty()
-                    && places.slots.iter().enumerate().all(|(other, input)| {
-                        other == slot
-                            || input.configuration
-                            || given.assigned.iter().any(|entry| entry.slot == Some(other))
-                    })
-                    && let [Type::Parameter { at: source, .. }] = pack.types.as_slice()
-                    && pack.tuple_sources.as_slice() == [*source]
-                    && self.whole_named_spread(list, *source)
                 {
-                    pack.keys_forwarded = true;
+                    pack.keys_forwarded |= self.forwards_named_spread(
+                        list,
+                        places.slots,
+                        &given.assigned,
+                        slot,
+                        &pack,
+                    );
                 }
             }
         }
         pack
-    }
-
-    /// FN-19, GEN-17a: a sole spread of an enclosing named value pack
-    /// supplies all its keys if its own callback does not supply them.
-    fn whole_named_spread(&self, list: &SourceUse, source: Location) -> bool {
-        let mut spreads = super::pack_entries::spread_operands(list);
-        let Some(spread) = spreads.next() else {
-            return false;
-        };
-        let signature = self.env.signature;
-        spreads.next().is_none()
-            && names_pack(
-                signature.parameters.iter().map(|parameter| &parameter.ty),
-                source,
-            )
-            .is_none()
-            && self
-                .source_local(&spread.ungrouped())
-                .and_then(|local| self.parameter_pack(self.pack_origin(local)))
-                .is_some_and(|parameter| {
-                    parameter.pack == Some(Pack::Named)
-                        && parameter
-                            .type_pack(&signature.generics)
-                            .is_some_and(|index| signature.generics[index].at == source)
-                })
     }
 
     /// GEN-2b: settles the packs whose tuples leave part of them open, as
