@@ -6,7 +6,7 @@
 //! same tests from packed programs. Only the analyser's layer table needs
 //! the base revision for comparison (#1957).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -110,6 +110,7 @@ const STATIC: &[Check] = &[
         program: Program::Bin,
         tests: &[
             "file_length::workspace_crates_fit_within_limit",
+            "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "release::reuse::tests::verifiers_match_publish_dependencies",
         ],
     },
@@ -291,7 +292,10 @@ pub(crate) enum Source {
     Cargo(Vec<OsString>),
     /// They are built: this directory holds each as `crate-kind-target`, the
     /// names that `recipe.toml` packs them under.
-    Built(PathBuf),
+    Built {
+        directory: PathBuf,
+        passed: Option<PathBuf>,
+    },
 }
 
 /// Runs the selected checks and says whether every one of them passed.
@@ -315,7 +319,9 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
     }
     let run_group = |checks| match source {
         Source::Cargo(options) => run_cargo(&root, checks, options),
-        Source::Built(directory) => run_built(&root, checks, directory),
+        Source::Built { directory, passed } => {
+            run_built(&root, checks, directory, passed.as_deref())
+        }
     };
     match selection {
         Selection::Static => run_group(STATIC),
@@ -380,7 +386,13 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
 }
 
 /// Runs each program of `checks`, built already, from its crate.
-fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
+fn run_built(
+    root: &Path,
+    checks: &[Check],
+    directory: &Path,
+    report: Option<&Path>,
+) -> Result<bool> {
+    let mut names = BTreeMap::<_, Vec<_>>::new();
     let directory = std::path::absolute(directory)?;
     let mut passed = true;
     for check in checks {
@@ -391,9 +403,18 @@ fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
         };
         let crate_dir = crate_dir(root, check.krate);
         let packed_name = crate_dir.file_name().unwrap().to_string_lossy();
-        let mut command = Command::new(directory.join(format!("{packed_name}-{kind}-{target}")));
+        let program = format!("{packed_name}-{kind}-{target}");
+        let mut command = Command::new(directory.join(&program));
+        names
+            .entry(program)
+            .or_default()
+            .extend_from_slice(check.tests);
         command.current_dir(crate_dir);
         passed &= run(command, std::slice::from_ref(check))?;
+    }
+    // Only publish after every exact name passed in its own harness.
+    if passed && let Some(path) = report {
+        std::fs::write(path, serde_json::to_vec(&names)?)?;
     }
     Ok(passed)
 }
@@ -437,4 +458,47 @@ fn run(mut command: Command, checks: &[Check]) -> Result<bool> {
         eprintln!("check-lists: `{name}` did not pass");
     }
     Ok(status.success() && missing.is_empty())
+}
+
+/// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).
+#[test]
+fn runtime_builds_and_tests_follow_the_same_inputs() {
+    let build: toml::Value = toml::from_str(include_str!("../../../recipe.toml")).unwrap();
+    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    // Presence of inert makes the planner run everything on an unknown path.
+    assert!(build["inert"].is_array());
+    let mut inputs = None;
+    for host in ["linux", "macos"] {
+        let prefix = if host == "linux" { "" } else { "macos-" };
+        for mode in ["plain", "sanitize"] {
+            for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
+                let name = format!("{prefix}runtime-{mode}{suffix}");
+                let step = plan["step"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["name"].as_str() == Some(&name))
+                    .unwrap();
+                assert_eq!(
+                    step["platforms"].as_array().unwrap(),
+                    &[toml::Value::from(host)]
+                );
+                assert!(step.get("on").is_none(), "{name}");
+                let paths = step["paths"].as_array().unwrap();
+                assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
+                for required in [
+                    "runtime/hgraph/**",
+                    "HGRAPH_TAG",
+                    "HGRAPH_COMMIT",
+                    "HGRAPH_SOURCE_TREE",
+                    "crates/hgl_build_tool/check-sdk-stamp",
+                ] {
+                    assert!(
+                        paths.iter().any(|p| p.as_str() == Some(required)),
+                        "{name}: {required}"
+                    );
+                }
+            }
+        }
+    }
 }

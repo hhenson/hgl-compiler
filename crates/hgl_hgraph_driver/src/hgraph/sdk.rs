@@ -642,6 +642,11 @@ impl Toolchain {
     /// an `hgl` built with another is then made again.
     /// Refuse a partial scan before reuse and when checking a finished build.
     pub(super) fn try_key(&self, cache: &Path) -> Result<String, String> {
+        self.key_with_runtime(cache, hgl_hgraph::runtime::FILES)
+    }
+
+    /// The same SDK may serve different revisions of the embedded runtime.
+    fn key_with_runtime(&self, cache: &Path, runtime: &[(&str, &[u8])]) -> Result<String, String> {
         let mut hash = DefaultHasher::new();
         FORMAT.hash(&mut hash);
         self.hgraph.build.hash(&mut hash);
@@ -679,7 +684,7 @@ impl Toolchain {
         };
         sdk_headers(&self.hgraph.sdk.join("include"), root)?.hash(&mut hash);
         hash_dependency_libraries(&self.hgraph.deps.join("lib"), &mut hash);
-        hgl_hgraph::runtime::FILES.hash(&mut hash);
+        runtime.hash(&mut hash);
         Ok(format!("{:016x}", hash.finish()))
     }
 
@@ -2685,6 +2690,29 @@ mod tests {
             debug,
             no_pch: false,
         }
+    }
+
+    #[test]
+    fn an_edited_runtime_misses_the_shared_installation() {
+        let cache = tempfile::tempdir().unwrap();
+        let root = cache.path();
+        let mut tool = toolchain(root, Build::Optimised, false);
+        tool.no_pch = true;
+        let key = |contents: &[u8]| {
+            tool.key_with_runtime(root, &[("include/hglrt.h", contents)])
+                .unwrap()
+        };
+        let directory = super::toolchain_directory(root, &key(b"original"));
+        fs::create_dir_all(&directory).unwrap();
+        let description = read_description(
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+        )
+        .unwrap();
+        description
+            .save(&directory.join(super::DESCRIPTION))
+            .unwrap();
+        assert_eq!(tool.prepared(root, &key(b"original")), Some(description));
+        assert!(tool.prepared(root, &key(b"edited")).is_none());
     }
 
     #[test]

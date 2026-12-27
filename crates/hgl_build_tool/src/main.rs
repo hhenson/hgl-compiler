@@ -88,6 +88,9 @@ enum Mode {
         /// Run the test programs built into this directory, without Cargo.
         #[arg(long, conflicts_with = "cargo_options")]
         programs: Option<PathBuf>,
+        /// Record successful static checks by packed program for the workspace runner.
+        #[arg(long, requires_all = ["no_pins", "programs"])]
+        passed: Option<PathBuf>,
         /// Further options of `cargo test`, after `--`.
         #[arg(last = true)]
         cargo_options: Vec<OsString>,
@@ -193,6 +196,7 @@ fn run(mode: Mode) -> Result<bool> {
             no_pins,
             base,
             programs,
+            passed,
             cargo_options,
         } => {
             let selection = match (pins, no_pins) {
@@ -201,7 +205,7 @@ fn run(mode: Mode) -> Result<bool> {
                 _ => list_checks::Selection::Auto,
             };
             let source = match programs {
-                Some(directory) => list_checks::Source::Built(directory),
+                Some(directory) => list_checks::Source::Built { directory, passed },
                 None => list_checks::Source::Cargo(cargo_options),
             };
             return list_checks::check(selection, &base, &source);
