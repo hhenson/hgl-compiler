@@ -32,6 +32,7 @@ mod traces;
 mod unused;
 mod waits;
 mod waking;
+mod windows;
 
 /// Print each case just before running it, in table order.
 fn run_cases(cases: &[(&str, fn())]) {

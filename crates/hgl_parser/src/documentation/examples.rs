@@ -188,7 +188,9 @@ fn read_test(
     let positions = Positions {
         example,
         start,
-        close: example.fence.end.saturating_sub(1) as usize,
+        // An implicit fence ends with code, which can end in a multibyte
+        // character. In that case the wrapper follows the code boundary.
+        close: example.fence.end.saturating_sub(1).max(example.code_end) as usize,
     };
     let mut text = String::from(HEADER);
     text.push_str(&example.code);
