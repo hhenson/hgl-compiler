@@ -1,37 +1,7 @@
 //! `bytes` in blocks as they are written: `+=` where the place is (TYPE-1,
 //! EXPR-3), `is_contiguous`, and a constant in one block (TYPE-24).
 
-use hgl_diagnostics::render;
-
-use crate::{read_bundled_program, transpile_for};
-
-/// The C++ of module `m`, whose text is `source`.
-#[track_caller]
-fn written(source: &str) -> String {
-    let (sources, program, mut diagnostics) = read_bundled_program(&[("m.hgl", source)]);
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let before = diagnostics.len();
-    let lowered = hgl_lower::lower(
-        &program,
-        crate::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
-    let provides = &hgl_hgraph::runtime::provides;
-    let output = transpile_for(&lowered, provides, None, &mut diagnostics);
-    assert_eq!(
-        diagnostics.len(),
-        before,
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let unit = output.files.iter().find(|f| f.path == "modules/mod-m.cpp");
-    unit.expect("the module's unit").text.clone()
-}
+use crate::module as written;
 
 /// `line` is written, and as often as `times`.
 #[track_caller]

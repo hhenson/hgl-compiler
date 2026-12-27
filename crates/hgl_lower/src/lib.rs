@@ -36,6 +36,8 @@
 //! * [`code`]: value bindings, branches and hook exits (EXPR-3, CTRL-10, FN-7);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
+//! * [`operations`]: the checked list of core's native functions, by which
+//!   a call names one and a target says what its runtime lacks (NATIVE-7);
 //! * [`references`]: which captured inputs of a runtime selection may flow
 //!   to a reference input or whole-parameter follower (CTRL-2, TIME-10, FN-16);
 //! * [`optimise`]: body optimisations, starting with in-place string
@@ -75,6 +77,7 @@ pub mod endpoints;
 pub mod graphs;
 pub mod instances;
 pub mod nodes;
+pub mod operations;
 pub mod optimise;
 mod packs;
 pub mod pieces;
@@ -133,6 +136,8 @@ pub struct Lowered<'a> {
     pub graphs: Graphs,
     /// Written nodes, their instances and input variants (FN-2, GEN-2, ERR-15).
     pub nodes: nodes::Nodes,
+    /// Which of core's operations each of its native functions is (NATIVE-7).
+    pub operations: operations::Operations,
 }
 
 /// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
@@ -175,6 +180,7 @@ pub fn lower<'a>(
         services,
         graphs,
         nodes,
+        operations: operations::Operations::of(program),
     }
 }
 

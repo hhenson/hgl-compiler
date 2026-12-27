@@ -1015,7 +1015,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `application_host.h` | What an application's entry unit needs, and no hgraph header: `main`, which runs the run statement once, writes what became of it to a results file, and stops a run when its host asks: down standard input, or by an interrupt | RUN-3, CRUN-6 |
 
 A native is a function named as the emitter names the candidate
-(`hgl_hgraph`, `names::native_candidate`): the operator's name and the type
+(`hgl_hgraph`, `names::provider`): the operator's name and the type
 of each parameter, `add__i64_i64`. Both the name and the native call put
 ordinary parameters before configuration. Argument evaluation follows
 the written order (EXPR-13). One with a generic type parameter is a
