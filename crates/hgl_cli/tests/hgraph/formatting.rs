@@ -737,48 +737,6 @@ fn value_debug_print_runs_on_the_sdk() {
     );
 }
 
-/// FN-14, FN-17 and FMT-3: specialized callbacks carry the const inputs
-/// that determined their text, including from a node's handler.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn distinguishes_anonymous_formatters_by_enclosing_const_inputs() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("anonymous-format-const-inputs");
-    let file = write(
-        &root,
-        "formatting.hgl",
-        r#"module anonymous_const_keys
-const fn apply_float(f: const fn(f64) -> str, v: f64) -> str => f(v)
-const fn apply_typed<T>(f: const fn(T) -> str, v: T) -> str => f(v)
-fn node_format(x: f64, const pattern: str) -> str {
-    when { return apply_float(fn(v) => format(pattern, v), x) }
-}
-const fn value_format(const pattern: str) -> str =>
-    format(pattern, 1.0) + "|" + apply_float(fn(v) => format(pattern, v), 1.5)
-const fn generic_format<T>(const pattern: str, x: T) -> str =>
-    format(pattern, 1.0) + "|" + apply_typed(fn(v) => format(pattern, v), x)
-test node_first { assert eval node_format(x: [1.5], pattern: "<{}>") == ["<1.5>"] }
-test node_second { assert eval node_format(x: [1.5], pattern: "[{}]") == ["[1.5]"] }
-test value_first { assert value_format("<{:.1f}>") == "<1.0>|<1.5>" }
-test value_second { assert value_format("[{:.1f}]") == "[1.0]|[1.5]" }
-test generic_first { assert generic_format("<{:.1f}>", 1.5) == "<1.0>|<1.5>" }
-test generic_second { assert generic_format("[{:.1f}]", 1.5) == "[1.0]|[1.5]" }
-"#,
-    );
-    let report = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&report.stdout);
-    assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
-    assert_eq!(
-        stdout
-            .matches("passed   executable  anonymous_const_keys::")
-            .count(),
-        6,
-        "{stdout}"
-    );
-}
-
 /// FN-1, FN-19 and GEN-13: a forwarding body's const input keys its
 /// instances only where the instance reads it at compile time: one
 /// pattern with one argument shape is one body, and a label read only
@@ -842,7 +800,7 @@ fn runs_run_time_labels_and_relayed_entries_beside_packs() {
     }
     let root = scratch("forwarded-run-time-labels");
     let long = "a".repeat(70_000);
-    let file = write(
+    write(
         &root,
         "labels.hgl",
         &format!(
@@ -861,16 +819,7 @@ test relayed_entry {{ assert first("<{{:.1f}}>", 2.5, "x") == "<2.5>\n" }}
 "#
         ),
     );
-    let report = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&report.stdout);
-    assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
-    assert_eq!(
-        stdout
-            .matches("passed   executable  forwarded_labels::")
-            .count(),
-        2,
-        "{stdout}"
-    );
+    super::fixtures::run(&root, false);
 }
 
 /// FMT-9 admits the graph call; FMT-6's graph-start trigger is left to

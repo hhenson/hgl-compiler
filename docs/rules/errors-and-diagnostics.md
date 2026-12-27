@@ -201,7 +201,8 @@ hgraph: partial
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
-  The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
+  The replacement assertions in `hgl_cli/tests/fixtures/probe.captured_function.hgl`
+  run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
   with no cycles. Deferred construction and HGL start and stop failures escape
   enclosing boundaries with their raise sites (ERR-17). Host exceptions
