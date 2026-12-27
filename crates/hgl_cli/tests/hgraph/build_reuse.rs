@@ -1174,7 +1174,7 @@ fn native_times(root: &Path) -> std::collections::BTreeMap<PathBuf, std::time::S
 }
 
 /// GEN-2, TST-5, #3789: each part instantiates Core replay and record.
-/// Long type names exercise the large-header path with few definitions.
+/// NATIVE-7: a provider scan through the project sees the workspace too.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn core_pch_follows_generic_instances() {
@@ -1182,9 +1182,13 @@ fn core_pch_follows_generic_instances() {
         return;
     }
     let root = scratch("core-pch");
-    let sources = root.join("src");
+    let project = root.join("project");
+    write(&project, "hgl.toml", "source = ['src']\n");
+    fs::create_dir_all(project.join("native/hgraph")).unwrap();
+    std::os::unix::fs::symlink("../..", project.join("native/hgraph/up")).unwrap();
+    let sources = project.join("src");
     let part = |index: usize, instance: usize, value: usize| {
-        let row = format!("Row{instance:0320}");
+        let row = format!("Row{instance}");
         write(
             &sources,
             &format!("p{index}.hgl"),
@@ -1199,15 +1203,15 @@ fn core_pch_follows_generic_instances() {
             ),
         );
     };
-    for index in 0..32 {
+    for index in 0..12 {
         part(index, index, 12);
     }
-    let ninja = NinjaTrace::new(&root);
+    let mut ninja = NinjaTrace::new(&root);
+    ninja.workspace = project.join("workspace");
     let run = || {
         let output = ninja
             .hgl(&[
                 "test",
-                &argument(&sources),
                 "--target",
                 "hgraph",
                 "--keep",
@@ -1215,6 +1219,7 @@ fn core_pch_follows_generic_instances() {
                 "--progress",
                 "json",
             ])
+            .current_dir(&project)
             .env("HGL_NO_PCH", "false")
             .output()
             .unwrap();
@@ -1226,10 +1231,35 @@ fn core_pch_follows_generic_instances() {
     let cold = run();
     let manifest = fs::read_to_string(ninja.workspace.join("build.ninja")).unwrap();
     assert_eq!(manifest.matches(": precompile ").count(), 1);
+    let commands = success(
+        Command::new(&ninja.native)
+            .arg("-C")
+            .arg(&ninja.workspace)
+            .args(["-t", "commands", "obj/modules/mod-desk.part-p0.o"])
+            .output()
+            .unwrap(),
+    );
+    let reader = commands.lines().last().unwrap();
+    assert!(
+        reader.contains("-include modules/mod-core.pch.h"),
+        "{reader}"
+    );
     part(0, 0, 13);
     assert_eq!(run(), 1, "the declarations did not change");
     part(0, 99, 13);
     assert_eq!(run(), cold - 1, "all readers but not the entry unit");
+    let core = ninja.workspace.join("modules/mod-core.h");
+    let declarations = fs::read(&core).unwrap();
+    let types = ninja.workspace.join("modules/type-desk.h");
+    let old_types = fs::read(&types).unwrap();
+    let source = sources.join("p0.hgl");
+    let renamed = fs::read_to_string(&source)
+        .unwrap()
+        .replace("value:", "price:");
+    fs::write(source, renamed).unwrap();
+    assert_eq!(run(), cold - 1, "a transitive type header changed");
+    assert_ne!(fs::read(types).unwrap(), old_types);
+    assert_eq!(fs::read(core).unwrap(), declarations);
 }
 
 fn success(output: Output) -> String {

@@ -68,7 +68,9 @@ fn object_stem<'a>(dir: &str, name: &'a str) -> Option<&'a str> {
 
 fn is_recorded_product_name(dir: &str, name: &str) -> bool {
     match dir {
-        "modules" => matches!(name, "mod-core.pch.h.pch" | "mod-core.pch.h.gch"),
+        "modules" => {
+            name != "mod-core.pch.h" && name.starts_with(super::build::CORE_PRODUCT_PREFIX)
+        }
         // Objects (`.o`) and any compiler side products (`-fdump-*`, `.dwo`,
         // `.gcno`, etc.) recorded in the workspace stamps; clean() still
         // requires an exact digest match in the stamps before deleting.
