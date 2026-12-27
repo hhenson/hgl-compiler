@@ -327,8 +327,12 @@ fn package(
             "holds a CMake package `{name}` that resolves outside `{relative}`"
         ));
     }
-    // The runtime finds hgraph unversioned first. Its later exact lookup
-    // must select the same config. Dependencies are exact from the start.
+    // A whole package has the version file of the config CMake loads. The
+    // runtime and the probe ask for hgraph at no version, so CMake takes the
+    // first config and would not miss its version file: this check alone
+    // refuses a package cut short there. hgraph's package asks for the
+    // dependencies at exact versions, for which CMake takes a config that
+    // has a version file.
     if name == "hgraph" {
         present.truncate(1);
     }
