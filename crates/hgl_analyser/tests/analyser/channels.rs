@@ -689,9 +689,12 @@ fn symbolic_pack_keys_follow_forwarding_and_agree() {
     channels(
         r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
 struct Wrap<const k: i64, ...Us> { inner: Pick<k, ...Us> }
+struct AtomicPrefix<const k: i64, ...Us> { inner: Pick<k, atomic<Pair>, ...Us> }
 struct Prefix<const k: i64, ...Us> { inner: Pick<k, i64, ...Us> }
 channel nested<const k: i64>(send: Wrap<k, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_spread<const k: i64, ...Ts>(send: Wrap<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel nested_bad<const k: i64>(send: AtomicPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_good<const k: i64>(send: AtomicPrefix<k, i64>?)
 channel nested_prefix<const k: i64>(send: Prefix<k, atomic<Pair>, atomic<Pair>>?)
 channel shared<const k: i64>(send: tuple<Pick<k, i64, atomic<Pair>>, Pick<k, atomic<Pair>, i64>>?) #! local:type/channel.type SVC-41
 channel shared_nested<const k: i64>(send: tuple<Wrap<k, i64, atomic<Pair>>, Pick<k, atomic<Pair>, i64>>?) #! local:type/channel.type SVC-41
@@ -699,6 +702,25 @@ channel shared_end<const k: i64>(send: tuple<Pick<k, atomic<Pair>, i64>, Pick<k,
 channel independent<const k: i64, const j: i64>(send: tuple<Pick<k, i64, atomic<Pair>>, Pick<j, atomic<Pair>, i64>>?)
 "#,
     );
+}
+
+/// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
+#[test]
+fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
+    let pack = |ordinary_at| {
+        let mut arguments = ["atomic<Pair>"; 17];
+        arguments[ordinary_at] = "i64";
+        arguments.join(", ")
+    };
+    let first = pack(1);
+    let second = pack(2);
+    let last = pack(16);
+    channels(&format!(
+        r#"struct Pick<const k: i64, ...Us> {{ value: Us[k] }}
+channel conflict<const k: i64>(send: tuple<Pick<k, {first}>, Pick<k, {second}>>?) #! local:type/channel.type SVC-41
+channel shared_last<const k: i64>(send: tuple<Pick<k, {last}>, Pick<k, {last}>>?)
+"#
+    ));
 }
 
 /// GEN-10c, GEN-10d: lengths are found or ruled out exactly, however long.

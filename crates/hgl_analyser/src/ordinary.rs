@@ -65,12 +65,8 @@ pub(crate) fn never(program: &Program, asked: &[(&Type, Ask<'_>)], beside: &[&Ty
 #[derive(Clone, Copy)]
 enum KeyTrial {
     Index(i64),
-    Outside,
+    Outside(i64),
 }
-
-/// Try both directions, as GEN-17a counts negative indices from the end.
-/// Larger indices remain possible unless the length proof can rule them out.
-const KEY_RADIUS: i64 = 16;
 
 /// Total walks across the branches of one declaration proof (GEN-13).
 const KEY_TRIAL_LIMIT: usize = 128;
@@ -126,18 +122,30 @@ fn try_keys(
         return Evidence::Possible;
     }
 
-    let indices = (0..KEY_RADIUS).flat_map(|offset| [offset, -1 - offset]);
-    let choices = std::iter::once(KeyTrial::Outside).chain(indices.map(KeyTrial::Index));
     let mut rejected = false;
-    for choice in choices {
-        trials.push((key, choice));
-        let evidence = try_keys(program, asked, beside, strict, trials, budget);
+    for offset in 0..KEY_TRIAL_LIMIT as i64 {
+        // GEN-17a: the same offset can count from the front or the back.
+        // Rule out the untried offsets by their required pack lengths.
+        trials.push((key, KeyTrial::Outside(offset)));
+        let outside = try_keys(program, asked, beside, strict, trials, budget);
         trials.pop();
-        match evidence {
-            Evidence::Possible => return Evidence::Possible,
-            Evidence::Rejected if matches!(choice, KeyTrial::Index(_)) => rejected = true,
-            _ => {}
+        // Establish a fitting key before reporting a channel fault.
+        if outside == Evidence::Impossible || (outside == Evidence::Rejected && rejected) {
+            break;
         }
+        for index in [offset, -1 - offset] {
+            trials.push((key, KeyTrial::Index(index)));
+            let evidence = try_keys(program, asked, beside, strict, trials, budget);
+            trials.pop();
+            match evidence {
+                Evidence::Possible => return Evidence::Possible,
+                Evidence::Rejected => rejected = true,
+                Evidence::Impossible => {}
+            }
+        }
+    }
+    if *budget == 0 {
+        return Evidence::Possible;
     }
     if rejected {
         Evidence::Rejected
@@ -486,7 +494,7 @@ impl Walk<'_> {
                                 };
                                 self.past(&length, offset)
                             }
-                            Some(KeyTrial::Outside) => self.past(&length, KEY_RADIUS as u64),
+                            Some(KeyTrial::Outside(offset)) => self.past(&length, offset as u64),
                             None => self.past(&length, 0),
                         }
                     }
