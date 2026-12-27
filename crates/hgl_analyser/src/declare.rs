@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
+use crate::body::terms::{Head, Primitive, Role as InputRole, Term};
 use crate::body::{
     BodyStore, Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
     TokenSite, WrittenForm,
@@ -783,19 +784,26 @@ impl Walk<'_> {
     }
 }
 
-/// UNIT-14, CAP-6: core's `put` takes no configuration. A value passed
-/// to it may itself contain a configured call. Leave recovery to the parser.
+/// UNIT-14: a store statement is an `inject` or a call, whose grammar has
+/// no generic arguments. Core's `put` takes no configuration (CAP-6), but
+/// a value passed to it may itself contain a configured call. A gap is
+/// syntax the parser has reported.
 fn can_set_store(body: &OwnerBody) -> bool {
     let Some(root) = body.root(Slot::Body) else {
         return true;
     };
-    let statement = body.origin(root.at);
-    match statement.form {
-        WrittenForm::Expr => statement.wrapped.is_some_and(|inner| {
-            let expression = body.origin(inner);
-            expression.form == WrittenForm::Call && !expression.has_configuration
-        }),
-        WrittenForm::InjectDecl | WrittenForm::Recovered => true,
+    match body.term(root.term) {
+        Term::Apply {
+            head: Head::Callable(_),
+            inputs,
+        } => !inputs
+            .iter()
+            .any(|input| matches!(input.role, InputRole::Generic | InputRole::Configuration(_))),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Capability),
+            ..
+        }
+        | Term::Gap { .. } => true,
         _ => false,
     }
 }

@@ -159,3 +159,29 @@ fn recovery_keeps_each_following_application_statement() {
         checked.report
     );
 }
+
+#[test]
+fn a_puts_empty_configuration_is_reported_once() {
+    // UNIT-14, EXPR-10: the parser rejects `{}`, and the call is still a
+    // `put`. Generic arguments make it no store statement.
+    let puts = |call: &str| {
+        let source = application(&format!(
+            "inject global_state\n{call}(global_state, \"k\", 1)"
+        ));
+        common::check_broken(&[("a.hgl", &source)])
+    };
+    let empty = puts("put{}");
+    let [syntax] = empty.front_end_findings.as_slice() else {
+        panic!("{}", empty.report);
+    };
+    assert_eq!(syntax.at, "a.hgl:5:4");
+    assert!(empty.findings.is_empty(), "{}", empty.report);
+    let generic = puts("put<i64>");
+    assert!(generic.front_end_findings.is_empty(), "{}", generic.report);
+    assert_eq!(
+        generic.summary(),
+        ["a.hgl:5:1 phase/application.statement UNIT-14"],
+        "{}",
+        generic.report
+    );
+}
