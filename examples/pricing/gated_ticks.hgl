@@ -1,0 +1,9 @@
+module examples.pricing.gated_ticks
+
+fn approved_tick(price: i64, open: bool) -> i64 {
+    when modified(price) && valid(price, open) { if open { return price } }
+}
+
+test only_open_market_prices_publish {
+    assert eval approved_tick([100, _, 102, _, 104], [_, true, _, false]) == [_, _, 102]
+}
