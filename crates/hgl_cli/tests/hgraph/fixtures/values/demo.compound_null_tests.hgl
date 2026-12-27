@@ -1,4 +1,5 @@
 module demo.compound_null_tests
+# eval-run: compiler, 1 test: shared lowering and emission of compound null tests on both runtimes
 
 # ERR-12, TYPE-14, CTRL-10: test the value that reaches the comparison.
 fn block_null(gate: bool) -> bool {

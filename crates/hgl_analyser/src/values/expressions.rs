@@ -481,26 +481,12 @@ impl<'a> Typer<'a> {
             }
             // A block or an `if` whose value is used.
             _ if node.block() || node.conditional() => {
-                // ERR-12: comparing with a written null needs presence
-                // alone. Keep ordinary diagnostics if the operand has
-                // an unresolved payload or lacks a value.
-                let fit = if fit == ExpressionFit::NullTest {
-                    let mark = self.mark();
-                    let (value, outcome, source) =
-                        self.flow_with_fit(node, Some(&Type::Unknown), value_use, fit);
-                    if matches!(outcome, Outcome::Null | Outcome::Returns) {
-                        return (value, source);
-                    }
-                    self.take_back(mark, false);
-                    ExpressionFit::Value
-                } else {
-                    fit
-                };
-                let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
+                let (value, outcome, source) =
+                    self.flow_for_expression(node, expected, value_use, fit);
                 // CTRL-10: "A block whose last statement is an
                 // expression has that expression's value and type; any
                 // other block has none."
-                if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
+                if value_use == ValueUse::Required && matches!(outcome, Some(Outcome::Nothing)) {
                     self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
@@ -513,7 +499,7 @@ impl<'a> Typer<'a> {
                 }
                 // TYPE-14: what is null alone is of the type its place
                 // expects, and rejects where nothing gives it one.
-                if matches!(outcome, Outcome::Null) {
+                if matches!(outcome, Some(Outcome::Null)) {
                     let mut value = value;
                     match expected {
                         // An `any` place makes it an `any?` (TYPE-8), and a
