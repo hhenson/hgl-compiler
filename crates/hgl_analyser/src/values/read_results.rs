@@ -12,7 +12,7 @@ use crate::body::TermKey;
 use crate::hir;
 use crate::instance_set::Decision;
 use crate::program::{DirectAnonymous, WarningRead};
-use crate::selections::{Call, Identity, Read, Selected};
+use crate::selections::{Basis, Call, Case, Identity, Origin, Read, Selected};
 use crate::types::Type;
 
 #[derive(Clone)]
@@ -21,6 +21,10 @@ pub(super) enum Event {
     Site(Rc<Call>),
     /// The decision for the name or symbol at this location.
     Decision(Location, Option<TestCandidateScope>, Rc<Decision>),
+    /// GEN-7: how a generic body settles this call.
+    Basis(Location, Basis),
+    /// One of the cases of the call of this origin here ([`Basis::Listed`]).
+    Member(Location, Origin, Rc<Case>),
     /// GEN-7: this default's call depends on an enclosing parameter.
     PerInstance(Location),
     /// GEN-7: the destination depends on an enclosing type unless GEN-8 fixes it.
@@ -33,21 +37,38 @@ pub(super) enum Event {
 
 /// Optional selection output shared by the lexical body readers.
 #[derive(Default)]
-pub(crate) struct Reports(RefCell<Vec<Event>>);
+pub(crate) struct Reports {
+    events: RefCell<Vec<Event>>,
+    /// Observe every call for [`crate::open_calls`]: those of generic
+    /// bodies and those the ordinary report has no site for.
+    every_call: bool,
+}
 
 impl Reports {
+    /// The observations [`crate::open_calls`] reads.
+    pub(crate) fn of_every_call() -> Self {
+        Self {
+            every_call: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn every_call(&self) -> bool {
+        self.every_call
+    }
+
     pub(super) fn len(&self) -> usize {
-        self.0.borrow().len()
+        self.events.borrow().len()
     }
 
     pub(super) fn truncate(&self, len: usize) {
-        self.0.borrow_mut().truncate(len);
+        self.events.borrow_mut().truncate(len);
     }
 
     /// GEN-5, GEN-10b: leave the written site unjudged if its search
     /// exhausted. Keep decisions for independent calls in its operands.
     pub(super) fn discard_decision(&self, start: usize, at: Location) {
-        let mut events = self.0.borrow_mut();
+        let mut events = self.events.borrow_mut();
         // Named calls enter at the whole expression, symbols at their token.
         let token = events[start..]
             .iter()
@@ -66,20 +87,20 @@ impl Reports {
     }
 
     pub(super) fn since(&self, start: usize) -> Box<[Event]> {
-        self.0.borrow()[start..].into()
+        self.events.borrow()[start..].into()
     }
 
     pub(super) fn replay(&self, reports: &[Event]) {
-        self.0.borrow_mut().extend_from_slice(reports);
+        self.events.borrow_mut().extend_from_slice(reports);
     }
 
     pub(super) fn push(&self, event: Event) {
-        self.0.borrow_mut().push(event);
+        self.events.borrow_mut().push(event);
     }
 
     /// The events in order, for [`Reports::finish`].
     pub(super) fn into_events(self) -> Vec<Event> {
-        self.0.into_inner()
+        self.events.into_inner()
     }
 }
 
