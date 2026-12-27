@@ -6,6 +6,11 @@ export fn costed(price: i64, lots: i64) -> i64 {
     when modified(price) && valid(lots) { return price * lots }
 }
 
+# FN-7, NUM-2, ERR-17.3. Scalar arithmetic executes in the handler.
+fn amount_with_fee(price: i64, lots: i64) -> i64 {
+    when { return price * lots + 1 }
+}
+
 struct Quote { bid: i64 }
 
 # TIME-4, ERR-14. Naming the child leaves its payload unread until the guard holds.
@@ -54,6 +59,7 @@ fn unread_capture(price: i64) -> i64 {
 }
 
 test wakes {
+    assert eval amount_with_fee([2, 3], [4, 5]) == [9, 16]
     assert eval costed(price: [2, _, 3], lots: [_, 5, _]) == [_, _, 15]
     assert eval priced(price: [2]) == [2]
 }

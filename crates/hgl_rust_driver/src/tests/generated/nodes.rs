@@ -232,3 +232,100 @@ fn written_node_cycles_allocate_nothing() {
         String::from_utf8_lossy(&ran.stderr)
     );
 }
+
+/// NUM-2, NUM-3, NUM-4, EXPR-2, ERR-17.3, ERR-17.5. Reproduce the timed
+/// records in #3101 and check the first failure in each handler and graph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn written_node_operations_run_and_fail_at_their_own_lines() {
+    let source = r#"module m
+fn double(x: i64) -> i64 { when { return x * 2 + 1 } }
+fn twice(x: i64) -> i64 => double(double(x))
+fn divides(x: i64) -> i64 { when { return 12 // x } }
+fn pass(x: i64) -> i64 { when { return x } }
+fn over(x: i64) -> i64 {
+    when {
+        let more = if x == 0 { 9223372036854775807 } else { 0 }
+        let saved = more
+        return x + 1 + saved - 1
+    }
+}
+fn two_failures(x: i64, y: i64) -> i64 => over(pass(pass(x))) + divides(y)
+fn positional(x: i64) -> i64 {
+    when {
+        return (12 // x) # positional first
+             + (12 % x)
+    }
+}
+fn named(x: i64) -> i64 {
+    when {
+        return add_(rhs: 12 // x, # named first
+                    lhs: 12 % x)
+    }
+}
+fn node_sum(x: i64, y: i64) -> i64 {
+    when {
+        return x
+             + y # node symbol
+    }
+}
+fn lifted_sum(x: i64, y: i64) -> i64 {
+    return x
+         + y # lifted symbol
+}
+fn sub(x: i64) -> i64 { when { return x - 1 } }
+fn mul(x: i64) -> i64 { when { return x * 2 } }
+fn neg(x: i64) -> i64 { when { return -x } }
+fn rem(x: i64) -> i64 { when { return 12 % x } }
+fn real_over(x: f64) -> f64 { when { return (x + x) - (-x * x) } }
+fn real(x: f64) -> f64 { when { return (12.0 // x) + (12.0 % x) } }
+fn real_equal(x: f64, y: f64) -> bool { when { return x == y } }
+fn bool_equal(x: bool, y: bool) -> bool { when { return x == y } }
+fn lifted_equal(x: i64, y: i64) -> bool => x == y
+test traces {
+    assert eval twice([1, _, 2]) == [7, _, 11]
+    assert eval over([1, 5]) == [1, 5]
+    assert eval two_failures([1], [1]) == [13]
+    assert eval real_equal([1.0, 2.0], [1.0, 3.0]) == [true, false]
+    assert eval bool_equal([true, false], [true, true]) == [true, false]
+    assert eval lifted_equal([1, 2], [1, 3]) == [true, false]
+    eval real([0.0])
+    eval real_over([1e308])
+}
+test graph_failure { eval two_failures([1, 0], [1, 0]) }
+test operand_failure { eval positional([0]) }
+test named_failure { eval named([0]) }
+test node_overflow { eval node_sum([9223372036854775807], [1]) }
+test lifted_overflow { eval lifted_sum([9223372036854775807], [1]) }
+test sub_overflow { eval sub([-9223372036854775808]) }
+test mul_overflow { eval mul([9223372036854775807]) }
+test neg_overflow { eval neg([-9223372036854775808]) }
+test remainder_failure { eval rem([0]) }
+"#;
+    let directory = scratch();
+    let checked = Checked::from_source(directory.path(), source);
+    let (_, ran) = checked.run(&checked.output).unwrap();
+    assert_eq!(ran.len(), 10);
+    assert!(matches!(ran[0].0, CaseOutcome::Passed));
+    for ((outcome, _), (marker, code, node)) in ran[1..].iter().zip([
+        ("fn divides", "division_by_zero", "divides"),
+        ("# positional first", "division_by_zero", "positional"),
+        ("# named first", "division_by_zero", "named"),
+        ("# node symbol", "out_of_range", "node_sum"),
+        ("# lifted symbol", "out_of_range", "add_"),
+        ("fn sub(", "out_of_range", "sub"),
+        ("fn mul(", "out_of_range", "mul"),
+        ("fn neg(", "out_of_range", "neg"),
+        ("fn rem(", "division_by_zero", "rem"),
+    ]) {
+        let line = source
+            .lines()
+            .position(|line| line.contains(marker))
+            .unwrap()
+            + 1;
+        assert!(
+            said(outcome).ends_with(&format!("m.hgl:{line}: numeric.{code}, in run of `{node}`")),
+            "{outcome:?}"
+        );
+    }
+}

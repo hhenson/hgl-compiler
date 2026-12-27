@@ -861,14 +861,36 @@ fn with_var(x: i64) -> i64 {
         [
             "2: the type `i64?` of the input `maybe`",
             "5: a `ref` result",
-            "12: a call in a node handler",
+            "13: a `stop` hook",
             "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
-    assert_eq!(
-        report.unsupported_form.as_deref(),
-        Some("a call in a node handler")
-    );
+    assert_eq!(report.unsupported_form.as_deref(), Some("a `stop` hook"));
     assert!(output.files.is_empty());
+}
+
+/// OPS-12, NUM-11. Diagnostics name the unwritten comparison and tolerance.
+#[test]
+fn written_nodes_name_unsupported_comparisons() {
+    let (_, said) = module(
+        "module m
+fn ordered(x: i64) -> i64 {
+    when {
+        let m = if x > 2 { x * 2 } else { 1 }
+        return 12 // (m - 1)
+    }
+}
+fn close(x: f64, y: f64) -> bool {
+    when { return x =={rel: 0.01} y }
+}
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "4: the `Target::Function` call of `gt_` (`>`)",
+            "9: the operation `eq_` with a nondefault `rel`",
+        ],
+    );
 }

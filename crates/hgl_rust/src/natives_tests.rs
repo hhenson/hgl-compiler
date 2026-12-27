@@ -70,10 +70,9 @@ fn every_entry_is_a_native_candidate_of_core() {
             panic!("no signature for {}", item.name);
         };
         let tokens = declaration_tokens(source.slice(item.span()));
-        let parameters: Vec<_> = signature
-            .parameters
-            .iter()
-            .map(|parameter| parameter.ty.to_string())
+        let candidate = matches!(item.kind, DeclarationKind::NativeCandidate(..));
+        let parameters: Vec<_> = hgl_lower::operations::provider_order(signature, candidate)
+            .map(|(_, parameter)| parameter.ty.to_string())
             .collect();
         let result = signature.result.as_ref().map(ToString::to_string);
         assert!(
@@ -162,22 +161,21 @@ fn the_list_of_operations_says_which_bodies_raise() {
     let (program, _) = analysed(&[]).unwrap_or_else(|said| panic!("{said}"));
     let core = program.core().unwrap();
     let operations = hgl_lower::operations::Operations::of(&program);
-    let mut bodies = 0;
+    let mut bodies = BTreeSet::new();
     for (index, item) in program.modules[core].declarations.iter().enumerate() {
         let Some(operation) = operations.get(core, index) else {
             continue;
         };
         let row = operation.get();
-        let written: Vec<_> = super::WRITTEN
-            .iter()
-            .copied()
-            .flatten()
-            .filter(|native| {
-                (native.name, native.parameters, Some(native.result))
-                    == (row.name, row.parameters, row.result)
+        let written: Vec<_> = super::candidates(operation)
+            .map(|(index, body)| {
+                assert!(
+                    bodies.insert(index),
+                    "body matches multiple operations: {body:?}"
+                );
+                body
             })
             .collect();
-        bodies += written.len();
         let source = program.source(item.at.file).unwrap();
         let tokens = declaration_tokens(source.slice(item.span()));
         let can_fail = written.is_empty()
@@ -185,7 +183,10 @@ fn the_list_of_operations_says_which_bodies_raise() {
             || tokens.windows(2).any(|part| part == [".", "fail"]);
         assert!(row.fails || !can_fail, "{row:?}");
     }
-    assert_eq!(bodies, super::WRITTEN.iter().map(|rows| rows.len()).sum());
+    assert_eq!(
+        bodies.len(),
+        super::WRITTEN.iter().map(|rows| rows.len()).sum()
+    );
 }
 
 /// FN-6, FN-11: the node of `x * y + 1`, whole. Each has every connection as an
@@ -418,8 +419,10 @@ fn unsupported_calls_name_the_missing_type_or_candidate() {
         ("a + y", "the lifted call of `add_`"),
         ("a * 2", "the lifted call of `mul_`"),
         ("x > y", "the lifted call of `gt_`"),
-        ("x == y", "the lifted call of `eq_`"),
-        ("a =={abs: 0.5} b", "the lifted call of `eq_`"),
+        (
+            "a =={abs: 0.5} b",
+            "the lifted call of `eq_` with a nondefault `abs`",
+        ),
         ("x > y && a > b", "the lifted call of `gt_`"),
     ];
     let mut source = String::from("module m\nconst Zero: ZeroPolicy = .nan\n");

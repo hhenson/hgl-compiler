@@ -101,9 +101,10 @@ hgraph: done
 
 hgl-rust: partial
 
-- The shared value rules implement exact and configured equality for numeric
-  pairs and report invalid tolerances. The emitter still needs to bind the
-  options and report the fault (#3274, R2.5).
+- Written nodes and lifted calls compare two `i64` values or two `f64` values
+  with the default zero tolerances. The target names an unsupported option
+  when declining nonzero tolerances. Mixed numeric equality, configured
+  tolerances and `numeric.invalid_tolerance` emission remain open (#3274).
 
 ## NUM-5
 

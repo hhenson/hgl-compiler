@@ -41,6 +41,13 @@ hgraph: partial
   a failure. Calls with no resolved target or argument slot have defensive reports.
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- Scalar native calls in node handlers use lowering's hold decision. Named
+  arguments reach the native in parameter order after any ordered evaluations.
+  The release tests cover two failing operands in positional and named calls.
+- Left: HGL function calls and passing places.
+
 ## EXPR-3
 
 analyser: partial

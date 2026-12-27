@@ -1,7 +1,8 @@
 //! The Rust transpiler's table of core's native functions (NATIVE-1) and the
 //! Rust for a node of a lifted call (FN-6).
 
-use hgl_analyser::Signature;
+use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Program, Scalar, Signature, Type};
+use hgl_lower::operations::OperationId;
 
 mod later;
 mod numbers;
@@ -191,24 +192,72 @@ impl Node<'_> {
     }
 }
 
-/// The rows and bodies with the declaration's name and input types. Number
-/// before filtering so that all calls agree on the row (FN-3). The caller
-/// also matches the result and policy.
-pub(crate) fn candidates<'a>(
-    name: &'a str,
-    signature: &Signature,
-) -> impl Iterator<Item = (usize, &'static Native)> + 'a {
-    let parameters: Vec<_> = signature
-        .parameters
+/// OPS-12. Core's ordered same-type equality compares the outcome of
+/// `compare_` with equivalent. For bool this is scalar equality.
+pub(crate) static BOOL_EQUAL: Native = Native::new("eq_", &["bool", "bool"], "bool", "lhs == rhs");
+
+/// A distinct wiring key after the operation bodies.
+pub(crate) fn boolean_equality_row() -> usize {
+    WRITTEN.iter().map(|family| family.len()).sum()
+}
+
+/// The core HGL candidate covered by the Boolean specialization.
+pub(crate) fn boolean_equality(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+    generics: &[Argument],
+) -> bool {
+    let declared = &program.modules[module].declarations[declaration];
+    program.core() == Some(module)
+        && declared.name == "eq_"
+        && matches!(declared.kind, DeclarationKind::Implementation(..))
+        && matches!(generics, [Argument::Type(Type::Scalar(Scalar::Bool))])
+}
+
+/// NUM-3, NUM-12, OPS-7, OPS-8. A policy member selects the Rust body.
+pub(crate) fn policy<'a>(
+    signature: &'a Signature,
+    arguments: &'a [Argument],
+) -> Option<(&'a str, Option<&'a str>, Policy<'a>)> {
+    signature
+        .generics
         .iter()
-        .map(|p| p.ty.to_string())
-        .collect();
+        .zip(arguments)
+        .find_map(|(generic, argument)| {
+            let member = match argument {
+                Argument::Constant(constant) => match &constant.value {
+                    ConstantValue::Member(member) => Some(&*member.name),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match generic.name.as_str() {
+                "zero" => Some(("zero", member, Policy::Zero(member))),
+                "invalid" => Some(("invalid", member, Policy::Invalid(member))),
+                _ => None,
+            }
+        })
+}
+
+/// The Rust bodies of a checked operation (NATIVE-7). Number before
+/// filtering so that all calls agree on the wiring key (FN-3).
+pub(crate) fn candidates(id: OperationId) -> impl Iterator<Item = (usize, &'static Native)> {
+    let row = id.get();
     WRITTEN
         .iter()
         .copied()
         .flatten()
         .enumerate()
-        .filter(move |(_, native)| native.name == name && native.parameters == parameters)
+        .filter(move |(_, native)| {
+            (native.name, native.parameters, Some(native.result))
+                == (row.name, row.parameters, row.result)
+        })
+}
+
+/// NUM-4, NUM-11. Numeric equality bodies implement the zero defaults.
+pub(crate) fn is_tolerance(parameter: &str) -> bool {
+    matches!(parameter, "abs" | "rel")
 }
 
 #[cfg(test)]

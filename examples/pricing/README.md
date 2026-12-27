@@ -302,13 +302,13 @@ size. The conversion lifts onto the feed ([OPS-6][core-scalar], [FN-6][functions
 export fn price_from_ticks(ticks: i64) -> f64 => convert<f64>(ticks) * 0.125
 ```
 
-A scalar node in `gated_ticks.hgl` republishes price ticks while the
-market is open. The open flag is passive. Its value admits a price tick
+A scalar node in `gated_ticks.hgl` applies a fixed tick adjustment while
+the market is open, on both hgraph and hgl-rust. The open flag is passive. Its value admits a price tick
 without waking the node itself ([TIME-3][temporal], [TIME-4][temporal]).
 
 ```hgl
-fn approved_tick(price: i64, open: bool) -> i64 {
-    when modified(price) && valid(price, open) { if open { return price } }
+fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
+    when modified(price) && valid(price, open) { if open { return price + adjustment } }
 }
 ```
 
