@@ -148,6 +148,7 @@ analyser: done
 - A node's declarations precede its hooks and stand in its body itself; one `start`, one `stop`; a source is held to the same
 - A state's initialiser reads no temporal input (`state.input_read`)
 - `start` reads no temporal input and gives none to an endpoint operation (`input.lifecycle`); `stop` reads one under manual admission, each read under a guard (`payload.unguarded`), a struct's, a tuple's or a fixed list's whole read under its `all_valid` (TIME-4)
+- `valid()` and `modified()` select every temporal input (TIME-3). In `start` they report one `input.lifecycle` per call if the node has a temporal input (#2336); a pack that admits no entry, `...i64{0}`, is none (GEN-10c). The explicit empty selections `valid([])` and `modified([])` are allowed there.
 - Inputs are passive in `stop`; `activate` and `passivate` there are `input.lifecycle`.
 - A cache's initialiser reads no temporal input (`cache.input_read`, TIME-6).
 - A read in an anonymous function written in any of them is held to the same
@@ -229,7 +230,10 @@ hgraph: partial
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
 - A list position dropped and given again in one evaluation starts anew in the
-  same way (TYPE-16). Left: a position removed and given an equal value ticks (#2586).
+  same way (TYPE-16). An empty child given back by a whole write or delta
+  stays valid and quiet. A final drop or a position left as a gap loses that
+  value (END-5, #3196).
+  Left: a position removed and given an equal value ticks (#2586).
   `removed` leaves out a position that held no value before it was dropped (#2757).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
@@ -372,7 +376,8 @@ hgraph: partial
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
 - A dictionary entry or list position that is removed is not valid in that cycle for an ordinary reader
-  that a saved reference gave it to, and the reader is woken (END-10, #2342).
+  that a saved reference gave it to, and the reader is woken, including on loss
+  of a valid empty collection or zero-child composite (END-10, #2342, #3196).
 - A struct, tuple or fixed list made of separate connections (EXPR-9, EXPR-15) is a designation from the first
   cycle, as one with a single source is: given to a `ref` parameter, followed by a `ref` result, or taken as a
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to

@@ -18,6 +18,41 @@ fn a_forbidden_include_flag_is_detected() -> Result<()> {
     Ok(())
 }
 
+/// The shared walk asks for a directory where a link's target ends in `/`
+/// or `/.`, as the system does. What an error means is the caller's to
+/// say: the audit takes it for a missing tail (#3706).
+#[cfg(unix)]
+#[test]
+fn a_link_target_keeps_its_directory_requirement() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let strict = |part: &Path| match part.symlink_metadata() {
+        Ok(entry) if entry.is_symlink() => part.read_link().map(Some),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().canonicalize()?;
+    fs::write(root.join("file"), "")?;
+    fs::create_dir(root.join("directory"))?;
+    for name in ["file", "directory", "missing"] {
+        for (i, ending) in ["", "/", "/."].into_iter().enumerate() {
+            let link = root.join(format!("{name}{i}"));
+            symlink(format!("{name}{ending}"), &link)?;
+            let found = resolve_path::resolve_path(&link, strict);
+            if name == "file" && i > 0 {
+                let error = found.expect_err(ending);
+                assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+            } else {
+                assert_eq!(found?, root.join(name), "{name}{ending}");
+            }
+            assert_eq!(resolved(&link)?, root.join(name));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_home_component_in_a_license_url_is_allowed() -> Result<()> {
     let scratch = tempfile::tempdir()?;

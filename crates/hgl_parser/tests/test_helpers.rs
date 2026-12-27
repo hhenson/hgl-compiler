@@ -129,6 +129,16 @@ fn test_helpers_are_private_and_end_with_a_line_break() {
         "export fn helper() {}",
         "export struct Helper {}",
         "export operator helper() -> i64",
+    ] {
+        // TST-1: the analyser reports test.export at the retained mark.
+        let outcome = run(
+            Entry::Declarations,
+            &format!("test helpers {{\n    {item}\n}}"),
+        );
+        assert_eq!(outcome.findings, [], "{}", outcome.report);
+        assert!(outcome.outline().contains("[\"export\""));
+    }
+    for item in [
         "native fn helper()",
         "native type Helper",
         "use anything::{helper}",

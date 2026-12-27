@@ -19,6 +19,34 @@ const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
 
 test whole { assert 7 // 2 == 3 }
 
+/**
+Groups items into whole lots.
+
+Examples:
+    ~~~hgl
+    assert lots(7) == 3
+    ~~~
+
+Use the order's item count when pricing a lot.
+
+~~~hgl
+lots(items_in_order)
+~~~
+*/
+const fn lots(items: i64) -> i64 => items // 2
+
+/** Checks `whole_lots`. */
+test documented_lots {
+    const whole_lots: i64 = 3
+    assert lots(7) == whole_lots
+}
+
+test private_type {
+    # expect-error(module, "test.export")
+    export struct Sample { value: i64 }
+    assert true
+}
+
 test scalar_traces {
     assert eval doubled(value: [7, _, 9]) == [14, _, 18]
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
@@ -30,7 +58,17 @@ test traces {
     assert eval positive(value: [1, 0, 2, _]) == [1, _, 2]
     assert eval pulse(beat: [true, _, true]) == [1, _, 1]
     let seen = eval doubled(value: [7, _, 9])
-    assert ticks(seen) == 2
+    # TST-3, TST-16: the trace uses `let`; its publication count is ordinary data.
+    var count = ticks(seen)
+    assert count == 2
+    count += 1
+    assert count == 3
+}
+
+test trace_binding {
+    # TST-3: a trace is bound with `let`.
+    # expect-error(type, "trace.variable")
+    var seen = eval doubled(value: [7, _, 9])
 }
 
 fn divides(x: i64) -> i64 => 12 // x
