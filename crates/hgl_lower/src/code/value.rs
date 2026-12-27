@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Lower, Reads};
+use super::{Block, Call, Calls, Lower, Reads, Source};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -128,10 +128,10 @@ impl Value {
             | K::Not(of)
             | K::And(of, _)
             | K::Or(of, _) => of.leaves(),
-            K::Call(call) => call
-                .arguments
-                .iter()
-                .any(|argument| argument.value.leaves()),
+            // UNIT-7: a parameter default can only leave its own scope.
+            K::Call(call) => call.arguments.iter().any(|argument| {
+                !matches!(argument.source, Source::Default(_)) && argument.value.leaves()
+            }),
             K::If(arms, Flow::Returning(_)) => {
                 arms.cond.leaves()
                     || (arms.then.leaves() && arms.otherwise.as_ref().is_some_and(Self::leaves))
@@ -492,6 +492,7 @@ pub fn null_only(value: &Expr) -> bool {
         ExprKind::Block {
             value: Some(tail), ..
         } => null_only(tail),
+        ExprKind::NullableValue(inner) => null_only(inner),
         ExprKind::If {
             then, otherwise, ..
         } => null_only(then) && otherwise.as_deref().is_none_or(null_only),

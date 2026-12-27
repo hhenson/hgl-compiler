@@ -41,7 +41,7 @@ use super::fit::{
     is_integer_literal, not_null, nullable, open, whole,
 };
 use super::held::{held_type, ordinary_place};
-use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
+use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
 use super::{Fact, Typer};
 use crate::hir::{
@@ -1907,10 +1907,14 @@ impl<'a> Typer<'a> {
         // are read first only to learn their type, that reading taken
         // back, and every entry is then read where it is written.
         let ordered = items.iter().any(holds_block) && self.may_reread();
+        // EXPR-9: defer empty brackets when another entry can supply a
+        // type. Otherwise read them now so the missing type is reported
+        // at the empty brackets, including in `[[]]`.
+        let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()
             .map(|item| {
-                if branch_takes_its_type(item) {
+                if branch_takes_its_type(item) || has_typed_sibling && branch_needs_context(item) {
                     return None;
                 }
                 if !ordered {

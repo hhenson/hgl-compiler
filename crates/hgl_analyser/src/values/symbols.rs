@@ -2045,6 +2045,7 @@ impl<'a> Typer<'a> {
         let Some(operator) = self.symbol_operator(name, at) else {
             return (self.unselected(given, Form::Slice), unjudged);
         };
+        self.report_site(operator, at, at, crate::selections::Form::Named, place);
         let symbol = Symbol {
             form: Form::Slice,
             text: name,
