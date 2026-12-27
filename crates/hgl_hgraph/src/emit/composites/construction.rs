@@ -1,5 +1,6 @@
 //! Writes constructors, field and delta properties, and access to their places.
 
+use hgl_analyser::LayoutChecks;
 use hgl_analyser::hir::{Argument, Expr, ExprKind, Value};
 use hgl_analyser::{Detail, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
@@ -135,7 +136,7 @@ impl Emitter<'_> {
             let text = match default {
                 Some((field, declared)) => {
                     let key = (*module, *declaration, usize::MAX - slot);
-                    if self.expanding.contains(&key) {
+                    if self.pending.expanding.borrow().contains(&key) {
                         return self.missing_reason(declared.value.at, &reasons::RECURSIVE_DEFAULT);
                     }
                     let Some(default) =
@@ -144,10 +145,10 @@ impl Emitter<'_> {
                         self.refuse(declared.value.at, &reasons::GENERIC_FIELD_DEFAULT);
                         return "0".to_string();
                     };
-                    self.expanding.push(key);
+                    self.pending.expanding.borrow_mut().push(key);
                     let made =
                         self.field_default(one_field.then_some(ty.as_str()), &default, field_type);
-                    self.expanding.pop();
+                    self.pending.expanding.borrow_mut().pop();
                     let Some(made) = made else {
                         return "0".to_string();
                     };

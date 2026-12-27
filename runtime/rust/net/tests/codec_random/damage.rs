@@ -161,17 +161,15 @@ fn read(reader: &mut Reader<'_>, bytes: &[u8], sizes: &[usize]) -> Result<(), (u
     for &size in sizes {
         let block = &bytes[pos..pos + size];
         let p = reader.read(block, &mut Discard).map_err(|e| {
-            let at = reader.error_offset().expect("unlocated read error");
-            assert!(at < pos + size);
-            (at, e)
+            assert_eq!(reader.error_offset(), Some(e.offset));
+            assert!(e.offset < pos + size);
+            (e.offset, e.cause)
         })?;
         assert_eq!(reader.error_offset(), None);
         assert_eq!(p.used, block.len());
         pos += p.used;
     }
-    reader
-        .finish()
-        .map_err(|e| (reader.error_offset().expect("unlocated EOF"), e))
+    reader.finish().map_err(|e| (e.offset, e.cause))
 }
 
 pub(super) fn check(action: &str, s: &Schema<'_>, ty: Type<'_>, case: Case, bytes: &[u8]) {

@@ -14,6 +14,10 @@
 //! arrow are then those asked, and the operator's and the candidate's
 //! conditions could hold but for the tie.
 
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::requirements::RequirementSource;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -1968,7 +1972,7 @@ impl Typer<'_> {
             &program.modules[trial.operator.module].declarations[trial.operator.declaration];
         let (widening, converting) = trial.fit;
         if !self.fits_call(
-            (module, candidate, &at_read.taken),
+            (module, candidate, trial.declared, &at_read.taken),
             (operator, trial.public),
             &at_read.type_packs,
             (&given, trial.bound, &wanted),

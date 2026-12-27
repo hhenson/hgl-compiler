@@ -13,7 +13,9 @@ use super::{
 };
 use crate::body::Site;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
+use crate::constant::ConstantSubstitution;
 use crate::constant::Scope;
+use crate::declared::MemberTypes;
 use crate::declared::{names_parameter, same_type, substitute_with_members, substitute_within};
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::{Binding, LocalKind, Program};
@@ -22,8 +24,11 @@ use crate::types::{
 };
 use crate::values::fit::{is_or_inherits, known_same, parents_above, whole};
 use crate::values::inference::unsaid;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::keyed_by_name;
 use crate::values::read_flow::StatedOf;
+use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use hgl_source::Span;

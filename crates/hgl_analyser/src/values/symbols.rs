@@ -13,6 +13,10 @@ use crate::body::{
     origin::TokenRole,
     terms::{Aggregate, CoreName, Head, Operand, Primitive},
 };
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
@@ -513,6 +517,9 @@ impl<'a> Typer<'a> {
         } else {
             self.operand(1, right)
         };
+        if let Some(identity) = identity.filter(|_| config.is_none()) {
+            self.report_key_comparison(node, (operator, operator_at), identity, (&left, &right));
+        }
         self.symbol(
             (operator, operator_at),
             identity,
@@ -2380,7 +2387,14 @@ impl<'a> Typer<'a> {
             // GEN-8: this binding only explains the unresolved result.
             selected.push(provisional);
         } else {
-            self.report_decision(symbol.at, operator, &wanted, &given, &selected, excluded);
+            self.report_decision(
+                (symbol.at, None),
+                operator,
+                &wanted,
+                &given,
+                &selected,
+                excluded,
+            );
         }
         if selected.len() == 1
             && let Some(chosen) = selected.pop()

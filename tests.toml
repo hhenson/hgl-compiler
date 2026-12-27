@@ -24,8 +24,7 @@ steps = ["test-full", "sdk-full", "sdk-sanitize-full", "macos-sdk-full", "macos-
 # conformance packs are ignored there without `nightly`, so of a pull request's steps only
 # this one always runs them. The pins' checks run
 # the pinned cases, which `cargo test` leaves to `nightly`: a change of a pin or of a list
-# that follows it runs them. crates/hgl_build_tool holds the list of these paths, and a test
-# holds this step to it.
+# that follows it runs them. The build tool reads the paths from this step.
 [[step]]
 name = "check-lists"
 on = ["main", "pull-request", "workflow-dispatch"]
@@ -92,7 +91,7 @@ needs = ["tool:tar", "tool:python3", "tool:git"]
 [[step]]
 name = "check-analyser-layers"
 on = ["pull-request"]
-paths = ["crates/hgl_analyser/**"]
+paths = ["crates/hgl_analyser/**", "crates/hgl_program/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-analyser-layers --base ../artifacts/analyser-layers-base/base-layers.toml"
 cargo_group = "core"
 parallel_safe = true
@@ -179,12 +178,12 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
 [[step]]
 name = "sdk-sanitize"
 on = ["pull-request"]
+# On both platforms, run the PR sanitizer for C++ emission, build inputs,
+# and SDK suite edits. The full sanitizer runs cover other changes (#3769).
 paths = [
-    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
-    "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
-    "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
-    "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
-    "crates/hgl_cli/tests/cpp/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**",
+    "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**",
+    "crates/hgl_cli/tests/hgraph.rs", "crates/hgl_cli/tests/hgraph/**",
 ]
 address_limit = false
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk gate"
@@ -343,11 +342,9 @@ needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
 name = "macos-sdk-sanitize"
 on = ["pull-request"]
 paths = [
-    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
-    "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
-    "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
-    "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
-    "crates/hgl_cli/tests/cpp/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**",
+    "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**",
+    "crates/hgl_cli/tests/hgraph.rs", "crates/hgl_cli/tests/hgraph/**",
 ]
 address_limit = false
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk gate"
@@ -390,7 +387,8 @@ paths = [
     "crates/hgl_hgraph/ci/**", "crates/hgl_cpp/ci/**",
     "crates/hgl_driver/src/**", "crates/hgl_cli/src/**", "crates/hgl_diagnostics/src/lib.rs",
     "crates/hgl_source/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
-    "crates/hgl_analyser/src/**", "crates/hgl_value_rules/src/**", "crates/hgl_lower/src/**",
+    "crates/hgl_analyser/src/**", "crates/hgl_program/src/**", "crates/hgl_value_rules/src/**",
+    "crates/hgl_lower/src/**",
     "crates/hgl_runner/src/**",
     "crates/hgl_build_tool/src/main.rs", "crates/hgl_build_tool/src/core_gate*",
     "crates/hgl_build_tool/src/core_gate/**",

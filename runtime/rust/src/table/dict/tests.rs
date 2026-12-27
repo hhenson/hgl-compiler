@@ -40,6 +40,28 @@ fn absent_invalidation_preserves_the_last_generation() {
     assert_ne!(d.table.slots[at].word.state & RETIRED, 0);
 }
 
+/// END-10, END-11. Restoring membership after a completed removal
+/// carries this walk's write barrier to the new slot.
+#[test]
+fn a_returning_key_keeps_its_write_barrier() {
+    let mut d = Dict::<i64, i64>::default();
+    // A second valid entry keeps the dictionary's delta readable (MAP-10).
+    d.evaluate(1, |out| out.replace(&[(7, 1), (8, 2)])).unwrap();
+    let old = d.id(&7).unwrap();
+    d.evaluate(2, |out| out.remove(&7));
+    d.evaluate(2, |out| {
+        out.invalidate_entry(7);
+        out.enter(7).unwrap();
+        assert_eq!(out.set(7, 2), ERROR);
+    });
+    assert!(d.table.resolve(old).is_none());
+    assert!(d.keys(2).contains(&7));
+    assert!(d.entry(&7, 2).lost());
+    assert!(d.delta(2).unwrap().eq([Removed(&7)]));
+    d.evaluate(2, |out| out.set(7, 3)).unwrap();
+    assert!(d.delta(2).unwrap().eq([Updated(&7, &3)]));
+}
+
 /// END-10. A designation can be taken even between an add and a
 /// removal. A later invalidation must not hide the actual removal.
 #[test]
@@ -196,7 +218,8 @@ fn retirement_rewalk_and_drain() {
     d.table.slots[at].word.state |= !MARKS;
     let id = d.table.id(at);
     d.evaluate(2, |out| out.remove(&1));
-    assert!(d.table.slots[at].entry.value.as_ref().unwrap().equal(&long));
+    let kept = d.table.slots[at].entry.place().unwrap();
+    assert!(kept.inside().equal(&long));
     assert!(d.entry(&1, 2).held_before());
     d.evaluate(2, |out| out.enter(1)).unwrap();
     assert!(d.entry(&1, 2).held_before());
@@ -212,7 +235,7 @@ fn retirement_rewalk_and_drain() {
     );
     assert_eq!(d.delta(2).unwrap().count(), 1);
     d.evaluate(3, |out| out.remove(&1));
-    assert!(d.table.slots[at].entry.value.is_none());
+    assert!(d.table.slots[at].entry.place().is_none());
     let slots = d.table.slots.len();
     d.evaluate(4, |out| {
         out.set(9, long).unwrap();
@@ -220,6 +243,8 @@ fn retirement_rewalk_and_drain() {
     });
     assert_eq!(d.table.slots.len(), slots);
     assert!(!d.entry(&9, 4).held_before());
+    // Nor before the first cycle, of a key that is not there.
+    assert!(!d.entry(&77, NEVER).held_before());
 }
 
 /// TIME-7, END-6. The low bit follows the cycle through a second walk.
@@ -345,9 +370,10 @@ fn bound_update_counts_split_reads() {
     let moved = (d.table.index.moves - before) as u64;
     assert_eq!(moved, 4);
     // Five overflow links on promotion, three already moved. Each move
-    // reads the pending bucket, a slot hash and the destination bucket.
+    // reads the pending bucket and the destination bucket. The two links read
+    // a slot hash too, and those of the inline members were read together.
     assert_eq!(index, 2 * moved + 2);
     assert_eq!(keys, 0);
-    assert_eq!(words, 17 + 3 + moved); // drain, resolve/edit/finish, split
+    assert_eq!(words, 17 + 3 + 2); // drain, resolve/edit/finish, links
     assert!(d.delta(2).unwrap().eq([Updated(&0, &42)]));
 }

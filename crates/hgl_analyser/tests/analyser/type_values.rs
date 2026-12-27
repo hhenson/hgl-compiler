@@ -1,6 +1,8 @@
 //! Ordinary Type values, cold queries and constant identity (TYPE-18, GEN-13).
 
 use crate::common;
+use hgl_analyser::InstanceDefaults;
+use hgl_analyser::TypeValues;
 
 use common::check;
 use hgl_analyser::hir::{ExprKind, Stmt, Value};

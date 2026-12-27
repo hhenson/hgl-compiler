@@ -71,6 +71,7 @@
 //! The memo is emptied where a construct begins or ends.
 
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
 use std::rc::Rc;
 
 use crate::body::Site;

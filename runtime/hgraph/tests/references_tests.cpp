@@ -468,7 +468,7 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
 
 /// A growing list driven by `step`: 1 publishes [1, 2] whole, 2 shrinks it
 /// to [1], 3 publishes a delta that names no change, 4 grows it to [1, 5],
-/// 5 publishes [] whole, and any other step publishes [7] whole.
+/// 5 publishes [] whole, 7 publishes [3, 8], and any other step publishes [7] whole.
 struct WriteLast {
     static constexpr auto name = "test::write_last";
 
@@ -490,6 +490,9 @@ struct WriteLast {
         case 5:
             hglrt::publish(out, hglrt::list<i64>{});
             break;
+        case 7:
+            hglrt::publish(out, hglrt::list<i64>{3, 8});
+            break;
         default:
             hglrt::publish(out, hglrt::list<i64>{7});
             break;
@@ -505,7 +508,7 @@ struct LastOf {
 
     static void eval(hgraph::In<"list", hgraph::TSL<hgraph::TS<i64>>, hgraph::InputValidity::Unchecked>
                          list,
-                     hgraph::In<"index", hgraph::TS<i64>> index,
+                     hgraph::In<"index", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> index,
                      hgraph::Out<hgraph::REF<hgraph::TS<i64>>> out) {
         hglrt::select_element(list, index, out);
     }
@@ -524,6 +527,39 @@ TEST_CASE("a child of a growing list selected by an index from the current end i
     // 5; []: the reader is not valid; [7]: 7.
     CHECK(hglrt::testing::same(
         recorded, Dense<i64>{2, 1, std::nullopt, 5, std::nullopt, 7}));
+}
+
+struct WriteLiveIndex {
+    static constexpr auto name = "test::write_live_index";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<hgraph::TS<i64>> out) {
+        if (step.value() < 0) {
+            hglrt::fn_invalidate(out);
+        } else {
+            out.set(step.value());
+        }
+    }
+};
+
+TEST_CASE("an invalid live index clears its growing-list selection until recovery (EXPR-7, TIME-1, TIME-10)") {
+    present_seen.clear();
+    const auto recorded = hglrt::testing::evaluate<i64>([](hgraph::Wiring& wiring, datetime) {
+        const auto list = hgraph::wire<WriteLast>(
+            wiring, replayed(wiring, Dense<i64>{1, std::nullopt, 7}));
+        const auto index = hgraph::wire<WriteLiveIndex>(
+            wiring, replayed(wiring, Dense<i64>{1, -1, std::nullopt, 0}));
+        const auto selected = hgraph::wire<LastOf>(wiring, list, index);
+        hgraph::wire<Present>(wiring, replayed(wiring, Dense<i64>{1, 1, 1, 1}),
+                              selected.as<hgraph::TS<i64>>());
+        hgraph::wire<hglrt_test::Record>(wiring, selected.as<hgraph::TS<i64>>(),
+                                        hglrt::str{hglrt::testing::run_output});
+    });
+    REQUIRE(present_seen.size() == 4);
+    CHECK(present_seen[0].designates);
+    CHECK_FALSE(present_seen[1].designates);
+    CHECK_FALSE(present_seen[2].designates);
+    CHECK(present_seen[3].designates);
+    CHECK(hglrt::testing::same(recorded, Dense<i64>{2, std::nullopt, std::nullopt, 3}));
 }
 
 } // namespace

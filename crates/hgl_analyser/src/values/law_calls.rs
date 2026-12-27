@@ -16,6 +16,10 @@ use crate::laws::Law;
 use crate::program_tables::Given;
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 use crate::values::SourceUse;
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::Diagnostic;
 
 impl CallbackLawInput {

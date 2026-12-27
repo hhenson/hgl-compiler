@@ -67,6 +67,7 @@ analyser: partial
 
 - Any parameter but a pack may have a default; a pack's is rejected under FN-8
 - A parameter that may be omitted follows every one that may not within the parentheses. Configuration parameters in braces can stand in any order. A value function's call may omit a parameter written `T?`.
+- Operator candidate admission uses the declared type for implicit null defaults. A bare `T` bound to a nullable type still requires an argument when no applicable default exists (GEN-6f, GEN-6g, #3365).
 - A default is read as a value of its parameter's type (`type.mismatch`) and kept for the stages after, `Module::defaults`
 - A `null` default of a parameter whose type is written with no `?`, `value: T = null` or a window's among them, rejects where it is declared, once (`type.mismatch`, #1294)
 - A `null` written for an optional `signal`, or for an omission-only `V?`, takes its place and counts there before leaving the input out (EXPR-2, #1306, #1295). A bare `null` omits a concrete `list<rolling_window<i64, 2>>?` in calls and evals. A generic function's input shape after substitution distinguishes an omitted argument from an ordinary null. For a reflected window, the input type decides omission before the trace takes the arrival type (GEN-17b, TST-5, TYPE-9, TYPE-12, TYPE-14, #3294). Left: declaration-dependent shapes and composite deltas and trace cells (#2064), and an option only a candidate declares (GEN-6).
@@ -87,6 +88,7 @@ lowering: partial
 
 - Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
 - When lowering reads a generic declaration, `call_inputs::left_out` fits aggregate defaults to the selected input type (EXPR-5). A nullable candidate that refuses its operator's default keeps its own null (GEN-6g). A sequenced eval holds the fitted default (EXPR-2, #3175).
+- A value call lists the defaults of what it leaves out after the arguments written, by parameter, each lowered in a scope of its own (UNIT-7, `code::Source`, #3713). Tested in `node_calls`.
 - A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559).
 - Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
 

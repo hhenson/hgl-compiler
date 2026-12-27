@@ -9,6 +9,7 @@ use crate::hir::{Expr, ExprKind, LocalId, PackInput, PackKey, TypePackArgument, 
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
@@ -287,6 +288,22 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// FN-12, FN-20: a hook, and a node's condition, read each entry of an
+    /// input pack they spread as its payload, as an index of it does
+    /// (TYPE-9, TYPE-11).
+    fn spreads_payloads(&self, pack: LocalId) -> bool {
+        (self.node_condition() || self.modes.hook().is_some()) && self.is_temporal_input(pack)
+    }
+
+    /// The type an entry declared `ty` has where `pack` is spread (FN-19).
+    pub(super) fn spread_type(&self, pack: LocalId, ty: &Type) -> Type {
+        if self.spreads_payloads(pack) {
+            super::held::held_type(self.env.program, ty.omission_removed())
+        } else {
+            ty.clone()
+        }
+    }
+
     /// The entries the instance gives to this call. Bind names before
     /// positions, preserving spread and capture order within each group.
     pub(super) fn forwarded_arguments(&mut self, list: &SourceUse) -> Vec<ForwardedArgument> {
@@ -321,12 +338,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let category = self.flow.locals()[local].category;
-            // FN-20: a node's condition spreads an input pack as a hook
-            // does, and reads each entry's payload (FN-12, TYPE-11).
-            let condition = self.node_condition() && self.is_temporal_input(local);
-            let temporal = (condition
-                || (self.modes.hook().is_some() && self.is_temporal_input(local)))
-            .then_some(local);
+            let temporal = self.spreads_payloads(local).then_some(local);
             let own = |input: &&PackInput| input.parameter == local;
             let entries: Vec<(PackKey, &PackInput)> = match &slice {
                 // FN-19d, condition 1: the slice's keys count from 0.
@@ -336,14 +348,7 @@ impl<'a> Typer<'a> {
                     .collect(),
             };
             for (key, input) in entries {
-                // FN-12, FN-19: a hook reads each entry of an input pack
-                // it spreads as its payload, as an index of it does
-                // (TYPE-9, TYPE-11).
-                let ty = if temporal.is_some() {
-                    super::held::held_type(self.env.program, input.ty.omission_removed())
-                } else {
-                    input.ty.clone()
-                };
+                let ty = self.spread_type(local, &input.ty);
                 let carried = temporal.map(|pack| ForwardedInput {
                     pack,
                     key: input.key.clone(),

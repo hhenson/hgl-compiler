@@ -29,6 +29,7 @@ It is built in passes:
 | Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, in the views of UNIT-14 and TST-1 too, and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
+The modules up to Resolution are the crate `hgl_program`; the rest is `hgl_analyser`, which runs them all.
 Its modules sit in layers, and a checked table holds the dependencies that run against them: [Analyser layers](analyser-layers.md).
 The entry points and the order of the passes are in `crates/hgl_analyser/src/pipeline.rs`.
 
@@ -64,7 +65,7 @@ Before the passes, `body` builds the body tree of the
 | --- | --- | --- |
 | Builder (`body::build`) | The parser's trees and mapped documentation fences: the analyser's one reader of `rowan` | The frozen `BodyStore`: a file header per file, and per source owner a descriptor, roots by slot and untyped core terms, with an origin for every syntax node |
 | Passes, from assembly to typing and instance requests | The store | Lexical facts by owner and term, then typed HIR |
-| Written views (`body::written`) | The store and typed construction sites | Spans and classified names for `hgl_doc` and the driver |
+| Written views (`written`) | The store and typed construction sites | Spans and classified names for `hgl_doc` and the driver |
 
 What a reader may ask:
 
@@ -85,7 +86,7 @@ key; the few readers that go back from it to the store are listed in the
 design under [What still joins by location](../design/body-tree.md#source-identity-lifetime-and-diagnostics),
 with what removes each.
 
-`body::boundary` checks this for every Rust file outside the builder,
+`boundary` checks this for every Rust file outside the builder,
 tests included, and `hgl_doc/src`: none names a parser or `rowan` type, or
 looks an exact span up. It has three tables of exact counts for each file:
 `WRITTEN_FORMS` (reads of a written form), `TOKEN_READS` (uses of a token
@@ -1077,6 +1078,26 @@ the rule that introduced the call. A concrete inequality default reuses
 the equality decision in its checked core body. For TST-1, the instance
 table temporarily retains that decision from the reread with the calling
 module's test candidates. The report consumes it at the end of analysis.
+
+`analyse_open_calls` asks the same records which calls another program could
+redirect (CORE-11, #3721), for
+[`hgl check --open-calls`](cli.md#calls-a-program-could-redirect). It also
+observes generic bodies, once and as written, and the calls the report above
+has no site for: `x += y`, a function given by name, an `expect`, an enum's
+numbers, generic defaults and law identities. `Call::basis` says what settles a
+call that is not decided once (GEN-7): the body's `requires`, a constant of a
+pass (CTRL-16), or its cases, each with its request and decision in
+`Call::members`: the passes over a struct's fields, the domains of a law, the
+types of a membership, and the pack keys and spread lengths that
+`values/open_cases.rs` tries. A trial has a reader of its own
+(`Typer::observed_apart`): it spends nothing of the body's allowances, and
+`Program::read_apart` puts back the tables it writes in the program. A case
+that no instance is shown to have, `Basis::Supposed`, can show a call closed
+and not open.
+`open_calls.rs` then asks of each decision which step of GEN-5 could prefer
+another candidate. A candidate's parameter may have any
+type (GEN-6b is not enforced), so an operator's own concrete type closes no
+call; it does settle whether brackets are a list, a set or a dictionary.
 
 ### Symbols
 

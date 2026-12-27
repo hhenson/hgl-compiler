@@ -7,6 +7,7 @@
 //! [`super::call_reads`], ties in [`super::nullable_ties`], and memoised
 //! readings in [`super::readings`].
 
+use crate::values::operands::SourceOperands;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;

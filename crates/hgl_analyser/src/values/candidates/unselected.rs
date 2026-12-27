@@ -2,6 +2,9 @@
 //! when none is (GEN-5, GEN-7).
 
 use super::*;
+use crate::values::call_terms::CallKeys;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 
 /// True when the call cannot bind the public or candidate pack slots.
 /// Duplicate packs and fixed candidate parameters in pack slots are

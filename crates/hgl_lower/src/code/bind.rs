@@ -59,6 +59,17 @@ pub trait Reads {
         changes(base) || changes(index) || (self.may_fail_here(base) && self.may_fail_here(index))
     }
 
+    /// EXPR-2. Whether an index of the place `place`, at any depth, may fail.
+    fn indexed_may_fail(&self, place: &Expr) -> bool {
+        match &place.kind {
+            ExprKind::Index { base, index } => {
+                self.may_fail_here(index) || self.indexed_may_fail(base)
+            }
+            ExprKind::Field { base, .. } => self.indexed_may_fail(base),
+            _ => false,
+        }
+    }
+
     /// Whether this names an existing value or a part of one (FN-13).
     fn refers(&self, value: &Expr) -> bool {
         match &value.kind {

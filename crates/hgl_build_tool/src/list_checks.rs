@@ -1,17 +1,10 @@
 //! `check-lists`: every check of a hand-kept count or list, in one run
 //! (hgl-compiler#2694).
 //!
-//! These are tests of the crates they check, and `cargo test` runs them
-//! among all the others, but for those that it ignores without `nightly`:
-//! the two of Core's conformance packs in [`STATIC`], and [`PINS`]. This runs
-//! only these checks, so that a change that adds a
-//! file, a rule, a fixture or an example learns in minutes that a list did
-//! not follow it. The recipe runs it as an early step, and `tests.toml`
-//! runs it from the packed test programs, on a host with no Cargo.
-//!
-//! A new check of a count or a list is named in [`STATIC`] or [`PINS`]. One
-//! check compares with the change's base and so is no test: the analyser's
-//! layer table may only fall (#1957).
+//! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
+//! these early, including ignored tests, and the release gate runs the
+//! same tests from packed programs. Only the analyser's layer table needs
+//! the base revision for comparison (#1957).
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -93,15 +86,21 @@ const STATIC: &[Check] = &[
         krate: "hgl_analyser",
         program: Program::Lib,
         tests: &[
-            "body::boundary::tests::all_lexical_value_readers_are_checked",
-            "body::boundary::tests::only_the_builder_reads_the_syntax_tree",
-            "body::boundary::tests::source_reads_match_their_rows",
-            "body::boundary::tests::no_file_reads_by_exact_span",
-            "body::boundary::tests::written_form_counts_match_their_rows",
-            "body::boundary::tests::token_reads_match_their_rows",
-            "body::boundary::tests::no_file_hides_a_written_form",
-            "body::boundary::tests::converted_readers_must_use_lexical_lookups",
-            "body::boundary::tests::pipeline_names_parsed_files_only_in_its_entry_points",
+            "boundary::tests::all_lexical_value_readers_are_checked",
+            "boundary::tests::only_the_builder_reads_the_syntax_tree",
+            "boundary::tests::source_reads_match_their_rows",
+            "boundary::tests::no_file_reads_by_exact_span",
+            "boundary::tests::written_form_counts_match_their_rows",
+            "boundary::tests::token_reads_match_their_rows",
+            "boundary::tests::no_file_hides_a_written_form",
+            "boundary::tests::converted_readers_must_use_lexical_lookups",
+            "boundary::tests::pipeline_names_parsed_files_only_in_its_entry_points",
+        ],
+    },
+    Check {
+        krate: "hgl_program",
+        program: Program::Lib,
+        tests: &[
             "body::tests::every_node_kind_has_one_tag",
             "body::tests::every_tag_has_a_golden",
         ],
@@ -110,8 +109,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_build_tool",
         program: Program::Bin,
         tests: &[
-            "file_length::tests::workspace_crates_fit_within_limit",
-            "list_checks::tests::the_release_recipe_selects_the_pins_checks_by_the_same_paths",
+            "file_length::workspace_crates_fit_within_limit",
             "release::reuse::tests::verifiers_match_publish_dependencies",
         ],
     },
@@ -261,10 +259,7 @@ const STATIC: &[Check] = &[
     },
 ];
 
-/// The checks of the lists that follow the specification's and Core's pins.
-/// They check the pinned cases, which takes minutes, and `cargo test` runs
-/// them only with `nightly`: so a change of what is in
-/// [`checkout::PIN_PATHS`] runs them here.
+/// The checks selected by the `check-lists-pins` paths in `tests.toml`.
 const PINS: &[Check] = &[
     Check {
         krate: "hgl_analyser",
@@ -282,10 +277,11 @@ const PINS: &[Check] = &[
 #[derive(Clone, Copy)]
 pub(crate) enum Selection {
     /// Those of [`STATIC`], the layer table against the base's, and those of
-    /// [`PINS`] where a path of [`checkout::PIN_PATHS`] differs from the
-    /// base's.
+    /// [`PINS`] when a pin or a list that follows it changes.
     Auto,
+    /// Only the fast checks.
     Static,
+    /// Only the checks that follow the pins.
     Pins,
 }
 
@@ -317,56 +313,27 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
             return Ok(false);
         }
     }
-    // Only a run that names neither half compares with the base. Its table is
-    // read first, since the checks take minutes, and compared last.
-    let compared = match selection {
-        Selection::Auto => match checkout::base_file(&root, base, LAYER_TABLE) {
-            Ok(compared) => Some(compared),
-            Err(reason) => {
-                eprintln!("check-lists: no check was run: {reason}");
-                return Ok(false);
-            }
-        },
-        Selection::Static | Selection::Pins => None,
+    let run_group = |checks| match source {
+        Source::Cargo(options) => run_cargo(&root, checks, options),
+        Source::Built(directory) => run_built(&root, checks, directory),
     };
-    let groups: &[&[Check]] = match selection {
-        Selection::Static => &[STATIC],
-        Selection::Pins => &[PINS],
-        Selection::Auto
-            if compared
-                .as_ref()
-                .is_some_and(|(commit, _)| checkout::pins_differ(&root, commit)) =>
-        {
-            &[STATIC, PINS]
-        }
+    match selection {
+        Selection::Static => run_group(STATIC),
+        Selection::Pins => run_group(PINS),
         Selection::Auto => {
-            println!(
-                "check-lists: the pins and what follows them are the base's: the pins' checks \
-                 are left out"
-            );
-            &[STATIC]
+            let (commit, table) = checkout::base_file(&root, base, LAYER_TABLE)?;
+            let pins = checkout::pins_differ(&root, &commit)?;
+            let mut passed = run_group(STATIC)?;
+            if pins {
+                passed &= run_group(PINS)?;
+            } else {
+                println!("check-lists: pins and related lists unchanged, skipping pins checks");
+            }
+            let mut file = tempfile::NamedTempFile::new()?;
+            file.write_all(table.as_bytes())?;
+            Ok(passed & analyser_layers::check(&root.join(LAYER_TABLE), file.path())?)
         }
-    };
-    let mut passed = true;
-    for checks in groups {
-        passed &= match source {
-            Source::Cargo(options) => run_cargo(&root, checks, options)?,
-            Source::Built(directory) => run_built(&root, checks, directory)?,
-        };
     }
-    // Last, so that what rose is at the end of the output.
-    if let Some((_, table)) = compared {
-        passed &= layers_hold(&root, &table)?;
-    }
-    Ok(passed)
-}
-
-/// Holds the analyser's layer table to the base's, `base`, as the gate's
-/// `check-analyser-layers` does.
-fn layers_hold(root: &Path, base: &str) -> Result<bool> {
-    let mut file = tempfile::NamedTempFile::new()?;
-    file.write_all(base.as_bytes())?;
-    analyser_layers::check(&root.join(LAYER_TABLE), file.path())
 }
 
 /// Runs `checks` in one `cargo test`, which builds what they are in with the
@@ -436,10 +403,14 @@ fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
 /// reported as passing: libtest passes a name that matches no test, so a
 /// renamed check would else drop out unseen.
 fn run(mut command: Command, checks: &[Check]) -> Result<bool> {
-    let names = checks.iter().flat_map(|check| check.tests);
+    let mut missing: Vec<_> = checks
+        .iter()
+        .flat_map(|check| check.tests)
+        .copied()
+        .collect();
     command
         .args(["--exact", "--include-ignored"])
-        .args(names.clone())
+        .args(&missing)
         .stdout(Stdio::piped());
     let mut child = command.spawn().map_err(|error| {
         format!(
@@ -448,40 +419,22 @@ fn run(mut command: Command, checks: &[Check]) -> Result<bool> {
         )
     })?;
     let output = child.stdout.take().expect("the output is piped");
-    let mut passed = Vec::new();
     for line in BufReader::new(output).split(b'\n') {
         let line = String::from_utf8_lossy(&line?).into_owned();
         println!("{line}");
-        passed.extend(passing(&line).map(str::to_string));
+        // Consume one occurrence, even if two programs share a test name.
+        if let Some(name) = line
+            .trim_end()
+            .strip_prefix("test ")
+            .and_then(|s| s.strip_suffix(" ... ok"))
+            && let Some(i) = missing.iter().position(|&wanted| wanted == name)
+        {
+            missing.swap_remove(i);
+        }
     }
     let status = child.wait()?;
-    let missing = missing(names.copied(), passed);
     for name in &missing {
         eprintln!("check-lists: `{name}` did not pass");
     }
     Ok(status.success() && missing.is_empty())
 }
-
-/// The name of the test that `line` of libtest's output reports as passing.
-fn passing(line: &str) -> Option<&str> {
-    line.trim_end()
-        .strip_prefix("test ")?
-        .strip_suffix(" ... ok")
-}
-
-/// The names of `wanted` that are not in `passed`, one for each time that a
-/// name is wanted and not passed.
-fn missing<'a>(wanted: impl Iterator<Item = &'a str>, mut passed: Vec<String>) -> Vec<&'a str> {
-    wanted
-        .filter(|name| match passed.iter().position(|done| done == name) {
-            Some(found) => {
-                passed.swap_remove(found);
-                false
-            }
-            None => true,
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests;

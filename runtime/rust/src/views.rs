@@ -2,6 +2,8 @@
 //! and writes its output. They are references to one value and a time: where
 //! the value lies is the business of [`memory`](crate::memory).
 
+use std::ops::{Deref, DerefMut};
+
 use crate::memory::Stored;
 use crate::refs::To;
 use crate::stored::registered;
@@ -22,21 +24,32 @@ registered! {
     [] Stamp { Self(word) }
 }
 
+impl Default for Stamp {
+    /// That of a place that never had a value.
+    fn default() -> Self {
+        Self(NEVER)
+    }
+}
+
 impl Stamp {
+    #[inline]
     fn new(time: Time, held: bool) -> Self {
         Self((time << 1) | Time::from(!held))
     }
 
-    fn time(self) -> Time {
+    #[inline]
+    pub(crate) fn time(self) -> Time {
         // A signed right shift keeps a loss negative, even with the bit set.
         self.0 >> 1
     }
 
+    #[inline]
     fn held(self) -> bool {
         self.0 & 1 == 0
     }
 
-    fn held_before(self, now: Time) -> bool {
+    #[inline]
+    pub(crate) fn held_before(self, now: Time) -> bool {
         if self.time().abs() == now {
             self.held()
         } else {
@@ -46,7 +59,8 @@ impl Stamp {
 
     /// A later walk can even lose the first walk's publication. Carry the
     /// same history through both signs of the time (END-4, CTRL-13).
-    fn changed(self, time: Time) -> Self {
+    #[inline]
+    pub(crate) fn changed(self, time: Time) -> Self {
         Self::new(time, self.held_before(time.abs()))
     }
 }
@@ -82,8 +96,22 @@ impl<T> Stamped<T> {
         }
     }
 
+    /// A place whose value counts from the next change of its stamp.
+    pub(crate) fn with(stamp: Stamp, value: T) -> Self {
+        Stamped { stamp, value }
+    }
+
     pub(crate) fn stamp(&self) -> Time {
         self.stamp.time()
+    }
+
+    /// The stamp with its history, to carry it or to change it.
+    pub(crate) fn history(&self) -> &Stamp {
+        &self.stamp
+    }
+
+    pub(crate) fn history_mut(&mut self) -> &mut Stamp {
+        &mut self.stamp
     }
 
     /// END-6, CTRL-13. The resolver may have moved since the last request.
@@ -283,7 +311,8 @@ impl<T: Stored> In<'_, T> {
 /// A node's view of its output in one evaluation. Only the engine makes it.
 ///
 /// A write stamps the place at once. The view keeps the stamp it found, so
-/// that the evaluation as a whole reports its net change (END-5).
+/// that the evaluation as a whole reports its net change (END-5). The entries of
+/// a dictionary are stamped as the evaluation [ends](Evaluation).
 pub struct Out<'c, T> {
     place: &'c mut Stamped<T>,
     now: Time,
@@ -292,11 +321,45 @@ pub struct Out<'c, T> {
     /// `entry` tracks the request that wakes the resolver.
     pub(crate) last: Time,
     changed: bool,
-    /// Whether this evaluation has begun editing a dictionary.
-    pub(crate) begun: bool,
+    /// What ends the evaluation of a dictionary, once this one has begun to edit
+    /// it.
+    pub(crate) finish: Option<fn(&mut T)>,
     /// What a reference named before the evaluation, once it was given a name in
     /// it. Of any other value nothing is kept.
     pub(crate) named: Option<To>,
+}
+
+/// The output of a node while its body runs. It ends the evaluation on every way
+/// out of the body, also in an unwind (ERR-5): only a drop does that.
+pub(crate) struct Evaluation<'c, T>(Out<'c, T>);
+
+impl<'c, T> Evaluation<'c, T> {
+    /// See [`Out::new`].
+    pub(crate) fn new(place: &'c mut Stamped<T>, now: Time) -> Self {
+        Evaluation(Out::new(place, now))
+    }
+}
+
+impl<'c, T> Deref for Evaluation<'c, T> {
+    type Target = Out<'c, T>;
+
+    fn deref(&self) -> &Out<'c, T> {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for Evaluation<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<T> Drop for Evaluation<'_, T> {
+    fn drop(&mut self) {
+        if let Some(finish) = self.0.finish {
+            finish(&mut self.0.place.value);
+        }
+    }
 }
 
 impl<'c, T> Out<'c, T> {
@@ -310,7 +373,7 @@ impl<'c, T> Out<'c, T> {
             entry,
             last: entry.time(),
             changed: false,
-            begun: false,
+            finish: None,
             named: None,
         }
     }
@@ -321,6 +384,9 @@ impl<'c, T> Out<'c, T> {
     /// The generated code, not this, refuses a write after `invalidate` (TIME-7).
     pub fn write(&mut self, value: T) {
         self.publish();
+        // It would end the evaluation of the value that goes. A later edit begins
+        // one of this value.
+        self.finish = None;
         self.place.value = value;
     }
 

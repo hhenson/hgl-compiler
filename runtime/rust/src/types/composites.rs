@@ -138,6 +138,22 @@ impl<T: Value> Value for Vec<T> {
 /// use hgl_engine::value_struct;
 /// value_struct! { struct Point, 1 { x: i64, y: i64 } }
 /// ```
+///
+/// `impl` before the name gives a struct that is there already the same
+/// operations. One that [`stored!`](crate::stored) defines, so that it may lie
+/// in a graph, becomes a [`Key`](crate::Key) by it, with the traits that a key
+/// has from Rust.
+///
+/// ```
+/// use hgl_engine::{Key, stored, types::Value, value_struct};
+/// stored! {
+///     #[derive(Clone, Default, PartialEq, Eq, Hash)]
+///     struct Point { x: i64, y: i64 }
+/// }
+/// value_struct! { impl Point, 1, geometry::Point { x: i64, y: i64 } }
+/// fn key<K: Key>(key: K) -> String { key.text() }
+/// assert_eq!(key(Point { x: 2, y: 3 }), "Point(x: 2, y: 3)");
+/// ```
 #[macro_export]
 macro_rules! value_struct {
     ($(#[$attr:meta])* $vis:vis struct $name:ident, $version:literal, $root:ident $(:: $part:ident)+ {
@@ -146,6 +162,11 @@ macro_rules! value_struct {
         $(#[$attr])*
         #[derive(Clone)]
         $vis struct $name { $($(#[$fa])* $fv $field: $ty,)* }
+        $crate::value_struct! { impl $name, $version, $root $(:: $part)+ { $($field: $ty),* } }
+    };
+    (impl $name:ident, $version:literal, $root:ident $(:: $part:ident)+ {
+        $($field:ident: $ty:ty),* $(,)?
+    }) => {
         impl $crate::types::Value for $name {
             const IDENTITY: &'static str = concat!(stringify!($root), $("::", stringify!($part)),+);
             $crate::value_struct!(@product stringify!($name), $version, false,

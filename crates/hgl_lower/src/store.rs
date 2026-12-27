@@ -3,6 +3,7 @@
 //! fixes (FN-1) so targets can check them when the node attaches. Each
 //! operation still checks its key as it is evaluated.
 
+use hgl_analyser::StoreKeys;
 use std::cell::Cell;
 
 use hgl_analyser::hir::{
@@ -14,6 +15,13 @@ use hgl_diagnostics::Location;
 
 use crate::calls::{LeftOut, left_out};
 use crate::instances::Instances;
+
+/// Whether a declaration is core's recorder, which writes the run's own key
+/// (CRUN-8).
+pub(crate) fn recorder(program: &Program, module: usize, declaration: usize) -> bool {
+    program.core() == Some(module)
+        && program.modules[module].declarations[declaration].name == "record"
+}
 
 /// Store keys checked when a node attaches (CAP-6, TIME-8).
 pub struct Keys {
@@ -35,8 +43,7 @@ impl Keys {
         signature: &Signature,
         body: &Body,
     ) -> Self {
-        let recorder = program.core() == Some(module)
-            && program.modules[module].declarations[declaration].name == "record";
+        let recorder = recorder(program, module, declaration);
         let mut keys = Self {
             values: Vec::new(),
             recorder,

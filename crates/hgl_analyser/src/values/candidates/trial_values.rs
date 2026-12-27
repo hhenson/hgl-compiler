@@ -2,6 +2,7 @@
 //! EXPR-5). Part of [`super`].
 
 use super::*;
+use crate::values::call_terms::SelectingTerms;
 
 /// How deep a membership trial follows calls of selected operators given
 /// as arguments to one another ([`Typer::trial_values`]).
@@ -44,7 +45,7 @@ impl Typer<'_> {
             };
             if let Some(inner) = selections.iter().find(|call| call.at == given.value.at) {
                 let nested = self.trial_values(inner, combination, depth + 1);
-                if let AtInstance::Selected(chosen, _) =
+                if let AtInstance::Selected(chosen, ..) =
                     self.select_at_instance(inner, combination, &no_packs, nested)
                     && let Some(result) = chosen.result()
                 {

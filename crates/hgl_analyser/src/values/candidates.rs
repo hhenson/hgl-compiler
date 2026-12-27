@@ -7,6 +7,7 @@
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
+use crate::constant::ConstantSubstitution;
 use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
@@ -14,7 +15,15 @@ use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
+use crate::substitution::Specialization;
 use crate::values::SourceUse;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::slices::GivenSlices;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1526,7 +1535,7 @@ impl<'a> Typer<'a> {
         }
         let (admits, ties) = self.with_tie_frame(ties, |typer| {
             typer.admits_call(
-                (tried.candidate, taken),
+                (tried.candidate, tried.signature, taken),
                 (operator_declaration, public),
                 declared,
                 (given, bound, wanted),
@@ -2571,11 +2580,12 @@ impl<'a> Typer<'a> {
     /// as the call takes it, fits the call before its `requires` is told:
     /// its result fits the place and the operator's own requirement of
     /// it, each supplied argument fits its parameter, and each parameter
-    /// left out has a default or is nullable. [`Typer::admits_call`] asks
-    /// this first; a nested tie asks it of the call once read (#1886).
+    /// left out has a default or was declared nullable.
+    /// [`Typer::admits_call`] asks this first; a nested tie asks it of the
+    /// call once read (#1886).
     pub(super) fn fits_call(
         &mut self,
-        (module, candidate, signature): (usize, &Declaration, &Signature),
+        (module, candidate, written, signature): (usize, &Declaration, &Signature, &Signature),
         (operator, public): (&Declaration, &Signature),
         type_packs: &[hir::TypePackArgument],
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
@@ -2642,8 +2652,8 @@ impl<'a> Typer<'a> {
                 let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
                 count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
             } else {
-                // GEN-6 and UNIT-8: an omitted fixed argument must have
-                // a default or a nullable type.
+                // GEN-6f, GEN-6g, UNIT-8: only a parameter written as
+                // nullable supplies implicit null.
                 count != 0
                     || parameter.has_default
                     || wanted
@@ -2663,7 +2673,7 @@ impl<'a> Typer<'a> {
                                 || default_at(self.env.program, operator, public)
                                     .is_none_or(|default| !written_null(&default)))
                     })
-                    || matches!(parameter.ty, Type::Nullable(_))
+                    || matches!(written.parameters[index].ty, Type::Nullable(_))
             };
             if !admitted {
                 return false;
@@ -2680,7 +2690,7 @@ impl<'a> Typer<'a> {
     /// candidate's implicit result or nullable read admits it (GEN-16).
     fn admits_call(
         &mut self,
-        (candidate, taken): (&Declaration, &TakenCandidate<'_>),
+        (candidate, written, taken): (&Declaration, &Signature, &TakenCandidate<'_>),
         (operator, public): (&Declaration, &Signature),
         (module, declaration): (usize, usize),
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
@@ -2691,7 +2701,7 @@ impl<'a> Typer<'a> {
         let generics = taken.generics.as_slice();
         let type_packs = taken.type_packs.as_slice();
         if !self.fits_call(
-            (module, candidate, signature),
+            (module, candidate, written, signature),
             (operator, public),
             type_packs,
             (given, bound, wanted),
@@ -3648,7 +3658,7 @@ impl<'a> Typer<'a> {
                             .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
                 }
             }
-            return AtInstance::Selected(Box::new(chosen), given);
+            return AtInstance::Selected(Box::new(chosen), given, place);
         }
         if let Err(report) = self.dictionary_get_fallback(operator, public, &candidates, &given) {
             return AtInstance::Rejected(*report);
@@ -3749,9 +3759,9 @@ impl<'a> Typer<'a> {
 /// What a call selected for each instance ([`Selecting`]) selects in one
 /// instance ([`Typer::select_at_instance`]).
 pub(super) enum AtInstance<'a> {
-    /// The one most-specific candidate admitted, and the call's
-    /// arguments as it takes them.
-    Selected(Box<Chosen<'a>>, Vec<Given>),
+    /// The one most-specific candidate admitted, the call's arguments as
+    /// it takes them, and the output it was asked for (GEN-8).
+    Selected(Box<Chosen<'a>>, Vec<Given>, Option<Type>),
     /// None is admitted, or more than one most-specific candidate is
     /// admitted equally: the report, at the call's operator.
     Rejected(hgl_diagnostics::Diagnostic),
@@ -3992,6 +4002,8 @@ struct Found {
     fits: HashMap<(usize, String), bool>,
 }
 
+/// What a call gives a parameter, by its operand.
+#[ext(GivenOperands)]
 impl Given {
     /// Only actual calls can be committed, replayed or read as symbols.
     /// A GEN-6 witness stops at candidate admission.
@@ -4016,7 +4028,7 @@ impl Given {
         })
     }
 
-    fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
+    pub(super) fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
         let node = self.node.as_ref()?;
         Some(program.operand_use(node.owner, node.used))
     }
@@ -5408,9 +5420,8 @@ mod tests {
     #[test]
     fn configured_unary_is_not_a_written_integer() {
         for (expr, expected) in [("-{k: 1} x", false), ("-{k: x} 1", false), ("-1", true)] {
-            let tree = crate::body::tests::store(&format!(
-                "module m\nconst fn f(x: i64) -> i64 => {expr}\n"
-            ));
+            let tree =
+                crate::tests::store(&format!("module m\nconst fn f(x: i64) -> i64 => {expr}\n"));
             let owner = crate::body::OwnerId(0);
             let body = tree.owner(owner);
             let root = SourceUse {
@@ -5519,7 +5530,7 @@ mod tests {
                 ),
             )
             .unwrap();
-        let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+        let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
         // GEN-3: the ordinary parameter rejects where the `requires`
         // names it. It still tells which candidate a call is for.
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");

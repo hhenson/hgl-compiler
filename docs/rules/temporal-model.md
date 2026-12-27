@@ -110,6 +110,13 @@ hgraph: partial
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.
 
+hgl-rust: partial
+
+- Runs generated scalar handlers in lowered order. The engine skips passive
+  input publications and cycles with no wake. A return skips later handlers.
+  The generated records for gated, both and quiet match hgraph's.
+- Left: timer wakes, switched inputs and reference and composite endpoint views.
+
 ## TIME-4
 
 analyser: partial
@@ -140,6 +147,12 @@ hgraph: partial
 - Resolves guards and subscriptions on direct pack entries to the corresponding concrete input slots. The SDK case observes the selected entry's active subscription and the other entry's passive subscription with `is_active`.
 - Direct guards on `out` and fixed-list input children can run per handler.
 - Left: Other endpoint views follow the limits in TIME-3 and END-9.
+
+hgl-rust: partial
+
+- Uses lowered node-wide requirements once and preserves each remaining handler
+  guard. The generated tests exercise both shared and per-handler admission.
+- Left: preconditions, references and child endpoint validity.
 
 ## TIME-5
 
@@ -268,7 +281,11 @@ hgl-rust: partial
 
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
-  Emitted publications and pass-through remain open.
+  Window publication and pass-through emission remain open.
+- Generated scalar nodes publish whole values on return or assignment to
+  `out`. Subsequent reads see the most recent write. Multiple writes in
+  one evaluation produce one publication.
+- Left: invalidation, partial writes, composite changes and designations.
 
 ## TIME-8
 
@@ -350,7 +367,11 @@ hgl-rust: partial
 - The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
 - The window ring reports validity and readiness by count or span.
   A hand-wired count input distinguishes `valid` at the first arrival from
-  `all_valid` at the minimum. Emitted endpoint queries remain open.
+  `all_valid` at the minimum.
+- Scalar whole-input queries use `valid`, `modified` and the lowered activity
+  of a fixed input. Reads of `out` see the scalar after writes in the current
+  evaluation.
+- Left: switched activity, composite views, timers and other endpoint operations.
 
 ## TIME-10
 
@@ -367,6 +388,7 @@ lowering: partial
 
 hgraph: partial
 
+- A growing-list selector observes index invalidation and publishes an empty designation. A valid index resumes selection (EXPR-7, TIME-1).
 - A dictionary selector publishes the same empty designation for an invalid
   key and a missing entry. It drops the dictionary and pending child watches
   on key loss and samples the selected entry on recovery (IDX-6, #2170).

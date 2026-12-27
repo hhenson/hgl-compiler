@@ -149,6 +149,14 @@ fn from_a_connection() -> str => selected_letter<f64>()
 const fn after(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
 const fn turned(row: tuple<i64, str, f64>) -> tuple<f64, str, i64> => row[::-1]
 const fn first_of_pair(pair: list<i64, 2>) -> list<i64, 1> => pair[:1]
+const fn initial(word: str) -> str => word[:2]
+const fn middle(data: bytes) -> bytes => data[1:3]
+const fn latest(sizes: list<i64>) -> list<i64> => sizes[-2:]
+const fn every(sizes: list<i64>, first: i64, by: i64) -> list<i64> => sizes[first::by]
+const fn with_both(sizes: list<i64>) -> list<i64> => slice{closed: .both}(sizes, 1, 3)
+fn last_of(sizes: list<i64>) -> list<i64> {
+    when { return sizes[-1:] }
+}
 fn name_of(row: tuple<i64, str>) -> str {
     when all_valid(row) { return row[1:][0] }
 }
@@ -158,6 +166,12 @@ test slices {
     assert turned((1, "a", 2.0)) == (2.0, "a", 1)
     assert first_of_pair([1, 2]) == [1]
     assert (1, "a")[5:] == ()
+    assert initial("née") == "né"
+    assert middle(convert<bytes>("PING")) == convert<bytes>("IN")
+    assert latest([1, 2, 3]) == [2, 3]
+    assert every([0, 1, 2, 3, 4, 5], 1, 2) == [1, 3, 5]
+    assert with_both([0, 1, 2, 3, 4]) == [1, 2, 3]
+    assert eval last_of(sizes: [[1, 2], [3]]) == [[2], [3]]
     assert eval name_of(row: [(1, "a"), (2, "b")]) == ["a", "b"]
 }
 
@@ -366,6 +380,12 @@ test collections_in_value_code {
     assert has(book, "a")
     assert book + late == {"a": 1, "b": 3}
     assert book - late == {"a": 1}
+    let marks: set<i64> = {1, 2}
+    let gone: set<i64> = {2, 4}
+    assert marks + gone == {1, 2, 4}
+    assert marks + 3 == {1, 2, 3}
+    assert marks - gone == {1,}
+    assert marks - 2 == {1,}
     var next = book
     remove(next, "a")
     assert next == {"b": 2}

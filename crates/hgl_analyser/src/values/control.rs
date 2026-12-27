@@ -2,6 +2,10 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
+use crate::constant::ConstantSubstitution;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
 use super::SourceUse;
@@ -23,6 +27,7 @@ use super::lifting::{
 use super::modes::{CapturePlace, Modes};
 use super::operands::takes_its_type;
 use super::read_flow::LoopMark;
+use super::read_results::Reports;
 
 use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer, children};
@@ -1108,6 +1113,7 @@ impl<'a> Typer<'a> {
         // table can store only one type at a source location.
         let outer_written = self.results.collect_written(None);
         for field in members {
+            let observed = self.results.reports().map_or(0, Reports::len);
             let name_ty = Type::Scalar(Scalar::Str);
             let name_local = self.declare(
                 name.text.as_ref(),
@@ -1158,6 +1164,14 @@ impl<'a> Typer<'a> {
             // TYPE-18: the next pass reads the same syntax with a
             // different field binding. Keep only the enclosing queries.
             self.restore_type_queries(type_queries);
+            // CORE-11: each pass has calls of its own, at the same sites.
+            if let Some(reports) = self
+                .results
+                .reports()
+                .filter(|reports| reports.every_call())
+            {
+                reports.list_cases(observed);
+            }
             statements.push(pass_block(pass, at));
         }
         self.results.collect_written(outer_written);
@@ -2287,17 +2301,20 @@ fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {
     })
 }
 
+/// The statements of a block.
+#[ext(StatementSource)]
 impl SourceUse {
     /// CTRL-5: all statements in a discarded block, including its tail.
-    pub(super) fn statements(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn statements(&self) -> impl Iterator<Item = SourceUse> {
         let steps = match self.term() {
             Term::Region { steps, tail } => Some(steps.iter().chain(tail.iter())),
             _ => None,
         };
         steps.into_iter().flatten().map(|step| self.to(*step))
     }
+
     /// CTRL-15: the names introduced by this iteration.
-    fn iteration_names(&self) -> Vec<TokenSite> {
+    pub(super) fn iteration_names(&self) -> Vec<TokenSite> {
         let Term::Iterate { binders, .. } = self.term() else {
             return Vec::new();
         };
@@ -2465,6 +2482,8 @@ fn configured_label(
     placed_label_constant(program, &result, 0, &mut HashMap::new())
 }
 
+/// The label of a case.
+#[ext(CaseLabels)]
 impl hir::Case {
     /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
     /// value. Only a placed label needs its module constants followed again.

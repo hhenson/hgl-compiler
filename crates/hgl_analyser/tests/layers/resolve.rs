@@ -6,7 +6,7 @@
 //! to the definition it names, so a method call on a value of that type can be
 //! charged to the file whose `impl` defines the method.
 
-use super::model::{Crate, DefId, Kind, ModId, Scope, Ty};
+use super::model::{Crate, DefId, Kind, LOWER, ModId, Scope, Ty};
 
 /// What a path stands for.
 #[derive(Clone, Copy, Debug)]
@@ -127,7 +127,16 @@ impl<'a> Crate<'a> {
             }
         }
         let found = self.lookup_in_module(m, name, depth + 1);
-        if matches!(found, Res::None) && self.externs.contains(name) {
+        if !matches!(found, Res::None) {
+            return found;
+        }
+        // A crate's name is seen from every module, not from the root alone.
+        if name == LOWER
+            && let Some(&lower) = self.modules[0].children.get(name)
+        {
+            return Res::Module(lower);
+        }
+        if self.externs.contains(name) {
             return Res::Extern;
         }
         found

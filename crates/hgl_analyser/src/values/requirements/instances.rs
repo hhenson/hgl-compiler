@@ -2,6 +2,13 @@
 //! makes, the `requires` of every instance they reach, and the reports at
 //! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
 
+use crate::const_inputs::ConstInputReads;
+use crate::obligations::ObligationReads;
+use crate::substitution::Specialization;
+use crate::values::inference::ContextualPacks;
+use crate::values::instance_requests::InstanceRequests;
+use crate::values::operands::DeclarationOperands;
+use crate::values::tables::BranchTables;
 use std::borrow::Cow;
 
 use super::branch_types::InstanceBranches;
@@ -1022,7 +1029,7 @@ pub(in crate::values) fn instances_hold(
                         continue;
                     }
                     match typer.select_at_instance(call, instance, &enclosing_packs, None) {
-                        AtInstance::Selected(chosen, given) => {
+                        AtInstance::Selected(chosen, given, _) => {
                             let (module, declaration, generics) =
                                 (chosen.module, chosen.declaration, chosen.generics.clone());
                             let type_packs = chosen.type_packs.clone();

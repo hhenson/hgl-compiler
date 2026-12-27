@@ -12,6 +12,7 @@ use super::read_state::{BoundPack, PackSlice};
 use super::slice_walks::{Closed, Walk};
 use super::written::WrittenSlice;
 use super::{Typer, Written};
+use crate::constant::ConstantSubstitution;
 use crate::hir::{LocalId, PackInput, PackKey};
 use crate::types::{Argument, ConstantValue, Pack, Parameter, Type};
 

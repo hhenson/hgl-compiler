@@ -14,8 +14,10 @@ use crate::type_facts::mentions_any;
 use crate::types::{Argument, ConstantValue, Scalar, Type};
 use crate::values::fit::{is_or_inherits, whole};
 use crate::values::modes::Modes;
+use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Code, Location};
 
 impl Typer<'_> {
@@ -191,6 +193,18 @@ impl Typer<'_> {
     }
 }
 
+/// The log of rejected instances, taken back.
+#[ext(RejectedInstances)]
+impl crate::Program {
+    /// Forget the instances rejected since there were `kept` of them: a read
+    /// whose reports do not stand made them.
+    pub(in crate::values) fn keep_rejected(&self, kept: usize) {
+        self.rejected_instances.borrow_mut().truncate(kept);
+    }
+}
+
+/// Which naming a type is.
+#[ext(NamingReads)]
 impl Naming {
     fn of(ty: &Type) -> Self {
         match ty {
@@ -269,14 +283,16 @@ impl Typer<'_> {
                 .parent()
                 .and_then(|parent| parent.guard())
                 .is_some_and(|guard| guard.ungrouped().predicate() == Some(Predicate::Membership));
-            if !admit
-                && !part
-                    .operations()
-                    .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner))
-            {
+            let asked = admit
+                || (part.operations())
+                    .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner));
+            // CORE-11: the calls of a part no instance has read yet are asked
+            // for. Read for them alone, it says nothing else.
+            if !asked && !self.observes_every_call() {
                 continue;
             }
             let program = self.env.program;
+            let _apart = (!asked).then(|| program.read_apart());
             let mark = self.mark();
             let reports = self.results.diagnostics.len();
             let rejected = program.rejected_instances.borrow().len();
@@ -308,14 +324,14 @@ impl Typer<'_> {
                         .cloned(),
                 );
             }
-            self.take_back(mark, false);
+            self.take_back_observed(mark);
             if !admit {
                 // A read for test names does not spend the program's allowance (EXPR-5).
                 (self.rereads, self.spent) = allowance;
                 self.results.drop_diagnostics(reports);
             }
-            program.rejected_instances.borrow_mut().truncate(rejected);
-            for report in kept {
+            program.keep_rejected(rejected);
+            for report in kept.into_iter().filter(|_| asked) {
                 if !self.results.diagnostics.as_slice().contains(&report) {
                     self.report_branch_admission(report);
                 }
