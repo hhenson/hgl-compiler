@@ -113,6 +113,12 @@ so on a machine with a memory budget limit the concurrent compiles with
 [`--jobs N`](architecture/cli.md#build-jobs) on `build`, `run` or `test`,
 or with `CMAKE_BUILD_PARALLEL_LEVEL`.
 
+With `hgl test --test NAME` or `hgl run`, the compiler checks the whole
+program and builds the selected entries and the units their definitions
+need. Provider checks still apply. The workspace remembers which tests
+and applications it can launch. A later selection or full build extends
+that inventory.
+
 A warm build, test or run starts the selected C++ compiler once with
 `-dM -E` to confirm its family and version. It then uses the prepared
 toolchain and verifies the stamped artifacts by content. The HGL front end
