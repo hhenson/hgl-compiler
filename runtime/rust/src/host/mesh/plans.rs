@@ -2,10 +2,9 @@
 //! order for all of them. Holds include reads set aside from the order.
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::order::{self, Links};
 use crate::flow::Job;
@@ -129,8 +128,9 @@ pub(crate) struct Reading<'a> {
 }
 
 /// The only operations available during a walk. The journal is applied
-/// after the exclusive frame borrow ends.
-pub(crate) trait Access {
+/// after the exclusive frame borrow ends. Shared frame views can
+/// cross a scoped thread boundary (memory S7).
+pub(crate) trait Access: Sync {
     fn ask<'a>(
         &'a self,
         others: Others<'a>,
@@ -153,9 +153,10 @@ struct View<'a, K> {
     result: ResultOf,
     // Index the old selections once, even when a map asks for
     // hundreds of keys in one pass. Each weak handle keeps its
-    // allocation unique until this edge is removed.
-    places: HashMap<*const (), usize>,
-    asks: RefCell<Vec<Ask<K>>>,
+    // allocation unique until this edge is removed. Only its address
+    // is used for equality. No pointer is recovered from the index.
+    places: HashMap<usize, usize>,
+    asks: Mutex<Vec<Ask<K>>>,
 }
 
 impl<K: Key> Access for View<'_, K> {
@@ -182,7 +183,7 @@ impl<K: Key> Access for View<'_, K> {
         let reading = target.map(|s| {
             let m = &self.members[s as usize];
             let changed = m.stamp.abs() == self.now
-                || self.places.get(&lease.as_ptr()).is_none_or(|&p| {
+                || self.places.get(&lease.as_ptr().addr()).is_none_or(|&p| {
                     let edge = &self.members[i].edges[p];
                     edge.target != s || edge.pending
                 });
@@ -202,7 +203,7 @@ impl<K: Key> Access for View<'_, K> {
             };
             Reading { value, changed }
         });
-        self.asks.borrow_mut().push(Ask {
+        self.asks.lock().expect("mesh ask journal").push(Ask {
             address,
             path,
             lease,
@@ -569,7 +570,7 @@ impl<K: Key> Graphs<K> {
         &mut self,
         s: u32,
         asks: Vec<Ask<K>>,
-        mut places: HashMap<*const (), usize>,
+        mut places: HashMap<usize, usize>,
     ) -> Result<(), Failure> {
         let i = s as usize;
         if asks.is_empty()
@@ -592,7 +593,11 @@ impl<K: Key> Graphs<K> {
         old.retain(|e| e.lease.strong_count() != 0);
         if old.len() != places.len() {
             places.clear();
-            places.extend(old.iter().enumerate().map(|(p, e)| (e.lease.as_ptr(), p)));
+            places.extend(
+                old.iter()
+                    .enumerate()
+                    .map(|(p, e)| (e.lease.as_ptr().addr(), p)),
+            );
         }
         let mut uphill = false;
         for ask in asks {
@@ -605,7 +610,7 @@ impl<K: Key> Graphs<K> {
                 aside: false,
                 pending: ask.waited,
             };
-            if let Some(&p) = places.get(&edge.lease.as_ptr()) {
+            if let Some(&p) = places.get(&edge.lease.as_ptr().addr()) {
                 let prior = &old[p];
                 edge.pending &= prior.pending || prior.target != target;
                 uphill |= (prior.target != target || prior.aside)
@@ -651,9 +656,9 @@ impl<K: Key> Graphs<K> {
                 .edges
                 .iter()
                 .enumerate()
-                .map(|(p, e)| (e.lease.as_ptr(), p))
+                .map(|(p, e)| (e.lease.as_ptr().addr(), p))
                 .collect(),
-            asks: RefCell::default(),
+            asks: Mutex::default(),
         };
         let (frame, others) = kind.slab.one(m.local);
         let up = Up {
@@ -673,7 +678,7 @@ impl<K: Key> Graphs<K> {
         let mut cx = Cx::new(self.now, id, &mut self.hints, true).of(plan, &self.given);
         let walked = graph::walk(plan, &mut frame, &mut cx).map_err(|f| *f)?;
         let stamp = (kind.result)(plan, frame.read()).0;
-        let asks = view.asks.into_inner();
+        let asks = view.asks.into_inner().expect("mesh ask journal");
         let places = view.places;
         self.apply(s, asks, places)?;
         if walked == Walked::Waits {
