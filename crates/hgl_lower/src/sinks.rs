@@ -305,6 +305,10 @@ impl<'p, 'd> Scan<'p, 'd> {
                 for input in &mut capture.inputs {
                     found |= self.mark_result(&mut input.from);
                 }
+                // FN-3: the restart option wires into the parent graph.
+                if let Some(restart) = &mut capture.restart {
+                    found |= self.mark_operand(restart);
+                }
                 found |= self.mark_graph(&mut capture.child);
                 found
             }

@@ -1184,7 +1184,10 @@ fn hook_value_allows_open_takes() {
 #[test]
 fn hook_value_accepts_a_placed_nullable_constant() {
     use crate::code::{Constant, ValueKind as K};
-    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+    use hgl_analyser::{
+        Scalar, Type,
+        hir::{ExprKind, Value as Literal},
+    };
 
     let mut node = checked_node(
         "module m
@@ -1199,10 +1202,15 @@ fn use_pick(x: i64) -> i64? => pick<1>(x)
         value.ty,
         Type::Nullable(Box::new(Type::Scalar(Scalar::I64)))
     );
-    assert!(matches!(
-        value.kind,
-        K::Literal(Constant::Written(Literal::Int(1)))
-    ));
+    let K::Typed(placed) = &value.kind else {
+        panic!("expected a typed nullable value");
+    };
+    let ExprKind::NullableValue(payload) = &placed.kind else {
+        panic!("expected a materialized nullable value");
+    };
+    assert_eq!(placed.ty, value.ty);
+    assert_eq!(payload.ty, Type::Scalar(Scalar::I64));
+    assert!(matches!(payload.kind, ExprKind::Literal(Literal::Int(1))));
     breaks(&node, 0, "wrong literal type", |value| {
         value.kind = K::Literal(Constant::Written(Literal::Bool(true)));
     });

@@ -23,3 +23,5 @@ test discarded_call_can_fail_in_wiring {
     assert eval divided(x: [8], n: 6, k: 2) == [8]
     assert raises("numeric.division_by_zero") { eval divided(x: [8], n: 6, k: 0) }
 }
+
+# eval-run: compiler, 2 tests: Lowering a discarded call preserves an argument return and a wiring-time failure (#3017).

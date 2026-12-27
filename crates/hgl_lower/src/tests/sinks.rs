@@ -530,8 +530,9 @@ fn value_argument(x: i64, const n: i64) -> i64 {
 }
 
 errors { "probe.negative" }
-fn guarded(x: i64, const n: i64) -> i64 {
+fn guarded(x: i64, const n: i64) -> i64
     expect n >= 0 raises "probe.negative"
+{
     return charge(x)
 }
 fn expect_argument(x: i64, const n: i64) -> i64 {

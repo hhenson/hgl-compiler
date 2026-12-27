@@ -224,8 +224,8 @@ struct CheckArgs {
     #[arg(long, conflicts_with = "modules")]
     json: bool,
 
-    /// Write the operator calls another program could redirect, as JSON:
-    /// for a library whose calls are to be closed, as core's are.
+    /// Write redirectable and undecided operator calls as JSON.
+    /// Exit with status 1 if the list is nonempty.
     #[arg(long, conflicts_with_all = ["modules", "json"])]
     open_calls: bool,
 
@@ -906,18 +906,22 @@ fn check(arguments: &CheckArgs) -> ExitCode {
             ExitCode::SUCCESS
         };
     }
-    // CORE-11: a list for a library's own checks. It takes the place of
-    // the summary; what is reported, and the exit code, stay the same. The
-    // calls of a rejected program are not listed.
+    // CORE-11: a library's check succeeds when the list is empty.
     if arguments.open_calls {
-        if !diagnostics.has_errors() {
-            let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
-            if let Err(error) = open_calls_json::write(std::io::stdout().lock(), &sources, &calls) {
-                eprintln!("hgl: cannot write the open calls: {error}");
-                return ExitCode::from(EXIT_FAILED);
-            }
+        if diagnostics.has_errors() {
+            return report(&sources, diagnostics);
         }
-        return report(&sources, diagnostics);
+        let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
+        if let Err(error) = open_calls_json::write(std::io::stdout().lock(), &sources, &calls) {
+            eprintln!("hgl: cannot write the open calls: {error}");
+            return ExitCode::from(EXIT_FAILED);
+        }
+        let status = report(&sources, diagnostics);
+        return if status == ExitCode::SUCCESS && !calls.is_empty() {
+            ExitCode::from(EXIT_REJECTED)
+        } else {
+            status
+        };
     }
     // The module the compiler supplied is not counted or listed: the
     // counts and the listing are of what the source roots hold. It is

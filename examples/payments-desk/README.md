@@ -92,7 +92,8 @@ fn payment(key: str, amount: i64) -> str {
   error.
 - `settled(...)` tells of the outcome, a struct of the amount and whether it
   was paid. It is a statement, as a `publish` gives nothing
-  ([SVC-51][services]).
+  ([SVC-51][services]). Publishing keeps the settlement node wired while the
+  graph returns status (FN-3, ERR-10).
 
 `status` turns that outcome into text. `is_ok` proves which side it holds
 ([ERR-3][errors]):

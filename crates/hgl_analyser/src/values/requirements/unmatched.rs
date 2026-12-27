@@ -31,13 +31,13 @@ impl Typer<'_> {
         self.env.instance().is_empty() && !self.modes.trying_member()
     }
 
-    /// Records that the requirements at `indexes`, and no others, state the
-    /// use of `operator` whose first operand, or whose name, is at `at`.
+    /// Records which requirements state the use of `operator` at `at`.
+    /// Each index is paired with whether it is credited for the use.
     pub(super) fn note_stated(
         &self,
         operator: OperatorRef,
         at: Location,
-        indexes: impl IntoIterator<Item = usize>,
+        indexes: impl IntoIterator<Item = (usize, bool)>,
     ) {
         if !self.reads_declared() {
             return;
@@ -50,8 +50,12 @@ impl Typer<'_> {
         let recorded = recorded
             .entry(self.env.declaration.typing_owner())
             .or_default();
-        for index in indexes {
-            recorded.state(index);
+        for (index, credited) in indexes {
+            if credited {
+                recorded.state(index);
+            } else {
+                recorded.skip_options(index);
+            }
         }
         // The passes of a loop over fields read one use for several types.
         if self.flow.bound().is_empty() {
@@ -384,7 +388,10 @@ fn unused(
             uses.filter(|(of, _)| *of == operator).count()
         })
     };
-    let mut report = |call: &SourceUse, operator: OperatorRef, instead: Option<String>| {
+    let mut report = |call: &SourceUse,
+                      operator: OperatorRef,
+                      instead: Option<&String>,
+                      other_options| {
         let name = &program.modules[operator.module].declarations[operator.declaration].name;
         let mut found = warning(
             Category::Constraint,
@@ -401,6 +408,9 @@ fn unused(
                 "a candidate of an operator that the body calls asks for it: write \
                  `requires {write}` in its place, which states that call"
             )),
+            None if other_options => found.with_note(
+                "another requirement covers this use with the options it supplies: leave this one out",
+            ),
             None => found.with_note(
                 "a function that the body calls states what it uses itself: leave this out, or \
                  write `@suppress_warning(\"requires.unused\")` before a declaration that only \
@@ -420,8 +430,9 @@ fn unused(
         {
             continue;
         }
-        let instead = recorded.and_then(|found| found.asked.get(&index)).cloned();
-        report(call, operator, instead);
+        let instead = recorded.and_then(|found| found.asked.get(&index));
+        let other_options = recorded.is_some_and(|found| found.other_options.contains(&index));
+        report(call, operator, instead, other_options);
     }
     // One in an `each` states a use for each type: it is reported only
     // where the text has no use of its operator at all.
@@ -441,7 +452,7 @@ fn unused(
             if let Some(operator) = named_operator(program, call)
                 && written_uses(program, declaration, operator) == 0
             {
-                report(call, operator, None);
+                report(call, operator, None, false);
             }
         }
     }
