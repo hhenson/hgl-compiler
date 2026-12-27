@@ -79,6 +79,7 @@ fn reflected_member(
         name: pack.name.clone(),
         key,
         by_position: false,
+        sequence: None,
     })
 }
 

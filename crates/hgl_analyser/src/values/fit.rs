@@ -601,13 +601,15 @@ impl<'a> Typer<'a> {
                 &self.without_empty_splices_in(ty),
             );
         }
-        // A delayed declaration query has no identity until this body is
-        // checked at its making call. Keep checking the known parts here.
+        // TYPE-18, GEN-17: a delayed query or forwarded struct pack
+        // member is decided when the making call supplies its arguments.
+        let deferred = |ty: &Type| {
+            crate::constant::type_has_instance_query(ty) || crate::declared::has_pack_projection(ty)
+        };
         if !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && self.env.inputs.pack_inputs.is_none()
-            && (crate::constant::type_has_instance_query(expected)
-                || crate::constant::type_has_instance_query(ty))
+            && (deferred(expected) || deferred(ty))
             && crate::declared::same_type(expected, ty) != Some(false)
         {
             self.results.defer_type_fit();
@@ -1449,6 +1451,187 @@ pub(super) fn as_tuple_delta(value: Expr, expected: &Type) -> Expr {
         at,
         category: ValueCategory::Unsettled,
         widened: false,
+    }
+}
+
+/// `actual`, the type `value` was read with where nothing was expected of
+/// it, with each list written out that `pattern` gives a sized place given
+/// the number of its entries for its size, at any depth of lists and tuples
+/// written out: `[1, 2, 3]` for a `list<T, N>` is a `list<i64, 3>`. TYPE-10
+/// and EXPR-9: "The annotation selects the collection type. So does the
+/// type of a parameter or a field, whether or not its element types are
+/// bound". A list that is not written there, a local's `list<i64>`, has no
+/// count to give, and stays as it is.
+pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    match (pattern, &value.kind, actual) {
+        (Type::Nullable(pattern), _, actual) => counted(pattern, value, actual),
+        (
+            Type::List {
+                element: pattern,
+                size,
+            },
+            ExprKind::Sequence(entries),
+            Type::List {
+                element,
+                size: None,
+            },
+        ) => {
+            // The entries are of one type, which the first that is itself
+            // written out gives its sizes. The others are held to it when
+            // they are read again at the place's type.
+            let element = match entries.iter().find(|entry| {
+                matches!(
+                    entry.kind,
+                    ExprKind::Sequence(_) | ExprKind::Tuple(_)
+                )
+            }) {
+                Some(entry) => counted(pattern, entry, *element),
+                None => *element,
+            };
+            Type::list(
+                element,
+                size.as_ref().and_then(|_| entry_count(entries.len())),
+            )
+        }
+        // Entries that give no one type of their own, `[]` or two structs
+        // of one abstract, are counted all the same.
+        (Type::List { size: Some(_), .. }, ExprKind::Sequence(entries), Type::Unknown) => {
+            Type::list(Type::Unknown, entry_count(entries.len()))
+        }
+        // CTRL-10: a block is its value, and an `if` its branches, each
+        // held to the place when it is read again.
+        (
+            _,
+            ExprKind::Block {
+                value: Some(value), ..
+            },
+            actual,
+        )
+        | (_, ExprKind::If { then: value, .. }, actual) => counted(pattern, value, actual),
+        (Type::Tuple(patterns), ExprKind::Tuple(entries), Type::Tuple(actuals))
+            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
+        {
+            Type::Tuple(
+                patterns
+                    .iter()
+                    .zip(entries)
+                    .zip(actuals)
+                    .map(|((pattern, entry), actual)| counted(pattern, entry, actual))
+                    .collect(),
+            )
+        }
+        (_, _, actual) => actual,
+    }
+}
+
+/// `actual`, the type `value` was read with where nothing was expected of
+/// it, as the collection that `pattern` makes of what is written out, at any
+/// depth: `[1, 2]` for a `set<T>` is a `set<i64>`, and `["a": 1]` for a
+/// `dict<K, V>` a `dict<str, i64>`. EXPR-9: the type of a parameter or a
+/// field selects the collection "whether or not its element types are bound
+/// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
+/// What this says is held to the place when the value is read again there.
+pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    // Entries or branches share one type. An empty sequence can select
+    // a collection without supplying the shape of its nested entries.
+    fn each<'e>(pattern: &Type, entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
+        let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
+        if !pattern.any_part(&selects, &|_| false) {
+            return ty;
+        }
+        entries.fold(ty, |ty, entry| collected(pattern, entry, ty))
+    }
+    let dictionary = |key: Type, value: Type| Type::Dict {
+        key: Box::new(key),
+        value: Box::new(value),
+    };
+    match (pattern, &value.kind, actual) {
+        // TYPE-14: a `null` among the entries or the branches makes their
+        // type nullable, and says nothing of the collection.
+        (pattern, _, Type::Nullable(actual)) => nullable(collected(pattern, value, *actual)),
+        (Type::Nullable(pattern), _, actual) => collected(pattern, value, actual),
+        (
+            Type::Set(pattern),
+            ExprKind::Sequence(entries),
+            Type::List { element, .. } | Type::Set(element),
+        ) => Type::Set(Box::new(each(pattern, entries.iter(), *element))),
+        (
+            Type::List {
+                element: pattern, ..
+            },
+            ExprKind::Sequence(entries),
+            Type::List { element, size },
+        ) => Type::list(each(pattern, entries.iter(), *element), size),
+        // Pairs are read as a list's abbreviated tuples.
+        (Type::Dict { .. }, ExprKind::Sequence(_), Type::List { element, size }) => {
+            match *element {
+                Type::Tuple(sides) if sides.len() == 2 => {
+                    let [first, second] =
+                        <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
+                    collected(pattern, value, dictionary(first, second))
+                }
+                element => Type::list(element, size),
+            }
+        }
+        (
+            Type::Dict { key, value },
+            ExprKind::Sequence(entries),
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => {
+            let pair = |side: usize| {
+                entries.iter().filter_map(move |entry| match &entry.kind {
+                    ExprKind::Tuple(sides) => sides.get(side),
+                    _ => None,
+                })
+            };
+            dictionary(each(key, pair(0), *first), each(value, pair(1), *second))
+        }
+        (
+            Type::Dict { key, value },
+            ExprKind::Pairs(entries),
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => dictionary(
+            each(key, entries.iter().map(|(key, _)| key), *first),
+            each(value, entries.iter().map(|(_, value)| value), *second),
+        ),
+        // CTRL-10: a block is its value, and an `if` its branches.
+        (
+            _,
+            ExprKind::Block {
+                value: Some(value), ..
+            },
+            actual,
+        ) => collected(pattern, value, actual),
+        (
+            _,
+            ExprKind::If {
+                then, otherwise, ..
+            },
+            actual,
+        ) => each(
+            pattern,
+            std::iter::once(&**then).chain(otherwise.as_deref()),
+            actual,
+        ),
+        (Type::Tuple(patterns), ExprKind::Tuple(entries), Type::Tuple(actuals))
+            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
+        {
+            Type::Tuple(
+                patterns
+                    .iter()
+                    .zip(entries)
+                    .zip(actuals)
+                    .map(|((pattern, entry), actual)| collected(pattern, entry, actual))
+                    .collect(),
+            )
+        }
+        (_, _, actual) => actual,
     }
 }
 

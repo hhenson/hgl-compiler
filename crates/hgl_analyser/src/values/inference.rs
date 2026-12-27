@@ -3,8 +3,6 @@
 //! of the rest (GEN-2, GEN-8, GEN-12, GEN-13). Part of the typing pass
 //! ([`super`]).
 
-mod defaults;
-
 use super::unification::{
     bare_parameter, expanded_pack, infer, infer_callback_parts, tuple_pack_cardinality, type_pack,
 };
@@ -27,11 +25,11 @@ use std::collections::HashSet;
 use super::candidates::{is_integer_written, typed_by_place};
 use super::dependent_packs::{PackTypes, pack_and_callback};
 use super::fit::{
-    display_sized_type, fixed_list_for_unsized, not_null, nullable, open, placed, whole,
+    collected, display_sized_type, fixed_list_for_unsized, not_null, open, placed, whole,
 };
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
-use super::operands::constant_text;
+use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::quantifiers;
 use super::requirements::Omitted;
@@ -943,6 +941,209 @@ impl<'a> Typer<'a> {
                 "GEN-2",
             ));
             return;
+        }
+    }
+
+    /// GEN-2d, GEN-13: apply the defaults left after inference. A graph
+    /// can do this at the settled call without rereading written values.
+    pub(super) fn generic_defaults(
+        &mut self,
+        at: Location,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        defaulted: &[usize],
+        found: &mut [Option<Argument>],
+    ) {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let before_reports = self.results.diagnostics.len();
+        // GEN-2d, GEN-13: a provisional value used to place arguments
+        // may still need conversion (EXPR-5). Rebuild ordinary defaults
+        // from their fitted dependencies, keeping callback laws (GEN-18).
+        // A graph may not have a whole place yet. Preserve the provisional
+        // arguments for instance replay and for recovery after a mismatch.
+        let mut provisional = Vec::new();
+        for &index in defaulted {
+            if let Some(default) = generic_default(self.env.program, declaration, &generics[index])
+                && crate::laws::predicate(default.body(), default.used).is_none()
+                && let Some(argument) = found[index].take()
+            {
+                provisional.push((index, argument));
+            }
+        }
+        'fit: loop {
+            let mut changed = false;
+            for &index in defaulted {
+                if found[index].is_some() {
+                    continue;
+                }
+                let generic = &generics[index];
+                let GenericKind::Value(declared) = &generic.kind else {
+                    continue;
+                };
+                let Some(default) = generic_default(self.env.program, declaration, generic) else {
+                    continue;
+                };
+                // GEN-18 is evaluated against the static function argument
+                // by the call reader, rather than by the cold constant reader.
+                if crate::laws::predicate(default.body(), default.used).is_some() {
+                    continue;
+                }
+                // A default that is not of the type as it is declared is
+                // reported there (`signatures`). One whose type names a
+                // type parameter is of it for one call and not another: the
+                // `2` of `<T, const fallback: T = 2>` is no `str`.
+                let expected = generic_value_place(declared, &own, found);
+                match self.unfit_default(&default, &expected, declared) {
+                    Some(Ok(value)) => {
+                        // The default as a value of the type the call
+                        // resolves (EXPR-5): the `f64` 2 where `T` is one.
+                        let constant = Constant {
+                            text: constant_text(&default),
+                            value,
+                        };
+                        // UNIT-8: a default of a type the call decides was not
+                        // judged where it is declared.
+                        let dependent = names_parameter(declared)
+                            && (self.typed_value(default.view(), Some(&expected)))
+                                .is_ok_and(|read| read.evaluation_failed());
+                        if dependent || default_fails(&constant, &own, found) {
+                            self.results.diagnostics.emit(failing_default(
+                                &generic.name,
+                                &constant.text,
+                                at,
+                            ));
+                            // What has been reported says nothing more (ERR-9).
+                            found[index] = Some(Argument::Constant(Constant {
+                                value: ConstantValue::Unknown,
+                                ..constant
+                            }));
+                            changed = true;
+                            continue;
+                        }
+                        if let Some(Argument::Constant(mut constant)) =
+                            defaulted_argument(self.env.program, constant, index, &own, found)
+                        {
+                            // GEN-2d.7: a settled default must give a compile-time
+                            // constant before the call's requirement is tested.
+                            if !crate::constant::worked_out(&constant.value)
+                                && !crate::constant::has_deferred_type_query(&constant.value)
+                                && self.default_inputs_settled(&default, &own, found)
+                            {
+                                self.results.diagnostics.emit(error(
+                                    Category::Type,
+                                    codes::GENERIC_ARGUMENT_CONSTANT,
+                                    at,
+                                    format!(
+                                        "this leaves `{}` to its default, `{}`, which gives no \
+                                         compile-time constant for this call",
+                                        generic.name, constant.text
+                                    ),
+                                    "GEN-8",
+                                ));
+                                constant.value = ConstantValue::Unknown;
+                            }
+                            found[index] = Some(Argument::Constant(constant));
+                            changed = true;
+                        }
+                    }
+                    Some(Err(described)) => {
+                        self.results.diagnostics.emit(error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            at,
+                            format!(
+                                "this leaves `{}` to its default, {described}, and `{}` is \
+                                 `{expected}` here",
+                                generic.name, generic.name
+                            ),
+                            "GEN-13",
+                        ));
+                        break 'fit;
+                    }
+                    None => {}
+                }
+            }
+            if !changed || self.results.diagnostics.len() != before_reports {
+                break;
+            }
+        }
+        for (index, argument) in provisional {
+            found[index].get_or_insert(argument);
+        }
+    }
+
+    /// GEN-2d.7: check the written dependencies even if specialization
+    /// lost a symbolic operand while folding the expression. A default
+    /// with no generic reads is checked at its declaration (GEN-2d.8).
+    fn default_inputs_settled(
+        &self,
+        default: &SourceUse,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> bool {
+        let mut reads = default.generic_reads(self.env.program).peekable();
+        if reads.peek().is_none() {
+            return false;
+        }
+        let mut symbolic = own.to_vec();
+        symbolic.extend(self.env.signature.generics.iter().map(|generic| generic.at));
+        reads.all(|at| {
+            let Some(index) = own.iter().position(|own| *own == at) else {
+                return false;
+            };
+            match &found[index] {
+                Some(Argument::Constant(constant)) => {
+                    !matches!(constant.value, ConstantValue::Unknown)
+                        && !constant.value.names_one_of(&symbolic)
+                        && !crate::constant::has_deferred_type_query(&constant.value)
+                }
+                Some(Argument::Type(ty)) => whole(ty) && !names_parameter(ty),
+                _ => false,
+            }
+        })
+    }
+
+    /// The default `default` of a generic value parameter of
+    /// `declaration`, declared of type `declared`, as a value of
+    /// `resolved`, the type a call resolves the parameter to (GEN-13):
+    /// `Ok` with it where it is one, and `Err` with what it is where it
+    /// is of another type and of the one declared. `None` where that is
+    /// not known, and where it is not of the type declared, which is
+    /// reported where it is declared.
+    pub(super) fn unfit_default(
+        &self,
+        default: &SourceUse,
+        resolved: &Type,
+        declared: &Type,
+    ) -> Option<Result<ConstantValue, String>> {
+        if !whole(resolved) {
+            return None;
+        }
+        // An implied member is of no type but an enum, and of no enum
+        // but one that has it (TYPE-7: "With no enum type expected,
+        // `.member` rejects"): `.slow` where the call resolves `T` to an
+        // `i64`, and `.medium` where it resolves it to a `Mode` with no
+        // such member. Where the declared type names a parameter, it is
+        // the call's to tell; otherwise it is reported where declared.
+        let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(_));
+        let as_written = || -> Option<Result<ConstantValue, String>> {
+            let read = self.typed_value(default.view(), None).ok()?;
+            Some(Err(crate::constant::described(&read)))
+        };
+        let read = match self.typed_value(default.view(), Some(resolved)) {
+            Ok(read) => read,
+            Err(fault) if no_member(&fault) && names_parameter(declared) => return as_written(),
+            Err(_) => return None,
+        };
+        let fits_declared = names_parameter(declared)
+            || crate::constant::fit(read.clone(), Some(declared), self.env.program).is_ok();
+        match crate::constant::fit(read.clone(), Some(resolved), self.env.program) {
+            Ok(value) => Some(Ok(value)),
+            Err(Fault::Mismatch(_)) if fits_declared => {
+                Some(Err(crate::constant::described(&read)))
+            }
+            Err(fault) if no_member(&fault) && names_parameter(declared) => as_written(),
+            Err(_) => None,
         }
     }
 
@@ -5080,184 +5281,6 @@ pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Typ
             }
         }
         _ => {}
-    }
-}
-
-/// `actual`, the type `value` was read with where nothing was expected of
-/// it, with each list written out that `pattern` gives a sized place given
-/// the number of its entries for its size, at any depth of lists and tuples
-/// written out: `[1, 2, 3]` for a `list<T, N>` is a `list<i64, 3>`. TYPE-10
-/// and EXPR-9: "The annotation selects the collection type. So does the
-/// type of a parameter or a field, whether or not its element types are
-/// bound". A list that is not written there, a local's `list<i64>`, has no
-/// count to give, and stays as it is.
-pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
-    match (pattern, &value.kind, actual) {
-        (Type::Nullable(pattern), _, actual) => counted(pattern, value, actual),
-        (
-            Type::List {
-                element: pattern,
-                size,
-            },
-            hir::ExprKind::Sequence(entries),
-            Type::List {
-                element,
-                size: None,
-            },
-        ) => {
-            // The entries are of one type, which the first that is itself
-            // written out gives its sizes. The others are held to it when
-            // they are read again at the place's type.
-            let element = match entries.iter().find(|entry| {
-                matches!(
-                    entry.kind,
-                    hir::ExprKind::Sequence(_) | hir::ExprKind::Tuple(_)
-                )
-            }) {
-                Some(entry) => counted(pattern, entry, *element),
-                None => *element,
-            };
-            Type::list(
-                element,
-                size.as_ref().and_then(|_| entry_count(entries.len())),
-            )
-        }
-        // Entries that give no one type of their own, `[]` or two structs
-        // of one abstract, are counted all the same.
-        (Type::List { size: Some(_), .. }, hir::ExprKind::Sequence(entries), Type::Unknown) => {
-            Type::list(Type::Unknown, entry_count(entries.len()))
-        }
-        // CTRL-10: a block is its value, and an `if` its branches, each
-        // held to the place when it is read again.
-        (
-            _,
-            hir::ExprKind::Block {
-                value: Some(value), ..
-            },
-            actual,
-        )
-        | (_, hir::ExprKind::If { then: value, .. }, actual) => counted(pattern, value, actual),
-        (Type::Tuple(patterns), hir::ExprKind::Tuple(entries), Type::Tuple(actuals))
-            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
-        {
-            Type::Tuple(
-                patterns
-                    .iter()
-                    .zip(entries)
-                    .zip(actuals)
-                    .map(|((pattern, entry), actual)| counted(pattern, entry, actual))
-                    .collect(),
-            )
-        }
-        (_, _, actual) => actual,
-    }
-}
-
-/// `actual`, the type `value` was read with where nothing was expected of
-/// it, as the collection that `pattern` makes of what is written out, at any
-/// depth: `[1, 2]` for a `set<T>` is a `set<i64>`, and `["a": 1]` for a
-/// `dict<K, V>` a `dict<str, i64>`. EXPR-9: the type of a parameter or a
-/// field selects the collection "whether or not its element types are bound
-/// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
-/// What this says is held to the place when the value is read again there.
-fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
-    // The entries are of one type, as an `if`'s branches are, and the first
-    // that is written out as another collection says which each of them is.
-    fn each<'e>(pattern: &Type, mut entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
-        let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
-        if !pattern.any_part(&selects, &|_| false) {
-            return ty;
-        }
-        entries
-            .find_map(|entry| {
-                let entry = collected(pattern, entry, ty.clone());
-                (entry != ty).then_some(entry)
-            })
-            .unwrap_or(ty)
-    }
-    let dictionary = |key: Type, value: Type| Type::Dict {
-        key: Box::new(key),
-        value: Box::new(value),
-    };
-    match (pattern, &value.kind, actual) {
-        // TYPE-14: a `null` among the entries or the branches makes their
-        // type nullable, and says nothing of the collection.
-        (pattern, _, Type::Nullable(actual)) => nullable(collected(pattern, value, *actual)),
-        (Type::Nullable(pattern), _, actual) => collected(pattern, value, actual),
-        (
-            Type::Set(pattern),
-            hir::ExprKind::Sequence(entries),
-            Type::List { element, .. } | Type::Set(element),
-        ) => Type::Set(Box::new(each(pattern, entries.iter(), *element))),
-        (
-            Type::List {
-                element: pattern, ..
-            },
-            hir::ExprKind::Sequence(entries),
-            Type::List { element, size },
-        ) => Type::list(each(pattern, entries.iter(), *element), size),
-        // Pairs are read as a list's abbreviated tuples.
-        (
-            Type::Dict { key, value },
-            hir::ExprKind::Sequence(entries),
-            Type::List { element, size },
-        ) => match *element {
-            Type::Tuple(sides) if sides.len() == 2 => {
-                let pair = |side: usize| {
-                    entries.iter().filter_map(move |entry| match &entry.kind {
-                        hir::ExprKind::Tuple(sides) => sides.get(side),
-                        _ => None,
-                    })
-                };
-                let [first, second] =
-                    <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
-                dictionary(each(key, pair(0), first), each(value, pair(1), second))
-            }
-            element => Type::list(element, size),
-        },
-        (
-            Type::Dict { key, value },
-            hir::ExprKind::Pairs(entries),
-            Type::Dict {
-                key: first,
-                value: second,
-            },
-        ) => dictionary(
-            each(key, entries.iter().map(|(key, _)| key), *first),
-            each(value, entries.iter().map(|(_, value)| value), *second),
-        ),
-        // CTRL-10: a block is its value, and an `if` its branches.
-        (
-            _,
-            hir::ExprKind::Block {
-                value: Some(value), ..
-            },
-            actual,
-        ) => collected(pattern, value, actual),
-        (
-            _,
-            hir::ExprKind::If {
-                then, otherwise, ..
-            },
-            actual,
-        ) => each(
-            pattern,
-            std::iter::once(&**then).chain(otherwise.as_deref()),
-            actual,
-        ),
-        (Type::Tuple(patterns), hir::ExprKind::Tuple(entries), Type::Tuple(actuals))
-            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
-        {
-            Type::Tuple(
-                patterns
-                    .iter()
-                    .zip(entries)
-                    .zip(actuals)
-                    .map(|((pattern, entry), actual)| collected(pattern, entry, actual))
-                    .collect(),
-            )
-        }
-        (_, _, actual) => actual,
     }
 }
 
