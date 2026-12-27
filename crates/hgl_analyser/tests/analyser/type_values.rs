@@ -1787,6 +1787,43 @@ fn indexed_storage_rejects_only_the_type_containing_deltas() {
     assert_eq!(good.summary(), Vec::<String>::new(), "{}", good.report);
 }
 
+/// TYPE-16, TYPE-18, GEN-10 and GEN-17: a delta checks only the member
+/// selected from the expanded parent pack, including a patterned expansion.
+#[test]
+fn indexed_inherited_storage_follows_the_expanded_pack() {
+    let definitions = concat!(
+        "module m\n",
+        "abstract struct First<...Ts> { value: Ts[0] }\n",
+        "abstract struct Second<...Ts> { value: Ts[1] }\n",
+        "struct ChildFirst<...Us> : First<...Us> {}\n",
+        "struct ChildSecond<...Us> : Second<...Us, i64> {}\n",
+        "struct Pattern<...Us> : Second<...list<Us>, i64> {}\n",
+    );
+    for (ty, rejects) in [
+        ("ChildFirst<Type, i64>", true),
+        ("ChildSecond<i64, Type>", true),
+        ("Pattern<i64, Type>", true),
+        ("ChildFirst<i64, Type>", false),
+        ("ChildSecond<Type, i64>", false),
+        ("Pattern<Type, i64>", false),
+    ] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!("{definitions}export const fn inspect(d: delta<{ty}>) {{}}\n"),
+        )]);
+        let codes: Vec<_> = checked
+            .judging()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        let expected: &[_] = if rejects {
+            &["shape/delta.unsupported_shape"]
+        } else {
+            &[]
+        };
+        assert_eq!(codes, expected, "{ty}\n{}", checked.report);
+    }
+}
+
 /// GEN-7/13: a generic value key must also trigger the existing making-
 /// instance delta walk, even when no type parameter appears in the operand.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]

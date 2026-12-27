@@ -126,6 +126,7 @@ impl Given<'_> {
                     value: key.value.substituted(&constant_at),
                 }),
                 by_position: false,
+                sequence: None,
             })
         };
         let mut placed = substitute_with_members(ty, &map, &member, 1);
@@ -1164,6 +1165,7 @@ impl Subject<'_> {
             key,
             name,
             by_position,
+            sequence: None,
         } = self.ty
         else {
             return None;
@@ -1184,6 +1186,7 @@ impl Subject<'_> {
                     },
                 },
                 by_position: false,
+                sequence: None,
             }
         } else {
             one

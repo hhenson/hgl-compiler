@@ -542,19 +542,22 @@ impl TypeStorage {
                         Some(&arguments[read.taken(slot, arguments.len())])
                     };
                     let pack = |at| -> Option<Vec<Type>> {
-                        held(at)?
+                        let types = held(at)?
                             .iter()
                             .map(|argument| match argument {
                                 Argument::Type(ty) => Some(ty.clone()),
                                 _ => None,
                             })
-                            .collect()
+                            .collect::<Option<Vec<_>>>()?;
+                        Some(program.passed_on(&types))
                     };
-                    let member = |at, _: &str, key: &crate::Constant| {
-                        let ConstantValue::Int(index) = key.value else {
-                            return None;
-                        };
-                        program.stored_pack_member(index, held(at)?)
+                    let member = |at, name: &str, key: &crate::Constant| {
+                        Some(crate::substitution::project_pack_member(
+                            at,
+                            name,
+                            key,
+                            pack(at)?,
+                        ))
                     };
                     let weight = arguments
                         .iter()

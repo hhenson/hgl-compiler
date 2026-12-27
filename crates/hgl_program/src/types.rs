@@ -194,6 +194,8 @@ pub enum Type {
         /// keys. On a positional pack both `t[k]` and `Us[k]` use false
         /// so the same member has one type (EXPR-7, GEN-10, GEN-17a).
         by_position: bool,
+        /// A struct pack already bound to a sequence that can still expand.
+        sequence: Option<Vec<Type>>,
     },
     /// `tuple<i64, str>`
     Tuple(Vec<Type>),
@@ -332,11 +334,13 @@ impl Clone for Type {
                 name,
                 key,
                 by_position,
+                sequence,
             } => Self::PackMember {
                 pack: *pack,
                 name: name.clone(),
                 key: key.clone(),
                 by_position: *by_position,
+                sequence: sequence.clone(),
             },
             Self::Tuple(elements) => Self::Tuple(elements.clone()),
             Self::Expansion { pack, pattern } => Self::Expansion {
@@ -551,7 +555,9 @@ impl Type {
             } => constant(maximum) || minimum.as_ref().is_some_and(constant) || part(value),
             Type::Result { value, error } => part(value) || part(error),
             Type::Function(function) => function.types().any(part),
-            Type::PackMember { key, .. } => constant(key),
+            Type::PackMember { key, sequence, .. } => {
+                constant(key) || sequence.iter().flatten().any(part)
+            }
             Type::TypeValue
             | Type::Scalar(_)
             | Type::Parameter { .. }

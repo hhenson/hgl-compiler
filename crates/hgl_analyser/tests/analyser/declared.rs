@@ -700,6 +700,58 @@ fn an_inherited_field_takes_its_type_from_a_pack_passed_on() {
     );
 }
 
+/// TYPE-4, GEN-10, GEN-17 and GEN-30: inherited positions refer to the
+/// expanded sequence, including patterns and positions from either end.
+#[test]
+fn inherited_indexed_fields_follow_the_expanded_pack() {
+    let definitions = concat!(
+        "abstract struct First<...Ts> { value: Ts[1] }\n",
+        "abstract struct Last<...Ts> { value: Ts[-2] }\n",
+        "struct Child<...Us> : First<...Us, str> {}\n",
+        "struct Pattern<...Us> : Last<i64, ...list<Us>, str> {}\n",
+    );
+    let accepted = module(&format!(
+        "{definitions}\
+         const fn long() -> Child<i64, bool> => Child<i64, bool>(value: true)\n\
+         const fn short() -> Child<i64> => Child<i64>(value: \"tail\")\n\
+         const fn pattern(p: Pattern<i64, bool>) -> list<bool> => p.value\n\
+         const fn empty(p: Pattern) -> i64 => p.value\n"
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{definitions}const fn wrong() -> Child<i64, bool> => Child<i64, bool>(value: \"tail\")\n"
+    ));
+    assert_eq!(
+        rejected
+            .judging()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        ["type/type.mismatch"],
+        "{}",
+        rejected.report
+    );
+}
+
+/// GEN-7, GEN-10 and GEN-17: a generic result fit depending on an indexed
+/// field is checked at each making call with the expanded struct arguments.
+#[test]
+fn a_forwarded_indexed_field_is_checked_again_at_the_call() {
+    let definitions = concat!(
+        "struct Pick<const k: i64, ...Ts> { value: Ts[k] }\n",
+        "const fn get<...Us>(p: Pick<1, ...Us, str>) -> str => p.value\n",
+    );
+    let accepted = module(&format!(
+        "{definitions}export const fn okay() -> str => get<i64>(Pick<1, i64, str>(value: \"tail\"))\n"
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{definitions}export const fn wrong() -> str => get<i64, bool>(Pick<1, i64, bool, str>(value: true))\n"
+    ));
+    assert!(rejected.rejected, "{}", rejected.report);
+}
+
 /// TYPE-4: a field is compared with each parent's field of its name. One
 /// whose type is not known hides no conflict with another.
 #[test]
