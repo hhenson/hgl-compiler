@@ -88,6 +88,84 @@ fn a_program_is_found_under_its_roots_and_listed() {
     );
 }
 
+/// UNIT-5: both locations belong to app, even when a different file's
+/// UTF-8 name is the lossy spelling of app's path.
+#[cfg(target_os = "linux")]
+#[test]
+fn check_distinguishes_non_utf8_source_path_from_literal_replacement_character() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::process::Command;
+
+    let root = scratch("non-utf8-path");
+    let ordinary = OsStr::new("pkg/app.hgl");
+    let invalid = OsStr::from_bytes(b"pkg/x\xff.hgl");
+    let explicit = OsStr::from_bytes(b"x\xff.hgl");
+    let invalid_label = format!("<non-UTF-8 path {invalid:?}>");
+    let escaped = format!("<non-UTF-8 path {explicit:?}>");
+    let alternate = format!("{escaped}>");
+    for (path, clean, label, roots) in [
+        (
+            ordinary,
+            "pkg/x�.hgl",
+            "pkg/app.hgl",
+            vec![OsStr::new("pkg")],
+        ),
+        (
+            invalid,
+            "pkg/x�.hgl",
+            invalid_label.as_str(),
+            vec![OsStr::new("pkg")],
+        ),
+        (
+            explicit,
+            escaped.as_str(),
+            alternate.as_str(),
+            vec![explicit, OsStr::new(&escaped)],
+        ),
+    ] {
+        write(&root, clean, "module lib\nfn scale() {}\n");
+        fs::write(
+            root.join(path),
+            "module app\nfn scale() {}\nfn scale() {}\n",
+        )
+        .unwrap();
+        let check = |mode| {
+            Command::new(env!("CARGO_BIN_EXE_hgl"))
+                .current_dir(&root)
+                .args(["check", "--progress", "off", mode])
+                .args(&roots)
+                .output()
+                .unwrap()
+        };
+        let listed = check("--modules");
+        assert_eq!(listed.status.code(), Some(1));
+        let modules = text(&listed.stdout);
+        assert!(
+            modules.contains(&format!("module app\n  file {label}\n")),
+            "{modules}"
+        );
+        assert!(
+            modules.contains(&format!("module lib\n  file {clean}\n")),
+            "{modules}"
+        );
+        let stderr = text(&listed.stderr);
+        assert!(!stderr.contains(&format!("{clean}:")), "{stderr}");
+        assert!(stderr.contains(&format!("{label}:3:")), "{stderr}");
+        assert!(stderr.contains("first declared here"), "{stderr}");
+
+        let json = check("--json");
+        assert_eq!(json.status.code(), Some(1));
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        let items = report["diagnostics"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{report}");
+        assert_eq!(items[0]["rule"], "UNIT-5");
+        assert_eq!(items[0]["primary"]["file"], label);
+        assert_eq!(items[0]["related"][0]["location"]["file"], label);
+        fs::remove_file(root.join(path)).unwrap();
+    }
+}
+
 /// UNIT-14: an application is a unit of its own. It is listed under
 /// its own word, and counted apart from the modules.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
