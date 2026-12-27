@@ -874,7 +874,7 @@ const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g})
     requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => g(...args)
 const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
     requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => picked(g, ...args)
-const fn keys<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> i64 {
+const fn count_dependent_entries<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> i64 {
     var count = 0
     for arg in arg_keys(As) { count += 1 }
     return count
@@ -894,7 +894,7 @@ test entries {
     assert outer(apply, value: 2, f: fn(x: i64) => x + 1) == 3
     assert pass(apply, fn(x) => x + 1, 2) == 3
     assert pass(apply, value: 2, f: fn(x: i64) => x + 1) == 3
-    assert keys(apply, fn(x) => x + 1, 2) == 2
+    assert count_dependent_entries(apply, fn(x) => x + 1, 2) == 2
     let inferred = picked(mapped, fn(x) => x + 1, 2)
     assert inferred == 3
 }"#,

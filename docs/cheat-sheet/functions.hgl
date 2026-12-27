@@ -16,7 +16,8 @@ const fn reverse(lots: i64) -> i64 => transform(neg_, lots)
 
 test a_function_written_in_place {
     assert reverse(3) == -3
-    assert one_more(3) == 4
+    # EXPR-1, FN-17: grouping preserves the named callee.
+    assert (one_more)(3) == 4
 }
 
 # GEN-6g, EXPR-5, FN-6: the omitted factors become a list<f64>.

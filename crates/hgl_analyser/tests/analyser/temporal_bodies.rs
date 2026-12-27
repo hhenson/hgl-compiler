@@ -580,6 +580,56 @@ fn a_call_of_what_is_no_function_is_rejected() {
     );
 }
 
+/// FN-7, FN-17, TYPE-8: a function parameter can be called, and
+/// an ordinary parameter cannot, even when it is typed `any`.
+/// TYPE-14, EXPR-9: calling supplies no type to null or an empty list.
+/// UNIT-10: a missing name produces its own diagnostic once.
+#[test]
+fn a_callee_reports_its_value_type_or_its_own_error() {
+    let checked = module(concat!(
+        "const fn call(f: const fn() -> i64) -> i64 => f()\n",
+        "const fn boxed(value: any) { value() }\n",
+        "const fn integer(value: i64) { value() }\n",
+        "const fn absent() { null() }\n",
+        "const fn empty() { []() }\n",
+        "const fn unresolved() { missing() }\n",
+    ));
+    let findings: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("value", "type/type.mismatch"),
+            ("value", "type/type.mismatch"),
+            ("null", "type/null.context_type"),
+            ("[]", "type/sequence.context_type"),
+            ("missing", "name/name.unknown"),
+        ]
+    );
+}
+
+/// EXPR-1, FN-17: each grouping preserves the named call's result type.
+#[test]
+fn a_grouped_named_callee_has_the_same_result_type() {
+    let checked = module(concat!(
+        "const fn ident(x: i64) -> i64 => x\n",
+        "const fn calls() -> i64 {\n",
+        "    let direct = ident(1)\n",
+        "    let grouped = (ident)(1)\n",
+        "    let twice = ((ident))(1)\n",
+        "    return direct + grouped + twice\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(
+        locals(&checked, "calls"),
+        ["direct: i64", "grouped: i64", "twice: i64"]
+    );
+}
+
 /// TIME-4 with FN-14: what proves an input valid where an anonymous
 /// function is written proves it in the function's body, and so does a
 /// guard in the body itself. An input's validity does not change within
