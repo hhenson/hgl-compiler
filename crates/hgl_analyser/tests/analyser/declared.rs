@@ -735,6 +735,35 @@ fn inherited_indexed_fields_follow_the_expanded_pack() {
     );
 }
 
+/// TYPE-4 and GEN-17: the shared member slot must agree with both
+/// parents after the child's forwarded pack has been expanded.
+#[test]
+fn inherited_indexed_fields_must_agree_at_the_application() {
+    let definitions = concat!(
+        "const SECOND: i64 = 1\n",
+        "abstract struct Base<...Ts> { value: Ts[SECOND] }\n",
+        "abstract struct Other { value: bool }\n",
+        "struct Child<...Us> : Base<...Us, str>, Other {}\n",
+    );
+    let accepted = module(&format!(
+        "{definitions}const fn make() -> Child<i64, bool> => Child<i64, bool>(value: true)\n"
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+    for use_site in [
+        "const fn broken() -> Child<i64, i64> => Child<i64, i64>(value: true)\n",
+        "const fn broken(c: Child<i64, i64>) -> bool => c.value\n",
+    ] {
+        let rejected = module(&format!("{definitions}{use_site}"));
+        assert!(
+            rejected
+                .judging()
+                .any(|finding| finding.code == "type/field.conflict"),
+            "{}",
+            rejected.report
+        );
+    }
+}
+
 /// GEN-7, GEN-10 and GEN-17: a generic result fit depending on an indexed
 /// field is checked at each making call with the expanded struct arguments.
 #[test]

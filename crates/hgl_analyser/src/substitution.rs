@@ -117,7 +117,7 @@ pub(crate) fn substitute(
         } => {
             let key = constant(key);
             if let Some(sequence) = sequence {
-                return project_pack_member(*pack, name, &key, sequence_of(sequence));
+                return project_pack_member(*pack, name, &key, &sequence_of(sequence));
             }
             member(*pack, name, &key, *by_position).unwrap_or_else(|| Type::PackMember {
                 pack: *pack,
@@ -277,33 +277,35 @@ pub(crate) fn project_pack_member(
     pack: Location,
     name: &str,
     key: &Constant,
-    sequence: Vec<Type>,
+    sequence: &[Type],
 ) -> Type {
-    if let ConstantValue::Int(index) = key.value
-        && let Some(position) = crate::hir::resolve_index(index, sequence.len())
-    {
-        let crossed = if index < 0 {
-            &sequence[position..]
-        } else {
-            &sequence[..=position]
-        };
-        if !crossed
-            .iter()
-            .any(|ty| matches!(ty, Type::Expansion { .. }))
-        {
-            return sequence
-                .into_iter()
-                .nth(position)
-                .expect("resolved position");
-        }
+    if let Some(position) = fixed_pack_position(&key.value, sequence) {
+        return sequence[position].clone();
     }
     Type::PackMember {
         pack,
         name: name.to_string(),
         key: key.clone(),
         by_position: false,
-        sequence: Some(sequence),
+        sequence: Some(sequence.to_vec()),
     }
+}
+
+/// GEN-17: a key can settle from the fixed end it counts from.
+pub(crate) fn fixed_pack_position(key: &ConstantValue, sequence: &[Type]) -> Option<usize> {
+    let ConstantValue::Int(index) = *key else {
+        return None;
+    };
+    let position = crate::hir::resolve_index(index, sequence.len())?;
+    let crossed = if index < 0 {
+        &sequence[position..]
+    } else {
+        &sequence[..=position]
+    };
+    (!crossed
+        .iter()
+        .any(|ty| matches!(ty, Type::Expansion { .. })))
+    .then_some(position)
 }
 
 /// GEN-30: an expansion's `pattern` with its pack's parameter, declared

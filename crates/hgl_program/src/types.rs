@@ -1447,6 +1447,16 @@ pub enum GenericKind {
     Value(Type),
 }
 
+/// TYPE-4: two declarations of an inherited field whose types must
+/// agree after the struct's forwarded packs are expanded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldAgreement {
+    /// The field's name.
+    pub name: String,
+    /// Each declaration's location and its field type in the child's scope.
+    pub fields: [(Location, Type); 2],
+}
+
 /// The generic parameters, parents and fields of a struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructType {
@@ -1461,6 +1471,8 @@ pub struct StructType {
     /// what a constructor is given and a member access reads. It is
     /// filled in once the structs have been read against one another.
     pub members: Vec<Member>,
+    /// Agreements that the deduplicated member slots cannot represent.
+    pub field_agreements: Vec<FieldAgreement>,
 }
 
 impl StructType {

@@ -67,6 +67,10 @@ hgraph: done
 
 - Shares one `feed` across every client of an instance. A client built while the run is under way samples what it holds.
 
+hgl-rust: partial
+
+- Hand-wired feeds share the assigned wire, including late map members. Generation remains.
+
 ## SVC-5
 
 analyser: done
@@ -80,6 +84,10 @@ lowering: done
 hgraph: done
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
+
+hgl-rust: partial
+
+- The hand-wired book counts valid i64 arguments, sharing a stream per key. Other key types and generation remain.
 
 ## SVC-6
 
@@ -126,6 +134,10 @@ hgraph: done
 - Gives an adaptor's body `keys` or `requests` as an input, and its instance what the body assigns. The entries of a client that is removed leave.
 - Gives the body what is sent on a channel, and the channel what the body assigns.
 - Gives the body of one that serves a `publish` its dictionary (SVC-52).
+
+hgl-rust: partial
+
+- Hand-wired feeds and subscriptions share an assigned connection per instance. The other forms and generation remain.
 
 ## SVC-10
 
@@ -320,6 +332,10 @@ hgraph: done
 
 - Opens an instance with what its clients send given at once or through a feedback, as the plan says.
 
+hgl-rust: partial
+
+- Hand wiring chooses direct or feedback delivery of subscription keys. The generated choice and other service forms remain.
+
 ## SVC-24
 
 lowering: partial
@@ -384,6 +400,7 @@ hgraph: partial
 
 - Item 5: `hgl prepare` writes the class a provider implements from the adaptor's options and its channel's types, and a build holds the provider to it, compiles and links it.
 - A run gives each its connector, and converts each struct and enum where it crosses, field by field and member by member.
+- The native channel integration fixture sends an empty list and receives an empty atomic set of an enum with no members (TYPE-7, #2815).
 - The class is given a whole value of scalars, enums, nullables, results, lists, sets, dictionaries, tuples and structs, at any depth, and offers `delta<R>` where that is a type of its own. A module that needs more than format 1 has a header of format 2.
 - The class is given and offers the id of a client and of a request, so a request's key (CSVC-6), as the library's own types. Such a module has a header of format 3 (#2832).
 - Left: a generic adaptor (#3145); a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window; and the delta of a tuple. These have no class yet (#2106).
@@ -445,6 +462,10 @@ hgraph: done
 hgraph: done
 
 - Follows the entry of a client's key with the node a graph's `dictionary[key]` has (TIME-10). A client that joins samples its stream, and a window in the sample has no delta.
+
+hgl-rust: partial
+
+- Hand-wired clients use the engine dictionary resolver for i64 keys and copyable entries. Window samples and generation remain.
 
 ## SVC-38
 

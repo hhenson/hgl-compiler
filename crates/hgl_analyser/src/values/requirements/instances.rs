@@ -394,6 +394,8 @@ pub(in crate::values) fn instances_hold(
                 .filter(move |&position| {
                     module.selects_per_instance(position)
                         || program.has_contextual_pack((index, position))
+                        || matches!(&module.details[position], Detail::Struct(read)
+                            if !read.field_agreements.is_empty())
                 })
                 .map(move |position| (index, position))
         })
@@ -622,6 +624,18 @@ pub(in crate::values) fn instances_hold(
                     }
                 }
                 continue;
+            }
+            if let Detail::Struct(read) = &unit.details[made.callee.1] {
+                let mut field_reports = Diagnostics::new();
+                crate::declared::instance_field_agreements(
+                    program,
+                    read,
+                    &made.generics,
+                    &mut field_reports,
+                );
+                if chain.rejects(program, &field_reports, diagnostics) {
+                    continue;
+                }
             }
             let enclosing_packs = match &unit.details[made.callee.1] {
                 Detail::Callable(signature) => &signature.generics[..],

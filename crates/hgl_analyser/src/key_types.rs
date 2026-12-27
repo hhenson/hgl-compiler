@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::body::{OwnerId, Site, Slot, TermKey};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use crate::declared::{names_one_of, substitute_storage, substitute_within};
+use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
 use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
@@ -217,41 +217,8 @@ impl FloatStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    let map: Vec<_> = read.single_arguments(&arguments);
-                    // The arguments the pack declared at `at` takes.
-                    let held = |at| {
-                        let slot = read.generics.iter().position(|generic| {
-                            generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
-                        })?;
-                        Some(&arguments[read.taken(slot, arguments.len())])
-                    };
-                    let pack = |at| -> Option<Vec<Type>> {
-                        let types = held(at)?
-                            .iter()
-                            .map(|argument| match argument {
-                                Argument::Type(ty) => Some(ty.clone()),
-                                _ => None,
-                            })
-                            .collect::<Option<Vec<_>>>()?;
-                        Some(program.passed_on(&types))
-                    };
-                    let member = |at, name: &str, key: &crate::Constant| {
-                        Some(crate::substitution::project_pack_member(
-                            at,
-                            name,
-                            key,
-                            pack(at)?,
-                        ))
-                    };
-                    let weight = arguments
-                        .iter()
-                        .map(crate::declared::argument_weight)
-                        .fold(0, usize::saturating_add)
-                        .max(1);
-                    for field in &read.members {
-                        let projected = substitute_storage(&field.ty, &map, &member, &pack, weight)
-                            .ok_or(TypeStorageLimit)?;
-                        pending.push_back((projected, usage));
+                    for projected in program.project_storage(read, &arguments) {
+                        pending.push_back((projected.ok_or(TypeStorageLimit)?, usage));
                     }
                 }
                 _ => stored_parts(&ty, usage, |part, used| {

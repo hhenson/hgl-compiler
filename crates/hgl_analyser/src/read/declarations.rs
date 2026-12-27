@@ -943,6 +943,7 @@ impl Reader<'_> {
             parents,
             fields,
             members: Vec::new(),
+            field_agreements: Vec::new(),
         }
     }
 

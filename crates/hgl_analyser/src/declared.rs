@@ -31,10 +31,10 @@ use petgraph::graph::{DiGraph, NodeIndex};
 use crate::constant::{Constants, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
-use crate::substitution::{project_pack_member, substitute};
+use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldRef, GenericKind, Member,
-    Scalar, StructType, Type,
+    Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
+    GenericKind, Member, Scalar, StructType, Type,
 };
 use crate::{codes, error};
 
@@ -126,10 +126,14 @@ fn populate_structs(
     }
     // What each struct has, for the passes that read constructors and
     // member accesses.
-    let members: Vec<(Id, Vec<Member>)> = ids.iter().map(|&id| (id, structs.members(id))).collect();
-    for ((module, declaration), members) in members {
+    let members: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, structs.members(id), structs.field_agreements(id)))
+        .collect();
+    for ((module, declaration), members, agreements) in members {
         if let Detail::Struct(read) = &mut program.modules[module].details[declaration] {
             read.members = members;
+            read.field_agreements = agreements;
         }
     }
     ids
@@ -517,6 +521,17 @@ struct PackBinding {
 }
 
 impl<'a> MemberBinding<'a> {
+    /// GEN-10: the types a pack takes between its neighbours.
+    fn pack_types(read: &StructType, slot: usize, arguments: &[Argument]) -> Option<Vec<Type>> {
+        arguments[read.taken(slot, arguments.len())]
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(ty) => Some(ty.clone()),
+                Argument::Constant(_) | Argument::NoResult => None,
+            })
+            .collect()
+    }
+
     /// Binds `arguments` to the parameters of `read`. A type pack takes the
     /// arguments its neighbours leave, in order; `None` where they are not
     /// all types, or are too few.
@@ -534,13 +549,7 @@ impl<'a> MemberBinding<'a> {
         if arguments.len() + 1 < generics.len() {
             return None;
         }
-        let types: Vec<Type> = arguments[read.taken(pack, arguments.len())]
-            .iter()
-            .map(|argument| match argument {
-                Argument::Type(ty) => Some(ty.clone()),
-                Argument::Constant(_) | Argument::NoResult => None,
-            })
-            .collect::<Option<_>>()?;
+        let types = Self::pack_types(read, pack, arguments)?;
         let mut map = read.single_arguments(arguments);
         // The arguments alone do not split between several packs: each after
         // the first stands for the one argument `taken` gives it.
@@ -681,19 +690,38 @@ impl Program {
         // arguments give, as a read of the field finds it.
         let sequence = self.passed_on(&pack.types);
         let indexed = |parameter: Location, name: &str, key: &Constant| {
-            (parameter == pack.at)
-                .then(|| project_pack_member(parameter, name, key, sequence.clone()))
+            (parameter == pack.at).then(|| project_pack_member(parameter, name, key, &sequence))
         };
         // GEN-13: an unresolved lookup can retain the full sequence, as
         // can a tuple expansion. A member that does not name the pack
         // takes none of its types.
-        let has_expansion = sequence
-            .iter()
-            .any(|ty| matches!(ty, Type::Expansion { .. }));
         let uses_sequence = ty.any_part(
-            &|part| spreads(part, pack.at) || matches!(part,
-                Type::PackMember { pack: at, key, sequence: None, .. }
-                    if *at == pack.at && (has_expansion || !matches!(key.value, ConstantValue::Int(_)))),
+            &|part| {
+                if let Type::PackMember {
+                    pack: at,
+                    key,
+                    sequence: None,
+                    ..
+                } = part
+                    && *at == pack.at
+                {
+                    // The bound uses the same value arguments as substitution.
+                    // A key that still needs a query keeps the sequence charge.
+                    let key = key.value.substituted(&|at| {
+                        binding
+                            .map
+                            .iter()
+                            .find_map(|(declared, argument)| match argument {
+                                Argument::Constant(given) if *declared == at => {
+                                    Some(given.value.clone())
+                                }
+                                _ => None,
+                            })
+                    });
+                    return fixed_pack_position(&key, &sequence).is_none();
+                }
+                spreads(part, pack.at)
+            },
             &|_| false,
         );
         let bound = if uses_sequence {
@@ -710,6 +738,34 @@ impl Program {
             &|parameter| (parameter == pack.at).then(|| sequence.clone()),
             bound,
         )
+    }
+
+    /// TYPE-16 and TYPE-18: project stored fields for either storage
+    /// traversal, with its existing aggregate weight bound.
+    pub(crate) fn project_storage(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+    ) -> impl Iterator<Item = Option<Type>> {
+        let map = read.single_arguments(arguments);
+        let pack = move |at| {
+            let slot = read.generics.iter().position(|generic| {
+                generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
+            })?;
+            let types = MemberBinding::pack_types(read, slot, arguments)?;
+            Some(self.passed_on(&types))
+        };
+        let weight = arguments
+            .iter()
+            .map(argument_weight)
+            .fold(0, usize::saturating_add)
+            .max(1);
+        read.members.iter().map(move |field| {
+            let member = |at, name: &str, key: &Constant| {
+                Some(project_pack_member(at, name, key, &pack(at)?))
+            };
+            substitute_storage(&field.ty, &map, &member, &pack, weight)
+        })
     }
 
     /// GEN-30 (proposed): the types a struct's pack takes, where a pack of
@@ -1152,6 +1208,43 @@ impl Structs<'_> {
             None if names_parameter(ty) => Type::Unknown,
             None => ty.clone(),
         }
+    }
+
+    /// TYPE-4: retain comparisons that a projected field leaves open,
+    /// before the member table collapses declarations of the same name.
+    fn field_agreements(&self, id: Id) -> Vec<FieldAgreement> {
+        let Some(fields) = self.fields.get(&id) else {
+            return Vec::new();
+        };
+        if fields.inherited.is_empty()
+            || !fields
+                .all
+                .iter()
+                .any(|field| has_pack_projection(&field.ty))
+        {
+            return Vec::new();
+        }
+        let mut agreements = Vec::new();
+        for (index, later) in fields.all.iter().enumerate() {
+            let inherited = index < fields.inherited.len();
+            for earlier in &fields.inherited[..index.min(fields.inherited.len())] {
+                if earlier.name == later.name
+                    && (!inherited || earlier.via != later.via)
+                    && (has_pack_projection(&earlier.ty) || has_pack_projection(&later.ty))
+                    && !agree(&earlier.ty, &later.ty)
+                    && !differs(earlier, &later.ty)
+                {
+                    agreements.push(FieldAgreement {
+                        name: later.name.clone(),
+                        fields: [
+                            (earlier.at, earlier.ty.clone()),
+                            (later.at, later.ty.clone()),
+                        ],
+                    });
+                }
+            }
+        }
+        agreements
     }
 
     /// Every field the struct `id` has, its parents' first. A field
@@ -2230,6 +2323,63 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
         | Type::Error
         | Type::ErrorContext
         | Type::Unknown => None,
+    }
+}
+
+/// GEN-17: whether a type still has a bound struct pack to project.
+pub(crate) fn has_pack_projection(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(
+                part,
+                Type::PackMember {
+                    sequence: Some(_),
+                    ..
+                }
+            )
+        },
+        &|_| false,
+    )
+}
+
+/// TYPE-4: check deferred field agreement on a concrete struct application.
+pub(crate) fn instance_field_agreements(
+    program: &Program,
+    read: &StructType,
+    arguments: &[Argument],
+    diagnostics: &mut Diagnostics,
+) {
+    if read.field_agreements.is_empty() {
+        return;
+    }
+    let Some(binding) = MemberBinding::of(read, arguments) else {
+        return;
+    };
+    for agreement in &read.field_agreements {
+        let [(first_at, first), (second_at, second)] = &agreement.fields;
+        let before = crate::substitution::size_failures();
+        let first = program.specialize_member(&binding, first);
+        let second = program.specialize_member(&binding, second);
+        if crate::substitution::size_failures() != before {
+            diagnostics.emit(error(
+                Category::Type,
+                codes::INSTANCE_LIMIT,
+                *second_at,
+                format!(
+                    "checking the inherited field `{}` exceeds the type-size bound",
+                    agreement.name
+                ),
+                "GEN-13",
+            ));
+            return;
+        }
+        if !agree_as(&first, &second, Agreement::Possible) {
+            diagnostics.emit(error(
+                Category::Type, codes::FIELD_CONFLICT, *second_at,
+                format!("this application gives inherited field `{}` the types `{first}` and `{second}`", agreement.name),
+                "TYPE-4",
+            ).with_related(*first_at, "the other declaration"));
+        }
     }
 }
 

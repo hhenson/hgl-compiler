@@ -604,19 +604,7 @@ impl<'a> Typer<'a> {
         // TYPE-18, GEN-17: a delayed query or forwarded struct pack
         // member is decided when the making call supplies its arguments.
         let deferred = |ty: &Type| {
-            crate::constant::type_has_instance_query(ty)
-                || ty.any_part(
-                    &|part| {
-                        matches!(
-                            part,
-                            Type::PackMember {
-                                sequence: Some(_),
-                                ..
-                            }
-                        )
-                    },
-                    &|_| false,
-                )
+            crate::constant::type_has_instance_query(ty) || crate::declared::has_pack_projection(ty)
         };
         if !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
