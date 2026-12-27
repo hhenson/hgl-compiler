@@ -100,44 +100,6 @@ void remove_part(D& change) {
     }
 }
 
-/// Whether a struct or tuple delta names a part it does not have (TYPE-16i.4–5).
-template <class D>
-bool names_unknown_part(const D& change) {
-    if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
-        return std::ranges::any_of(change.removed, [](i64 position) {
-            return position < 0 || static_cast<std::uint64_t>(position) >=
-                                       std::tuple_size_v<typename D::updated_type>;
-        });
-    } else if constexpr (requires { type_named<D>::fields; }) {
-        const auto& fields = type_named<D>::fields;
-        return std::ranges::any_of(change.removed_, [&](const auto& name) {
-            return std::ranges::find(fields, name) == std::ranges::end(fields);
-        });
-    } else {
-        return !change.removed_.empty();
-    }
-}
-
-/// Whether publishing a nullable payload's delta would fail on an unknown
-/// removed part, even where the payload is null (TYPE-16i.4–5).
-template <class T, class D>
-bool has_unknown_removal(const D& change) {
-    if constexpr (hglrt::detail::is_optional<T>::value && hglrt::detail::is_nullable_delta<D>::value) {
-        return change.value.has_value() && has_unknown_removal<typename T::value_type>(*change.value);
-    } else if constexpr (hglrt::detail::nullable_whole<T> && !std::is_same_v<T, D> &&
-                         std::is_same_v<D, delta_t<T>>) {
-        return names_unknown_part(change) || [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return ([&] {
-                using Part = std::remove_cvref_t<decltype(hglrt::detail::held_part<I>(std::declval<T&>()))>;
-                const auto& given = part_of<I>(change);
-                return given.has_value() && has_unknown_removal<Part>(*given);
-            }() || ...);
-        }(std::make_index_sequence<hglrt::detail::part_count<T>>{});
-    } else {
-        return false;
-    }
-}
-
 // ---- Collapsing (CSVC-20, item 5) --------------------------------------------
 
 /// Whether a delta of the form `Schema` ever joins another, and where it does
@@ -324,7 +286,7 @@ class MergedParts {
 
     [[nodiscard]] bool takes(const D& change) const {
         if constexpr (hglrt::struct_change<D>) {
-            if (names_unknown_part(change)) {
+            if (hglrt::detail::has_unknown_removed(change)) {
                 return false;
             }
         }
@@ -585,6 +547,18 @@ class MergedList {
         return true;
     }
 
+    /// Consecutive removal-only offers can share a step when the first already
+    /// names every position in the second (TYPE-16h.6, CSVC-11).
+    static bool repeats_removal(const D& earlier, const D& later)
+        requires M::keeps_size
+    {
+        const auto only_removes = [](const D& change) {
+            return !change.size_modified.has_value() && change.updated.empty() && !change.removed.empty();
+        };
+        return only_removes(earlier) && only_removes(later) &&
+               std::ranges::includes(earlier.removed, later.removed);
+    }
+
     void merge(D&& change) {
         if constexpr (Shape::growing) {
             if (change.size_modified.has_value()) {
@@ -719,7 +693,9 @@ class MergedNullable {
         }
         const D& given = *change.value;
         // Keep an invalid offer on its own for publication to report (CSVC-11).
-        if (has_unknown_removal<T>(given)) {
+        if (hglrt::detail::any_removed_part<T>(given, [](const auto& part) {
+                return hglrt::detail::has_unknown_removed(part);
+            })) {
             return false;
         }
         const bool null = null_ && !there_;
@@ -890,6 +866,11 @@ class Merging {
             Step& last = steps_.back();
             // One alone is held, and published, as it was offered.
             if (D* alone = std::get_if<D>(&last); alone != nullptr) {
+                if constexpr (requires { Merged::repeats_removal(*alone, delta); }) {
+                    if (Merged::repeats_removal(*alone, delta)) {
+                        return;
+                    }
+                }
                 if (Merged merged(false); merged.takes(*alone)) {
                     merged.merge(std::move(*alone));
                     last.template emplace<Merged>(std::move(merged));

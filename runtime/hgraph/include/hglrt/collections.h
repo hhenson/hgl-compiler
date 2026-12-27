@@ -378,6 +378,9 @@ namespace detail {
 /// Fails where `removed` holds a position that a tuple of `positions` does not
 /// have (TYPE-16i, `value.index_out_of_range`).
 void no_strangers(const std::set<i64>& removed, std::size_t positions, std::source_location where);
+
+/// The first invalid removal, or nullptr where all removals name known parts (TYPE-16i).
+const i64* first_stranger(const std::set<i64>& removed, std::size_t positions);
 } // namespace detail
 
 /// The order of two values of the struct `S`, each held by a value of one
@@ -569,6 +572,9 @@ std::string set_text(const set<K>& members) {
 /// Fails with `value.no_field` where `removed`, of a struct's delta that is
 /// published, names what is none of the struct's `fields` (TYPE-16i).
 void no_strangers(const set<str>& removed, std::span<const std::string_view> fields, std::source_location where);
+
+/// The first invalid removal, or nullptr where all removals name known parts (TYPE-16i).
+const str* first_stranger(const set<str>& removed, std::span<const std::string_view> fields);
 
 /// A dictionary's entries as the language writes them.
 template <class K, class V>

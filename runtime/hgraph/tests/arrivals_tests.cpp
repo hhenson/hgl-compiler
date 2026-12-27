@@ -384,6 +384,24 @@ TEST_CASE("CSVC-11, TYPE-16h.6: a list removal sees the value left by earlier of
     CHECK(conflated<Fixed>(nested_offers) == nested_offers);
 }
 
+TEST_CASE("CSVC-11, TYPE-16h.6: repeated removals of a row share one publication step") {
+    using Fixed = TSL<Rows, 1>;
+    using D = Change<Fixed>;
+    const D remove{.removed = {0}};
+    const D update{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+
+    Conflated<D, Fixed> pending;
+    for (int i = 0; i < 10'000; ++i) {
+        pending.push(D{remove});
+    }
+    pending.push(D{update});
+    for (int i = 0; i < 10'000; ++i) {
+        pending.push(D{remove});
+    }
+    pending.begin_cycle();
+    CHECK(pending.take() == std::vector<D>{remove, update, remove});
+}
+
 TEST_CASE("CSVC-11, TYPE-16f: a delta that no list can take merges with none, and fails where it is published") {
     using Two = TSL<Int, 2>;
     using TwoD = Change<Two>;
