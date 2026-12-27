@@ -252,10 +252,31 @@ fn widened() -> i64 => wide(1)"#
             "Three(b: Child(count: 1), a: {count: 3}, c: chosen)",
             "type/type.mismatch type/type.mismatch",
         ),
-        // The wider struct is abstract, and no literal makes one.
+        // TYPE-3, CTRL-10: the wider struct is abstract, including
+        // where a keyed literal takes it from the place of a block.
         (
             "as_base()",
             "Three(a: Child(count: 1), b: {count: 3}, c: chosen)",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three(c: chosen, b: { let n = 3\n { let m = n\n {count: m} } }, a: Child(count: 1))",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: as_base())",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three<Base>(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
             "type/struct.abstract",
         ),
         (

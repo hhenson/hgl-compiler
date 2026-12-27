@@ -1088,7 +1088,7 @@ impl GraphDestinations {
             };
             let place = format!("the field `{}`", field.name);
             if completed
-                && let Some(read) = contextual_field_tail(typer, block_tail(value), &field_expected)
+                && let Some(read) = contextual_field_tail(typer, value, &field_expected)
             {
                 let fitted = typer.fit(read, &field_expected, &place);
                 resolve_contextual_tail(value, (fitted.kind, fitted.ty));
@@ -1283,9 +1283,25 @@ impl GraphReturnCheck {
 
 /// GEN-2 and CTRL-10: complete a field's contextual leaf without
 /// rereading statements that already have their own scope and flow.
-fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) -> Option<Expr> {
+fn contextual_field_tail(typer: &mut Typer<'_>, value: &Expr, expected: &Type) -> Option<Expr> {
+    let tail = block_tail(value);
     if whole(&tail.ty) {
-        return None;
+        // GEN-1c, TYPE-5: a keyed block tail takes the wider struct as
+        // its schema, so an abstract parent rejects here (TYPE-3).
+        if !matches!(value.kind, ExprKind::Block { .. })
+            || !matches!(tail.kind, ExprKind::Construct { .. })
+            || !typer.widens(&tail.ty, expected)
+        {
+            return None;
+        }
+        let node = ungrouped(contextual_tail_use(typer, tail)?);
+        if !node.view().keyed() {
+            return None;
+        }
+        typer.index_instance_locals();
+        let mut read = typer.expression(&node, Some(expected));
+        read.at = tail.at;
+        return Some(read);
     }
     if let ExprKind::Tagged { success, payload } = &tail.kind
         && let Some(result @ Type::Result { value, error }) = not_null(Some(expected))
@@ -1294,7 +1310,7 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
         // leaf can be read again, so its surrounding statements stay put.
         let (side, place) = tagged_side(*success, value, error);
         let mut value = (**payload).clone();
-        if let Some(read) = contextual_field_tail(typer, block_tail(&value), side) {
+        if let Some(read) = contextual_field_tail(typer, &value, side) {
             resolve_contextual_tail(&mut value, (read.kind, read.ty));
         }
         let payload = Box::new(typer.fit(value, side, place));

@@ -3875,9 +3875,9 @@ impl<'a> Typer<'a> {
     /// struct that a later one can still widen. It is read as that struct,
     /// which a keyed literal takes its fields from (TYPE-5). One that is
     /// another struct is read alone, for the wider one may take both. The
-    /// graph instance reads it again in the place it then has. A block with statements is not read
-    /// again, for they would run twice (CTRL-10): the instance fits the value
-    /// it has to that place. `kept` is the reading of it already made.
+    /// graph instance reads it again in the place it then has. For a block
+    /// with statements the instance gives only the tail that place (CTRL-10).
+    /// `kept` is the reading of the argument already made.
     fn reopened_field(
         &mut self,
         (position, index): (usize, usize),
