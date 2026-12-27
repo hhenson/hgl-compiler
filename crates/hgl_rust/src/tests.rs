@@ -866,11 +866,11 @@ fn pick(side: bool, a: f64, b: f64) -> ref f64 {
         return b
     }
 }
-fn with_math(x: i64) -> i64 {
-    when { return x + 1 }
+fn with_math(x: i64) -> bool {
+    when { return x > 0 }
     stop { }
 }
-fn calls_math(x: i64) -> i64 => with_math(x)
+fn calls_math(x: i64) -> bool => with_math(x)
 test uses_math { eval calls_math([1]) }
 fn with_var(x: i64) -> i64 {
     when {
@@ -885,16 +885,54 @@ fn with_var(x: i64) -> i64 {
         [
             "2: the type `i64?` of the input `maybe`",
             "5: a `ref` result",
-            "12: a call in a node handler",
+            "12: the `Target::Function` call of `gt_` (`>`)",
             "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
     assert_eq!(
         report.unsupported_form.as_deref(),
-        Some("a call in a node handler")
+        Some("the `Target::Function` call of `gt_` (`>`)")
     );
     assert!(output.files.is_empty());
+}
+
+/// OPS-12, NUM-11. Diagnostics name the unwritten comparison and tolerance.
+#[test]
+fn written_nodes_name_unsupported_comparisons() {
+    let (_, said) = module(
+        "module m
+fn ordered(x: i64) -> i64 {
+    when {
+        let m = if x > 2 { x * 2 } else { 1 }
+        return 12 // (m - 1)
+    }
+}
+fn close(x: f64, y: f64) -> bool {
+    when { return x =={rel: 0.01} y }
+}
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "4: the `Target::Function` call of `gt_` (`>`)",
+            "9: the operation `eq_` with a nondefault `rel`",
+        ],
+    );
+}
+
+/// FN-8, NATIVE-7. An unsupported pack can expand past the declaration's slots.
+#[test]
+fn written_nodes_decline_unsupported_native_packs() {
+    let (_, said) = module(
+        "module m
+fn both(a: bool, b: bool, c: bool) -> bool {
+    when { return all_(a, b, c) }
+}
+",
+    );
+    assert_eq!(said, ["3: the operation `all_`"]);
 }
 
 /// UNIT-11, GEN-2 and FN-3. Until core supplies null_sink, give the prelude a

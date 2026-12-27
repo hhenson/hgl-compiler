@@ -7617,6 +7617,30 @@ fn a_settled_conditional_marks_the_branch_widened_to_it() {
     assert_eq!(tails, [true]);
 }
 
+/// FN-15, GEN-7: a dependent member's type waits for an instance,
+/// while the declaration can already check the argument's root place.
+#[test]
+fn a_dependent_member_argument_requires_a_place_at_declaration() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Counter { count: i64 }
+const fn set_count(var n: i64) { n = 1 }
+
+export const fn immutable_base<T>(counter: T) requires T == Counter {
+    set_count(counter.count) #! name/binding.immutable FN-15
+}
+export const fn rvalue_base<T>(var counter: T) requires T == Counter {
+    set_count((if true { counter } else { counter }).count) #! type/argument.place FN-15
+}
+const fn mutable_base<T>(var counter: T) requires T == Counter {
+    set_count(counter.count)
+}
+const fn update(var counter: Counter) { mutable_base<Counter>(counter) }
+"#,
+    )]);
+}
+
 /// EXPR-1, GEN-5, GEN-7: replay a grouped operator once the type of
 /// the conditional settles. A valid instance must have a candidate.
 #[test]

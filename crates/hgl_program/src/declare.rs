@@ -840,6 +840,7 @@ fn declaration(body: &OwnerBody) -> Option<(&TokenSite, DeclarationKind, Option<
         OwnerRole::Function if descriptor.implementation => {
             DeclarationKind::Implementation(role(), None)
         }
+        OwnerRole::Function if descriptor.dispatch => DeclarationKind::Dispatch,
         OwnerRole::Function => DeclarationKind::Function(role()),
         // NATIVE-3: a body makes an implementation; none, a
         // declaration. NATIVE-1: with `impl`, the declaration is a
@@ -1012,7 +1013,11 @@ pub(crate) fn bind_test_declarations(
 /// unless they are a temporal function and a value function (FN-4). An
 /// interface is neither, and takes a name alone (SVC-2 item 6).
 fn clashes(first: DeclarationKind, later: DeclarationKind) -> bool {
-    if first.interface().is_some() || later.interface().is_some() {
+    // GEN-39a: a dispatch cannot form an FN-4 pair either.
+    if [first, later]
+        .iter()
+        .any(|kind| kind.interface().is_some() || *kind == DeclarationKind::Dispatch)
+    {
         return true;
     }
     match (first.binding_role(), later.binding_role()) {
@@ -1039,6 +1044,12 @@ fn duplicate(
         (
             format!("test declaration `{name}` takes a name module `{module}` already declares"),
             "TST-2",
+        )
+    } else if first.kind == DeclarationKind::Dispatch || later.kind == DeclarationKind::Dispatch {
+        // GEN-39a.5: no declaration shares the name of a dispatch.
+        (
+            format!("dispatch `{name}` needs a name of its own in module `{module}`"),
+            "UNIT-5",
         )
     } else if both_native_declarations {
         (

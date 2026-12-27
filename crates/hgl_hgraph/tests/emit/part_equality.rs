@@ -33,8 +33,8 @@ fn a_type_that_holds_itself_is_declined_in_either_field_order() {
     assert_eq!(
         emitted.reported,
         [
-            "demo.links.hgl:15:45 the hgraph target does not write `==` of `Link`, which holds itself, by a part's own `==` yet",
-            "demo.links.hgl:16:45 the hgraph target does not write `==` of `Knot`, which holds itself, by a part's own `==` yet",
+            "demo.links.hgl:15:47 the hgraph target does not write `==` of `Link`, which holds itself, by a part's own `==` yet",
+            "demo.links.hgl:16:47 the hgraph target does not write `==` of `Knot`, which holds itself, by a part's own `==` yet",
         ]
     );
 }
