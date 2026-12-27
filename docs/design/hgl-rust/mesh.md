@@ -8,7 +8,7 @@ results".
 
 | Standing | What |
 | --- | --- |
-| Decided by the owner, 25 and 27 December, on the issue | `mesh` is a kind of declaration of its own, beside `operator`, with implementations chosen by `requires` and by the key's actual type. One asks by its name, as of a `subscribe`: "just use normal subscriptions". A `map` makes a collection. Members ask each other in one cycle; an ask from outside is answered in the next, or at once where the member lives. What is a circle, and that it is an error as a value, so that a mesh in which one is possible gives a `result`. A failure is as in a `map`, and an error on purpose a `result` (section 2) |
+| Decided by the owner, 25 and 27 December, on the issue | `mesh` is a kind of declaration of its own, beside `operator`, with implementations chosen by `requires` and by the key's actual type. One asks by its name, as of a `subscribe`: "just use normal subscriptions". A `map` makes a collection. Members ask each other in one cycle; an ask from outside is answered in the next, or at once where the member lives. What is a circle, and that it is an error as a value, so that every mesh gives a `result<T, error>`. A failure is as in a `map`, and an error on purpose a `result` (section 2) |
 | **Open with the owner** | Whether two meshes may ask each other (section 1, "Two meshes") |
 | In no rule yet | All of it. What the rules need is at the end of "In HGL" |
 
@@ -80,7 +80,7 @@ impl fn price(id: str) -> result<f64, error> {
 fn book(positions: dict<str, f64>) -> dict<str, result<f64, error>> =>
     map(scaled, map(price, keys(positions)), positions)
 ```
-**Why a `result`:** `price` asks itself, so wrong terms can close a circle, and each price on it is then an `err` (section 2, "A circle in the data").
+**Why a `result`:** wrong terms can close a circle, and each price on it is then an `err`. So every mesh gives one (section 2, "A circle in the data").
 
 - **`price(k)` in an implementation of `price` is in line:** the member is made if it is absent, and the reader sees its result of this cycle. That holds for the
   same options and path (below), and in all that stands in the implementation, a branch, a `map` or a `capture`, and in the graphs that it calls.
@@ -149,14 +149,15 @@ struct Option : Instrument {
 
 subscribe vol_of(id: str) -> f64
 
-mesh worth(what: atomic<Instrument>) -> f64
+mesh worth(what: atomic<Instrument>) -> result<f64, error>
 
-impl fn worth(what: atomic<Share>) -> f64 => spot_of(what.id)
+impl fn worth(what: atomic<Share>) -> result<f64, error> => ok(spot_of(what.id))
 
-impl fn worth(what: atomic<Option>) -> f64 => payoff(worth(what.on), vol_of(what.on.id), convert<f64>(what.strike))
+impl fn worth(what: atomic<Option>) -> result<f64, error> =>
+    option(worth(what.on), ok(vol_of(what.on.id)), convert<f64>(what.strike))
 ```
-`payoff` and `spot_of` are those of `book`. The result is a plain `f64`: an `Option` asks for a `Share`, which asks nobody, so no circle is possible. The strike is an `i64`
-since a key holds no `f64` (below), and a value that has a type is converted by `convert` alone (EXPR-5).
+`option` and `spot_of` are those of `book`. The strike is an `i64` since a key holds no `f64` (below), and a value that has a type is converted by `convert` alone
+(EXPR-5).
 
 An operator chooses by the types that the call is written with. A call with an `atomic<Instrument>` finds none of these two today (`operator.no_candidate`, run).
 A mesh needs four things more:
@@ -173,7 +174,7 @@ A mesh needs four things more:
    implementation of a mesh may take the key as a struct that inherits from the declared one, or as a type parameter for such structs. A generic parameter in the declaration is no way round: each type
    would be an instance of its own, and an option could not ask for its share in line.
 
-- **A `requires` sees the key's own type, and ranks nothing.** `impl fn worth<T>(what: atomic<T>) -> f64 requires T is Derivative` takes the key as the type it is, so it
+- **A `requires` sees the key's own type, and ranks nothing.** `impl fn worth<T>(what: atomic<T>) -> result<f64, error> requires T is Derivative` takes the key as the type it is, so it
   wins over every implementation for a parent, also over a nearer one (GEN-5l; run by the architect with an operator). Two that differ only in their `requires` and
   both hold are ambiguous (run by the architect). So "all derivatives" is written `atomic<Derivative>`, and a `requires` is for what a type cannot say.
 - **No `impl const fn`** (proposed): a value function can ask for nobody and join no service. An `impl fn` calls one in a line. To allow it later breaks no program.
@@ -215,7 +216,7 @@ An implementation of `price` asks by `price`, never by `quotes`: the adaptor cal
 | SVC-5, SVC-9, SVC-23, SVC-37 | They hold for a request to a mesh too. A call in line is no request |
 | SVC-11, item 7 | A service that an implementation of a mesh calls counts as called where that mesh is called, so admission asks for its `bind` |
 | SVC-39, item 4 | A mesh counts as an adaptor that calls what its implementations call. So an adaptor that serves `terms_of` and asks `price` is refused: the host would have no place, after `terms_of` and before who asks. Calls in line are the exception |
-| ERR-2, ERR-4 | A mesh in which an implementation can come back to itself gives a `result<T, error>` (section 2, "A circle in the data"). Two codes: one for a declaration that does not, and an execution code for the `err` |
+| ERR-2, ERR-4 | Every mesh gives a `result<T, error>` (section 2, "A circle in the data"). A code for a declaration that does not, an execution code for the `err`, and a warning for a mesh that never asks itself |
 | TIME-2 | Members are child graphs of a host in the run's graph. A feedback lies under each request |
 | FN-3 | A call of a mesh, in line or a request, is no call of a graph for `graph.recursive`: where a graph is declared, nobody knows which of the two it is. Instances without end are the bound's, and a circle between two instances is the question of "Two meshes" |
 | MAP-1 to MAP-5, MAP-9 | `map` over a `set`: a child for each member, which gets it as its argument. The argument that is split may be a set. It gives the key set (MAP-5), as a split dictionary gives its keys: alone it is the key set, and beside others it takes part in the join. A given `keys` goes before it, as now. A mesh whose parameter is named `key` leaves no place for it, as with a service (SVC-3a, item 2) |
@@ -245,7 +246,7 @@ key: the curve of a scenario has the key `{ccy, scenario}`, and a price for each
 | --- | --- | --- |
 | Two members of one mesh | One member | One member (run) |
 | Two books, anywhere in the run | Two meshes, all of it computed twice, unless the calls are equal in everything (run, 0.9.37) | **One member.** Each book collects its own keys (the owner; run with two sets of keys) |
-| Two functions: `price` and `risk` both need a curve | Each has its own, or `curves` is a mesh before both, which must be told its keys beforehand: `curves[k]` makes nothing there (read) | `mesh curve(ccy: str) -> f64`, and a member of either asks `curve(ccy)` |
+| Two functions: `price` and `risk` both need a curve | Each has its own, or `curves` is a mesh before both, which must be told its keys beforehand: `curves[k]` makes nothing there (read) | `mesh curve(ccy: str) -> result<f64, error>`, and a member of either asks `curve(ccy)` |
 | The graph around, and a `map` in it | It reads the result, and cannot ask | It asks, and gets the same member (the owner) |
 | A step that is the same for every member | Computed once for each member: 6 times where 2 would do (run) | A `feed` has it, or a mesh of its own. It is read in place |
 
@@ -415,14 +416,13 @@ This is a part of a program, with terms of its own shape. With no lots, the id h
 own lots are right, and its own `err` if not. The others go on. All recover when the lots are right again (run by the operator with a `map` in two
 levels, and `total` as an argument beside the terms; the functions are on the issue, without the two calls of `map`).
 
-**A failure that nobody declared,** here a division by zero, ends the run, or the part that a `capture` inside the member holds. Here in a mesh that asks no price of
-its own, so that a plain `i64` will do:
+**A failure that nobody declared,** here a division by zero, ends the run, or the part that a `capture` inside the member holds:
 ```hgl
 fn plain(total: i64, lots: i64) -> i64 => total // lots
 
-impl fn price(id: str) -> i64 {
+impl fn price(id: str) -> result<i64, error> {
     let terms = terms_of(id)
-    return capture(plain, terms.total, terms.lots).value
+    return ok(capture(plain, terms.total, terms.lots).value)
 }
 ```
 The captured part ends and `.value` keeps what it held, so the readers of the member go on with the last good price. A new part starts when an input
@@ -445,15 +445,12 @@ on with that, all others carry on, and it mends when the data does.
   members on a circle (run, in a small model apart from the trial). For that, a reader outside must wait until each member of the circle has run to its end. Without this
   the order showed in 1,601 plans of 40,000.
 
-**The signature says so.** The owner: "If an implementation can ask its own mesh, the mesh has to declare `result<T, error>`. A mesh that never asks itself can't form a
-circle, so a plain `f64` stays fine there."
-- **How this page reads it:** a circle is possible where an implementation can come back to itself, by the key types of the calls. So `worth` above stays plain. With a
-  `str` for the key there is one implementation, and it is the same as to ask at all.
-- **What counts** is each call in line, in the implementation and in what it calls. It leads to every implementation that a key of its type can choose. A call to another
-  instance is a request and does not count.
-- **It is judged as the application is built.** An application can add an implementation, or a candidate of an operator that a library's implementation calls, and so close
-  the way. The library shows nothing of it (run, with a generic function in place of the implementation). The refusal then stands at what was added. A library whose mesh
-  others may extend gives a `result` from the start.
+**Every mesh gives a `result<T, error>`** (the owner), with the standard `error`. "By definition a mesh will ask for some additional thing or it could have been a dispatch
+or a subscription instead."
+- **A plain result is refused at the declaration.** No types of keys are looked at, so it also holds for `worth`, where an `Option` asks only for a `Share` and no circle is
+  possible. A library learns it where it writes the mesh, and not from an application that adds an implementation.
+- **A mesh that none of its implementations asks is not refused,** since one that does may be added later. An application that has one gets a warning: use a `dispatch`
+  (#3793) or a `subscribe`.
 
 ## 3. The engine
 ### What the host holds
@@ -503,7 +500,8 @@ once, with no pause. Otherwise it is written to a list, the walk answers "waits"
 A pause costs one more walk from the first piece that waited; nothing before it runs again, since a walk that is left keeps
 its due bits, and the piece that waited gets its own back (`dynamic-children.md` 5). It goes up through each host on the way:
 a `map` inside a member first goes on with its other due members and then answers "waits", so a basket of 500 new shares
-pauses once and not 500 times. Passes 1 and 2 and the epilogue of a nested host run once a cycle, however often it is entered.
+pauses once and not 500 times. For that it keeps the members that wait apart until the end of its pass: due again at once, the first of them would be picked again.
+Passes 1 and 2 and the epilogue of a nested host run once a cycle, however often it is entered.
 The walk tells the host whether it goes on, so there is no field for it in the frame. **What such a host needs after the pause
 lies in its frame, never in a local** (section 5, fault 1).
 
@@ -558,7 +556,8 @@ A mesh without a circle pays nothing for this but the field.
 
 ### Memory
 The table of the host holds a handle to each member's block. While a member runs, its handle is taken out: the member is exclusive, and all
-others are shared, for the running one to read. So a result of any size is read where it lies, a curve like a number, and neither value nor
+others are shared, for the running one to read. Members of two implementations have different layouts, and lie in slabs of their own. So a slot of the host leads to
+an implementation, its slab and a slot there, by which an `Option` reads a `Share` (proposed). So a result of any size is read where it lies, a curve like a number, and neither value nor
 stamp is copied. (The first trial had a column of its own and copied into it.) With #3018, where each frame is an allocation of its own,
 this is safe Rust. **The slab of R1b.1 lays frames into chunks. There it takes one function of the unsafe core**, "two frames at once" in
 `dynamic-children.md` 5: this slot to write, all others to read, and the same slot refused. A host inside the member hands the view of the
@@ -704,8 +703,8 @@ of section 5, and the random runs. These shapes must be among them:
 - a circle: of one member, of two, two that share a member, one inside a `map`; closed in the first cycle and later; one that grows by what a member asks for after it has
   read the `err`; a reader outside that makes a value of the `err`, and is due before and after the circle; a tick of a member on it, which shows nothing and is in its
   state; mended at one read of several; the last one outside lets go, and all of its members stop; none of its nodes runs twice in a cycle;
-- the signature: refused with a plain `f64` where an implementation comes back to itself, directly, by way of another one, of a graph, of an operator's candidate and of a
-  candidate that the application adds; accepted for `worth`;
+- the signature: a plain `f64` and another error type refused at the declaration; the warning where no implementation asks the mesh, and none where one does by way of a graph
+  that it calls;
 - an alias that moves, small and large, and one behind it that moves in the same cycle: the delta counts from what was shown before, and the
   member that was named begins to read the alias in that very cycle;
 - asked from outside: each row of the table in section 1; one that lets go and asks again in the next cycle, which gets a new member; the three totals of
