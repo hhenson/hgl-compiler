@@ -298,6 +298,36 @@ impl BuildSession {
         })
     }
 
+    /// Check the second inventory for a run after an outer miss. On two
+    /// misses, rebuild only the production inventory. The same source and
+    /// toolchain key applies to both. Each stamp must pass its own checks,
+    /// including the rejection-owner restriction (TST-13, TST-14).
+    fn run_inventory(&mut self, key: &str) -> Result<Option<BuiltProgram>, String> {
+        let Some(production_needed) = self
+            .previous
+            .as_ref()
+            .and_then(PreviousBuild::includes_tests)
+        else {
+            return Ok(None);
+        };
+        let Some(other) = self
+            .workspace
+            .other(!production_needed, production_needed)?
+        else {
+            return Ok(None);
+        };
+        let other = other.protect(self.inputs.paths())?;
+        let previous = PreviousBuild::read(&other);
+        let outer = std::mem::replace(&mut self.workspace, other);
+        let original = std::mem::replace(&mut self.previous, previous);
+        let reused = self.reused(key, None);
+        if reused.is_none() && !production_needed {
+            self.workspace = outer;
+            self.previous = original;
+        }
+        Ok(reused)
+    }
+
     /// Calls `then` with the built test executables, whose results files the
     /// stamp records for a clean.
     fn hosted<R>(&self, description: &Description, then: impl FnOnce(&Host) -> R) -> R {

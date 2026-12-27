@@ -15,8 +15,20 @@ pub(super) fn workspace(
     workspace: &Workspace,
     previous: Option<&PreviousBuild>,
 ) -> Result<(), String> {
-    clean(&workspace.directory, previous, &workspace.inputs)
-        .map_err(|error| format!("cannot clean {}: {error}", workspace.directory.display()))
+    let failed = |error| format!("cannot clean {}: {error}", workspace.directory.display());
+    // #3476: validate the outer inventory before deleting anything from
+    // the other one. A source may alias an output in either directory.
+    let paths = removals(&workspace.directory, previous, &workspace.inputs).map_err(failed)?;
+    for tests in [false, true] {
+        if let Some(other) = workspace.other(tests, false)? {
+            let inventory = PreviousBuild::read(&other);
+            removals(&other.directory, inventory.as_ref(), &other.inputs)
+                .and_then(|paths| remove_files(&paths))
+                .map_err(|error| format!("cannot clean {}: {error}", other.directory.display()))?;
+        }
+    }
+    workspace.inputs.validate()?;
+    remove_files(&paths).map_err(failed)
 }
 
 fn has_header(path: &Path, header: &str) -> io::Result<bool> {
@@ -148,7 +160,11 @@ fn remove_files(paths: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
-fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) -> io::Result<()> {
+fn removals(
+    root: &Path,
+    previous: Option<&PreviousBuild>,
+    inputs: &SourceIndex,
+) -> io::Result<Vec<PathBuf>> {
     // Check every output directory before inspecting children. Never follow a
     // directory link into a source tree, a shared native cache or another build.
     for dir in [
@@ -282,11 +298,9 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) ->
     }
 
     inputs.validate().map_err(io::Error::other)?;
-    for path in recorded_products
-        .iter()
-        .chain(&generated_sources)
-        .chain(&markers)
-    {
+    recorded_products.extend(generated_sources);
+    recorded_products.extend(markers);
+    for path in &recorded_products {
         match fs::symlink_metadata(path) {
             Ok(info) if info.is_dir() => {
                 return Err(io::Error::other(format!(
@@ -303,10 +317,7 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) ->
             .check(path, "clean output")
             .map_err(io::Error::other)?;
     }
-    remove_files(&recorded_products)?;
-    remove_files(&generated_sources)?;
-    remove_files(&markers)?;
-    Ok(())
+    Ok(recorded_products)
 }
 
 #[cfg(test)]
@@ -314,7 +325,7 @@ mod tests {
     use super::*;
 
     fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
-        super::clean(root, previous, &SourceIndex::default())
+        remove_files(&removals(root, previous, &SourceIndex::default())?)
     }
 
     fn write_manifest(root: &Path) {

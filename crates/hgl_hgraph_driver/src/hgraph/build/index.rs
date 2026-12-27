@@ -40,7 +40,7 @@ pub(in crate::hgraph) fn same_file(left: &Path, right: &Path) -> Result<bool, St
 }
 
 /// Original paths keyed by file identity for the locked workspace.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::hgraph) struct SourceIndex(HashMap<Identity, Vec<SourcePath>>);
 
 impl SourceIndex {

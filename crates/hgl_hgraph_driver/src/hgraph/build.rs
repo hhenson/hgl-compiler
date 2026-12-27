@@ -363,6 +363,8 @@ pub(super) struct Workspace {
     pub(super) cache: PathBuf,
     /// The lock, let go when it is dropped.
     _lock: fs::File,
+    /// The outer workspace stays locked while using its second inventory.
+    _outer: Option<fs::File>,
     /// Revisit these roots if discovery or input identity validation fails.
     pub(super) roots: Vec<SourcePath>,
     /// Source identities shared by clean, stamp invalidation and generation.
@@ -405,9 +407,61 @@ impl Workspace {
             directory,
             cache: cache.to_owned(),
             _lock: lock,
+            _outer: None,
             roots: roots.to_vec(),
             inputs,
         })
+    }
+
+    /// #3789: the first inventory keeps the original layout. Its counterpart
+    /// has independent generated headers, Ninja state and stamps. Always lock
+    /// from outside in, including when cleaning both inventories.
+    pub(super) fn other(&self, tests: bool, create: bool) -> Result<Option<Self>, String> {
+        let directory = self.directory.join(if tests {
+            ".hgl-tests"
+        } else {
+            ".hgl-production"
+        });
+        let failed = |error: io::Error| format!("{}: {error}", directory.display());
+        let lock_path = directory.join(LOCK);
+        match fs::symlink_metadata(&directory) {
+            Ok(info) if !info.is_dir() => {
+                return Err(format!("{} is not a build directory", directory.display()));
+            }
+            Ok(_) => match fs::symlink_metadata(&lock_path) {
+                Ok(info)
+                    if info.is_file() && !same_file(&lock_path, &self.directory.join(LOCK))? => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !create => {
+                    return Ok(None);
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && fs::read_dir(&directory).map_err(failed)?.next().is_none() => {}
+                _ => {
+                    return Err(format!(
+                        "{} is not an HGL build directory",
+                        directory.display()
+                    ));
+                }
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !create {
+                    return Ok(None);
+                }
+                fs::create_dir(&directory).map_err(failed)?;
+            }
+            Err(error) => return Err(failed(error)),
+        }
+        let inner = lock(&directory)?;
+        let outer = self._lock.try_clone().map_err(failed)?;
+        Ok(Some(Self {
+            directory,
+            cache: self.cache.clone(),
+            _lock: inner,
+            _outer: Some(outer),
+            roots: self.roots.clone(),
+            inputs: self.inputs.clone(),
+        }))
     }
 
     /// Protect the complete discovery result before a clean, SDK error or
@@ -1163,6 +1217,26 @@ mod tests {
         snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
+
+    /// #3789: the other inventory must not enter an unrelated directory
+    /// or wait on a second name for the lock it already holds.
+    #[cfg(unix)]
+    #[test]
+    fn the_second_inventory_refuses_aliases_and_foreign_files() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let child = root.join(".hgl-tests");
+        std::os::unix::fs::symlink(root, &child).unwrap();
+        assert!(workspace.other(true, true).is_err());
+        fs::remove_file(&child).unwrap();
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("notes"), "keep").unwrap();
+        assert!(workspace.other(true, true).is_err());
+        fs::hard_link(root.join(super::LOCK), child.join(super::LOCK)).unwrap();
+        assert!(workspace.other(true, true).is_err());
+        assert_eq!(fs::read(child.join("notes")).unwrap(), b"keep");
+    }
 
     /// #3476: stamp invalidation may run before a build plan exists.
     #[test]

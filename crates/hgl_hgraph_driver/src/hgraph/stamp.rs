@@ -65,6 +65,12 @@ pub(super) struct PreviousBuild {
 }
 
 impl PreviousBuild {
+    /// Was the outer inventory built with tests? A first failed build
+    /// can leave only optional output digests with no program key.
+    pub(super) fn includes_tests(&self) -> Option<bool> {
+        (!self.stamp.key.is_empty()).then_some(self.stamp.program.tests.is_some())
+    }
+
     /// Finds the current stamp, or the previous one after a failed build.
     pub(super) fn read(workspace: &Workspace) -> Option<Self> {
         Self::read_dir(&workspace.directory)

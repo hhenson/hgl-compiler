@@ -721,6 +721,11 @@ run `hgl test spec/hgl_core/tests/core_conformance --target hgraph -j8
   header, `ninja -j8` on the module objects alone took 30.22 → 26.86 s
   (233.32 → 204.20 CPU s) including precompilation. All objects matched
   byte for byte. Remove the objects and workspace PCH before replay.
+- Run `hgl build`, `hgl run`, `hgl test` twice in that order, each with
+  `examples/pricing --target hgraph -j8 --keep DIR --progress json`.
+  With one shared directory, the second build and test fell from 9 and
+  14 compiles to zero each (2.74 → 0.06 s and 2.87 → 0.12 s).
+  Both application runs reused the build.
 
 The driver precompiles Core only for a header of at least 128 KiB with
 at least 32 planned readers. These thresholds limit the serial work on
@@ -774,10 +779,17 @@ local description. In workspaces, generated C++ sources and provider digests
 need their compiler header, and compiled or linked outputs need a matching
 stamp digest. The output preflight protects scanned provider inputs alongside
 discovered HGL sources.
+Tests can add generic instances to shared headers (GEN-2, TST-2).
+Keep the first inventory at the workspace root and the other under
+`.hgl-tests` or `.hgl-production`, each with its own generated files,
+Ninja state, objects, executables and stamps. Both take the outer lock
+first. A clean clears both, then builds the requested inventory at the
+root. A run tries both inventories before rebuilding production.
+
 The inventory records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
 A rebuild atomically moves the previous stamp aside. A failed or interrupted
-build leaves no runnable stamp. Its predecessor's digests remain available
+build leaves no runnable stamp in that inventory. Its predecessor's digests remain available
 to verify incremental outputs when the build is retried. Ninja receives the
 outputs that still match those digests and rebuilds unverified outputs.
 An ordinary build or run checks rejection owners as source. When a

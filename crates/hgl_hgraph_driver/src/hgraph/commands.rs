@@ -110,7 +110,19 @@ impl<'a> BuildRequest<'a> {
 
     /// Hold the same lock from discovery through cleanup and publication.
     pub(super) fn lock(&self) -> Result<super::Workspace, String> {
-        super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)
+        let workspace =
+            super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)?;
+        // A clean retires both inventories. A run tries the outer one first
+        // because a verified mixed build may already hold the application.
+        if !self.clean
+            && !self.running
+            && let Some(previous) = super::PreviousBuild::read(&workspace)
+            && previous.includes_tests() == Some(!self.tests)
+            && let Some(other) = workspace.other(self.tests, true)?
+        {
+            return Ok(other);
+        }
+        Ok(workspace)
     }
 
     /// Recheck even a selector's snapshot under the workspace lock. A
@@ -199,6 +211,13 @@ impl<'a> BuildRequest<'a> {
                     && let Some(built) = session.reused(&key, tests)
                 {
                     return Ok(BuildStart::Hit(session, built));
+                }
+                if self.running {
+                    match session.run_inventory(&key) {
+                        Ok(Some(built)) => return Ok(BuildStart::Hit(session, built)),
+                        Ok(None) => {}
+                        Err(reason) => return Ok(BuildStart::Miss(inputs, Err(reason))),
+                    }
                 }
                 session.begin().map(|()| (session, key))
             }
