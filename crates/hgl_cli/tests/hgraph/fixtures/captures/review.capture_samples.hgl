@@ -84,4 +84,28 @@ test a_sample_has_a_whole_delta_and_the_restart_time {
         [0, _, 1, 2],
     ) == [_, _, (6, 9, true), (7, null, true)]
 }
-# eval-run: compiler, 2 tests: held value inputs, whole deltas and timestamps at capture restart (#3925)
+
+# CTRL-2, TIME-9: a set's restart delta adds all its held members.
+fn changed_set(items: set<i64>, step: i64) -> bool {
+    when modified(step) && valid([]) {
+        if step == 0 {
+            let failure: result<bool, error> = err(error(message: "refused"))
+            return failure
+        }
+        if modified(items) {
+            let expected: set<i64> = {1, 2}
+            return delta_value(items).added == expected
+        }
+        return false
+    }
+}
+
+fn set_changes(items: set<i64>, step: i64) -> bool {
+    let seen = capture(changed_set, items, step)
+    return seen.value
+}
+
+test a_held_set_reports_all_members_at_restart {
+    assert eval set_changes([{1, 2}], [0, _, 1, 2]) == [_, _, true, false]
+}
+# eval-run: compiler, 3 tests: held value inputs, whole deltas and timestamps at capture restart (#3925)

@@ -706,7 +706,7 @@ fn category_with_functions(
                     ..
                 } if matches!(
                     program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal)
+                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(Role::Temporal)
                         | DeclarationKind::Interface(_)
                 ) =>
@@ -772,7 +772,7 @@ fn category_with_functions(
                 Unsettled,
             )
         }
-        ExprKind::Widen(inner) => category(inner),
+        ExprKind::Widen(inner) | ExprKind::NullableValue(inner) => category(inner),
         // OPS-6: the list converted is what it is given, lifted
         // over a connection as a conversion is (FN-6).
         ExprKind::ParentList(inner) => category(inner),

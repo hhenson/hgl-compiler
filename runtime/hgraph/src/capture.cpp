@@ -9,9 +9,9 @@
 
 #include <hgraph/runtime/graph.h>
 #include <hgraph/runtime/nested_bindings.h>
+#include <hgraph/runtime/nested_graph_node.h>
 #include <hgraph/types/graph_wiring.h>
 #include <hgraph/types/metadata/type_registry.h>
-#include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <array>
 #include <map>
@@ -217,51 +217,36 @@ hgraph::NodeView selector_of(const hgraph::GraphView& live, hgraph::DateTime now
     return selector;
 }
 
-/// The live switch starts a try_except_ host, which binds its own child.
-/// Sample at the child's endpoint so a held value has a whole delta and the
-/// child's start time even when the upstream endpoint has an older timestamp.
-struct CaptureInput {
-    static void bind(const hgraph::NodeView& node, hgraph::DateTime now, hgraph::DateTime sample_at) {
-        static_cast<void>(hgraph::bind_forwarding_output_tree_to_input(
-            node.output(sample_at), node.input(now).indexed_child_at(0), false,
-            hgraph::ForwardingSourceMode::PreserveEndpoint));
-    }
-
-    static void start(const hgraph::NodeView& node, hgraph::DateTime now) {
-        const auto boundary = node.graph().as_nested().parent_node();
-        const auto selector = selector_of(boundary.graph(), now);
-        bind(node, now, Attempt::of(selector).initial ? hgraph::MIN_DT : now);
-    }
-
-    static void evaluate(const hgraph::NodeView& node, hgraph::DateTime now) {
-        bind(node, now, now);
-    }
-};
-
 } // namespace
-
-hgraph::WiringPortRef capture_input(hgraph::Wiring& wiring, hgraph::WiringPortRef input) {
-    const std::array inputs{std::move(input)};
-    hgraph::NodeTypeMetaData schema;
-    schema.display_name = "hgl.capture_input";
-    schema.node_kind = hgraph::NodeKind::Compute;
-    schema.input_schema = hgraph::TypeRegistry::instance().un_named_tsb({{"source", inputs[0].schema}});
-    schema.output_schema = inputs[0].schema;
-    schema.output_endpoint_schema = hgraph::forwarding_output_endpoint_schema(schema.output_schema);
-    schema.active_inputs = std::vector<std::size_t>{0};
-    schema.valid_inputs = std::vector<std::size_t>{};
-    hgraph::NodeTypeDescriptor descriptor;
-    descriptor.schema = std::move(schema);
-    descriptor.callbacks.start = &CaptureInput::start;
-    descriptor.callbacks.evaluate = &CaptureInput::evaluate;
-    return hgraph::graph_wiring_detail::add_concrete_node(
-        wiring, typeid(CaptureInput), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)),
-        inputs, hgraph::Value{});
-}
 
 void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();
-    Attempt::of(selector_of(boundary.graph(), now)).part = node.graph_value();
+    auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
+    attempt.part = node.graph_value();
+    if (attempt.initial) {
+        return;
+    }
+
+    // CTRL-2: the switch samples the host inputs. try_except_ binds the
+    // actual consumers silently before starting the part, so sample their
+    // own routes. The SDK schedules active boundary consumers after start.
+    const auto nested = boundary.as<hgraph::SingleNestedGraphNodeView>();
+    const auto inputs = boundary.input(now);
+    const auto part = node.graph();
+    const auto* designation = hgraph::schema_descriptor<CaptureReference>::ts_meta();
+    for (const auto& binding : nested.context().spec.input_bindings) {
+        auto target = hgraph::walk_ts_path(part.node_at(binding.target.node).input(now), binding.target.path);
+        if (!target.valid() || target.is_reference() || target.schema() == designation) {
+            continue;
+        }
+        // A sampled bind to the same keyed route can be a no-op. Detach
+        // the fresh, silent route first, then rebuild its declared view
+        // from the host since that view may be owned by the old binding.
+        target.borrowed_ref(hgraph::MIN_DT).unbind_output();
+        auto source = hgraph::walk_source_to_output(inputs.borrowed_ref(), binding.source_path);
+        source = hgraph::detail::declared_source_view(target, std::move(source), binding.source_view_schema);
+        hgraph::bind_sampled_input_to_source(std::move(target), source, now);
+    }
 }
 
 void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::NodeView node,

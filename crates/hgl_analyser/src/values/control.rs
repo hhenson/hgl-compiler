@@ -25,7 +25,7 @@ use super::lifting::{
     while_connection,
 };
 use super::modes::{CapturePlace, Modes};
-use super::operands::takes_its_type;
+use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
@@ -656,7 +656,7 @@ impl<'a> Typer<'a> {
             Outcome::Value(ty) if !open(ty) => Some(ty.clone()),
             _ => None,
         };
-        let by_place = |branch: &SourceUse| branch_takes_its_type(branch);
+        let by_place = branch_needs_context;
         let (mut then, mut other) = match &otherwise {
             None => (self.branch(&then, expected, value_use, in_then, fit), None),
             Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
@@ -2325,21 +2325,10 @@ impl SourceUse {
     }
 }
 
-/// True when a branch's value takes its type from its place: `null` or
-/// `.member`, as the value of a block, of a branch of the `if` of an
-/// `else if`, or in parentheses.
+/// True when a branch's value is `null`, `.member` or another operand
+/// that needs its place (TYPE-7, TYPE-14, ERR-2).
 pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
-    let branch = &ungrouped(branch.clone());
-    match branch.term() {
-        Term::Region { .. } if branch.block() => branch
-            .tail()
-            .is_some_and(|value| branch_takes_its_type(&value)),
-        Term::Select { .. } if branch.conditional() => [true, false]
-            .into_iter()
-            .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_takes_its_type(&inner)),
-        _ => takes_its_type(branch),
-    }
+    branch_has_tail(branch, takes_its_type)
 }
 
 /// True when a branch's value, found as [`branch_takes_its_type`] finds
@@ -2433,45 +2422,49 @@ pub(crate) fn covers_every_value(
     covered.len() + pending >= size
 }
 
-/// CTRL-6, EXPR-13: the configured symbols a switch label can need.
-/// Follow the labels' input edges once per owner, including nested uses.
-pub(super) fn label_symbols(tree: &crate::body::BodyStore) -> HashMap<&'static str, usize> {
+/// CTRL-6: the label roots in an owner's switches.
+pub(super) fn switch_labels(owner: &crate::body::OwnerBody) -> impl Iterator<Item = Use> + '_ {
+    owner
+        .terms
+        .iter()
+        .flat_map(|term| match term {
+            Term::Select { arms, .. } => arms.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|arm| match arm.test {
+            Match::Label(label) => Some(label),
+            _ => None,
+        })
+}
+
+/// CTRL-6, GEN-5, EXPR-13: configured symbols reachable through input edges,
+/// with the number of operands before configuration.
+pub(super) fn configured_symbols(
+    owner: &crate::body::OwnerBody,
+    roots: impl IntoIterator<Item = Use>,
+) -> impl Iterator<Item = (&'static str, usize)> + '_ {
     use crate::body::terms::{CoreName, Role};
-    let mut symbols = HashMap::new();
-    for owner in &tree.owners {
-        let labels = owner
-            .terms
-            .iter()
-            .flat_map(|term| match term {
-                Term::Select { arms, .. } => arms.as_slice(),
-                _ => &[],
-            })
-            .filter_map(|arm| match arm.test {
-                Match::Label(label) => Some(label),
-                _ => None,
-            });
-        for reached in crate::body::walk::reached(owner, labels) {
+
+    crate::body::walk::reached(owner, roots)
+        .into_iter()
+        .filter_map(|reached| {
             let Term::Apply {
                 head: Head::Identity(symbol),
                 inputs,
             } = owner.term(reached.term)
             else {
-                continue;
+                return None;
             };
             let operands = match symbol {
                 CoreName::Binary(_) => 2,
                 CoreName::Unary(_) => 1,
-                _ => continue,
+                _ => return None,
             };
-            if inputs
+            inputs
                 .iter()
                 .any(|input| matches!(input.role, Role::Configuration(_)))
-            {
-                symbols.insert(symbol.identity(), operands);
-            }
-        }
-    }
-    symbols
+                .then_some((symbol.identity(), operands))
+        })
 }
 
 /// EXPR-13, CTRL-6: convert the selected implementation's result just
