@@ -125,7 +125,8 @@ rejection cases selected by the other filters.
 
 The runner still checks all sources given as roots, including dependencies
 outside the selected paths. A native build's inventory records the file of
-every case. Changing the selection reuses the same workspace build. A path
+every case. With `--test NAME`, hgraph builds only the selected entries
+and their dependencies. A later request can extend that build. A path
 selection with no cases reports that no case was selected and prints zero
 counts for rejection and executable cases.
 

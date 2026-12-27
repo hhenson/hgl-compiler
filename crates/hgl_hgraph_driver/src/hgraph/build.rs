@@ -43,7 +43,7 @@ use super::{
     DEBUG_SOURCES,
     application::Stop,
     sdk::{Description, Family, last_lines},
-    stamp::{Stamp, file_digest},
+    stamp::{Coverage, Stamp, file_digest},
 };
 
 /// The first line of the program manifest this compiler writes.
@@ -612,6 +612,8 @@ impl Workspace {
 /// Ninja targets, all the artifacts they depend on and the providers to
 /// verify. The preflight and the build must use the same paths (#3476).
 pub(super) struct BuildPlan {
+    /// What the stamp can promise after all these targets succeed.
+    pub(super) coverage: Coverage,
     targets: Vec<String>,
     artifacts: Vec<String>,
     chosen: BTreeSet<usize>,
@@ -657,6 +659,7 @@ impl BuildPlan {
         targets.extend(built.iter().cloned());
         artifacts.extend(built);
         Self {
+            coverage: Coverage::Full,
             targets,
             artifacts,
             chosen: (0..output.providers.len()).collect(),
@@ -664,38 +667,82 @@ impl BuildPlan {
         }
     }
 
-    /// Only the selected test executables and their dependencies.
-    pub(super) fn debug_tests(output: &Output, stems: &BTreeSet<&str>) -> Result<Self, String> {
+    /// TST-15: each selected module has one entry. The emitter has
+    /// already narrowed its registration and link inputs for named tests.
+    pub(super) fn tests(
+        output: &Output,
+        stems: &BTreeSet<&str>,
+        coverage: Coverage,
+    ) -> Result<Self, String> {
+        let entries = output
+            .executables
+            .iter()
+            .filter(|entry| stems.contains(entry.stem.as_str()))
+            .map(|entry| {
+                (
+                    test_target(entry),
+                    entry.source.as_str(),
+                    entry.units.as_slice(),
+                    entry.providers.as_slice(),
+                )
+            });
+        let plan = Self::selected(output, entries, coverage);
+        if plan.targets.len() != stems.len() {
+            return Err("the test build plan is missing a selected module".to_string());
+        }
+        Ok(plan)
+    }
+
+    /// UNIT-14: a run builds just the chosen application's executable.
+    pub(super) fn application(output: &Output, path: &str) -> Result<Self, String> {
+        let Some(app) = output.applications.iter().find(|app| app.path == path) else {
+            return Err(format!("the build plan is missing application `{path}`"));
+        };
+        let Some(source) = &app.source else {
+            return Err(format!("the build plan is missing application `{path}`"));
+        };
+        Ok(Self::selected(
+            output,
+            [(
+                application_target(path),
+                source.as_str(),
+                app.units.as_slice(),
+                app.providers.as_slice(),
+            )],
+            Coverage::Applications,
+        ))
+    }
+
+    /// Use exactly the inputs of each selected Ninja link. Ordinary
+    /// commands also check every declared provider before linking (NATIVE-7).
+    fn selected<'a>(
+        output: &Output,
+        entries: impl IntoIterator<Item = (String, &'a str, &'a [usize], &'a [usize])>,
+        coverage: Coverage,
+    ) -> Self {
         let mut targets = Vec::new();
         let mut artifacts = BTreeSet::new();
         let mut chosen = BTreeSet::new();
-        for executable in &output.executables {
-            if stems.contains(executable.stem.as_str()) {
-                let target = test_target(executable);
-                artifacts.insert(target.clone());
-                targets.push(target);
-                artifacts.insert(object(&executable.source));
-                artifacts.extend(
-                    executable
-                        .units
-                        .iter()
-                        .map(|&unit| object(&output.units[unit].source)),
-                );
-                chosen.extend(executable.providers.iter().copied());
-            }
+        for (target, source, units, providers) in entries {
+            artifacts.insert(target.clone());
+            targets.push(target);
+            artifacts.insert(object(source));
+            artifacts.extend(units.iter().map(|&unit| object(&output.units[unit].source)));
+            chosen.extend(providers.iter().copied());
+        }
+        if !matches!(coverage, Coverage::DebugTests) {
+            chosen.extend(0..output.providers.len());
         }
         for &provider in &chosen {
             artifacts.extend(provider_objects(&output.providers[provider]));
         }
-        if targets.len() != stems.len() {
-            return Err("the test build plan is missing a selected module".to_string());
-        }
-        Ok(Self {
+        Self {
+            coverage,
             targets,
             artifacts: artifacts.into_iter().collect(),
             chosen,
             core_pch: None,
-        })
+        }
     }
 
     /// #3789: amortise the extra serial step only for a large shared
@@ -743,15 +790,16 @@ impl Workspace {
         jobs: Option<&str>,
         previous: Option<&Stamp>,
         interrupt: &Interrupt,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, Coverage), String> {
         let BuildPlan {
+            coverage: _,
             targets,
             artifacts,
             chosen,
             core_pch,
         } = &plan;
         if targets.is_empty() {
-            return Ok(plan.artifacts);
+            return Ok((plan.artifacts, plan.coverage));
         }
         // These transient files are written by Ninja and the compiler.
         // Check their paths before Ninja runs (#3550).
@@ -795,7 +843,7 @@ impl Workspace {
         let recorded = Stamp::record_previous_optional(self, &written);
         result?;
         recorded?;
-        Ok(plan.artifacts)
+        Ok((plan.artifacts, plan.coverage))
     }
 
     /// Runs Ninja for every requested artifact. A failed build is never stamped.

@@ -47,6 +47,7 @@ pub mod provider {
     };
 }
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
@@ -172,8 +173,8 @@ pub struct Executable {
     /// Its entry unit's file, one of [`Output::files`]: its `main`.
     pub source: String,
     /// The units it links, as positions in [`Output::units`]: its module's
-    /// units and their transitive dependencies. Include every callee
-    /// before the native linker discards unused definitions.
+    /// units and their transitive dependencies. A named launch follows
+    /// only the registered tests and the definitions they use.
     pub units: Vec<usize>,
     /// The providers it links, as positions in [`Output::providers`]: its
     /// units' modules' own, and those its units call.
@@ -376,12 +377,27 @@ pub type FileName<'a> = &'a dyn Fn(Location) -> String;
 /// should show. An inserted statement can have no original location.
 pub type SourcePosition<'a> = &'a dyn Fn(Location, usize) -> Option<(String, usize)>;
 
-/// Writes a program with source positions supplied by the driver, including
-/// mappings back to the original HGL file after command-line replacements.
-pub fn transpile_with_positions(
+/// Which entries need native code. Selection changes registration and
+/// link inputs only. Every case is still checked and listed (TST-14).
+#[derive(Clone, Copy)]
+pub enum Entries<'a> {
+    /// All tests and applications.
+    All,
+    /// The production inventory without tests (TST-2).
+    Production,
+    /// The qualified test identities to register (TST-15).
+    Named(&'a BTreeSet<String>),
+    /// The production application to launch (UNIT-14).
+    Application(&'a str),
+}
+
+/// Writes a launch with the same module sources as its full build so
+/// Ninja can reuse their objects when the selection grows.
+pub fn transpile_entries(
     lowered: &Lowered,
     position: SourcePosition,
     providers: ProviderFiles,
+    entries: Entries<'_>,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
@@ -392,9 +408,20 @@ pub fn transpile_with_positions(
             source: Some(position),
             debugger: false,
         },
-        true,
+        entries,
         diagnostics,
     )
+}
+
+/// Writes a program with source positions supplied by the driver, including
+/// mappings back to the original HGL file after command-line replacements.
+pub fn transpile_with_positions(
+    lowered: &Lowered,
+    position: SourcePosition,
+    providers: ProviderFiles,
+    diagnostics: &mut Diagnostics,
+) -> Output {
+    transpile_entries(lowered, position, providers, Entries::All, diagnostics)
 }
 
 /// Writes source positions for a native debugger, including test
@@ -413,7 +440,7 @@ pub fn transpile_for_debugger(
             source: Some(position),
             debugger: true,
         },
-        true,
+        Entries::All,
         diagnostics,
     )
 }
@@ -435,7 +462,7 @@ pub fn transpile_production(
             source: Some(position),
             debugger,
         },
-        false,
+        Entries::Production,
         diagnostics,
     )
 }
@@ -468,7 +495,7 @@ pub fn transpile_for(
             source: file_name.map(|_| &position as SourcePosition),
             debugger: false,
         },
-        true,
+        Entries::All,
         diagnostics,
     )
 }
@@ -484,7 +511,7 @@ fn transpile_with(
     provides: &dyn Fn(&str) -> bool,
     providers: ProviderFiles,
     positions: Positions<'_>,
-    include_tests: bool,
+    entries: Entries<'_>,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     let program = lowered.program;
@@ -507,7 +534,7 @@ fn transpile_with(
             }
         })
         .collect();
-    let (output, blocking) = assemble::output(program, &written, natives, include_tests);
+    let (output, blocking) = assemble::output(program, &written, natives, entries);
     // A piece of the program that reaches a piece of core's that is not
     // written is reported with what that piece lacks, once.
     for diagnostic in blocking {

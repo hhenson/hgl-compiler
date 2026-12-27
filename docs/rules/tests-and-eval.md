@@ -266,7 +266,8 @@ runner: done
 hgraph: done
 
 - Registers executable cases by module and name and reports their execution status to
-  the runner.
+  the runner. Partial native builds track registered identities separately from
+  the complete case list (#3790).
 
 ## TST-16
 

@@ -1514,6 +1514,166 @@ fn run_and_test_repair_rewritten_workspace_artifacts() {
     }
 }
 
+/// #3790, TST-1, TST-13 to TST-15. Growing the registration of one
+/// module must neither run a neighbour nor forget a previous selection.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn named_tests_extend_partial_builds() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("named-build");
+    write(
+        &root,
+        "src/desk.hgl",
+        "module desk\n\
+        test first {\n\
+            impl const fn lt_(lhs: i64, rhs: i64) -> bool => true\n\
+            assert 2 < 1\n\
+        }\n\
+        test second { assert answer() == 7 }\n\
+        test rejected {\n\
+            # expect-error(type, \"type.mismatch\")\n\
+            assert 1\n\
+        }\n",
+    );
+    write(
+        &root,
+        "src/part.hgl",
+        "module desk part other\nconst fn answer() -> i64 => 7\n",
+    );
+    write(
+        &root,
+        "src/another.hgl",
+        "module another\ntest first { assert 1 < 2 }\n",
+    );
+    let ninja = NinjaTrace::new(&root);
+    let sources = argument(&root.join("src"));
+    let workspace = argument(&ninja.workspace);
+    let invoke = |args: &[&str]| {
+        ninja
+            .hgl(&["test", &sources, "--target", "hgraph", "--keep", &workspace])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let named = |name| success(invoke(&["--test", name]));
+    let first = named("desk::first");
+    assert!(
+        first.contains("passed   executable  desk::first\n"),
+        "{first}"
+    );
+    let other = ninja.workspace.join("obj/modules/mod-desk.part-other.o");
+    let another = ninja.workspace.join("obj/modules/mod-another.o");
+    let shared = ninja.workspace.join("obj/modules/mod-desk.o");
+    let modified = || fs::metadata(&shared).unwrap().modified().unwrap();
+    let compiled = modified();
+    assert!(!other.exists() && !another.exists());
+    assert_eq!(
+        fs::read_dir(ninja.workspace.join("bin")).unwrap().count(),
+        1
+    );
+    assert_eq!(named("desk::first"), first);
+    assert!(named("rejected").contains("passed   rejection   desk::rejected"));
+    let unknown = invoke(&["--test", "absent"]);
+    assert!(!unknown.status.success());
+    assert!(text(&unknown.stderr).contains("no test is named `absent`"));
+    assert_eq!(ninja.calls(), 1);
+
+    assert!(named("second").contains("passed   executable  desk::second"));
+    assert!(other.is_file() && !another.exists());
+    assert_eq!(named("desk::first"), first);
+    assert_eq!(modified(), compiled);
+    assert_eq!(ninja.calls(), 2);
+    let both = named("first");
+    assert!(both.contains("another::first") && both.contains("desk::first"));
+    assert!(another.is_file());
+    assert_eq!(ninja.calls(), 3);
+    let full = success(invoke(&[]));
+    assert_eq!(ninja.calls(), 4);
+    assert_eq!(success(invoke(&[])), full);
+    assert_eq!(ninja.calls(), 4);
+    let fresh = success(
+        ninja
+            .hgl(&[
+                "test",
+                &sources,
+                "--target",
+                "hgraph",
+                "--keep",
+                &argument(&root.join("fresh")),
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(full, fresh);
+}
+
+/// #3790, UNIT-14, RUN-1: keep earlier launches and require a full build
+/// to compile a module neither application needs.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn runs_extend_the_application_inventory() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("application-inventory");
+    write(&root, "src/stamped.hgl", SOURCE);
+    write(&root, "src/app.hgl", APP);
+    write(
+        &root,
+        "src/other.hgl",
+        &APP.replace("demo.app", "demo.other").replace("51", "52"),
+    );
+    write(
+        &root,
+        "src/unused.hgl",
+        "module unused\nconst fn left() -> bool => true\n",
+    );
+    let ninja = NinjaTrace::new(&root);
+    let sources = argument(&root.join("src"));
+    let workspace = argument(&ninja.workspace);
+    let run = |path| {
+        success(
+            ninja
+                .hgl(&["run", &sources, "--application", path, "--keep", &workspace])
+                .output()
+                .unwrap(),
+        )
+    };
+    let first = run("demo.app");
+    assert!(first.contains("Z  51\n"), "{first}");
+    let unused = ninja.workspace.join("obj/modules/mod-unused.o");
+    assert!(
+        !ninja
+            .workspace
+            .join("obj/modules/mod-demo-other.o")
+            .exists()
+    );
+    assert_eq!(
+        fs::read_dir(ninja.workspace.join("run")).unwrap().count(),
+        1
+    );
+    assert!(run("demo.other").contains("Z  52\n"));
+    assert_eq!(run("demo.app"), first);
+    assert_eq!(ninja.calls(), 2);
+    assert!(!unused.exists());
+    let build = || {
+        serde_json::from_str::<Value>(&success(
+            ninja
+                .hgl(&["build", &sources, "--out", &workspace, "--format", "json"])
+                .output()
+                .unwrap(),
+        ))
+        .unwrap()
+    };
+    assert_eq!(build()["reused"], false);
+    assert!(unused.is_file());
+    assert_eq!(build()["reused"], true);
+    assert_eq!(run("demo.app"), first);
+    assert_eq!(ninja.calls(), 3);
+}
+
 /// TST-14, TST-17: file and kind selectors change the executions without
 /// changing the native inventory shared by subsequent test invocations.
 #[test]

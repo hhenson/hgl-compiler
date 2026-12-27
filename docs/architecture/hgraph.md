@@ -701,12 +701,32 @@ stem. In a multi-file module, part `rates` of `desk` produces
 `mod-desk-rates.cpp`. Above 128 KiB the assembler halves the sequence of
 pieces until each unit fits or holds one piece. Further units use suffixes
 `.2.cpp`, `.3.cpp` and so on. Each has its own line mappings (TST-15).
-The linker takes all units of each reachable module and view. Most
+A full build links all units of each reachable module and view. Most
 definitions in a shared module can be unused in any one executable.
 After the provider object checks (NATIVE-7), Apple's linker discards
 unreachable definitions with `-dead_strip`. On Linux the compiler gives
 each function and datum its own section (`-ffunction-sections`,
 `-fdata-sections`) for GNU ld or lld to discard with `--gc-sections`.
+
+For `hgl test --test NAME` and `hgl run` (#3790), assembly records the
+final unit of each definition after splitting. Starting at the chosen
+tests or run statement, it follows calls by module, declaration and
+instance suffix (GEN-2). A test-scoped candidate can give the same
+declaration a different body (TST-1). Calls from other definitions in
+the same object add no link inputs because their sections are discarded.
+The driver still checks the program's providers before linking (NATIVE-7).
+
+The stamp keeps the complete checked inventory (TST-14). A partial test
+stamp also records which qualified names the entries register (TST-15).
+Another name in the same module extends its registration. Unchanged
+module sources keep their objects and statement maps. A partial run
+stamp covers the applications with verified executables. A full build
+always completes a partial inventory, including units no entry uses.
+
+To inspect the plan, add `--test abs_ignores_an_order_that_always_holds`
+to the Core command below. With Core `0619f072`, the selected entry needs
+three module objects (the test, Core's eighth unit and its calendar part).
+The full plan has 147 module objects and 20 entries.
 
 Measurements for #3789 use macOS arm64, Apple clang 21, SDK 0.9.41 and
 a release CLI, one run per variant. CPU includes descendants. To repeat,
@@ -816,7 +836,7 @@ The driver writes each generated file and `build.ninja` where its
 contents change. Module and type headers include `hglrt/hglrt.h` directly.
 For module units, Ninja adds a forced include only when the toolchain has
 a precompiled header. A test entry uses the light host header
-(`hglrt/host.h`). A test
+(`hglrt/host.h`). A full test
 executable links its entry, its module's definition and test units where
 present, and their transitive dependencies. An application executable links
 its entry and its reachable production units.

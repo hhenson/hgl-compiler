@@ -6223,6 +6223,8 @@ fn applications_with_extension_like_names_run_on_the_sdk() {
     assert!(
         text(&tests.stdout).contains("passed   executable  demo.pricing.app::artifact_identity")
     );
+    // #3789, #3790: the partial production inventory stays at the root.
+    let kept = kept.join(".hgl-tests");
     assert!(kept.join("tests/test-demo-pricing-app.cpp").is_file());
     assert!(
         kept.join(format!("bin/test-demo-pricing-app{suffix}"))
