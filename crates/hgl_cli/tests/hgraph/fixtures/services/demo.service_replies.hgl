@@ -119,10 +119,12 @@ test a_direct_reply {
 # TST-5, SVC-7, CSVC-25: the omitted timeout takes the declared 1s default.
 test a_direct_timeout {
     bind silent
+    # ERR-16: core supplies this code at runtime. Use a named value for the expected error.
+    let timeout_code = "request.timeout"
     assert eval{length: 2s} doubled(value: [0s: 4]) == [
         1s1us: response<i64, i64>(request: 4, outcome: err(error(
             message: "the request had no reply within its `timeout`",
-            code: "request.timeout",
+            code: timeout_code,
         ))),
     ]
 }
