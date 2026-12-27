@@ -7640,17 +7640,5 @@ fn rejected() -> i64 => bad(1) #! operator/operator.no_candidate GEN-5
 "#,
     )]);
     let instance = instance_called_by(&checked, body(&checked, "admitted"));
-    assert!(matches!(
-        instance.statements.last(),
-        Some(Stmt::Return {
-            value: Some(Expr {
-                kind: ExprKind::Call {
-                    callee: Callee::Candidate { .. },
-                    ..
-                },
-                ..
-            }),
-            ..
-        })
-    ));
+    assert!(called(&checked, &instance).contains(&"add_(i64, i64)".to_string()));
 }

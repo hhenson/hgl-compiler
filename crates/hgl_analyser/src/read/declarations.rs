@@ -250,20 +250,32 @@ impl Compared {
     }
 }
 
-/// TYPE-14, TYPE-18: whether a value of `ty` can be a type, as one of
-/// `Type` and of `Type?` can. `None` where `ty` does not tell yet, such
-/// as a parameter, which may still stand for `Type`.
-fn admits_descriptor(ty: &Type) -> Option<bool> {
-    match ty {
-        // GEN-3d, TYPE-9, TYPE-16a: each is its operand, or a type that
-        // admits a descriptor no more than the operand does.
-        Type::Nullable(inner)
-        | Type::StripNull(inner)
-        | Type::Atomic(inner)
-        | Type::Delta(inner) => admits_descriptor(inner),
-        // GEN-13a, EXPR-5: `any` is settled and excludes descriptors.
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
-        _ => Some(*ty == Type::TypeValue),
+/// GEN-13: the evidence a type gives about a value parameter depends
+/// on whether the type describes the parameter or its destination.
+#[derive(Clone, Copy)]
+pub(super) enum DescriptorUse {
+    /// GEN-13b, TYPE-18: the type of the value itself, as in `type(U)`.
+    Exact,
+    /// GEN-13a, GEN-5d: a default or forwarded argument can widen.
+    Destination,
+}
+
+impl DescriptorUse {
+    /// TYPE-14, TYPE-18: can a descriptor supply this value? A type
+    /// parameter may still stand for `Type`, so leave it open.
+    fn admits(self, ty: &Type) -> Option<bool> {
+        match ty {
+            // GEN-3d, TYPE-9, TYPE-16a: follow the operand.
+            Type::Nullable(inner)
+            | Type::StripNull(inner)
+            | Type::Atomic(inner)
+            | Type::Delta(inner) => self.admits(inner),
+            // TYPE-8, TYPE-18: boxing accepts a descriptor, but the
+            // boxed value has type `any` whatever it holds.
+            Type::Scalar(Scalar::Any) => Some(matches!(self, Self::Destination)),
+            Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+            _ => Some(*ty == Type::TypeValue),
+        }
     }
 }
 
@@ -941,11 +953,13 @@ impl Reader<'_> {
         self.note_held(default, ty);
     }
 
-    /// GEN-13a, TYPE-18: `value` is a value of `expected`, the type a
-    /// default or a generic argument's slot declares; `None` where that
-    /// is not known here.
+    /// GEN-13a, GEN-5d: `expected` is the destination of the default
+    /// or generic argument, when known. The value may widen to it.
     pub(super) fn note_held(&mut self, value: Use, expected: Option<&Type>) {
-        self.note_admits(value, expected.and_then(admits_descriptor));
+        self.note_admits(
+            value,
+            expected.and_then(|ty| DescriptorUse::Destination.admits(ty)),
+        );
     }
 
     /// GEN-13a, TYPE-18: `value` stands where a type can, or cannot, be
@@ -1172,7 +1186,9 @@ impl Reader<'_> {
         if let Some(query) = query(left) {
             let told: Vec<_> = members
                 .iter()
-                .map(|ty| self.written_admits((self.owner, body, *ty), self.file))
+                .map(|ty| {
+                    self.written_admits((self.owner, body, *ty), self.file, DescriptorUse::Exact)
+                })
                 .collect();
             let admits = if told.contains(&Some(true)) {
                 Some(true)
@@ -1187,21 +1203,22 @@ impl Reader<'_> {
         let &[member] = members.as_slice() else {
             return None;
         };
-        let admits = self.written_admits((self.owner, body, left), self.file);
+        let admits = self.written_admits((self.owner, body, left), self.file, DescriptorUse::Exact);
         Some((query(member)?, admits))
     }
 
-    /// TYPE-18: [`admits_descriptor`] of a type as `owner` writes it in
+    /// TYPE-18: [`DescriptorUse::admits`] of a type as `owner` writes it in
     /// `file`, or of a category. A type the reader of constants does not
     /// know, `dict<str, i64>`, is told by its form.
     pub(super) fn written_admits(
         &self,
         (owner, body, used): (OwnerId, &OwnerBody, Use),
         file: FileId,
+        usage: DescriptorUse,
     ) -> Option<bool> {
         let used = walk::ungrouped(body, used);
         match super::constructor_of(body, used) {
-            // Each is its operand, as [`admits_descriptor`] says.
+            // Each is its operand, as [`DescriptorUse::admits`] says.
             Some(
                 TypeConstructor::Nullable
                 | TypeConstructor::StripNull
@@ -1209,7 +1226,7 @@ impl Reader<'_> {
                 | TypeConstructor::Delta,
             ) => {
                 let inner = super::type_input(body, used)?;
-                return self.written_admits((owner, body, inner), file);
+                return self.written_admits((owner, body, inner), file, usage);
             }
             Some(TypeConstructor::PackMember | TypeConstructor::Pack) => return None,
             Some(_) => return Some(false),
@@ -1219,7 +1236,7 @@ impl Reader<'_> {
         if let Some(ty) =
             crate::constant::written_type(written, self.program, file, &self.constants)
         {
-            return admits_descriptor(&ty);
+            return usage.admits(&ty);
         }
         match body.term(used.term) {
             // `struct` and `enum`, and `error`: `any` was read above.
@@ -1429,7 +1446,7 @@ impl Reader<'_> {
                     let index = self.generics.iter().position(|g| g.at == declared)?;
                     match &self.generics[index].kind {
                         GenericKind::Plain => return Some(Compared::Parameter(index, at)),
-                        GenericKind::Value(ty) => value(admits_descriptor(ty)?),
+                        GenericKind::Value(ty) => value(DescriptorUse::Exact.admits(ty)?),
                         _ => return None,
                     }
                 } else if matches!(path.as_slice(), [name] if &*name.text == "Type") {
@@ -1458,10 +1475,10 @@ impl Reader<'_> {
         Some(Compared::Fixed(kind))
     }
 
-    /// GEN-8, UNIT-13: [`admits_descriptor`] of the type the constant
+    /// GEN-8, UNIT-13: [`DescriptorUse::admits`] of the type the constant
     /// expression `used` has, as far as the reader of constants tells it.
     fn typed_admits(&self, used: Use) -> Option<bool> {
-        admits_descriptor(self.typed_constant(used, None).ok()?.ty()?)
+        DescriptorUse::Exact.admits(self.typed_constant(used, None).ok()?.ty()?)
     }
 
     /// [`Self::typed_admits`] for the name of the constant `id`, or else
@@ -1471,7 +1488,7 @@ impl Reader<'_> {
             let (owner, body) = self.body_of(id)?;
             let written = super::constant_type(body)?;
             let file = self.program.modules[id.0].declarations[id.1].at.file;
-            self.written_admits((owner, body, written), file)
+            self.written_admits((owner, body, written), file, DescriptorUse::Exact)
         })
     }
 

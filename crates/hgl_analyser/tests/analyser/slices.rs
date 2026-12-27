@@ -605,7 +605,7 @@ fn slice_forms(checked: &Checked, name: &str) -> Vec<Form> {
     forms
 }
 
-/// GEN-21h, condition 4, GEN-7j: a part of a known type can be a connection in
+/// GEN-21h, condition 4, GEN-7e: a part of a known type can be a connection in
 /// one instance and an ordinary value in another. Brackets are read again in
 /// each.
 #[test]
@@ -1608,7 +1608,7 @@ fn children(x: list<i64, 3>?) -> list<i64, 2> => slice(x, 1)
     );
 }
 
-/// GEN-7j, GEN-21h, ERR-12: only the temporal instance reads connections.
+/// GEN-7e, GEN-21h, ERR-12: only the temporal instance reads connections.
 /// Test each operand alone so one deferral cannot mask a missed one.
 #[test]
 fn nullable_slice_operands_are_checked_when_their_category_settles() {

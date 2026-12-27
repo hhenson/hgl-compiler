@@ -419,8 +419,8 @@ fn the_order_of_two_constraints_says_nothing() {
     );
 }
 
-/// GEN-13a/b, TYPE-18, EXPR-5: any excludes Type descriptors in a
-/// type query, a parameter default and a forwarded value slot.
+/// GEN-13a/b, TYPE-18: an exact query excludes descriptors even
+/// when the default or forwarded slot would accept one.
 #[test]
 fn any_settles_value_kind_evidence() {
     common::marked(&[(
@@ -428,10 +428,34 @@ fn any_settles_value_kind_evidence() {
         r#"module m
 struct Pick<X, N> requires X in {i64, N} && type(N) == any { v: i64 } #! type/generic.kind_unresolved GEN-13
 const fn bad_query<U>() -> i64 requires type(U) == any && U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
-const fn bad_default<U>(x: any = U) -> i64 requires U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
+const fn bad_default<U>(x: any = U) -> i64 requires type(U) == any && U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
 struct AnySlot<const K: any> { v: i64 }
-struct BadSlot<U> requires U == i64 { s: AnySlot<U> } #! type/generic.kind_conflict GEN-13
-const fn optional<U>(x: any? = U) -> i64 requires U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
+struct BadSlot<U> requires U == i64 && type(U) == any { s: AnySlot<U> } #! type/generic.kind_conflict GEN-13
+const fn optional<U>(x: any? = U) -> i64 requires type(U) == any? && U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
 "#,
     )]);
+}
+
+/// TYPE-8, TYPE-18, GEN-5d: a default boxes a descriptor without
+/// changing the type of the value parameter that supplies it.
+#[test]
+fn any_default_boxes_a_type_descriptor() {
+    let checked = module(concat!(
+        "const fn held<U>(x: any = U) -> i64 requires type(U) == Type && U == i64 => 1\n",
+        "const fn use_held() -> i64 => held<type(1)>()\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-13a, GEN-5d, TYPE-8: the destination alone leaves a descriptor
+/// possible for both defaults and forwarded value parameters.
+#[test]
+fn any_destinations_allow_descriptors() {
+    let checked = module(concat!(
+        "const fn defaulted<U>(x: any = U) -> i64 requires U in {i64, f64} => 1\n",
+        "const fn optional<U>(x: any? = U) -> i64 requires U in {i64, f64} => 1\n",
+        "struct AnySlot<const K: any> { v: i64 }\n",
+        "struct Forward<U> requires U == i64 { s: AnySlot<U> }\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
 }

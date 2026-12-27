@@ -693,7 +693,7 @@ impl<'a> Typer<'a> {
         self.check_connection_read(base, Projection::Children)
     }
 
-    /// GEN-7j: the type may already be known while the operator giving
+    /// GEN-7e: the type may already be known while the operator giving
     /// this row or step can still select a value or a temporal candidate.
     fn defer_category(&self, value: &Expr, node: Written<'_>) {
         if self.in_composition()
