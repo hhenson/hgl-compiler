@@ -10,13 +10,23 @@
 
 use crate::alarm::Alarm;
 use crate::log::Drops;
-use crate::piece::{Fault, Place};
+use crate::piece::{Cx, Fault, Place};
 use crate::scheduler::Scheduler;
 use crate::stored::registered;
 use crate::views::{NEVER, Time};
 
-/// In place of the time of a hint: a wake is due in the evaluation that runs.
-const DELIVERED: Time = -1;
+/// CAP-4. Delivery consumes the queue entry before the body runs.
+#[derive(Default)]
+enum Status {
+    #[default]
+    Idle,
+    Queued(u32),
+    Delivered,
+}
+
+registered! {
+    [] Status { Self::Idle, Self::Queued(index), Self::Delivered }
+}
 
 /// The last `datetime`, 9999-12-31T23:59:59.999999Z (TYPE-2).
 const LAST: Time = 253_402_300_799_999_999;
@@ -72,17 +82,14 @@ impl<'n> Timer<'n> {
 pub struct Wakes {
     /// When the node wakes, or `NEVER`.
     pub(crate) pending: Time,
-    /// The time of the hint that counts, or `NEVER`. While a wake is pending, it
-    /// is not later than that. While a body runs that a wake is due in, it is
-    /// [`DELIVERED`]: the hint of that wake is used up.
-    hint: Time,
+    status: Status,
     /// The first time that the body may ask for: that of a start, and in an
     /// evaluation the one after it (CAP-4).
     earliest: Time,
 }
 
 registered! {
-    [] Wakes { Self { pending, hint, earliest } }
+    [] Wakes { Self { pending, status, earliest } }
 }
 
 /// What a hint finds at its node.
@@ -90,9 +97,7 @@ registered! {
 pub(crate) enum Found {
     /// The node wakes at the time of the hint.
     Due,
-    /// Its wake moved to this later time, which now needs the hint.
-    Later(Time),
-    /// Nothing: the wake was cancelled, or an earlier hint has taken over.
+    /// No wake remains for this node at that time.
     Nothing,
 }
 
@@ -125,7 +130,7 @@ impl Wakes {
     /// (CAP-4).
     #[inline]
     pub fn delivered(&self) -> bool {
-        self.hint == DELIVERED
+        matches!(self.status, Status::Delivered)
     }
 
     /// Whether a wake can still come at `time`. One that cannot is dropped.
@@ -178,45 +183,36 @@ impl Wakes {
         self.earliest = now + 1;
         if self.pending != NEVER && self.pending <= now {
             self.pending = NEVER;
-            // Its hint was not later, so it is used up.
-            self.hint = DELIVERED;
+            self.status = Status::Delivered;
         }
     }
 
-    /// After the body, or after `start`. No wake lies before `earliest`. Gives the
-    /// time at which a hint is needed, if there is none so early.
+    /// CAP-4, CRUN-4. Settle the final request once after the body or start.
     #[inline]
-    pub(crate) fn after(&mut self, earliest: Time) -> Option<Time> {
-        self.unmark();
-        if self.pending < earliest || (self.hint != NEVER && self.hint <= self.pending) {
-            return None;
-        }
-        self.hint = self.pending;
-        Some(self.pending)
+    pub(crate) fn after(&mut self, earliest: Time, cx: &mut Cx<'_>) {
+        let old = match self.status {
+            Status::Queued(index) => Some(index),
+            Status::Idle | Status::Delivered => None,
+        };
+        let at = (self.pending >= earliest).then_some(self.pending);
+        self.status = cx.update_hint(old, at).map_or(Status::Idle, Status::Queued);
     }
 
     /// Takes the mark of a delivery away.
     #[inline]
     fn unmark(&mut self) {
         if self.delivered() {
-            self.hint = NEVER;
+            self.status = Status::Idle;
         }
     }
 
     /// Compares a hint for `at` with the wake.
     #[inline]
-    pub(crate) fn find(&mut self, at: Time) -> Found {
-        if self.hint != at {
-            return Found::Nothing;
+    pub(crate) fn find(&self, at: Time) -> Found {
+        if self.pending == at {
+            Found::Due
+        } else {
+            Found::Nothing
         }
-        if self.pending > at {
-            self.hint = self.pending;
-            return Found::Later(self.pending);
-        }
-        if self.pending == NEVER {
-            self.hint = NEVER;
-            return Found::Nothing;
-        }
-        Found::Due
     }
 }

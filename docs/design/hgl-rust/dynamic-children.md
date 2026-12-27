@@ -90,6 +90,11 @@ restored in one evaluation of the source: neither list runs; the member is woken
   each level (outer `touched`, then inner).
 
 ## 3. `switch` and temporal `if`
+**As built for scalar results (#3797).** The switch copies its result and drops the old frame after stops.
+One region fits the largest arm. Each start runs the initializers in that region.
+Only nested hosts save their own reusable buffers by arm. See [the counts](DECISIONS.md#bounded-storage-3797).
+
+**Design including results with readers of the old frame.**
 - **A flip at T, in order:** stop the old branch (hooks in reverse, `gen` raised); image of the new one into the other region,
   `init`s, hooks; its first evaluation; in H's epilogue the resolver's slot takes the new result or, if the branch gave none,
   loses its value. hgraph withdraws the old value (switch_node.cpp:360-376 (helper); OPEN G12 is with the architect).
@@ -202,7 +207,7 @@ gave up threads inside a graph; this is the one place the owner's ruling opens.
 | # | Engine-core | Here | Reason |
 | --- | --- | --- | --- |
 | 1 | A pair of the tree holds one bit | Two: section 4's table | RED-2: an `f` that ran and gave none lets the other side pass; one that waits does not |
-| 2 | A `switch` holds a block per branch | Two regions of the largest, or one (section 3) | Bytes in every member that holds a `switch` with many cases; a start is an image copy either way |
+| 2 | A `switch` holds a block per branch | Two regions of the largest, or one (section 3) | Bytes in every member that holds a `switch` with many cases. Scalar arms rerun initializers (#3797) |
 | 3 | `start_no`, a run counter, 8 B a child, one sort at the end | The cycle of the start, already in the header, then the place in the structure; nothing at all if "For the owner" 3 is b | A shared counter cannot be taken by members in parallel, and the order between members is not promised |
 | 4 | "Removal walks the value" | Not for a stopped member's result; inner `gen`s stay | Section 2: no restore is possible, the outer `gen` closes every path |
 | 5 | Ordered form reads "the last valid step below" | An index of 4 B a position | No search, no copy of the accumulated value |
