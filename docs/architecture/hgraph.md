@@ -837,9 +837,11 @@ Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder
 under `hgraph/fixtures/` as a single HGL program. Add related modules
 there, keeping candidates that change another test’s resolution in
 separate programs. The `full/` folders run outside the pull request gate.
-The harness matches the JSON results to parsed cases by kind and source
-position (TST-12 to TST-15), including integration cases when requested
-(TST-17). Every case must pass exactly once.
+The harness lists the files independently and parses their explicit
+paths (UNIT-1). It matches the CLI's directory run to that inventory
+by case kind and source position in the JSON results (TST-12 to TST-15),
+including integration cases when requested (TST-17). Every case must
+pass exactly once.
 
 The Linux and macOS C++ jobs run the SDK suite and the Core conformance
 gate below. Both platforms also run the SDK with `HGL_CPP_FLAGS` naming
