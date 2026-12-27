@@ -88,6 +88,12 @@ fn text(bytes: usize, changed: usize, readers: usize, threaded: bool, share: boo
 
 /// Compare full and partial writes for payloads above the inline text limit.
 pub(super) fn matrix(load: &str) {
+    println!("Typed D1 and D2, ns/publication, other = Arc. Linux pending.");
+    println!(
+        "id load bytes readers changed current_copy current_other pairs current_flag    \
+         macOS1_copy other pairs macOS1_flag    macOS2_copy other pairs macOS2_flag    \
+         macOS3_copy other pairs macOS3_flag"
+    );
     for bytes in [32, 64, 256, 4096, 1048576] {
         for readers in [1, 4, 10] {
             for (id, threaded) in [("D1", false), ("D2", true)] {

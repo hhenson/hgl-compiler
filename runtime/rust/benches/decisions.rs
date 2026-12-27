@@ -2,15 +2,15 @@
 //! for the runtime design, outside the graph and the test gate.
 //! Run cargo bench -p hgl_engine --bench decisions.
 
-#[path = "decisions/typed.rs"]
-mod typed;
-
 use std::hint::black_box;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[path = "decisions/typed.rs"]
+mod typed;
 
 fn time(rounds: usize, mut publish: impl FnMut(usize)) -> f64 {
     let start = Instant::now();
@@ -285,8 +285,15 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
         _ => "-",
     };
     let prefix = format!("{key} ");
+    let recorded = |table: &'static str| {
+        table
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing recorded measurement for {key}"))
+    };
     if key.starts_with("D1-") || key.starts_with("D2-") {
-        println!("{key} {copy:.2} {other:.2} {pairs}/7 {flag}");
+        let mac = recorded(include_str!("decisions/macos-typed.txt"));
+        println!("{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {mac}");
         return;
     }
     let recorded_mac = if key.starts_with("D3 ") {
@@ -300,18 +307,21 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
         include_str!("decisions/macos.txt"),
         include_str!("decisions/linux-loaded.txt"),
     ]
-    .map(|table| {
-        table
-            .lines()
-            .find_map(|line| line.strip_prefix(&prefix))
-            .unwrap_or_else(|| panic!("missing recorded measurement for {key}"))
-    });
+    .map(recorded);
     println!(
         "{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {mac}    {linux}    {old_mac}    {old_linux}"
     );
 }
 
 fn matrix(load: &str) {
+    println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
+    println!("Recorded macOS and Linux runs 1–3 = v2 for D1 and D2, v3 for D3");
+    println!(
+        "id load bytes readers changed current_copy current_other pairs current_flag    \
+         macOS_copy other pairs macOS_flag    Linux1_copy other pairs Linux1_flag    \
+         Linux2_copy other pairs Linux2_flag    Linux3_copy other pairs Linux3_flag    \
+         v1_macOS_copy other    v1_Linux_loaded_copy other"
+    );
     fn size<const N: usize>(load: &str) {
         for n in [1, 4, 10] {
             let case = format!("{load} {N} {n}");
@@ -344,14 +354,6 @@ fn main() {
     if !std::env::args().any(|arg| arg == "--bench") {
         return;
     }
-    println!("ns/publication, other = D1 Rc, D2 Arc, D3 link, -list and -str Arc");
-    println!("Recorded macOS and Linux runs 1–3 = v2 for D1 and D2, v3 for D3");
-    println!(
-        "id load bytes readers changed current_copy current_other pairs current_flag    \
-         macOS_copy other pairs macOS_flag    Linux1_copy other pairs Linux1_flag    \
-         Linux2_copy other pairs Linux2_flag    Linux3_copy other pairs Linux3_flag    \
-         v1_macOS_copy other    v1_Linux_loaded_copy other"
-    );
     matrix("idle");
 
     let jobs = thread::available_parallelism().unwrap().get().div_ceil(2);
