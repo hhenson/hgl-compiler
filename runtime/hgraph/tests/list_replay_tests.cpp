@@ -83,6 +83,25 @@ TEST_CASE("a trace of a list of lists replays a whole cell from what each positi
           list_delta<Rows>{.updated = {{0, Inner{.updated = {{0, 4}}}}}, .removed = {1}, .size_modified = 1});
 }
 
+TEST_CASE("a trace keeps the size of an invalid list position named in removed (TYPE-16h.6, TST-9)") {
+    const auto check = []<class Rows> {
+        using Inner = list_delta<list<i64>>;
+        using Delta = list_delta<Rows>;
+        using Cell = hglrt::testing::Cell<Rows>;
+        using hglrt::testing::Whole;
+        const auto items = hglrt::testing::replay_items(
+            Dense<Rows>{Cell{Whole<Rows>{Rows{list<i64>{10, 20}}}},
+                        Cell{Delta{.updated = {{0, Inner{.removed = {0, 1}}}}}},
+                        Cell{Delta{.removed = {0}}},
+                        Cell{Whole<Rows>{Rows{list<i64>{30, 40}}}}},
+            start);
+        REQUIRE(items.size() == 4);
+        CHECK(std::get<1>(items.back()) == Delta{.updated = {{0, Inner{.updated = {{0, 30}, {1, 40}}}}}});
+    };
+    check.operator()<list<list<i64>>>();
+    check.operator()<std::array<list<i64>, 1>>();
+}
+
 TEST_CASE("a source's yield publishes a whole list or a delta of one (SOURCE-1, TIME-7)") {
     totals_read.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {

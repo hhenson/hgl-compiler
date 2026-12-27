@@ -259,6 +259,32 @@ TEST_CASE("CSVC-11, TYPE-16i: a whole tuple does not hide a removal from a nulla
     CHECK(conflated<MaybeTuple>({null, removal}) == std::vector<MaybeTupleD>{null});
 }
 
+TEST_CASE("CSVC-11, TYPE-16i.4–5: invalid removals survive conflation for publication to report") {
+    const PairD bad_field{.removed_ = {str{"missing"}}};
+    const PairD given{.a = 1};
+    CHECK(conflated<PairTS>({bad_field, given}) == std::vector<PairD>{bad_field, given});
+
+    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePairD = Change<MaybePair>;
+    const MaybePairD null_pair{};
+    const MaybePairD remove_field{bad_field};
+    CHECK(conflated<MaybePair>({null_pair, remove_field}) == std::vector<MaybePairD>{null_pair, remove_field});
+
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeepD = Change<MaybeDeep>;
+    const MaybeDeepD null_deep{};
+    const MaybeDeepD remove_nested_field{t::d_::Deep{.pair = bad_field}};
+    CHECK(conflated<MaybeDeep>({null_deep, remove_nested_field}) ==
+          std::vector<MaybeDeepD>{null_deep, remove_nested_field});
+
+    using MaybeTuple = TS<Optional<std::tuple<i64, i64>>>;
+    using MaybeTupleD = Change<MaybeTuple>;
+    const MaybeTupleD null_tuple{};
+    const MaybeTupleD remove_position{MaybeTupleD::delta_type{{}, {2}}};
+    CHECK(conflated<MaybeTuple>({null_tuple, remove_position}) ==
+          std::vector<MaybeTupleD>{null_tuple, remove_position});
+}
+
 TEST_CASE("CSVC-11, TYPE-16i: the removal of what holds a nullable does not hide a removal from it") {
     using MaybePair = TS<Optional<t::Pair>>;
     const Change<MaybePair> removal{PairD{.removed_ = {str{"a"}}}};

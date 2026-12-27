@@ -367,6 +367,7 @@ lowering: partial
 
 hgraph: partial
 
+- A growing-list selector observes index invalidation and publishes an empty designation. A valid index resumes selection (EXPR-7, TIME-1).
 - A dictionary selector publishes the same empty designation for an invalid
   key and a missing entry. It drops the dictionary and pending child watches
   on key loss and samples the selected entry on recovery (IDX-6, #2170).
