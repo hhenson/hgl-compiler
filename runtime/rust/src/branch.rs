@@ -8,7 +8,7 @@ use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
-use crate::outer::{MOST_SPLITS, Parent, Source, Split, Tell, Up};
+use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up};
 use crate::piece::{Cx, Fault, NodeDesc};
 use crate::plan::Plan;
 use crate::publications::Publications;
@@ -161,7 +161,7 @@ fn up<'a>(
             report: cx.report(),
             unseen,
         }),
-        splits: &[Split::NONE; MOST_SPLITS],
+        splits: &[None; MOST_SPLITS],
         slots: &[],
         valid: 0,
         started: if later { -started } else { started },
@@ -185,7 +185,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             0,
             Step {
                 node: self.desc,
-                key,
+                key: key.to_string().into(),
             },
         );
         failure
@@ -437,31 +437,34 @@ mod tests {
     /// for a new map, even when it starts at the same time with the same key.
     #[test]
     fn stopped_map_forgets_both_walks() {
-        use crate::dict::{Dict, Fate, Seen};
+        use crate::table::Table;
+        use crate::table::slots::{Seen, Slots};
         use crate::views::{NEVER, News};
 
-        let mut keys = Dict::<i64>::default().keys;
-        keys.begin(10, |_| Fate::Free);
-        let slot = keys.slot(7);
-        keys.enter(slot);
+        let mut keys = Table::<i64>::default();
+        keys.begin(10);
+        let slot = keys.reserve(7);
+        keys.join(slot);
         let old = keys.id(slot);
-        keys.begin(10, |_| Fate::Free);
+        keys.finish();
+        keys.begin(10);
         keys.note(slot, News::Value, true);
         let mut seen = Seen::default();
         assert_eq!(seen.gather(&keys, 10).1, [slot]);
 
         keys.reset();
         assert!(seen.replaced(&keys));
-        assert_eq!((keys.slots(), keys.at(), keys.find(7)), (0, NEVER, None));
-        assert!(keys.touched(10).is_empty());
+        let stamp = keys.keys_changed_at();
+        assert_eq!((keys.slots(), stamp, keys.find(&7)), (0, NEVER, None));
+        assert!(keys.changes(10).next().is_none());
         assert!(seen.gather(&keys, 10).1.is_empty());
-        keys.begin(10, |_| Fate::Free);
-        assert_eq!(keys.slot(7), slot);
-        keys.enter(slot);
-        assert!(!keys.holds(old));
+        keys.begin(10);
+        assert_eq!(keys.reserve(7), slot);
+        keys.join(slot);
+        assert!(keys.resolve(old).is_none());
         assert!(keys.entered(slot));
-        assert!(!keys.has_value(slot));
-        assert_eq!(keys.news(slot), News::None);
+        assert!(!keys.valid(slot));
+        assert_eq!(keys.look(slot).news, News::None);
     }
 
     /// CTRL-2, END-10. The inner selection and its enclosing subscription

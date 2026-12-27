@@ -60,10 +60,13 @@ std::optional<std::string> detail::escaping_code(const std::exception_ptr& failu
     }
 }
 
-std::string detail::described(const std::exception_ptr& failure) {
+std::string detail::described(const std::exception_ptr& failure, bool* difference) {
     try {
         std::rethrow_exception(failure);
     } catch (const AssertionFailed& assertion) {
+        if (difference != nullptr) {
+            *difference = dynamic_cast<const TraceDifference*>(&assertion) != nullptr;
+        }
         return assertion.what();
     } catch (const std::exception& other) {
         return describe(other);

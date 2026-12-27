@@ -72,7 +72,7 @@ source. `refusal_reasons_track_open_issues` takes current open issue numbers
 in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
 Core cases skipped on that target are listed with their reasons in
 `crates/hgl_hgraph/ci/unsupported_cases.toml`. The `hgl_build_tool check-core`
-command checks the list against the actual run
+command checks each reported case against the parsed sources and the list
 ([architecture](architecture/hgraph.md)). Its `[differences]` are Core cases
 whose expected trace Core has still to correct, by issue.
 

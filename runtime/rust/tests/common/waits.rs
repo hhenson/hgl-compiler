@@ -201,7 +201,7 @@ pub fn earliest(wiring: &mut Wiring, x: &str) -> Wire<i64> {
     over::<Earliest>(wiring, x)
 }
 
-pub fn quiet_in_members(wiring: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn quiet_in_members(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
     let d: [&[Act]; 6] = [
         &[Set(1, 1), Set(2, 2)],
         &[Set(1, 3)],
@@ -222,7 +222,7 @@ fn by_key(
     who: &[&[Act]],
     d: &[&[Act]],
     f: fn(&mut Wiring, Wire<i64>) -> Wire<i64>,
-) -> Wire<Dict<i64>> {
+) -> Wire<Dict<i64, i64>> {
     let (who, d) = (keyed(wiring, who), keyed(wiring, d));
     wiring.map(MAP, Join::Inner, (who,), |inner, (k,)| {
         let d = inner.outer_dict(d);
@@ -231,7 +231,7 @@ fn by_key(
     })
 }
 
-pub fn quiet_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn quiet_by_key(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
     let who: [&[Act]; 5] = [
         &[Set(1, 1), Set(2, 2), Set(3, 1)],
         &[],
@@ -256,7 +256,7 @@ pub fn quiet_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
 }
 
 /// It goes on for ever: hgraph's run ends 10 us after the start.
-pub fn polled_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn polled_by_key(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
     let who: [&[Act]; 2] = [&[Set(1, 1)], &[Set(2, 2)]];
     let d: [&[Act]; 8] = [
         &[Set(1, 1)],
@@ -271,7 +271,7 @@ pub fn polled_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
     by_key(wiring, &who, &d, |inner, v| inner.node::<Polled>((), (v,)))
 }
 
-pub fn alarm_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn alarm_by_key(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
     let who: [&[Act]; 1] = [&[Set(1, 1), Set(2, 2)]];
     let d: [&[Act]; 4] = [&[Set(1, 1), Set(2, 2)], &[], &[], &[Remove(1)]];
     by_key(wiring, &who, &d, |inner, v| inner.node::<Alarmed>((), (v,)))
@@ -681,12 +681,12 @@ fn waits_by_key(
     expected: &[&str],
     cycles: &[Time],
     length: Option<Time>,
-    wire: fn(&mut Wiring) -> Wire<Dict<i64>>,
+    wire: fn(&mut Wiring) -> Wire<Dict<i64, i64>>,
 ) {
     let mut wiring = Wiring::new();
     let result = wire(&mut wiring);
     wiring.result(result);
-    let (cells, made) = ran::<Dict<i64>>(wiring, length);
+    let (cells, made) = ran::<Dict<i64, i64>>(wiring, length);
     assert_eq!(cells, expected);
     assert_eq!(made, cycles);
 }

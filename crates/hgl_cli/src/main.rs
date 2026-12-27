@@ -308,6 +308,11 @@ struct TestArgs {
     #[arg(long, visible_alias = "out", value_name = "DIR", requires = "target")]
     keep: Option<PathBuf>,
 
+    /// Write each selected case, its outcome, reason and source place as
+    /// JSON to a new file. The printed report is unchanged.
+    #[arg(long, value_name = "FILE", conflicts_with = "debug_build")]
+    results_json: Option<PathBuf>,
+
     /// Write what each run of a test published to this file, which
     /// `hgl_build_tool compare-records` reads
     /// (`docs/architecture/runner.md`).
@@ -1193,6 +1198,7 @@ fn test(arguments: TestArgs) -> ExitCode {
             debug_build: arguments.debug_build,
             keep: arguments.keep,
             record: arguments.record,
+            results_json: arguments.results_json,
             limits: arguments.limits.into(),
             jobs: arguments.native.jobs,
             no_pch: arguments.native.no_pch,
@@ -1215,9 +1221,9 @@ fn test(arguments: TestArgs) -> ExitCode {
     };
     let report = hgl_runner::run(&sources, &files, &diagnostics, &selection, None);
     if selection.source_files.is_some() && report.cases.is_empty() && !report.prevented() {
-        return print_empty_test_selection(true);
+        return print_empty_test_selection(true, arguments.results_json.as_deref());
     }
-    print_report(&sources, &report)
+    print_report(&sources, &report, arguments.results_json.as_deref())
 }
 
 /// The modules of a program as text, for `hgl check --modules`:

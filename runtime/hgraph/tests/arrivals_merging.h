@@ -270,8 +270,9 @@ std::string held(const V& view) {
 
 struct Random {
     std::mt19937 bits;
-    /// Whether what is made is of a struct held whole, in a nullable, from which
-    /// nothing is removed yet (`apply_whole_delta`, structs.h).
+    /// Whether a delta is for a value held whole inside a nullable. The
+    /// generator does not track which payloads are present, so every such
+    /// delta must be able to initialize an absent payload (TYPE-16).
     bool whole = false;
 
     i64 below(i64 bound) { return static_cast<i64>(bits() % static_cast<std::uint32_t>(bound)); }
@@ -346,10 +347,9 @@ struct Random {
             D made{};
             std::size_t at = 0;
             const auto part_of = [&]<class Part>(std::optional<Part>& part) {
-                if (one_in(2)) {
+                if (whole || one_in(2)) {
                     part = make<Part>();
-                }
-                if (!whole && !part.has_value() && one_in(3)) {
+                } else if (one_in(3)) {
                     if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
                         made.removed.insert(static_cast<i64>(at));
                     } else {

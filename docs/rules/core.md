@@ -987,7 +987,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. Binding the new table to graph references remains open.
+- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
+- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. Tests: `graph::refs`, `table::endpoint`.
+- Left: references to entries by keys of another type (#3724), and generated code.
 
 ## END-11
 
@@ -1343,8 +1345,8 @@ hgraph: done
 
 - Uses the runtime's microsecond cycle resolution and sentinel bounds. Dense traces use
   the same smallest step.
-- An out-of-range start or end fails with `run.bounds` before graph construction,
-  before an entry argument is evaluated, held or not (#2078).
+- A start before the earliest start or an end after the latest end fails with
+  `run.bounds` before graph construction and entry argument evaluation (#2078).
 - A negative length that would end before year 1 still runs zero cycles (#3227).
 
 runner: planned
@@ -1596,7 +1598,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired dictionary tracks membership separately from value publication and loss. Connecting the map host to this table remains open.
+- The hand-wired dictionary tracks membership separately from value publication and loss. The hand-wired `map` publishes its result in it, for keys of `i64`, `str` and a struct. Tests: `host::tests`, `graph::keys`, and `keys.hgl` against hgraph's record.
+- Left: generated code.
 
 ## MAP-11
 

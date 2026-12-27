@@ -3,10 +3,8 @@
 //! function here.
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use clap::ValueEnum;
-use regex::Regex;
 
 /// A target that writes records, and that core's suites run on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -17,11 +15,6 @@ pub(crate) enum CoreTarget {
     #[value(skip)]
     HglRust,
 }
-
-static HGRAPH_UNSUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^.+\.hgl:\d+:\d+: the hgraph target does not write (.+) yet$")
-        .expect("target gap regex")
-});
 
 impl CoreTarget {
     /// Every target. `value_variants` leaves out those that are skipped.
@@ -48,17 +41,6 @@ impl CoreTarget {
             Self::HglRust => "../../runtime/rust/ci/unsupported_cases.toml",
         };
         Path::new(env!("CARGO_MANIFEST_DIR")).join(list)
-    }
-
-    /// The form the target does not write, where `detail` of a case not run
-    /// reports one at its place in the source.
-    pub(crate) fn gap(self, detail: &str) -> Option<&str> {
-        let unsupported = match self {
-            Self::Hgraph => &HGRAPH_UNSUPPORTED,
-            // Nothing writes HGL for it yet.
-            Self::HglRust => return None,
-        };
-        Some(unsupported.captures(detail)?.get(1)?.as_str())
     }
 }
 
