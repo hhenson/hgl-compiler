@@ -1958,9 +1958,12 @@ impl<'a> Typer<'a> {
     /// candidate's parameter, or where the symbol is recorded as it is
     /// written, by [`Typer::operands_as_written`].
     pub(super) fn operand(&mut self, position: usize, node: SourceUse) -> Given {
-        let by_place = typed_by_place(&node);
+        if let Some(given) = self.sliced_operand(&Key::Position(position), &node) {
+            return given;
+        }
         let mark = self.mark();
         let value = self.read_source(&node, Some(&Type::Unknown));
+        let by_place = typed_by_place(&node);
         let retried = (by_place || !whole(&value.ty))
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
@@ -2001,6 +2004,31 @@ impl<'a> Typer<'a> {
             at,
             rule: "EXPR-33",
             unjudged: literal.clone(),
+            place: place.cloned(),
+        };
+        self.call_symbol(symbol, operator, given)
+    }
+
+    /// GEN-19f: the call of core's `slice` that a slice at `at` is.
+    /// `unjudged` is its type where no candidate is selected, and `place`
+    /// the one expected of it (GEN-5).
+    pub(super) fn call_of_slice(
+        &mut self,
+        at: Location,
+        given: Vec<Given>,
+        unjudged: Type,
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let name = CoreName::Slice.identity();
+        let Some(operator) = self.symbol_operator(name, at) else {
+            return (self.unselected(given, Form::Named), unjudged);
+        };
+        let symbol = Symbol {
+            form: Form::Named,
+            text: name,
+            at,
+            rule: "EXPR-35",
+            unjudged,
             place: place.cloned(),
         };
         self.call_symbol(symbol, operator, given)
@@ -2115,17 +2143,9 @@ impl<'a> Typer<'a> {
             // value of that once the candidate is (`instance`). Whether
             // it is a constant at all is asked here, once.
             let value = self.source_constant(given.source(), None);
-            if let Some(why) = self.not_constant(&value, given.source().view()) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    given.source().at(),
-                    format!(
-                        "`{name}` is a generic value parameter, and this is no compile-time \
-                         constant: {why}"
-                    ),
-                    "GEN-8",
-                ));
+            if let Some(why) = self.not_constant(&value, given.source().view(), None) {
+                let report = why.report(given.source().at(), &format!("`{name}`"));
+                self.results.diagnostics.emit(report);
             }
         }
     }

@@ -451,6 +451,10 @@ impl<'a> Typer<'a> {
                 head: Head::Identity(CoreName::GetItem),
                 ..
             } => self.index(node.view()),
+            Term::Apply {
+                head: Head::Identity(CoreName::Slice),
+                ..
+            } => self.slice(node, expected),
             // TST-3: an eval stands among a named test's own
             // statements, not in a helper or anonymous function.
             // TST-17: "beside `eval` it writes `run call` (RUN-3),

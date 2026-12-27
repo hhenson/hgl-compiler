@@ -108,7 +108,8 @@ n2 Apply type(List) ListType@290..299/2 open="<"@294..295 close=">"@298..299
   generic -> n3
 n3 Ref builtin(i64) ScalarType@295..298/1
 n4 Region ArrowBody@300..311/5 arrow="=>"@300..302 steps=[] tail=n5
-n5 Gap Slice@303..311/4 open="["@305..306 qualifier="::"@307..309 close="]"@310..311 surviving=[n6, n7, n8]
+n5 Apply identity(slice) Slice@303..311/4 open="["@305..306 qualifier="::"@307..309 close="]"@310..311
+  base -> n6   begin -> n7   step -> n8
 n6 Ref lexical(xs) Name@303..305/1
 n7 Atom integer("1") Integer@306..307/1
 n8 Atom integer("2") Integer@309..310/1

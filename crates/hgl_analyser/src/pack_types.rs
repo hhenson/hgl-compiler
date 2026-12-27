@@ -230,6 +230,7 @@ impl<'p> PackTypes<'p> {
                 | ConstantValue::Unevaluated
                 | ConstantValue::Parameter { .. }
                 | ConstantValue::Named { .. }
+                | ConstantValue::Octets { .. }
                 | ConstantValue::Constructed { .. }
                 | ConstantValue::Field(..)
                 | ConstantValue::Entry(..)

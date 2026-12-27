@@ -95,7 +95,7 @@ impl<'a> Typer<'a> {
                 inputs: &|| self.temporal_inputs(),
                 child_guard: &|operation, child| self.child_guard_facts(operation, child),
                 pack_guard: &|operation, entry| self.direct_pack_guard_facts(operation, entry),
-                within: &|ty, parent| self.is_or_stated(ty, parent),
+                met: &|paths| self.facts_met(paths),
             },
             &[],
         )
@@ -124,9 +124,8 @@ struct Proofs<'p> {
     child_guard: &'p dyn Fn(EndpointOperation, &Expr) -> Vec<Fact>,
     /// The admission facts from a guard on a direct pack entry (FN-19, TIME-4).
     pack_guard: &'p dyn Fn(EndpointOperation, &Expr) -> Vec<Fact>,
-    /// GEN-3e's relation, by which two paths that meet prove one struct
-    /// (EXPR-34).
-    within: &'p dyn Fn(&Type, &Type) -> bool,
+    /// What holds where paths meet ([`Typer::facts_met`]).
+    met: &'p dyn Fn(&[&[Fact]]) -> Vec<Fact>,
 }
 
 /// What a condition proves: where it holds, and where it does not.
@@ -147,11 +146,9 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         inputs,
         child_guard,
         pack_guard,
-        within,
+        met,
     } = proofs;
-    let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
-        super::fit::facts_met(*within, &[&first, &second])
-    };
+    let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> { met(&[&first, &second]) };
     let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
         first.extend(second);
         first

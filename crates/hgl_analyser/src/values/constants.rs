@@ -18,7 +18,7 @@ use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
 use super::operands::{Read, SourceUse, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
-use crate::constant::{Constants, Fault, Scope, Typed};
+use crate::constant::{Constants, Fault, Refused, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
 use crate::program::{Binding, Declaration, Program};
@@ -326,6 +326,23 @@ impl<'a> Typer<'a> {
             .and_then(|read| crate::constant::fit(read, expected, self.env.program))
     }
 
+    /// [`Self::read_value`] of a place that takes a T and no null: a
+    /// constant of a `T?` is read there as the T it holds, and one that
+    /// holds none comes to [`ConstantValue::Null`], for which that read
+    /// fails (ERR-12).
+    pub(super) fn read_present(
+        &self,
+        node: Written<'_>,
+        expected: &Type,
+    ) -> Result<ConstantValue, Fault> {
+        match self.read_value(node, Some(expected)) {
+            Err(Fault::Mismatch(found)) if !matches!(expected, Type::Nullable(_)) => self
+                .read_value(node, Some(&Type::Nullable(Box::new(expected.clone()))))
+                .map_err(|_| Fault::Mismatch(found)),
+            read => read,
+        }
+    }
+
     /// A constant argument is read in its own file.
     pub(super) fn source_constant(
         &self,
@@ -426,32 +443,19 @@ impl<'a> Typer<'a> {
         let Some(node) = self.constant_queries(expr_at, written) else {
             return ConstantValue::Unknown;
         };
-        let not_constant = |why: &str| {
-            place.map(|place| {
-                error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    expr_at,
-                    format!(
-                        "{place} is a generic value parameter, and this is no compile-time \
-                         constant: {why}"
-                    ),
-                    "GEN-8",
-                )
-            })
-        };
-        let report = match self.read_value(node, expected) {
+        let refused = |why: Refused| place.map(|place| why.report(expr_at, place));
+        let read = self.read_value(node, expected);
+        let report = match read {
             Ok(value)
                 if crate::constant::worked_out(&value)
                     && !crate::constant::has_deferred_type_query(&value) =>
             {
                 return value;
             }
-            Ok(_) => not_constant(crate::constant::unknown_reason(
-                self.env.program,
-                (node.owner, node.used),
+            Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
+            Err(Fault::NotConstant) => refused(Refused::NoConstant(
+                "it is known only when the program runs",
             )),
-            Err(Fault::NotConstant) => not_constant("it is known only when the program runs"),
             Err(fault) => place
                 .zip(expected)
                 .and_then(|(place, ty)| fault.report(expr_at, place, ty)),
@@ -497,18 +501,26 @@ impl<'a> Typer<'a> {
     /// Why the constant read as `read` at `node` is no compile-time constant this
     /// pass has the value of, for a report: GEN-8, "The value a call
     /// gives a generic value parameter is a compile-time constant ... Any
-    /// other rejects." `None` where it is one, or where what is wrong has
-    /// been reported.
+    /// other rejects." It was read for a place of type `expected`. `None`
+    /// where it is one, or where what is wrong has been reported.
     pub(super) fn not_constant(
         &self,
         read: &Result<ConstantValue, Fault>,
         node: Written<'_>,
-    ) -> Option<&'static str> {
+        expected: Option<&Type>,
+    ) -> Option<Refused> {
         match read {
-            Err(Fault::NotConstant) => Some("the compiler does not know its value here"),
-            Ok(value) if !crate::constant::worked_out(value) => Some(
-                crate::constant::unknown_reason(self.env.program, (node.owner, node.used)),
-            ),
+            Err(Fault::NotConstant) => Some(Refused::NoConstant(
+                "the compiler does not know its value here",
+            )),
+            Ok(value) if !crate::constant::worked_out(value) => {
+                let expected = expected.filter(|expected| whole(expected));
+                let failed = self
+                    .typed_value(node, expected)
+                    .is_ok_and(|read| read.evaluation_failed());
+                let used = (node.owner, node.used);
+                Some(Refused::unvalued(self.env.program, used, failed))
+            }
             _ => None,
         }
     }

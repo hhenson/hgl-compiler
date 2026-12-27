@@ -36,6 +36,13 @@ fn elements_run_on_the_sdk() {
     );
 }
 
+/// EXPR-35: the slices that call nothing, of a tuple and of a fixed list.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn slices_run_on_the_sdk() {
+    passes("demo.slices", include_str!("../fixtures/demo.slices.hgl"));
+}
+
 /// The specification's own two modules, as hgl_spec `5f1436755` has them.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

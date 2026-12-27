@@ -65,6 +65,9 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 /** Read the changed field names from an audit row with any trailing values. */
 export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 
+/** Read the trailing values of an audit row, without the changed field names. */
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+
 /** An audit row held as a value: the changed field names, then the cells. */
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
 
@@ -161,6 +164,7 @@ test an_audit_row_is_held_in_a_struct {
     assert audit_names(row.cells) == "minor;"
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
+    assert audit_cells(row.cells) == ("GBP", 250)
 }
 
 test audit_rows_are_published_for_each_change {
