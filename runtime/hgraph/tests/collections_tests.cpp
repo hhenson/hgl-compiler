@@ -71,6 +71,14 @@ struct Square {
 
     friend bool operator==(const Square&, const Square&) = default;
 };
+/// A subtype whose Boolean list can expose proxy references.
+struct Flags {
+    i64 id;
+    hglrt::list<bool> bits;
+
+    friend bool operator==(const Flags&, const Flags&) = default;
+};
+
 /// A struct that inherits from `Shape` with a field that has no order.
 struct Marked {
     i64 id;
@@ -127,6 +135,14 @@ struct hglrt::fields<Round> {
 template <>
 struct hglrt::fields<Square> {
     static constexpr auto members = std::tuple{&Square::id, &Square::side};
+};
+template <>
+struct hglrt::fields<Flags> {
+    static constexpr auto members = std::tuple{&Flags::id, &Flags::bits};
+};
+template <>
+struct hglrt::parents<Flags> {
+    using type = std::tuple<Shape>;
 };
 template <>
 struct hglrt::fields<Marked> {
@@ -649,6 +665,12 @@ TEST_CASE("a value of an abstract struct holds a struct that inherits from it (T
 TEST_CASE("two values of an abstract struct compare by the struct each holds (OPS-14)") {
     using hglrt::CmpResult;
     const auto compare = [](const Shape& lhs, const Shape& rhs) { return hglrt::compare__S_S(lhs, rhs); };
+    CHECK(compare(Flags{1, {false}}, Flags{1, {true}}) == CmpResult::less);
+    CHECK(compare(Shape{}, Shape{}) == CmpResult::equivalent);
+    CHECK(compare(Shape{}, Flags{1, {true}}) == CmpResult::unordered);
+    CHECK(compare(Flags{1, {true}}, Shape{}) == CmpResult::unordered);
+    CHECK(hglrt::detail::order_of(std::tuple{Shape{}}, std::tuple{Shape{Flags{1, {true}}}}) ==
+          std::partial_ordering::unordered);
     // One struct: field by field, in order.
     CHECK(compare(Round{1, 2.0}, Round{1, 3.0}) == CmpResult::less);
     CHECK(compare(Round{2, 0.0}, Round{1, 3.0}) == CmpResult::greater);

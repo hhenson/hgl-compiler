@@ -814,7 +814,7 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
         bool initial_valid = true;
         bool current_valid = true;
         for (const auto& [key, child] : output.items()) {
-            if (!fn_valid(child)) {
+            if (!detail::asked_valid(child)) {
                 initial_valid = false;
                 if (!entries.contains(key_of<K>(key))) {
                     current_valid = false;

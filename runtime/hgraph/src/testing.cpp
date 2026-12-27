@@ -12,6 +12,7 @@
 #include <hgraph/runtime/graph.h>
 #include <hgraph/runtime/lifecycle_observer.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -402,7 +403,14 @@ std::pair<datetime, std::optional<datetime>> resolved(const Bounds& bounds, Mode
         if (*bounds.length > latest_end() - start) {
             past_latest_end();
         }
-        end = add__datetime_duration(start, *bounds.length);
+        if (*bounds.length < duration::zero()) {
+            // CRUN-2, CRUN-3: an end before start runs no cycles. The
+            // positive start and negative length can be added without overflow.
+            constexpr datetime first_instant{std::chrono::sys_days{std::chrono::year{1} / 1 / 1}};
+            end = std::max(first_instant, start + *bounds.length);
+        } else {
+            end = add__datetime_duration(start, *bounds.length);
+        }
     }
     if (end.has_value() && *end > latest_end()) {
         past_latest_end();

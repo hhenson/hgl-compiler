@@ -1345,6 +1345,7 @@ hgraph: done
   the same smallest step.
 - An out-of-range start or end fails with `run.bounds` before graph construction,
   before an entry argument is evaluated, held or not (#2078).
+- A negative length that would end before year 1 still runs zero cycles (#3227).
 
 runner: planned
 

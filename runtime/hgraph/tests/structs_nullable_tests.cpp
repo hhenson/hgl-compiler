@@ -182,9 +182,12 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
     hglrt::detail::apply_whole_delta(
         none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{std::nullopt, std::nullopt}}}, 5}});
     CHECK(none == Optional{std::nullopt, 5});
+    const hglrt::delta_t<Optional> partial{{InnerDelta{hglrt::delta_t<Inner>{{3, std::nullopt}}}, std::nullopt}};
+    CHECK(hglrt_test::code_raised([&] { hglrt::detail::apply_whole_delta(none, partial); }) == "(no code)");
+    CHECK(none == Optional{std::nullopt, 5});
     hglrt::detail::apply_whole_delta(
-        none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{3, std::nullopt}}}, std::nullopt}});
-    CHECK(none == Optional{Inner{3, false}, 5});
+        none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{3, true}}}, std::nullopt}});
+    CHECK(none == Optional{Inner{3, true}, 5});
 
     // A held tuple's position is the position itself; a made one's, a copy
     // that a reference can hold past the tuple.
@@ -215,6 +218,39 @@ TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made t
 using NullableTaggedTS = hgraph::TS<hgraph::Optional<t::Tagged>>;
 using NullableNestedTS = hgraph::TS<hgraph::Optional<t::NestedTagged>>;
 using NullableEnvelopeTS = hgraph::TS<hgraph::Optional<t::Envelope>>;
+
+struct InitializeNullableTagged {
+    static constexpr auto name = "test::initialize_nullable_tagged";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableTaggedTS> out) {
+        if (step.value() == 1) {
+            hglrt::publish_nullable(out, std::optional<t::Tagged>{});
+            return;
+        }
+        if (step.value() != 3) {
+            CHECK(hglrt_test::code_raised([&] {
+                hglrt::publish_nullable(out, t::d_::Tagged{.bid = 7});
+            }) == "(no code)");
+            const bool published_null = step.value() == 2;
+            REQUIRE(out.valid() == published_null);
+            if (published_null) {
+                CHECK_FALSE(hglrt::nullable_value(out).has_value());
+            }
+            return;
+        }
+        hglrt::publish_nullable(out, t::d_::Tagged{
+                                        .bid = 7,
+                                        .tag = hglrt::nullable_delta<i64, i64>{},
+                                        .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{}});
+        CHECK(hglrt::nullable_value(out) == t::Tagged{7, std::nullopt, std::nullopt});
+    }
+};
+
+TEST_CASE("an absent nullable struct requires a complete initialization delta (TYPE-16, TIME-7)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<InitializeNullableTagged>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3}));
+    });
+}
 
 /// Publishes whole values, partial optional-field deltas (including null resets)
 /// and published nulls to `TS<Optional<Tagged>>` (TYPE-14, TYPE-15, TYPE-16).

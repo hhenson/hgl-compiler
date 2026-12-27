@@ -214,6 +214,15 @@ TEST_CASE("a run with no cycles builds, starts and stops its graph (CRUN-1, CRUN
                                 {"wire", start}, {"start", start}, {"stop", start}});
         }
     }
+    // CRUN-2, CRUN-3: even a length whose sum predates year 1 runs no cycles.
+    for (const auto mode : {Mode::simulation, Mode::real_time}) {
+        for (const auto length : {hglrt::duration{-std::chrono::days{1'000'000}}, hglrt::duration::min()}) {
+            phases.clear();
+            (void)hglrt::testing::run(entry, {.start = start, .length = length}, mode);
+            CHECK(phases == std::vector<std::pair<std::string_view, datetime>>{
+                                {"wire", start}, {"start", start}, {"stop", start}});
+        }
+    }
     phases.clear();
     (void)hglrt::testing::run(entry, {.length = 1us});
     CHECK(phases == std::vector<std::pair<std::string_view, datetime>>{

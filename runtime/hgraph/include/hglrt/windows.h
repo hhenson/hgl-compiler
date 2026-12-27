@@ -282,9 +282,6 @@ class WindowArrival {
     /// history. Repeated withdrawals alone stay silent.
     void invalidate() {
         invalidation_.mark();
-        if (!window_.valid()) {
-            arrive();
-        }
         held_.reset();
         preview_.reset();
         window_invalidate(window_);

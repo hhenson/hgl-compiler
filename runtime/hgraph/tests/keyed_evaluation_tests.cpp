@@ -116,6 +116,29 @@ TEST_CASE("KeyedEvaluation reads all_valid of its staged writes and stays silent
     CHECK(staged_book_wakes == std::vector<datetime>{start, start + 2us});
 }
 
+struct OptionalBookWriter {
+    static constexpr auto name = "test::optional_book_writer";
+    using Schema = hgraph::TSD<str, hgraph::TS<hgraph::Optional<i64>>>;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Schema> out) {
+        if (step.value() == 0) {
+            hglrt::keyed_publish(out, hglrt::dict<str, std::optional<i64>>{{"present", 3}});
+            static_cast<void>(out[str{"absent"}]);
+            return;
+        }
+        CHECK_FALSE(out[str{"absent"}].valid());
+        CHECK(hglrt::fn_all_valid(out));
+        hglrt::KeyedEvaluation<decltype(out)> staged{out};
+        staged.run([](auto& staged_out) { CHECK(hglrt::fn_all_valid(staged_out)); });
+    }
+};
+
+TEST_CASE("KeyedEvaluation skips invalid optional children in all_valid (TIME-9)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<OptionalBookWriter>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+    });
+}
+
 using NestedSetBook = hglrt::dict<i64, hglrt::dict<i64, Members>>;
 using NestedSetBookDelta = hglrt::dict_delta<i64, hglrt::dict<i64, Members>>;
 using NestedSetBookSchema = hgraph::TSD<i64, hgraph::TSD<i64, MembersSchema>>;
