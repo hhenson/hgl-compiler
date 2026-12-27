@@ -1119,7 +1119,7 @@ fn control_flow_is_written() {
         )
     );
     // CTRL-3: "An outputless if has no synthetic result".
-    assert!(unit.contains("::hgraph::compiled::switch_sink_("));
+    assert!(unit.contains("::hglrt::if_sink_("));
     // An ordinary value a branch reads is its configuration.
     assert!(unit.contains("::hgraph::Scalar<\"factor\", ::hgraph::Int> factor"));
     // UNIT-10, UNIT-12, CTRL-5, CTRL-14 (#1506): distinct locals with the same

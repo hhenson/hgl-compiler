@@ -22,7 +22,9 @@
 //!
 //! hgraph's `switch_` starts the branch a key selects, stops the one
 //! before, and keeps it while the key is published again as it was: a
-//! branch's state is fresh each time it is selected (CTRL-2). It binds the
+//! branch's state is fresh each time it is selected (CTRL-2). Temporal `if`
+//! uses `hglrt::if_` or `hglrt::if_sink_` to stop the branch when the
+//! condition loses its value. The switch binds the
 //! started branch's inputs in that cycle, and an input bound to a valid
 //! output is then modified: the branch's nodes run once with the values
 //! held. A deferred branch's configuration is captured by value, its
@@ -864,8 +866,13 @@ impl Emitter<'_> {
             arguments.push_str(&format!(", {fallback}"));
         }
         let selected = |schema: &str| {
+            let select = if selection.form == Form::If {
+                format!("::hglrt::if_<{schema}>")
+            } else {
+                "::hgraph::compiled::switch_".to_string()
+            };
             format!(
-                "::hgraph::Port<void>{{{WIRING}, ::hgraph::compiled::switch_({arguments})}}.as<{schema}>()"
+                "::hgraph::Port<void>{{{WIRING}, {select}({arguments})}}.as<{schema}>()"
             )
         };
         // CTRL-14: each of several connections has its own sample.
@@ -904,9 +911,14 @@ impl Emitter<'_> {
                 let sink = holds.sink(&selected(&nothing), &nothing);
                 wiring.push_str(&format!("{deeper}{sink};\n"));
             }
-            None => wiring.push_str(&format!(
-                "{deeper}::hgraph::compiled::switch_sink_({arguments});\n"
-            )),
+            None => {
+                let select = if selection.form == Form::If {
+                    "::hglrt::if_sink_"
+                } else {
+                    "::hgraph::compiled::switch_sink_"
+                };
+                wiring.push_str(&format!("{deeper}{select}({arguments});\n"));
+            }
         }
         let text = format!(
             "// The `{what}` on line {line} over a connection (CTRL-2, CTRL-13 to CTRL-15): a child\n\

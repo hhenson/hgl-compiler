@@ -42,7 +42,9 @@ lowering: partial
 hgraph: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
-  child on selection changes and leaves outside producers running.
+  child on selection changes and leaves outside producers running. A temporal
+  `if` stops its child when the condition loses its value. When the condition
+  returns, the fresh child samples its held inputs (#3524).
 - Captured inputs that flow to a reference input cross the parent `switch_` boundary
   as `::hgraph::REF<S>` so the original designation survives, including across nested
   forwarding graphs and sink branches (#2051). When the same input also requires a value

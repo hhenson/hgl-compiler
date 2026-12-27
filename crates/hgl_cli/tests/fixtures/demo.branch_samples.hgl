@@ -397,3 +397,17 @@ test a_part_of_an_inner_result_takes_the_other_routes {
         == [{"a": 7}, {"a": 7}, _, {"a": 1}]
 }
 # eval-run: compiler, 16 tests: the routes by which hgraph selections, their references, bundles and nested child graphs carry a branch's sample #2276
+
+// CTRL-2, CTRL-13 (#3524): losing the condition stops the counter. When the
+// same condition returns, the fresh counter sees the held x as modified.
+fn count(x: i64) -> i64 {
+    state n: i64 = 0
+    when modified(x) { n += 1
+        return n }
+}
+fn fresh(side: bool, x: i64) -> i64 => if side { count(x) }
+fn returns(present: bool, side: bool, x: i64) -> i64 => fresh(if present { side }, x)
+
+test selector_returns {
+    assert eval returns([true, _, false, true], [true], [1, 2]) == [1, 2, _, 1]
+}
