@@ -64,7 +64,24 @@ pub(crate) fn analyse_files(
     files: &[hgl_source::FileId],
     diagnostics: &mut Diagnostics,
 ) -> Program {
-    let parsed: Vec<_> = files
+    crate::analyse(&test_inputs(sources, files, diagnostics), diagnostics)
+}
+
+/// Analyse the same unit-test inputs while collecting GEN-5 decisions.
+pub(crate) fn analyse_files_with_selections(
+    sources: &SourceMap,
+    files: &[hgl_source::FileId],
+    diagnostics: &mut Diagnostics,
+) -> (Program, Vec<crate::selections::Call>) {
+    crate::analyse_with_selections(&test_inputs(sources, files, diagnostics), diagnostics)
+}
+
+fn test_inputs(
+    sources: &SourceMap,
+    files: &[hgl_source::FileId],
+    diagnostics: &mut Diagnostics,
+) -> Vec<ParsedFile> {
+    files
         .iter()
         .map(|&file| {
             let tokens = lex(sources, file, diagnostics);
@@ -80,8 +97,7 @@ pub(crate) fn analyse_files(
             parsed.compiler_supplied = sources.file(file).name().starts_with("<core>/");
             parsed
         })
-        .collect();
-    crate::analyse(&parsed, diagnostics)
+        .collect()
 }
 
 /// Builds the text alone, and verifies it.

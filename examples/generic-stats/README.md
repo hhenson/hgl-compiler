@@ -301,7 +301,19 @@ test mean_of_fixed_size_lists {
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
+    let single: list<f64, 1> = [1.0]
+    assert sample_width(single, trio) == 3 && sample_width(pair, single) == 2
 }
+```
+
+`sample_width` takes the size of the first batch with at least two
+readings. The sibling condition on `N` filters the sizes offered by
+`any` ([GEN-3c][generics], [GEN-10b][generics]).
+
+```hgl
+/** The width of the first batch that has more than one reading. */
+const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
+    requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
 ```
 
 `batch_total` sums the readings in order ([CTRL-12][control]). The
@@ -641,7 +653,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:232 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:234 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money

@@ -996,8 +996,19 @@ pub(super) fn record_with(
                     if let Some(typer) = typer.as_deref_mut() {
                         // Inference and admission use the concrete locals
                         // of the graph, as ordinary call checking does.
-                        settling |= typer
-                            .with_graph_locals(locals, |typer| typer.settle_function_call(value));
+                        // GEN-10b: replay can be the first reading with
+                        // concrete pack entries and a witness search.
+                        match typer.with_witness_limit(value.at, |typer| {
+                            typer.with_graph_locals(locals, |typer| {
+                                typer.settle_function_call(value)
+                            })
+                        }) {
+                            Some(changed) => settling |= changed,
+                            None => {
+                                value.kind = ExprKind::Unread;
+                                value.ty = Type::Unknown;
+                            }
+                        }
                     }
                     return;
                 }
@@ -1012,8 +1023,12 @@ pub(super) fn record_with(
                         ) =>
                 {
                     if let Some(typer) = typer.as_deref_mut() {
-                        let selected =
-                            typer.with_graph_locals(locals, |typer| typer.settle_operator(value));
+                        let selected = typer
+                            .with_witness_limit(value.at, |typer| {
+                                typer
+                                    .with_graph_locals(locals, |typer| typer.settle_operator(value))
+                            })
+                            .unwrap_or(Some((ExprKind::Unread, Type::Unknown)));
                         if let Some((kind, ty)) = selected {
                             value.kind = kind;
                             value.ty = ty;

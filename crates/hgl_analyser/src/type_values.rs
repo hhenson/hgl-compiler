@@ -544,10 +544,7 @@ impl TypeStorage {
                         let ConstantValue::Int(index) = key.value else {
                             return None;
                         };
-                        match held(at)?.get(usize::try_from(index).ok()?)? {
-                            Argument::Type(ty) => Some(ty.clone()),
-                            _ => None,
-                        }
+                        program.stored_pack_member(index, held(at)?)
                     };
                     let weight = arguments
                         .iter()

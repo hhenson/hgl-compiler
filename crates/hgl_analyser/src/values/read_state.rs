@@ -126,6 +126,9 @@ pub(super) struct LiftedChild {
 pub(super) enum EntryKey {
     Key(PackKey),
     FromEnd(u64),
+    /// GEN-7a: two projections using the same constant parameter select
+    /// the same entry, even though only the instance knows its position.
+    Parameter(Location),
 }
 
 impl EntryKey {
@@ -136,6 +139,7 @@ impl EntryKey {
             return true;
         }
         let (pos, from_end) = match (self, other) {
+            (Self::Parameter(_), _) | (_, Self::Parameter(_)) => return true,
             (Self::Key(PackKey::Position(pos)), Self::FromEnd(from_end))
             | (Self::FromEnd(from_end), Self::Key(PackKey::Position(pos))) => {
                 (u64::try_from(*pos).ok(), *from_end)
@@ -531,16 +535,25 @@ impl WrittenStep {
     }
 }
 
-/// TIME-1, GEN-7: true where a guard on the child at `guard` can admit the
-/// read of the one at `read`, both written from one entry: the read begins
-/// with that path. A child known only when the program runs is checked then.
-pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
-    read.contains(&WrittenStep::Runtime)
-        || read.len() >= guard.len()
-            && read
-                .iter()
-                .zip(guard)
-                .all(|(read, guard)| read.may_be(guard))
+/// What a test tells us about a path before fitting (TIME-1, TIME-9).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum DeferredProof {
+    /// The endpoint is valid. Its payload might be atomic (TYPE-9).
+    Valid,
+    /// A guard below this path or its own `all_valid` proves it has children.
+    Collection,
+    /// Its immediate children are all valid.
+    AllValid,
+}
+
+/// GEN-7: a prefix can match even if only the instance says which
+/// member or element a step selects.
+pub(super) fn may_prefix(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
+    guard.len() <= read.len()
+        && read
+            .iter()
+            .zip(guard)
+            .all(|(read, guard)| read.may_be(guard))
 }
 
 /// The input and path captured by an inferred `let` (ERR-14). A path
@@ -550,6 +563,8 @@ pub(super) struct ChildOrigin {
     pub(super) input: LocalId,
     pub(super) entry: Option<EntryKey>,
     pub(super) steps: Option<Vec<Step>>,
+    /// GEN-7, ERR-14: a pack child whose steps await the entry's type.
+    pub(super) deferred: Option<Vec<WrittenStep>>,
     /// The steps to the collection the last step is into, where each is
     /// named when the program is compiled, whether or not the last one is:
     /// `xs` of `xs[i]`. `None` for the input itself.
