@@ -1,6 +1,7 @@
 //! A typing operand and its owner. Carry the use, including a group's
 //! origin, across calls to other readers and candidate trials.
 
+use easy_ext::ext;
 use hgl_diagnostics::Location;
 use hgl_source::Span;
 
@@ -57,6 +58,8 @@ impl<'w> WrittenSlice<'w> {
     }
 }
 
+/// A use in the body tree as an operand.
+#[ext(OperandUses)]
 impl Program {
     /// Read a term without borrowing any of the typer's mutable results.
     pub(super) fn operand_use(&self, owner: OwnerId, used: Use) -> Written<'_> {
@@ -487,7 +490,7 @@ mod tests {
     /// `same_operand` compares lowered terms across interior comments.
     #[test]
     fn bare_name_and_same_operand_ignore_interior_comments() {
-        let store = crate::body::tests::store(concat!(
+        let store = crate::tests::store(concat!(
             "module m\n",
             "const fn f<A, B, ...Ps>(xs: ...{Ps}) -> i64\n",
             "    requires a::Row in struct || a /* c */ :: /* c */ Row in abstract struct\n",

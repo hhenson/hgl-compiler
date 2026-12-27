@@ -20,6 +20,12 @@ pub(crate) type ModId = usize;
 /// The index of a definition in [`Crate::defs`].
 pub(crate) type DefId = usize;
 
+/// The crate that holds layers 1 to 4 (#3748), read as a module of this name. Cargo
+/// keeps it from calling up, so the table has it as one unit. The guard still reads it,
+/// for the types of its fields and results: without them the calls of the layers above
+/// are not resolved.
+pub(crate) const LOWER: &str = "hgl_program";
+
 /// What a definition is. Only the distinctions the guard acts on are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -286,6 +292,16 @@ impl<'a> Crate<'a> {
                 self.units.push(unit);
                 self.units.len() - 1
             }
+        }
+    }
+
+    /// What a write in module `m` is counted under: its unit, but its file in [`LOWER`],
+    /// which is one unit for its dependencies alone.
+    pub(crate) fn writer_of(&self, m: ModId) -> &str {
+        let module = &self.modules[m];
+        match self.units[module.unit].as_str() {
+            LOWER => file_stem(&module.file),
+            unit => unit,
         }
     }
 

@@ -42,6 +42,7 @@
 //! broken rule; `cargo test --workspace` runs the check over every
 //! fixture and golden. A release build checks nothing.
 
+use hgl_analyser::EndpointShapes;
 use std::fmt;
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, walk_block_nodes_if};

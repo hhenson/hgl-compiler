@@ -3,10 +3,18 @@
 //! A const parameter can also be read at run time. Only a check that
 //! needs its value during analysis adds its slot to the instance inputs.
 
+use crate::instance::InstanceDefaults;
+use crate::instance::InstanceReads;
+use crate::known_constants::KnownBindings;
+use crate::layout_queries::LayoutChecks;
 use crate::program_tables::{
     ChangingSlots, ConstInputFault, Demand, Demands, InstanceSlot, ReadInputs, SelectedDemand,
     StoreRoute,
 };
+use crate::store_keys::StoreKeys;
+use crate::values::CallPackInputs;
+use crate::values::SelectingTerms;
+use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -42,6 +50,8 @@ pub(crate) fn known_store_key(program: &Program, expression: &Expr) -> Option<St
     known_store_key_in(program, None, expression)
 }
 
+/// What later stages read of a call's compile-time inputs.
+#[ext(ConstInputs)]
 impl Program {
     /// The text of a `str` that is a compile-time constant, such as the
     /// `path` of a service (SVC-3 item 2). `None` where it is not known,
@@ -52,11 +62,6 @@ impl Program {
             ExprKind::Literal(Value::Str(text)) => Some(text),
             _ => None,
         }
-    }
-
-    /// UNIT-10: ask the resolver for the local at an exact HIR use.
-    fn local_binding(&self, owner: OwnerId, at: Location) -> Option<&Location> {
-        self.local_at(self.body_tree.owner(owner), at)
     }
 
     /// EXPR-16: resolve a range bound from its checked expression and known
@@ -110,6 +115,15 @@ impl Program {
         // selected candidate reads it. That candidate checks its own inputs.
         Ok(known.values)
     }
+}
+
+/// The compile-time inputs a call needs, read once each.
+#[ext(ConstInputReads)]
+impl Program {
+    /// UNIT-10: ask the resolver for the local at an exact HIR use.
+    pub(crate) fn local_binding(&self, owner: OwnerId, at: Location) -> Option<&Location> {
+        self.local_at(self.body_tree.owner(owner), at)
+    }
 
     /// Analysis can check the known inputs even when another input remains
     /// unread. Lowering requires the complete set through `call_const_inputs`.
@@ -136,7 +150,7 @@ impl Program {
         }
     }
 
-    fn read_const_inputs(
+    pub(crate) fn read_const_inputs(
         &self,
         callee: &Callee,
         given: Option<&[Argument]>,
@@ -351,7 +365,7 @@ impl Program {
 
     /// UNIT-8, CTRL-16, FMT-3: the declaration holds a deferred guard.
     /// Select its arm with this call's keys before the bounded input read.
-    fn pack_format_default(
+    pub(crate) fn pack_format_default(
         &self,
         callee: &Callee,
         parameter: &crate::Parameter,
@@ -389,7 +403,7 @@ impl Program {
     /// if a selected candidate reads it, or selection remains unresolved.
     /// A call that gives packs is followed with their entries (FN-19), so
     /// the calls its forwarding body makes are the instance's own.
-    fn instance_reads_const(
+    pub(crate) fn instance_reads_const(
         &self,
         callee: &Callee,
         pack_inputs: Option<Vec<PackInput>>,
@@ -505,7 +519,7 @@ impl Program {
         false
     }
 
-    fn remember_read(&self, mut parent: Option<usize>, paths: &[FollowedSlot]) {
+    pub(crate) fn remember_read(&self, mut parent: Option<usize>, paths: &[FollowedSlot]) {
         let mut cache = self.selected_const_demands.borrow_mut();
         while let Some(index) = parent {
             let (key, earlier, _) = &paths[index];
@@ -515,7 +529,7 @@ impl Program {
     }
 
     /// Read one concrete body for this slot and keep its direct demand edges.
-    fn selected_const_calls(
+    pub(crate) fn selected_const_calls(
         &self,
         callee: &Callee,
         (module, declaration): Declaration,
@@ -1004,6 +1018,8 @@ fn names_generic_value(value: &Expr) -> bool {
     reads
 }
 
+/// What one call route proves of its store keys.
+#[ext(StoreRouteReads)]
 impl Program {
     /// Prove this call's fixed observations using only its reachable concrete
     /// instances. An unrelated entry must not change a key's checking stage.

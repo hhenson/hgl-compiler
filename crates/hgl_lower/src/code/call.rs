@@ -18,6 +18,7 @@ use crate::operations::{OperationId, Operations, provider_order};
 use crate::optimise::{constant_with_bytes, reads_no_parameter};
 use crate::types::unwidened;
 use crate::wire::{anonymous_arguments, anonymous_signature};
+use hgl_analyser::StoreKeys;
 use hgl_analyser::hir::{
     AnonymousFunction, Argument as Written, Body, Callee, Expr, ExprKind, LocalId, Value as Literal,
 };

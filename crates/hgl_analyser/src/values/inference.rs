@@ -12,7 +12,12 @@ pub(super) use super::unification::{
 };
 use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Predicate, Term};
+use crate::substitution::Specialization;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 use crate::values::{SourceUse, operands::ungrouped};
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Location, Severity};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -4144,6 +4149,8 @@ impl Typer<'_> {
     }
 }
 
+/// Whether a pack takes its types from its context.
+#[ext(ContextualPacks)]
 impl Program {
     /// GEN-7, FN-17: a contextual pack argument can require settlement
     /// even if the graph has no operator selections. Check the retained

@@ -9,6 +9,7 @@ use crate::hir::{Expr, ExprKind, LocalId, PackInput, PackKey, TypePackArgument, 
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
