@@ -374,7 +374,7 @@ hgraph: partial
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
 - A nullable struct or tuple that publishes null leaves its forwarded children invalid. A later present payload supplies the children again (`demo.graph_slices`, #3771).
-- Left: a partial update of a nullable struct still republishes its forwarded siblings because the nullable schema stores a whole value (#3771).
+- Left: preserve independent child ticks on partial updates of a nullable struct (#3935).
 - `valid` and `all_valid` of a list ask each position by its own form: a struct that a
   write reached and that holds no value is not valid (#2081).
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
