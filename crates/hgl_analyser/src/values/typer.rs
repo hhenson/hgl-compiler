@@ -362,21 +362,26 @@ impl<'a> Typer<'a> {
         self.flow.assign_all();
     }
 
+    /// GEN-16i: the owner's evidence before a trial or a cached reading.
+    /// A cold test query (TYPE-18) may have no declaration.
+    pub(super) fn requirement_use_mark(&self) -> usize {
+        self.env.declaration.owner.map_or(0, |owner| {
+            self.env
+                .program
+                .requirement_uses
+                .borrow()
+                .get(&owner)
+                .map_or(0, crate::program_tables::RequirementUses::mark)
+        })
+    }
+
     /// What a reading may change, as it stands now: see
     /// [`Typer::take_back`].
     pub(super) fn mark(&self) -> Mark {
         Mark {
             results: self.results.mark(),
             patterns: self.env.program.pattern_mark(),
-            // A cold test query (TYPE-18) may have no declaration.
-            requirement_uses: self.env.declaration.owner.map_or(0, |owner| {
-                self.env
-                    .program
-                    .requirement_uses
-                    .borrow()
-                    .get(&owner)
-                    .map_or(0, crate::program_tables::RequirementUses::mark)
-            }),
+            requirement_uses: self.requirement_use_mark(),
             reported_parts: self.env.program.reported_parts.borrow().len(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),

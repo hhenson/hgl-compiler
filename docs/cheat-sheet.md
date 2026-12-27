@@ -65,6 +65,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | --- | --- | --- |
 | `adaptor desk{rate: i64} serves fee { fee = rate }` | An adaptor: its options, what it serves, and one graph that assigns it | [SVC-10][svc] |
 | `serves fee, price, approve` | Several, served by that one graph, which assigns each | [SVC-10][svc] |
+| `channel maybe<T>(send: atomic<T>?)`, `adaptor numbers serves maybe<i64> { }` | `maybe<i64>` sends an `i64?`. For a struct, `?` marks an omittable argument. The compiler rejects that instance | [SVC-41][svc], [TYPE-9][types], [TYPE-14][types] |
 | `channel venue(symbols: atomic<set<str>>) -> f64`, `native adaptor socket{host: str} serves venue` | A channel served in C++: no body here. It is sent a scalar, or a collection, a tuple or a struct of them, each as a C++ value. A token with an offer tells the C++ when the program is done with it ([example](../examples/venue-link/README.md)) | [SVC-30][svc] |
 | `channel book(symbols: atomic<set<str>>) -> dict<str, f64>` | Of a dictionary, a set, a list, a struct or a nullable, the C++ offers what changed. Offers that wait and change different keys, members, positions or fields arrive as one | [SVC-16][svc], [SVC-30][svc] |
 | `bind office{prices: ["VOD.L": 71]} at "venue.b"` | The adaptor for that `path`; without `at`, for calls with none | [SVC-11][svc] |
@@ -130,7 +131,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A node's result cleared, after a write or alone.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
-| `data.is_contiguous` | Of a `bytes`: its octets are in one block of memory, as a constant's are. No part of its value | [TYPE-24][types] |
+| `data.is_contiguous`<br>`eval single_block(GREETING + GREETING)` | Whether the octets of a `bytes` are in one block. True for a constant and for a constant expression that reads no parameter and supplies a `const` argument, including a default | [TYPE-24][types], [FN-1][fn] |
+| `requires T in {bytes, Packed}`<br>`=> getattr_(x, "is_contiguous")` | The same read by name, where the types listed are `bytes` and structs that have the field | [GEN-19][gen], [TYPE-24][types] |
 | `day.year` | A part of a date; its run is **not yet** ([2499][i2499]) | [IDX-8][idx] |
 
 ## Branches
@@ -248,10 +250,10 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | Write | Get | Rule |
 | --- | --- | --- |
 | `test whole { assert 7 // 2 == 3 }` | A test: value code, and the `eval` of a graph | [TST-3][tst] |
-| `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell a cycle, 1us apart; `_` is no tick | [TST-6][tst] |
-| `eval doubled(value: [0s: 7, 2s: 9])` | The same by time from the start | [TST-5][tst] |
+| `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal `i64` or `bool` traces | [TST-6][tst] |
+| `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | The trace, to compare or give to a `const fn` | [TST-3][tst] |
-| `assert raises("numeric.division_by_zero") { let bad = 1 // 0 }` | The block fails with this code | [TST-10][tst] |
+| `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
@@ -294,6 +296,8 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
 | `application sheet.backtest` | A file that is a program: a run statement at its end, before it `bind`, `inject run_config` and `put` | `evaluate_graph` | [UNIT-14][unit] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
+| `fn measured(reading: f64) -> f64 => calibrated(reading)` | The lifted candidate takes the operator’s default `[1]` as a `list<f64>` for its omitted `factors: list<U>` | none | [GEN-6g][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
+| `const offset: tuple<...Ts> = (0, 0)`, `origin(point)` | When `point` binds `Ts` to two `f64` types, the lifted call takes `(0.0, 0.0)` for `offset` | none | [GEN-10d][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
@@ -303,6 +307,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `requires any p in arg_keys(Ts) { n == p } && n != 0` | The first key must also pass the sibling test. `first_data_key("header", 7, 8)` skips 0 and returns 1 | `requires=` | [GEN-3c][gen], [GEN-10b][gen] |
 | `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` is an input itself, not its value | a C++ node | [NATIVE-1][native], [TIME-9][time] |
+| `(fn() -> duration => age(price))()` | A hook lambda passes the endpoint to `age` even before the first price arrives. This example is checked only. The hgraph target requires a non-generic native function here | a callback | [FN-14][fn], [TIME-9][time], [TIME-1][time] |
 | `while left > 1 {` | In value code, a loop | `while` | [CTRL-12][ctrl] |
 | `2 <=> 3` | `CmpResult.less`, `.equivalent`, `.greater` or `.unordered`; the operator is `compare_` | `cmp_`, `CmpResult` | [EXPR-11][expr], [OPS-3][ops] |
 | `map(sub_, sizes, by)` | A symbol by its name: `add_`, `sub_`, `mul_`, `div_`, `floordiv_`, `mod_`, `neg_`, `eq_`, `ne_`, `lt_`, `le_`, `gt_`, `ge_`, `and_`, `or_`, `not_`, `getitem_`, `getattr_` | the same names | [EXPR-19][expr], [EXPR-20][expr] |
@@ -315,6 +320,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `sizes + more`, `sizes + 3`, `book + late`, `book - late` | Lists joined; an entry added at the end; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
 | `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
 | `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
+| `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | In value code, the list or the value itself | none | [MAP-11][map], [RED-8][map] |
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |

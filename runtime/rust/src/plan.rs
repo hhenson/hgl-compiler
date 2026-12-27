@@ -202,17 +202,20 @@ impl<P: Piece> Record<P> {
                 let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
                 cx.says = Says::of::<P>();
                 let (lower, Node { out, own }) = frame.split(*at);
-                let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
+                #[cfg(test)]
+                let by_hand = cx.woken_by_hand();
+                let reader = Reader::new(&lower, cx);
+                let inputs = P::In::view(links, reader);
                 if let Some(timer) = own.timer() {
                     timer.before(cx.now());
                 }
                 #[cfg(test)]
-                crate::trial::was_woken(cx.woken_by_hand(), P::DESC, P::SWITCHED != 0, || {
+                crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
                     let active = !crate::activity::bits(P::PASSIVE);
-                    P::In::woke(&inputs, active) || is_due(own)
+                    P::In::woke(links, &inputs, reader, active) || is_due(own)
                 });
                 if let Some(activity) = own.activity() {
-                    let input_woke = P::In::woke(&inputs, activity.active());
+                    let input_woke = P::In::woke(links, &inputs, reader, activity.active());
                     activity.before(input_woke);
                     // A tick of a passive input alone (TIME-3). Nothing has changed: a
                     // wake that is pending has its hint still.
@@ -249,16 +252,16 @@ impl<P: Piece> Record<P> {
                 // END-6, TIME-10. Show the final designation time to the hook.
                 // The request is exclusively borrowed until its stamp is restored,
                 // including when the hook panics.
-                let request = resolved.map(|stamp| out.replace_stamp(stamp));
+                let request = resolved.map(|stamp| out.lend_stamp(stamp, cx.now()));
                 let stopped = caught(|| {
                     if !P::STOPS {
                         return Ok(());
                     }
-                    let inputs = P::In::view(links, Reader::new(&lower, cx.now()));
+                    let inputs = P::In::view(links, Reader::new(&lower, cx));
                     own.stop(consts, inputs, In::new(out, cx.now()), cx)
                 });
                 if let Some(stamp) = request {
-                    out.replace_stamp(stamp);
+                    out.restore_stamp(stamp);
                 }
                 // Also where that failed or panicked. What the log does then does not
                 // hide it: the first failure is the one to report.

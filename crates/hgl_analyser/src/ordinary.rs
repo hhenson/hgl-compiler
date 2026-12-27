@@ -344,19 +344,9 @@ impl Walk<'_> {
         let aside = if ordinary { Ask::Fit } else { ask };
         match ty {
             Type::RollingWindow { .. } | Type::Signal if ordinary => Goal::UNMET,
-            Type::Atomic(payload) if ordinary => {
-                // TYPE-9: "`atomic<S>` normalizes to S" for a scalar that
-                // the payload may be. One that names no pack and stands in
-                // no pattern counts whatever its payload is given (#3074).
-                let packed = !self.expanding.is_empty()
-                    || payload
-                        .any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false);
-                if packed && may_be_own_atomic(payload) {
-                    self.goal(payload, ask)
-                } else {
-                    Goal::UNMET
-                }
-            }
+            // SVC-41, TYPE-9: reject here only if the wrapper must remain.
+            // Otherwise check the payload below and each instance in turn.
+            Type::Atomic(payload) if ordinary && !may_be_own_atomic(payload) => Goal::UNMET,
             // A `delta` is ordinary whatever its argument is.
             Type::Delta(inner) => self.goal(inner, Ask::Fit),
             Type::Named {

@@ -193,8 +193,8 @@ fn parse_input(
 }
 
 /// UNIT-11: the silent front end of the bundled core, shared by checks in
-/// this process. The analyser receives only the parse of each attachment.
-/// The tokens and green trees contain byte spans, independent of file IDs.
+/// this process. The tokens and green trees contain byte spans, independent
+/// of file IDs. The analyser reuses unbound bodies at fixed IDs only.
 pub struct CoreBase {
     files: Vec<(Vec<hgl_lexer::Token>, Arc<hgl_analyser::CoreInput>)>,
 }
@@ -227,7 +227,7 @@ impl CoreBase {
     }
 
     /// Append core after the explicit files, retaining their original IDs.
-    /// Each returned input carries the base for its own verification only.
+    /// Each input carries its own unbound bodies and verification across checks.
     pub fn attach(&self, sources: &mut SourceMap) -> Vec<ParsedFile> {
         hgl_analyser::CORE_FILES
             .iter()

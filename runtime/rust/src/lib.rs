@@ -56,6 +56,7 @@
 extern crate self as hgl_engine;
 mod activity;
 mod alarm;
+mod branch;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 #[allow(unsafe_code, reason = "`stored!` writes it, in another crate unseen")]
@@ -119,11 +120,13 @@ pub use memory::{Stored, Wakes};
 pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
 pub use plan::Plan;
 pub use refs::{Keyed, Named, Ref};
-pub use run::Run;
+pub use run::{ClockSource, Run};
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
 pub use source::{Source, Yield};
 pub use store::Store;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
+pub use wiring::{BranchScalar, Cases};
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};
+pub use wiring::{ReduceStep, Reduction};

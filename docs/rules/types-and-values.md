@@ -24,7 +24,7 @@ hgraph: partial
 - `bytes` is the runtime library's own type, in one block or several that its copies share: equal, ordered and hashed by its octets, however they are cut (#2823).
 - A declared `str` variable appends in place with `+=`, so each piece is copied amortised once as the destination grows. [Agreed TYPE-1 and EXPR-3 text](https://github.com/hhenson/hgl_spec/pull/243).
 - `data += piece` of a `bytes` writes to the place where it is. A short piece is copied into its last block, which starts small and grows; a long one shares its blocks; a value taken before is unchanged (EXPR-3, #2824).
-- The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). So it is of a constant expression that value code or a hook gives to a `const` parameter (FN-1). Tests: `bytes_in_blocks`, `demo.octets`.
+- The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). See TYPE-24 for `const` arguments (FN-1). Tests include `bytes_in_blocks`, `demo.octets` and `constant_arguments`.
 - The full blocks of `+=` are buffers of the run's own pool, and a value shorter than a buffer has memory of its own; a constant's come from no pool (TIME-13, core's CAP-9, #2825).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal
@@ -506,7 +506,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The hand-wired ring holds ordinary engine values by count or inclusive age
-  and checks the minimum. Emission and endpoint reads remain open.
+  and checks the minimum. Count window wires carry both bounds in their type
+  and lend the held list under `all_valid` (#3628). Duration endpoints and
+  emission remain open.
 
 ## TYPE-12
 
@@ -714,6 +716,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Window storage distinguishes an arriving null from no arrival. Emitting
   window deltas and propagating them to parents remain open.
 
@@ -812,10 +815,11 @@ optimiser: done
 
 - Plans `+=` of a `bytes` in place, and says which constant expressions may make a `bytes` (#2824).
 
-hgraph: done
+hgraph: partial
 
 - One type of the runtime library in one block or several, compared and hashed by its octets (#2823).
-- A constant, and each `bytes` made while its expression is evaluated, is one block. Tests: `bytes_in_blocks`, `demo.octets`.
+- A constant, and each `bytes` made while its expression is evaluated, is one block. This includes explicit and defaulted `const` arguments that read no parameter in graphs, lifted calls, `capture`, `map`, `eval` and application entries (FN-1, #3005). Tests include `bytes_in_blocks`, `demo.octets` and `constant_arguments`.
+- A value call still misses constant evaluation when a fixed-list default supplies an unsized list (#3005).
 
 hgl-rust: partial
 

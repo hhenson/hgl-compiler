@@ -130,6 +130,20 @@ fn compare(files: &[(String, Vec<u8>)]) {
         dump_body_tree(&fresh.files, false),
         dump_body_tree(&shared.files, false),
     );
+    // UNIT-1, UNIT-11: the driver appends core in supplied ID order.
+    // Move that suffix first as analysis does, so s0 has header 0 and
+    // the shared dump can reuse the bundled owners at their fixed IDs.
+    let analysis_dump = |parsed: &Parsed| {
+        let mut inputs = parsed.files.clone();
+        inputs.rotate_right(parsed.supplied);
+        dump_body_tree(&inputs, false)
+    };
+    same(
+        name,
+        "body store in analysis order",
+        analysis_dump(&fresh),
+        analysis_dump(&shared),
+    );
     if name.starts_with("hgl_analyser/src/body/goldens/") {
         let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")

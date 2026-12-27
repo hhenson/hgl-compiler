@@ -164,6 +164,7 @@ enum Change {
     SelectionRead(Box<SelectionReadEdit>),
     SelectionScope(usize),
     InstanceFact,
+    InstanceDrop(Location),
     FieldLoop,
     DeferredFit,
     WrittenType,
@@ -190,6 +191,15 @@ impl Change {
             Self::Selection | Self::SelectionRead(_) | Self::SelectionScope(_)
         )
     }
+}
+
+/// GEN-5, UNIT-12, ERR-10: outputs that do not affect typing. A cached
+/// reading must restore them if its original trial was taken back.
+#[derive(Default)]
+pub(super) struct Observations {
+    reports: Box<[Event]>,
+    warnings: Box<[WarningRead]>,
+    instance_drops: Box<[Location]>,
 }
 
 /// The shared journal position and the diagnostic and warning offsets for a read.
@@ -387,11 +397,52 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// Selection observations replay with a pure cached reading (#1039).
-    pub(super) fn footprint(&self) -> ResultsMark {
-        ResultsMark {
-            reports: 0,
-            ..self.mark()
+    /// Only observations may change in a reusable reading (EXPR-5, FN-17).
+    /// A branch choice or a written type still needs a fresh reading.
+    pub(super) fn unchanged_since(&self, start: ResultsMark) -> bool {
+        let now = self.mark();
+        now.diagnostics == start.diagnostics
+            && now.admissions == start.admissions
+            && now.warnings == start.warnings
+            && now.warning_reads >= start.warning_reads
+            && now.reports >= start.reports
+            && now.changes >= start.changes
+            && self.changes.borrow()[start.changes..]
+                .iter()
+                .all(|change| matches!(change, Change::InstanceDrop(_)))
+    }
+
+    /// Save the observations of one pure reading.
+    pub(super) fn observations_since(&self, start: ResultsMark) -> Observations {
+        Observations {
+            reports: self
+                .reports
+                .map(|reports| reports.since(start.reports))
+                .unwrap_or_default(),
+            warnings: self
+                .warning_reads
+                .map(|reads| reads.borrow()[start.warning_reads..].into())
+                .unwrap_or_default(),
+            instance_drops: self.changes.borrow()[start.changes..]
+                .iter()
+                .filter_map(|change| match change {
+                    Change::InstanceDrop(at) => Some(*at),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// Replay into the current trial so its own rollback still works.
+    pub(super) fn replay(&self, observations: &Observations) {
+        if let Some(reports) = self.reports {
+            reports.replay(&observations.reports);
+        }
+        if let Some(reads) = self.warning_reads {
+            reads.borrow_mut().extend_from_slice(&observations.warnings);
+        }
+        for &at in &observations.instance_drops {
+            self.record_dropped(at);
         }
     }
 
@@ -485,7 +536,7 @@ impl<'a> Results<'a> {
             Change::SelectionScope(index) => {
                 self.selecting.borrow_mut()[index].scope = None;
             }
-            Change::InstanceFact => {
+            Change::InstanceFact | Change::InstanceDrop(_) => {
                 self.instance_facts.unwrap().borrow_mut().pop();
             }
             Change::FieldLoop => self.generic_field_loop.unwrap().set(false),
@@ -591,10 +642,10 @@ impl<'a> Results<'a> {
     }
 
     /// ERR-10: keep the original statement even if the instance folds it.
-    pub(super) fn record_dropped(&mut self, at: Location) {
+    pub(super) fn record_dropped(&self, at: Location) {
         if let Some(target) = self.instance_facts {
             target.borrow_mut().push(InstanceFact::Dropped(at));
-            self.changes.get_mut().push(Change::InstanceFact);
+            self.changes.borrow_mut().push(Change::InstanceDrop(at));
         } else if let (Some(declaration), Some(reads)) = (self.declared_body, self.warning_reads) {
             // GEN-7: a placed body keeps the reads of the declaration.
             reads
@@ -854,12 +905,44 @@ mod tests {
         results.collect_deferrals(3, &fit, &field_loop, None);
         results.record_dropped(at);
         let mark = results.mark();
-        results.record_dropped(Location::new(file, Span::new(1, 2)));
+        let later = Location::new(file, Span::new(1, 2));
+        results.record_dropped(later);
+        assert!(results.unchanged_since(mark));
+        let saved = results.observations_since(mark);
+        let original = reads.borrow().clone();
         assert!(results.take_back(&mark));
         assert_eq!(
             *reads.borrow(),
             [WarningRead::Dropped { declaration: 3, at }]
         );
+        // FN-17: committing the cached callback restores just its own drop.
+        results.replay(&saved);
+        assert_eq!(*reads.borrow(), original);
+    }
+
+    /// ERR-10, CTRL-16: an instance can replay a dropped expression.
+    /// Selecting a branch still prevents reuse.
+    #[test]
+    fn a_cached_instance_drop_can_be_taken_back_again() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "x").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let selecting = RefCell::new(Vec::new());
+        let facts = RefCell::new(Vec::new());
+        let mut reports = Diagnostics::new();
+        let mut results = Results::new(&selecting, &mut reports);
+        results.collect_instance_facts(&facts);
+        let mark = results.mark();
+        results.record_dropped(at);
+        assert!(results.unchanged_since(mark));
+        let saved = results.observations_since(mark);
+        assert!(results.take_back(&mark));
+        results.replay(&saved);
+        assert_eq!(*facts.borrow(), [InstanceFact::Dropped(at)]);
+        results.record_pack_branches(std::iter::once(at));
+        assert!(!results.unchanged_since(mark));
+        assert!(results.take_back(&mark));
+        assert!(facts.borrow().is_empty());
     }
 
     #[test]

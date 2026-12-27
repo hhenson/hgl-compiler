@@ -23,6 +23,7 @@ impl Piece for Counts {
         at: at(2),
     };
     const STARTS: bool = true;
+    const STOPS: bool = true;
     type Consts = i64;
     type In = ();
     type Out = i64;
@@ -52,12 +53,26 @@ impl Piece for Counts {
     ) -> Result<(), Fault> {
         self.count += 1;
         out.write(self.count);
-        if self.count == *last {
+        if self.count == *last || *last == -2 {
             return Err(Fault::new("demo.past_the_last", at(3)));
         }
         assert!(self.count < 3, "a node\npanicked");
         if self.count < 2 || *last > 2 {
             self.wakes.at(cx.now() + 1);
+        }
+        Ok(())
+    }
+
+    // ERR-17.6: -1 fails only in stop, -2 in both run and stop.
+    fn stop(
+        &mut self,
+        last: &i64,
+        (): (),
+        _: hgl_engine::In<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if *last < 0 {
+            return Err(Fault::new("demo.stop", at(4)));
         }
         Ok(())
     }
@@ -116,10 +131,15 @@ const TESTS: &[Test] = &[
 
 /// The results file of a host given `arguments` after it.
 fn results(name: &str, option: Option<&str>, tests: &[&str]) -> String {
+    results_of(name, option, tests, TESTS)
+}
+
+fn results_of(name: &str, option: Option<&str>, tests: &[&str], available: &[Test]) -> String {
     let path = std::env::temp_dir().join(format!("hgl_test_host_{}_{name}", std::process::id()));
     let arguments = option.map(OsString::from).into_iter();
     let arguments = arguments.chain([path.clone().into_os_string()]);
-    run(arguments.chain(tests.iter().map(OsString::from)), TESTS).expect("the results are written");
+    run(arguments.chain(tests.iter().map(OsString::from)), available)
+        .expect("the results are written");
     let written = std::fs::read_to_string(&path).expect("the results are there");
     std::fs::remove_file(&path).ok();
     written
@@ -181,4 +201,76 @@ fn a_command_line_with_no_results_file_is_refused() {
     let absent = std::env::temp_dir().join("hgl_test_host_absent/results.txt");
     let refused = run([absent.into_os_string()].into_iter(), TESTS);
     assert!(refused.unwrap_err().contains("cannot be written"));
+}
+
+/// TST-10, TST-11, ERR-17.6: neither a failed stop nor a panic may pass
+/// raises, even when its code matches. Keep the first failure before cleanup.
+#[test]
+fn cleanup_and_panics_cannot_match() {
+    let tests = [
+        Test {
+            name: "stop",
+            body: |test| {
+                test.raises(1, "demo.stop", |test| {
+                    test.eval::<i64>(1, |w| counts(w, -1))
+                })
+            },
+        },
+        Test {
+            name: "both",
+            body: |test| {
+                test.raises(1, "demo.past_the_last", |test| {
+                    test.eval::<i64>(1, |w| counts(w, -2))
+                })
+            },
+        },
+        Test {
+            name: "panic",
+            body: |test| {
+                test.raises(1, Failure::PANIC, |test| {
+                    test.eval::<i64>(1, |w| counts(w, 9))
+                })
+            },
+        },
+    ];
+    let text = results_of("cleanup", None, &["stop", "both", "panic"], &tests);
+    assert!(
+        text.contains("failed 0 1 demo.hgl:4: demo.stop, in stop"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "failed 1 1 demo.hgl:3: demo.past_the_last, in run of `counts`\\ndemo.hgl:4: demo.stop"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("failed 2 1 the block raised demo.hgl:2: engine.panic"),
+        "{text}"
+    );
+}
+
+/// TST-4, TST-6, TST-7: a publication on only one side identifies the
+/// earlier time. FMT-5: a time is written as a duration.
+#[test]
+fn the_first_missing_publication_is_named() {
+    let mut trace = Expected {
+        cells: &[(1_003_000, false)],
+        left: false,
+        negated: false,
+    };
+    let mismatch = trace.compare(2_000_000, &true);
+    assert_eq!(
+        trace.finish(mismatch).unwrap_err().to_string(),
+        "the traces differ at 1s3ms from the start: the eval has nothing, and the trace written out has false"
+    );
+    let trace = Expected {
+        cells: &[(0, 0_i64)],
+        left: true,
+        negated: false,
+    };
+    assert_eq!(
+        trace.finish(None).unwrap_err().to_string(),
+        "the traces differ at 0s from the start: the trace written out has 0, and the eval has nothing"
+    );
 }

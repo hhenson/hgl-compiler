@@ -221,8 +221,11 @@ impl BuildSession {
         }
         let found = Toolchain::from_hgraph(hgraph, debug, no_pch, interrupt);
         interrupt.check()?;
-        let toolchain = match found {
-            Ok(toolchain) => toolchain,
+        let (toolchain, toolchain_key) = match found.and_then(|toolchain| {
+            let key = toolchain.try_key(&workspace.cache)?;
+            Ok((toolchain, key))
+        }) {
+            Ok(pair) => pair,
             Err(reason) => {
                 PreviousBuild::invalidate(&workspace, previous.as_ref())?;
                 return Err(reason);
@@ -233,7 +236,6 @@ impl BuildSession {
             // left to what a debugger's integration reads.
             eprintln!("hgl: {}", toolchain.hgraph().said());
         }
-        let toolchain_key = toolchain.key();
         let jobs = chosen_jobs(jobs, std::env::var(build::JOBS).ok());
         Ok(Self {
             workspace,
@@ -254,7 +256,9 @@ impl BuildSession {
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
         self.inputs = sources.trees.clone();
-        let key = Files::of(&sources.trees).and_then(|files| {
+        let selected = sdk::toolchain_directory(&self.workspace.cache, &self.toolchain_key);
+        let key = Files::of(&sources.trees, selected).and_then(|files| {
+            self.workspace.inputs.extend(files.input_paths())?;
             self.files = files;
             stamp::key(
                 &sources.files,
@@ -356,6 +360,7 @@ impl BuildSession {
         let description = description?;
         self.workspace.write(
             output,
+            &plan,
             providers,
             &self.files,
             &description,
@@ -380,12 +385,10 @@ impl BuildSession {
         // A reusable debug launch needs the sources from its line tables
         // as well as the executable.
         artifacts.extend(debug_sources);
-        if self.toolchain.key() != self.toolchain_key {
+        if self.toolchain.try_key(&self.workspace.cache)? != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
-        if !self.files.unchanged()? {
-            return Err("a provider's files changed during the build: build again".to_string());
-        }
+        self.files.validate()?;
         let retained = debug_tests.and(previous);
         // Re-read `.hgl-previous-build.json` so compiler side products and
         // debug copies recorded during this build carry into the saved stamp.

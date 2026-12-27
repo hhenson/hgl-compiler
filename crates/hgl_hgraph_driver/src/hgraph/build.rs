@@ -67,6 +67,13 @@ pub(super) const COMPILE_COMMANDS: &str = "compile_commands.json";
 /// Build and dependency logs Ninja maintains next to the manifest.
 pub(super) const NINJA_FILES: [&str; 2] = [".ninja_log", ".ninja_deps"];
 
+/// Ninja's workspace lock and temporary log compaction files.
+const NINJA_TRANSIENT_FILES: [&str; 3] = [
+    ".ninja_lock",
+    ".ninja_log.recompact",
+    ".ninja_deps.recompact",
+];
+
 const PREPARING: u8 = 0;
 const WAITING: u8 = 1;
 const INTERRUPTED: u8 = 2;
@@ -289,7 +296,8 @@ pub(super) fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
     write_text(path, text)
 }
 
-fn write_text(path: &Path, text: &str) -> Result<(), String> {
+/// Atomically replaces the file at `path`, including a symlink at that name.
+pub(super) fn write_text(path: &Path, text: &str) -> Result<(), String> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|error| format!("{} could not be made: {error}", parent.display()))?;
@@ -443,13 +451,16 @@ impl Workspace {
     pub(super) fn write(
         &self,
         output: &Output,
+        plan: &BuildPlan,
         providers: &Providers,
         files: &Files,
         description: &Description,
         tests: bool,
     ) -> Result<(), String> {
-        // Toolchain preparation can take place after the plan check.
-        self.inputs.validate()?;
+        // Toolchain preparation can outlast the first preflight. Rescan for
+        // files that appeared since keying before checking the output paths.
+        files.validate()?;
+        self.check_outputs(output, plan)?;
         let units = translation_units(output, tests);
         hgl_driver::progress::begin_counted(Phase::Generating, units);
         for file in &output.files {
@@ -608,11 +619,9 @@ impl Workspace {
     /// what they need, every object is compiled first, and each provider's
     /// is held to its header before anything is linked (NATIVE-7).
     ///
-    /// Records every newly-created or modified object and compiler side
-    /// product matching the planned object stems in `.hgl-previous-build.json`
-    /// even if Ninja fails, so provider scanning distinguishes real compiler
-    /// products (including arbitrary flag dumps such as `-fdump-rtl-final`)
-    /// from user files under `obj/` (#2800).
+    /// Records linked executables, newly created or modified objects, and
+    /// compiler side products matching the planned object stems in
+    /// `.hgl-previous-build.json`, even if Ninja fails (#2800, #3477).
     pub(super) fn build(
         &self,
         ninja: &Path,
@@ -633,14 +642,15 @@ impl Workspace {
         // These transient files are written by Ninja and the compiler.
         // Check their paths before Ninja runs (#3550).
         self.inputs.validate()?;
-        for name in NINJA_FILES {
+        for name in NINJA_FILES.into_iter().chain(NINJA_TRANSIENT_FILES) {
             self.inputs
-                .check(&self.directory.join(name), "Ninja state")?;
+                .check_native_output(&self.directory.join(name), "Ninja state")?;
         }
         for artifact in objects(artifacts) {
             // Every object rule writes its dependency list to $out.d.
             let depfile = self.directory.join(format!("{artifact}.d"));
-            self.inputs.check(&depfile, "compiler depfile")?;
+            self.inputs
+                .check_native_output(&depfile, "compiler depfile")?;
         }
         Stamp::remove_unverified(previous, self, artifacts)?;
         let prefixes = object_prefixes(artifacts);
@@ -658,7 +668,15 @@ impl Workspace {
             }
             self.build_targets(ninja, targets, counted, jobs, interrupt)
         })();
-        let written = changed_object_outputs(&self.directory, &prefixes, &before);
+        let mut written = changed_object_outputs(&self.directory, &prefixes, &before);
+        // Before Ninja, every planned executable was verified or removed.
+        // Record those present now so the final provider scan skips them.
+        written.extend(
+            artifacts
+                .iter()
+                .filter(|path| path.starts_with("bin/") || path.starts_with("run/"))
+                .cloned(),
+        );
         let recorded = Stamp::record_previous_optional(self, &written);
         result?;
         recorded?;

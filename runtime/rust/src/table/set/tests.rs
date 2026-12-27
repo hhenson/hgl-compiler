@@ -231,7 +231,7 @@ fn two_walks_then_drain() {
     assert!([n + 1, n + 2].contains(set.table.key(slot)));
     assert!(!set.keys(3).held_before(set.table.key(slot)));
     assert!(!set.keys(3).contains(&1));
-    assert_eq!(set.table.words.len(), n as u32 + 1);
+    assert_eq!(set.table.slots.len(), n as u32 + 1);
 }
 
 /// TIME-7, TYPE-16h. The model uses None for invalid and direct set

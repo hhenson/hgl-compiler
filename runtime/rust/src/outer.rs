@@ -25,18 +25,45 @@ pub(crate) fn is_slot(slot: u32) -> bool {
     slot < LEFT
 }
 
+/// The identity of a port's source, relative to the reader. Two enclosing
+/// frames can have the same offset, and a split has no offset of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Source {
+    levels: u8,
+    split: Option<u8>,
+    offset: u32,
+}
+
+impl Source {
+    pub(crate) fn of<T: Stored>(link: Link<T>) -> Self {
+        Self {
+            levels: link.levels(),
+            split: link.split(),
+            offset: link.offset(),
+        }
+    }
+}
+
+/// What the reader needs from earlier walks at the same time.
+#[derive(Clone, Copy)]
+pub(crate) struct Parent<'c> {
+    pub(crate) report: Option<Report<'c>>,
+    /// Ports that never held a value since branch or member entry (CTRL-2).
+    pub(crate) unseen: &'c [Option<Source>],
+}
+
 /// What a member sees of its host.
 pub(crate) struct Up<'c> {
     /// What the host sees in its own graph, and above.
     pub(crate) host: Lower<'c>,
     /// Publications in the enclosing frame on a further walk.
-    pub(crate) parent: Option<Report<'c>>,
+    pub(crate) parent: Option<Parent<'c>>,
     pub(crate) splits: &'c Splits<'c>,
     /// The slot of this member's key in each of these, or [`ABSENT`], [`GONE`] or
     /// [`LEFT`].
     pub(crate) slots: &'c [u32],
-    /// In which of these its entry had a value at the host's last turn: a bit
-    /// for each.
+    /// One bit per split at the last turn, then one per split before
+    /// the first walk of this cycle (CTRL-13). Branches have no splits.
     pub(crate) valid: u8,
     /// When the member started, negated on further walks at its start time.
     pub(crate) started: Time,
@@ -126,7 +153,10 @@ impl<'c> Lower<'c> {
                 return report.split(split);
             }
             let up = frame.up.expect("a port has an enclosing frame");
-            report = up.parent.expect("the walk has a report");
+            report = up
+                .parent
+                .and_then(|p| p.report)
+                .expect("the walk has a report");
             frame = up.host;
         }
         report.output(link)
@@ -138,39 +168,51 @@ impl<'c> Lower<'c> {
     fn outer<T: Stored>(&self, link: Link<T>, now: Time) -> In<'c, T> {
         const NO_HOST: &str = "there is no host so many levels up";
         let mut up = self.up.expect(NO_HOST);
-        // It is the reader's own graph that counts, however far out this leads.
-        let started = up.started;
-        for _ in 1..link.levels() {
+        // CTRL-2, END-4. Keep the reader's start, but a loss unseen by
+        // an enclosing graph is unseen by its members too. Each graph
+        // names the same source relative to its own frame.
+        let mut started = up.started;
+        let mut source = Source::of(link);
+        loop {
+            if started == -now
+                && up.started.abs() == now
+                && up.parent.is_some_and(|p| p.unseen.contains(&Some(source)))
+            {
+                started = now;
+            }
+            if source.levels == 1 {
+                break;
+            }
+            source.levels -= 1;
             up = up.host.up.expect(NO_HOST);
         }
-        let place = if let Some(split) = link.split() {
-            let split = usize::from(split);
-            // A graph that started now held nothing that it could lose.
-            let first = started == now;
-            let left = if first { In::absent() } else { In::gone(now) };
-            let slot = match up.slots[split] {
-                ABSENT => return In::absent(),
-                GONE => return left,
-                LEFT if first => return In::absent(),
-                LEFT => return In::left(now),
-                slot => slot,
-            };
-            let Split { place, keys, .. } = up.splits[split];
-            let held = keys.is_some_and(|keys| !up.stops || keys.held(slot));
-            let Some(place) = place.filter(|_| held) else {
-                // It left in this cycle, and the host will have no turn any more:
-                // the key did, or the dictionary, which was itself an entry. If
-                // it had no value, none is lost (END-5).
-                let valid = up.valid & 1 << split != 0;
-                return if valid { left } else { In::absent() };
-            };
-            let place: &'c Stamped<Dict<T>> =
-                place.downcast_ref().expect("the split is of this type");
-            place.inside().entry(slot)
-        } else {
-            up.host.output(link)
+        let Some(split) = link.split() else {
+            return In::outside(up.host.output(link), now, started);
         };
-        In::outside(place, now, started)
+        let split = usize::from(split);
+        // CTRL-2, CTRL-13. On a later walk at its start time the reader
+        // can lose a value, yet it held nothing before the cycle.
+        let first = started == now;
+        let before = started.abs() != now && up.valid & 1 << (MOST_SPLITS + split) != 0;
+        let view = |input: In<'c, T>| input.for_reader(started, before);
+        let left = if first { In::absent() } else { In::gone(now) };
+        let slot = match up.slots[split] {
+            ABSENT => return view(In::absent()),
+            GONE => return view(left),
+            LEFT if first => return view(In::absent()),
+            LEFT => return view(In::left(now)),
+            slot => slot,
+        };
+        let Split { place, keys, .. } = up.splits[split];
+        let held = keys.is_some_and(|keys| !up.stops || keys.held(slot));
+        let Some(place) = place.filter(|_| held) else {
+            // The host stopped before gather. Loss depends on the previous
+            // walk, even when the whole dictionary disappeared (END-5).
+            let valid = up.valid & 1 << split != 0;
+            return view(if valid { left } else { In::absent() });
+        };
+        let place: &'c Stamped<Dict<T>> = place.downcast_ref().expect("the split is of this type");
+        view(In::new(place.inside().entry(slot), now))
     }
 }
 

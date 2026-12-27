@@ -47,7 +47,7 @@ impl Printer<'_> {
                 TestStatement::Other(reason) => match reason {
                     Other::Bind => "other bind",
                     Other::Assert => "other value assertion",
-                    Other::Value => "other value statement",
+                    Other::Value(_) => "other value statement",
                 }
                 .to_string(),
             };

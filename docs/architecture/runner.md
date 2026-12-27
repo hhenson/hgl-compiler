@@ -275,8 +275,16 @@ microseconds, and values:
 - No cycle runs at the run's end or after it, so the values from there on are not
   published (CRUN-2).
 - Declined, so that the test is `not run`: a trace held by a `let` or taken from
-  another `eval`; a cell that is a delta, `null` or no literal; a time that is no
-  `duration` literal, or is past the year 9999.
+  another `eval`, a delta, null or nonliteral cell, or a key that is nonliteral,
+  before the start or past the year 9999.
+
+The target accepts literal `start`, `end` and `length` bounds and reads literal
+datetime keys relative to that start. The test host compares the publications
+of an `i64` or `bool` result with those written out (TST-4). It reports the
+first differing offset and both values after a successful run. A run that
+fails retains its partial record. An `assert raises` block accepts a matching
+execution failure only after successful cleanup (TST-10, TST-11). Its runs
+share the enclosing statement's location, as on hgraph.
 
 `crates/hgl_rust_driver/tests/goldens/traces` has a program of such traces and
 hgraph's record of it. A test that needs Cargo compares the two targets.
@@ -317,9 +325,9 @@ with hgraph's in every `cargo test`:
 | --- | --- |
 | `runtime/rust/tests/baseline/*.hgl` | The programs, each test on one line |
 | `runtime/rust/tests/baseline/hgraph.txt` | hgraph's record of them |
-| `runtime/rust/tests/common/` | Their nodes, written by hand. The engine's own tests use them too |
+| `runtime/rust/tests/common/`, `crates/hgl_build_tool/tests/baseline/w107.rs` | Hand-written nodes. The engine's own tests also use the shared nodes in `tests/common/` |
 | `crates/hgl_build_tool/tests/baseline.rs` | Wires each program, simulates it with the test host's `simulate`, or with the `start`, `end` and `length` in its `eval` and a clock that is a script, writes the record `target hgl-rust` and runs `compare-records` |
-| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing. It is empty |
+| `runtime/rust/ci/unsupported_cases.toml` | The tests that the engine does not run yet, by what is missing |
 
 `check-core --target` does not offer `hgl-rust`: no suite runs on it.
 
@@ -333,8 +341,9 @@ To add a program:
    `hgl test runtime/rust/tests/baseline --target hgraph --record runtime/rust/tests/baseline/hgraph.txt`.
    An SDK test of `crates/hgl_cli/tests/hgraph/records.rs` makes the record too
    and fails where the file differs.
-3. Write its nodes in `tests/common/` and its row in `baseline.rs`. Where the
-   engine cannot run it yet, name the test in the engine's
+3. Write its nodes in `tests/common/` or beside `baseline.rs`, and register
+   the case with the baseline harness. Where the engine cannot run it yet,
+   name the test in the engine's
    `unsupported_cases.toml` instead. Once it runs, the comparison fails until
    the name is taken off.
 

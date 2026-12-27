@@ -1426,18 +1426,29 @@ impl<'a> Typer<'a> {
         self.pairs(&items, Some(&ty), fit, expected.is_none())
     }
 
-    /// EXPR-8, EXPR-9, TYPE-14: follow the places a sibling can supply
-    /// through an unfinished aggregate. A call gives its arguments their
-    /// own places, even when it still needs the instance to resolve them.
+    /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can
+    /// supply. A null already given a nullable place by its own collection
+    /// waits for that collection to settle its payload.
     fn needs_sibling(&self, entry: &Expr) -> bool {
         if whole(&entry.ty) {
             return false;
         }
         if super::lifting::contextual_tail_use(self, entry).is_some() {
-            return true;
+            return !matches!(
+                (&entry.kind, &entry.ty),
+                (ExprKind::Literal(Value::Null), Type::Nullable(_))
+            );
         }
         let needs = |part: &Expr| self.needs_sibling(part);
         match &entry.kind {
+            // GEN-2b: an open result can take its type from the sibling
+            // when none of the call's inputs can still decide it.
+            ExprKind::Call { arguments, .. } => {
+                super::lifting::pending_function_inference(&entry.kind)
+                    && !arguments.iter().any(|argument| {
+                        super::shared_packs::waiting_for_input(self, &argument.value)
+                    })
+            }
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => parts.iter().any(needs),
             ExprKind::Pairs(pairs) => pairs.iter().any(|(key, value)| needs(key) || needs(value)),
             ExprKind::Construct { arguments, .. } => {

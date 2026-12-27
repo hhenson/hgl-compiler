@@ -55,7 +55,7 @@ impl Alarm {
     /// where the duration is not above zero, or in `start` below it (TIME-8).
     pub fn after(&mut self, delay: Time, cx: &Cx<'_>, place: Place) -> Result<(), Fault> {
         let now = cx.now();
-        let time = self.wakes.time_after(delay, now, now, place)?;
+        let time = self.wakes.time_after(delay, || now, now, place)?;
         self.ask(time);
         Ok(())
     }

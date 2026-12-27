@@ -777,7 +777,7 @@ fn category_with_functions(
         | ExprKind::PresentChild(inner) => category(inner),
         // ERR-7: a capture is a temporal boundary, and what is read
         // of it a connection.
-        ExprKind::Capture(_)
+        ExprKind::Capture { .. }
         | ExprKind::Captured { .. }
         // SVC-10: an adaptor reads the collected keys and requests.
         | ExprKind::ServiceMember { .. }
@@ -1557,7 +1557,7 @@ fn settled_type(
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
             | ExprKind::DeferredPresent(local) => capture_types.get(local)?.clone(),
-            ExprKind::Capture(call) => match captured_output(program, locals, call) {
+            ExprKind::Capture { call, .. } => match captured_output(program, locals, call) {
                 CapturedOutput::Of(ty) => ty,
                 CapturedOutput::None => return None,
             },
@@ -1894,7 +1894,7 @@ pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
 /// ERR-7: a `let` initialized by a capture names its boundary.
 pub(super) fn captured_binding(kind: LocalKind, value: &Expr) -> Option<&Expr> {
     match &value.kind {
-        ExprKind::Capture(call) if kind == LocalKind::Let => Some(call),
+        ExprKind::Capture { call, .. } if kind == LocalKind::Let => Some(call),
         _ => None,
     }
 }

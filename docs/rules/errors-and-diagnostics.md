@@ -108,6 +108,10 @@ hgraph: partial
   collection with no members evaluates none (FN-9, MAP-7).
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- The hand-wired dictionary retains completed writes when evaluation fails. Generated dictionary writes remain open.
+
 ## ERR-6
 
 analyser: done
@@ -344,6 +348,7 @@ analyser: done
 lowering: partial
 
 - Hook values keep the source location of each operation, including a checked result or nullable read (ERR-17.3, #3556).
+- A captured call is at the name it calls, and its boundary at `capture` (ERR-17.3, ERR-17.7, #3381).
 - Left: attributing a failure to the call site (ERR-17.4) and reporting the first failure of a run.
 
 hgraph: planned
@@ -352,6 +357,7 @@ hgraph: planned
 
 hgl-rust: partial
 
+- Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.
 - A shared lifted scalar native reports the first call in wiring, even when
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes, adaptors and lifted HGL bodies.

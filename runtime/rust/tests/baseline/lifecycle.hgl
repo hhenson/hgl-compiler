@@ -1,0 +1,59 @@
+/** Node hooks and wakes at a common deadline. */
+module bench.lifecycle
+
+fn started(value: i64) -> i64 {
+    state total: i64 = 2
+    inject global_state
+    start { total *= 3 }
+    when {
+        total += value
+        return total
+    }
+    stop {
+        let final: i64 = get(global_state, "final total")
+        let checked = 1 // (if final == total { 1 } else { 0 })
+    }
+}
+
+fn remember_at_stop(value: i64) -> i64 {
+    inject global_state
+    when { return value }
+    stop {
+        if valid(value) { put(global_state, "final total", value) }
+    }
+}
+
+fn started_and_stopped(value: i64) -> i64 => remember_at_stop(started(value))
+
+# Start sets the total to 6 before the first tick. The graph publishes 7 at 0us
+# and 11 at 2us. The downstream stop stores 11 first so the upstream stop
+# can read it and the run ends normally (TIME-5, RUN-4, CRUN-6, CAP-6).
+test start_and_stop { eval started_and_stopped([1, _, 4]) }
+
+fn tagged() -> i64 {
+    state visits: i64 = 0
+    inject scheduler
+    start {
+        schedule(scheduler, 2us, tag: "first")
+        schedule(scheduler, 2us, tag: "second")
+        schedule(scheduler, 2us)
+        schedule(scheduler, 4us)
+    }
+    when scheduled() {
+        visits += 1
+        return 10 * visits + (if scheduler.is_scheduled { 1 } else { 0 })
+    }
+}
+
+fn alarm_at_two() -> i64 {
+    inject alarm
+    start { schedule(alarm, 2us) }
+    when scheduled() { return 100 }
+}
+
+fn simultaneous_wakes() -> i64 => tagged() + alarm_at_two()
+
+# All the 2us requests are delivered in one cycle (CAP-4, CAP-5, TIME-2).
+# The scheduler node runs once with only its 4us wake pending. The sum
+# publishes 111 at 2us, then 120 at 4us using the alarm's retained 100.
+test simultaneous_timers { eval simultaneous_wakes() }
