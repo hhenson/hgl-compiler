@@ -149,6 +149,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
+| `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
 | `fn ack(x: tuple<>?) -> bool => x != null` | A presence-only nullable connection: `()` is present, `null` is absent | [TYPE-14][types] |
 | `if open { return }`<br>`return x` | In a graph with a result, a bare `return` publishes nothing while that path runs; reaching the end with no value is `return.missing` | [CTRL-14][ctrl], [FN-7][fn] |

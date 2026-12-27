@@ -2,6 +2,64 @@
 
 use super::emit;
 
+/// CTRL-5, CTRL-10, EXPR-17 (#3833): a comprehension pass cannot
+/// take a return meant for the graph, even when both give the same type.
+#[test]
+fn a_return_from_a_comprehension_names_the_enclosing_graph() {
+    let emitted = super::emit_with(
+        &[(
+            "m.hgl",
+            r"module m
+fn collected(halt: bool, items: list<i64, 2>, ys: list<i64, 2>) -> list<i64, 2> {
+    let zs = [for item in items: {
+        if halt { return ys }
+        item
+    }]
+    return [zs[0] + 1, zs[1] + 1]
+}
+test early {
+    assert eval collected([true, false], [[10, 11], [20, 21]], [[99, 98], [99, 98]]) == [[99, 98], [21, 22]]
+}
+",
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let reason = emitted.blocked("early").expect("no pass continuation");
+    assert!(
+        reason.contains("a `return` from the enclosing graph in a list comprehension"),
+        "{reason}"
+    );
+}
+
+/// CTRL-5, EXPR-2: a block nested in a call has no statement continuation.
+/// A return in a nested tail must not escape through its outer block either.
+#[test]
+fn an_unsupported_returning_operand_is_refused_before_wiring() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r"module m
+fn echo(x: i64) -> i64 => x
+fn nested(cond: bool, x: i64) -> i64 {
+    return echo({
+        let v = x
+        {
+            if cond { return x }
+            v
+        }
+    }) + 1
+}
+",
+    )]);
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|report| report.contains("a `return` in a connection block")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// EXPR-2, ERR-5, ERR-12: what may fail before an arm that returns fails
 /// first. The arm's statements stand before the whole statement, so a read
 /// that may fail ahead of it leaves the function unwritten.

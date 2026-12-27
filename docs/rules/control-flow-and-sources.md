@@ -154,6 +154,13 @@ analyser: done
 
 lowering: partial
 
+- A connection block used directly in a declaration, assignment to a local or
+  return takes its consumer and the remaining graph into the continuing path
+  (#3833, CTRL-10). An anonymous graph, including a `map` callback, owns its
+  own returns (FN-14).
+- Left: a returning connection block nested in another operand (`BLOCK_RETURN`)
+  and a return from the graph in a composed comprehension (`COMPREHENSION_RETURN`)
+  are reported where lowering cannot carry the continuation.
 - A temporal return in a fixed-position or resolved constant-range loop selects the
   enclosing graph result. Only its continuing arm runs the rest of that pass,
   later passes and the graph tail. A return inside a statement block has the same
@@ -295,7 +302,9 @@ lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A hook’s statement `if` lowers each arm to its own block, dropping the tail value (#3296).
-- In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. A block with neither is reported defensively (`WIRE_BLOCK`).
+- In a graph, a block with no statements gives its tail as a connection. A returning
+  block follows CTRL-5 above. Other blocks with statements are `Block` steps.
+  A block with neither statements nor a tail is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

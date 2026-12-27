@@ -31,6 +31,14 @@ impl Builder<'_, '_> {
         sequence: &Expr,
         mut entry: &Expr,
     ) -> Operand {
+        // CTRL-5, EXPR-17: a pass has no continuation for a return from
+        // the enclosing graph. Check before stripping the entry's blocks.
+        if crate::graphs::returning(Some(value)) {
+            return self.refused(
+                value,
+                Unwritten::new(value.at, &reasons::COMPREHENSION_RETURN),
+            );
+        }
         let Some((element, count)) = extent(&value.ty) else {
             let refusal = Unwritten::new(value.at, &reasons::COMPOSED_LIST_SIZE);
             return self.refused(value, refusal);

@@ -89,6 +89,14 @@ fn arm_no_sink(x: i64) -> i64 {
     let ignored = if x >= 0 { charge(x) } else { x }
     return x
 }
+fn after_block(cond: bool, x: i64, y: i64) -> i64 {
+    let z = {
+        if cond { return y }
+        x
+    }
+    receipt(z)
+    return z + 1
+}
 fn nested_arm(x: i64) -> i64 {
     let ignored = if x >= 0 {
         let inner = if x > 0 { bill(x) } else { x }
@@ -155,6 +163,7 @@ fn switched_pure(x: i64) -> i64 {
             "combine_sink",
             "plain",
             "arm",
+            "after_block",
             "nested_arm",
             "cap",
             "cap_sink",
@@ -205,6 +214,20 @@ fn switched_pure(x: i64) -> i64 {
             .expect("arm has a selection");
         assert!(selection.branches[0].body.holds_sink);
         assert!(!selection.branches[1].body.holds_sink);
+
+        // CTRL-5, CTRL-10 (#3833): only the continuing branch owns the
+        // receipt after the block. Nothing follows in the parent graph.
+        let [statement] = graph(lowered, "after_block").body.as_slice() else {
+            panic!("the block takes the rest of the graph")
+        };
+        let [Step::Block(block)] = statement.steps.as_slice() else {
+            panic!("a statement block")
+        };
+        let [Step::Selection(selection)] = block.body[0].steps.as_slice() else {
+            panic!("a returning selection")
+        };
+        assert!(!selection.branches[0].body.holds_sink);
+        assert!(selection.branches[1].body.holds_sink);
 
         // Verify `cap_sink` child holds a sink while `cap_pure` child does not.
         let cap_child = |name: &str| {

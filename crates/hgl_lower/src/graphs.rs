@@ -198,7 +198,33 @@ pub(crate) fn argument_arms<'s>(
     })
 }
 
-/// The value a statement evaluates, where [`argument_arms`] looks.
+/// CTRL-5, CTRL-10: put a returning connection block's consumer after
+/// its statements. Only a path that reaches the tail evaluates it.
+/// A discarded block already stands as a statement.
+pub(crate) fn block_arm(statement: &Stmt) -> Option<(Location, Vec<Stmt>)> {
+    if matches!(statement, Stmt::Expr(_)) {
+        return None;
+    }
+    let block = statement_value(statement)?;
+    let ExprKind::Block {
+        statements,
+        value: Some(tail),
+    } = &block.kind
+    else {
+        return None;
+    };
+    if !block.is_connection() || !returning(Some(block)) {
+        return None;
+    }
+    let mut arm = statements.clone();
+    let mut value = (**tail).clone();
+    // TYPE-14: the consumer may take the whole block as nullable.
+    value.widened |= block.widened;
+    arm.push(with_argument(statement, &[], value));
+    Some((block.at, arm))
+}
+
+/// The value a statement evaluates, where [`argument_arms`] and [`block_arm`] look.
 fn statement_value(statement: &Stmt) -> Option<&Expr> {
     match statement {
         Stmt::Return {
@@ -364,6 +390,8 @@ pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
         Stmt::Declare {
             value: Some(value), ..
         } if returning_temporal_if(value) => true,
+        // CTRL-5, CTRL-10: the block's consumer continues in its arm.
+        _ if block_arm(statement).is_some() => true,
         // CTRL-5: an argument that returns is lowered as an `if` standing
         // as a statement.
         _ if argument_arms(program, statement).is_some() => true,
