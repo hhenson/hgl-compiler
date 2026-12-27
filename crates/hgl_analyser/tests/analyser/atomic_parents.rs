@@ -15,6 +15,98 @@ const SHAPES: &str = concat!(
     "struct Round : Solid { r: f64 }\n",
 );
 
+/// GEN-41: R6 chooses the nearer parent under `atomic`, independent of
+/// declaration order. R5 still gives the exact candidate priority.
+#[test]
+fn nearer_atomic_parent_wins_after_exactness() {
+    let checked = module(&format!(
+        "{SHAPES}\
+operator tag<T>(a: T) -> i64
+impl fn tag(a: atomic<Shape>) -> i64 {{ when {{ return 1 }} }}
+impl fn tag(a: atomic<Solid>) -> i64 {{ when {{ return 2 }} }}
+fn nearer(r: atomic<Round>) -> i64 => tag(r)
+
+operator exact<T, U>(a: T, b: U) -> i64
+impl fn exact(a: atomic<Solid>, b: i64) -> i64 {{ when {{ return 1 }} }}
+impl fn exact<B>(a: atomic<Round>, b: B) -> i64 {{ when {{ return 2 }} }}
+fn unchanged(r: atomic<Round>) -> i64 => exact(r, 1)
+
+operator mixed<T>(a: T) -> i64
+impl fn mixed(a: atomic<Shape>) -> i64 {{ when {{ return 1 }} }}
+impl const fn mixed(a: Solid) -> i64 => 2
+fn lifted_nearer(r: atomic<Round>) -> i64 => mixed(r)
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(selected(&checked, "nearer"), ["tag(atomic<Solid>)"]);
+    assert_eq!(selected(&checked, "unchanged"), ["exact(atomic<Round>, B)"]);
+    assert_eq!(selected(&checked, "lifted_nearer"), ["lifted mixed(Solid)"]);
+}
+
+/// GEN-41: parent distance compares instantiated types. A written-out
+/// parent still outranks a nearer parent with a generic parameter.
+#[test]
+fn generic_parent_specificity_uses_the_call_bindings() {
+    let checked = module(
+        "abstract struct Shape { name: str }
+abstract struct Sized<S> : Shape { size: S }
+abstract struct Sided<A> : Sized<A> { sides: A }
+struct Tile : Sided<i64> {}
+
+operator kind<T, U>(key: U, value: T) -> str
+impl const fn kind<A>(key: A, value: Sided<A>) -> str => \"near\"
+impl const fn kind<B>(key: B, value: Sized<B>) -> str => \"far\"
+const fn nearer(value: Tile) -> str => kind(1, value)
+
+operator written<T, U>(key: U, value: T) -> str
+impl const fn written<A>(key: A, value: Sided<A>) -> str => \"near\"
+impl const fn written<B>(key: B, value: Shape) -> str => \"written\"
+const fn fully_written(value: Tile) -> str => written(1, value)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(selected(&checked, "nearer"), ["kind(A, Sided<A>)"]);
+    assert_eq!(selected(&checked, "fully_written"), ["written(B, Shape)"]);
+}
+
+/// GEN-41, GEN-5e: unrelated parents tie at their parameter. A nearer
+/// parent and another parameter can trade specificity without a winner.
+#[test]
+fn parent_specificity_combines_with_the_other_parameters() {
+    let checked = module(
+        "abstract struct Shape { name: str }
+abstract struct Flat : Shape { sides: i64 }
+abstract struct Priced { price: f64 }
+struct Tile : Flat, Priced {}
+
+operator tied<T>(value: T) -> str
+impl const fn tied(value: Flat) -> str => \"flat\"
+impl const fn tied(value: Priced) -> str => \"priced\"
+const fn unrelated(value: Tile) -> str => tied(value)
+
+operator other<T, U>(value: T, key: U) -> str
+impl const fn other<B>(value: Flat, key: B) -> str => \"flat\"
+impl const fn other(value: Priced, key: i64) -> str => \"priced\"
+const fn breaks_tie(value: Tile) -> str => other(value, 1)
+
+operator opposed<T, U>(value: T, key: U) -> str
+impl const fn opposed<B>(value: Flat, key: B) -> str => \"near\"
+impl const fn opposed(value: Shape, key: i64) -> str => \"far\"
+const fn conflict(value: Tile) -> str => opposed(value, 1)
+",
+    );
+    let findings = checked.summary();
+    assert_eq!(findings.len(), 2, "{}", checked.report);
+    assert!(
+        findings
+            .iter()
+            .all(|line| line.contains("operator.ambiguous")),
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "breaks_tie"), ["other(Priced, i64)"]);
+}
+
 /// TYPE-3: "A struct is a value where an abstract struct it inherits from
 /// is expected, through any number of parents": the whole struct an atomic
 /// connection carries is one, at a node, a graph, a result, an annotated

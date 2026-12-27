@@ -697,9 +697,10 @@ analyser: unscheduled
 
 ## GEN-41
 
-analyser: planned
+analyser: partial
 
-- Proposed: prefer the nearer parent at R6 of operator selection (GEN-5n, #3850).
+- At R6, prefer the nearer admitted parent, including inside an atomic or with bound generic arguments. R5 exactness takes priority, and a fully written parent outranks a generic parent. Unrelated parents tie at their parameter. Tests: `atomic_parents`, `sheet.functions::nearer_parent`.
+- Left: cycles of pairwise preferences across parameters await a rule (hgl_spec#671).
 
 ## GEN-42
 

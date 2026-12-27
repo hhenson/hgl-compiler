@@ -2438,9 +2438,10 @@ impl<'a> Typer<'a> {
             |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
         let structurally_outranks = |left: &Chosen<'_>, right: &Chosen<'_>| {
             selection::outranks(
-                (left.declared, &left.type_packs),
-                (right.declared, &right.type_packs),
+                (left.declared, &left.taken, &left.type_packs),
+                (right.declared, &right.taken, &right.type_packs),
                 public,
+                &|left, right| super::fit::parent_order(program, left, right),
             )
         };
         let (mut selected, pending) = selection::rank(

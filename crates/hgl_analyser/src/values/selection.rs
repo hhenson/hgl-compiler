@@ -10,8 +10,10 @@ use hgl_diagnostics::Location;
 use crate::declared::{names_parameter, substitute_with_packs};
 use crate::hir::{TypePackArgument, ValueCategory};
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program, Role};
+use crate::type_facts::mentions_any;
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
+    Type,
 };
 
 /// A value candidate of an operator: the positions of its module and of
@@ -337,13 +339,16 @@ impl Specific {
 struct RankingType<'a> {
     ty: &'a Type,
     pattern: Option<&'a Type>,
+    // GEN-41 checks inheritance with the call's bindings, while GEN-12
+    // compares the variables and type shapes the candidate declared.
+    taken: Option<&'a Type>,
     generics: &'a [GenericParameter],
     pack_length: &'a dyn Fn(usize) -> Option<usize>,
 }
 
 impl<'a> RankingType<'a> {
     fn child(self, ty: &'a Type, index: usize) -> Self {
-        let written = self.pattern.and_then(|written| match written {
+        let child = |parent: &'a Type| match parent {
             Type::Nullable(inner)
             | Type::Set(inner)
             | Type::Endpoint(inner)
@@ -364,10 +369,11 @@ impl<'a> RankingType<'a> {
                 Argument::Constant(_) | Argument::NoResult => None,
             },
             _ => None,
-        });
+        };
         Self {
             ty,
-            pattern: written,
+            pattern: self.pattern.and_then(child),
+            taken: self.taken.and_then(child),
             ..self
         }
     }
@@ -450,13 +456,64 @@ impl<'a> RankingType<'a> {
                 std::iter::repeat_n(Some(element), length)
             })
             .chain(std::iter::repeat(None));
-        elements.iter().zip(written).map(move |(ty, written)| Self {
-            ty,
-            pattern: written,
-            ..self
-        })
+        let taken = match self.taken {
+            Some(Type::Tuple(elements)) => elements.as_slice(),
+            _ => &[],
+        };
+        elements
+            .iter()
+            .zip(written)
+            .enumerate()
+            .map(move |(index, (ty, written))| Self {
+                ty,
+                pattern: written,
+                taken: taken.get(index),
+                ..self
+            })
     }
 }
+
+/// GEN-41: rank abstract struct types after admission has supplied their
+/// generic arguments. Check whether each parent was written out before
+/// using the inheritance order.
+fn parent_specificity(
+    parent_order: &ParentOrder<'_>,
+    left: RankingType<'_>,
+    right: RankingType<'_>,
+) -> Option<Specific> {
+    let is_struct = |ty: &Type| {
+        matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        )
+    };
+    // FN-12: a lifted value candidate can take the payload of the same
+    // connection a temporal candidate takes whole. R5 has already
+    // compared the readings, including any wiring of constants.
+    let (left, right) = match (left.ty, right.ty) {
+        (Type::Atomic(held), other) if is_struct(held) && is_struct(other) => {
+            (left.child(held, 0), right)
+        }
+        (other, Type::Atomic(held)) if is_struct(other) && is_struct(held) => {
+            (left, right.child(held, 0))
+        }
+        (left_type, right_type) if is_struct(left_type) && is_struct(right_type) => (left, right),
+        _ => return None,
+    };
+    let inherited = parent_order(left.taken?, right.taken?)?;
+    Some(match (mentions_any(left.ty), mentions_any(right.ty)) {
+        (false, true) => Specific::More,
+        (true, false) => Specific::Less,
+        _ => inherited,
+    })
+}
+
+/// The relation between distinct abstract parents, supplied by operator
+/// selection. Other uses of structural specificity need no parent order.
+type ParentOrder<'a> = dyn Fn(&Type, &Type) -> Option<Specific> + 'a;
 
 /// The type variables two candidates write in the same place, in the
 /// order [`specificity`] meets them; `None` for an element of a pack.
@@ -475,10 +532,17 @@ fn specificity(
     left: RankingType<'_>,
     right: RankingType<'_>,
     occurrences: &Occurrences,
+    parent_order: &ParentOrder<'_>,
 ) -> Specific {
     let all = |pairs: &mut dyn Iterator<Item = Specific>| pairs.fold(Specific::Same, Specific::and);
-    let compare =
-        |l, r, index| specificity(left.child(l, index), right.child(r, index), occurrences);
+    let compare = |l, r, index| {
+        specificity(
+            left.child(l, index),
+            right.child(r, index),
+            occurrences,
+            parent_order,
+        )
+    };
     // GEN-5, TYPE-16: a bare `W` is admitted where a `delta<atomic<W?>>`
     // is expected, as a `T` is where a `T?` is. Beside a pattern that is
     // no delta, variable, or nullable, the delta is compared as its twin
@@ -493,12 +557,12 @@ fn specificity(
     if plain(right.ty)
         && let Some(twin) = left.atomic_twin()
     {
-        return specificity(twin, right, occurrences);
+        return specificity(twin, right, occurrences, parent_order);
     }
     if plain(left.ty)
         && let Some(twin) = right.atomic_twin()
     {
-        return specificity(left, twin, occurrences);
+        return specificity(left, twin, occurrences, parent_order);
     }
     match (left.ty, right.ty) {
         (Type::Parameter { at: l, .. }, Type::Parameter { at: r, .. }) => {
@@ -513,10 +577,10 @@ fn specificity(
         // candidate may take `i64` where another takes `T?`. They are
         // compared as the types under the `?`.
         (Type::Nullable(inner), other) if !matches!(other, Type::Nullable(_)) => {
-            specificity(left.child(inner, 0), right, occurrences)
+            specificity(left.child(inner, 0), right, occurrences, parent_order)
         }
         (other, Type::Nullable(inner)) if !matches!(other, Type::Nullable(_)) => {
-            specificity(left, right.child(inner, 0), occurrences)
+            specificity(left, right.child(inner, 0), occurrences, parent_order)
         }
         (Type::Nullable(left), Type::Nullable(right))
         | (Type::Set(left), Type::Set(right))
@@ -561,7 +625,7 @@ fn specificity(
                 _ => all(&mut left
                     .tuple_children(left_elements)
                     .zip(right.tuple_children(right_elements))
-                    .map(|(left, right)| specificity(left, right, occurrences))),
+                    .map(|(left, right)| specificity(left, right, occurrences, parent_order))),
             }
         }
         (
@@ -653,6 +717,7 @@ fn specificity(
         // Two types with no variable in them: one type, where both
         // candidates admit the call.
         (left, right) if left == right => Specific::Same,
+        _ if let Some(order) = parent_specificity(parent_order, left, right) => order,
         // Of another shape. GEN-5: "Concrete types outrank variables".
         (left, right) => match (names_parameter(left), names_parameter(right)) {
             (false, true) => Specific::More,
@@ -746,16 +811,19 @@ pub(super) fn alternative_specificity(
         RankingType {
             ty: &better_expanded,
             pattern: Some(better),
+            taken: None,
             generics: better_generics,
             pack_length: &better_length,
         },
         RankingType {
             ty: &worse_expanded,
             pattern: Some(worse),
+            taken: None,
             generics: worse_generics,
             pack_length: &worse_length,
         },
         &Occurrences::default(),
+        &|_, _| None,
     )
 }
 
@@ -793,9 +861,10 @@ fn sharing(occurrences: &[(Option<Location>, Option<Location>)]) -> Specific {
 /// place, the one that repeats a variable where the other writes
 /// independent ones outranks it ([`sharing`], GEN-12b).
 pub(super) fn outranks(
-    (better, better_packs): (&Signature, &[TypePackArgument]),
-    (worse, worse_packs): (&Signature, &[TypePackArgument]),
+    (better, better_taken, better_packs): (&Signature, &Signature, &[TypePackArgument]),
+    (worse, worse_taken, worse_packs): (&Signature, &Signature, &[TypePackArgument]),
     public: &Signature,
+    parent_order: &ParentOrder<'_>,
 ) -> bool {
     let pack_weight = |packs: &[TypePackArgument]| {
         packs
@@ -832,16 +901,25 @@ pub(super) fn outranks(
                 RankingType {
                     ty: &better_expanded,
                     pattern: Some(better_type),
+                    taken: better_taken
+                        .parameters
+                        .get(better_index)
+                        .map(|parameter| &parameter.ty),
                     generics: better_generics,
                     pack_length: &better_length,
                 },
                 RankingType {
                     ty: &worse_expanded,
                     pattern: Some(worse_type),
+                    taken: worse_taken
+                        .parameters
+                        .get(worse_index)
+                        .map(|parameter| &parameter.ty),
                     generics: worse_generics,
                     pack_length: &worse_length,
                 },
                 &occurrences,
+                parent_order,
             ))
         })
         .fold(Specific::Same, Specific::and);

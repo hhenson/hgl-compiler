@@ -316,8 +316,11 @@ export struct SpotTrade : Trade {
     price: Money
 }
 
-/** A trade settled later. */
-export struct ForwardTrade : Trade {
+/** Trades booked for future settlement. */
+export abstract struct DeferredTrade : Trade {}
+
+/** A forward trade, with the months until settlement. */
+export struct ForwardTrade : DeferredTrade {
     months: i64
 }
 
@@ -336,6 +339,15 @@ test the_larger_trade_keeps_its_own_type {
     let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
     let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
     assert larger_trade(near, far).months == 1
+}
+
+operator booking_desk<T>(trade: T) -> str
+impl const fn booking_desk(trade: Trade) -> str => "general"
+impl const fn booking_desk(trade: DeferredTrade) -> str => "forwards"
+
+# GEN-41: ForwardTrade takes the candidate for its nearer parent.
+test forward_trades_go_to_the_forwards_desk {
+    assert booking_desk(ForwardTrade(book: "metals", quantity: 5, months: 1)) == "forwards"
 }
 
 /** The months until a trade of any kind settles. */
