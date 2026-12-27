@@ -553,9 +553,10 @@ impl<'a> Bodies<'a> {
         let mut read = BTreeMap::new();
         for body in waiting {
             let mut walk = Walk::new(self, table);
-            let statements = self.statements(body);
-            walk.block(statements, None);
-            walk.outputs(statements);
+            let mut statements = self.statements(body).to_vec();
+            super::ordinary::select(self.program, &mut statements);
+            walk.block(&statements, None);
+            walk.outputs(&statements);
             read.insert(body, walk.sites);
         }
         settle(&mut read, found);
@@ -774,6 +775,9 @@ impl<'a, 't> Walk<'a, 't> {
                     if returns {
                         self.returning.get_or_insert(child);
                     }
+                } else if cases.is_empty() {
+                    // A switch reduced to its default composes it once.
+                    arms(self);
                 } else {
                     self.counted(arms);
                 }

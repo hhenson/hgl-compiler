@@ -209,6 +209,42 @@ fn an_instance_called_and_not_bound_fails() {
     );
 }
 
+/// CTRL-1, CTRL-15, SVC-11 item 7: bind only the instance an ordinary
+/// choice composes, including where a switch selects its default.
+#[test]
+fn an_ordinary_choice_only_requires_the_selected_service() {
+    for body in [
+        "return if LIVE { quotes{path: \"a\"}() } else { quotes{path: \"b\"}() }",
+        "switch ROUTE { case 1: return quotes{path: \"a\"}()
+                         default: return quotes{path: \"b\"}() }",
+        "switch ROUTE { case 2: return quotes{path: \"b\"}()
+                         default: return quotes{path: \"a\"}() }",
+    ] {
+        let text = format!(
+            r#"module m
+const LIVE: bool = true
+const ROUTE: i64 = 1
+feed quotes() -> i64
+adaptor prices serves quotes {{ quotes = 7 }}
+fn first() -> i64 {{ {body} }}
+test t {{
+    bind prices at "a"
+    let seen = eval first()
+}}
+"#
+        );
+        let failed = failures(&[("m.hgl", &text)]);
+        assert!(failed.is_empty(), "{failed:#?}");
+        let wrong_bind = text.replace("bind prices at \"a\"", "bind prices at \"b\"");
+        let failed = failures(&[("m.hgl", &wrong_bind)]);
+        assert_eq!(failed.len(), 1, "{failed:#?}");
+        assert!(
+            failed[0].starts_with("admission.not_bound SVC-11 `quotes{path: \"a\"}()`"),
+            "{failed:#?}"
+        );
+    }
+}
+
 /// SVC-11 item 7: a channel that the body of a bound adaptor calls is an
 /// instance called.
 #[test]
