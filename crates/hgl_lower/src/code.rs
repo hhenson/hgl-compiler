@@ -12,7 +12,6 @@ pub use call::{
     Source, Stop, Target, entries_list,
 };
 pub use function::{Check, Function, FunctionId, Functions, Raises};
-pub(crate) use value::tested_as;
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
     question,

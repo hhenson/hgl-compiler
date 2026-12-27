@@ -1,0 +1,31 @@
+module demo.compound_null_tests
+
+# ERR-12, TYPE-14, CTRL-10: test the value that reaches the comparison.
+fn block_null(gate: bool) -> bool {
+    when { return ({ null }) == null }
+}
+
+fn conditional_null(gate: bool) -> bool {
+    when { return null != (if gate { null } else { null }) }
+}
+
+fn returning_or_null(gate: bool) -> bool {
+    when { return (if gate { return false }) == null }
+}
+
+fn returning_or_explicit_null(gate: bool) -> bool {
+    when { return null != ({ if gate { return true } else { null } }) }
+}
+
+fn checked_condition(gate: bool) -> bool {
+    when { return (if (if gate { true }) { null }) == null }
+}
+
+test compound_presence {
+    assert eval block_null([true]) == [true]
+    assert eval conditional_null([true, false]) == [false, false]
+    assert eval returning_or_null([true, false]) == [false, true]
+    assert eval returning_or_explicit_null([true, false]) == [true, false]
+    assert eval checked_condition([true]) == [true]
+    assert raises("value.null") { eval checked_condition([false]) }
+}

@@ -1287,10 +1287,9 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            let null = matches!(of.kind, K::Literal(Constant::Written(Literal::Null)));
             if value.ty != boolean
                 || *test
-                    != code::tested_as(of.local(), &of.ty, null, |id| {
+                    != of.tested_as(|id| {
                         matches!(code.locals[id].ty, Type::Nullable(_))
                     })
             {
