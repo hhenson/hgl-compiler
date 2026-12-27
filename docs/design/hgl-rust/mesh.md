@@ -463,6 +463,8 @@ so it gives the read up or closes the circle before the cycle ends.
 - At the end of a cycle nothing waits and nothing is set aside. A checkpoint holds the members, the key of each selection, and **all that orders**
   (proposed, not built): the rank of each member (4 bytes), the slot numbers and the free list, which it has already (`engine-core.md` 7), and the
   order of the edges in each member's list of readers, which the search for a path follows. `needed` is counted again.
+  Members that go in one cycle stop, and go on the free list, in slot order. Otherwise the free list would hang on the order of what a member
+  reads, which is not saved (run by the architect).
 - **So a run that starts again decides as the first would have,** also what "Where 2 and 3 meet" in section 2 leaves to the order. With ranks built
   anew it could fail where the first run did not, and then again at each try from the same checkpoint. The rule itself promises nothing about
   the order.
