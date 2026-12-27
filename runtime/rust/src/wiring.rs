@@ -25,12 +25,14 @@ use crate::store::Store;
 use crate::stored::registered;
 
 mod branch;
+mod capture;
 mod lifted;
 mod map;
 mod reduce;
 mod refs;
 
 pub use branch::{BranchScalar, Cases};
+pub use capture::Captured;
 use map::Outer;
 pub use map::Splits;
 pub use reduce::{ReduceStep, Reduction};
@@ -160,11 +162,23 @@ pub(crate) struct Wired {
 #[derive(Default)]
 pub(crate) struct Graph {
     pub(crate) nodes: Vec<Wired>,
+    /// Captures which can stop hearing their inputs permanently.
+    terminal: Vec<u32>,
     edges: Vec<Edge>,
     refs: References,
 }
 
 impl Graph {
+    /// ERR-8, FN-3. Reserve a retirement bitmap only when a permanent
+    /// capture survives pruning.
+    pub(crate) fn retired_words(&self, used: &[bool], count: usize) -> u32 {
+        if self.terminal.iter().any(|&node| used[node as usize]) {
+            (count as u32).div_ceil(64)
+        } else {
+            0
+        }
+    }
+
     /// What a node reads, in the order of its inputs. All of it was wired
     /// before the node.
     pub(crate) fn inputs(&self, node: u32) -> &[Edge] {

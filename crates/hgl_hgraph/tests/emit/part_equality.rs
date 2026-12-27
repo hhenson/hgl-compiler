@@ -33,8 +33,8 @@ fn a_type_that_holds_itself_is_declined_in_either_field_order() {
     assert_eq!(
         emitted.reported,
         [
-            "demo.links.hgl:15:45 the hgraph target does not write `==` of `Link`, which holds itself, by a part's own `==` yet",
-            "demo.links.hgl:16:45 the hgraph target does not write `==` of `Knot`, which holds itself, by a part's own `==` yet",
+            "demo.links.hgl:15:47 the hgraph target does not write `==` of `Link`, which holds itself, by a part's own `==` yet",
+            "demo.links.hgl:16:47 the hgraph target does not write `==` of `Knot`, which holds itself, by a part's own `==` yet",
         ]
     );
 }
@@ -57,4 +57,22 @@ fn a_tuple_beside_a_nullable_delta_is_compared_as_that_delta() {
         ),
     )]);
     assert_eq!(emitted.reported, [] as [&str; 0]);
+}
+
+/// OPS-2, TYPE-9: the comparison of a struct calls the payload's
+/// declared equality for an atomic field, just as a field read would.
+#[test]
+fn an_atomic_field_uses_the_equality_of_its_held_value() {
+    let unit = super::module(
+        r#"module m
+struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
+struct Record { grade: atomic<Grade> }
+const fn equal_records(a: Record, b: Record) -> bool => a == b
+"#,
+    );
+    assert!(unit.contains("(lhs.grade_hgl, rhs.grade_hgl)"), "{unit}");
 }
