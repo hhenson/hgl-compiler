@@ -44,11 +44,12 @@ fn list(bytes: usize, changed: usize, readers: usize, threaded: bool, share: boo
 // Str. ASCII makes every patch boundary a valid UTF-8 boundary.
 fn text(bytes: usize, changed: usize, readers: usize, threaded: bool, share: bool) -> f64 {
     let initial = "0".repeat(bytes);
+    let kept = bytes - changed;
     let changes = ["A".repeat(changed), "B".repeat(changed)];
     let verify = |value: &str, version: usize| {
-        let (prefix, tail) = value.split_at(changed);
-        assert_eq!(prefix, changes[(version - 1) % 2]);
-        assert_eq!(tail, &initial[changed..]);
+        let (prefix, tail) = value.split_at(kept);
+        assert_eq!(prefix, &initial[..kept]);
+        assert_eq!(tail, changes[(version - 1) % 2]);
     };
     if share {
         let mut scratch = String::with_capacity(bytes);
@@ -58,13 +59,13 @@ fn text(bytes: usize, changed: usize, readers: usize, threaded: bool, share: boo
             bytes,
             || Str::from(initial.as_str()),
             |v, i| {
-                // Str has no in-place edit. Only a patch needs the old suffix.
-                *v = if changed == bytes {
+                // Str has no in-place edit. Only a patch needs the old prefix.
+                *v = if kept == 0 {
                     Str::from(changes[i].as_str())
                 } else {
                     scratch.clear();
+                    scratch.push_str(&v.as_str()[..kept]);
                     scratch.push_str(&changes[i]);
-                    scratch.push_str(&v.as_str()[changed..]);
                     Str::from(scratch.as_str())
                 };
             },
@@ -76,7 +77,10 @@ fn text(bytes: usize, changed: usize, readers: usize, threaded: bool, share: boo
             readers,
             bytes,
             || initial.clone(),
-            |v, i| v.replace_range(..changed, &changes[i]),
+            |v, i| {
+                v.truncate(kept);
+                v.push_str(&changes[i]);
+            },
             |v, version| verify(v, version),
         )
     }
