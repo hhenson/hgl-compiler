@@ -293,7 +293,8 @@ const fn negative() -> i64 => score<-1>(true)
 const fn passed_on<const n: f64>() -> i64 => score<n>(true)
 const fn listed() -> i64 => rates<[1, 2]>(true)
 const fn member() -> i64 => side<.sell>(true)
-const fn dependent() -> i64 => typed<f64, 2>(true)",
+const fn dependent() -> i64 => typed<f64, 2>(true)
+const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
     );
     for function in [
         "whole",
@@ -308,6 +309,21 @@ const fn dependent() -> i64 => typed<f64, 2>(true)",
     assert_eq!(selected(&checked, "listed"), ["rates(bool)"]);
     assert_eq!(selected(&checked, "member"), ["side(bool)"]);
     assert_eq!(selected(&checked, "dependent"), ["typed(bool)"]);
+    assert_eq!(selected(&checked, "named_dependent"), ["typed(bool)"]);
+    let ExprKind::Call {
+        callee:
+            Callee::Candidate {
+                operator_generics, ..
+            },
+        ..
+    } = &returned(&checked, "named_dependent").kind
+    else {
+        panic!("expected a selected operator candidate");
+    };
+    assert!(matches!(
+        &operator_generics[1],
+        Argument::Constant(constant) if matches!(constant.value, ConstantValue::Float(value) if value == 2.0)
+    ));
 }
 
 /// The same with one candidate: an `f64` is no argument for the `i64` one, as
@@ -388,6 +404,20 @@ const fn rejected(q: bool) -> i64 => real<i64>({argument})"
             "{argument}"
         );
     }
+}
+
+/// EXPR-5, GEN-8: a written type also fixes a homogeneous pack element.
+#[test]
+fn a_packed_literal_fixed_to_i64_fits_no_float_candidate() {
+    let checked = module(
+        "operator real<T>(xs: ...T) -> i64
+impl const fn real(xs: ...f64) -> i64 => 1
+const fn rejected(q: bool) -> i64 => real<i64>(7)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:38 operator/operator.no_candidate GEN-5"]
+    );
 }
 
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written

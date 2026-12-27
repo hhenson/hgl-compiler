@@ -13,6 +13,7 @@
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
+#include <hgraph/types/metadata/type_realization.h>
 #include <hgraph/types/value/native_value_impl.h>
 #include <hgraph/types/value/specialized_views.h>
 
@@ -230,6 +231,12 @@ struct hgraph::scalar_descriptor<std::optional<T>> : hgraph::scalar_descriptor<h
 template <class T>
     requires hglrt::detail::tuple_or_fixed_list<T>
 struct hgraph::native_value_detail::container<std::optional<T>> {
+    // TYPE-9, TYPE-14: realize the enclosing optional as well as T.
+    // Its emplacement copies the payload into the optional's own layout.
+    static void resolve(resolved_type& type) {
+        type.binding = value_type_for_wiring(type.schema);
+    }
+
     static Value pack(const std::optional<T>& value) {
         Value packed{resolved<std::optional<T>>().binding};
         if (value.has_value()) {

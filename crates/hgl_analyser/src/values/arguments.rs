@@ -883,6 +883,12 @@ impl<'a> Typer<'a> {
                     } else {
                         self.read_source(node, Some(&ordinary))
                     }
+                } else if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
+                    // TST-5, TYPE-9: eval selects its target in graph mode,
+                    // but a constructor in a trace cell builds an ordinary
+                    // value. Shape its literals with the held field type.
+                    let ordinary = ordinary_place(self.env.program, &slot.ty);
+                    self.read_source(node, argument_place(&ordinary, node))
                 } else {
                     let place = argument_place(&slot.ty, node);
                     // TYPE-10: a fixed list at the tail of a block
@@ -1145,6 +1151,13 @@ impl<'a> Typer<'a> {
                 // held to the declared `atomic<...>` boundary (EXPR-5).
                 let expected = field_value_type(&slot.ty);
                 self.fit(value, &expected, &place)
+            } else if self.modes.graph() && self.env.testing() && !self.admits(&slot.ty, &value.ty)
+            {
+                // TST-5, TYPE-9: a bound field value in a trace cell fits
+                // the same held type as a literal. Delta arguments retain
+                // their written types in ordinary_place.
+                let ordinary = ordinary_place(self.env.program, &slot.ty);
+                self.fit(value, &ordinary, &place)
             } else {
                 self.fit(value, &slot.ty, &place)
             }

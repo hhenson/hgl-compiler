@@ -68,6 +68,26 @@ fn intersect(left: (u64, Option<u64>), right: (u64, Option<u64>)) -> (u64, Optio
     (left.0.max(right.0), left.1.into_iter().chain(right.1).min())
 }
 
+/// GEN-10c, GEN-17: every callback that reflects this pack constrains
+/// its one width, wherever a declaration writes the bounds.
+pub(super) fn reflected_widths(
+    signature: &Signature,
+    pack: Location,
+    declared: (u64, Option<u64>),
+) -> (u64, Option<u64>) {
+    signature
+        .parameters
+        .iter()
+        .filter_map(|parameter| {
+            let Type::Function(function) = &parameter.ty else {
+                return None;
+            };
+            let named = function.named_pack.as_ref()?;
+            (named.at == pack).then_some(named.bounds)
+        })
+        .fold(declared, intersect)
+}
+
 /// What the accepted callbacks contribute before value arguments are fitted.
 pub(super) enum Reflections {
     /// The first complete binding and whether its width has been checked.
@@ -3374,6 +3394,28 @@ fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
     waiting
 }
 
+/// EXPR-9: without a known dictionary place the first reading
+/// represents key-value entries as a sequence of pairs.
+pub(super) fn dictionary_entries(value: &Expr) -> impl Iterator<Item = (&Expr, &Expr)> {
+    let (pairs, tuples) = match &value.kind {
+        ExprKind::Pairs(entries) => (entries.as_slice(), &[][..]),
+        ExprKind::Sequence(entries) => (&[][..], entries.as_slice()),
+        _ => (&[][..], &[][..]),
+    };
+    pairs
+        .iter()
+        .map(|(key, value)| (key, value))
+        .chain(tuples.iter().filter_map(|entry| {
+            let ExprKind::Tuple(pair) = &entry.kind else {
+                return None;
+            };
+            let [key, value] = pair.as_slice() else {
+                return None;
+            };
+            Some((key, value))
+        }))
+}
+
 /// GEN-2b, GEN-7, EXPR-9: a contextual aggregate retains the type
 /// of its original place even after its children settle. Follow the
 /// declared shape to the children that can give independent evidence.
@@ -3422,22 +3464,16 @@ pub(super) fn contextual_inputs<'a>(
                 visit(element, entry);
             }
         }
-        // EXPR-9: without a known dictionary place the first reading
-        // represents key-value entries as a sequence of pairs.
-        (Type::Dict { key, value }, ExprKind::Sequence(entries)) => {
-            for entry in entries {
-                if let ExprKind::Tuple(pair) = &entry.kind
-                    && let [k, v] = pair.as_slice()
-                {
-                    visit(key, k);
-                    visit(value, v);
-                }
-            }
-        }
-        (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
-            for (k, v) in entries {
+        (
+            Type::Dict {
+                key,
+                value: element,
+            },
+            ExprKind::Sequence(_) | ExprKind::Pairs(_),
+        ) => {
+            for (k, v) in dictionary_entries(value) {
                 visit(key, k);
-                visit(value, v);
+                visit(element, v);
             }
         }
         (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {

@@ -102,6 +102,7 @@ impl<'a> Typer<'a> {
         } else if matches!(
             self.env.declaration.kind,
             DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Dispatch
                 | DeclarationKind::Implementation(Role::Temporal, _)
         ) {
             // A node or a source, outside its hooks.

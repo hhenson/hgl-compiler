@@ -2310,10 +2310,8 @@ impl<'a> Typer<'a> {
         let inputs: Vec<_> = given
             .iter()
             .filter_map(|argument| {
-                let index = argument.key.public_parameter(public)?;
-                let parameter = &public.parameters[index];
-                (parameter.pack.is_none()
-                    && argument.dependent_callback.is_none()
+                let parameter = written_input_parameter(public, &argument.key)?;
+                (argument.dependent_callback.is_none()
                     && mentions(&parameter.ty, &written))
                 .then_some((argument, parameter))
             })
@@ -2413,12 +2411,11 @@ impl<'a> Typer<'a> {
         if written.is_empty() || argument.explicit.is_some() || read_later {
             return;
         }
-        let Some(slot) = argument.key.public_parameter(public) else {
+        let Some(parameter) = written_input_parameter(public, &argument.key) else {
             return;
         };
-        let parameter = &public.parameters[slot];
         let places: Vec<_> = written.iter().map(|(at, _)| *at).collect();
-        if parameter.pack.is_some() || !mentions(&parameter.ty, &places) {
+        if !mentions(&parameter.ty, &places) {
             return;
         }
         let expected = substitute_within(&parameter.ty, written);
@@ -2885,10 +2882,23 @@ impl<'a> Typer<'a> {
                 ));
                 continue;
             }
+            // GEN-8c, GEN-13: a written type can determine the type of
+            // a named generic value before it is read as a constant.
             let expected = match &generic.kind {
-                GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
+                GenericKind::Value(ty) if names_parameter(ty) => {
+                    let bindings: Vec<_> = signature
+                        .generics
+                        .iter()
+                        .zip(&*found)
+                        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+                        .collect();
+                    let ty = substitute_within(ty, &bindings);
+                    (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+                }
+                GenericKind::Value(ty) => Some(ty.clone()),
                 _ => None,
             };
+            let expected = expected.as_ref();
             self.remember_type_queries_in(node);
             let read = self.source_constant(node, expected);
             if let (Some(ty @ Type::Set(element)), Err(fault)) = (expected, &read)
@@ -3029,6 +3039,26 @@ fn with_operator_packs(
         *operator_type_packs = packs;
     }
     (kind, ty)
+}
+
+/// The public place fixed by a written generic, including each entry of a
+/// homogeneous positional pack (FN-8, GEN-8).
+fn written_input_parameter<'s>(
+    public: &'s Signature,
+    key: &Key,
+) -> Option<&'s crate::types::Parameter> {
+    if let Some(index) = key.public_parameter(public) {
+        return public.parameters.get(index);
+    }
+    let Key::Position(position) = key else {
+        return None;
+    };
+    if *position < public.positional_parameters().count() {
+        return None;
+    }
+    public.parameters.iter().find(|parameter| {
+        parameter.pack == Some(Pack::Positional) && parameter.type_pack(&public.generics).is_none()
+    })
 }
 
 /// True where a value of a block or an `if`, at any depth, is a `T?` or
