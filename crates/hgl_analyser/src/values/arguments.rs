@@ -1151,9 +1151,7 @@ impl<'a> Typer<'a> {
                 // held to the declared `atomic<...>` boundary (EXPR-5).
                 let expected = field_value_type(&slot.ty);
                 self.fit(value, &expected, &place)
-            } else if self.modes.graph()
-                && self.env.testing()
-                && !self.admits(&slot.ty, &value.ty)
+            } else if self.modes.graph() && self.env.testing() && !self.admits(&slot.ty, &value.ty)
             {
                 // TST-5, TYPE-9: a bound field value in a trace cell fits
                 // the same held type as a literal. Delta arguments retain
