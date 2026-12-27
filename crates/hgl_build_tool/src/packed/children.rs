@@ -14,13 +14,13 @@ use rustix::process::{
 
 use crate::Result;
 
-// Match the SDK pool's grace period for Ninja to stop its own builds.
+// Match the SDK launcher's grace period for Ninja to stop its own builds.
 const GRACE: Duration = Duration::from_secs(5);
 
 /// Who escalates TERM to KILL for the active work.
 enum Escalation {
     Launcher,
-    SdkPool,
+    Sdk,
 }
 
 #[derive(Default)]
@@ -33,7 +33,7 @@ struct Groups {
 static GROUPS: Mutex<Option<Groups>> = Mutex::new(None);
 
 /// Only the packed commands install an interrupt handler.
-pub(super) fn watch() -> Result<()> {
+pub(crate) fn watch() -> Result<()> {
     *GROUPS.lock().unwrap() = Some(Groups::default());
     ctrlc::set_handler(|| {
         {
@@ -66,10 +66,10 @@ pub(crate) fn stopped() -> bool {
         .is_some_and(|groups| groups.stop_deadline.is_some())
 }
 
-/// The SDK pool starts cases in separate sessions. Forward TERM and let
-/// the pool finish its own escalation and reaping before it exits.
-pub(super) fn spawn_sdk_pool(command: &mut Command) -> std::io::Result<Child> {
-    start(command, Escalation::SdkPool)
+/// The SDK launcher starts its harness in a separate group. Forward TERM
+/// and let it finish its own escalation and reaping before it exits.
+pub(super) fn spawn_sdk(command: &mut Command) -> std::io::Result<Child> {
+    start(command, Escalation::Sdk)
 }
 
 /// Supervise a command whose workers share its process group.

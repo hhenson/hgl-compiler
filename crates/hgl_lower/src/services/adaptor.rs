@@ -414,7 +414,7 @@ impl AdaptorBody {
         }
         let mut signature = signature.clone();
         let mut body = body.clone();
-        super::ordinary::select(program, &mut body.statements);
+        super::ordinary::select(program, &mut body);
         // What is given stands after the options, so each other local moves.
         let slots: Vec<LocalId> = (0..body.locals.len())
             .map(|local| match local < options {

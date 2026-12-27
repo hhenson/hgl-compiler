@@ -198,7 +198,22 @@ test t {
     let seen = eval listened()
 }
 "#;
-    module(text);
+    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("t"), None);
+    let cpp = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the module is written")
+        .text;
+    assert!(
+        cpp.lines().any(|line| {
+            line.contains("::hglrt::channels::Call<") && line.contains("second_wake")
+        })
+    );
+    assert!(!cpp.contains("first_wake"));
 }
 
 /// [`emit_with`], where `named` gives the target the files' names, so that

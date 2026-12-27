@@ -214,8 +214,8 @@ fn an_instance_called_and_not_bound_fails() {
 #[test]
 fn an_ordinary_choice_only_requires_the_selected_service() {
     for body in [
-        "return if LIVE { quotes{path: \"a\"}() } else { quotes{path: \"b\"}() }",
-        "switch ROUTE { case 1: return quotes{path: \"a\"}()
+        "let chosen = LIVE\n        return if chosen { quotes{path: \"a\"}() } else { quotes{path: \"b\"}() }",
+        "let chosen = ROUTE\n        switch chosen { case 1: return quotes{path: \"a\"}()
                          default: return quotes{path: \"b\"}() }",
         "switch ROUTE { case 2: return quotes{path: \"b\"}()
                          default: return quotes{path: \"a\"}() }",
@@ -394,6 +394,8 @@ fn sum<T>(a: T, b: T) -> T {
     audit(1.0)
     return a
 }
+const LIVE: bool = false
+fn optional<const K: i64>(s: str) -> f64 => if LIVE { quotes(s) } else { 1.0 * K }
 fn times<const K: i64>(s: str) -> f64 => quotes(s) * K
 fn outer<const K: i64>(s: str) -> f64 => times<K>(s)
 fn plain<const K: i64>(s: str) -> f64 => 1.0 * K
@@ -640,6 +642,13 @@ fn a_bound_adaptor_with_no_instance_fails() {
     }
     assert!(unmade("bind fix_lots<N + 1>", "lots<N + 1>(s)").is_empty());
     assert!(unmade("bind fix_lots", "lots<N + 1>(s)").is_empty());
+}
+
+/// SVC-11 item 7 and CTRL-1: a graph whose instance is missing only
+/// triggers the service admission check if it may compose a service call.
+#[test]
+fn an_unmade_graph_skips_its_dead_service_call() {
+    assert!(unmade("", "optional<N + 1>(s)").is_empty());
 }
 
 /// GEN-7: a symbol that a declared body leaves to its instances is taken to be
@@ -1106,6 +1115,9 @@ fn picks(on: bool) -> i64 {
 }
 fn each(items: dict<str, i64>) -> dict<str, i64> => map(d, items)
 fn nested(items: dict<str, i64>) -> dict<str, i64> => map(fn(x: i64) => d(x) + a(), items)
+const LIVE: bool = true
+fn selected(items: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(x: i64) => if LIVE { d(x) } else { a() }, items)
 "#;
     planned(&[("m.hgl", text)], |lowered| {
         let names = instances(lowered);
@@ -1129,6 +1141,11 @@ fn nested(items: dict<str, i64>) -> dict<str, i64> => map(fn(x: i64) => d(x) + a
             ("a b c".to_string(), vec!["If: b c".to_string()])
         );
         assert_eq!(of("each"), ("d".to_string(), vec!["Map: d".to_string()]));
+        // CTRL-1 selects the ordinary branch inside the anonymous graph.
+        assert_eq!(
+            of("selected"),
+            ("d".to_string(), vec!["Map: d".to_string()])
+        );
         assert_eq!(
             of("nested"),
             ("a d".to_string(), vec!["Map: a d".to_string()])

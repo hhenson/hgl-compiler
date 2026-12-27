@@ -1,23 +1,69 @@
 //! Selects branches known at lowering, for service planning and graph wiring.
 
+use std::rc::Rc;
+
 use hgl_analyser::hir::{
-    Expr, ExprKind, LabelValue, NodeMut, Stmt, Value, walk_statement_nodes_mut,
+    Body, Callee, Expr, ExprKind, LabelValue, LocalId, NodeMut, Stmt, Value,
+    walk_statement_nodes_mut,
 };
-use hgl_analyser::{ConstInputs, Program};
+use hgl_analyser::{ConstInputs, LocalKind, Program};
 
 /// CTRL-1, CTRL-15 and SVC-11 item 7: keep the code that wiring composes.
 /// A selector known only when wiring runs still keeps its choices here.
-pub(crate) fn select(program: &Program, statements: &mut [Stmt]) -> bool {
+pub(crate) fn select(program: &Program, body: &mut Body) -> bool {
     let mut changed = false;
-    walk_statement_nodes_mut(statements, &mut |node| match node {
-        NodeMut::Expression(value) => changed |= select_if(program, value),
+    // Discarding a case can leave a slot with just one declaration.
+    // Finish those choices here so reusing the body in wiring is idempotent.
+    while select_pass(program, body) {
+        changed = true;
+    }
+    changed
+}
+
+fn select_pass(program: &Program, body: &mut Body) -> bool {
+    let mut changed = false;
+    let mut known = Vec::new();
+    // Switch cases can bind the same slot. Only use bindings with a single
+    // declaration, so the walk order cannot choose the value of a case local.
+    let mut declarations = vec![0; body.locals.len()];
+    walk_statement_nodes_mut(&mut body.statements, &mut |node| {
+        if let NodeMut::Statement(Stmt::Declare { local, .. }) = node {
+            declarations[*local] += 1;
+        }
+    });
+    walk_statement_nodes_mut(&mut body.statements, &mut |node| match node {
+        NodeMut::Statement(Stmt::Declare {
+            local,
+            value: Some(value),
+        }) if declarations[*local] == 1 && body.locals[*local].kind == LocalKind::Let => {
+            if !value.is_connection()
+                && let Some(value) = program.known_value(value, &known)
+            {
+                known.push((*local, Rc::new(value)));
+            }
+        }
+        NodeMut::Expression(value) => {
+            changed |= select_if(program, value, &known);
+            let callee = match &mut value.kind {
+                ExprKind::Call { callee, .. } => callee,
+                ExprKind::StaticCallable(callee) => callee.as_mut(),
+                _ => return,
+            };
+            if let Callee::Anonymous(function) = callee {
+                changed |= select(program, &mut function.body);
+            }
+        }
         NodeMut::Statement(Stmt::Switch {
             selector,
             cases,
             default,
             ..
         }) if !selector.is_connection() && cases.iter().all(|case| case.value.is_some()) => {
-            let Some(selected) = program.known_value(selector, &[]).as_ref().and_then(label) else {
+            let Some(selected) = program
+                .known_value(selector, &known)
+                .as_ref()
+                .and_then(label)
+            else {
                 return;
             };
             // The case shares the surrounding scope (UNIT-12). Keep it
@@ -36,7 +82,7 @@ pub(crate) fn select(program: &Program, statements: &mut [Stmt]) -> bool {
     changed
 }
 
-fn select_if(program: &Program, value: &mut Expr) -> bool {
+fn select_if(program: &Program, value: &mut Expr, known: &[(LocalId, Rc<Expr>)]) -> bool {
     let ExprKind::If {
         condition,
         then,
@@ -49,8 +95,9 @@ fn select_if(program: &Program, value: &mut Expr) -> bool {
     if condition.is_connection() {
         return false;
     }
-    let Some(ExprKind::Literal(Value::Bool(holds))) =
-        program.known_value(condition, &[]).map(|known| known.kind)
+    let Some(ExprKind::Literal(Value::Bool(holds))) = program
+        .known_value(condition, known)
+        .map(|known| known.kind)
     else {
         return false;
     };

@@ -113,7 +113,7 @@ impl GraphBody {
     ) -> Lowering {
         let selected = if Services::declared(program) {
             let mut selected = body.clone();
-            crate::services::ordinary::select(program, &mut selected.statements).then_some(selected)
+            crate::services::ordinary::select(program, &mut selected).then_some(selected)
         } else {
             None
         };
