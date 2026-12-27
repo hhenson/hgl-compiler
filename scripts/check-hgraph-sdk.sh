@@ -1,15 +1,15 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Run ignored SDK cases with fixed libtest threads and native jobs per case.
-set -eu
+set -euo pipefail
 jobs=${1:?expected JOBS CASES [--gate|--full] [--packed PROGRAM|Cargo options]}
 cases=${2:?expected CASES}
 shift 2
-case "$jobs:$cases" in *[!0-9:]*) echo 'SDK job counts must be integers' >&2; exit 2 ;; esac
-if [ "$cases" -lt 1 ] || [ "$cases" -gt "$jobs" ]; then
+if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs ]]; then
     echo 'SDK needs 1 <= CASES <= JOBS' >&2
     exit 2
 fi
 unset MAKEFLAGS
+export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
 
 mode=--gate
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
@@ -18,58 +18,117 @@ gate=crates/hgl_cli/tests/hgraph/gate.txt
 results=$(mktemp -d "${TMPDIR:-/tmp}/hgl-sdk.XXXXXXXX")
 trap 'rm -rf "$results"' EXIT
 
-if [ "${1:-}" = --packed ]; then
-    [ "$#" -eq 2 ] || { echo 'expected --packed PROGRAM' >&2; exit 2; }
-    set -- "$PWD/$2"
-    directory=crates/hgl_cli
+if [[ ${1:-} = --packed ]]; then
+    [[ $# -eq 2 ]] || { echo 'expected --packed PROGRAM' >&2; exit 2; }
+    program=$2
+    [[ $program = /* ]] || program=$PWD/$program
+    cwd=crates/hgl_cli
+    command=("$program")
+    printf '     Running tests/hgraph.rs (%s)\n' "$program"
 else
-    directory=.
-    set -- cargo test --locked -p hgl_cli --test hgraph "$@" --
+    cwd=.
+    command=(cargo test --locked -p hgl_cli --test hgraph "$@" --)
 fi
-set -- "$@" --ignored --format=pretty --color=never
-if [ "$mode" = --gate ]; then
-    [ -s "$gate" ] || { echo "missing or empty SDK gate list: $gate" >&2; exit 1; }
+
+# A job gets its own process group. Keep the pipeline inside that group
+# so a signal to the launcher reaches libtest and any native children.
+set -m
+worker=
+stop=0
+cancel() {
+    stop=$1
+    if [[ -n $worker ]]; then
+        trap '' TERM INT
+        kill "-$((stop - 128))" -- "-$worker" 2>/dev/null || :
+        if kill -0 -- "-$worker" 2>/dev/null; then
+            # Let native tools stop before killing any that ignored the signal.
+            sleep 5
+            kill -KILL -- "-$worker" 2>/dev/null || :
+        fi
+        wait "$worker" 2>/dev/null || :
+        exit "$stop"
+    fi
+}
+trap 'cancel 143' TERM
+trap 'cancel 130' INT
+
+run_logged() {
+    local log=$1 status=0
+    shift
+    [[ $stop -eq 0 ]] || return "$stop"
+    (
+        set +m
+        trap ':' TERM INT
+        cd "$cwd"
+        "${command[@]}" "$@" | tee "$log"
+    ) &
+    worker=$!
+    if [[ $stop -ne 0 ]]; then cancel "$stop"; fi
+    wait "$worker" || status=$?
+    worker=
+    return "$status"
+}
+
+status=0
+logs=("$results/log")
+args=(--ignored --format=pretty --color=never)
+filters=(--test-threads="$cases")
+if [[ $mode = --gate ]]; then
+    [[ -s $gate ]] || { echo "missing or empty SDK gate list: $gate" >&2; exit 1; }
     LC_ALL=C sort "$gate" > "$results/expected"
     LC_ALL=C sort -cu "$results/expected"
+    names=()
+    while IFS= read -r name || [[ -n $name ]]; do
+        names+=("$name")
+    done < "$gate"
     # The first four cases build independent runtimes (shared, debug,
     # private cache and standalone CMake). Give those builds the whole
     # budget before the other cases queue on the shared cache lock (#3812).
-    if [ "$cases" -gt 4 ]; then
-        head -n 4 "$gate" > "$results/runtime"
-        tail -n +5 "$gate" > "$results/rest"
-        gate=$results/rest
+    if [[ $cases -gt 4 && ${#names[@]} -gt 4 ]]; then
+        logs+=("$results/runtime")
+        CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / 4)) run_logged "$results/runtime" \
+            "${args[@]}" --test-threads=4 --exact -- "${names[@]:0:4}" || status=$?
+        names=("${names[@]:4}")
     fi
+    filters+=(--exact -- "${names[@]}")
+else
+    # Libtest ORs its filters. An empty substring lists every ignored test,
+    # even if Cargo forwarded a positional filter.
+    run_logged "$results/list" --list --ignored --format=terse --color=never ""
+    sed -n 's/: test$//p' "$results/list" | LC_ALL=C sort > "$results/expected"
 fi
+[[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
 
-run() {
-    threads=$1 list=$2
-    shift 2
-    export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / threads))
-    set -- "$@" --test-threads="$threads"
-    if [ "$mode" = --gate ]; then
-        [ -s "$list" ] || return 0
-        set -- "$@" --exact --
-        while IFS= read -r name || [ -n "$name" ]; do
-            set -- "$@" "$name"
-        done < "$list"
-    fi
-    (cd "$directory" && "$@") || status=$?
-}
+run_logged "$results/log" "${args[@]}" "${filters[@]}" || status=$?
+[[ $status -eq 0 ]] || exit "$status"
 
-# Keep streaming harness output and preserve a failed compiler or test exit.
-tee_status=0
-{
-    status=0
-    if [ -f "$results/runtime" ]; then run 4 "$results/runtime" "$@"; fi
-    run "$cases" "$gate" "$@"
-    echo "$status" > "$results/status"
-} | tee "$results/log" || tee_status=$?
-read -r status < "$results/status"
-[ "$status" -eq 0 ] || exit "$status"
-[ "$tee_status" -eq 0 ] || exit "$tee_status"
-
-sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' "$results/log" | LC_ALL=C sort > "$results/passed"
-[ -s "$results/passed" ] || { echo 'no SDK cases passed' >&2; exit 1; }
-if [ "$mode" = --gate ]; then
-    diff -u "$results/expected" "$results/passed"
-fi
+# With one test thread libtest can print a case's prefix before a child
+# writes to stdout and the result on the next line.
+for log in "${logs[@]}"; do
+    awk -v threads="$cases" '
+    /^test result: ok\. [0-9]+ passed; 0 failed;/ {
+        summaries++
+        total = $4
+        pending = ""
+        next
+    }
+    /^test [^ ]+ \.\.\. / {
+        pending = ""
+        if ($0 ~ / \.\.\. ok$/) {
+            print $2
+            passed++
+        } else if (threads == 1) {
+            pending = $2
+        }
+        next
+    }
+    $0 == "ok" && pending != "" {
+        print pending
+        passed++
+        pending = ""
+    }
+    END { if (summaries != 1 || !passed || total != passed) exit 1 }
+' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; exit 1; }
+done
+LC_ALL=C sort "$results/passed" > "$results/sorted"
+diff -u "$results/expected" "$results/sorted"

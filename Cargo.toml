@@ -95,7 +95,7 @@ too_many_lines = "warn"
 # the dependencies (every package that is not a workspace member) with
 # optimisation: the tests take about half the time, and a dependency is
 # built once and kept. The workspace's own crates stay at level 0 for
-# incremental work. scripts/test-workspace.sh uses level 1 for a full run.
+# incremental work. The test recipes use level 1 for workspace crates.
 # Debug assertions and overflow checks stay on at both levels.
 [profile.dev.package."*"]
 opt-level = 3

@@ -9,9 +9,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 
 use clap::Subcommand;
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -316,7 +318,60 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
     Ok(tree)
 }
 
-fn test(tree: &Path, program: &Program, threads: usize) -> io::Result<bool> {
+/// Track both groups. An interrupt also prevents the next harness from starting.
+#[derive(Default)]
+struct Harnesses {
+    active: Vec<Pid>,
+    stopped: bool,
+}
+
+impl Harnesses {
+    fn watch() -> Result<Arc<Mutex<Self>>> {
+        let harnesses = Arc::new(Mutex::new(Self::default()));
+        let state = Arc::clone(&harnesses);
+        ctrlc::set_handler(move || {
+            let mut state = state.lock().expect("harness state");
+            state.stopped = true;
+            for &group in &state.active {
+                // A harness may ignore TERM. The build step is already stopping.
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+        })?;
+        Ok(harnesses)
+    }
+
+    fn run(state: &Mutex<Self>, command: &mut Command) -> io::Result<ExitStatus> {
+        let mut child = {
+            let mut state = state.lock().expect("harness state");
+            if state.stopped {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "tests interrupted",
+                ));
+            }
+            let child = command.process_group(0).spawn()?;
+            state.active.push(Pid::from_child(&child));
+            child
+        };
+        let status = child.wait();
+        let mut state = state.lock().expect("harness state");
+        state.active.retain(|&pid| pid != Pid::from_child(&child));
+        if state.stopped {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "tests interrupted",
+            ));
+        }
+        status
+    }
+}
+
+fn test(
+    tree: &Path,
+    program: &Program,
+    threads: usize,
+    harnesses: &Mutex<Harnesses>,
+) -> io::Result<bool> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
     command
@@ -332,10 +387,8 @@ fn test(tree: &Path, program: &Program, threads: usize) -> io::Result<bool> {
     // A file keeps both streams together without waiting for descendants
     // that inherited the harness's output pipe. Print one whole Cargo record.
     let mut log = tempfile::tempfile()?;
-    let status = command
-        .stdout(log.try_clone()?)
-        .stderr(log.try_clone()?)
-        .status()?;
+    command.stdout(log.try_clone()?).stderr(log.try_clone()?);
+    let status = Harnesses::run(harnesses, &mut command)?;
     let mut output = io::stdout().lock();
     writeln!(output, "{header}")?;
     log.rewind()?;
@@ -351,7 +404,7 @@ fn test(tree: &Path, program: &Program, threads: usize) -> io::Result<bool> {
     Ok(status.success())
 }
 
-fn tests(tree: &Path, programs: Vec<Program>) -> Result<bool> {
+fn tests(tree: &Path, programs: Vec<Program>, harnesses: &Mutex<Harnesses>) -> Result<bool> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
@@ -367,7 +420,7 @@ fn tests(tree: &Path, programs: Vec<Program>) -> Result<bool> {
         return Err("test thread count must be positive".into());
     }
     Ok(groups(programs, jobs, |program, threads| {
-        test(tree, program, threads)
+        test(tree, program, threads, harnesses)
     })?)
 }
 
@@ -432,11 +485,14 @@ pub(crate) fn workspace(args: &[OsString]) -> Result<bool> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let passed = tests(&source, programs)?;
-    let docs = Command::new("cargo")
-        .args(["test", "--workspace", "--doc"])
-        .args(args)
-        .status()?;
+    let harnesses = Harnesses::watch()?;
+    let passed = tests(&source, programs, &harnesses)?;
+    let docs = Harnesses::run(
+        &harnesses,
+        Command::new("cargo")
+            .args(["test", "--workspace", "--doc"])
+            .args(args),
+    )?;
     Ok(passed && docs.success())
 }
 
@@ -510,7 +566,8 @@ pub(crate) fn run(mode: PackCommand) -> Result<bool> {
                 .into());
         }
     };
-    tests(&tree, programs)
+    let harnesses = Harnesses::watch()?;
+    tests(&tree, programs, &harnesses)
 }
 
 /// #3812: every group runs even after a failure. A single job stays
