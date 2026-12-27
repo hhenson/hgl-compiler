@@ -13,6 +13,7 @@ use hgl_engine::{
 };
 
 pub mod keyed;
+pub mod keys;
 #[macro_use]
 pub mod members;
 pub mod given;

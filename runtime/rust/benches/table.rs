@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use hgl_engine::table::dict::Dict;
 use hgl_engine::table::Table;
+use hgl_engine::table::dict::Dict;
 
 /// Count allocations without adding a dependency to the engine.
 #[path = "../alloc_count/src/lib.rs"]

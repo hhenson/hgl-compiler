@@ -94,7 +94,11 @@ impl Piece for Churn {
 }
 
 /// `map(fn(k) => item(d[k]), who)`
-pub fn chosen(wiring: &mut Wiring, who: Wire<Dict<i64, i64>>, d: Wire<Dict<i64, i64>>) -> Wire<Dict<i64, i64>> {
+pub fn chosen(
+    wiring: &mut Wiring,
+    who: Wire<Dict<i64, i64>>,
+    d: Wire<Dict<i64, i64>>,
+) -> Wire<Dict<i64, i64>> {
     wiring.map(MAP, Join::Inner, (who,), |inner, (key,)| {
         let d = inner.outer_dict(d);
         let selected = inner.select(d, key);

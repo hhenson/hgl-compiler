@@ -20,9 +20,7 @@ use std::sync::Arc;
 use crate::due::Levels;
 use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
-use crate::memory::{
-    Called, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time,
-};
+use crate::memory::{Called, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time};
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
 use crate::store::Entries;
 use crate::views::{Evaluation, NEVER, News};

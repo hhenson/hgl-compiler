@@ -194,10 +194,7 @@ fn two_members_fail() {
     let (cells, ended) = cells(over::<Halves>(acts), Dict::<i64, i64>::change);
     assert_eq!(cells, ["1 {1: 12, 2: 6, 3: 4}"]);
     let failed = ended.expect_err("it fails").first;
-    assert!(
-        ["1", "2"].contains(&&*failed.path.steps[0].key),
-        "{failed}"
-    );
+    assert!(["1", "2"].contains(&&*failed.path.steps[0].key), "{failed}");
 }
 
 node! {

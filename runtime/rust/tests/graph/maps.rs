@@ -506,7 +506,10 @@ fn second_walk(key: i64, expected: &str) {
     assert_eq!(said(), ["{1: {0: 5}, 2: {0: 1}}"]);
     run.wake(b.node());
     run.cycle(10).unwrap();
-    assert_eq!(Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()), expected);
+    assert_eq!(
+        Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()),
+        expected
+    );
     assert!(said().is_empty());
     run.stop().unwrap();
 }

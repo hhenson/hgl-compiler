@@ -200,7 +200,10 @@ impl<F: ReduceStep> Level<F> {
 /// after a replacement. In particular a stopped map member has no frame.
 fn leaf<T: Stored + Copy + Default>(dict: &Dict<impl Key, T>, i: usize) -> (Mark, T) {
     let value = dict.value(i as u32);
-    value.map_or_else(|| (Mark::Empty, T::default()), |value| (Mark::Value, *value))
+    value.map_or_else(
+        || (Mark::Empty, T::default()),
+        |value| (Mark::Value, *value),
+    )
 }
 
 impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>> Level<F> {
@@ -336,9 +339,7 @@ fn publish<T>(out: &mut Out<'_, T>, result: Option<T>) {
     }
 }
 
-impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Piece
-    for Tree<F, K>
-{
+impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Piece for Tree<F, K> {
     const DESC: &'static NodeDesc = REDUCE;
     const STOPS: bool = true;
     type Consts = ();

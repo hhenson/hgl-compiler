@@ -19,14 +19,16 @@ use std::sync::Arc;
 
 use common::given::Script;
 use common::keyed::{self, every_key, one_key};
+use common::keys::{self, Desk};
 use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
 use common::sources::{Changes, Counter, checked};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
 use common::{Program, activity, branches, every, given, waits};
+use hgl_engine::types::{Str, Value};
 use hgl_engine::{
-    Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Next, NodeDesc, Out,
-    Piece, Plan, Run, RunConfig, Stored, Time, Wire, Wiring, stored,
+    Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Key, Next, NodeDesc,
+    Out, Piece, Plan, Run, RunConfig, Stored, Time, Wire, Wiring, stored,
 };
 use hgl_test_host::{published, simulate};
 
@@ -48,7 +50,7 @@ type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
 
 /// The modules, with their tests.
-const MODULES: [(&str, &[Case]); 11] = [
+const MODULES: [(&str, &[Case]); 12] = [
     ("activity", ACTIVITY),
     ("branches", BRANCHES),
     ("children", CHILDREN),
@@ -56,6 +58,7 @@ const MODULES: [(&str, &[Case]); 11] = [
     ("cycles", w107::CYCLES),
     ("given", GIVEN),
     ("keyed", KEYED),
+    ("keys", KEYS),
     ("lifecycle", w107::LIFECYCLE),
     ("scalar", SCALAR),
     ("timed", TIMED),
@@ -204,6 +207,13 @@ const KEYED: &[Case] = &[
     ("mapped_out_3", mapped_out, None),
     ("tree_8", |w| common::reduce::baseline(w, false), None),
     ("ordered_5", |w| common::reduce::baseline(w, true), None),
+];
+
+/// The tests of `keys.hgl`: keys that are no numbers (TYPE-1).
+const KEYS: &[Case] = &[
+    ("text_keys", text_keys, None),
+    ("text_keys_joined", text_keys_joined, None),
+    ("struct_keys", struct_keys, None),
 ];
 
 /// The tests of `children.hgl`.
@@ -375,7 +385,11 @@ fn waited(wiring: &mut Wiring, program: fn(&mut Wiring, &str) -> Wire<i64>, x: &
 }
 
 /// Wires a program of `waits` that gives a dictionary, whose keys have `names`.
-fn waited_by_key(wiring: &mut Wiring, program: fn(&mut Wiring) -> Wire<Dict<i64, i64>>, names: Names) {
+fn waited_by_key(
+    wiring: &mut Wiring,
+    program: fn(&mut Wiring) -> Wire<Dict<i64, i64>>,
+    names: Names,
+) {
     let made = program(wiring);
     wiring.node::<Published>(names, (made,));
 }
@@ -444,9 +458,24 @@ fn mapped_out(wiring: &mut Wiring) {
     wiring.node::<Published>(NUMBERS, (made,));
 }
 
-// The programs of `children.hgl`. The dictionaries of the engine have keys of
-// `i64` alone so far, so 1, 2 and 3 stand for the names of the keys. A list
-// that gives a whole dictionary is written as the change that it makes.
+fn text_keys(wiring: &mut Wiring) {
+    let made = keys::text_keys(wiring);
+    wiring.node::<PublishedTexts>(NUMBERS, (made,));
+}
+
+fn text_keys_joined(wiring: &mut Wiring) {
+    let made = keys::text_keys_joined(wiring);
+    wiring.node::<PublishedTexts>(NUMBERS, (made,));
+}
+
+fn struct_keys(wiring: &mut Wiring) {
+    let made = keys::struct_keys(wiring);
+    wiring.node::<PublishedDesks>(NUMBERS, (made,));
+}
+
+// The programs of `children.hgl`. 1, 2 and 3 stand for the names of the keys, as
+// the engine's own tests run these programs with numbers. A list that gives a
+// whole dictionary is written as the change that it makes.
 
 /// `map(P, d)`, for a `P` of one node.
 fn over<P: Piece<Consts = (), In = (i64,), Out = i64>>(
@@ -595,13 +624,48 @@ const fn names(keys: i64, inner: i64) -> Names {
     Names { keys, inner }
 }
 
-/// The text of a key.
-fn name(key: i64, zero: i64) -> String {
-    if zero == NUMBER {
-        return key.to_string();
+/// A type of key whose text a record has.
+trait Name: Key {
+    /// The type as the program has it, for keys named from `zero`.
+    fn type_of(zero: i64) -> &'static str;
+    /// The text of a key.
+    fn name(&self, zero: i64) -> String;
+}
+
+/// A number, or the letter that it stands for.
+impl Name for i64 {
+    fn type_of(zero: i64) -> &'static str {
+        if zero == NUMBER { "i64" } else { "str" }
     }
-    let letter = u8::try_from(zero + key).expect("a letter");
-    format!("\"{}\"", char::from(letter))
+
+    fn name(&self, zero: i64) -> String {
+        if zero == NUMBER {
+            return self.to_string();
+        }
+        let letter = u8::try_from(zero + self).expect("a letter");
+        format!("\"{}\"", char::from(letter))
+    }
+}
+
+impl Name for Str {
+    fn type_of(_: i64) -> &'static str {
+        "str"
+    }
+
+    fn name(&self, _: i64) -> String {
+        format!("{:?}", self.as_str())
+    }
+}
+
+/// A record names a struct with its module, which FMT-5 leaves out.
+impl Name for Desk {
+    fn type_of(_: i64) -> &'static str {
+        "bench.keys::Desk"
+    }
+
+    fn name(&self, _: i64) -> String {
+        format!("bench.keys::{}", self.text())
+    }
 }
 
 /// A type whose text a record has (`docs/architecture/runner.md`).
@@ -632,9 +696,9 @@ fn listed(texts: impl Iterator<Item = String>) -> String {
     format!("[{}]", texts.join(", "))
 }
 
-impl<V: Text> Text for Dict<i64, V> {
+impl<K: Name, V: Text> Text for Dict<K, V> {
     fn type_of(names: &Names) -> String {
-        let key = if names.keys == NUMBER { "i64" } else { "str" };
+        let key = K::type_of(names.keys);
         format!("dict<{key}, {}>", V::type_of(&names_inside(names)))
     }
 
@@ -642,9 +706,9 @@ impl<V: Text> Text for Dict<i64, V> {
         let (inside, of) = (names_inside(names), Self::type_of(names));
         let updated = input.updated().map(|(key, entry)| {
             let entry = V::delta(entry, &inside);
-            format!("{}: {entry}", name(key, names.keys))
+            format!("{}: {entry}", key.name(names.keys))
         });
-        let removed = input.removed().map(|key| name(key, names.keys));
+        let removed = input.removed().map(|key| key.name(names.keys));
         let (updated, removed) = (listed(updated), listed(removed));
         format!("delta<{of}>(updated: {updated}, removed: {removed})")
     }
@@ -652,9 +716,9 @@ impl<V: Text> Text for Dict<i64, V> {
     fn held(input: In<'_, Self>, names: &Names) -> String {
         let inside = names_inside(names);
         listed(input.keys().filter_map(|key| {
-            let entry = input.get(key).filter(|entry| entry.valid())?;
+            let entry = input.get(key.clone()).filter(|entry| entry.valid())?;
             let entry = V::held(entry, &inside);
-            Some(format!("{}: {entry}", name(key, names.keys)))
+            Some(format!("{}: {entry}", key.name(names.keys)))
         }))
     }
 }
@@ -706,6 +770,8 @@ macro_rules! published {
     };
 }
 published!(Published, Dict<i64, i64>);
+published!(PublishedTexts, Dict<Str, i64>);
+published!(PublishedDesks, Dict<Desk, i64>);
 published!(PublishedRows, Dict<i64, Dict<i64, i64>>);
 
 /// The configuration of the run in a test's line, where it gives one:
@@ -871,7 +937,7 @@ fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 116);
+    assert_eq!(ran, 119);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"

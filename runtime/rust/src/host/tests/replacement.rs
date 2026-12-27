@@ -201,7 +201,10 @@ fn another_book_at_the_same_time_expires_an_entry() {
     for expected in ["{10: {1: 20100}}", "{10: {1: 30000}}"] {
         run.wake(tick.node());
         run.cycle(10).unwrap();
-        assert_eq!(Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()), expected);
+        assert_eq!(
+            Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()),
+            expected
+        );
     }
     run.stop().unwrap();
 }

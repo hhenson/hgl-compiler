@@ -216,7 +216,10 @@ impl<K: Key> Kind for KeyKind<K> {
     }
 
     fn record(&self, _: u32, _: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
-        to.push(KeyRecord(self.0.expect("every node was placed")), readers.all);
+        to.push(
+            KeyRecord(self.0.expect("every node was placed")),
+            readers.all,
+        );
     }
 }
 
@@ -314,7 +317,7 @@ impl Map {
                 To::Split(find) => {
                     let find = find.downcast::<Find<K>>();
                     splits.push(*find.expect("the split has the keys of the `map`"));
-                },
+                }
                 To::Whole(tell) => wholes.push(tell),
                 To::Dict(tell, find) => {
                     wholes.push(tell);
@@ -607,7 +610,11 @@ impl Wiring {
 
     /// Whether a node of it is a dictionary around, read by key.
     pub(super) fn is_by_key(&self, node: u32) -> bool {
-        if !self.outer.as_ref().is_some_and(|outer| outer.keys.is_some()) {
+        if !self
+            .outer
+            .as_ref()
+            .is_some_and(|outer| outer.keys.is_some())
+        {
             return false;
         }
         let ports = self.ports();

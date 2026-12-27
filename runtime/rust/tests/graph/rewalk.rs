@@ -184,7 +184,10 @@ fn a_whole_input_can_deliver_keys_twice() {
     for expected in ["{1: {1: 1}}", "{1: {1: 1, 2: 2}}"] {
         run.wake(d.node());
         run.cycle(10).unwrap();
-        assert_eq!(Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()), expected);
+        assert_eq!(
+            Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()),
+            expected
+        );
     }
     run.stop().unwrap();
 }

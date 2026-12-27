@@ -33,8 +33,7 @@ use crate::memory::{
     Called, FrameMut, Layout, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
 use crate::outer::{
-    ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot,
-    slot_at_stop,
+    ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot, slot_at_stop,
 };
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
@@ -284,7 +283,8 @@ fn find<K: Key>(
 }
 
 /// Finds a dictionary that a host splits, from what the host sees.
-pub(crate) type Find<K> = Box<dyn for<'c> Fn(&Lower<'c>, Time) -> Option<&'c dyn Split<K>> + Send + Sync>;
+pub(crate) type Find<K> =
+    Box<dyn for<'c> Fn(&Lower<'c>, Time) -> Option<&'c dyn Split<K>> + Send + Sync>;
 
 /// Makes the [`Find`] of a link.
 pub(crate) fn find_split<K: Key, V: Stored>(link: Link<Dict<K, V>>) -> Find<K> {
@@ -690,9 +690,9 @@ impl<K: Key> Template<K> {
             ..
         } = &mut **own;
         let plan = &*self.plan;
-        while let Some(hint) = hints.take_due(*now, |at, hint| {
-            find(plan, (keys, slab), members, at, hint)
-        }) {
+        while let Some(hint) =
+            hints.take_due(*now, |at, hint| find(plan, (keys, slab), members, at, hint))
+        {
             let slot = slot_of(hint.instance);
             plan.levels.add(slab.one(slot).0.due(), hint.node);
             due.add(slot);
@@ -955,7 +955,10 @@ impl<K: Key> Template<K> {
     #[cfg(test)]
     fn disturb_for_trial(&self, turn: &mut Turn<'_, K>) {
         for key in crate::trial::members_to_start() {
-            let slot = turn.keys.reserve(K::PARSE.unwrap()(&key.to_string()).unwrap()).0;
+            let slot = turn
+                .keys
+                .reserve(K::PARSE.unwrap()(&key.to_string()).unwrap())
+                .0;
             self.make_room(turn.own, slot);
             self.start_member(turn, slot).expect("it starts");
         }
@@ -966,7 +969,11 @@ impl<K: Key> Template<K> {
     }
 
     /// The whole turn, or as much of it as there can be now.
-    fn run(&self, turn: &mut Turn<'_, K>, parent: Option<Report<'_>>) -> Result<Walked, Box<Failure>> {
+    fn run(
+        &self,
+        turn: &mut Turn<'_, K>,
+        parent: Option<Report<'_>>,
+    ) -> Result<Walked, Box<Failure>> {
         if !turn.own.walking {
             self.gather(turn, parent);
             self.replace(turn)?;
@@ -1006,8 +1013,7 @@ impl<K: Key> Template<K> {
             keys.reserve_for_flip();
             wants.reserve_for_flip();
         }
-        let first =
-            hints.first_wake(|at, hint| find(&self.plan, (keys, slab), members, at, hint));
+        let first = hints.first_wake(|at, hint| find(&self.plan, (keys, slab), members, at, hint));
         wakes.pending = first.unwrap_or(NEVER);
         if let Some(at) = wakes.after(turn.now + 1) {
             cx.hint(at);

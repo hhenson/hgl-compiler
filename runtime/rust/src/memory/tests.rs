@@ -23,10 +23,10 @@ use super::{
 use crate::flow::{Flow, Job};
 use crate::hints::Hints;
 use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Splits, Up, tell};
-use crate::table::endpoint::Dict;
 use crate::piece::Cx;
 use crate::replay::Cells;
 use crate::sched::InstanceId;
+use crate::table::endpoint::Dict;
 use crate::views::{Evaluation, News};
 use values::{Gibibyte, Loud, Sum, Text, Token, Wide, dropped};
 
@@ -830,7 +830,8 @@ fn a_node_reads_the_entry_of_its_key() {
         start.make(node, Loud(0));
     });
     // Slot 0 is key 7, and slot 1 key 8, which leaves at 12.
-    let mut out = |now, set: &dyn Fn(&mut Out<'_, Dict<i64, i64>>)| {
+    type Numbers = Dict<i64, i64>;
+    let mut out = |now, set: &dyn Fn(&mut Out<'_, Numbers>)| {
         let mut frame = root.write();
         let place = &mut frame.again().split(dict).1.out;
         set(&mut Evaluation::new(place, now));
