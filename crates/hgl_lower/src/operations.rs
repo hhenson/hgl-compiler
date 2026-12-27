@@ -29,8 +29,13 @@ pub struct Operation {
     pub name: &'static str,
     /// How a program reaches it.
     pub form: Form,
-    /// The declared parameter types in their canonical spelling, the ordinary
-    /// ones first and then those of the configuration braces (FN-18).
+    /// The generic parameters that a function's types name, in the declared
+    /// order: a call gives them by position, so another core may spell them
+    /// otherwise (GEN-8). None for a candidate, whose spelling tells it apart:
+    /// core's two generic `compare_` differ in nothing else a row has.
+    pub generics: &'static [&'static str],
+    /// The declared parameter types in their canonical spelling, in the order
+    /// a provider takes them ([`provider_order`]).
     pub parameters: &'static [&'static str],
     /// The declared result type, which can itself be a `result`.
     pub result: Option<&'static str>,
@@ -63,11 +68,18 @@ impl Operation {
         Self {
             name,
             form,
+            generics: &[],
             parameters,
             result,
             fails: true,
             ahead: false,
         }
+    }
+
+    /// The function's types name these generic parameters.
+    const fn of(mut self, generics: &'static [&'static str]) -> Self {
+        self.generics = generics;
+        self
     }
 
     /// No evaluation of it fails.
@@ -91,12 +103,22 @@ impl Operation {
         self.form == Form::Wired || self.result.is_none()
     }
 
-    /// Whether core declares it with these types.
+    /// Whether core declares it with these types, however it spells the
+    /// generic parameters of a function (GEN-8).
     fn declares(&self, declared: &Declared) -> bool {
+        let same = |row: &str, written: &str| {
+            by_position(row, self.generics) == by_position(written, &declared.generics)
+        };
         self.name == declared.name
             && self.form == declared.form
-            && self.parameters == declared.parameters
-            && self.result == declared.result.as_deref()
+            && self.generics.len() == declared.generics.len()
+            && self.parameters.len() == declared.parameters.len()
+            && (self.parameters.iter().zip(&declared.parameters))
+                .all(|(row, written)| same(row, written))
+            && match (self.result, &declared.result) {
+                (Some(row), Some(written)) => same(row, written),
+                (row, written) => row.is_none() && written.is_none(),
+            }
     }
 }
 
@@ -164,6 +186,8 @@ pub struct Declared {
     pub name: String,
     /// How a program reaches it.
     pub form: Form,
+    /// The generic parameters, as [`Operation::generics`] has them.
+    pub generics: Vec<String>,
     /// The parameter types, in the order of [`Operation::parameters`].
     pub parameters: Vec<String>,
     /// The result type.
@@ -182,11 +206,22 @@ impl Declared {
         let Detail::Callable(signature) = unit.details.get(declaration)? else {
             return None;
         };
+        let form = form(declared.kind)?;
+        let parameters: Vec<_> = provider_order(signature, form != Form::Function)
+            .map(|(_, parameter)| parameter.ty.to_string())
+            .collect();
+        let result = signature.result.as_ref().map(ToString::to_string);
+        let named = |name: &String| {
+            let mut types = parameters.iter().chain(&result);
+            form == Form::Function && types.any(|ty| words(ty).any(|word| word == name))
+        };
+        let generics = signature.generics.iter().map(|generic| &generic.name);
         Some(Self {
             name: declared.name.clone(),
-            form: form(declared.kind)?,
-            parameters: parameters(signature),
-            result: signature.result.as_ref().map(ToString::to_string),
+            form,
+            generics: generics.filter(|name| named(name)).cloned().collect(),
+            parameters,
+            result,
         })
     }
 }
@@ -203,22 +238,42 @@ fn form(kind: DeclarationKind) -> Option<Form> {
     }
 }
 
-/// The parameters of a native candidate in the order a provider takes them:
-/// the ordinary ones, then those of the configuration braces (FN-18). Each
-/// comes with its slot in the signature, by which a call's values are kept in
-/// the written order (EXPR-13).
-pub fn provider_order(signature: &Signature) -> impl Iterator<Item = (usize, &Parameter)> {
+/// A signature's parameters in the order a call gives them to the function
+/// that has its body: as declared or, for a native `candidate`, the ordinary
+/// ones and then those of the configuration braces (FN-18). Each comes with its
+/// slot in the signature, by which a call's values are kept in the written
+/// order (EXPR-13).
+pub fn provider_order(
+    signature: &Signature,
+    candidate: bool,
+) -> impl Iterator<Item = (usize, &Parameter)> {
+    let last = move |parameter: &Parameter| candidate && parameter.configuration;
     let parameters = signature.parameters.iter().enumerate();
     parameters
         .clone()
-        .filter(|(_, parameter)| !parameter.configuration)
-        .chain(parameters.filter(|(_, parameter)| parameter.configuration))
+        .filter(move |(_, parameter)| !last(parameter))
+        .chain(parameters.filter(move |(_, parameter)| last(parameter)))
 }
 
-/// The types of a signature's parameters as a row has them.
-fn parameters(signature: &Signature) -> Vec<String> {
-    provider_order(signature)
-        .map(|(_, parameter)| parameter.ty.to_string())
+/// The names in a type's spelling, and what stands between them.
+fn words(ty: &str) -> impl Iterator<Item = &str> {
+    ty.split_inclusive(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .flat_map(|part| {
+            let end = part.trim_end_matches(|character: char| {
+                !(character.is_alphanumeric() || character == '_')
+            });
+            [end, &part[end.len()..]]
+        })
+}
+
+/// A type's spelling with each generic parameter as its position (GEN-8):
+/// `list<V>` of `append<V>` is `list<#0>`, which no type is spelled.
+fn by_position(ty: &str, generics: &[impl AsRef<str>]) -> String {
+    words(ty)
+        .map(|word| {
+            let position = generics.iter().position(|name| name.as_ref() == word);
+            position.map_or_else(|| word.to_string(), |position| format!("#{position}"))
+        })
         .collect()
 }
 

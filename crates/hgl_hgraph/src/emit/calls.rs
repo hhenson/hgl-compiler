@@ -678,17 +678,8 @@ impl Emitter<'_> {
             let argument = |(slot, parameter): (usize, &hgl_analyser::Parameter)| {
                 (!matches!(parameter.ty, Type::Function(_))).then(|| given[slot].as_str())
             };
-            let ordered: Vec<_> = if native_candidate {
-                provider_order(signature).filter_map(argument).collect()
-            } else {
-                signature
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .filter_map(argument)
-                    .collect()
-            };
-            ordered.join(", ")
+            let ordered = provider_order(signature, native_candidate);
+            ordered.filter_map(argument).collect::<Vec<_>>().join(", ")
         };
         let ordered: Vec<(usize, String, bool, Held)> =
             written.into_iter().chain(defaulted).collect();

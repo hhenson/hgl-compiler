@@ -6,8 +6,11 @@ use hgl_analyser::{DeclarationKind, Detail, Program};
 /// An operation as a failed comparison shows it.
 fn shown(row: &Operation) -> String {
     let result = row.result.unwrap_or("nothing");
-    let parameters = row.parameters.join(", ");
-    format!("{:?} {}({parameters}) -> {result}", row.form, row.name)
+    let (generics, parameters) = (row.generics.join(", "), row.parameters.join(", "));
+    format!(
+        "{:?} {}<{generics}>({parameters}) -> {result}",
+        row.form, row.name
+    )
 }
 
 /// The position of each native function that core declares, by its kind alone.
@@ -37,10 +40,11 @@ fn the_list_is_every_native_function_of_the_pinned_core() {
         .into_iter()
         .map(|index| match Declared::of(&program, core, index) {
             Some(native) => {
-                let parameters = native.parameters.join(", ");
+                let (generics, parameters) =
+                    (native.generics.join(", "), native.parameters.join(", "));
                 let result = native.result.as_deref().unwrap_or("nothing");
                 format!(
-                    "{:?} {}({parameters}) -> {result}",
+                    "{:?} {}<{generics}>({parameters}) -> {result}",
                     native.form, native.name
                 )
             }
@@ -105,4 +109,37 @@ fn every_native_function_is_its_own_operation() {
     for declaration in written {
         assert_eq!(operations.get(core, declaration), None);
     }
+}
+
+/// COLL-1, ERR-5: the length of a text and of a `bytes` can be past an `i64`,
+/// so neither row is total.
+#[test]
+fn a_length_of_text_or_bytes_can_fail() {
+    for of in ["str", "bytes"] {
+        let mut rows = OPERATIONS.iter().filter(|row| row.name == "len");
+        assert!(rows.find(|row| row.parameters == [of]).unwrap().fails);
+    }
+}
+
+/// GEN-8: a function's type parameter is its position, not its spelling. A
+/// type of the name that the row has is another type.
+#[test]
+fn a_function_is_matched_by_the_position_of_its_generics() {
+    let matches = |name: &str, generics: &[&str], parameters: &[&str], result: Option<&str>| {
+        let declared = Declared {
+            name: name.to_string(),
+            form: super::Form::Function,
+            generics: generics.iter().map(ToString::to_string).collect(),
+            parameters: parameters.iter().map(ToString::to_string).collect(),
+            result: result.map(str::to_string),
+        };
+        OPERATIONS.iter().any(|row| row.declares(&declared))
+    };
+    assert!(matches("append", &["V"], &["list<V>", "V"], None));
+    assert!(matches("append", &["T"], &["list<T>", "T"], None));
+    assert!(!matches("append", &["T"], &["list<V>", "T"], None));
+    assert!(!matches("append", &["T"], &["list<T>", "T"], Some("T")));
+    let keys = |generics: &[&str]| matches("_dict_keys", generics, &["dict<A, B>"], Some("set<A>"));
+    assert!(keys(&["A", "B"]));
+    assert!(!keys(&["B", "A"]));
 }

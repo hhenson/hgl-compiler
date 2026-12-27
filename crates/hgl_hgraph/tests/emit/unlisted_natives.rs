@@ -3,8 +3,13 @@
 //! emitter says what its runtime provides.
 
 use hgl_analyser::CORE_FILES;
-use hgl_diagnostics::render;
-use hgl_hgraph::{CALLABLE_LIMITS, RETURNING_PASSES, runtime, transpile_for};
+use hgl_hgraph::runtime;
+
+/// The bundled core with `\n` line ends, which a checkout can give as `\r\n`.
+fn core() -> impl Iterator<Item = (&'static str, String)> {
+    let files = CORE_FILES.into_iter();
+    files.map(|(name, text)| (name, text.replace("\r\n", "\n")))
+}
 
 /// The C++ of `user` and what is reported, with the bundled core after each
 /// replacement of `patches`, a part `extra` of it, and a runtime that has
@@ -15,36 +20,19 @@ fn emitted(
     user: &str,
     supplied: &[&str],
 ) -> (String, Vec<String>) {
-    let core = CORE_FILES.map(|(name, text)| {
-        let patched = patches
-            .iter()
-            .fold(text.to_string(), |text, (from, to)| text.replace(from, to));
-        (name, patched)
-    });
+    let patched = |text| {
+        let patches = patches.iter();
+        patches.fold(text, |text: String, (from, to)| text.replace(from, to))
+    };
+    let core: Vec<_> = core().map(|(name, text)| (name, patched(text))).collect();
     let extra = format!("module core part extra\n{extra}\n");
     let files = core.iter().map(|(name, text)| (*name, text.as_str()));
     let files = files.chain([("extra.hgl", extra.as_str()), ("m.hgl", user)]);
-    let (sources, program, mut diagnostics) = super::read_program(files);
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let before = diagnostics.len();
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let read = super::accepted(super::read_program(files));
     let provides = |name: &str| supplied.contains(&name) || runtime::provides(name);
-    let output = transpile_for(&lowered, &provides, None, &mut diagnostics);
-    let text = output.files.into_iter().map(|file| file.text).collect();
-    let reported = diagnostics.as_slice()[before..]
-        .iter()
-        .map(|diagnostic| diagnostic.message.clone())
-        .collect();
-    (text, reported)
+    let emitted = super::emit_analysed(read, &provides, false);
+    let files = emitted.output.files.into_iter();
+    (files.map(|file| file.text).collect(), emitted.reported)
 }
 
 const VALUE: &str = "export operator probe<T>(value: T) -> T
@@ -138,8 +126,7 @@ fn an_exported_function_is_asked_for_by_its_own_name() {
 /// native.
 #[test]
 fn a_native_log_message_is_the_librarys() {
-    let (_, text) = CORE_FILES
-        .iter()
+    let (_, text) = core()
         .find(|(_, text)| text.contains("export const fn log_message("))
         .unwrap();
     let from = text.find("export const fn log_message(").unwrap();
@@ -160,4 +147,57 @@ fn a_native_log_message_is_the_librarys() {
     );
     assert_eq!(reported, Vec::<String>::new());
     assert!(text.contains("::hglrt::fn_log_message("));
+}
+
+/// GEN-8, NATIVE-7: a type parameter is what stands at its position. A core
+/// that spells `V` of `append` as `T` declares the same operation. One that
+/// gives it other types does not, however it spells them.
+#[test]
+fn a_type_parameter_has_any_name() {
+    let user = "module m
+const fn f(x: i64) -> list<i64> {
+    var xs = [x]
+    append(xs, 1)
+    return xs
+}
+";
+    let renamed = [
+        (
+            "V: The type of the list's entries.",
+            "T: The type of the list's entries.",
+        ),
+        (
+            "fn append<V>(var values: list<V>, item: V)",
+            "fn append<T>(var values: list<T>, item: T)",
+        ),
+    ];
+    let (text, reported) = emitted(&renamed, "", user, &[]);
+    assert_eq!(reported, Vec::<String>::new());
+    assert!(text.contains("::hglrt::fn_append<::hgraph::Int>("));
+    let (_, reported) = emitted(
+        &[("append(", "append_to("), ("append<V>(", "append_to<V>(")],
+        "export native const fn append<T>(var values: list<T>, item: i64)",
+        user,
+        &["fn_append", "fn_append_to"],
+    );
+    assert!(
+        reported.iter().any(|said| said.contains("`append`")),
+        "{reported:?}"
+    );
+}
+
+/// FN-18, NATIVE-7: a function that is no candidate takes its parameters as
+/// declared, those of the braces first. Its types are compared in that order.
+#[test]
+fn a_function_takes_its_braces_first() {
+    let (text, reported) = emitted(
+        &[("moved(", "moved_by(")],
+        "export native const fn moved{day: date}(by: tenor) -> date",
+        "module m\nconst fn f(d: date, step: tenor) -> date => moved{day: d}(step)\n",
+        &["fn_moved_by"],
+    );
+    assert_eq!(reported, Vec::<String>::new());
+    let call = text.split("::hglrt::fn_moved(").nth(1).unwrap();
+    let (day, by) = (call.find("d_hgl"), call.find("step"));
+    assert!(day.is_some() && day < by, "{}", &call[..80.min(call.len())]);
 }

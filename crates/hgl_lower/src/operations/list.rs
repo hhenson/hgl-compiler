@@ -19,11 +19,11 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Candidate, "schedule", &["Alarm", "duration"], None),
     Operation::new(Candidate, "schedule", &["Alarm", "datetime"], None),
     Operation::new(Candidate, "get", &["dict<K, T>", "K"], Some("result<T, error>")),
-    Operation::new(Function, "_dict_get", &["dict<K, T>", "K"], Some("result<T, error>")),
+    Operation::new(Function, "_dict_get", &["dict<K, T>", "K"], Some("result<T, error>")).of(&["K", "T"]),
     Operation::new(Candidate, "get", &["GlobalState", "str"], Some("result<V, error>")),
     Operation::new(Candidate, "has", &["GlobalState", "str"], Some("bool")),
     Operation::new(Candidate, "put", &["GlobalState", "str", "V"], None),
-    Operation::new(Function, "_store_put", &["GlobalState", "str", "V"], None),
+    Operation::new(Function, "_store_put", &["GlobalState", "str", "V"], None).of(&["V"]),
 
     // <core>/native/collection_operations.hgl
     Operation::new(Candidate, "len", &["list<T>"], Some("i64")),
@@ -37,30 +37,30 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Candidate, "remove", &["set<T>", "T"], None),
 
     // <core>/native/endpoints.hgl
-    Operation::new(Function, "valid", &["endpoint<T>"], Some("bool")),
-    Operation::new(Function, "all_valid", &["endpoint<T>"], Some("bool")),
-    Operation::new(Function, "modified", &["endpoint<T>"], Some("bool")),
-    Operation::new(Function, "delta_value", &["endpoint<T>"], Some("delta<T>")),
-    Operation::new(Function, "removed_value", &["endpoint<rolling_window<V, Max, Min>>"], Some("V")),
-    Operation::new(Function, "last_modified", &["endpoint<T>"], Some("datetime?")),
-    Operation::new(Function, "invalidate", &["endpoint<T>"], None),
-    Operation::new(Function, "is_active", &["endpoint<T>"], Some("bool")),
-    Operation::new(Function, "activate", &["endpoint<T>"], None),
-    Operation::new(Function, "passivate", &["endpoint<T>"], None),
+    Operation::new(Function, "valid", &["endpoint<T>"], Some("bool")).of(&["T"]),
+    Operation::new(Function, "all_valid", &["endpoint<T>"], Some("bool")).of(&["T"]),
+    Operation::new(Function, "modified", &["endpoint<T>"], Some("bool")).of(&["T"]),
+    Operation::new(Function, "delta_value", &["endpoint<T>"], Some("delta<T>")).of(&["T"]),
+    Operation::new(Function, "removed_value", &["endpoint<rolling_window<V, Max, Min>>"], Some("V")).of(&["V", "Max", "Min"]),
+    Operation::new(Function, "last_modified", &["endpoint<T>"], Some("datetime?")).of(&["T"]),
+    Operation::new(Function, "invalidate", &["endpoint<T>"], None).of(&["T"]),
+    Operation::new(Function, "is_active", &["endpoint<T>"], Some("bool")).of(&["T"]),
+    Operation::new(Function, "activate", &["endpoint<T>"], None).of(&["T"]),
+    Operation::new(Function, "passivate", &["endpoint<T>"], None).of(&["T"]),
 
     // <core>/native/formatting.hgl
     Operation::new(Candidate, "format", &["str", "As", "Ks", "str", "str"], Some("str")),
-    Operation::new(Function, "_format_value", &["str", "As", "Ks", "str", "str"], Some("str")),
-    Operation::new(Function, "_format", &["str", "Clock", "endpoint<As>", "endpoint<Ks>", "str", "str"], Some("str")),
+    Operation::new(Function, "_format_value", &["str", "str", "str", "As", "Ks"], Some("str")).of(&["As", "Ks"]),
+    Operation::new(Function, "_format", &["str", "str", "str", "Clock", "endpoint<As>", "endpoint<Ks>"], Some("str")).of(&["As", "Ks"]),
 
     // <core>/native/key_sets.hgl
     Operation::new(Candidate, "keys", &["dict<K, V>"], Some("set<K>")),
     Operation::new(Wired, "keys", &["dict<K, V>"], Some("set<K>")),
-    Operation::new(Function, "_dict_keys", &["dict<K, V>"], Some("set<K>")),
+    Operation::new(Function, "_dict_keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
 
     // <core>/native/lists.hgl
-    Operation::new(Function, "append", &["list<V>", "V"], None),
-    Operation::new(Function, "extend", &["list<V>", "list<V>"], None),
+    Operation::new(Function, "append", &["list<V>", "V"], None).of(&["V"]),
+    Operation::new(Function, "extend", &["list<V>", "list<V>"], None).of(&["V"]),
 
     // <core>/native/mapping.hgl
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
@@ -214,5 +214,5 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Candidate, "sqrt", &["f64"], Some("f64")).ahead(),
     Operation::new(Function, "slice_str", &["str", "i64", "ClosedEnds", "i64?", "i64?"], Some("str")).ahead(),
     Operation::new(Function, "slice_bytes", &["bytes", "i64", "ClosedEnds", "i64?", "i64?"], Some("bytes")).ahead(),
-    Operation::new(Function, "slice_walk", &["list<T>", "i64", "ClosedEnds", "i64?", "i64?"], Some("tuple<i64, i64>")).ahead(),
+    Operation::new(Function, "slice_walk", &["list<T>", "i64", "ClosedEnds", "i64?", "i64?"], Some("tuple<i64, i64>")).of(&["T"]).ahead(),
 ];

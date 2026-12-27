@@ -181,7 +181,15 @@ fn module(text: &str) -> String {
 /// [`emit_with`], where `named` gives the target the files' names, so that
 /// it sets the HGL file and line of each statement with `#line`.
 fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bool) -> Emitted {
-    let (sources, program, mut diagnostics) = analysed(files);
+    emit_analysed(analysed(files), provides, named)
+}
+
+/// [`emit_named`], for a program that has been read.
+fn emit_analysed(
+    (sources, program, mut diagnostics): Analysed,
+    provides: &dyn Fn(&str) -> bool,
+    named: bool,
+) -> Emitted {
     let before = diagnostics.len();
     let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
     let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
@@ -212,8 +220,15 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 }
 
 /// The checked input to the printer, including locations for its diagnostics.
-fn analysed(files: &[(&str, &str)]) -> (SourceMap, hgl_analyser::Program, Diagnostics) {
-    let (sources, program, diagnostics) = read_bundled_program(files);
+fn analysed(files: &[(&str, &str)]) -> Analysed {
+    accepted(read_bundled_program(files))
+}
+
+/// A program as the front end and the analyser give it.
+type Analysed = (SourceMap, hgl_analyser::Program, Diagnostics);
+
+/// `read`, which has no error.
+fn accepted((sources, program, diagnostics): Analysed) -> Analysed {
     assert!(
         !diagnostics.has_errors(),
         "the program is accepted:\n{}",
