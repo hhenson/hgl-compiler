@@ -314,13 +314,14 @@ const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
     let ExprKind::Call { callee, .. } = &call.kind else {
         panic!("expected an operator call");
     };
-    let Callee::Candidate { operator_generics, .. } = callee else {
-        panic!("expected a selected operator candidate");
+    let generics = match callee {
+        Callee::Candidate { operator_generics, .. } => operator_generics,
+        _ => panic!("expected a selected operator candidate"),
     };
-    assert!(matches!(
-        &operator_generics[1],
-        Argument::Constant(constant) if matches!(constant.value, ConstantValue::Float(value) if value == 2.0)
-    ));
+    let Argument::Constant(constant) = &generics[1] else {
+        panic!("expected a generic constant");
+    };
+    assert!(matches!(constant.value, ConstantValue::Float(2.0)));
 }
 
 /// The same with one candidate: an `f64` is no argument for the `i64` one, as
