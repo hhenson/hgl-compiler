@@ -31,7 +31,7 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
-use super::operands::{constant_text, generic_default};
+use super::operands::constant_text;
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::quantifiers;
 use super::requirements::Omitted;
