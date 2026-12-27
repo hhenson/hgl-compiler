@@ -3156,6 +3156,27 @@ fn equality_binds_from_a_symbolic_boolean_default() {
         "const fn known<const m: bool>(x: Box<m>) -> i64 => f(x)\n",
         "const fn inverse<const m: bool, const j: bool, const k: bool = if m { false } else { true }>(x: Box<m>) -> i64 requires j == k => 1\n",
         "const fn known_inverse<const m: bool>(x: Box<m>) -> i64 => inverse(x)\n",
+        "const fn negated<const m: bool, const j: bool, const k: bool = if !m { true } else { false }>(x: Box<m>) -> i64 requires j == k => 1\n",
+        "const fn known_negated<const m: bool>(x: Box<m>) -> i64 => negated(x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2d.2: a pending input can supply a value, while an empty list
+/// needs its place to supply the size.
+#[test]
+fn pending_value_inference_preserves_contextual_defaults() {
+    let checked = module(concat!(
+        "struct Box<const flag: bool> { x: i64 }\n",
+        "operator wrap<T, R>(x: T) -> R\n",
+        "impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: x)\n",
+        "impl const fn wrap(x: str) -> Box<false> => Box<false>(x: 2)\n",
+        "const fn flag<const b: bool = true>(x: Box<b>) -> bool => b\n",
+        "const fn pending<T>(x: T) -> bool requires T in {i64, str} => flag(wrap(x))\n",
+        "fn size<const n: i64 = 0>(xs: list<i64, n>) -> i64 => n\n",
+        "fn contextual<T>(x: T) -> i64 => size([])\n",
+        "test integer { assert pending(1) }\n",
+        "test string { assert !pending(\"value\") }\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

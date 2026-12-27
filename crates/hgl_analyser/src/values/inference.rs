@@ -5,6 +5,7 @@
 
 use super::unification::{
     bare_parameter, expanded_pack, infer, infer_callback_parts, tuple_pack_cardinality, type_pack,
+    value_position,
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
@@ -1826,7 +1827,7 @@ impl<'a> Typer<'a> {
             places,
             &given,
             &packs.bound,
-            &learned.late,
+            (&learned.late, &learned.pending_values),
             &mut learned.found,
         );
         let mut placed = self.place_arguments(
@@ -2322,14 +2323,16 @@ impl<'a> Typer<'a> {
                 // this parameter, in declared order.
                 learned.found[index] = None;
             }
-            let default_can_wait = input_waits
-                && matches!(generic.kind, GenericKind::Value(_))
-                && places.defaults.get(index).is_some_and(Option::is_some);
-            if (unsettled || default_can_wait)
-                && learned.found[index].is_none()
-                && may_supply(node, pattern, generics, generic)
-            {
-                learned.late.insert(generic.at);
+            if learned.found[index].is_none() {
+                if unsettled && may_supply(node, pattern, generics, generic) {
+                    learned.late.insert(generic.at);
+                }
+                if input_waits
+                    && matches!(generic.kind, GenericKind::Value(_))
+                    && value_position(pattern, generic.at)
+                {
+                    learned.pending_values.insert(generic.at);
+                }
             }
             learned.by_argument[index] |= learned.found[index].is_some();
         }
@@ -2399,7 +2402,7 @@ impl<'a> Typer<'a> {
         places: &Places,
         given: &GivenArguments,
         settled_packs: &[hir::TypePackArgument],
-        late: &HashSet<Location>,
+        (late, pending_values): (&HashSet<Location>, &HashSet<Location>),
         found: &mut [Option<Argument>],
     ) -> Omitted {
         let probed = self.probe_packs(places, given, found);
@@ -2419,11 +2422,24 @@ impl<'a> Typer<'a> {
                 }
             }
         }
+        // GEN-2d: reserve only values an argument can supply once its
+        // type settles. An unknown law placeholder carries context.
+        let mut defaults = Cow::Borrowed(places.defaults.as_slice());
+        for (index, generic) in places.generics.iter().enumerate() {
+            if pending_values.contains(&generic.at)
+                && defaults
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|default| !matches!(default.value, ConstantValue::Unknown))
+            {
+                defaults.to_mut()[index] = None;
+            }
+        }
         self.settle_omitted(
             places.declaration,
             places.generics,
             &packs,
-            (&places.defaults, &late),
+            (&defaults, &late),
             found,
         )
     }
@@ -2615,7 +2631,15 @@ impl<'a> Typer<'a> {
             // GEN-2d, GEN-17: the reflected pack may change the binding.
             // Keep the defaults for reading the callback private to this trial.
             let mut trial = learned.found.clone();
-            let defaulted = self.settle_defaults(places, given, &[], &learned.late, &mut trial).defaults();
+            let defaulted = self
+                .settle_defaults(
+                    places,
+                    given,
+                    &[],
+                    (&learned.late, &learned.pending_values),
+                    &mut trial,
+                )
+                .defaults();
             let unresolved = Argument::Type(Type::Unknown);
             let map = known_arguments(generics, &trial, Some(&unresolved));
             let (bound, rejected, deferred) = self.read_dependent_call(
@@ -4651,6 +4675,8 @@ struct Learned<'s> {
     /// The parameters that an unsettled argument is the first to supply,
     /// in the instance (GEN-2, GEN-12).
     late: HashSet<Location>,
+    /// GEN-2d: value bindings an argument can supply once its type settles.
+    pending_values: HashSet<Location>,
     /// GEN-1c, GEN-2: the parameters a field or an argument can still widen in
     /// the instance.
     reopened: Vec<Location>,
@@ -4677,6 +4703,7 @@ impl Learned<'_> {
                 .collect(),
             found,
             late: HashSet::new(),
+            pending_values: HashSet::new(),
             reopened: Vec::new(),
             pending: HashSet::new(),
             evidence: Vec::new(),

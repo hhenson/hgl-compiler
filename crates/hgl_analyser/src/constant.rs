@@ -898,28 +898,32 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
         _ => return Err(Fault::NotConstant),
     };
     let boolean = Type::Scalar(Scalar::Bool);
-    let guard = value(at.to(*guard), Some(&boolean), scope)?;
     // A default is read in its declaration's body even when the
     // current scope's type lookup only knows the caller's parameters.
-    let declared_bool = |span| {
-        at.body.declaration.generics.iter().any(|binder| {
-            binder.name.as_ref().is_some_and(|name| name.span == span)
-                && binder.annotation.is_some_and(|annotation| {
-                    matches!(
-                        at.to(annotation).own().term(),
-                        Term::Ref(NameKey::Builtin(name)) if name.as_ref() == "bool"
-                    )
-                })
+    let parameter = |location: Location| {
+        (scope.parameter)(location).or_else(|| {
+            if location.file != scope.file {
+                return None;
+            }
+            let binder = at.body.declaration.generics.iter().find(|binder| {
+                binder
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.span == location.span)
+            })?;
+            let annotation = at.to(binder.annotation?).own();
+            let Term::Ref(NameKey::Builtin(name)) = annotation.term() else {
+                return None;
+            };
+            Scalar::from_word(name).map(Type::Scalar)
         })
     };
-    let guard_is_bool = match (&guard.ty, &guard.value) {
-        (Some(ty), _) => *ty == boolean,
-        (None, ConstantValue::Parameter { at, .. }) => {
-            at.file == scope.file && declared_bool(at.span)
-        }
-        _ => false,
+    let scope = Scope {
+        parameter: &parameter,
+        ..*scope
     };
-    if !guard_is_bool {
+    let guard = value(at.to(*guard), Some(&boolean), &scope)?;
+    if guard.ty.as_ref() != Some(&boolean) {
         return Err(Fault::NotConstant);
     }
     let value = if invert {
