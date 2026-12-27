@@ -11,18 +11,21 @@ use hgl_analyser::{ConstInputs, LocalKind, Program};
 /// CTRL-1, CTRL-15 and SVC-11 item 7: keep the code that wiring composes.
 /// A selector known only when wiring runs still keeps its choices here.
 pub(crate) fn select(program: &Program, body: &mut Body) -> bool {
+    select_with(program, body, &[])
+}
+
+fn select_with(program: &Program, body: &mut Body, captures: &[(LocalId, Rc<Expr>)]) -> bool {
     let mut changed = false;
     // Discarding a case can leave a slot with just one declaration.
     // Finish those choices here so reusing the body in wiring is idempotent.
-    while select_pass(program, body) {
+    while select_pass(program, body, captures.to_vec()) {
         changed = true;
     }
     changed
 }
 
-fn select_pass(program: &Program, body: &mut Body) -> bool {
+fn select_pass(program: &Program, body: &mut Body, mut known: Vec<(LocalId, Rc<Expr>)>) -> bool {
     let mut changed = false;
-    let mut known = Vec::new();
     // Switch cases can bind the same slot. Only use bindings with a single
     // declaration, so the walk order cannot choose the value of a case local.
     let mut declarations = vec![0; body.locals.len()];
@@ -50,7 +53,19 @@ fn select_pass(program: &Program, body: &mut Body) -> bool {
                 _ => return,
             };
             if let Callee::Anonymous(function) = callee {
-                changed |= select(program, &mut function.body);
+                // FN-14: capture slots follow the explicit parameters in
+                // the anonymous body's own local table.
+                let first = function.template.parameters.len();
+                let captures: Vec<_> = function
+                    .captures
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, capture)| {
+                        let (_, value) = known.iter().find(|(local, _)| local == capture)?;
+                        Some((first + index, Rc::clone(value)))
+                    })
+                    .collect();
+                changed |= select_with(program, &mut function.body, &captures);
             }
         }
         NodeMut::Statement(Stmt::Switch {

@@ -1116,8 +1116,10 @@ fn picks(on: bool) -> i64 {
 fn each(items: dict<str, i64>) -> dict<str, i64> => map(d, items)
 fn nested(items: dict<str, i64>) -> dict<str, i64> => map(fn(x: i64) => d(x) + a(), items)
 const LIVE: bool = true
-fn selected(items: dict<str, i64>) -> dict<str, i64> =>
-    map(fn(x: i64) => if LIVE { d(x) } else { a() }, items)
+fn selected(items: dict<str, i64>) -> dict<str, i64> {
+    let chosen = LIVE
+    return map(fn(x: i64) => if chosen { d(x) } else { a() }, items)
+}
 "#;
     planned(&[("m.hgl", text)], |lowered| {
         let names = instances(lowered);
@@ -1141,7 +1143,7 @@ fn selected(items: dict<str, i64>) -> dict<str, i64> =>
             ("a b c".to_string(), vec!["If: b c".to_string()])
         );
         assert_eq!(of("each"), ("d".to_string(), vec!["Map: d".to_string()]));
-        // CTRL-1 selects the ordinary branch inside the anonymous graph.
+        // CTRL-1 and FN-14 select the branch through an immutable capture.
         assert_eq!(
             of("selected"),
             ("d".to_string(), vec!["Map: d".to_string()])
