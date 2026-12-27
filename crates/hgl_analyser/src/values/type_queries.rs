@@ -1392,8 +1392,9 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let declared = self.flow.declared().get(at).copied();
-                let read = declared
-                    .map(|id| self.flow.local_read_type(id, |ty| self.omission_removed(ty)));
+                let read = declared.map(|id| {
+                    self.flow.local_read_type(id, |ty| self.omission_removed(ty))
+                });
                 // ERR-12: a guard at the query may postdate the local whose
                 // initializer reads this binding. Replay reads it unrefined.
                 if in_initializer && read.as_ref().is_some_and(|(_, present)| *present) {
