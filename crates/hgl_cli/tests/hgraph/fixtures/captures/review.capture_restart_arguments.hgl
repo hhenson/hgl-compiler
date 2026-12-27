@@ -78,3 +78,5 @@ test by_ref_other_only {
 test by_ref_b_only {
     assert eval watch_chosen([2, 0, _, _], [false, _, _, _], [7, _, _, _], [_, _, 8, 9]) == [6, -1, -1, -1]
 }
+
+# eval-run: compiler, 7 tests: which arguments of an Hgraph capture restart it, by designation or by value
