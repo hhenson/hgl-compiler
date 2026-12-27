@@ -74,7 +74,7 @@ fn the_categories_are_the_chapters_list() {
 }
 
 /// TST-12: "Category/code must be catalogued." The crate's list is the
-/// chapter's source rows, in order.
+/// chapter's source rows, including GEN-42's operator codes, in order.
 #[test]
 fn the_source_codes_are_the_chapters_rows() {
     let chapter = chapter();
@@ -129,7 +129,7 @@ fn only_listed_execution_codes_are_source_codes() {
         })
         .collect();
     assert!(!execution.is_empty());
-    // The crate's list is the chapter's execution rows, in order.
+    // The chapter's execution rows in order, including GEN-42's two codes.
     assert_eq!(catalogue::EXECUTION_CODES, execution);
     let both = ["store.key_type", "store.reserved_key", "key.unstable"];
     for code in execution {

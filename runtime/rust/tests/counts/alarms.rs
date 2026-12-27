@@ -139,13 +139,13 @@ fn input_and_result_deltas_grow_once() {
 }
 
 /// TIME-11. Besides the two deltas, five hints for 31 grow the member
-/// queue by four entries (96 B). The root sees one map hint with or
-/// without the next input burst.
+/// queue by four 32-byte entries and grow the owner index. The root sees
+/// one map hint with or without the next input burst.
 #[test]
 fn member_hints_grow_once() {
     let limit = Counts {
-        allocations: 3,
-        bytes: 128,
+        allocations: 4,
+        bytes: 228,
     };
     check(mapped(&[27]), &REPUBLISHED[..3], limit);
     check(mapped(&[27, 36]), REPUBLISHED, limit);
@@ -161,7 +161,7 @@ fn root_hints_grow_only_with_the_next_replay() {
         REPUBLISHED,
         Counts {
             allocations: 1,
-            bytes: 192,
+            bytes: 256,
         },
     );
 }

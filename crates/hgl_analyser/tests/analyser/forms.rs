@@ -1179,7 +1179,7 @@ fn an_operator_call_records_positional_and_named_captures() {
 fn each_call_binds_its_own_fixed_parameter_and_type_packs() {
     let checked = check(&[(
         "demo.pack_signatures.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/demo.pack_signatures.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/packs/demo.pack_signatures.hgl"),
     )]);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let module = checked.program.module("demo.pack_signatures").unwrap();

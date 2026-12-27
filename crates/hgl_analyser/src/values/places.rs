@@ -78,6 +78,7 @@ impl Typer<'_> {
     /// The expression a place is a part of, one step toward its root:
     /// the base of a field, an index or a part of an error, the result
     /// or capture a payload is read of, or what an implicit read reads.
+    /// A struct proof preserves this path (EXPR-34, GEN-20).
     /// `None` at the root.
     pub(super) fn place_base(place: &Expr) -> Option<&Expr> {
         match &place.kind {
@@ -85,7 +86,8 @@ impl Typer<'_> {
             | ExprKind::Index { base, .. }
             | ExprKind::ErrorPart { base, .. }
             | ExprKind::Payload { result: base, .. }
-            | ExprKind::Captured { capture: base, .. } => Some(base),
+            | ExprKind::Captured { capture: base, .. }
+            | ExprKind::ProvedStruct(base) => Some(base),
             ExprKind::NullRead { value, .. } => Some(value),
             // ERR-15: a result read where its T is expected is no new
             // place either, whether it is raised or becomes a null.

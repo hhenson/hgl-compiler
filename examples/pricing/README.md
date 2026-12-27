@@ -312,6 +312,21 @@ fn approved_tick(price: i64, open: bool) -> i64 {
 }
 ```
 
+A trade carries a size and an indication names a venue. Both carry a price.
+Each tick of `atomic<Mark>` supplies the whole trade or indication, so
+`marked_price` can read the price even as the source changes from one kind
+of mark to the other ([TYPE-3][types], [TYPE-9][types]).
+
+```hgl
+abstract struct Mark { price: f64 }
+struct Trade : Mark { size: i64 }
+struct Indication : Mark { venue: str }
+
+fn marked_price(mark: atomic<Mark>) -> f64 {
+    when { return mark.price }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target. Save the case
@@ -332,10 +347,11 @@ passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_a
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 passed   executable  examples.pricing::a_feed_quotes_whole_ticks
+passed   executable  examples.pricing::trades_and_indications_share_a_feed
 passed   executable  examples.pricing::shifted#example-1
 passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 14 passed, 0 failed, 0 not run
+executable cases: 15 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

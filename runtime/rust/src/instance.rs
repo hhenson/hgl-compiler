@@ -25,7 +25,7 @@ use crate::wiring::NodeId;
 #[must_use = "an instance that is dropped calls no `stop`"]
 pub struct Instance {
     id: InstanceId,
-    hints: Weak<RunHints>,
+    hints: Option<Weak<RunHints>>,
     plan: Arc<Plan>,
     /// Its values, and which nodes are due.
     frame: Frame,
@@ -36,6 +36,7 @@ pub struct Instance {
     walk: u64,
     completed: bool,
     publications: Publications,
+    services: crate::services::Books,
     /// Whether a hint for its first cycle is still pending (TIME-10).
     begins: bool,
     ended: bool,
@@ -79,7 +80,9 @@ impl Instance {
         let (hints, given) = sched.shared();
         let mut cx = Cx::running(now, id, hints, in_cycle).of(plan, given);
         if let Err(failed) = graph::start(plan, &mut frame.write(), &mut cx) {
-            hints.lock().retire(id);
+            if let Some(hints) = hints.get() {
+                hints.lock().retire(id);
+            }
             return Err(failed);
         }
         // Such a node makes that cycle (TIME-10). In the one that is under way it
@@ -92,13 +95,14 @@ impl Instance {
         let begins = first.is_some();
         Ok(Instance {
             id,
-            hints: Arc::downgrade(hints),
+            hints: hints.get().map(Arc::downgrade),
             plan: Arc::clone(plan),
             frame,
             now,
             walk: 0,
             completed: false,
             publications: Publications::default(),
+            services: crate::services::Books::new(plan.services.len()),
             begins,
             ended: false,
             #[cfg(test)]
@@ -178,7 +182,11 @@ impl Instance {
         assert!(now >= self.now, "a cycle lies before the last one");
         let (hints, given) = sched.shared();
         assert!(
-            std::ptr::eq(hints.as_ref(), self.hints.as_ptr()),
+            self.hints.as_ref().is_none_or(|previous| {
+                hints
+                    .get()
+                    .is_some_and(|queue| std::ptr::eq(queue.as_ref(), previous.as_ptr()))
+            }),
             "an instance uses its own scheduler"
         );
         sched.check_end(now);
@@ -190,6 +198,9 @@ impl Instance {
         self.completed = false;
         self.now = now;
         self.begins = false;
+        if !self.plan.services.is_empty() {
+            self.enter_services(now, given);
+        }
         let mut cx = Cx::running(now, self.id, hints, true).of(&self.plan, given);
         cx.walk = self.walk;
         if self.walk != 0 {
@@ -198,9 +209,16 @@ impl Instance {
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
         let walked = graph::walk(&self.plan, &mut self.frame.write(), &mut cx);
+        if !self.plan.services.is_empty() {
+            std::mem::swap(&mut self.services, &mut given.services.borrow_mut());
+            self.services.paused = matches!(walked, Ok(Walked::Waits));
+        }
         // Those that the walk did not reach wait for the next one.
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
+        if self.hints.is_none() {
+            self.hints = hints.get().map(Arc::downgrade);
+        }
         match walked {
             Ok(Walked::Done) => {
                 self.completed = true;
@@ -210,6 +228,23 @@ impl Instance {
             Ok(Walked::Waits) => Ok(()),
             Err(failure) => Err(*failure),
         }
+    }
+
+    /// SVC-23. A gather runs after its hosts even when a member left
+    /// without changing the host's result. A wait resumes the same due set.
+    fn enter_services(&mut self, now: Time, given: &Given) {
+        if !self.services.paused {
+            for index in 0..self.plan.services.len() {
+                let service = self.plan.services[index];
+                if let Some(entry) = service.entry
+                    && self.services.delivers(index, now)
+                {
+                    self.wake(entry);
+                }
+                self.wake(service.gather);
+            }
+        }
+        std::mem::swap(&mut self.services, &mut given.services.borrow_mut());
     }
 
     /// The result of the run as the last cycle left it, or `None` where the
@@ -240,12 +275,13 @@ impl Instance {
             return Ok(());
         }
         self.retire_hints();
+        self.services = Default::default();
         let frame = &mut self.frame.write();
         graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, given)
     }
 
     fn retire_hints(&self) {
-        if let Some(hints) = self.hints.upgrade() {
+        if let Some(hints) = self.hints.as_ref().and_then(Weak::upgrade) {
             hints.lock().retire(self.id);
         }
     }

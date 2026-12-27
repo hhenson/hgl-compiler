@@ -6,6 +6,7 @@
 //! record or the frame.
 
 use std::marker::PhantomData;
+use std::sync::{Arc, OnceLock};
 
 use crate::activity::Activity;
 use crate::given::{Clock, Given};
@@ -81,7 +82,7 @@ impl Says {
 /// A hosted instance borrows its queue. A root instance shares it.
 enum HintQueue<'r> {
     Host(&'r mut Hints),
-    Run(&'r RunHints),
+    Run(&'r OnceLock<Arc<RunHints>>),
 }
 
 /// The run, as the body of a node sees it.
@@ -132,7 +133,7 @@ impl<'r> Cx<'r> {
     pub(crate) fn running(
         now: Time,
         instance: InstanceId,
-        hints: &'r RunHints,
+        hints: &'r OnceLock<Arc<RunHints>>,
         in_cycle: bool,
     ) -> Self {
         Cx {
@@ -213,7 +214,10 @@ impl<'r> Cx<'r> {
         }
         match hints {
             HintQueue::Host(hints) => hints.update(old, at, hint),
-            HintQueue::Run(hints) => hints.lock().update(old, at, hint),
+            HintQueue::Run(hints) => hints
+                .get_or_init(|| Arc::new(RunHints::new()))
+                .lock()
+                .update(old, at, hint),
         }
     }
 

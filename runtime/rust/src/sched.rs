@@ -7,7 +7,7 @@
 //! gives its time. Only where a node reads how long a cycle takes is the clock of the run
 //! read as each begins.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::failure::{Failure, Phase};
 use crate::given::Given;
@@ -122,7 +122,7 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
 /// What the instances of a run share: the time, the hints of all wakes, and what the run
 /// is given.
 pub struct Sched {
-    hints: Arc<RunHints>,
+    hints: OnceLock<Arc<RunHints>>,
     /// How many instances have a number.
     numbered: u64,
     /// The first time that the next cycle may have.
@@ -147,7 +147,7 @@ impl Sched {
         assert!(start < FOREVER, "a graph starts before `forever`");
         assert!(end <= FOREVER, "a run ends before `forever`");
         Sched {
-            hints: Arc::new(RunHints::new()),
+            hints: OnceLock::new(),
             numbered: 0,
             earliest: start,
             end,
@@ -173,7 +173,7 @@ impl Sched {
 
     /// How many hints it holds. A live timer holds at most one.
     pub fn hints(&self) -> usize {
-        self.hints.lock().len()
+        self.hints.get().map_or(0, |hints| hints.lock().len())
     }
 
     /// The number of a new instance.
@@ -217,7 +217,7 @@ impl Sched {
 
     /// What the nodes of an instance use: the queue, for their wakes, and what the run is
     /// given.
-    pub(crate) fn shared(&self) -> (&Arc<RunHints>, &Given) {
+    pub(crate) fn shared(&self) -> (&OnceLock<Arc<RunHints>>, &Given) {
         (&self.hints, &self.given)
     }
 
@@ -226,16 +226,19 @@ impl Sched {
     /// CRUN-4).
     pub fn next(&mut self, held: &mut impl Instances, driver: Driver) -> Next {
         self.began = None;
+        let Some(queue) = self.hints.get() else {
+            return choose(driver, None, self.earliest, self.end);
+        };
         let first = loop {
             // The holder can drop an instance, so call it outside the queue lock.
-            let candidate = self.hints.lock().first();
+            let candidate = queue.lock().first();
             let Some((at, hint)) = candidate else {
                 break None;
             };
             if find(held, at, hint) == Found::Due {
                 break Some(at);
             }
-            let mut hints = self.hints.lock();
+            let mut hints = queue.lock();
             if hints.first() == candidate {
                 hints.drop_first();
             }
@@ -263,8 +266,11 @@ impl Sched {
         self.earliest = now + 1;
         self.began = Some(now);
         self.given.begins(Phase::Run)?;
+        let Some(queue) = self.hints.get() else {
+            return Ok(());
+        };
         loop {
-            let due = self.hints.lock().pop_due(now);
+            let due = queue.lock().pop_due(now);
             let Some((at, hint)) = due else {
                 break;
             };

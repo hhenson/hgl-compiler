@@ -1,0 +1,33 @@
+module audit.nullable_ancestor
+
+# TYPE-14, TYPE-3, OPS-2
+abstract struct Event { id: i64 }
+struct Fill: Event { }
+struct Last { fill: Fill? = null }
+const fn returned(fill: Fill?) -> Event? => fill
+const fn field(last: Last) -> Event? => last.fill
+const fn unwrapped(r: result<Fill?, error>) -> Event? => r
+const fn same(fill: Fill?, event: Event?) -> bool => event == fill
+const fn differ(fill: Fill?, event: Event?) -> bool => fill != event
+const fn beside(fill: Fill, event: Event?) -> bool => event == fill
+test a_null_is_given {
+    let fill: Fill? = null
+    let event: Event? = fill
+    let r: result<Fill?, error> = ok(null)
+    assert event == null
+    assert returned(null) == null
+    assert field(Last()) == null
+    assert unwrapped(r) == null
+    assert returned(Fill(id: 1)) != null
+}
+test they_compare {
+    assert same(null, null)
+    assert same(Fill(id: 1), Fill(id: 1))
+    assert !same(Fill(id: 1), Fill(id: 2))
+    assert !same(null, Fill(id: 1))
+    assert !same(Fill(id: 1), null)
+    assert !differ(null, null)
+    assert differ(null, Fill(id: 1))
+    assert beside(Fill(id: 1), Fill(id: 1))
+    assert !beside(Fill(id: 1), null)
+}

@@ -196,6 +196,21 @@ const fn never_null(n: i64) -> bool {
     return false
 }
 
+# EXPR-34, FN-15, GEN-20: both places reach the immutable parameter.
+struct Boxed : Shape { item: result<i64, error> }
+
+const fn touch_shape(var shape: Boxed) {}
+const fn touch_int(var item: i64) {}
+
+const fn immutable_root(shape: Shape) {
+    if shape is Boxed {
+        # expect-error(name, "binding.immutable")
+        touch_shape(shape)
+        # expect-error(name, "binding.immutable")
+        touch_int(shape.item.value)
+    }
+}
+
 # neither type names `T`, in a branch that each instance selects
 const fn left_to_instance<T>(n: i64) -> bool {
     if T is Round { return n is Shape }

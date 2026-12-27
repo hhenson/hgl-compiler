@@ -1,0 +1,85 @@
+module probe.engine_order
+# eval-run: compiler, 4 tests: HGraph records for the hand-wired Rust engine regressions (#3796)
+
+errors { "order.near", "order.deep", "order.member" }
+
+# TIME-2, ERR-17. A ref result is followed twice.
+fn relay(ref target: i64) -> ref i64 {
+    when modified(target) { return target }
+}
+fn pass(x: i64) -> i64 { when { return x } }
+fn near(x: i64) -> i64 expect x != 0 raises "order.near" { when { return x } }
+fn deep(x: i64) -> i64 expect x != 0 raises "order.deep" { when { return x } }
+fn raced(x: i64) -> i64 => near(relay(relay(x))) + deep(pass(pass(pass(x))))
+
+test reference_rank {
+    assert raises("order.near") { eval raced([0]) }
+}
+
+# END-4, END-11, TIME-10, MAP-7. The selection loses 7 and the
+# member that returns with 7 starts with a fresh count.
+fn book(k: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if k == 0 { invalidate(out) } else { out[k] = 42 }
+    }
+}
+fn visit(key: i64, v: i64) -> i64 {
+    state seen: i64 = 0
+    when {
+        seen += 1
+        return v * 100 + key * 10 + seen
+    }
+}
+fn members(k: i64) -> dict<i64, i64> => map(visit, book(k))
+fn selected(k: i64) -> i64 => book(k)[7]
+
+test whole_loss {
+    assert eval selected([7, 0, 8, 7]) == [42, _, _, 42]
+    assert eval members([7, 0, 8, 7]) == [
+        {7: 4271},
+        delta<dict<i64, i64>>(removed: {7,}),
+        delta<dict<i64, i64>>(updated: {8: 4281}),
+        delta<dict<i64, i64>>(updated: {7: 4271}),
+    ]
+}
+
+# MAP-7, TIME-5. Make the failure a dependency so the host cannot
+# run first. The right-hand split of 7 arrives before stop.
+fn watch(key: i64, a: i64, b: i64, gate: i64) -> i64 {
+    when valid(key, gate) {
+        if key == 7 { debug_print("run {}", key) }
+        return key
+    }
+    stop {
+        if valid(key) && key == 7 {
+            if valid(b) { debug_print("stop {}", b) }
+            else { debug_print("stop absent") }
+        }
+    }
+}
+fn joined(a: dict<i64, i64>, b: dict<i64, i64>, x: i64) -> dict<i64, i64> =>
+    map{join: .outer}(watch, a, b, near(x))
+
+test split_at_stop {
+    assert raises("order.near") {
+        eval joined([{7: 11}], [{8: 12}, delta<dict<i64, i64>>(updated: {7: 42})], [1, 0])
+    }
+}
+
+# TIME-2 item 3. The whole argument is live but the member ignores it.
+fn keep(x: i64) { when { } }
+fn fail_member(x: i64) -> i64 expect x != 42 raises "order.member" { when { return x } }
+fn unread(v: i64, late: i64) -> i64 => fail_member(v)
+fn mapped(d: dict<i64, i64>, x: i64) -> dict<i64, i64> {
+    let first = pass(x)
+    let late = pass(pass(first))
+    keep(late)
+    let made = map(unread, d, late)
+    keep(near(first))
+    return made
+}
+
+test unread_argument {
+    assert raises("order.near") { eval mapped([{7: 42}], [0]) }
+}

@@ -45,20 +45,26 @@ impl Indexed for List {
     }
 }
 
+/// Allocated on the first hint so untimed hosts keep their frame size.
+#[derive(Default)]
+struct Owners {
+    heads: ByNumber<InstanceId, u32>,
+    count: usize,
+}
+
 /// The hints of a run, or of the members of one host.
 pub(crate) struct Hints {
     times: Heap,
     by_time: ByNumber<Time, u32>,
-    by_owner: ByNumber<InstanceId, u32>,
+    owners: Option<Box<Owners>>,
     lists: Vec<List>,
     free_list: u32,
     entries: Vec<Entry>,
     free: u32,
-    count: usize,
 }
 
 registered! {
-    [] Hints { Self { times, by_time, by_owner, lists, free_list, entries, free, count } }
+    [] Hints { Self { times, by_time, owners, lists, free_list, entries, free } }
 }
 
 impl Hints {
@@ -66,17 +72,16 @@ impl Hints {
         Hints {
             times: Heap::new(),
             by_time: ByNumber::default(),
-            by_owner: ByNumber::default(),
+            owners: None,
             lists: Vec::new(),
             free_list: NONE,
             entries: Vec::new(),
             free: NONE,
-            count: 0,
         }
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.count
+        self.owners.as_ref().map_or(0, |owners| owners.count)
     }
 
     /// CTRL-2, TIME-11. A start and its first evaluation share one entry.
@@ -86,11 +91,13 @@ impl Hints {
             .reserve(hints.saturating_sub(self.entries.len()));
         self.times.reserve(hints.saturating_sub(self.times.len()));
         self.lists.reserve(hints.saturating_sub(self.lists.len()));
-        if self.by_owner.is_empty() && self.by_owner.capacity() < frames {
-            drop(self.by_owner.drain());
+        if let Some(owners) = &mut self.owners {
+            let heads = &mut owners.heads;
+            if heads.is_empty() && heads.capacity() < frames {
+                drop(heads.drain());
+            }
+            heads.reserve(frames.saturating_sub(heads.len()));
         }
-        self.by_owner
-            .reserve(frames.saturating_sub(self.by_owner.len()));
         // Replacing a start deadline on the first walk can leave a deleted
         // bucket. Budget both insertions only in the time index. Draining
         // an empty index recovers deleted buckets before reserve can grow it.
@@ -136,7 +143,8 @@ impl Hints {
         } else {
             self.entries[*first as usize].next
         };
-        let owner_next = self.by_owner.get(&hint.instance).copied().unwrap_or(NONE);
+        let owners = self.owners.get_or_insert_with(Box::default);
+        let owner_next = owners.heads.get(&hint.instance).copied().unwrap_or(NONE);
         let entry = Entry {
             instance: hint.instance,
             node: hint.node,
@@ -158,11 +166,11 @@ impl Hints {
             self.free = std::mem::replace(&mut self.entries[new as usize], entry).next;
             new
         };
-        self.by_owner.insert(hint.instance, new);
+        owners.heads.insert(hint.instance, new);
         if owner_next != NONE {
             self.entries[owner_next as usize].owner_prev = new;
         }
-        self.count += 1;
+        owners.count += 1;
         if *first == NONE {
             *first = new;
         } else {
@@ -190,7 +198,11 @@ impl Hints {
 
     /// Unlinks only the hints of the instance that is retiring.
     pub(crate) fn retire(&mut self, instance: InstanceId) {
-        while let Some(&index) = self.by_owner.get(&instance) {
+        while let Some(index) = self
+            .owners
+            .as_ref()
+            .and_then(|owners| owners.heads.get(&instance).copied())
+        {
             self.remove(index);
         }
     }
@@ -205,18 +217,19 @@ impl Hints {
             owner_next,
             ..
         } = self.entries[index as usize];
+        let owners = self.owners.as_mut().expect("a live hint has an owner");
         if owner_prev != NONE {
             self.entries[owner_prev as usize].owner_next = owner_next;
         } else if owner_next == NONE {
-            self.by_owner.remove(&instance);
+            owners.heads.remove(&instance);
         } else {
-            self.by_owner.insert(instance, owner_next);
+            owners.heads.insert(instance, owner_next);
         }
         if owner_next != NONE {
             self.entries[owner_next as usize].owner_prev = owner_prev;
         }
         self.entries[index as usize].next = std::mem::replace(&mut self.free, index);
-        self.count -= 1;
+        owners.count -= 1;
         let group = &mut self.lists[list as usize];
         if prev == NONE {
             group.first = next;
@@ -413,7 +426,7 @@ mod tests {
         assert_eq!(hints.lists.len(), 3);
         assert_eq!(hints.update(Some(first), None, hint(0)), None);
         assert_eq!(all(&mut hints), [(40, 1)]);
-        assert!(hints.by_owner.is_empty());
+        assert!(hints.owners.unwrap().heads.is_empty());
     }
 
     /// A hint that is added while those of its time are taken.

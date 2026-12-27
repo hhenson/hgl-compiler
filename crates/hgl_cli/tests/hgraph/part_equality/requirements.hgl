@@ -1,0 +1,25 @@
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same_mark, b))(item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same_mark, item)) == type(true) { hit = true }
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same_mark, item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same_mark), item) && hit
+
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice_mark(same, b))(item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice_mark(same, item)) == type(true) { hit = true }
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice_mark(same, item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice_mark((same), item) && hit
