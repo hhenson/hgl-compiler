@@ -42,7 +42,7 @@ struct hglrt::type_named<t::RowRecordD> {
 template <>
 struct hgraph::native_bundle<t::RowRecord> {
     using schema = NominalBundle<"test.arrivals", "RowRecord", false, BundleParents<>, BundleArguments<>,
-                                 Field<"rows", t::FixedRows>>;
+                                 Field<"rows", ::hglrt::list_value<::hglrt::list_value<Int>, 1>>>;
     static constexpr auto members = ::hglrt::fields<t::RowRecord>::members;
 };
 
