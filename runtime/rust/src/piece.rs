@@ -94,6 +94,8 @@ pub struct Cx<'r> {
     pub(crate) says: Says,
     /// Whether its `start` asked for a wake in the cycle that is under way.
     pub(crate) woken: bool,
+    /// Failure while rolling back a child whose host did not finish starting.
+    pub(crate) rollback: Option<Box<crate::Failure>>,
     /// Whether this is inside a cycle, and not between two.
     pub(crate) in_cycle: bool,
     /// The number of the graph's instance and the queue for its wakes, or
@@ -158,6 +160,7 @@ impl<'r> Cx<'r> {
             node: 0,
             says: Says::default(),
             woken: false,
+            rollback: None,
             in_cycle: false,
             run: None,
             walk: 0,
@@ -234,6 +237,11 @@ impl<'r> Cx<'r> {
 
     fn graph(&self) -> (&'r Plan, &'r Given) {
         self.of.expect("a body runs in a graph")
+    }
+
+    /// Remove this host from future notifications in this frame.
+    pub(crate) fn retire(&self, due: &mut [u64]) {
+        self.graph().0.levels.retire(due, self.node);
     }
 
     /// `clock`

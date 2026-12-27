@@ -343,7 +343,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let (mut starts, mut stops) = (Vec::new(), Vec::new());
     let mut room = Room::default();
     let levels = Levels::new(count);
-    layout.begin(levels.words(), count);
+    layout.begin(levels.words() + graph.retired_words(&used, count), count);
     for &node in &order {
         let (wired, seq) = (&graph.nodes[node as usize], seqs[node as usize]);
         let woken = readers.woken(node).count();

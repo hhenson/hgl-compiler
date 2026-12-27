@@ -45,7 +45,7 @@ impl Indexed for List {
     }
 }
 
-/// Allocated on the first hint so untimed hosts keep their frame size.
+/// Kept out of line so hosts keep their frame size.
 #[derive(Default)]
 struct Owners {
     heads: ByNumber<InstanceId, u32>,
@@ -91,8 +91,10 @@ impl Hints {
             .reserve(hints.saturating_sub(self.entries.len()));
         self.times.reserve(hints.saturating_sub(self.times.len()));
         self.lists.reserve(hints.saturating_sub(self.lists.len()));
-        if let Some(owners) = &mut self.owners {
-            let heads = &mut owners.heads;
+        // A branch can first ask for a wake on return, once all held inputs
+        // look new together. Reserve the owner index with the deadline index.
+        if hints != 0 {
+            let heads = &mut self.owners.get_or_insert_with(Box::default).heads;
             if heads.is_empty() && heads.capacity() < frames {
                 drop(heads.drain());
             }

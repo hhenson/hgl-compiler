@@ -370,7 +370,10 @@ impl Typer<'_> {
                 least,
                 most,
                 // GEN-6: the operator can bound a candidate's pack further.
-                occurs: matches!(self.env.declaration.kind, DeclarationKind::Function(_)),
+                occurs: matches!(
+                    self.env.declaration.kind,
+                    DeclarationKind::Function(_) | DeclarationKind::Dispatch
+                ),
             }
         })
     }

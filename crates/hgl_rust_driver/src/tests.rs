@@ -159,8 +159,9 @@ impl Checked {
             .collect();
         let chosen: Vec<_> = cases.iter().collect();
         let (compiled, ran) = build_and_run(&self.arguments, output, &chosen, true)?;
-        let ran = ran.into_iter();
-        let ran = ran.map(|(outcome, record)| (outcome, record.ending()));
+        let ran = ran
+            .into_iter()
+            .map(|(outcome, record)| (outcome, record.ending()));
         Ok((compiled, ran.collect()))
     }
 

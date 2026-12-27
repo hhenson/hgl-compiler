@@ -402,9 +402,23 @@ items! {
 }
 
 impl FnDecl {
-    /// The function's name: the identifier after `fn`.
+    /// GEN-39a, LEX-10: `dispatch` replaces `fn` before the name.
+    pub fn is_dispatch(&self) -> bool {
+        tokens(&self.syntax)
+            .find(|token| token.kind() != SyntaxKind::KwExport)
+            .is_some_and(|token| token.text() == "dispatch")
+    }
+
+    /// The function's name after `fn` or `dispatch`.
     pub fn name(&self) -> Option<SyntaxToken> {
-        name_after(&self.syntax, SyntaxKind::KwFn)
+        name_after(
+            &self.syntax,
+            if self.is_dispatch() {
+                SyntaxKind::Ident
+            } else {
+                SyntaxKind::KwFn
+            },
+        )
     }
 
     /// The `export` before the function, when it has one.
