@@ -132,6 +132,10 @@ fn decision(case: &Case) -> Option<Finding> {
 /// each operand as the type it is ties with a program's equal one, and none
 /// outranks it. Which step of GEN-5 would prefer another to `selected`?
 fn outranked(selected: &Selected) -> Option<Finding> {
+    // GEN-19f: the receiver rules out every candidate a client could add.
+    if selected.core_slice {
+        return None;
+    }
     let options = || {
         selected
             .generics

@@ -3261,6 +3261,17 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     }
 }
 
+/// Whether a constant is an unknown placeholder or holds one in a list or tuple.
+pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Unknown => true,
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+            values.iter().any(contains_unknown)
+        }
+        _ => false,
+    }
+}
+
 /// Why the constant written at `used` of `owner`, which is not
 /// [`worked_out`], is no compile-time constant, for a report.
 pub(crate) fn unknown_reason(program: &Program, used: (OwnerId, Use)) -> &'static str {
