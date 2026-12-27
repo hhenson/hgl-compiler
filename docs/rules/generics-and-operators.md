@@ -61,6 +61,13 @@ hgraph: partial
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.
 
+hgl-rust: partial
+
+- Writes scalar temporal instances from lowering as separate functions in the
+  declaring module, with a piece type for each node instance. Calls and crate
+  dependencies name the concrete instance.
+- Left: other type arguments, callable specialization and lifted user value functions.
+
 ## GEN-3
 
 parser: done

@@ -503,6 +503,26 @@ impl Witnesses<'_, '_> {
         false
     }
 
+    /// GEN-2d.2, GEN-10b.2–3: a membership can mention a slot in
+    /// every alternative but infer it only in alternatives that fail.
+    /// A pending view or alternative still reserves the slot.
+    pub(super) fn membership_rules_out_binding(
+        &self,
+        term: &SourceUse,
+        state: &[Option<Argument>],
+        slot: usize,
+    ) -> bool {
+        term.iteration_body()
+            .is_some_and(|body| body.condition_term().predicate() == Some(Predicate::Membership))
+            && self.offers(term, state).is_some_and(|offers| {
+                offers.complete
+                    && !offers
+                        .matches
+                        .iter()
+                        .any(|offer| matches!(offer.binding, Some((i, _)) if i == slot))
+            })
+    }
+
     /// GEN-10b.1–2: keep the first element and alternative of each
     /// distinct offer, including an exact match with the current state.
     fn offers(&self, condition: &SourceUse, state: &[Option<Argument>]) -> Option<Offers> {

@@ -114,7 +114,7 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
     let (common, scalar) = (golden("hgl/common.hgl"), golden("hgl/scalar.hgl"));
     let files = [("hgl/common.hgl", &*common), ("hgl/scalar.hgl", &*scalar)];
     lowered(&files, |lowered| {
-        let names = ProgramNames::of(lowered.program);
+        let names = ProgramNames::of(lowered);
         let index = |path| lowered.program.module_index(path).unwrap();
         let (common, scalar) = (index("bench.common"), index("bench.scalar"));
 
@@ -396,7 +396,7 @@ test unbound { eval client(1) }
         });
         let blocked: Vec<_> = blocked.collect();
         // What the last run is declined for itself, and not for its client.
-        let names = ProgramNames::of(lowered.program);
+        let names = ProgramNames::of(lowered);
         let made = pieces(lowered, &names, lowered.program.module_index("m").unwrap());
         let broken = made.tests.last().unwrap().piece.reach.broken.as_ref();
         let broken = broken.map(|report| said_at(lowered, report));
@@ -545,6 +545,32 @@ fn a_loop_over_a_range_is_rusts() {
     assert!(text.contains(expected), "{text}");
 }
 
+/// CTRL-15, FN-3, CTRL-5: a trailing `for` loop after `return` in a
+/// value-returning graph ends in `;` so Rust does not take its `()` as the
+/// function's result. A void graph's trailing loop needs none.
+#[test]
+fn a_trailing_loop_after_return_ends_with_a_semicolon() {
+    let (text, said) = module(
+        "module m\n\
+         fn after_return(x: i64, const n: i64) -> i64 {\n    \
+             return x\n    \
+             for k in 0..<n { }\n\
+         }\n\
+         fn quiet(const n: i64) {\n    \
+             for k in 0..<n { }\n\
+         }\n",
+    );
+    assert_eq!(said, [""; 0]);
+    let returning = "fn after_return(\
+                     wiring: &mut Wiring, x: Wire<i64>, n: i64) -> Wire<i64> {\n    \
+                     return x;\n    \
+                     for k in 0_i64..n {\n    };\n}\n";
+    assert!(text.contains(returning), "{text}");
+    let void = "fn quiet(wiring: &mut Wiring, n: i64) {\n    \
+                for k in 0_i64..n {\n    }\n}\n";
+    assert!(text.contains(void), "{text}");
+}
+
 /// A crate names only what it uses. The driver gets the file of a test
 /// in another part of the module (UNIT-1). No directory is in the code.
 #[test]
@@ -611,15 +637,13 @@ fn instance(value: i64) -> i64 => generic(value)
             "7: an ordinary value as a connection",
             "8: the lifted call of `gt_`",
             "9: an `if` over a connection",
-            "10: the generic function `generic`",
             "11: the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: the type `list<i64, 2>`",
-            "22: a call of the generic `generic`",
         ]
     );
-    assert_eq!(text, "");
+    assert!(text.contains("fn generic_i64(") && text.contains("fn instance("));
 }
 
 /// What the module text `source` has in each of its tests, without the lines that
@@ -871,4 +895,67 @@ fn with_var(x: i64) -> i64 {
         Some("a call in a node handler")
     );
     assert!(output.files.is_empty());
+}
+
+/// UNIT-11, GEN-2 and FN-3. Until core supplies null_sink, give the prelude a
+/// fixture sink and verify that only the reachable specialization is emitted.
+#[test]
+fn a_reached_core_sink_gets_its_own_crate() {
+    let core = "module core part sink_fixture
+@suppress_warning(\"node.no_activation\")
+fn fixture_sink<T>(input: T) { when modified([]) { } }
+export fn fixture_keep<T>(input: T) { fixture_sink(input) }
+export fn fixture_unused(input: i64) -> i64 => input
+";
+    let (output, said) = written(&[
+        ("sink_fixture.hgl", core),
+        (
+            "m.hgl",
+            "module m\nfn kept(x: i64, flag: bool) -> i64 {\n    fixture_keep(x)\n    fixture_keep(flag)\n    return x\n}\n",
+        ),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    let m = output
+        .crates
+        .iter()
+        .find(|krate| krate.name == "m")
+        .unwrap();
+    assert_eq!(m.uses, ["core_", "hgl_engine"]);
+    let core_file = output
+        .files
+        .iter()
+        .find(|file| file.path == "crates/core_/src/lib.rs")
+        .unwrap();
+    for suffix in ["i64", "bool"] {
+        assert!(
+            core_file
+                .text
+                .contains(&format!("pub fn fixture_keep_{suffix}("))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("fn fixture_sink_{suffix}("))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("struct Node_fixture_sink_{suffix}"))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("crate::fixture_sink_{suffix}(wiring, input)"))
+        );
+    }
+    assert!(core_file.text.contains("const PASSIVE: u64 = 0b1;"));
+    assert!(core_file.text.contains("const SINK: bool = true;"));
+    assert!(!core_file.text.contains("fn fixture_unused("));
+
+    let (output, said) = written(&[
+        ("sink_fixture.hgl", core),
+        ("m.hgl", "module m\nfn kept(x: i64) -> i64 => x\n"),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    assert!(output.crates.iter().all(|krate| krate.name != "core_"));
 }

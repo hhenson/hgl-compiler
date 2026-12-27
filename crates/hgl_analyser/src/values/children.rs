@@ -1483,22 +1483,10 @@ impl<'a> Typer<'a> {
                 deferred: Some(path),
                 ..
             }) = self.deferred_child_origin(&child)
+                && self.modes.hook() != Some(Hook::Start)
                 && !(sliced && self.admit_sliced_path(input, &path, named, DeferredRead::Delta))
-                && !self.admit_deferred_path(
-                    input,
-                    entry.as_ref(),
-                    path,
-                    named,
-                    DeferredRead::Delta,
-                )
-                && self
-                    .named_root(named)
-                    .and_then(|root| self.local_use(root))
-                    .is_some_and(|local| self.flow.bound_children().contains_key(&local))
             {
-                // ERR-14: binding the alias skipped the entry read. Its
-                // delta consumes the payload here, just as returning it does.
-                self.pack_input_read(input, entry, named, false);
+                self.admit_deferred_path(input, entry.as_ref(), path, named, DeferredRead::Delta);
             }
         }
         let ty = match operation {
@@ -1936,15 +1924,33 @@ impl<'a> Typer<'a> {
                 .zip(key)
                 .is_none_or(|(entry, key)| entry.may_match(key, bounds))
         };
-        let mut guarded_entry = false;
-        // TIME-1: track the deepest admitted endpoint separately from
-        // the deepest prefix known to be a collection. An all_valid
-        // admits one temporal step, whatever payload follows it.
-        // Some(0) names the entry itself. None means there is no proof.
-        let mut admitted = None;
-        let mut collection = None;
-        for fact in self.flow.present() {
-            match fact {
+        // TYPE-9: a collection proof at the read's own selector rules
+        // out an atomic there. A proof at a possible selector match
+        // also rules out an atomic for admission from that same selector.
+        let facts = self.flow.present();
+        let collection_depth = |wanted: &EntryKey| {
+            facts
+                .iter()
+                .filter_map(|fact| match fact {
+                    Fact::DeferredChildGuard {
+                        pack: input,
+                        key: entry,
+                        path: prefix,
+                        proof: DeferredProof::Collection,
+                    } if *input == pack
+                        && entry.as_ref() == Some(wanted)
+                        && path.starts_with(prefix) =>
+                    {
+                        Some(prefix.len())
+                    }
+                    _ => None,
+                })
+                .max()
+        };
+        let definite_collection = key.and_then(collection_depth);
+        let mut guarded_entry = kind == DeferredRead::Delta;
+        for fact in facts {
+            let (depth, entry) = match fact {
                 Fact::DeferredChildGuard {
                     pack: guarded,
                     key: entry,
@@ -1955,59 +1961,48 @@ impl<'a> Typer<'a> {
                     if !may_prefix(guard, &path) {
                         continue;
                     }
-                    let depth = guard.len();
-                    match proof {
-                        DeferredProof::Valid => admitted = admitted.max(Some(depth)),
-                        DeferredProof::AllValid => admitted = admitted.max(Some(depth + 1)),
-                        DeferredProof::Collection => {
-                            // GEN-7a: a possible match can supply admission
-                            // but only a definite one rules out an atomic.
-                            if key.is_some() && entry.as_ref() == key && path.starts_with(guard) {
-                                collection = collection.max(Some(depth));
-                            }
-                        }
-                    }
+                    let depth = match proof {
+                        DeferredProof::Valid => guard.len(),
+                        DeferredProof::AllValid => guard.len() + 1,
+                        DeferredProof::Collection => continue,
+                    };
+                    (depth, entry.as_ref())
                 }
                 Fact::AllValid(parent)
                     if parent.input == pack
                         && parent.steps.is_empty()
                         && matches_entry(&parent.entry) =>
                 {
-                    admitted = admitted.max(Some(1));
+                    (1, parent.entry.as_ref())
                 }
                 Fact::DeferredPackGuard {
                     pack: guarded,
                     all_valid: true,
-                } if *guarded == pack => admitted = admitted.max(Some(1)),
-                // TYPE-9: validity of this entry admits its atomic payload.
-                // A possible match inferred from another entry's child
-                // cannot establish an independent guard on this root.
+                } if *guarded == pack => (1, key),
                 Fact::ChildValid(parent)
                     if parent.input == pack
                         && parent.steps.is_empty()
                         && (parent.entry.as_ref() == key
                             || kind == DeferredRead::Delta && matches_entry(&parent.entry)) =>
                 {
-                    admitted = admitted.max(Some(0));
+                    (0, parent.entry.as_ref())
                 }
-                Fact::Valid(input) if *input == pack => admitted = admitted.max(Some(0)),
-                Fact::DeferredPackGuard { pack: input, .. }
-                    if kind == DeferredRead::Delta && *input == pack =>
-                {
-                    guarded_entry = true;
-                }
-                _ => {}
+                Fact::Valid(input) if *input == pack => (0, key),
+                _ => continue,
+            };
+            guarded_entry = true;
+            if depth >= path.len()
+                || kind == DeferredRead::Value
+                    && Some(depth) > definite_collection.max(entry.and_then(collection_depth))
+            {
+                return true;
             }
         }
-        if !guarded_entry && admitted.is_none() {
+        if !guarded_entry {
             return false;
         }
-        // TYPE-9: an atomic payload may be projected, but cannot be
-        // named as a further endpoint for delta_value (TIME-9).
-        if path.contains(&WrittenStep::Runtime)
-            || admitted >= Some(path.len())
-            || (kind == DeferredRead::Value && admitted > collection)
-        {
+        // TIME-1: a runtime child index is checked when it runs.
+        if path.contains(&WrittenStep::Runtime) {
             return true;
         }
         self.unadmitted_child(read, read.at());

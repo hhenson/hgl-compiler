@@ -113,16 +113,23 @@ so on a machine with a memory budget limit the concurrent compiles with
 [`--jobs N`](architecture/cli.md#build-jobs) on `build`, `run` or `test`,
 or with `CMAKE_BUILD_PARALLEL_LEVEL`.
 
+With `hgl test --test NAME` or `hgl run`, the compiler checks the whole
+program and builds the selected entries and the units their definitions
+need. Provider checks still apply. The workspace remembers which tests
+and applications it can launch. A later selection or full build extends
+that inventory.
+
 A warm build, test or run starts the selected C++ compiler once with
 `-dM -E` to confirm its family and version. It then uses the prepared
 toolchain and verifies the stamped artifacts by content. The HGL front end
 and Ninja are skipped when that check succeeds.
 
-A reused `hgl build --out DIR` directory may retain generated C++ sources,
-headers, objects and executables from earlier builds. This includes test
-artifacts after a plain build and files for modules removed from the sources.
-The `build.ninja` manifest and `hgl build --format json` inventory identify
-the units and executables in the current build.
+Production and test builds keep separate outputs in the same workspace.
+The first build uses `DIR`. The other uses `DIR/.hgl-tests` or
+`DIR/.hgl-production`. `hgl build --tests` and `hgl test` share the test
+build. Read `workspace` in `hgl build --format json` for the directory
+containing that build's `build.ninja` and optional compilation database.
+Each directory can retain files for modules removed from the sources.
 
 Use `hgl build --clean --out DIR` to rebuild the project from scratch. The
 compiler holds the workspace lock while clearing generated project files and
@@ -130,8 +137,8 @@ building their replacements. This removes generated C++ sources carrying the
 compiler header, and removes compiled objects, executables, compilation
 databases, debug source copies and run or test results only when unchanged
 from the workspace stamps. Add `--compile-commands` to regenerate the
-compilation database and `--debug` for debug symbols. Clean applies to the
-selected workspace. Other workspaces and the shared native toolchain cache
+compilation database and `--debug` for debug symbols. Clean applies to both
+builds in the selected workspace. Other workspaces and the shared native toolchain cache
 are independent.
 
 Reuse assumes that the SDK and dependency prefixes are fixed installations.
