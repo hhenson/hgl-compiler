@@ -115,6 +115,8 @@ hgl-rust: partial
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.
   The generated records for gated, both and quiet match hgraph's.
+- A node with only `modified([])` and no timer has no active input or runnable
+  handler. A resultless node with this selector still retains its inputs.
 - Left: timer wakes, switched inputs and reference and composite endpoint views.
 
 ## TIME-4

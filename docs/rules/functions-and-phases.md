@@ -35,7 +35,7 @@ analyser: done
 hgl-rust: partial
 
 - Emits a piece and wiring function from the lowered node interface for
-  non-generic scalar result-bearing nodes.
+  scalar nodes, including generic instances and nodes with no result.
 - Left: other interfaces, hooks, storage and operations in handlers.
 
 ## FN-3
@@ -91,9 +91,12 @@ hgl-rust: partial
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
-- Equal written scalar calls share by declaration, endpoints and all scalar
+- Equal written scalar calls share by concrete declaration or instance, endpoints and scalar
   settings. Tested with equal calls and with differences in endpoint order
   and individual settings.
+- A resultless node stays in the plan, including through a direct graph call
+  whose result is unread. Its inputs stay live. An unused result-bearing node
+  has no plan record (hgl_spec#643).
 - Left: other node kinds, non-scalar configuration and ordinary values wired
   as constant connections.
 
