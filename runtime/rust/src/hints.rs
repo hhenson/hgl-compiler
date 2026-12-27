@@ -101,7 +101,8 @@ impl Hints {
         self.entries
             .reserve(hints.saturating_sub(self.entries.len()));
         let splits = hints.saturating_sub(1);
-        self.splits.reserve(splits.saturating_sub(self.splits.len()));
+        self.splits
+            .reserve(splits.saturating_sub(self.splits.len()));
         self.lists.reserve(hints.saturating_sub(self.lists.len()));
         // A branch can first ask for a wake on return, once all held inputs
         // look new together. Reserve the owner index with the deadline index.
@@ -192,7 +193,11 @@ impl Hints {
         }
         let mut children = [sibling; 2];
         children[side(at, bit)] = link;
-        let value = Split { children, parent, bit };
+        let value = Split {
+            children,
+            parent,
+            bit,
+        };
         let branch = if self.free_split == NONE {
             let index = self.splits.len() as u32;
             self.splits.push(value);

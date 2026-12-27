@@ -187,9 +187,8 @@ fn an_untimed_instance_keeps_its_scheduler_identity() {
     let other = Instance::start(&other(4), T0, &mut timed).unwrap();
     assert_eq!(part.id(), other.id());
     assert_eq!(empty.hints(), 0);
-    let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        part.cycle(T0, &mut timed)
-    }));
+    let walk = std::panic::AssertUnwindSafe(|| part.cycle(T0, &mut timed));
+    let walked = std::panic::catch_unwind(walk);
     assert!(walked.is_err());
     part.end(empty.given()).unwrap();
     assert_eq!(timed.hints(), 1);

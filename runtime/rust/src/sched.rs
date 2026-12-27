@@ -7,8 +7,8 @@
 //! gives its time. Only where a node reads how long a cycle takes is the clock of the run
 //! read as each begins.
 
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::failure::{Failure, Phase};
 use crate::given::Given;
