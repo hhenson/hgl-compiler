@@ -69,6 +69,51 @@ fn source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
     );
 }
 
+/// EXPR-17, CTRL-5 (#3833): a nested empty comprehension skips its entry
+/// both as an iterable and inside a pass. Its own iterable still runs.
+#[test]
+fn nested_empty_comprehensions_skip_only_the_entry() {
+    let text = super::module(
+        "module m
+fn nested(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in [for w in xs: {
+        if gate { return xs }
+        w
+    }]: v]
+}
+fn nested_entry(xs: list<i64, 0>, const gate: bool) -> list<list<i64, 0>, 1> {
+    return [for i in 0..<1: [for w in xs: {
+        if gate { return [xs] }
+        w
+    }]]
+}
+",
+    );
+    assert!(!text.contains("if (gate_hgl)"), "{text}");
+    assert_eq!(text.matches(".push_back(").count(), 1, "{text}");
+
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+fn nested_source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in [for w in {
+        if gate { return xs }
+        xs
+    }: w]: v]
+}
+",
+    )]);
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|report| report
+                .contains("a `return` from the enclosing graph in a list comprehension")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// CTRL-5, EXPR-2: a block nested in a call has no statement continuation.
 /// A return in a nested tail must not escape through its outer block either.
 #[test]
