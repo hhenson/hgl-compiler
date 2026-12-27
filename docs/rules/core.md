@@ -2279,6 +2279,10 @@ hgraph: done
 - Item 6: carries the dictionary of a `publish`, a window's times shifted by the one step (`crossing.cpp`).
 - The arrivals of a channel are CSVC-12's.
 
+hgl-rust: partial
+
+- The hand-wired subscription schedules one wake for a nonempty key delta. Other forms and generation remain.
+
 ## CSVC-6
 
 analyser: done
@@ -2288,6 +2292,10 @@ analyser: done
 hgraph: done
 
 - `services.h` gives each client a `requestor_id` and each request a `request_id`, keeps a key that one client leaves as another joins, and drops an outcome for a key no longer outstanding.
+
+hgl-rust: partial
+
+- The hand-wired book coalesces joins and leaves of i64 keys. Request tracking and generation remain.
 
 ## CSVC-7
 
@@ -2331,7 +2339,7 @@ hgraph: partial
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
 - An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
-- A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions (TYPE-16h.6).
+- A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
 - A delta removing an unknown struct field, or naming an invalid removed part in a nullable struct or tuple, stays separate so publication reports the removal error (TYPE-16i.4–5).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
@@ -2434,6 +2442,10 @@ hgraph: done
 
 - `keys` and `requests` are valid and empty in the first cycle (`services.h`).
 
+hgl-rust: partial
+
+- The hand-wired keys input starts valid even without clients. Requests and generation remain.
+
 ## CSVC-25
 
 hgraph: done
@@ -2457,6 +2469,10 @@ hgraph: done
 hgraph: done
 
 - `services.h` holds a client's key while its argument is valid.
+
+hgl-rust: partial
+
+- Hand-wired subscriptions release invalid arguments and sample on rejoining. Window samples and generation remain.
 
 ## CSVC-30
 

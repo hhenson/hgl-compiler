@@ -553,6 +553,7 @@ impl<'a> Typer<'a> {
     fn callback_context(
         &mut self,
         request: &PublicRequest<'_, 'a>,
+        brace_schemas: &[Option<Type>],
     ) -> (Option<Vec<Option<Argument>>>, Vec<Location>) {
         let public = request.call.public;
         let mut literal_only = Vec::new();
@@ -586,8 +587,8 @@ impl<'a> Typer<'a> {
                 request.operands.iter().cloned(),
                 OperatorContext {
                     generics: Some(&inferred),
+                    brace_schemas,
                     lambda_kinds: &request.lambda_kinds,
-                    ..Default::default()
                 },
                 request.pack.as_ref(),
                 request.call.replay,
@@ -630,7 +631,7 @@ impl<'a> Typer<'a> {
                                     public,
                                     &probe,
                                     &non_literal_refs,
-                                    &by_literal,
+                                    (&request.found, &by_literal),
                                     index,
                                     decided,
                                 )
@@ -648,31 +649,32 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2b, FN-17: the peer must type every masked argument that
-    /// supplies this generic. Leave sibling type parameters open so
+    /// supplies this generic. Leave unfixed sibling type parameters open so
     /// a provisional U in tuple<T, U> cannot veto the peer's T.
     fn types_callback_literals(
         &mut self,
         public: &Signature,
         probe: &[Given],
         masked: &[Option<&Type>],
-        by_literal: &[Option<Argument>],
+        (fixed, by_literal): (&[Option<Argument>], &[Option<Argument>]),
         index: usize,
         decided: &Argument,
     ) -> bool {
-        // Keep non-type bindings, such as a list extent, for the
-        // collection fit check.
+        // Keep fixed siblings for nested struct schemas and non-type
+        // bindings for the collection fit check.
         let unknown = Argument::Type(Type::Unknown);
         let bindings: Vec<_> = public
             .generics
             .iter()
-            .zip(by_literal)
+            .zip(fixed.iter().zip(by_literal))
             .enumerate()
-            .filter_map(|(i, (generic, value))| {
-                let value = match value {
+            .filter_map(|(i, (generic, (fixed, literal)))| {
+                let value = match (fixed, literal) {
                     _ if i == index => decided,
+                    (Some(fixed), _) => fixed,
                     _ if matches!(generic.kind, GenericKind::Type) => &unknown,
-                    Some(value) => value,
-                    None => return None,
+                    (_, Some(literal)) => literal,
+                    _ => return None,
                 };
                 Some((generic.at, value))
             })
@@ -713,13 +715,14 @@ impl<'a> Typer<'a> {
     /// the operator's public signature says of them.
     fn read_operator_operands(&mut self, request: &mut PublicRequest<'_, 'a>) -> Vec<Given> {
         let public = request.call.public;
-        let (context, literal_only) = self.callback_context(request);
-        let written = std::mem::take(&mut request.operands);
-        let operands: Vec<_> = written
+        let operands: Vec<_> = request
+            .operands
             .iter()
             .map(|(key, node, ready)| (key, node.view(), ready.as_ref()))
             .collect();
         let brace_schemas = self.operator_brace_schemas(public, &request.found, &operands);
+        let (context, literal_only) = self.callback_context(request, &brace_schemas);
+        let written = std::mem::take(&mut request.operands);
         let mut given = self.read_operator_arguments(
             request.signature,
             written,

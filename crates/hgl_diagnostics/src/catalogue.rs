@@ -82,6 +82,12 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Operator, "impl.result"),
     (Category::Operator, "impl.requires"),
     (Category::Operator, "impl.option_kind"),
+    // GEN-42 reserves these codes for dispatch and mesh.
+    (Category::Operator, "impl.default"),
+    (Category::Operator, "impl.role"),
+    (Category::Operator, "impl.missing"),
+    (Category::Operator, "dispatch.selector"),
+    (Category::Operator, "dispatch.recursive"),
     (Category::Operator, "impl.configuration"),
     (Category::Operator, "property.duplicate"),
     (Category::Type, "property.domain"),
@@ -258,6 +264,7 @@ pub const EXECUTION_CODES: &[&str] = &[
     "value.no_field",               // TYPE-16i
     "enum.no_member",
     "switch.unmatched",
+    "impl.unmatched", // GEN-42
     "store.key_type",
     "store.reserved_key",
     "numeric.division_by_zero",
@@ -270,7 +277,8 @@ pub const EXECUTION_CODES: &[&str] = &[
     "yield.negative_duration",
     "schedule.non_positive_duration",
     "yield.non_increasing_time",
-    "graph.depth_limit", // FN-3
+    "graph.depth_limit",    // FN-3
+    "graph.instance_limit", // GEN-42
     "run.end_and_length",
     "run.bounds",
 ];

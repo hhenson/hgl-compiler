@@ -1272,6 +1272,19 @@ fn callback_context_keeps_the_peer_despite_a_provisional_sibling_type() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-2b, GEN-8, TYPE-5, EXPR-9, FN-17: the written Row gives the
+/// shorthand its schema beside a list that takes the peer's type.
+#[test]
+fn callback_context_keeps_a_written_sibling_schema() {
+    let checked = module(concat!(
+        "struct Row { value: i64 }\n",
+        "operator pick<U, T>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool\n",
+        "impl const fn pick<U, T>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool requires T == list<f64, 2> => f(y)\n",
+        "const fn run_it(items: list<f64, 2>) -> bool => pick<Row>(fn(a) => true, ([1, 2], {value: 1}), items)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-2b, GEN-5, EXPR-9, FN-17: a candidate can type the empty
 /// sibling and take the separate integer argument as any.
 #[test]
