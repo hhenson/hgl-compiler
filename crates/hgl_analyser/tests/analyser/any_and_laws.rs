@@ -1507,6 +1507,68 @@ fn a_function_given_on_has_its_law_judged_where_its_parameter_is_bound() {
 }
 
 #[test]
+fn a_generic_body_checks_the_law_of_a_function_bound_by_the_pack() {
+    // GEN-7c condition 1, GEN-18 condition 2, FN-17e condition 2 (#2792).
+    let scalar = "const fn top<T>(a: T) -> T requires T == i64";
+    for (with_law, without_law) in [("plus", "minus"), ("plus<T>", "minus<T>")] {
+        let accepted = given_on(
+            "associative(g)",
+            &format!("{scalar} => pass(twice_by<T>, {with_law}, a)"),
+        );
+        let accepted = check(&[("m.hgl", &accepted)]);
+        assert_eq!(accepted.judged(), NONE, "{}", accepted.report);
+
+        let rejected = given_on(
+            "associative(g)",
+            &format!("{scalar} => pass(twice_by<T>, {without_law}, a)"),
+        );
+        let rejected = check(&[("m.hgl", &rejected)]);
+        assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+        assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+        assert!(
+            rejected.report.contains("does not hold for this call"),
+            "{}",
+            rejected.report
+        );
+    }
+}
+
+#[test]
+fn a_generic_body_uses_nested_operand_types_when_checking_a_pack_function_law() {
+    // GEN-7c, GEN-18, FN-17e: the operator's law is on list<i64>.
+    let source = given_on(
+        "associative(g)",
+        concat!(
+            "operator take_left<T>(a: T, b: T) -> T properties<list<i64>> { associative }\n",
+            "impl const fn take_left(a: list<i64>, b: list<i64>) -> list<i64> => a\n",
+            "const fn twice_list<T>(g: const fn(list<T>, list<T>) -> list<T>, a: list<T>) -> list<T> ",
+            "requires associative(g) => g(a, a)\n",
+            "const fn top<T>(a: list<T>) -> list<T> requires T == i64 => ",
+            "pass(twice_list<T>, take_left<list<T>>, a)",
+        ),
+    );
+    let accepted = check(&[("m.hgl", &source)]);
+    assert_eq!(accepted.judged(), NONE, "{}", accepted.report);
+}
+
+#[test]
+fn a_generic_body_uses_stated_types_for_a_written_operator_pack() {
+    // GEN-7c, GEN-8b, GEN-18, FN-17e: T supplies a written pack member.
+    let source = given_on(
+        "associative(g)",
+        concat!(
+            "operator pack_plus<...Ps>(a: i64, b: i64) -> i64\n",
+            "    requires each P in types(Ps) { P == i64 }\n",
+            "    properties<i64> { associative }\n",
+            "impl const fn pack_plus(a: i64, b: i64) -> i64 => a + b\n",
+            "const fn top<T>(a: T) -> T requires T == i64 => pass(twice_by<T>, pack_plus<T>, a)",
+        ),
+    );
+    let accepted = check(&[("m.hgl", &source)]);
+    assert_eq!(accepted.judged(), NONE, "{}", accepted.report);
+}
+
+#[test]
 fn a_function_given_on_without_its_law_is_unmet_at_that_call() {
     // GEN-3, GEN-18 conditions 3 and 4 (#2790): the condition is false, not
     // one this compiler cannot judge.

@@ -194,6 +194,8 @@ pub enum Type {
         /// keys. On a positional pack both `t[k]` and `Us[k]` use false
         /// so the same member has one type (EXPR-7, GEN-10, GEN-17a).
         by_position: bool,
+        /// A struct pack already bound to a sequence that can still expand.
+        sequence: Option<Vec<Type>>,
     },
     /// `tuple<i64, str>`
     Tuple(Vec<Type>),
@@ -332,11 +334,13 @@ impl Clone for Type {
                 name,
                 key,
                 by_position,
+                sequence,
             } => Self::PackMember {
                 pack: *pack,
                 name: name.clone(),
                 key: key.clone(),
                 by_position: *by_position,
+                sequence: sequence.clone(),
             },
             Self::Tuple(elements) => Self::Tuple(elements.clone()),
             Self::Expansion { pack, pattern } => Self::Expansion {
@@ -551,7 +555,9 @@ impl Type {
             } => constant(maximum) || minimum.as_ref().is_some_and(constant) || part(value),
             Type::Result { value, error } => part(value) || part(error),
             Type::Function(function) => function.types().any(part),
-            Type::PackMember { key, .. } => constant(key),
+            Type::PackMember { key, sequence, .. } => {
+                constant(key) || sequence.iter().flatten().any(part)
+            }
             Type::TypeValue
             | Type::Scalar(_)
             | Type::Parameter { .. }
@@ -1441,6 +1447,16 @@ pub enum GenericKind {
     Value(Type),
 }
 
+/// TYPE-4: two declarations of an inherited field whose types must
+/// agree after the struct's forwarded packs are expanded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldAgreement {
+    /// The field's name.
+    pub name: String,
+    /// Each declaration's location and its field type in the child's scope.
+    pub fields: [(Location, Type); 2],
+}
+
 /// The generic parameters, parents and fields of a struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructType {
@@ -1455,6 +1471,8 @@ pub struct StructType {
     /// what a constructor is given and a member access reads. It is
     /// filled in once the structs have been read against one another.
     pub members: Vec<Member>,
+    /// Agreements that the deduplicated member slots cannot represent.
+    pub field_agreements: Vec<FieldAgreement>,
 }
 
 impl StructType {

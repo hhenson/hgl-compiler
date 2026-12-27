@@ -43,9 +43,8 @@ impl Given {
 
 impl Typer<'_> {
     /// GEN-19f, conditions 1 and 2: whether this calls core's `slice` of a
-    /// value whose slices are core's. A program's candidate that is generic
-    /// in the type is then none, however the call is written.
-    pub(super) fn slices_a_row(
+    /// value whose slices are core's. Only core's candidates are admitted.
+    pub(in crate::values) fn slices_a_row(
         &self,
         operator: OperatorRef,
         public: &Signature,

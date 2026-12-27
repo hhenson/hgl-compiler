@@ -14,7 +14,7 @@ use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
 use crate::laws::Law;
 use crate::program_tables::Given;
-use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
+use crate::types::{Argument, Constant, ConstantValue, FunctionType, Signature, Type};
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
@@ -48,9 +48,9 @@ impl LexicalLaws<'_> {
 /// GEN-18: read the laws asked by a function's requires at its written call.
 pub(super) fn function_laws(
     program: &crate::Program,
-    caller: Option<&LexicalLaws<'_>>,
     (module, declaration): (usize, usize),
     arguments: &[crate::hir::Argument],
+    read: impl Fn(Law, &Expr) -> Option<bool>,
 ) -> Vec<(Site, Option<bool>)> {
     let unit = &program.modules[module];
     let Some(condition) = unit.declarations[declaration].requirement(program) else {
@@ -65,7 +65,7 @@ pub(super) fn function_laws(
             arguments
                 .iter()
                 .find(|argument| argument.parameter == Some(slot))
-                .and_then(|argument| callback_law(program, caller, law, &argument.value)),
+                .and_then(|argument| read(law, &argument.value)),
         )
     })
 }
@@ -82,7 +82,7 @@ fn law_query(
 
 /// A formal takes only the laws of its lexical declaration. Read a concrete
 /// function's law from its metadata.
-fn callback_law(
+pub(super) fn callback_law(
     program: &crate::Program,
     caller: Option<&LexicalLaws<'_>>,
     law: Law,
@@ -304,6 +304,63 @@ impl Typer<'_> {
             law,
             expression,
         )
+        .or_else(|| {
+            let (Type::Function(template), ExprKind::StaticCallable(callback)) =
+                (&expression.ty, &expression.kind)
+            else {
+                return None;
+            };
+            if !matches!(
+                callback.as_ref(),
+                Callee::Candidate { .. } | Callee::Required { .. }
+            ) {
+                return None;
+            }
+            let concrete = self.callback_with_singleton_types(template)?;
+            crate::laws::holds(self.env.program, law, callback, &concrete)
+        })
+    }
+
+    /// GEN-7c: substitute the types fixed by the body's requirements into
+    /// a callback signature, while its declared pack keeps the original types.
+    pub(super) fn callback_with_singleton_types(
+        &self,
+        template: &FunctionType,
+    ) -> Option<Box<FunctionType>> {
+        let bindings =
+            self.singleton_callback_bindings(|at| template.types().any(|ty| mentions(ty, &[at])));
+        if bindings.is_empty() {
+            return None;
+        }
+        let map: Vec<_> = bindings.iter().map(|(at, ty)| (*at, ty)).collect();
+        let Type::Function(projected) =
+            crate::declared::substitute_within(&Type::Function(Box::new(template.clone())), &map)
+        else {
+            return None;
+        };
+        Some(projected)
+    }
+
+    /// GEN-7c: the caller's type parameters fixed to a single type and
+    /// used by this callback's signature or written arguments.
+    pub(super) fn singleton_callback_bindings(
+        &self,
+        used: impl Fn(hgl_diagnostics::Location) -> bool,
+    ) -> Vec<(hgl_diagnostics::Location, Argument)> {
+        self.env
+            .signature
+            .generics
+            .iter()
+            .filter(|parameter| used(parameter.at))
+            .filter_map(|parameter| {
+                let ty = Type::Parameter {
+                    name: parameter.name.clone(),
+                    at: parameter.at,
+                };
+                self.singleton_type_bound(&ty)
+                    .map(|bound| (parameter.at, Argument::Type(bound)))
+            })
+            .collect()
     }
 
     /// GEN-18b: the law of an operator call's argument. One that gives on a

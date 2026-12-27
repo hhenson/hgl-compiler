@@ -1191,6 +1191,9 @@ pub enum ExprKind {
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1). The source writes nothing for it.
     Widen(Box<Expr>),
+    /// A nullable generic value materialized from its payload or a null
+    /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
+    NullableValue(Box<Expr>),
     /// `convert<list<B>>(values)`: a list of structs taken as a list of
     /// an abstract struct `B` they inherit from. Core's OPS-6: "it
     /// yields the same elements". The expression's type is the list
@@ -2626,6 +2629,7 @@ impl Expr {
             }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::DeferredEnumFrom(inner)
@@ -2825,6 +2829,7 @@ impl Expr {
             }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::DeferredEnumFrom(inner)

@@ -15,7 +15,7 @@ use super::branch_types::InstanceBranches;
 use super::*;
 use crate::body::TermKey;
 use crate::instance_set::called_or_referenced;
-use crate::values::law_calls::{LexicalLaws, function_laws};
+use crate::values::law_calls::{LexicalLaws, callback_law, function_laws};
 use crate::values::{self, lifting};
 
 /// A call, in a typed body, of a function or a struct with generic
@@ -397,6 +397,8 @@ pub(in crate::values) fn instances_hold(
                 .filter(move |&position| {
                     module.selects_per_instance(position)
                         || program.has_contextual_pack((index, position))
+                        || matches!(&module.details[position], Detail::Struct(read)
+                            if !read.field_agreements.is_empty())
                 })
                 .map(move |position| (index, position))
         })
@@ -1336,9 +1338,9 @@ struct InstanceChain<'a> {
 }
 
 impl InstanceChain<'_> {
-    /// Reports what makes a type that the declaration writes none in this
-    /// instance: its deltas (TYPE-16), of the terms that `judged` admits, or
-    /// else [`written_type_reports`]. True where something does.
+    /// Checks inherited field agreement (TYPE-4), deltas (TYPE-16) of the
+    /// terms that `judged` admits, and other written types in this instance.
+    /// Returns true if any check rejects the instance.
     fn rejects_types(
         &self,
         program: &Program,
@@ -1347,6 +1349,20 @@ impl InstanceChain<'_> {
         diagnostics: &mut Diagnostics,
     ) -> bool {
         let callee = self.made.callee;
+        if let Detail::Struct(read) = &program.modules[callee.0].details[callee.1]
+            && !read.field_agreements.is_empty()
+        {
+            let mut reports = Diagnostics::new();
+            crate::declared::instance_field_agreements(
+                program,
+                read,
+                &self.made.generics,
+                &mut reports,
+            );
+            if self.rejects(program, &reports, diagnostics) {
+                return true;
+            }
+        }
         let mut deltas = Diagnostics::new();
         crate::type_values::instance_deltas(program, callee, judged, &project, &mut deltas);
         if deltas.has_errors() {
@@ -2382,7 +2398,9 @@ fn made_in(
                 .iter()
                 .any(|pack| pack.forwarded_from.is_some())
             {
-                call.laws = function_laws(program, caller.as_ref(), call.callee, arguments);
+                call.laws = function_laws(program, call.callee, arguments, |law, callback| {
+                    callback_law(program, caller.as_ref(), law, callback)
+                });
             }
         }
     });
