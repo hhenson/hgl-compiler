@@ -526,11 +526,13 @@ analyser: partial
 - In composition and value code, bracket reads and assignments reject a constant index outside a fixed list or its atomic wrapper with `list.index` (EXPR-7, GEN-33). Growing lists and runtime indices keep their existing behaviour.
 - In composition, a connection of `atomic<K>` is a key of a `dict<K, V>`, read or written, as one of `K` is (GEN-21a, GEN-21e, #2393).
 - An element of a connection of a `str`, a `bytes` or a window is a lifted call, and its index may be a connection (GEN-21a, condition 7, #2935). Tests: `element_reads`, `demo.elements`.
+- A slice of a connection of a tuple or a fixed list, its ends known when the graph is built, is the children taken, put together: a tuple or a `list<T, M>` by constants, and a `list<T>` by core's `slice` of the positions otherwise. Any other slice with a connection in it is the lifted call of `slice`. Brackets are `Form::Slice`, and the call by name `Form::Named` (GEN-21h, #3720). A connection of a `T?` or a `result` given to the lifted call, and a step of `i64?`, are `type.mismatch`. Where an instance settles a part's category, the slice is read there (GEN-7). Units: `values/slices`. The empty slice of an atomic tuple waits for the tuple. A slice's parts are evaluated in written order (EXPR-2). Tests: `slices`, `demo.graph_slices`.
 - Left: structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
 lowering: partial
 
 - A list connection read at an index takes one of three paths (`hgl_lower::wire::children`). A connection index is followed by position (`Follow::Position`). An ordinary index into a growing list is selected directly where it is a known nonnegative constant (`Selector::At`), and otherwise followed as an offset (`Follow::Offset`), whose sign the runtime reads (EXPR-7). An ordinary index into a fixed list is selected directly.
+- A lifted call that brackets are (`Form::Slice`) has no fallback for an end or a step whose type has no `?`, so it waits for each (GEN-21h, condition 4). Tests: `graph_bodies::omitted`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

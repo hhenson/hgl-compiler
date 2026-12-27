@@ -6267,7 +6267,8 @@ fn graph_instances_check_dependent_function_defaults() {
         "const fn choose<U, const Fallback: U = 1>(value: U) -> U => Fallback\n",
         "fn real<T>(const input: T) -> f64 {\n",
         "    let chosen = if predicate(input) { 2.5 }\n",
-        "    let copied = choose(chosen)\n",
+        // EXPR-1: late recovery follows the grouped callee to its declaration.
+        "    let copied = (choose)(chosen)\n",
         "    return copied\n",
         "}\n",
         "fn wrong<T>(const input: T) -> bool {\n",

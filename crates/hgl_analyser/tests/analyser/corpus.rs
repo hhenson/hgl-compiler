@@ -277,11 +277,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.composition_slices",
-        "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_operator_or",
         "GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
     ),

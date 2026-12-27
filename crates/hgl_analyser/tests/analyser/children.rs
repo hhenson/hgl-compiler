@@ -1984,14 +1984,17 @@ fn dependent_dot_members_name_child_endpoints() {
     common::marked(&[(
         "m.hgl",
         r#"module m
-struct Quote { bid: i64, ask: i64 }
+struct Quote {
+    bid: i64
+    ask: i64
+}
 struct Book { quote: Quote }
 
 fn observed<T>(book: T) -> i64 requires T == Book {
     when valid(book.quote.bid) && valid([]) {
         let changed = modified(book.quote.bid)
         let last = last_modified(book.quote.bid)
-        let delta = delta_value(book.quote.bid)
+        let change = delta_value(book.quote.bid)
         return book.quote.bid
     }
 }
