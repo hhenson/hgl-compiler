@@ -3014,10 +3014,13 @@ fn with_operator_packs(
 /// True where a value of a block or an `if`, at any depth, is a `T?` or
 /// `null` (TYPE-14).
 fn may_be_null(value: &Expr) -> bool {
-    match &value.kind {
-        ExprKind::Literal(hir::Value::Null) => return true,
-        ExprKind::If { otherwise: None, .. } => return true,
-        _ => {}
+    if matches!(value.kind, ExprKind::Literal(hir::Value::Null)) {
+        return true;
+    }
+    if let ExprKind::If { otherwise, .. } = &value.kind
+        && otherwise.is_none()
+    {
+        return true;
     }
     match value.kind.branch_values() {
         Some(values) => values.into_iter().any(may_be_null),
