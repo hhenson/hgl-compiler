@@ -19,6 +19,7 @@ passing = [
     "conformance.runtime::a_symbol_in_a_graph_is_the_lifted_call_of_its_identity",
     "conformance.runtime::a_trace_comparison_checks_presence_data_and_length",
     "conformance.runtime::activity_belongs_to_the_binding",
+    "conformance.runtime::an_outputless_eval_stands_as_a_statement",
     "conformance.runtime::equal_publication_is_modified_and_idle_is_not",
     "conformance.runtime::equal_publications_are_modified",
     "conformance.runtime::eval_wires_each_temporal_input_to_a_replay",
