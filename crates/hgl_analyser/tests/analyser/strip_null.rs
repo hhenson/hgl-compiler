@@ -369,9 +369,11 @@ fn a_candidate_requires_a_delta_of_a_strip_null() {
         "operator flag<T>(value: T) -> bool\n",
         "impl const fn flag<T>(value: T) -> bool requires T == delta<strip_null(bool?)> => true\n",
     );
-    let met = module(&format!("{candidate}const fn check() -> bool => flag(true)\n"));
+    let accepted = "const fn check() -> bool => flag(true)\n";
+    let met = module(&format!("{candidate}{accepted}"));
     assert_eq!(met.summary(), NONE, "{}", met.report);
-    let unmet = module(&format!("{candidate}const fn check() -> bool => flag(1)\n"));
+    let rejected = "const fn check() -> bool => flag(1)\n";
+    let unmet = module(&format!("{candidate}{rejected}"));
     assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
     assert_eq!(unmet.findings[0].code, "operator/operator.no_candidate");
     assert_eq!(unmet.findings[0].rule, "GEN-5");
