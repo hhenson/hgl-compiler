@@ -1507,6 +1507,31 @@ fn a_function_given_on_has_its_law_judged_where_its_parameter_is_bound() {
 }
 
 #[test]
+fn a_generic_body_checks_the_law_of_a_function_bound_by_the_pack() {
+    // GEN-7c condition 1, GEN-18 condition 2, FN-17e condition 2 (#2792).
+    let top = "const fn top<T>(a: T) -> T requires T == i64";
+    let accepted = given_on(
+        "associative(g)",
+        &format!("{top} => pass(twice_by<T>, plus, a)"),
+    );
+    let accepted = check(&[("m.hgl", &accepted)]);
+    assert_eq!(accepted.judged(), NONE, "{}", accepted.report);
+
+    let rejected = given_on(
+        "associative(g)",
+        &format!("{top} => pass(twice_by<T>, minus, a)"),
+    );
+    let rejected = check(&[("m.hgl", &rejected)]);
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        rejected.report.contains("does not hold for this call"),
+        "{}",
+        rejected.report
+    );
+}
+
+#[test]
 fn a_function_given_on_without_its_law_is_unmet_at_that_call() {
     // GEN-3, GEN-18 conditions 3 and 4 (#2790): the condition is false, not
     // one this compiler cannot judge.

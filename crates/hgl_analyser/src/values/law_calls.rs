@@ -14,7 +14,7 @@ use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, TypePackArgument};
 use crate::laws::Law;
 use crate::program_tables::Given;
-use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
+use crate::types::{Argument, Constant, ConstantValue, FunctionType, Signature, Type};
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
@@ -230,7 +230,50 @@ impl Typer<'_> {
         {
             return self.stated_law(law, *parameter);
         }
-        crate::laws::value(self.env.program, law, expression)
+        crate::laws::value(self.env.program, law, expression).or_else(|| {
+            let (Type::Function(template), ExprKind::StaticCallable(callback)) =
+                (&expression.ty, &expression.kind)
+            else {
+                return None;
+            };
+            if !matches!(
+                callback.as_ref(),
+                Callee::Candidate { .. } | Callee::Required { .. }
+            ) {
+                return None;
+            }
+            let concrete = self.callback_with_singleton_types(template)?;
+            crate::laws::holds(self.env.program, law, callback, &concrete)
+        })
+    }
+
+    /// GEN-7c: substitute the types fixed by the body's requirements into
+    /// a callback signature, while its declared pack keeps the original types.
+    pub(super) fn callback_with_singleton_types(
+        &self,
+        template: &FunctionType,
+    ) -> Option<Box<FunctionType>> {
+        let bindings: Vec<_> = template
+            .types()
+            .filter_map(|ty| {
+                let Type::Parameter { at, .. } = ty else {
+                    return None;
+                };
+                self.singleton_type_bound(ty)
+                    .map(|bound| (*at, Argument::Type(bound)))
+            })
+            .collect();
+        if bindings.is_empty() {
+            return None;
+        }
+        let map: Vec<_> = bindings.iter().map(|(at, ty)| (*at, ty)).collect();
+        let Type::Function(projected) = crate::declared::substitute_within(
+            &Type::Function(Box::new(template.clone())),
+            &map,
+        ) else {
+            return None;
+        };
+        Some(projected)
     }
 
     /// GEN-18b: the law of an operator call's argument. One that gives on a
