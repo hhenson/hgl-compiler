@@ -259,6 +259,10 @@ fn mark_wired(
             for input in &mut capture.inputs {
                 found |= mark_result(program, instances, sinks, &mut input.from);
             }
+            // FN-3: the restart option wires into the parent graph.
+            if let Some(restart) = &mut capture.restart {
+                found |= mark_operand(program, instances, sinks, restart);
+            }
             found |= mark_graph(program, instances, sinks, &mut capture.child);
             found
         }
