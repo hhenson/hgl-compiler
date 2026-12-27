@@ -402,7 +402,7 @@
 === readers
 === runs 0
 === graphs 0
-=== nodes 5
+=== nodes 9
 --- m node `lent` @0:545..549 line 21
   x#0: i64 Input
   items#1: list<i64>
@@ -454,39 +454,99 @@
       to 0 Refer @0:1097..1100 i64 read #2
       to 1 Refer @0:1103..1108 i64 read #3
     @0:1090..1108 leave
---- m node `shared` @0:1196..1202 line 46
+--- m node `first_failure` @0:1310..1323 line 49
+  xs#0: list<i64> Input
+  z#1: i64 Input
+  input #0 active valid
+  input #1 active valid
+  output i64
+  when @0:1360..1415 valid [0, 1] conditions [0]
+    valid #0
+    valid #1
+    holds @0:1365..1378 bool fails ask AllValid Some([0])
+    @0:1381..1413 publish out whole @0:1388..1413 i64 fails call m.diff order [1, 0] hold InTurn
+      to 1 Value @0:1396..1401 i64 fails typed
+      to 0 Value @0:1406..1412 i64 fails call core floordiv_(i64, i64) hold No
+        to 0 Value @0:1406..1407 i64 literal Written(Int(1))
+        to 1 Value @0:1411..1412 i64 read #1
+    @0:1381..1413 leave
+--- m node `turned` @0:1498..1504 line 54
+  xs#0: list<i64> Input
+  z#1: i64 Input
+  input #0 active valid
+  input #1 active valid
+  output i64
+  when @0:1541..1608 valid [0, 1] conditions [0]
+    valid #0
+    valid #1
+    holds @0:1546..1559 bool fails ask AllValid Some([0])
+    @0:1562..1606 publish out whole @0:1569..1606 i64 fails call m.three order [1, 2, 0] hold InTurn
+      to 2 Value @0:1578..1583 i64 fails typed
+      to 0 Value @0:1588..1594 i64 fails call core floordiv_(i64, i64) hold No
+        to 0 Value @0:1588..1589 i64 literal Written(Int(1))
+        to 1 Value @0:1593..1594 i64 read #1
+      to 1 Value @0:1599..1605 i64 fails call core floordiv_(i64, i64) hold No
+        to 0 Value @0:1599..1600 i64 literal Written(Int(2))
+        to 1 Value @0:1604..1605 i64 read #1
+    @0:1562..1606 leave
+--- m node `defaulted` @0:1786..1795 line 64
+  x#0: i64 Input
+  input #0 active valid
+  output i64
+  when @0:1817..1842 valid [0]
+    valid #0
+    @0:1824..1840 publish out whole @0:1831..1840 i64 fails call m.scoped hold No
+      to 0 Value @0:1838..1839 i64 read #0
+      to 1 Value default @0:1723..1764 i64 fails changes do Statements
+        @0:1733..1734 typed
+        @0:1747..1748 typed
+        @0:1761..1762 i64 read #1
+    @0:1824..1840 leave
+--- m node `in_place` @0:1957..1965 line 70
+  x#0: i64 Input
+  n#1: i64
+  input #0 active valid
+  output i64
+  when @0:1987..2057 valid [0]
+    valid #0
+    @0:2006..2007 typed
+    @0:2020..2051 publish out whole @0:2027..2051 i64 fails changes call m.id hold No
+      to 0 Value @0:2030..2050 i64 fails changes call anonymous hold No
+        to 0 Refer @0:2048..2049 i64 read #1
+    @0:2020..2051 leave
+--- m node `shared` @0:2139..2145 line 78
   x#0: i64 Input
   n#1: i64
   given#2: i64
   input #0 active valid
   output i64
-  when @0:1224..1312 valid [0]
+  when @0:2167..2255 valid [0]
     valid #0
-    @0:1243..1244 typed
-    @0:1261..1266 let #2 Own @0:1269..1285 i64 fails changes call m.both assigns order [1, 0] hold InTurn
-      to 1 CopyBack @0:1277..1278 i64 typed
-      to 0 CopyBack @0:1283..1284 i64 typed
-    @0:1294..1306 publish out whole @0:1301..1306 i64 read #2
-    @0:1294..1306 leave
---- m node `placed` @0:1399..1405 line 55
+    @0:2186..2187 typed
+    @0:2204..2209 let #2 Own @0:2212..2228 i64 fails changes call m.both assigns order [1, 0] hold InTurn
+      to 1 CopyBack @0:2220..2221 i64 typed
+      to 0 CopyBack @0:2226..2227 i64 typed
+    @0:2237..2249 publish out whole @0:2244..2249 i64 read #2
+    @0:2237..2249 leave
+--- m node `placed` @0:2342..2348 line 87
   x#0: i64 Input
   items#1: list<i64>
   given#2: i64
   whole#3: i64
   input #0 active valid
   output i64
-  when @0:1427..1628 valid [0]
+  when @0:2370..2571 valid [0]
     valid #0
-    @0:1446..1451 typed
-    @0:1484..1489 let #2 Own @0:1492..1516 i64 fails changes call m.bump assigns hold InTurn
-      to 0 Place { indexed: false, beside: true } @0:1497..1505 i64 fails typed
-      to 1 Copy @0:1507..1515 i64 fails typed
-    @0:1529..1534 let #3 Own @0:1537..1593 i64 fails changes call m.bump assigns hold AsValue
-      to 0 Place { indexed: true, beside: false } @0:1549..1557 i64 fails typed
-      to 1 Value @0:1563..1592 i64 fails changes do Statements
-        @0:1565..1576 typed
-        @0:1589..1590 i64 literal Written(Int(1))
-    @0:1602..1622 publish out whole @0:1609..1622 i64 fails call core add_(i64, i64) hold No
-      to 0 Refer @0:1609..1614 i64 read #2
-      to 1 Refer @0:1617..1622 i64 read #3
-    @0:1602..1622 leave
+    @0:2389..2394 typed
+    @0:2427..2432 let #2 Own @0:2435..2459 i64 fails changes call m.bump assigns hold InTurn
+      to 0 Place { indexed: false, beside: true } @0:2440..2448 i64 fails typed
+      to 1 Copy @0:2450..2458 i64 fails typed
+    @0:2472..2477 let #3 Own @0:2480..2536 i64 fails changes call m.bump assigns hold AsValue
+      to 0 Place { indexed: true, beside: false } @0:2492..2500 i64 fails typed
+      to 1 Value @0:2506..2535 i64 fails changes do Statements
+        @0:2508..2519 typed
+        @0:2532..2533 i64 literal Written(Int(1))
+    @0:2545..2565 publish out whole @0:2552..2565 i64 fails call core add_(i64, i64) hold No
+      to 0 Refer @0:2552..2557 i64 read #2
+      to 1 Refer @0:2560..2565 i64 read #3
+    @0:2545..2565 leave

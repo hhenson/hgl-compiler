@@ -827,7 +827,7 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
         }
         let input = |local: &usize| node.inputs.iter().any(|item| item.local == *local);
         for hook in node.start.iter().chain(&node.stop) {
-            block(node, &hook.code, false).map_err(|reason| (index, reason))?;
+            block(Code::of(node), &hook.code, false).map_err(|reason| (index, reason))?;
         }
         let Work::Handlers(handlers) = &node.work;
         for handler in handlers {
@@ -867,7 +867,8 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
                         return Err((index, "non-boolean guard"));
                     }
                     Guard::Holds(value) => {
-                        expression(node, value, true).map_err(|reason| (index, reason))?;
+                        expression(Code::of(node), value, true)
+                            .map_err(|reason| (index, reason))?;
                         conditions += 1;
                     }
                     Guard::Modified(_) => conditions += 1,
@@ -879,7 +880,7 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             if conditions != handler.conditions.len() {
                 return Err((index, "wrong condition count"));
             }
-            block(node, &handler.body.code, true).map_err(|reason| (index, reason))?;
+            block(Code::of(node), &handler.body.code, true).map_err(|reason| (index, reason))?;
         }
         for check in &node.checks {
             if !check.reads.iter().all(input) {
@@ -921,12 +922,30 @@ fn is_condition(value: &crate::code::Value) -> bool {
     )
 }
 
+/// What the code of a hook or of a default reads by index: each has locals
+/// of its own (UNIT-7).
+#[derive(Clone, Copy)]
+struct Code<'a> {
+    locals: &'a [crate::nodes::Local],
+    /// The output that it can publish to.
+    output: Option<&'a crate::nodes::Output>,
+}
+
+impl<'a> Code<'a> {
+    fn of(node: &'a crate::nodes::Node) -> Self {
+        Code {
+            locals: &node.locals,
+            output: node.output.as_ref(),
+        }
+    }
+}
+
 // EXPR-3, CTRL-10, TIME-7, FN-7. Check every nested branch and the
 // adjacency of the two actions contributed by a publishing return.
 // Both block and expression return whether a path exits the owner.
 // Use |= so each child is checked even after an earlier exit.
 fn block(
-    node: &crate::nodes::Node,
+    code: Code,
     block_code: &crate::code::Block,
     evaluating: bool,
 ) -> Result<bool, &'static str> {
@@ -936,8 +955,8 @@ fn block(
     for (index, statement) in block_code.statements.iter().enumerate() {
         match &statement.kind {
             StatementKind::Let { local, value, .. } => {
-                exits |= expression(node, value, evaluating)?;
-                if node
+                exits |= expression(code, value, evaluating)?;
+                if code
                     .locals
                     .get(*local)
                     .is_none_or(|binding| binding.role != Role::Plain)
@@ -949,7 +968,7 @@ fn block(
                 if !is_condition(&choice.cond) {
                     return Err("non-boolean if");
                 }
-                exits |= expression(node, &choice.cond, evaluating)?;
+                exits |= expression(code, &choice.cond, evaluating)?;
                 if choice.chained
                     && !choice.otherwise.as_ref().is_some_and(|arm| {
                         arm.statements.len() == 1
@@ -958,20 +977,20 @@ fn block(
                 {
                     return Err("invalid else if");
                 }
-                exits |= block(node, &choice.then, evaluating)?;
+                exits |= block(code, &choice.then, evaluating)?;
                 if let Some(arm) = &choice.otherwise {
-                    exits |= block(node, arm, evaluating)?;
+                    exits |= block(code, arm, evaluating)?;
                 }
             }
             StatementKind::Publish {
                 to,
                 change: crate::code::Change::Whole(value),
             } => {
-                exits |= expression(node, value, evaluating)?;
+                exits |= expression(code, value, evaluating)?;
                 if !evaluating
-                    || node.output.as_ref().is_none_or(|out| out.reference)
+                    || code.output.is_none_or(|out| out.reference)
                     || to.root.is_some_and(|id| {
-                        node.locals
+                        code.locals
                             .get(id)
                             .is_none_or(|local| local.role != Role::Out)
                     })
@@ -1041,7 +1060,7 @@ fn agrees(actual: &hgl_analyser::Type, expected: &hgl_analyser::Type) -> bool {
 // TIME-9, END-5, END-7. Only valid and modified accept a selector list.
 // A held child is an endpoint but has no subscription of its own.
 fn question(
-    node: &crate::nodes::Node,
+    code: Code,
     op: hgl_analyser::hir::EndpointOperation,
     inputs: Option<&[LocalId]>,
     ty: &hgl_analyser::Type,
@@ -1061,7 +1080,7 @@ fn question(
     };
     result
         && inputs.into_iter().flatten().all(|&id| {
-            let Some(local) = node.locals.get(id) else {
+            let Some(local) = code.locals.get(id) else {
                 return false;
             };
             let allowed = match local.role {
@@ -1154,18 +1173,18 @@ fn arguments(call: &crate::code::Call) -> Result<(), &'static str> {
 // EXPR-5, EXPR-6, TIME-9, ERR-12, CTRL-10. Check the closed forms
 // recursively without assuming a typed leaf has a fully resolved type.
 fn expression(
-    node: &crate::nodes::Node,
+    code: Code,
     value: &crate::code::Value,
     evaluating: bool,
 ) -> Result<bool, &'static str> {
     use crate::code::{self, Constant, Taken, ValueKind as K};
     use hgl_analyser::{Scalar, Type, hir::Value as Literal};
     let mut exits = false;
-    let child = |part: &code::Value| expression(node, part, evaluating);
+    let child = |part: &code::Value| expression(code, part, evaluating);
     let boolean = Type::Scalar(Scalar::Bool);
     match &value.kind {
         K::Read(id) | K::Proved(id) => {
-            let Some(local) = node.locals.get(*id) else {
+            let Some(local) = code.locals.get(*id) else {
                 return Err("missing read local");
             };
             if matches!(value.kind, K::Proved(_)) {
@@ -1208,7 +1227,7 @@ fn expression(
         }
         K::Literal(_) => {}
         K::Ask(op, named) => {
-            if !question(node, *op, named.as_deref(), &value.ty) {
+            if !question(code, *op, named.as_deref(), &value.ty) {
                 return Err("invalid endpoint question");
             }
         }
@@ -1258,7 +1277,7 @@ fn expression(
             if value.ty != boolean
                 || *test
                     != code::tested_as(of.local(), &of.ty, null, |id| {
-                        matches!(node.locals[id].ty, Type::Nullable(_))
+                        matches!(code.locals[id].ty, Type::Nullable(_))
                     })
             {
                 return Err("invalid null test");
@@ -1295,7 +1314,7 @@ fn expression(
             if !body.statements.is_empty() && !value.changes {
                 return Err("unrecorded statements");
             }
-            exits |= block(node, body, evaluating)?;
+            exits |= block(code, body, evaluating)?;
             if let Some(tail) = tail {
                 exits |= child(tail)?;
             }
@@ -1305,7 +1324,25 @@ fn expression(
         }
         K::Call(call) => {
             for argument in &call.arguments {
-                exits |= child(&argument.value)?;
+                let code::Source::Default(scoped) = &argument.source else {
+                    exits |= child(&argument.value)?;
+                    continue;
+                };
+                // UNIT-7. A default reads the locals of its own expression.
+                let locals: Vec<_> = (scoped.body.locals.iter())
+                    .map(|local| crate::nodes::Local {
+                        name: local.name.clone(),
+                        ty: local.ty.clone(),
+                        role: crate::nodes::Role::Plain,
+                    })
+                    .collect();
+                let scope = Code {
+                    locals: &locals,
+                    output: None,
+                };
+                if expression(scope, &argument.value, false)? {
+                    return Err("default leaves its caller");
+                }
             }
             arguments(call)?;
         }

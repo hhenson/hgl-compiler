@@ -11,7 +11,7 @@
 //! [`Call::stop`] says why, and the target reports it in its own words.
 
 use super::{Reads, Value, ValueKind, Values};
-use crate::calls::{LeftOut, left_out, runtime_arguments};
+use crate::calls::{LeftOut, changes, left_out, runtime_arguments};
 use crate::copies::{Copies, place_of};
 use crate::instances::{CallableLimit, Instances, NativePack};
 use crate::operations::{OperationId, Operations, provider_order};
@@ -362,6 +362,26 @@ fn constant_argument(program: &Program, value: &Expr) -> bool {
     constant_with_bytes(program, value) && reads_no_parameter(value)
 }
 
+/// EXPR-2, FN-15. True where evaluating `value` can change what another
+/// argument reads: it runs statements, or a call in it has a `var` parameter.
+/// A function written in place has none (FN-14). [`Value::changes`] also
+/// supposes a write where no declaration is named.
+fn changes_another(program: &Program, value: &Expr) -> bool {
+    let mut assigns = false;
+    value.walk(&mut |part| {
+        let ExprKind::Call { callee, .. } = &part.kind else {
+            return;
+        };
+        let declared = callee
+            .declaration()
+            .and_then(|(module, declaration)| program.modules[module].details.get(declaration));
+        if let Some(Detail::Callable(signature)) = declared {
+            assigns |= signature.parameters.iter().any(|parameter| parameter.var);
+        }
+    });
+    assigns || changes(value)
+}
+
 /// True where `value` reads the local `local` anywhere inside it.
 fn reads_local(value: &Expr, local: usize) -> bool {
     let mut found = false;
@@ -546,7 +566,8 @@ impl Values<'_> {
         call.assigns = signature.parameters.iter().any(|parameter| parameter.var);
         call.gives = signature.result.is_some();
         // EXPR-2: a static callable is written, though nothing is evaluated.
-        call.changing = (arguments.iter()).any(|argument| self.changes(&argument.value));
+        call.changing =
+            (arguments.iter()).any(|argument| changes_another(self.program, &argument.value));
         self.written(call, callee, arguments, binding);
         if updating && let Some(first) = call.arguments.first_mut() {
             first.last =

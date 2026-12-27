@@ -5670,15 +5670,7 @@ fn shared(x: i64) -> i64 {
     }
 }
 "#;
-    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
+    let unit = module(source);
     let read = "::hglrt::checked_value(x_hgl)";
     for part in [
         "const ::hglrt::list<::hgraph::Int> argument_00_ = items_hgl; ",
@@ -5690,6 +5682,52 @@ fn shared(x: i64) -> i64 {
         "static_cast<void>([&] { ::hgraph::Int argument_00_ = n_hgl; \
          ::hgraph::Int argument_01_ = n_hgl; ",
         "n_hgl = ::std::move(argument_01_); n_hgl = ::std::move(argument_00_); };",
+    ] {
+        assert!(unit.contains(part), "{part}\n{unit}");
+    }
+}
+
+/// EXPR-2, EXPR-13: of two named arguments that can fail, the one written
+/// first is evaluated first, the index before the division, and each is given
+/// to its own parameter. FN-14: a call of a function written in place assigns
+/// no place, so one argument that can fail stays nested in its call.
+#[test]
+fn named_arguments_are_evaluated_as_written() {
+    let unit = module(
+        r#"module m
+const fn diff(x: i64, y: i64) -> i64 => x - y
+const fn three(a: i64, b: i64, c: i64) -> i64 => a - b * c
+const fn id(v: i64) -> i64 => v
+fn first_failure(xs: list<i64>, z: i64) -> i64 {
+    when all_valid(xs) { return diff(y: xs[0], x: 1 // z) }
+}
+const fn turned(xs: list<i64>, z: i64) -> i64 => three(c: xs[0], a: 1 // z, b: 2 // z)
+fn in_place(x: i64) -> i64 {
+    when {
+        var n = x
+        return id((fn(v: i64) => v)(n))
+    }
+}
+"#,
+    );
+    let divided = |by: &str, value: u8| {
+        format!("::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>({value}, {by}); ")
+    };
+    for part in [
+        &format!(
+            "const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child(xs_hgl, 0)); \
+             const ::hgraph::Int argument_01_ = {}\
+             return ::hgl::m_hgl::m_::diff_hgl(argument_01_, argument_00_); }}()",
+            divided("::hglrt::checked_value(z_hgl)", 1)
+        ),
+        &format!(
+            "const ::hgraph::Int& argument_00_ = ::hglrt::item(xs_hgl, 0); \
+             const ::hgraph::Int argument_01_ = {}const ::hgraph::Int argument_02_ = {}\
+             return ::hgl::m_hgl::m_::three_hgl(argument_01_, argument_02_, argument_00_); }}()",
+            divided("z_hgl", 1),
+            divided("z_hgl", 2)
+        ),
+        "out_.set(::hgl::m_hgl::m_::id_hgl(anonymous_00_(n_hgl)));",
     ] {
         assert!(unit.contains(part), "{part}\n{unit}");
     }

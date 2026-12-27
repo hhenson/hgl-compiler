@@ -928,6 +928,60 @@ fn hook_call_orders_arguments_and_defaults() {
     );
 }
 
+/// EXPR-2, EXPR-13. Two arguments that can fail are evaluated in the order
+/// written, and given in the order of the parameters.
+#[test]
+fn hook_call_evaluates_before_it_reorders() {
+    use crate::code::Hold;
+    for (name, parameters, order) in [
+        ("first_failure", &[1, 0][..], &[1, 0][..]),
+        ("turned", &[2, 0, 1][..], &[1, 2, 0][..]),
+    ] {
+        let mut node = checked_node(CALLS, name);
+        let call = call_of(hook_value(&mut node, 0));
+        let given: Vec<_> = call.arguments.iter().map(|one| one.parameter).collect();
+        assert_eq!((&given[..], &call.order[..]), (parameters, order), "{name}");
+        assert!(call.arguments.iter().all(|one| one.value.fails), "{name}");
+        // The index stands before the division.
+        assert!(
+            call.arguments
+                .is_sorted_by_key(|one| one.value.at.span.start),
+            "{name}"
+        );
+        assert_eq!(call.hold(false), Hold::InTurn, "{name}");
+    }
+}
+
+/// UNIT-7. A default reads its own locals and none of its caller.
+#[test]
+fn hook_call_checks_a_default_in_its_scope() {
+    use crate::code::{Source, ValueKind as K};
+    let mut node = checked_node(CALLS, "defaulted");
+    assert_eq!(node.locals.len(), 1);
+    let default = &mut call_of(hook_value(&mut node, 0)).arguments[1];
+    let K::Do(_, Some(tail), _) = &default.value.kind else {
+        panic!("expected a block")
+    };
+    assert!(matches!(tail.kind, K::Read(1)));
+    breaks(&node, 0, "missing read local", |value| {
+        let Source::Default(scoped) = &mut call_of(value).arguments[1].source else {
+            panic!("expected a default")
+        };
+        scoped.body.locals.truncate(1);
+    });
+}
+
+/// EXPR-2, FN-14. A function written in place has no `var` parameter, so its
+/// call changes no place, and one argument that can fail stays nested.
+#[test]
+fn hook_call_of_a_function_in_place_changes_nothing() {
+    use crate::code::Hold;
+    let mut node = checked_node(CALLS, "in_place");
+    let call = call_of(hook_value(&mut node, 1));
+    assert!(!call.changing);
+    assert_eq!(call.hold(false), Hold::No);
+}
+
 /// EXPR-2, EXPR-13, EXPR-18, FN-15, TIME-8, UNIT-8. Each rule of a bound
 /// call is checked.
 #[test]
