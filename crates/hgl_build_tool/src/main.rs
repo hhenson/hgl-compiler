@@ -17,6 +17,8 @@ mod packed;
 mod records;
 mod release;
 mod sdk_stamp;
+#[cfg(unix)]
+mod test_pack;
 
 use core_target::CoreTarget;
 
@@ -48,7 +50,21 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Build Cargo test programs and archive them with their tracked sources.
+    #[cfg(unix)]
+    PackTests {
+        archive: PathBuf,
+        #[arg(last = true)]
+        cargo_options: Vec<OsString>,
+    },
+    /// Relocate an unpacked test archive and run a command from it.
+    #[cfg(unix)]
+    Packed {
+        #[command(subcommand)]
+        command: test_pack::PackCommand,
+    },
     /// Run the packed workspace and account for Linux's static list checks.
+    #[cfg(unix)]
     PackedWorkspace,
     /// Run the plain SDK and Core checks in one relocated pack.
     PackedSdk { suite: packed::Suite },
@@ -179,7 +195,15 @@ enum Mode {
 
 fn run(mode: Mode) -> Result<bool> {
     match mode {
-        Mode::PackedWorkspace => return packed::workspace(),
+        #[cfg(unix)]
+        Mode::PackTests {
+            archive,
+            cargo_options,
+        } => test_pack::create(&archive, &cargo_options)?,
+        #[cfg(unix)]
+        Mode::Packed { command } => return test_pack::run(command),
+        #[cfg(unix)]
+        Mode::PackedWorkspace => return test_pack::workspace(),
         Mode::PackedSdk { suite } => return packed::sdk(suite),
         Mode::CheckCore {
             hgl,
@@ -276,7 +300,7 @@ fn main() -> ExitCode {
     let result = run(Arguments::parse().mode);
     #[cfg(unix)]
     if packed::children::stopped() {
-        // The packed schedulers report cancellation as 128 + SIGTERM.
+        // The packed commands report cancellation as 128 + SIGTERM.
         return ExitCode::from(143);
     }
     match result {
