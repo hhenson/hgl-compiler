@@ -38,49 +38,6 @@ impl Repr {
     }
 }
 
-/// CTRL-5. A tail following a leave on every path is a discarded expression.
-fn block_leaves(block: &Block) -> bool {
-    block
-        .statements
-        .iter()
-        .any(|statement| match &statement.kind {
-            StatementKind::Leave | StatementKind::Give(_) => true,
-            StatementKind::Let { value, .. }
-            | StatementKind::Publish {
-                change: Change::Whole(value),
-                ..
-            } => value_leaves(value),
-            StatementKind::If(choice) => {
-                value_leaves(&choice.cond)
-                    || (block_leaves(&choice.then)
-                        && choice.otherwise.as_ref().is_some_and(block_leaves))
-            }
-            StatementKind::Typed(_) => false,
-        })
-}
-
-/// CTRL-5, CTRL-10. Returning flow marks a possible exit. Check that every
-/// path leaves, following only the left operand of a short circuit (EXPR-6).
-fn value_leaves(value: &Value) -> bool {
-    use ValueKind as K;
-    match &value.kind {
-        K::Convert(of)
-        | K::Take(Taken::Nullable, of)
-        | K::TestNull(of, _, Tested::Optional | Tested::Null | Tested::Present)
-        | K::Not(of)
-        | K::And(of, _)
-        | K::Or(of, _) => value_leaves(of),
-        K::If(arms, Flow::Returning(_)) => {
-            value_leaves(&arms.cond)
-                || (value_leaves(&arms.then) && arms.otherwise.as_ref().is_some_and(value_leaves))
-        }
-        K::Do(block, tail, Flow::Returning(_)) => {
-            block_leaves(block) || tail.as_deref().is_some_and(value_leaves)
-        }
-        _ => false,
-    }
-}
-
 impl Writer<'_> {
     /// CTRL-5. Preserve statement order, including Publish followed by Leave.
     pub(super) fn block(&mut self, block: &Block, depth: usize) -> String {
@@ -192,7 +149,7 @@ impl Writer<'_> {
                 let tail = tail
                     .as_ref()
                     .map(|tail| {
-                        if matches!(flow, Flow::Returning(_)) && block_leaves(block) {
+                        if matches!(flow, Flow::Returning(_)) && block.leaves() {
                             let tail = self.value(tail, depth + 1);
                             format!("{tab}let _ = {tail};\n")
                         } else {

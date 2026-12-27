@@ -107,6 +107,28 @@ impl Value {
         }
     }
 
+    /// CTRL-5, CTRL-10. Returning flow marks a possible exit. Check that every
+    /// path leaves, following only the left operand of a short circuit (EXPR-6).
+    pub(super) fn leaves(&self) -> bool {
+        use ValueKind as K;
+        match &self.kind {
+            K::Convert(of)
+            | K::Take(Taken::Nullable, of)
+            | K::TestNull(of, _, Tested::Optional | Tested::Null | Tested::Present)
+            | K::Not(of)
+            | K::And(of, _)
+            | K::Or(of, _) => of.leaves(),
+            K::If(arms, Flow::Returning(_)) => {
+                arms.cond.leaves()
+                    || (arms.then.leaves() && arms.otherwise.as_ref().is_some_and(Self::leaves))
+            }
+            K::Do(block, tail, Flow::Returning(_)) => {
+                block.leaves() || tail.as_deref().is_some_and(Self::leaves)
+            }
+            _ => false,
+        }
+    }
+
     /// ERR-12, CTRL-10. Test declared bindings before refinement. An
     /// untyped compound operand can give null or exit the enclosing body.
     pub(crate) fn tested_as(&self, nullable: impl Fn(LocalId) -> bool) -> Tested {

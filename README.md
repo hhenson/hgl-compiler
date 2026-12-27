@@ -147,20 +147,17 @@ Cargo workspace that excludes it. Use
 corpus and subprocess tests. Both leave the SDK tests and the check
 that needs a current issue list to their own jobs.
 
-`python3 scripts/run-test-programs --locked` runs the same gate with test
-programs side by side (two by default). It requires Python 3.9 or later.
-Add `--features nightly` for the full set. The runner takes its job budget
-from `RUST_TEST_THREADS` or `CARGO_BUILD_JOBS`, the smaller when both are
-set. With neither it uses the CPU count. It builds workspace crates at
-optimisation level 1 unless `CARGO_PROFILE_DEV_OPT_LEVEL` is set.
-For example, `--jobs 12 --programs 3 --test-threads 4` runs three programs
-at a time. `--serial` replaces the comma-separated list of targets that
-run alone. `--timings` names the file of durations, by default
-`target.test-times.json` beside Cargo's target directory.
+On Linux and macOS with `jq`, `RUST_TEST_THREADS=12 scripts/test-workspace.sh --locked --no-fail-fast`
+builds at optimisation level 1 and splits the threads between the analyser
+and the other crates. The smaller of `RUST_TEST_THREADS` and
+`CARGO_BUILD_JOBS` limits compilation and tests. The analyser's deadline checks run
+alone. Cargo runs the documentation tests last.
 
 With the hgraph SDK configured, `scripts/check-hgraph-sdk.sh 16 8`
-runs the cases in `crates/hgl_cli/tests/hgraph/gate.txt` with 16 build
-jobs shared by eight cases. Add `--full` for the nightly suite.
+runs the cases in `crates/hgl_cli/tests/hgraph/gate.txt`. The subset in
+`runtime.txt` builds independent runtimes first, sharing the native jobs
+among up to eight cases. The rest run on eight test threads with two
+jobs each. Add `--full` for the nightly suite.
 Sanitizer builds run the full suite automatically.
 
 ### Commands

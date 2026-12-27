@@ -298,7 +298,10 @@ hgraph: partial
 - C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null publication on a required connection fails its consumer that cycle, before handler or lifted-call admission. This includes an input bound through a pack.
 - Left: a test of a value, `shape is Round`, and a read of the struct it
   proves (#2779).
-- A null test evaluates a compound operand and preserves a return from it before testing any value it gives (#3813).
+- A null test evaluates a compound operand and preserves a return from
+  it where the operand's statements can be emitted before the enclosing
+  statement (#3813). The right operand of `&&` or `||` still cannot
+  return from the enclosing body (EXPR-6, CTRL-10).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
 - Left: a guarded nullable field of an atomic struct in a graph (#3826).
 
@@ -391,6 +394,7 @@ parser: done
 analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
+- GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
 

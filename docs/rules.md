@@ -120,6 +120,7 @@ sample in the parser corpus test.
 | --- | --- | --- |
 | Tokens: `source-text.md`, less `literal`, `NL` and `EOF` | lexer | done |
 | `expect_error`, `gap`, `error_category`: a comment's form | runner | done |
+| `dispatch_decl` in a module or test (GEN-39, #3844) | parser | planned |
 | All others | parser | partial |
 
 The parser reads `value_type` and its variants as `type`. Which types are

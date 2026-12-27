@@ -32,6 +32,28 @@ pub struct Block {
     pub statements: Vec<Statement>,
 }
 
+impl Block {
+    /// CTRL-5. A tail following a leave on every path is a discarded expression.
+    pub fn leaves(&self) -> bool {
+        self.statements
+            .iter()
+            .any(|statement| match &statement.kind {
+                StatementKind::Leave | StatementKind::Give(_) => true,
+                StatementKind::Let { value, .. }
+                | StatementKind::Publish {
+                    change: Change::Whole(value),
+                    ..
+                } => value.leaves(),
+                StatementKind::If(choice) => {
+                    choice.cond.leaves()
+                        || (choice.then.leaves()
+                            && choice.otherwise.as_ref().is_some_and(Block::leaves))
+                }
+                StatementKind::Typed(_) => false,
+            })
+    }
+}
+
 /// One action, with the place of the original statement (ERR-17).
 #[derive(Debug, Clone)]
 pub struct Statement {
