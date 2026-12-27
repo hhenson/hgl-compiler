@@ -33,6 +33,8 @@ struct Monitor {
     heard: Time,
     sent: Time,
     closed: Vec<Attempt>,
+    // Every broken callback, including repeats.
+    broken: Vec<Attempt>,
 }
 
 enum Packet {
@@ -128,16 +130,25 @@ impl Pair {
             if silent {
                 self.muted.push((a, i));
             } else {
+                let sent = self.queue.len();
                 for end in 0..2 {
                     if !self.monitor[end].closed.contains(&a) {
                         self.broken(now, end, a);
                     }
                 }
+                // Both ends know. Drop only the closes of this very loss,
+                // never what was already in flight.
+                let new = self.queue.split_off(sent);
+                self.queue.extend(
+                    new.into_iter()
+                        .filter(|f| f.attempt != a || !matches!(f.packet, Packet::Close)),
+                );
             }
         }
     }
 
     fn broken(&mut self, now: Time, i: usize, a: Attempt) {
+        self.monitor[i].broken.push(a);
         self.links[i].broken(now, a).unwrap();
         self.drain(now, i, ms(1));
         if !self.monitor[i].closed.contains(&a) {
@@ -383,6 +394,14 @@ fn at(step: u64) -> Time {
     Time(ms(step))
 }
 
+// How often each end was told that this attempt broke.
+fn breaks(pair: &Pair, a: Attempt) -> [usize; 2] {
+    [0, 1].map(|end| {
+        let told = &pair.monitor[end].broken;
+        told.iter().filter(|&&b| b == a).count()
+    })
+}
+
 // Two starts with their first path up. Returns the step after it.
 fn joined(rng: &mut Random) -> (Pair, u64) {
     let mut pair = Pair::new([0, 1], [ProcessId(1), ProcessId(2)]);
@@ -437,20 +456,61 @@ fn loss_ends_a_silent_handshake() {
     assert!(pair.queue.is_empty());
     // Unaided, both ends would wait for the handshake allowance.
     assert!(pair.links.iter().all(|l| l.deadline() >= Some(at(12))));
+    let dials = pair.open.clone();
+    assert!(
+        dials
+            .iter()
+            .map(|a| a.from)
+            .eq([ProcessId(1), ProcessId(2)])
+    );
     pair.cut(at(6), 0, false);
-    for end in 0..2 {
-        assert_eq!(pair.links[end].deadline(), Some(at(6)), "still negotiating");
-        assert_eq!(pair.monitor[end].closed.len(), 2, "each dial breaks once");
+    for link in &pair.links {
+        assert_eq!(link.deadline(), Some(at(6)), "still negotiating");
     }
     // A second loss finds nothing left to break.
-    pair.queue.clear();
     pair.cut(at(6), 0, false);
-    assert!(pair.queue.is_empty());
     let up = (6..32).find(|&step| {
         pair.step(at(step), &mut rng);
         pair.connected()
     });
     assert!(up.is_some(), "no path after the loss");
+    assert!(pair.queue.iter().all(|f| !dials.contains(&f.attempt)));
+    // The lower end had already closed its own dial when it chose.
+    assert_eq!(breaks(&pair, dials[0]), [0, 1]);
+    assert_eq!(breaks(&pair, dials[1]), [1, 1]);
+}
+
+// #3708. A loss reports each end once, also after everything in flight has
+// arrived. Bytes and an unrelated close sent before it still arrive.
+#[test]
+fn loss_breaks_each_end_once_and_keeps_late_traffic() {
+    let mut rng = Random(0);
+    let (mut pair, t) = joined(&mut rng);
+    let (path, _) = pair.path();
+    let mut others = pair.open.iter().copied().filter(|&a| a != path);
+    let other = others.next().expect("no competing dial");
+    let earlier = breaks(&pair, other);
+    for end in 0..2 {
+        pair.write(at(t), end, path, Packet::Fragment, &mut rng);
+    }
+    pair.queue(at(t), ms(1), 1, other, Packet::Close);
+    // Everything in flight except a close of the lost path itself.
+    let late = |pair: &Pair| {
+        let kept = |f: &&Flight| f.attempt != path || !matches!(f.packet, Packet::Close);
+        pair.queue.iter().filter(kept).count()
+    };
+    let sent = late(&pair);
+    assert!(sent >= 3);
+    pair.cut(at(t), 0, false);
+    assert_eq!(late(&pair), sent, "late traffic dropped");
+    assert_eq!(breaks(&pair, path), [1, 1]);
+    for step in t..t + 4 {
+        pair.step(at(step), &mut rng);
+    }
+    let old = |f: &Flight| f.attempt == path || f.attempt == other;
+    assert!(!pair.queue.iter().any(old));
+    assert_eq!(breaks(&pair, path), [1, 1], "loss reported twice");
+    assert_eq!(breaks(&pair, other), [earlier[0], earlier[1] + 1]);
 }
 
 // #3708. Bytes sent before a restart arrive after it. The survivor rejects

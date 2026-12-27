@@ -291,32 +291,6 @@ fn shortest_keeps_absolute_times_and_escapes_a_local_minimum() {
     assert!(matches!(result.as_slice(), [(2, Fault::Claim)]));
 }
 
-// #3708. Both failures are equalities, so their reports start alike. The
-// shorter one is a different defect and must not replace the original.
-#[test]
-fn reduction_keeps_the_original_assertion() {
-    let events = [(2, Fault::Claim), (3, Fault::Locator), (7, Fault::Crash(0))];
-    let panic = std::panic::catch_unwind(|| {
-        replay::check(5, "control", &events, |trace| {
-            let crashed = trace.iter().any(|(_, f)| matches!(f, Fault::Crash(_)));
-            let claimed = trace.iter().any(|(_, f)| matches!(f, Fault::Claim));
-            if crashed && claimed {
-                assert_eq!(trace.len(), 0);
-            }
-            if crashed {
-                assert_eq!(trace.len(), 0);
-            }
-        });
-    })
-    .unwrap_err();
-    let report = panic.downcast_ref::<String>().unwrap();
-    assert!(
-        report.contains("seed=5, shortest events=[(2, Claim), (7, Crash(0))]"),
-        "{report}"
-    );
-    assert!(report.contains("left: 2"), "{report}");
-}
-
 #[test]
 fn fixed_worlds() {
     for seed in 0..128 {

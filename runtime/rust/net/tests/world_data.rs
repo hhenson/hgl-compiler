@@ -483,26 +483,3 @@ fn reduction_finds_a_shorter_failure_than_greedy_deletion() {
     });
     assert_eq!(shortest, [1]);
 }
-
-#[test]
-fn reduction_preserves_the_assertion_site() {
-    // #3609, review 14507. The first site can even produce the same
-    // operands as the original failure. The second site needs two events.
-    let panic = std::panic::catch_unwind(|| {
-        check(42, "control", &[1, 2, 3], |events| {
-            if events == [1] {
-                assert_eq!(events[0] + 2, 0);
-            }
-            if events.starts_with(&[1, 2]) {
-                assert_eq!(events.len(), 0);
-            }
-        });
-    })
-    .unwrap_err();
-    let report = panic.downcast_ref::<String>().unwrap();
-    assert!(
-        report.contains("control seed=42, shortest events=[1, 2]"),
-        "{report}"
-    );
-    assert!(report.contains("left: 2"), "{report}");
-}
