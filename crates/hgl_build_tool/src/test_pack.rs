@@ -21,6 +21,18 @@ use crate::Result;
 
 const MANIFEST: &str = "target/debug/programs.json";
 
+/// The packed launcher stopped on a cancellation signal.
+#[derive(Debug)]
+pub(crate) struct Interrupted;
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("packed tests interrupted")
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
 pub(crate) enum PackCommand {
@@ -337,7 +349,7 @@ impl Harnesses {
         let mut child = {
             let mut state = state.lock().expect("harness state");
             if state.stopped {
-                return Err("packed tests interrupted".into());
+                return Err(Interrupted.into());
             }
             let child = command.process_group(0).spawn()?;
             state.active = Some(Pid::from_child(&child));
@@ -347,7 +359,7 @@ impl Harnesses {
         let mut state = state.lock().expect("harness state");
         state.active = None;
         if state.stopped {
-            return Err("packed tests interrupted".into());
+            return Err(Interrupted.into());
         }
         Ok(status?.success())
     }

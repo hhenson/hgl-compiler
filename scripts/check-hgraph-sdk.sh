@@ -30,22 +30,26 @@ else
     command=(cargo test --locked -p hgl_cli --test hgraph "$@" --)
 fi
 
-# A job gets its own process group. Keep the pipeline inside that group
-# so a signal to the launcher reaches libtest and any native children.
+# Each job gets a process group. The logger is outside the command's
+# group so it can finish writing after the native children are stopped.
 set -m
 worker=
 stop=0
+drain_group() {
+    if kill "-$1" -- "-$worker" 2>/dev/null; then
+        # Let native tools stop before killing any that ignored the signal.
+        sleep 5
+        kill -KILL -- "-$worker" 2>/dev/null || :
+    fi
+}
+
 cancel() {
     stop=$1
     if [[ -n $worker ]]; then
         trap '' TERM INT
-        kill "-$((stop - 128))" -- "-$worker" 2>/dev/null || :
-        if kill -0 -- "-$worker" 2>/dev/null; then
-            # Let native tools stop before killing any that ignored the signal.
-            sleep 5
-            kill -KILL -- "-$worker" 2>/dev/null || :
-        fi
+        drain_group "$((stop - 128))"
         wait "$worker" 2>/dev/null || :
+        wait "$logger" 2>/dev/null || :
         exit "$stop"
     fi
 }
@@ -53,20 +57,25 @@ trap 'cancel 143' TERM
 trap 'cancel 130' INT
 
 run_logged() {
-    local log=$1 status=0
+    local log=$1 pipe=$1.pipe status=0 logged=0
     shift
     [[ $stop -eq 0 ]] || return "$stop"
+    mkfifo "$pipe"
+    tee "$log" < "$pipe" &
+    logger=$!
     (
-        set +m
-        trap ':' TERM INT
-        cd "$cwd"
-        "${command[@]}" "$@" | tee "$log"
-    ) &
+        cd "$cwd" && exec "${command[@]}" "$@"
+    ) > "$pipe" &
     worker=$!
     if [[ $stop -ne 0 ]]; then cancel "$stop"; fi
+    # A descendant can hold the pipe open after the harness exits.
     wait "$worker" || status=$?
+    drain_group 15
     worker=
-    return "$status"
+    wait "$logger" || logged=$?
+    [[ $stop -eq 0 ]] || return "$stop"
+    if [[ $status -ne 0 ]]; then return "$status"; fi
+    return "$logged"
 }
 
 args=(--ignored --test-threads="$cases" --format=pretty --color=never)
@@ -87,29 +96,18 @@ fi
 
 run_logged "$results/log" "${args[@]}"
 
-# With one test thread libtest can print a case's prefix before a child
-# writes to stdout and the result on the next line.
+# With one test thread libtest prints the case's prefix before running it.
+# Child output can split the result or join onto its "ok". Use the prefix
+# with a successful exit, summary, and exact match to the expected names.
 awk -v threads="$cases" '
     /^test result: ok\. [0-9]+ passed; 0 failed;/ {
         summaries++
         total = $4
-        pending = ""
         next
     }
-    /^test [^ ]+ \.\.\. / {
-        pending = ""
-        if ($0 ~ / \.\.\. ok$/) {
-            print $2
-            passed++
-        } else if (threads == 1) {
-            pending = $2
-        }
-        next
-    }
-    $0 == "ok" && pending != "" {
-        print pending
+    /^test [^ ]+ \.\.\. / && (threads == 1 || / \.\.\. ok$/) {
+        print $2
         passed++
-        pending = ""
     }
     END { if (summaries != 1 || !passed || total != passed) exit 1 }
 ' "$results/log" > "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; exit 1; }
