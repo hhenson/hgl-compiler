@@ -31,30 +31,59 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+/// GEN-32: a supplied tuple can determine the types of a named pack.
+/// A pack already placed or expressly written takes ordinary FN-8 arguments.
+fn tuple_named_slot(
+    places: &Places<'_>,
+    placed: &[Option<Argument>],
+    supplied: &[bool],
+) -> Option<usize> {
+    places.slots.iter().enumerate().find_map(|(slot, input)| {
+        let index = input.type_pack?;
+        let at = places.generics[index].at;
+        if input.pack != Some(Pack::Named) || placed[index].is_some() {
+            return None;
+        }
+        let tuple_first = places
+            .patterns
+            .iter()
+            .enumerate()
+            .find_map(|(position, pattern)| {
+                if !supplied[position] || places.slots[position].pack.is_some() {
+                    return None;
+                }
+                let tuple = pattern.any_part(
+                    &|part| {
+                        matches!(part, Type::Tuple(_)) && crate::substitution::spreads(part, at)
+                    },
+                    &|_| false,
+                );
+                (tuple || super::dependent_packs::reads_names(pattern, at)).then_some(tuple)
+            });
+        (tuple_first == Some(true)).then_some(slot)
+    })
+}
+
 impl<'a> Typer<'a> {
-    /// GEN-32: a named pack whose types come from a tuple expansion
-    /// can receive unnamed entries. Ordinary named packs use FN-8.
-    pub(super) fn tuple_named_slot(&self, places: &Places<'_>) -> Option<usize> {
-        places.slots.iter().enumerate().find_map(|(slot, input)| {
-            let index = input.type_pack?;
-            let at = places.generics[index].at;
-            (input.pack == Some(Pack::Named)
-                && places
-                    .patterns
-                    .iter()
-                    .zip(places.slots)
-                    .any(|(pattern, input)| {
-                        input.pack.is_none()
-                            && pattern.any_part(
-                                &|part| {
-                                    matches!(part, Type::Tuple(_))
-                                        && crate::substitution::spreads(part, at)
-                                },
-                                &|_| false,
-                            )
-                    }))
-            .then_some(slot)
-        })
+    /// Assign a generic call, with tuple evidence eligible to supply
+    /// a named pack's types (GEN-32).
+    pub(super) fn assign_inferred(
+        &mut self,
+        (name, list): (&TokenSite, &SourceUse),
+        places: &Places<'_>,
+        found: &[Option<Argument>],
+        takes: Takes,
+        dependent: Option<(usize, Option<usize>)>,
+    ) -> (Vec<Assigned>, bool) {
+        let named = |supplied: &[bool]| tuple_named_slot(places, found, supplied);
+        self.assign_dependent(
+            name,
+            list,
+            places.slots,
+            takes,
+            places.aside,
+            (dependent, &named),
+        )
     }
 
     /// FN-19, GEN-17a: when the only spread supplies the whole named
@@ -77,14 +106,8 @@ impl<'a> Typer<'a> {
         let signature = self.env.signature;
         pack.tuple_sources.as_slice() == [*source]
             && spreads.next().is_none()
-            && slots.iter().enumerate().all(|(other, input)| {
-                let supplied = assigned.iter().any(|entry| entry.slot == Some(other));
-                if other == slot {
-                    !supplied
-                } else {
-                    input.configuration || supplied
-                }
-            })
+            && assigned.iter().all(|entry| entry.slot != Some(slot))
+            && self.spread_keys_avoid_slots(*source, slots, assigned, slot)
             && super::dependent_packs::names_pack(
                 signature.parameters.iter().map(|parameter| &parameter.ty),
                 *source,
@@ -353,7 +376,7 @@ impl<'a> Typer<'a> {
         takes: Takes,
         aside: &[&str],
     ) -> Vec<Assigned> {
-        self.assign_dependent(callee, list, slots, takes, aside, (None, None))
+        self.assign_dependent(callee, list, slots, takes, aside, (None, &|_| None))
             .0
     }
 
@@ -362,14 +385,17 @@ impl<'a> Typer<'a> {
     /// `dependent` is that pack's slot and its function's.
     /// Also return whether a computed spread still has entries to supply
     /// so inference checks the same partial assignment (FN-19).
-    pub(super) fn assign_dependent(
+    fn assign_dependent(
         &mut self,
         callee: &TokenSite,
         list: &SourceUse,
         slots: &[Slot],
         takes: Takes,
         aside: &[&str],
-        (dependent, tuple_named): (Option<(usize, Option<usize>)>, Option<usize>),
+        (dependent, tuple_named): (
+            Option<(usize, Option<usize>)>,
+            &dyn Fn(&[bool]) -> Option<usize>,
+        ),
     ) -> (Vec<Assigned>, bool) {
         let (dependent, function) = dependent.unzip();
         let function = function.flatten();
@@ -485,6 +511,12 @@ impl<'a> Typer<'a> {
                         (!function_given && !filled[index] && slot.takes_position())
                             .then_some(index)
                     });
+                    let tuple_named =
+                        if next.is_none() && !has_positional_pack && dependent.is_none() {
+                            tuple_named(&filled)
+                        } else {
+                            None
+                        };
                     if next.is_none()
                         && !has_positional_pack
                         && dependent.is_none()

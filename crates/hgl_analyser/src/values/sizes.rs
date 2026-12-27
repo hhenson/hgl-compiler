@@ -836,6 +836,12 @@ pub(super) fn parts(ty: &Type) -> Vec<&Type> {
     }
 }
 
+/// TYPE-10, TYPE-11: use the same check for an inferred application as
+/// for one written in a type annotation.
+pub(super) fn valid_struct_sizes(program: &Program, application: &Type) -> bool {
+    struct_fault(program, application, &[], 0, &mut Vec::new()).is_none()
+}
+
 /// The first fault in the fields of the struct `application` names,
 /// with the arguments it gives in place of the struct's parameters.
 /// `path` is the field the application is the type of, through the

@@ -1901,9 +1901,8 @@ impl<'a> Typer<'a> {
             pack_and_callback(&self.env.program.modules[module], signature)
         });
         let assigning = self.results.diagnostics.len();
-        let assignment = (dependent, self.tuple_named_slot(places));
         let (assigned, computed) =
-            self.assign_dependent(name, list, places.slots, takes, places.aside, assignment);
+            self.assign_inferred((name, list), places, found, takes, dependent);
         // FN-8: an argument the assignment rejected, given twice for
         // one, is not in the pack declared for the callback either.
         let rejected_dependent = dependent.is_some() && self.results.diagnostics.len() != assigning;

@@ -134,6 +134,36 @@ fn present(keys: &[(PackKey, bool)]) -> impl Iterator<Item = &PackKey> {
 }
 
 impl Typer<'_> {
+    /// FN-19: a spread retains its keys where no entry can be
+    /// consumed by another slot.
+    pub(in crate::values) fn spread_keys_avoid_slots(
+        &self,
+        source: Location,
+        slots: &[crate::values::slots::Slot<'_>],
+        assigned: &[crate::values::slots::Assigned],
+        receiver: usize,
+    ) -> bool {
+        let source = self.stated_pack(source);
+        let known_names = present(&source.keys)
+            .filter(|key| matches!(key, PackKey::Name(_)))
+            .count() as u64;
+        let all_named = source.most.is_some_and(|most| known_names >= most);
+        slots
+            .iter()
+            .enumerate()
+            .all(|(index, slot)| match slot.pack {
+                Some(Pack::Named) => index == receiver,
+                Some(Pack::Positional) => all_named,
+                None if assigned.iter().any(|entry| entry.slot == Some(index)) => true,
+                None => {
+                    let has_name = source.keys.iter().find_map(|(key, has)| {
+                        matches!(key, PackKey::Name(name) if name == slot.name).then_some(*has)
+                    });
+                    (all_named || slot.configuration) && !has_name.unwrap_or(!all_named)
+                }
+            })
+    }
+
     /// GEN-17: whether an admission read already has evidence for a key.
     pub(in crate::values) fn admission_has_pack_key(&self, member: &Type, guards: usize) -> bool {
         let Type::PackMember {

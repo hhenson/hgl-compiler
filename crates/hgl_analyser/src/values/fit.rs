@@ -1561,9 +1561,9 @@ pub(super) fn arithmetic(value: &Expr) -> Option<(BinaryOperator, &Expr, &Expr)>
     value.kind.binary().filter(|_| is_plain(&value.kind, 2))
 }
 
-/// True when two types are applications of one struct, whatever their
+/// True when two named types refer to one declaration, whatever their
 /// generic arguments.
-fn same_declaration(left: &Type, right: &Type) -> bool {
+pub(super) fn same_declaration(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (
             Type::Named {

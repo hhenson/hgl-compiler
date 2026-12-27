@@ -15,6 +15,7 @@ use super::branch_types::InstanceBranches;
 use super::*;
 use crate::body::TermKey;
 use crate::instance_set::called_or_referenced;
+use crate::values::law_calls::{LexicalLaws, function_laws};
 use crate::values::{self, lifting};
 
 /// A call, in a typed body, of a function or a struct with generic
@@ -2358,6 +2359,17 @@ fn made_in(
     body: &hir::Body,
     made: &mut Vec<Made>,
 ) {
+    let caller = caller.and_then(|(module, declaration)| {
+        let unit = &program.modules[module];
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            return None;
+        };
+        Some(LexicalLaws {
+            module: unit,
+            declaration: &unit.declarations[declaration],
+            signature,
+        })
+    });
     crate::instance_set::walk_body_calls(body, &mut |expression| {
         let first = made.len();
         made_at(program, expression, made);
@@ -2370,56 +2382,10 @@ fn made_in(
                 .iter()
                 .any(|pack| pack.forwarded_from.is_some())
             {
-                call.laws = forwarded_call_laws(program, caller, call.callee, arguments);
+                call.laws = function_laws(program, caller.as_ref(), call.callee, arguments);
             }
         }
     });
-}
-
-/// GEN-7, GEN-18: preserve the law known at a call before its forwarded
-/// pack has concrete keys. A formal supplies only what its caller states.
-fn forwarded_call_laws(
-    program: &Program,
-    caller: Option<(usize, usize)>,
-    callee: (usize, usize),
-    arguments: &[hir::Argument],
-) -> Vec<LawAnswer> {
-    let module = &program.modules[callee.0];
-    let Detail::Callable(signature) = &module.details[callee.1] else {
-        return Vec::new();
-    };
-    let Some(condition) = module.declarations[callee.1].requirement(program) else {
-        return Vec::new();
-    };
-    super::super::law_calls::verdicts(&condition, &|node| {
-        let (law, name) = crate::laws::query(module, (node.owner, node.body()), node.used)?;
-        let slot = crate::laws::parameter(signature, &name)?;
-        let answer = arguments
-            .iter()
-            .find(|argument| argument.parameter == Some(slot))
-            .and_then(|argument| {
-                let value = &argument.value;
-                if let ExprKind::StaticCallable(callback) = &value.kind
-                    && let Callee::Parameter { parameter, .. } = callback.as_ref()
-                {
-                    let (module, declaration) = caller?;
-                    let unit = &program.modules[module];
-                    let Detail::Callable(signature) = &unit.details[declaration] else {
-                        return None;
-                    };
-                    let owner = unit.declarations[declaration].typing_owner();
-                    return crate::laws::stated(
-                        unit,
-                        (owner, program.body_tree.owner(owner)),
-                        signature,
-                        *parameter,
-                        law,
-                    );
-                }
-                crate::laws::value(program, law, value)
-            });
-        Some(answer)
-    })
 }
 
 /// True where a generic graph deferred a tail `switch` return-coverage

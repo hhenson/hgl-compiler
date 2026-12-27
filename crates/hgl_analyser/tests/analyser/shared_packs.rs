@@ -2601,15 +2601,16 @@ fn a_function_after_a_forwarded_tuple_is_held_to_the_function_that_binds_the_pac
 /// GEN-17a/c: a whole spread supplies the caller's named keys.
 #[test]
 fn a_whole_named_spread_preserves_a_required_key() {
-    accepts(
-        r#"module m
-const fn need<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
+    let source = r#"module m
+const fn need<...Ts>(rest: tuple<...Ts>, EXTRA named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
-const fn relay<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64
+const fn relay<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => need(rest, ...named)
 test t { assert relay((10,), a: 20) == 1 }
-"#,
-    );
+"#;
+    for extra in ["", "extra: i64 = 0, ", "extra: i64 = 0, ignored: ...i64, "] {
+        accepts(&source.replace("EXTRA ", extra));
+    }
 }
 
 /// GEN-10, GEN-17c, GEN-32: positional arguments can give a named
@@ -2623,6 +2624,19 @@ const fn named<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
 const fn relay<...Us{1}>(xs: tuple<...Us>) -> bool => named(xs, xs[0])
 test t { assert relay((1,)) }
 "#,
+    );
+}
+
+/// FN-8, GEN-32: a tuple left to its default does not give the call
+/// a positional route into the ordinary named pack.
+#[test]
+fn a_defaulted_tuple_does_not_enable_unnamed_entries() {
+    rejects(
+        r#"module m
+const fn named<...Ks>{defaults: tuple<...Ks> = (0,)}(kwargs: ...{Ks}) -> bool => true
+const fn relay() -> bool => named<i64>(1)
+"#,
+        "type/argument.unexpected",
     );
 }
 
