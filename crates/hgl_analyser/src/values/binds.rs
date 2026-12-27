@@ -4,6 +4,8 @@
 //! stands is the declaration walk's (`declare`), and what two of them
 //! serve is admission's (hgl-compiler#1997).
 
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;

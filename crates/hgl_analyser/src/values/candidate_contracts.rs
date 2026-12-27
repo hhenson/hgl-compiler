@@ -4,6 +4,8 @@
 //! before bodies are typed.
 
 use super::candidates::{parameter_types, payload_fits, result_in_candidate};
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 
 use hgl_diagnostics::{Category, Diagnostics, Severity};
 

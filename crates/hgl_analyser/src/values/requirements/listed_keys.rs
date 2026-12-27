@@ -23,11 +23,13 @@
 use super::pack_view;
 use crate::body::Site;
 use crate::body::terms::{CollectionMode, Predicate};
+use crate::declared::MemberTypes;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::{Binding, Program};
 use crate::types::{Argument, Constant, ConstantValue, Type};
 use crate::values::SourceUse;
 use crate::values::fit::whole;
+use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::{keyed_by_name, only_bounded, pack_lengths};
 use hgl_diagnostics::Location;
 

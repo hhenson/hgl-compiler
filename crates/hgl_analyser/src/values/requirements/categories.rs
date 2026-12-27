@@ -8,6 +8,8 @@ use crate::body::{
     terms::{Literal, Predicate},
 };
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
+use crate::values::requirements::RequirementSource;
 
 use crate::program::{DeclarationKind, Program};
 use crate::types::{NamedKind, Type};

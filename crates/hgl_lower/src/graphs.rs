@@ -9,6 +9,7 @@ use crate::calls::{
     LeftOut, applied_field_default, field_default, left_out, may_fail, reads_native,
 };
 use crate::instances::Instances;
+use hgl_analyser::LayoutChecks;
 use hgl_analyser::hir::{
     Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
     ValueCategory, walk_block_nodes_if, walk_statement_nodes,

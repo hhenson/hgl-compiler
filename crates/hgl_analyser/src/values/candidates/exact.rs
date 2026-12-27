@@ -3,6 +3,7 @@
 //! [`super`], whose ranking asks it after the reads (R1, R4).
 
 use super::*;
+use crate::values::operands::SourceOperands;
 
 impl<'a> Typer<'a> {
     /// GEN-5: the exact match wins where it takes an argument as it is
