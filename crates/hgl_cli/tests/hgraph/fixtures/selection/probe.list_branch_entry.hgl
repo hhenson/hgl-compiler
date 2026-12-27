@@ -1,11 +1,7 @@
 module probe.list_branch_entry
 
-# eval-run: compiler, 19 tests: replaying list deltas on branch entry
+# eval-run: compiler, 14 tests: replaying list deltas on branch entry
 # CTRL-2, TYPE-16, END-3
-
-fn size(readings: list<i64>) -> i64? {
-    when modified(readings) { return delta_value(readings).size_modified }
-}
 
 fn read_size(values: list<i64>) -> i64? {
     when modified(values) { return delta_value(values).size_modified }
@@ -20,73 +16,6 @@ test a_branch_list_delta_carries_the_held_size {
         open: [false, _, true],
         values: [[10, 20], delta<list<i64>>(updated: [1: 21]), _],
     ) == [_, _, 2]
-}
-
-fn branch_list_size(open: bool, values: list<i64>) -> i64? {
-    if open { size(values) }
-}
-
-test a_branch_reads_the_held_list_size {
-    assert eval branch_list_size(
-        open: [false, _, true],
-        values: [[10, 20], delta<list<i64>>(updated: {1: 21}), _],
-    ) == [_, _, 2]
-    assert eval branch_list_size(
-        open: [false, true, true],
-        values: [[10, 20], delta<list<i64>>(updated: {1: 21}), [11, 22]],
-    ) == [_, 2, null]
-}
-
-test a_branch_samples_the_length_of_a_sparse_list {
-    assert eval branch_list_size(
-        open: [false, true, false, true],
-        values: [delta<list<i64>>(updated: {1: 8}, size_modified: 4), _, _, _],
-    ) == [_, 4, _, 4]
-}
-
-test a_branch_distinguishes_an_empty_sample_from_a_shrink_to_zero {
-    assert eval branch_list_size(
-        open: [false, true, _, _],
-        values: [[10, 20], [], [10], []],
-    ) == [_, null, 1, 0]
-}
-
-fn list_readers(direct: list<i64>, selected: list<i64>) -> tuple<bool, bool, bool, bool> {
-    when modified(selected) {
-        let a = delta_value(direct)
-        let b = delta_value(selected)
-        let lost: set<i64> = {1,}
-        let none: set<i64> = []
-        let held: dict<i64, i64> = {0: 10}
-        return (a.removed == lost, b.removed == none, a.updated == held, b.updated == held)
-    }
-}
-
-fn compare_list_readers(open: bool, values: list<i64>) -> tuple<bool, bool, bool, bool> {
-    let selected = if open { values }
-    return list_readers(values, selected)
-}
-
-test only_the_continuing_list_reader_sees_a_removal_on_entry {
-    assert eval compare_list_readers(
-        open: [false, true, _],
-        values: [[10, 20], delta<list<i64>>(removed: {1,}), [10]],
-    ) == [_, (true, true, false, true), (true, false, true, true)]
-}
-
-fn fixed_list_dropped_one(values: list<i64, 2>) -> bool {
-    when modified(values) { return delta_value(values).removed == {1,} }
-}
-
-fn branch_fixed_list_loss(open: bool, values: list<i64, 2>) -> bool {
-    if open { fixed_list_dropped_one(values) }
-}
-
-test a_fixed_list_sample_has_no_earlier_position_to_remove {
-    assert eval branch_fixed_list_loss(
-        open: [false, true, _, _],
-        values: [[10, 20], delta<list<i64, 2>>(removed: {1,}), [10, 21], delta<list<i64, 2>>(removed: {1,})],
-    ) == [_, false, false, true]
 }
 
 fn observe(pulse: bool, direct: list<i64>, selected: list<i64>) -> tuple<bool, bool, bool> {

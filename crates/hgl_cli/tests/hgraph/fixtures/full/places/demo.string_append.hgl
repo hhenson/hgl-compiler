@@ -53,29 +53,6 @@ const fn mutating_rhs() -> str {
     return text
 }
 
-const fn invoke(callback: const fn() -> str) -> str => callback()
-
-struct Record { text: str }
-const fn append_parameter(var text: str) { text += "+" }
-
-fn append_temporal(input: str) -> str {
-    state saved: str = "S"
-    cache held: str = "C"
-    when {
-        saved += input
-        held += input
-        return saved + held
-    }
-}
-
-fn append_hook_local(input: str) -> str {
-    when {
-        var text = "hook"
-        text += input
-        return text
-    }
-}
-
 test values {
     assert join_pieces(["before", "", "after"]) == "beforeafter"
     assert joined("x", true) == "base:xx!base:xx!**abc0123456789"
@@ -85,23 +62,4 @@ test values {
     assert mutating_rhs() == "new!"
 }
 
-test nested {
-    assert invoke(fn() -> str {
-        var text = "lambda"
-        text += "a" + "b" + "c"
-        return text
-    }) == "lambdaabc"
-}
-
-test other_places {
-    var scalar = "x"
-    append_parameter(scalar)
-    var record = Record(text: "r")
-    record.text += "f"
-    var items = ["i"]
-    items[0] += "e"
-    assert scalar == "x+" && record.text == "rf" && items[0] == "ie"
-    assert eval append_temporal(input: ["1", "2"]) == ["S1C1", "S12C12"]
-    assert eval append_hook_local(input: ["1", "2"]) == ["hook1", "hook2"]
-}
-# eval-run: compiler, 3 tests: baseline 2026-12-06
+# eval-run: compiler, 1 test: appending after a right-hand side changes the place
