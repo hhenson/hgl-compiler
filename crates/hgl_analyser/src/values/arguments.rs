@@ -64,6 +64,14 @@ fn tuple_named_slot(
     })
 }
 
+/// Pack destinations available after the fixed positional slots.
+struct PackRouting<'a> {
+    /// The dependent pack's slot and the slot of the function it is for.
+    dependent: Option<(usize, Option<usize>)>,
+    /// A named pack whose types can come from a tuple already supplied.
+    tuple_named: &'a dyn Fn(&[bool]) -> Option<usize>,
+}
+
 impl<'a> Typer<'a> {
     /// Assign a generic call, with tuple evidence eligible to supply
     /// a named pack's types (GEN-32).
@@ -82,7 +90,10 @@ impl<'a> Typer<'a> {
             places.slots,
             takes,
             places.aside,
-            (dependent, &named),
+            PackRouting {
+                dependent,
+                tuple_named: &named,
+            },
         )
     }
 
@@ -376,7 +387,11 @@ impl<'a> Typer<'a> {
         takes: Takes,
         aside: &[&str],
     ) -> Vec<Assigned> {
-        self.assign_dependent(callee, list, slots, takes, aside, (None, &|_| None))
+        let routing = PackRouting {
+            dependent: None,
+            tuple_named: &|_| None,
+        };
+        self.assign_dependent(callee, list, slots, takes, aside, routing)
             .0
     }
 
@@ -392,10 +407,10 @@ impl<'a> Typer<'a> {
         slots: &[Slot],
         takes: Takes,
         aside: &[&str],
-        (dependent, tuple_named): (
-            Option<(usize, Option<usize>)>,
-            &dyn Fn(&[bool]) -> Option<usize>,
-        ),
+        PackRouting {
+            dependent,
+            tuple_named,
+        }: PackRouting<'_>,
     ) -> (Vec<Assigned>, bool) {
         let (dependent, function) = dependent.unzip();
         let function = function.flatten();
