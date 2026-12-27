@@ -1357,3 +1357,60 @@ fn callback_context_rejects_incompatible_inputs_without_a_fallback() {
         );
     }
 }
+
+/// RED-3, GEN-5h, GEN-5j: isolate the two growing-list candidates from
+/// hgl_core#911 without depending on the Core pin. In the tree candidate
+/// the seed can suggest V = i64, but C is never list<i64> here (#3745).
+#[test]
+fn nullable_reduction_candidates_allow_integer_seeds_to_widen() {
+    let base = "
+operator identity_of<A, B>(value: A) -> B
+impl const fn identity_of<T>(value: T) -> T => value
+operator fold<L, R, C, const associative: bool = associative(f)>(
+    f: fn(L, R) -> L, items: C, zero: L? = null) -> L
+impl const fn fold<V, const associative: bool = associative(f)>(
+    f: const fn(V, V) -> V, items: list<V>, zero: V? = null) -> V
+    requires associative => items[0]
+impl const fn fold<V, N, const associative: bool = associative(f)>(
+    f: const fn(V, V) -> V, items: list<V, N>, zero: V? = null) -> V
+    requires associative => items[0]
+";
+    let ordered = "
+impl const fn fold<L, R, C, const associative: bool = associative(f)>(
+    f: const fn(L, R?) -> L, items: C, zero: L) -> L
+    requires !associative && C == list<R> && identity_of(C) -> list<R> => zero
+";
+    let tree = "
+impl const fn fold<V, C, const associative: bool = associative(f)>(
+    f: const fn(V?, V?) -> V?, items: C, zero: V? = null) -> V?
+    requires associative && C == list<V> && identity_of(C) -> list<V> => zero
+";
+    let calls = "
+fn plain_let(items: list<f64, 2>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, 1)
+    return r
+}
+fn generic_let<T>(unused: T, items: list<f64, 2>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, -1)
+    return r
+}
+const fn growing(items: list<f64>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, 1)
+    let s = reduce{associative: true}(fn(a, b) => a + b, items, -1)
+    return r + s
+}
+fn controls(items: list<f64, 2>) -> f64 {
+    let x = reduce{associative: true}(fn(a: f64, b: f64) => a + b, items, 1)
+    let y = reduce{associative: true}(fn(a, b) => a + b, items, 1.0)
+    return reduce{associative: true}(fn(a, b) => a + b, items, 1)
+}
+";
+    let checked = module(calls);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let calls = calls.replace("reduce{", "fold{");
+    for extra in [ordered, tree] {
+        let checked = module(&format!("{base}{extra}{calls}"));
+        assert_eq!(checked.summary(), NONE, "{extra}: {}", checked.report);
+    }
+}

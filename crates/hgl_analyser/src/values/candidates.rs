@@ -712,9 +712,7 @@ impl<'a> Typer<'a> {
         // GEN-5e: R1 stands before R3, so a call that reads a result does
         // not settle its literals before a candidate that takes one as an
         // `f64` is known to read no fewer. The first pass waits here.
-        let has_literals = given
-            .iter()
-            .any(|argument| argument.by_place || is_integer_literal(&argument.value));
+        let has_literals = literals::has_literals(given);
         let mut kept: Option<Admissions> = None;
         let mut untold = false;
         for widening in [false, true] {
@@ -2863,7 +2861,20 @@ impl<'a> Typer<'a> {
         let below = self.solver.replace_unjudged(earlier);
         match held {
             Some(true) => Admits::Yes,
-            Some(false) if option_guard || quantified => Admits::Guarded,
+            Some(false) if option_guard || quantified => {
+                // GEN-5i, GEN-5j: a failed guard can settle R3 only if
+                // the types alone do not rule out the integer reading.
+                // The written signature distinguishes sizes from options.
+                if !widening
+                    && literals::has_literals(given)
+                    && self.types_told((module, declaration), written, (generics, type_packs))
+                        == literals::TypeCondition::Fails
+                {
+                    Admits::No
+                } else {
+                    Admits::Guarded
+                }
+            }
             Some(false) => Admits::No,
             None => {
                 // One rejected where it is written is not reported again
