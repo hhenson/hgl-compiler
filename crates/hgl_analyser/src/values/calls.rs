@@ -3968,13 +3968,13 @@ impl<'a> Typer<'a> {
                 // parameter's type as the construction resolves it: the
                 // `2` of `struct Hold<T, const fallback: T = 2>` is no
                 // `str`.
-                let defaulted = omitted.defaults();
-                if !defaulted.is_empty() {
+                let taken = omitted.defaults();
+                if !taken.is_empty() {
                     self.generic_defaults(
                         Location::new(self.env.file, name.span),
                         declared,
                         &read.generics,
-                        &defaulted,
+                        &taken,
                         &mut found,
                     );
                 }
@@ -4014,7 +4014,6 @@ impl<'a> Typer<'a> {
                 // the struct its types, in the pack's place among its
                 // arguments: `Columns(cells: ([1], ["a"]))` is
                 // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
-                let taken = omitted.defaults();
                 let mut position = 0;
                 let found: Vec<Argument> = found
                     .into_iter()
