@@ -1,10 +1,10 @@
-//! Pack Cargo harnesses for a tester that has no Cargo or source checkout.
-//! Cargo builds the programs, and each libtest harness manages its own threads.
+//! Run Cargo's harnesses in place or pack them for a tester without Cargo.
+//! Both use the same fixed groups and leave test scheduling to libtest.
 
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
@@ -22,7 +22,7 @@ const MANIFEST: &str = "target/debug/programs.json";
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
 pub(crate) enum PackCommand {
-    /// Run the test programs in order, with the step's RUST_TEST_THREADS.
+    /// Run the test programs within the step's RUST_TEST_THREADS.
     All {
         /// One-based index of this shard.
         #[arg(long, default_value_t = 1)]
@@ -137,11 +137,24 @@ fn field<'a>(item: &'a Value, description: &str) -> Result<&'a str> {
 }
 
 fn artifact(message: &Value, source: &Path, pack: &mut Pack) -> Result<PathBuf> {
-    let target = &message["target"];
-    let name = field(&target["name"], "target name")?;
+    let name = field(&message["target"]["name"], "target name")?;
     if message["profile"]["test"] != true {
         return Ok(Path::new("target/debug").join(name));
     }
+    let mut program = harness(message, source)?;
+    let krate = program
+        .crate_dir
+        .file_name()
+        .ok_or("test crate has no name")?
+        .to_string_lossy();
+    let path = Path::new("target/debug/tests").join(format!("{krate}-{}-{name}", program.kind));
+    program.path = path.clone();
+    pack.programs.push(program);
+    Ok(path)
+}
+
+fn harness(message: &Value, source: &Path) -> Result<Program> {
+    let target = &message["target"];
     let manifest = Path::new(field(&message["manifest_path"], "manifest path")?);
     let crate_dir = manifest.parent().ok_or("Cargo manifest has no parent")?;
     let dir = crate_dir.strip_prefix(source)?.to_owned();
@@ -152,18 +165,12 @@ fn artifact(message: &Value, source: &Path, pack: &mut Pack) -> Result<PathBuf> 
     } else {
         format!("unittests {}", shown.display())
     };
-    let krate = dir
-        .file_name()
-        .ok_or("test crate has no name")?
-        .to_string_lossy();
-    let path = Path::new("target/debug/tests").join(format!("{krate}-{kind}-{name}"));
-    pack.programs.push(Program {
+    Ok(Program {
         crate_dir: dir,
         kind: kind.to_string(),
         label,
-        path: path.clone(),
-    });
-    Ok(path)
+        path: field(&message["executable"], "executable")?.into(),
+    })
 }
 
 fn docs(
@@ -309,25 +316,128 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
     Ok(tree)
 }
 
-fn test(tree: &Path, program: &Program) -> Result<bool> {
+fn test(tree: &Path, program: &Program, threads: usize) -> io::Result<bool> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
-    command.current_dir(tree.join(&program.crate_dir));
-    if program.kind == "doc" {
-        println!("   {}", program.label);
+    command
+        .current_dir(tree.join(&program.crate_dir))
+        .env("RUST_TEST_THREADS", threads.to_string())
+        .env("CARGO_BUILD_JOBS", threads.to_string());
+    let header = if program.kind == "doc" {
         command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
+        format!("   {}", program.label)
     } else {
-        println!("     Running {} ({})", program.label, path.display());
-    }
-    let success = command.status()?.success();
-    if !success {
-        println!(
-            "error: {} of {} failed",
+        format!("     Running {} ({})", program.label, path.display())
+    };
+    // A file keeps both streams together without waiting for descendants
+    // that inherited the harness's output pipe. Print one whole Cargo record.
+    let mut log = tempfile::tempfile()?;
+    let status = command
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .status()?;
+    let mut output = io::stdout().lock();
+    writeln!(output, "{header}")?;
+    log.rewind()?;
+    io::copy(&mut log, &mut output)?;
+    if !status.success() {
+        writeln!(
+            output,
+            "error: {} of {} failed ({status})",
             program.label,
             program.crate_dir.display()
-        );
+        )?;
     }
-    Ok(success)
+    Ok(status.success())
+}
+
+fn tests(tree: &Path, programs: Vec<Program>) -> Result<bool> {
+    if programs.is_empty() {
+        return Err("no matching test programs".into());
+    }
+    let jobs = ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
+        .into_iter()
+        .filter_map(|key| env::var(key).ok())
+        .map(|n| n.parse::<usize>())
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .min()
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    if jobs == 0 {
+        return Err("test thread count must be positive".into());
+    }
+    Ok(groups(programs, jobs, |program, threads| {
+        test(tree, program, threads)
+    })?)
+}
+
+/// #3812: at six threads, the analyser and the rest of the workspace
+/// took 170 and 167 seconds respectively. Keep the deadline checks in
+/// analyser_declarations alone, with all the step's threads (#3220).
+fn groups(
+    programs: Vec<Program>,
+    jobs: usize,
+    run: impl Fn(&Program, usize) -> io::Result<bool> + Sync,
+) -> io::Result<bool> {
+    let group = |selected: &[Program], threads| {
+        let mut passed = true;
+        for program in selected {
+            // Unlike &&, &= runs every test after a failure.
+            passed &= run(program, threads)?;
+        }
+        Ok::<_, io::Error>(passed)
+    };
+    let mut analyser = Vec::new();
+    let mut rest = Vec::new();
+    let mut exclusive = Vec::new();
+    for program in programs {
+        if program.label == "tests/analyser/analyser_declarations.rs" {
+            exclusive.push(program);
+        } else if program.crate_dir == Path::new("crates/hgl_analyser") {
+            analyser.push(program);
+        } else {
+            rest.push(program);
+        }
+    }
+    let passed = if jobs == 1 || analyser.is_empty() || rest.is_empty() {
+        group(&analyser, jobs)? & group(&rest, jobs)?
+    } else {
+        // The scoped thread borrows the list only until both groups finish.
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| group(&rest, jobs / 2));
+            let first = group(&analyser, jobs - jobs / 2)?;
+            Ok::<_, io::Error>(first & other.join().expect("workspace group panicked")?)
+        })?
+    };
+    Ok(passed & group(&exclusive, jobs)?)
+}
+
+/// Run exactly the harnesses of the successful --no-run build, without
+/// building the tool separately or rediscovering stale binaries on disk.
+pub(crate) fn workspace(args: &[OsString]) -> Result<bool> {
+    let source = env::current_dir()?;
+    let mut programs = Vec::new();
+    let mut complete = false;
+    for line in io::stdin().lock().lines() {
+        let message: Value = serde_json::from_str(&line?)?;
+        if message["reason"] == "build-finished" {
+            complete = message["success"] == true;
+        } else if message["reason"] == "compiler-artifact"
+            && message["profile"]["test"] == true
+            && message["executable"].is_string()
+        {
+            programs.push(harness(&message, &source)?);
+        }
+    }
+    if !complete {
+        return Err("incomplete workspace test build".into());
+    }
+    let passed = tests(&source, programs)?;
+    let docs = Command::new("cargo")
+        .args(["test", "--workspace", "--doc"])
+        .args(args)
+        .status()?;
+    Ok(passed && docs.success())
 }
 
 /// Relocate the pack once, then run programs with libtest's fixed thread count.
@@ -342,7 +452,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<bool> {
                 return Err("expected 1 <= shard <= shards".into());
             }
             pack.programs
-                .iter()
+                .into_iter()
                 .skip(shard - 1)
                 .step_by(shards)
                 .collect::<Vec<_>>()
@@ -350,7 +460,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<bool> {
         PackCommand::Crate { name } => {
             let dir = Path::new("crates").join(name);
             pack.programs
-                .iter()
+                .into_iter()
                 .filter(|p| p.crate_dir == dir)
                 .collect()
         }
@@ -400,12 +510,45 @@ pub(crate) fn run(mode: PackCommand) -> Result<bool> {
                 .into());
         }
     };
-    if programs.is_empty() {
-        return Err("pack contains no matching test programs".into());
+    tests(&tree, programs)
+}
+
+/// #3812: every group runs even after a failure. A single job stays
+/// serial and the deadline checks start only after both groups finish.
+#[test]
+fn fixed_groups_share_the_budget_and_keep_failures() {
+    let program = |krate: &str, label: &str| Program {
+        crate_dir: Path::new("crates").join(krate),
+        label: label.into(),
+        kind: "test".into(),
+        path: PathBuf::new(),
+    };
+    let deadline = "tests/analyser/analyser_declarations.rs";
+    for jobs in [1, 5] {
+        let programs = vec![
+            program("hgl_analyser", deadline),
+            program("hgl_analyser", "calls"),
+            program("hgl_cli", "emit"),
+            program("hgl_cli", "check"),
+        ];
+        let calls = std::sync::Mutex::new(Vec::new());
+        let passed = groups(programs, jobs, |p, threads| {
+            calls.lock().unwrap().push((p.label.clone(), threads));
+            Ok(p.label != "emit")
+        })
+        .unwrap();
+        assert!(!passed);
+        let mut calls = calls.into_inner().unwrap();
+        assert_eq!(calls.pop(), Some((deadline.into(), jobs)));
+        calls.sort();
+        let rest = (jobs / 2).max(1);
+        assert_eq!(
+            calls,
+            [
+                ("calls".into(), jobs.div_ceil(2)),
+                ("check".into(), rest),
+                ("emit".into(), rest),
+            ]
+        );
     }
-    let mut passed = true;
-    for program in programs {
-        passed &= test(&tree, program)?;
-    }
-    Ok(passed)
 }

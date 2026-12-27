@@ -10,7 +10,6 @@ if [ "$cases" -lt 1 ] || [ "$cases" -gt "$jobs" ]; then
     exit 2
 fi
 unset MAKEFLAGS
-export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
 
 mode=--gate
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
@@ -21,31 +20,48 @@ trap 'rm -rf "$results"' EXIT
 
 if [ "${1:-}" = --packed ]; then
     [ "$#" -eq 2 ] || { echo 'expected --packed PROGRAM' >&2; exit 2; }
-    program=$PWD/$2
-    set --
+    set -- "$PWD/$2"
+    directory=crates/hgl_cli
 else
-    program=
+    directory=.
     set -- cargo test --locked -p hgl_cli --test hgraph "$@" --
 fi
-set -- "$@" --ignored --test-threads="$cases" --format=pretty --color=never
+set -- "$@" --ignored --format=pretty --color=never
 if [ "$mode" = --gate ]; then
     [ -s "$gate" ] || { echo "missing or empty SDK gate list: $gate" >&2; exit 1; }
     LC_ALL=C sort "$gate" > "$results/expected"
-    set -- "$@" --exact --
-    while IFS= read -r name || [ -n "$name" ]; do
-        set -- "$@" "$name"
-    done < "$gate"
+    LC_ALL=C sort -cu "$results/expected"
+    # The first four cases build independent runtimes (shared, debug,
+    # private cache and standalone CMake). Give those builds the whole
+    # budget before the other cases queue on the shared cache lock (#3812).
+    if [ "$cases" -gt 4 ]; then
+        head -n 4 "$gate" > "$results/runtime"
+        tail -n +5 "$gate" > "$results/rest"
+        gate=$results/rest
+    fi
 fi
+
+run() {
+    threads=$1 list=$2
+    shift 2
+    export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / threads))
+    set -- "$@" --test-threads="$threads"
+    if [ "$mode" = --gate ]; then
+        [ -s "$list" ] || return 0
+        set -- "$@" --exact --
+        while IFS= read -r name || [ -n "$name" ]; do
+            set -- "$@" "$name"
+        done < "$list"
+    fi
+    (cd "$directory" && "$@") || status=$?
+}
 
 # Keep streaming harness output and preserve a failed compiler or test exit.
 tee_status=0
 {
     status=0
-    if [ -n "$program" ]; then
-        (cd crates/hgl_cli && "$program" "$@") || status=$?
-    else
-        "$@" || status=$?
-    fi
+    if [ -f "$results/runtime" ]; then run 4 "$results/runtime" "$@"; fi
+    run "$cases" "$gate" "$@"
     echo "$status" > "$results/status"
 } | tee "$results/log" || tee_status=$?
 read -r status < "$results/status"

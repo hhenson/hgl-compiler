@@ -49,6 +49,12 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Run the workspace harnesses listed by Cargo on standard input, then doctests.
+    #[cfg(unix)]
+    TestWorkspace {
+        #[arg(last = true)]
+        cargo_options: Vec<OsString>,
+    },
     /// Build Cargo test programs and archive them with their tracked sources.
     #[cfg(unix)]
     PackTests {
@@ -189,6 +195,8 @@ enum Mode {
 
 fn run(mode: Mode) -> Result<bool> {
     match mode {
+        #[cfg(unix)]
+        Mode::TestWorkspace { cargo_options } => return test_pack::workspace(&cargo_options),
         #[cfg(unix)]
         Mode::PackTests {
             archive,
