@@ -138,6 +138,10 @@ impl<'a> Typer<'a> {
 
     fn footprint(&self) -> Footprint {
         Footprint {
+            // A trial rolls both back. Replaying warning facts alone
+            // cannot restore the judgement or the pending part check.
+            requirement_uses: self.requirement_use_mark(),
+            deferred_bodies: self.deferred_bodies.len(),
             type_queries: self.type_query_locations.len(),
             immediate_calls: self
                 .anonymous_flow

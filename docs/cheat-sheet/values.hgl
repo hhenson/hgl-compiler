@@ -24,6 +24,17 @@ test a_bytes_in_one_block {
     assert eval single_block(GREETING + GREETING) == [1us: true]
 }
 
+struct Packed { is_contiguous: bool }
+
+const fn in_one<T>(x: T) -> bool
+    requires T in {bytes, Packed}
+    => getattr_(x, "is_contiguous")
+
+test a_bytes_or_a_struct_in_one_block {
+    assert in_one(GREETING)
+    assert !in_one(Packed(is_contiguous: false))
+}
+
 const fn spread<T>(levels: set<T>) -> i64 {
     var count = 0
     for level in levels { count += 1 }
@@ -333,6 +344,18 @@ test a_bytes_of_many_pieces {
     data += piece
     data += piece
     assert data == convert<bytes>("abab")
+}
+
+const fn joined(first: bytes, piece: bytes, late: bool) -> list<bytes> {
+    var items = [first]
+    items[0] += if late { return items } else { piece }
+    return items
+}
+
+test an_element_built_in_place {
+    let piece = convert<bytes>("ab")
+    assert joined(piece, piece, false) == [convert<bytes>("abab")]
+    assert joined(piece, piece, true) == [piece]
 }
 
 test numbers_as_bytes {

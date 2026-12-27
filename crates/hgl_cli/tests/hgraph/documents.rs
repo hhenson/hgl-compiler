@@ -66,6 +66,7 @@ sdk_tests! {
     the_trading_desk_example_runs_as_shown: "examples/trading-desk/README.md";
     the_payments_desk_example_runs_as_shown: "examples/payments-desk/README.md";
     the_weather_station_example_runs_as_shown: "examples/weather-station/README.md";
+    the_message_frames_example_runs_as_shown: "examples/message-frames/README.md";
     the_venue_link_example_runs_as_shown: "examples/venue-link/README.md";
     the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
     the_2026_12_2_release_note_runs_as_shown: "docs/releases/2026.12.2.md";

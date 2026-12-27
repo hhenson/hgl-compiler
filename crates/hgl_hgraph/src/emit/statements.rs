@@ -375,8 +375,9 @@ impl Emitter<'_> {
                     return;
                 };
                 if let Some(append) = bytes_append(self.program, statement) {
-                    scope.acted |= reads_an_element(place);
                     let written = self.appended(scope, &written, &append);
+                    // EXPR-18: the element is looked up after the value.
+                    scope.acted |= reads_an_element(place);
                     text.push_str(&format!("{indent}{written};\n"));
                     return;
                 }

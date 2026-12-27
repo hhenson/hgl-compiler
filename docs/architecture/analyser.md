@@ -102,7 +102,14 @@ User file IDs start at zero. Supplied IDs start at `1 << 31` in
 lowered dumps write the first supplied file as `s0`. At analysis entry,
 the builder and verifier see supplied files first, keeping their header
 indices and owner IDs fixed across programs. The caller's order stays
-intact. The builder still builds all bodies and each program runs all passes.
+intact.
+
+Each unchanged bundled input keeps its unbound header and owner bodies
+after the first build. With the same file ID, header index and starting
+owner ID, the builder copies the header and shares the immutable owners.
+A different position or changed input takes the ordinary build path.
+GEN-14 selection and TST-13 restoration copy affected owners into the
+current program. All semantic passes still run for each program.
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification
