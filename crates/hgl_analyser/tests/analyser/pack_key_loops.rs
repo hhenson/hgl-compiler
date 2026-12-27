@@ -402,3 +402,41 @@ fn an_outer_var_carries_across_passes() {
         "the return reads the carried var: {reads:?}",
     );
 }
+
+/// GEN-17a/b, CTRL-16: placement keeps the callback's keys through a
+/// tuple-forwarding relay, including when a single marker gives one key.
+#[test]
+fn placed_tuple_forwarding_keeps_callback_keys() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+const fn single(a: i64) -> i64 => a
+const fn pair(a: i64, b: i64) -> i64 => a + b
+
+const fn keys<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> str {
+    var out = ""
+    for key in arg_keys(Ts) {
+        if key == "a" { out += "first" }
+        else if key == "b" { out += "second" }
+    }
+    return out
+}
+
+const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{Us}) -> i64) -> str
+=> keys(rest, f)
+
+test t {
+    assert relay((1,), single) == "first"
+    assert relay((1, 2), pair) == "firstsecond"
+}
+"#,
+    )]);
+    assert!(!checked.rejected, "{}", checked.report);
+    let int = Type::Scalar(Scalar::I64);
+    for keys in [
+        vec![("a", int.clone())],
+        vec![("a", int.clone()), ("b", int)],
+    ] {
+        instance_with_keys(&checked, "keys", &keys);
+    }
+}

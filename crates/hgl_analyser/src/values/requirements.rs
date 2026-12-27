@@ -32,7 +32,7 @@ mod options;
 mod pack_keys;
 mod rejections;
 mod solving;
-mod stated;
+pub(super) mod stated;
 mod type_pass;
 mod type_tests;
 mod unmatched;

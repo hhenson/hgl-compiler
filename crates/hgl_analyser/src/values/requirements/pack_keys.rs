@@ -3,9 +3,9 @@
 //! that holds a pack of the caller's, by its bounds and by what the
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
-use super::{conjoined_terms, guaranteed_member, pack_view, type_pack_bounds};
+use super::{conjoined_terms, guaranteed_member, pack_view};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
-use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
+use crate::body::terms::{CoreName, Head, Operand, Predicate, Term};
 use crate::declared::same_type;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
@@ -13,7 +13,7 @@ use crate::types::{ConstantValue, Pack, Signature, Type};
 use crate::values::dependent_packs::reads_names;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::pack_lengths::keyed_by_name;
+use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
 
@@ -55,7 +55,9 @@ fn reflected_bounds(ty: &Type, pack: Location) -> Option<(u64, Option<u64>)> {
 pub(super) fn takes_names(signature: &Signature, pack: Location) -> bool {
     signature.parameters.iter().any(|parameter| {
         parameter.pack == Some(Pack::Named)
-            && matches!(parameter.ty, Type::Parameter { at, .. } if at == pack)
+            && parameter
+                .type_pack(&signature.generics)
+                .is_some_and(|index| signature.generics[index].at == pack)
             || reads_names(&parameter.ty, pack)
     })
 }
@@ -97,8 +99,7 @@ pub(super) fn has_key(
         most = most.zip(high).map(|(most, high)| most.saturating_add(high));
     }
     // GEN-32 (proposed): the call gave each of the types its key.
-    let given = pack.keys.iter().any(|key| matches!(key, PackKey::Name(_)));
-    if given && fewest == pack.keys.len() as u64 && most == Some(fewest) {
+    if pack.keys_from_arguments {
         return Some(pack.keys.contains(&key));
     }
     // A pack with no entry has no key, by name or by position.
@@ -246,7 +247,7 @@ impl Typer<'_> {
     pub(super) fn stated_pack(&self, pack: Location) -> StatedPack {
         let program = self.env.program;
         let signature = self.env.signature;
-        let (fewest, most) = type_pack_bounds(program, pack).unwrap_or((0, None));
+        let (fewest, most) = pack_lengths(program, pack).unwrap_or((0, None));
         let mut stated = StatedPack {
             fewest,
             most,
@@ -268,13 +269,7 @@ impl Typer<'_> {
             &mut conjuncts,
         );
         for node in &conjuncts {
-            // GEN-10: an `any` over no entry does not hold.
-            if node.quantifier() == Some(CollectionMode::Any)
-                && let Some(domain) = node.iteration_domain()
-                && self.view_of(domain, pack).is_some()
-            {
-                stated.fewest = stated.fewest.max(1);
-            } else if node.predicate() == Some(Predicate::Not) {
+            if node.predicate() == Some(Predicate::Not) {
                 let absent = node.operand(Operand::Sole);
                 let key = absent.and_then(|node| self.stated_key(&node.condition_term(), pack));
                 stated.keys.extend(key.map(|key| (key, false)));

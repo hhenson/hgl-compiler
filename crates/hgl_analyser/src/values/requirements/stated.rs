@@ -634,10 +634,13 @@ impl Typer<'_> {
         let parameters = signature.parameters.iter().map(|parameter| &parameter.ty);
         parameters.chain(&signature.result).for_each(members);
         for relation in condition.operations().filter(SourceUse::relation) {
-            if let Some((left, _)) = relation.predicate_pair()
-                && let Some(read) = self.env.program.written_of(left.owner, left.used)
-            {
-                members(&read.ty);
+            if let Some((left, right)) = relation.predicate_pair() {
+                for operand in [left, right] {
+                    let operand = operand.ungrouped();
+                    if let Some(read) = self.env.program.written_of(operand.owner, operand.used) {
+                        members(&read.ty);
+                    }
+                }
             }
         }
         found.into_inner()
@@ -743,7 +746,7 @@ pub(super) fn stated_equality(
 /// GEN-3e: whether `ty` is `parent`, or a struct that inherits from it. A type
 /// that names a generic parameter of the caller is told by what the caller
 /// states of it (GEN-7c). `None` where that does not say.
-pub(super) fn is_or_inherits_as_stated(
+pub(in crate::values) fn is_or_inherits_as_stated(
     program: &Program,
     ty: &Type,
     parent: &Type,

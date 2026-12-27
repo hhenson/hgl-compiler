@@ -37,3 +37,14 @@ fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)
 test default_coordinates {
     assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
 }
+
+# GEN-17a/c: the whole spread carries the keys of the caller's named pack.
+const fn read<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
+    requires "a" in arg_keys(Ts) => 1
+
+const fn forward_named<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64
+    requires "a" in arg_keys(Us) => read(rest, ...named)
+
+test forwarding_keys {
+    assert forward_named((10,), a: 20) == 1
+}

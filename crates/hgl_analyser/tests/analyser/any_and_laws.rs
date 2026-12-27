@@ -2196,3 +2196,28 @@ fn a_pack_with_no_entry_has_no_key() {
         (program("{2}", b, not), false),
     ]);
 }
+
+/// GEN-7c, GEN-17a/c: deferred requires checks see the callback's
+/// name in the specialized pack, and the placeholder position is absent.
+#[test]
+fn deferred_requirements_use_placed_callback_keys() {
+    let source = r#"module m
+const fn one_a(a: i64) -> i64 => a
+const fn need<R, ...Ts, ...Ps>(
+    rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64, g: const fn(...{Ps}) -> R
+) -> i64 requires associative(g) && KEY in arg_keys(Ts) => 1
+const fn relay<R, ...Us, ...Ps>(
+    rest: tuple<...Us>, f: const fn(...{Us}) -> i64, g: const fn(...{Ps}) -> R
+) -> i64 requires associative(g) => need(rest, f, g)
+const fn used() -> i64 => relay((1,), one_a, add_<i64>)
+"#;
+    let accepted = check(&[("m.hgl", &source.replace("KEY", "\"a\""))]);
+    assert!(!accepted.rejected, "{}", accepted.report);
+    let rejected = check(&[("m.hgl", &source.replace("KEY", "0"))]);
+    assert_eq!(
+        codes(&rejected),
+        ["constraint/requires.unmet"],
+        "{}",
+        rejected.report
+    );
+}

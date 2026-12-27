@@ -755,9 +755,17 @@ impl<'a> Typer<'a> {
             _ => false,
         };
         matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
-            && self.flow.stated_structs().iter().any(|(of, stated)| {
+            && (self.flow.stated_structs().iter().any(|(of, stated)| {
                 stated_of(of) && is_or_inherits(self.env.program, stated, expected) == Some(true)
             })
+                // GEN-7d, GEN-10: ask about the indexed member on demand.
+                // The declared minimum can be arbitrarily large.
+                || matches!(ty, Type::PackMember { .. })
+                    && super::requirements::stated::is_or_inherits_as_stated(
+                        self.env.program,
+                        ty,
+                        expected,
+                    ) == Some(true))
     }
 }
 
