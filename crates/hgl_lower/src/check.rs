@@ -1340,9 +1340,8 @@ fn expression(
                     locals: &locals,
                     output: None,
                 };
-                if expression(scope, &argument.value, false)? {
-                    return Err("default leaves its caller");
-                }
+                // A return kept in it leaves the default and not the caller.
+                expression(scope, &argument.value, false)?;
             }
             arguments(call)?;
         }

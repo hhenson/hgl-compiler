@@ -971,6 +971,33 @@ fn hook_call_checks_a_default_in_its_scope() {
     });
 }
 
+/// UNIT-7, CTRL-16. A `return` in an arm of a default that never runs is kept
+/// as it is written. It leaves no caller, and a target reports the default.
+#[test]
+fn hook_call_keeps_a_return_in_a_default() {
+    use crate::code::{Flow, ValueKind as K};
+    let mut node = checked_node(
+        r#"module m
+const fn add(x: i64, by: i64 = if false { return 1 } else { 2 }) -> i64 => x + by
+fn returning(x: i64) -> i64 {
+    when {
+        let sum = if x > 0 { add(x) } else { x }
+        return sum
+    }
+}
+"#,
+        "returning",
+    );
+    let K::If(arms, Flow::Plain) = &mut hook_value(&mut node, 0).kind else {
+        panic!("the choice leaves nothing")
+    };
+    let K::Do(_, Some(sum), _) = &mut arms.then.kind else {
+        panic!("the arm gives the call")
+    };
+    let default = &call_of(sum).arguments[1];
+    assert!(matches!(&default.value.kind, K::If(_, Flow::Returning(_))));
+}
+
 /// EXPR-2, FN-14. A function written in place has no `var` parameter, so its
 /// call changes no place, and one argument that can fail stays nested.
 #[test]
