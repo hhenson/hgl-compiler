@@ -18,6 +18,24 @@ const RED_ZONE: usize = 256 * 1024;
 /// some dozens of levels.
 const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
+/// GEN-3c: an open value in a trial is an unevaluated constant,
+/// whereas an open type is unknown.
+pub(in crate::values) fn trial_arguments(
+    generics: &[GenericParameter],
+    bindings: &[Option<Argument>],
+) -> Vec<Argument> {
+    generics
+        .iter()
+        .zip(bindings)
+        .map(|(parameter, bound)| {
+            bound.clone().unwrap_or_else(|| match parameter.kind {
+                GenericKind::Value(_) => Argument::Constant(unsaid()),
+                _ => Argument::Type(Type::Unknown),
+            })
+        })
+        .collect()
+}
+
 /// GEN-3: `strip_null(T)` is T without its outer `?`, read from a type
 /// that is resolved, and binds nothing. Where a T is not yet resolved
 /// the type it stands in supplies none.
@@ -42,7 +60,7 @@ pub(super) fn resolved_argument(argument: Argument) -> Argument {
 
 /// The same for each of `arguments`, copied only where one names a
 /// `strip_null`.
-fn resolved_arguments(arguments: &[Argument]) -> Cow<'_, [Argument]> {
+pub(super) fn resolved_arguments(arguments: &[Argument]) -> Cow<'_, [Argument]> {
     let named = |argument: &Argument| {
         matches!(argument, Argument::Type(ty)
             if ty.any_part(&|part| matches!(part, Type::StripNull(_)), &|_| false))
@@ -177,17 +195,7 @@ impl<'a> Typer<'a> {
         let laws = super::super::law_calls::verdicts(&condition, &|node| {
             self.law_answer(target, signature, node, argument)
         });
-        let arguments: Vec<_> = signature
-            .generics
-            .iter()
-            .zip(bindings.iter())
-            .map(|(parameter, bound)| {
-                bound.clone().unwrap_or_else(|| match parameter.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
-            })
-            .collect();
+        let arguments = trial_arguments(&signature.generics, bindings);
         let mark = self.mark();
         let verdict = self.requires_told_with_laws(target, &arguments, packs, None, &laws);
         self.take_back(mark, false)

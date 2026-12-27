@@ -250,14 +250,29 @@ impl ModuleDecl {
 }
 
 impl ModulePath {
+    /// UNIT-1, UNIT-14: a path has an identifier first and after every dot.
+    /// Recovery can leave a missing segment that `segments` alone cannot show.
+    pub fn is_complete(&self) -> bool {
+        let mut kinds = tokens(&self.syntax).map(|token| token.kind());
+        if kinds.next() != Some(SyntaxKind::Ident) {
+            return false;
+        }
+        while let Some(dot) = kinds.next() {
+            if dot != SyntaxKind::Dot || kinds.next() != Some(SyntaxKind::Ident) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The names of the path, in order: `pricing`, then `curves`.
     pub fn segments(&self) -> impl Iterator<Item = SyntaxToken> {
         tokens(&self.syntax).filter(|token| token.kind() == SyntaxKind::Ident)
     }
 
     /// The path as it is written when nothing stands between its tokens:
-    /// `pricing.curves`. Two paths name the same module when these are
-    /// equal.
+    /// `pricing.curves`. Two complete paths name the same module when
+    /// these are equal.
     pub fn dotted(&self) -> String {
         // `collect` gathers the names into a list; `join` puts a dot
         // between each two.

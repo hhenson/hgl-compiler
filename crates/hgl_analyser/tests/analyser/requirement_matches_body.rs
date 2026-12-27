@@ -510,6 +510,28 @@ fn discarded_callback_trials_do_not_use_requirements() {
     );
 }
 
+/// GEN-16i, FN-17, ERR-10: the dropped sum uses i64 addition. Only
+/// the second body also uses the addition its requirement states.
+#[test]
+fn a_dropped_callback_sum_keeps_its_requirement_judgement() {
+    assert_found(
+        &[
+            "operator visit(f: const fn(i64), x: i64)",
+            "impl const fn visit(f: const fn(i64), x: i64) { f(x) }",
+            "const fn other<T>(a: T, n: i64) requires add_(T, T) -> T { visit(fn(v) => v + v, n) }",
+            "const fn used<T>(a: T, n: i64) -> T requires add_(T, T) -> T {",
+            "    visit(fn(v) => v + v, n)",
+            "    return a + a",
+            "}",
+        ],
+        &[
+            "m.hgl:4:42 warning/requires.unused GEN-16i",
+            "m.hgl:4:75 warning/statement.no_effect ERR-10",
+            "m.hgl:6:20 warning/statement.no_effect ERR-10",
+        ],
+    );
+}
+
 /// GEN-7r, UNIT-8: emission needs a concrete answer in the omitted argument.
 #[test]
 fn omitted_helper_carries_the_selected_seed() {

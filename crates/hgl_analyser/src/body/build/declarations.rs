@@ -46,7 +46,7 @@ pub(super) fn role(node: &SyntaxNode) -> OwnerRole {
 /// `application_decl` find it: a `module` line before an `application`
 /// one (UNIT-1, UNIT-14).
 pub(super) fn header(header: &mut FileHeader, nodes: &[SyntaxNode], omit: &[Span]) {
-    use hgl_parser::ast::{AstNode, ModuleDecl, UseDecl};
+    use hgl_parser::ast::{AstNode, ModuleDecl, ModulePath, UseDecl};
     let origin = |node: &SyntaxNode| {
         nodes
             .iter()
@@ -68,7 +68,9 @@ pub(super) fn header(header: &mut FileHeader, nodes: &[SyntaxNode], omit: &[Span
         let application = node.kind() == SyntaxKind::ApplicationDecl;
         let path = node
             .children()
-            .find(|kid| kid.kind() == SyntaxKind::ModulePath);
+            .find_map(ModulePath::cast)
+            .filter(ModulePath::is_complete)
+            .map(|path| path.syntax().clone());
         let part = ModuleDecl::cast(node.clone())
             .and_then(|module| module.part())
             .filter(|_| !application)
