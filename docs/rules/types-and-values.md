@@ -271,6 +271,7 @@ analyser: partial
 - `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is; a nullable is composite where its V is (`atomic<i64?>` normalizes to `i64?`, and `atomic<list<i64>?>` is kept)
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
+- A null guard on an immutable graph binding of `atomic<T?>` preserves the atomic boundary for a composite T. A lifted helper receives the held T (ERR-12, FN-12, #3815).
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
