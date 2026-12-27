@@ -70,7 +70,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine follows a reference within its producer's rank, before its
-  readers (TIME-10, ERR-17, #3796). Feedback is left.
+  readers (TIME-10, ERR-17, #3796).
+- A dictionary map counts even unread arguments for rank before dropping
+  unused ports (item 3, FN-3, #3796). Feedback is left.
 
 ## TIME-3
 

@@ -119,3 +119,32 @@ fn following_a_reference_adds_no_rank() {
     fail(&[]);
     assert_eq!((failed.first.code, failed.first.at.line), (TOLD, 3));
 }
+
+/// TIME-2 item 3, ERR-17. Even an unread whole argument at rank 3
+/// puts the host after the competing failure at rank 2.
+#[test]
+fn an_unread_argument_counts_for_the_map_rank() {
+    use crate::common::members::{Act::Set, MAP, drive};
+    use crate::common::refs::{keyed, row};
+    use crate::nodes::Quiet;
+    use hgl_engine::{Dict, In};
+
+    let mut wiring = Wiring::new();
+    let d = keyed(&mut wiring, &[&[Set(7, 42)]]);
+    let source = row(&mut wiring, "1");
+    let one = wiring.node::<Pass>(1, (source,));
+    let late = wiring.node::<Pass>(2, (one,));
+    let late = wiring.node::<Pass>(3, (late,));
+    wiring.node::<Quiet>((), (late,));
+    let result = wiring.map(MAP, hgl_engine::Join::Inner, (d,), |inner, (v,)| {
+        let _unused = inner.outer(late);
+        inner.node::<Pass>(4, (v,))
+    });
+    wiring.result(result);
+    let before = wiring.node::<Pass>(5, (one,));
+    wiring.node::<Quiet>((), (before,));
+    fail(&["run 4", "run 5"]);
+    let failed = drive(wiring, |_| {}, |_, _: In<'_, Dict<i64, i64>>| {}).unwrap_err();
+    fail(&[]);
+    assert_eq!((failed.first.code, failed.first.at.line), (TOLD, 5));
+}
