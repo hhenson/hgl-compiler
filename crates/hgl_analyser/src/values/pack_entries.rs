@@ -391,6 +391,7 @@ impl<'a> Typer<'a> {
             return;
         };
         let key_binding = Location::new(self.env.file, name.span);
+        let type_queries = self.type_query_locations.len();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
@@ -411,6 +412,8 @@ impl<'a> Typer<'a> {
                         value,
                     });
                     self.flow.leave_pack_pass(outer);
+                    // TYPE-18: the next entry may give the same query a different type.
+                    self.restore_type_queries(type_queries);
                 }
                 Ok(None) => {}
                 Err((condition, _)) => self.results.diagnostics.emit(error(

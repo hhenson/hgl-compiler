@@ -59,6 +59,8 @@ pub(crate) struct Context {
     /// where a slice `::` inside angle arguments must still be exposed so
     /// EXPR-35 condition 7 reports it at `::`.
     pub(crate) place_slice: bool,
+    /// A default can end before a keyword used as the next field's name.
+    pub(crate) field_default: bool,
 }
 
 impl Context {
@@ -70,6 +72,7 @@ impl Context {
         comma_list: false,
         slice: false,
         place_slice: false,
+        field_default: false,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
     /// ordinary call arguments.
@@ -80,6 +83,7 @@ impl Context {
         comma_list: true,
         slice: false,
         place_slice: false,
+        field_default: false,
     };
     /// Delimiters whose commas, if any, do not separate expressions:
     /// import sets, constraint sets, property lists, pack types.
@@ -90,6 +94,7 @@ impl Context {
         comma_list: false,
         slice: false,
         place_slice: false,
+        field_default: false,
     };
     /// The brackets of an index or a slice. Any delimiter inside them
     /// replaces this context, so what it says of `a::b` holds only
@@ -112,6 +117,7 @@ impl Context {
         comma_list: false,
         slice: false,
         place_slice: false,
+        field_default: false,
     };
 
     /// This context where what is read must end before the brackets of a
@@ -125,7 +131,7 @@ impl Context {
         }
     }
 
-    /// The six answers packed into one number, for use in a lookup key.
+    /// The context flags packed into one number, for use in a lookup key.
     fn bits(self) -> u8 {
         u8::from(self.newlines)
             | u8::from(self.no_brace) << 1
@@ -133,6 +139,7 @@ impl Context {
             | u8::from(self.comma_list) << 3
             | u8::from(self.slice) << 4
             | u8::from(self.place_slice) << 5
+            | u8::from(self.field_default) << 6
     }
 }
 
@@ -460,6 +467,26 @@ impl<'a> Parser<'a> {
         self.input.kind(self.position + n)
     }
 
+    /// Offset of the closing brace for the opening brace at `open`,
+    /// counting nested braces. Returns none if the opening brace is absent
+    /// or unclosed.
+    pub(crate) fn matching_brace(&self, open: usize) -> Option<usize> {
+        if self.nth(open) != SyntaxKind::LBrace {
+            return None;
+        }
+        let mut depth = 1;
+        for offset in open + 1.. {
+            match self.nth(offset) {
+                SyntaxKind::LBrace => depth += 1,
+                SyntaxKind::RBrace if depth == 1 => return Some(offset),
+                SyntaxKind::RBrace => depth -= 1,
+                SyntaxKind::Eof => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// True when the token under the cursor is of `kind`.
     pub(crate) fn at(&self, kind: SyntaxKind) -> bool {
         self.current() == kind
@@ -515,6 +542,16 @@ impl<'a> Parser<'a> {
             1 => can_begin(self.nth(n)),
             _ => true,
         }
+    }
+
+    /// LEX-5, LEX-9: a field name followed by its separator starts a
+    /// member on the next line, even when the name is `is` or `else`.
+    pub(crate) fn field_after_default(&self) -> bool {
+        self.context.field_default
+            && self.broken()
+            && self.nth_member_name(0)
+            && !self.broken_at(1)
+            && matches!(self.nth(1), SyntaxKind::Colon | SyntaxKind::Eq)
     }
 
     /// True when two or more line breaks stand before the cursor's token.
@@ -1299,7 +1336,10 @@ impl<'a> Parser<'a> {
             if depth == 0 && (kind == close || is_closer(kind)) {
                 break;
             }
-            if self.input.line_break_before(self.position) && is_list_recovery_keyword(kind) {
+            if self.input.line_break_before(self.position)
+                && (is_list_recovery_keyword(kind)
+                    || close == SyntaxKind::RParen && self.at_interface_word(0))
+            {
                 break;
             }
             if is_opener(kind) {
@@ -1389,20 +1429,32 @@ impl<'a> Parser<'a> {
     /// first of its line, so that the caller is certain to move on.
     pub(crate) fn skip_line(&mut self, at_least_one: bool) {
         let mut depth = 0usize;
+        let mut braces = Vec::new();
         let mut open = false;
         loop {
             let kind = self.current();
-            if kind == SyntaxKind::Eof || (depth == 0 && kind == SyntaxKind::RBrace) {
+            if kind == SyntaxKind::Eof || (braces.is_empty() && kind == SyntaxKind::RBrace) {
                 break;
             }
             let forced = at_least_one && !open;
             if depth == 0 && !forced && self.input.line_break_before(self.position) {
                 break;
             }
-            if is_opener(kind) {
-                depth += 1;
-            } else if is_closer(kind) {
-                depth = depth.saturating_sub(1);
+            match kind {
+                // A brace can only close a brace. Discard any unclosed
+                // parentheses or brackets inside the brace being closed.
+                SyntaxKind::LBrace => {
+                    braces.push(depth);
+                    depth += 1;
+                }
+                SyntaxKind::RBrace => depth = braces.pop().expect("an inner brace"),
+                SyntaxKind::LParen | SyntaxKind::LBracket => depth += 1,
+                SyntaxKind::RParen | SyntaxKind::RBracket
+                    if depth > braces.last().map_or(0, |outer| outer + 1) =>
+                {
+                    depth -= 1;
+                }
+                _ => {}
             }
             if !open {
                 self.start(SyntaxKind::Error);

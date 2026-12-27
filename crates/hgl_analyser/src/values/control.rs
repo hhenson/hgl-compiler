@@ -514,7 +514,7 @@ impl<'a> Typer<'a> {
             // parts, the guard still makes (OPS-2, FN-17, #1788). The
             // operand is typed, not evaluated.
             if checked_condition.is_none()
-                && !self.flow.field_passes().is_empty()
+                && (!self.flow.field_passes().is_empty() || !self.flow.pack_passes().is_empty())
                 && holds_type_query(&condition)
             {
                 checked_condition = Some(self.condition(&condition));
@@ -1069,6 +1069,7 @@ impl<'a> Typer<'a> {
         };
         let name_at = Location::new(self.env.file, name.span);
         let mut passes = Vec::new();
+        let type_queries = self.type_query_locations.len();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = super::pack_entries::pack_key_argument(&key) else {
                 continue;
@@ -1083,6 +1084,8 @@ impl<'a> Typer<'a> {
                 at,
             ));
             self.flow.leave_pack_pass(outer);
+            // TYPE-18: the same query can name a different entry in the next pass.
+            self.restore_type_queries(type_queries);
         }
         pass_block(passes, at)
     }
