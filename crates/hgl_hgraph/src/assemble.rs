@@ -419,9 +419,8 @@ pub(crate) fn output(
             .collect()
     };
 
-    // One executable for each module with a runnable test, linked from
-    // its module's units and their transitive dependencies. The linker takes
-    // each unit whole, so every function needs what it calls.
+    // One executable for each module with a runnable test. Full entries
+    // link whole modules. A named entry can narrow this to its definitions.
     let mut executables = Vec::new();
     let mut tests = Vec::new();
     for (index, module) in written.iter().enumerate().filter(|_| include_tests) {
@@ -684,28 +683,32 @@ impl<'a> Placement<'a> {
     /// shared object. The linker discards those unused sections (#3789).
     fn link(&self, roots: impl IntoIterator<Item = (usize, &'a Piece)>) -> Vec<usize> {
         let mut units = BTreeSet::new();
-        let mut pending: Vec<_> = roots.into_iter().collect();
-        let mut reached = BTreeSet::new();
-        while let Some((unit, piece)) = pending.pop() {
+        let mut pending = Vec::new();
+        for (unit, piece) in roots {
             units.insert(unit);
-            // TST-1, GEN-2: a test-specific instance replaces the ordinary
-            // body for this call. Only that exact definition is needed.
-            for used in &piece.reach.uses {
-                if reached.insert(used)
-                    && let Some(definition) = self.definitions.get(used)
-                {
-                    pending.push(*definition);
-                }
-            }
+            pending.extend(piece.reach.uses.iter().cloned());
         }
+        // TST-1, GEN-2: a test-specific instance replaces the ordinary
+        // body for this call. Only that exact definition is needed.
+        let mut reached = BTreeSet::new();
+        follow_uses(pending, &mut reached, |used| {
+            self.definitions.get(used).map(|(_, piece)| &piece.reach)
+        });
+        units.extend(
+            reached
+                .iter()
+                .filter_map(|used| self.definitions.get(used).map(|(unit, _)| *unit)),
+        );
         units.into_iter().collect()
     }
 }
 
-fn follow_uses<'a>(
+/// The lookup returns both declaration and instance for the full inventory,
+/// or just the placed definition for a selected link.
+fn follow_uses<'a, R: IntoIterator<Item = &'a Reach>>(
     mut pending: Vec<Used>,
     reached: &mut BTreeSet<Used>,
-    pieces: impl Fn(&Used) -> Vec<&'a Reach>,
+    pieces: impl Fn(&Used) -> R,
 ) {
     while let Some(used) = pending.pop() {
         if !reached.contains(&used) {

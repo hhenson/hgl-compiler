@@ -197,8 +197,9 @@ pub struct Test {
     /// yet, in the test or in a function it reaches. `None` for a test
     /// that can be run.
     pub blocked: Option<Diagnostic>,
-    /// The executable that runs it, as a position in
-    /// [`Output::executables`]; `None` for one that is blocked.
+    /// The module's entry in the complete inventory of [`Output::executables`],
+    /// or `None` for a blocked test. With [`Entries::Named`], this index is
+    /// retained even when the entry no longer registers this test.
     pub executable: Option<usize>,
     /// Where each statement starts in the generated unit holding the test:
     /// the line, counted from 1, and the place in the source. The
@@ -385,7 +386,10 @@ pub enum Entries<'a> {
     All,
     /// The production inventory without tests (TST-2).
     Production,
-    /// The qualified test identities to register (TST-15).
+    /// The qualified test identities to register (TST-15). In each module
+    /// with a runnable selection, only those tests are registered. Callers
+    /// must filter the complete test inventory by these identities before
+    /// using [`Test::executable`] to launch a test.
     Named(&'a BTreeSet<String>),
     /// The production application to launch (UNIT-14).
     Application(&'a str),

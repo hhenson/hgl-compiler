@@ -434,6 +434,7 @@ fn a_named_link_follows_definitions_instead_of_whole_modules() {
     );
     assert_eq!(selected.tests.len(), 2);
     for (before, after) in all.tests.iter().zip(&selected.tests) {
+        assert_eq!(before.executable, after.executable);
         assert_eq!(before.statements(), after.statements());
     }
     for (before, after) in all.files.iter().zip(&selected.files) {
