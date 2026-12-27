@@ -193,6 +193,19 @@ impl Suffixes {
     }
 }
 
+/// One body of a declaration, with its generic arguments in place.
+pub(crate) struct Concrete<'a> {
+    /// The suffix of its instance (GEN-2), if it is one's.
+    pub(crate) instance: Option<&'a str>,
+    /// What it takes and gives.
+    pub(crate) signature: &'a Signature,
+    /// Its statements and locals.
+    pub(crate) body: &'a Body,
+    /// Its `expect` lines (FN-20). `None` also where an instance's do not
+    /// read in it, which a target declines.
+    pub(crate) expectations: Option<&'a Expectations>,
+}
+
 /// The instances a target writes, by declaration, in the order they
 /// were first asked for.
 #[derive(Default)]
@@ -254,6 +267,38 @@ impl Instances {
     /// A call in a test uses an instance of its body with the test candidates visible.
     pub fn instanced_call(&self, program: &Program, callee: &Callee) -> bool {
         self.made.instanced_call(program, callee)
+    }
+
+    /// The bodies that a target writes of `declaration` of `module`: its own,
+    /// or those of its instances where it is written by instance (GEN-2).
+    /// None for a declaration with no body.
+    pub(crate) fn concrete<'a>(
+        &'a self,
+        program: &'a Program,
+        module: usize,
+        declaration: usize,
+    ) -> impl Iterator<Item = Concrete<'a>> {
+        let unit = &program.modules[module];
+        let own = match (unit.details.get(declaration), unit.bodies.get(declaration)) {
+            (Some(Detail::Callable(signature)), Some(Some(body)))
+                if !self.instanced(program, module, declaration) =>
+            {
+                Some(Concrete {
+                    instance: None,
+                    signature,
+                    body,
+                    expectations: unit.expectations.get(declaration),
+                })
+            }
+            _ => None,
+        };
+        let made = self.declared(module, declaration).iter();
+        own.into_iter().chain(made.map(|instance| Concrete {
+            instance: Some(&instance.suffix),
+            signature: &instance.signature,
+            body: &instance.body,
+            expectations: instance.expectations.as_ref(),
+        }))
     }
 
     /// The instances of `declaration` of `module`, in the order they
