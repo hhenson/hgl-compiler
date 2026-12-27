@@ -179,3 +179,30 @@ fn each_graph_has_one_place() {
     }
     assert_eq!(anonymous, 1);
 }
+
+/// ERR-12, END-4, CTRL-5 (#3733): the reader belongs to the consumer
+/// even when expansion gives its operand a fresh local in each pass.
+#[test]
+fn returning_loops_keep_reads_at_the_consumer() {
+    let source = include_str!("graph_bodies/returning_readers.hgl");
+    let program = program(&[("returning_readers.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("returning_readers").unwrap();
+    let watch = declaration(&program.modules[module], "watch");
+    let graphs = crate::print::graphs(&lowered, Some(module));
+    let calls: Vec<_> = graphs
+        .lines()
+        .filter(|line| line.contains("call returning_readers.watch "))
+        .collect();
+    assert!(calls.len() >= 6, "{graphs}");
+    for call in calls {
+        assert!(
+            call.contains("variant ") && call.contains("reads [NullRead(Reader)"),
+            "{call}"
+        );
+    }
+    // The two passes have distinct operands, even at the same source location.
+    assert_eq!(lowered.nodes.declared((module, watch), None).len(), 1 + 6);
+}

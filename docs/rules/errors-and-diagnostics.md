@@ -260,6 +260,7 @@ lowering: done
 
 - Hook values distinguish testing the declared optional, reading a proved binding and taking a checked payload (#3556).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
+- Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
 
 hgraph: partial
 
