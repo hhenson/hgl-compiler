@@ -7,6 +7,7 @@
 //! knows whether the tree is the user's own. The lookup is by file: a
 //! project that is no library has modules of any name (LIB-16).
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,6 +32,8 @@ pub enum TreeKind {
 pub struct Tree {
     /// The manifest's directory.
     pub directory: PathBuf,
+    /// The manifest's file, which a report about one of its roots names.
+    pub manifest: PathBuf,
     /// The library's name, where the manifest says it is one.
     pub library: Option<String>,
     /// The release a fetched library was asked for by, or its `rev` (LIB-9).
@@ -54,6 +57,33 @@ impl SourcePath {
     /// (LIB-12).
     pub fn given(path: PathBuf) -> Self {
         Self { path, tree: None }
+    }
+
+    /// LIB-6: a root a manifest names is a directory within the manifest's
+    /// own. The manifest's reader checks the spelling; this resolves the
+    /// links in both paths. A root given on the command line has no manifest
+    /// to keep to (LIB-12).
+    pub(crate) fn check_root(&self) -> Result<(), String> {
+        let Some(tree) = &self.tree else {
+            return Ok(());
+        };
+        let key = if tree.kind == TreeKind::Tests {
+            "tests"
+        } else {
+            "source"
+        };
+        let path = self.path.display();
+        let at = format!("{}: `{key}`", tree.manifest.display());
+        let failed = |error: io::Error| format!("{at}: cannot resolve `{path}`: {error}");
+        let directory = tree.directory.canonicalize().map_err(failed)?;
+        let target = self.path.canonicalize().map_err(failed)?;
+        if !target.starts_with(directory) {
+            return Err(format!("{at}: `{path}` leaves the manifest's directory"));
+        }
+        if !target.metadata().map_err(failed)?.is_dir() {
+            return Err(format!("{at}: `{path}` is not a directory"));
+        }
+        Ok(())
     }
 }
 
@@ -120,6 +150,7 @@ mod tests {
     fn tree(directory: &Path, library: Option<&str>, kind: TreeKind) -> Arc<Tree> {
         Arc::new(Tree {
             directory: directory.to_path_buf(),
+            manifest: directory.join("hgl.toml"),
             library: library.map(str::to_string),
             release: None,
             kind,

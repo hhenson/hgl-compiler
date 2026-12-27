@@ -1307,6 +1307,56 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
     );
     assert_eq!(ninja.calls(), calls);
     recover();
+
+    // LIB-6: a manifest's root that is missing, a file or a link out of the
+    // tree is a failed discovery too, though no root is given here.
+    write(&root, "hgl.toml", "source = ['src']\n");
+    let outside = scratch("build-retain-outside");
+    write(&outside, "other.hgl", "module other\n");
+    let project = || {
+        ninja
+            .hgl(&["build", "--out", &workspace, "--format", "json"])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    let reused = || -> Value {
+        let built: Value = serde_json::from_str(&success(project())).unwrap();
+        built["reused"].clone()
+    };
+    reused();
+    assert_eq!(reused(), true);
+    let expected = artifact_times();
+    let saved = root.join("saved");
+    for reason in [
+        "cannot resolve",
+        "is not a directory",
+        "leaves the manifest's directory",
+    ] {
+        fs::rename(&sources, &saved).unwrap();
+        match reason {
+            "is not a directory" => fs::write(&sources, "").unwrap(),
+            "leaves the manifest's directory" => {
+                std::os::unix::fs::symlink(&outside, &sources).unwrap();
+            }
+            _ => {}
+        }
+        let failed = project();
+        let stderr = text(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains("hgl.toml: `source`: ") && stderr.contains(reason),
+            "{stderr}"
+        );
+        assert!(!stamp.exists(), "{reason}");
+        if reason != "cannot resolve" {
+            fs::remove_file(&sources).unwrap();
+        }
+        fs::rename(&saved, &sources).unwrap();
+        assert_eq!(reused(), false, "{reason}");
+        assert_eq!(artifact_times(), expected, "{reason}");
+        assert!(stamp.is_file(), "{reason}");
+    }
 }
 
 /// Rebuilding in a workspace with a CLI that does not update the stamp

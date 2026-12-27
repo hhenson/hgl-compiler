@@ -115,10 +115,9 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
     for warning in warnings {
         eprintln!("hgl: {warning}");
     }
-    // Resolve directories only after lock, cache and compiler checks (LIB-10 to LIB-13).
-    for root in &args.roots {
-        check_manifest_root(root).map_err(failure)?;
-    }
+    // Source discovery resolves the roots, after the lock, cache and compiler
+    // checks above (LIB-10 to LIB-13). A build does so under its workspace's
+    // lock, so that a root that fails withdraws the previous build.
     args.directory = Some(project.directory().to_path_buf());
     if !project.dependencies.contains_key("std") && !project.test_dependencies.contains_key("std") {
         hgl_driver::report::install_hint(missing_std);
@@ -263,6 +262,7 @@ fn source_roots(manifest: &Manifest, tree: &Arc<Tree>) -> Result<Vec<SourcePath>
 fn tree(manifest: &Manifest, kind: TreeKind, release: Option<String>) -> Arc<Tree> {
     Arc::new(Tree {
         directory: manifest.directory().to_path_buf(),
+        manifest: manifest.file.clone(),
         library: manifest.library.as_ref().map(|table| table.name.clone()),
         release,
         kind,
@@ -275,30 +275,6 @@ fn root(tree: &Arc<Tree>, path: &Path) -> SourcePath {
         path: tree.directory.join(path),
         tree: Some(Arc::clone(tree)),
     }
-}
-
-/// LIB-6: the manifest reader checks the spelling. Resolve links in both
-/// paths here, keeping the written root for discovery and diagnostics.
-fn check_manifest_root(root: &SourcePath) -> Result<(), String> {
-    let tree = root.tree.as_ref().expect("a manifest root has a tree");
-    let key = if tree.kind == TreeKind::Tests {
-        "tests"
-    } else {
-        "source"
-    };
-    let file = tree.directory.join(MANIFEST_FILE);
-    let path = root.path.display();
-    let at = format!("{}: `{key}`", file.display());
-    let failed = |error: io::Error| format!("{at}: cannot resolve `{path}`: {error}");
-    let directory = tree.directory.canonicalize().map_err(failed)?;
-    let target = root.path.canonicalize().map_err(failed)?;
-    if !target.starts_with(directory) {
-        return Err(format!("{at}: `{path}` leaves the manifest's directory"));
-    }
-    if !target.metadata().map_err(failed)?.is_dir() {
-        return Err(format!("{at}: `{path}` is not a directory"));
-    }
-    Ok(())
 }
 
 /// LIB-14: UNIT-2 points at the module path of the failed import. Match
@@ -418,6 +394,7 @@ mod tests {
                     path: directory.join(source).join("m.hgl"),
                     tree: Some(Arc::new(Tree {
                         directory: directory.clone(),
+                        manifest: directory.join(MANIFEST_FILE),
                         library: Some(name.to_string()),
                         release: (*kind == TreeKind::Fetched).then(|| COMMIT.to_string()),
                         kind: *kind,

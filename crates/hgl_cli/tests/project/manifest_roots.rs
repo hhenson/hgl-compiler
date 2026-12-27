@@ -1,4 +1,4 @@
-//! LIB-6 and LIB-12 at the CLI boundary, before source discovery.
+//! LIB-6 and LIB-12 at the CLI boundary, before a source file is read.
 
 use std::path::Path;
 
