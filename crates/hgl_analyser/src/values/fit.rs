@@ -982,44 +982,77 @@ fn deferred_children_at_fixed_entries(paths: &[&[Fact]]) -> Vec<Fact> {
     candidates
 }
 
-/// FN-19d, GEN-7a: whether `guard`, a child of an entry of a slice, may be the
-/// child `wanted` of an entry of the pack, in one instance for the whole path
-/// (`one_child`). A step that waits may be any, and is given by no other.
+/// FN-19d, GEN-7a: a guard can supply a candidate only if the candidate
+/// keeps every position the guard fixes. In particular, neither end of a
+/// dependent row alone records what a guard at each end requires.
 fn gives_sliced(
     one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
     guard: &ChildPath,
     wanted: &ChildPath,
 ) -> bool {
-    guard.entry == Some(EntryKey::Sliced)
-        && (guard.steps.iter())
-            .zip(&wanted.steps)
-            .all(|(guard, wanted)| guard == wanted || *wanted != Step::Awaited)
+    (guard.entry == Some(EntryKey::Sliced)
+        || guard.entry == wanted.entry
+            && wanted
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::BothEnds(..))))
         && one_child(guard, wanted)
+        && guard
+            .steps
+            .iter()
+            .zip(&wanted.steps)
+            .all(|(given, step)| given.intersection(step).as_ref() == Some(step))
 }
 
-/// TIME-1, FN-19d: `valid` of a child of a slice's entry and `all_valid` of
-/// what that child may be of. Where they meet they admit that child of the
-/// entry the second names.
-fn sliced_children_of_parents(
-    one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
-    paths: &[&[Fact]],
-) -> Vec<Fact> {
-    let facts = paths.iter().copied().flatten();
+/// TIME-1, TIME-4: intersect the positions fixed by guards on alternative
+/// paths. One may fix the outer index and the other the inner index. An
+/// `all_valid` on the parent leaves the last position to the child's guard.
+fn sliced_children(paths: &[&[Fact]]) -> Vec<Fact> {
+    let guards = paths
+        .iter()
+        .copied()
+        .flatten()
+        .filter_map(|fact| match fact {
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child) => Some((child, false)),
+            Fact::AllValid(child) => Some((child, true)),
+            _ => None,
+        });
     let mut candidates = Vec::new();
-    for fact in facts.clone() {
-        let (Fact::ChildValid(child) | Fact::ChildAdmitted(child)) = fact else {
+    for (slice, all_slice) in guards.clone() {
+        if slice.entry != Some(EntryKey::Sliced) {
             continue;
-        };
-        let Some(last) = child.steps.last() else {
-            continue;
-        };
-        for fact in facts.clone() {
-            if let Fact::AllValid(parent) = fact
-                && gives_sliced(one_child, &child.parent(), parent)
-            {
-                let mut admitted = parent.clone();
-                admitted.steps.push(last.clone());
-                candidates.push(Fact::ChildAdmitted(admitted));
+        }
+        for (child, all_child) in guards.clone() {
+            if child.input != slice.input || child.entry.is_none() || child == slice {
+                continue;
+            }
+            let mut joined = child.clone();
+            let mut sliced = slice.steps.clone();
+            match (sliced.len(), joined.steps.len()) {
+                (a, b) if a == b => {}
+                (a, b) if all_slice && a + 1 == b => sliced.push(Step::Awaited),
+                (a, b) if all_child && b + 1 == a => joined.steps.push(Step::Awaited),
+                _ => continue,
+            }
+            let Some(steps) = joined
+                .steps
+                .iter()
+                .zip(&sliced)
+                .map(|(one, other)| one.intersection(other))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            joined.steps = steps;
+            // Only two proofs at the same depth give the child's own
+            // `all_valid`. Each test also supplies its validity separately.
+            let candidate = if all_slice && all_child && slice.steps.len() == child.steps.len() {
+                Fact::AllValid(joined)
+            } else {
+                Fact::ChildAdmitted(joined)
+            };
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
             }
         }
     }
@@ -1107,7 +1140,7 @@ fn facts_met(
     };
     let mut met: Vec<&Fact> = Vec::new();
     let mut candidates = deferred_children_at_fixed_entries(paths);
-    candidates.extend(sliced_children_of_parents(one_child, paths));
+    candidates.extend(sliced_children(paths));
     for fact in paths.iter().copied().flatten().chain(&candidates) {
         let on_each = |path: &&[Fact]| path.iter().any(|found| gives(found, fact));
         if !met.contains(&fact) && paths.iter().all(on_each) {

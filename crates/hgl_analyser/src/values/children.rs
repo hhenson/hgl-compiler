@@ -1033,14 +1033,7 @@ impl<'a> Typer<'a> {
             (Some(a), Some(b)) => a.may_match(b, self.pack_cardinality(target.input)),
             _ => false,
         };
-        entry_matches
-            && (guarded.steps == target.steps
-                || guarded
-                    .steps
-                    .iter()
-                    .zip(&target.steps)
-                    .all(|(g, t)| g.may_match(t))
-                    && self.lengths_can_meet(guarded, target))
+        entry_matches && (guarded.steps == target.steps || self.lengths_can_meet(guarded, target))
     }
 
     /// GEN-7a: true where one instance can give every collection along the
@@ -1055,14 +1048,23 @@ impl<'a> Typer<'a> {
         let mut of = self.packed_input_type(target.input, key).cloned();
         let mut constraints = LengthConstraints::default();
         for (guard, read) in guarded.steps.iter().zip(&target.steps) {
-            // Where a shape is not known here, the instance checks the rest.
-            let Some(ty) = of else { break };
-            if let (Step::DependentPosition(guard), Step::DependentPosition(read)) = (guard, read)
+            let Some(step) = guard.intersection(read) else {
+                return false;
+            };
+            // Where a shape is not known here, compare the remaining steps
+            // but leave their lengths to the instance.
+            let Some(ty) = of else { continue };
+            let positions = match step {
+                Step::DependentPosition(i) => Some((i, i)),
+                Step::BothEnds(front, back) => Some((front, back)),
+                _ => None,
+            };
+            if let Some((front, back)) = positions
                 && let Some(length) = self.dependent_length(&ty)
             {
-                constraints.same_element(&length, *guard, *read);
+                constraints.same_element(&length, front, back);
             }
-            of = self.stepped_type(&ty, read);
+            of = self.stepped_type(&ty, &step);
         }
         constraints.can_hold(&|term| {
             let (minimum, maximum) = match term {
@@ -1107,9 +1109,10 @@ impl<'a> Typer<'a> {
     /// The type of the child that `step` names in a collection of type `ty`.
     fn stepped_type(&self, ty: &Type, step: &Step) -> Option<Type> {
         match (ty, step) {
-            (Type::Tuple(elements), Step::Position(at) | Step::DependentPosition(at)) => {
-                super::pack_lengths::tuple_element(self.env.program, elements, *at)
-            }
+            (
+                Type::Tuple(elements),
+                Step::Position(at) | Step::DependentPosition(at) | Step::BothEnds(at, _),
+            ) => super::pack_lengths::tuple_element(self.env.program, elements, *at),
             (Type::List { element: child, .. } | Type::Dict { value: child, .. }, _) => {
                 Some(child.as_ref().clone())
             }
@@ -1658,10 +1661,9 @@ impl<'a> Typer<'a> {
         // FN-19d, TIME-4: a slice of a pack of one type says which child, and
         // a guard on the pack's own entry, or a read of it, is compared with
         // that. The entry itself is the guard above.
-        if key.is_none()
-            && !path.is_empty()
+        if !path.is_empty()
             && self.env.inputs.pack_inputs.is_none()
-            && let Some(child) = self.known_child(pack, None, &path)
+            && let Some(child) = self.known_child(pack, key.as_ref(), &path)
             && child.path.steps.len() == path.len()
         {
             facts.extend(
@@ -1868,15 +1870,9 @@ impl<'a> Typer<'a> {
             self.unadmitted_child(read, read.at());
         }
         // One report for one child on a path.
-        let proved = |proof| Fact::DeferredChildGuard {
-            pack,
-            key: None,
-            path: path[..child.steps.len()].to_vec(),
-            proof,
-        };
-        self.flow.prove([proved(DeferredProof::Valid)]);
+        self.flow.prove([Fact::ChildValid(child.clone())]);
         if whole {
-            self.flow.prove([proved(DeferredProof::AllValid)]);
+            self.flow.prove([Fact::AllValid(child)]);
         }
         true
     }
@@ -1885,34 +1881,21 @@ impl<'a> Typer<'a> {
     /// where `all_valid`, or else of `valid` of it (GEN-7a). `child` is of an
     /// entry of a slice, or is that entry.
     fn sliced_child_admitted(&self, child: &ChildPath, all_valid: bool) -> bool {
-        self.guard_may_admit(child, all_valid)
-            || self.flow.present().iter().any(|fact| match fact {
-                Fact::DeferredChildGuard {
-                    pack,
-                    key,
-                    path,
-                    proof,
-                } => {
-                    *pack == child.input
-                        && match proof {
-                            DeferredProof::Valid => !all_valid,
-                            DeferredProof::AllValid => all_valid,
-                            DeferredProof::Collection => false,
-                        }
-                        && self
-                            .known_child(*pack, key.as_ref(), path)
-                            .is_some_and(|guard| self.path_may_admit(&guard.path, child))
-                }
+        // TIME-4: use only typed facts for a known child. Rebuilding
+        // individual written paths here would undo their join.
+        if self.guard_may_admit(child, all_valid) {
+            return true;
+        }
+        // An entry may also be covered by a pack guard before fitting.
+        all_valid
+            && child.steps.is_empty()
+            && self.flow.present().iter().any(|fact| match fact {
                 Fact::DeferredPackGuard {
                     pack,
                     all_valid: true,
-                } => all_valid && child.steps.is_empty() && *pack == child.input,
+                } => *pack == child.input,
                 Fact::AllValid(parent) => {
-                    all_valid
-                        && child.steps.is_empty()
-                        && parent.entry.is_none()
-                        && parent.steps.is_empty()
-                        && parent.input == child.input
+                    parent.entry.is_none() && parent.steps.is_empty() && parent.input == child.input
                 }
                 _ => false,
             })

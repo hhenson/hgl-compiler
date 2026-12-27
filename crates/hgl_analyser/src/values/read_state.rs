@@ -469,6 +469,9 @@ pub(super) enum Step {
     /// on generic arguments (`list<T, N>` or a variable-length tuple pack),
     /// where opposite-sign indices can alias in an instance (TIME-4, GEN-7a).
     DependentPosition(i64),
+    /// GEN-7a: two guards count the same position from opposite ends.
+    /// Keep both indices (front, back) so a later read needs the same length.
+    BothEnds(i64, i64),
     /// A dictionary's key of another kind, by its value: a string, a
     /// bool, a float or a member of the key's enum.
     Key(LabelValue),
@@ -478,16 +481,24 @@ pub(super) enum Step {
 }
 
 impl Step {
-    /// True where this guarded step can admit `read`, including opposite-sign
-    /// positions on a generic fixed-length collection whose length can match.
-    /// Whether those of a whole path can at once is for [`LengthConstraints`] to say.
-    pub(super) fn may_match(&self, read: &Self) -> bool {
-        match (self, read) {
-            (Self::DependentPosition(a), Self::DependentPosition(b)) => {
-                a == b || opposite_sign_possible_length(*a, *b)
+    /// TIME-4, GEN-7a: the position two guards can both name. An awaited
+    /// index takes the constraint from the other guard. Lengths shared by
+    /// several steps are checked together by [`LengthConstraints`].
+    pub(super) fn intersection(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Awaited, step) | (step, Self::Awaited) => Some(step.clone()),
+            (Self::DependentPosition(a), Self::DependentPosition(b))
+                if opposite_sign_possible_length(*a, *b) =>
+            {
+                Some(Self::BothEnds(*a.max(b), *a.min(b)))
             }
-            (Self::Awaited, _) | (_, Self::Awaited) => true,
-            _ => self == read,
+            (Self::BothEnds(a, b), Self::DependentPosition(i))
+            | (Self::DependentPosition(i), Self::BothEnds(a, b))
+                if i == a || i == b =>
+            {
+                Some(Self::BothEnds(*a, *b))
+            }
+            _ => (self == other).then(|| self.clone()),
         }
     }
 }

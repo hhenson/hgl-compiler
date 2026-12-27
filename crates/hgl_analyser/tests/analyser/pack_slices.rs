@@ -638,3 +638,96 @@ fn graph(a: i64, b: i64) -> i64 => rest(a, b, a)
 "#,
     );
 }
+
+/// FN-19d, TIME-1, GEN-7a: the written signs cannot override the positions
+/// in a fixed row or require two different lengths for the same N.
+#[test]
+fn sliced_guards_join_at_the_typed_positions() {
+    check(
+        r#"module m
+fn apart(xs: ...list<i64, 2>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][0]) || valid(xs[1:][0][-1]) { return xs[1:][0][0] } #! phase/payload.unguarded TIME-1
+    }
+}
+fn repeated<const N: i64>(xs: ...list<list<i64, N>, N>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][1][2]) || valid(xs[1:][0][-2][-2]) { return xs[1:][0][-2][-2] } #! phase/payload.unguarded TIME-1
+    }
+}
+fn same(xs: ...list<i64, 2>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][0]) || valid(xs[1:][0][-2]) { return xs[1:][0][0] }
+    }
+}
+fn accepted(a: list<i64, 2>, b: list<i64, 2>) -> i64 => same(a, b)
+"#,
+    );
+}
+
+/// TIME-1, TIME-4, GEN-7a: the read and both guards must name the same
+/// child at one length, including when the read takes the whole payload.
+#[test]
+fn sliced_guards_constrain_the_read_at_the_same_length() {
+    check(
+        r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn apart<const N: i64>(xs: ...list<Quote, N>) -> i64 {
+    when valid([]) {
+        if all_valid(xs[1:][0][1]) || all_valid(xs[1][-2]) {
+            var leg = xs[1:][0][2] #! phase/payload.unguarded TIME-1
+            return leg.bid
+        }
+    }
+}
+fn apart_child<const N: i64>(xs: ...list<Quote, N>) -> i64 {
+    when valid([]) {
+        if valid(xs[1][-2].bid) || all_valid(xs[1:][0][1]) {
+            return xs[1:][0][2].bid #! phase/payload.unguarded TIME-1
+        }
+    }
+}
+fn repeated<const N: i64>(xs: ...list<list<i64, N>, N>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][1][2]) || valid(xs[1][-2][2]) {
+            return xs[1:][0][1][-2] #! phase/payload.unguarded TIME-1
+        }
+    }
+}
+fn same<const N: i64>(xs: ...list<Quote, N>) -> i64 {
+    when valid([]) {
+        if all_valid(xs[1:][0][1]) || all_valid(xs[1][-2]) {
+            var leg = xs[1:][0][1]
+            return leg.bid
+        }
+        if valid(xs[1][-2].bid) || all_valid(xs[1:][0][1]) {
+            return xs[1:][0][1].bid
+        }
+    }
+}
+fn accepted(a: list<Quote, 3>, b: list<Quote, 3>) -> i64 => same(a, b)
+fn rejected(a: list<Quote, 4>, b: list<Quote, 4>) -> i64 => same(a, b) #! phase/payload.unguarded TIME-1; phase/payload.unguarded TIME-1
+"#,
+    );
+}
+
+/// FN-19d, GEN-7a: each path fixes one position and waits for the other.
+/// Fitting checks both occurrences of K against their fixed positions.
+#[test]
+fn sliced_guards_combine_positions_across_steps() {
+    check(
+        r#"module m
+fn crossed<const K: i64>(xs: ...list<list<i64, 2>, 2>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][K][1]) || valid(xs[1:][0][1][K]) { return xs[1:][0][1][1] }
+        if valid(xs[1:][0][1][K]) || valid(xs[1:][0][K][1]) { return xs[1][1][1] }
+    }
+}
+fn accepted(a: list<list<i64, 2>, 2>, b: list<list<i64, 2>, 2>) -> i64 => crossed<1>(a, b) + crossed<-1>(a, b)
+fn rejected(a: list<list<i64, 2>, 2>, b: list<list<i64, 2>, 2>) -> i64 => crossed<0>(a, b) #! phase/payload.unguarded TIME-1; phase/payload.unguarded TIME-1
+"#,
+    );
+}
