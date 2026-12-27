@@ -1290,6 +1290,38 @@ fn no_candidate(checked: &Checked) -> bool {
     rejected_with(checked, "operator/operator.no_candidate")
 }
 
+/// UNIT-8, GEN-6f, GEN-6g: a bare generic parameter stays required
+/// when another argument binds its type to a nullable type.
+#[test]
+fn a_nullable_binding_does_not_make_a_bare_parameter_optional() {
+    let operator = "operator choice_tag<A>(xs: A) -> i64\n";
+    let narrow = "impl const fn choice_tag<T>(xs: list<T>, extra: T) -> i64 => 1\n";
+    let fallback = "impl const fn choice_tag<U>(xs: U) -> i64 => 2\n";
+    let call = "const fn use_it(xs: list<i64?>) -> i64 => choice_tag(xs)\n";
+
+    let checked = module(&format!("{operator}{narrow}{fallback}{call}"));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "use_it"),
+        ["choice_tag(U)"],
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&format!("{operator}{narrow}{call}"));
+    assert!(no_candidate(&checked), "{}", checked.report);
+
+    let optional = narrow.replace("extra: T", "extra: i64?");
+    let checked = module(&format!("{operator}{optional}{call}"));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "use_it"),
+        ["choice_tag(list<T>, i64?)"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-5, GEN-16: `ne_`'s `eq_(L, R)` has no one answer where two
 /// candidates tie on a nullable argument, so the call has no candidate.
 /// The `T?` is not read to find a `T` that one candidate takes alone.
@@ -3584,33 +3616,23 @@ fn tied_or(first: &str, second: &str) -> String {
     format!("({first} && marked(Grade, tuple<X, i64, bool>)) || ({second} && ok_str(X))")
 }
 
-/// GEN-5 A3, A5, GEN-6, UNIT-8: the read call admits the candidate that
+/// GEN-5 A3, A5, GEN-6: the read call admits the candidate that
 /// tied only where it fits that call as any candidate must. Read, `X` is
-/// `str`: a variadic `u: ...list<X>` takes no `list<str?>`, and an
-/// omitted `extra: X` is no longer nullable. The other candidate answers
-/// the read, and the tie refuses it (#1886).
+/// `str`: a variadic `u: ...list<X>` takes no `list<str?>`. The other
+/// candidate answers the read, and the tie refuses it (#1886).
 #[test]
 fn a_nested_tie_holds_where_the_read_call_leaves_its_candidate_unfit() {
     let tied = tied_or("X == str?", "X == str");
-    let variadic = format!(
+    let via = format!(
         "operator via<T, U>(t: T, u: ...U) -> bool\n\
          impl const fn via<X>(t: X, u: ...list<X>) -> bool\n    requires {tied} => true\n\
          impl const fn via(t: str, u: ...list<str?>) -> bool => true\n"
     );
-    let omitted = format!(
-        "operator via<T>(t: T) -> bool\n\
-         impl const fn via<X>(t: X, extra: X) -> bool\n    requires {tied} => true\n\
-         impl const fn via(t: str) -> bool => true\n"
-    );
-    for (via, asked) in [
-        (variadic.as_str(), "via(A, list<str?>)"),
-        (omitted.as_str(), "via(A)"),
-    ] {
-        let checked = describe_via(via, asked, "str?");
-        assert!(no_candidate(&checked), "{asked}: {}", checked.report);
-        let checked = describe_via(via, asked, "str");
-        assert!(!checked.rejected, "{asked}: {}", checked.report);
-    }
+    let asked = "via(A, list<str?>)";
+    let checked = describe_via(&via, asked, "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = describe_via(&via, asked, "str");
+    assert!(!checked.rejected, "{}", checked.report);
 }
 
 /// GEN-5 A5, TYPE-9, TYPE-10: the read call fits its operands as any
