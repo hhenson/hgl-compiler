@@ -19,7 +19,7 @@
 //! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
 //! What lowering gives a graph's `if` over an ordinary value is composed
-//! where it is read (`control`); a block that gives a connection is reported.
+//! where it is read (`control`), and so is a block that gives a connection.
 
 mod children;
 
@@ -30,8 +30,8 @@ use hgl_analyser::{DeclarationKind, LocalKind, NamedKind, Role as Phase, Signatu
 use hgl_diagnostics::Location;
 use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
+use hgl_lower::choice::Block;
 use hgl_lower::code::Target;
-use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::services::AdaptorBody;
@@ -873,11 +873,7 @@ impl<'a> Printer<'a> {
             Step::Selection(selection) => Ports::single(emitter.selection(scope, self, selection)?),
             Step::Each(each) => Ports::single(emitter.list_comprehension_port(scope, self, each)),
             Step::Choice(choice) => return emitter.composed_if(scope, choice, demand),
-            Step::Block(block) => {
-                return Some(Ports::single(
-                    emitter.missing_reason(block.at, &lowering::WIRE_BLOCK),
-                ));
-            }
+            Step::Block(block) => Self::block(emitter, scope, block, demand)?,
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, map)),
             Step::Reduction(fold) => Ports::single(emitter.ordered_reduction(scope, self, fold)),
             Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => {
@@ -891,6 +887,25 @@ impl<'a> Printer<'a> {
             ports.value = Self::hold(emitter, scope, "port", "auto", ports.value);
         }
         Some(ports)
+    }
+
+    /// CTRL-10: a block that gives a connection. Its statements are written
+    /// where it stands, as those of a loop form's pass are, and then what it
+    /// gives. Each local has a C++ name of its own.
+    fn block(
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        block: &Block,
+        demand: Demand,
+    ) -> Option<Ports> {
+        let (Some((last, leading)), Some(from)) = (block.body.split_last(), &block.from) else {
+            unreachable!("a block whose value is used gives one")
+        };
+        let mut body = String::new();
+        emitter.body(scope, leading, 0, &mut body);
+        scope.before.push(body);
+        Printer::run(&last.steps, HeldInputs::default())
+            .operand_with_demand(emitter, scope, from, demand)
     }
 
     /// EXPR-2: whether `from` is a producer already held under a name, which
