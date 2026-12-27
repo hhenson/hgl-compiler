@@ -408,29 +408,9 @@ impl Typer<'_> {
         let allowed = u64::from(allowance(
             self.env.tree().origin(list.site()).written_node_count,
         ));
-        let mut trials = Trials {
-            lengths: Vec::new(),
-            occur: packs.iter().all(|pack| pack.length.occurs),
-            untried: false,
-        };
-        for choices in together(&packs) {
-            // Any choice shows its category, so one is enough for a range.
-            let sums: Vec<_> = (choices.into_iter())
-                .map(|bounds| Sums::of(bounds, allowed))
-                .collect();
-            for &(first, last) in &ranges {
-                let found = sums.iter().find_map(|sums| {
-                    (first..=last.min(sums.limit)).find_map(|count| sums.lengths(count))
-                });
-                // The rest of a range past the limit is not known to be empty.
-                let past = first.max(allowed + 1);
-                let reaches = |sums: &Sums| sums.most.is_none_or(|most| most >= past);
-                trials.untried |= found.is_none() && past <= last && sums.iter().any(reaches);
-                if let Some(lengths) = found {
-                    let each = of.iter().map(|&pack| lengths[pack]).collect();
-                    trials.lengths.push(each);
-                }
-            }
+        let mut trials = Trials::of(&packs, &ranges, allowed);
+        for lengths in &mut trials.lengths {
+            *lengths = of.iter().map(|&pack| lengths[pack]).collect();
         }
         Some(trials)
     }
@@ -530,17 +510,6 @@ struct Length {
     occurs: bool,
 }
 
-/// The lengths of a call's spreads that are tried.
-struct Trials {
-    /// For each trial, the length of each spread as they are written.
-    lengths: Vec<Vec<u64>>,
-    /// Whether instances are known to have them.
-    occur: bool,
-    /// Whether an instance may have others that a call's own rereads would
-    /// not read, which stay undecided.
-    untried: bool,
-}
-
 /// A pack that a call spreads.
 struct SpreadPack {
     length: Length,
@@ -550,116 +519,371 @@ struct SpreadPack {
     category: ValueCategory,
 }
 
-/// For each category that the entries of `packs` can have together, the
-/// choices of lengths that give it. A connection decides it, and then an
-/// unsettled entry. So whether a pack is empty matters only where the packs
-/// that never are leave the category open. Each choice then says of one pack
-/// that it has an entry, and leaves the others free: there are no more
-/// choices than packs.
-fn together(packs: &[SpreadPack]) -> Vec<Vec<Vec<Bounds>>> {
-    use ValueCategory::{Connection, Unsettled, Value};
-    let sure = (packs.iter())
-        .filter(|pack| pack.length.least > 0)
-        .fold(Value, |sure, pack| join_categories(sure, pack.category));
-    let mut found = Vec::new();
-    for category in [Value, Unsettled, Connection] {
-        let admits = |other| join_categories(category, other) == category;
-        if !admits(sure) {
-            continue;
-        }
-        let bounds = |given: Option<usize>| {
-            let of_pack = |(index, pack): (usize, &SpreadPack)| Bounds {
-                least: (pack.length.least).max(u64::from(given == Some(index))),
-                most: if admits(pack.category) {
-                    pack.length.most
-                } else {
-                    Some(0)
-                },
-                times: pack.times,
-            };
-            packs.iter().enumerate().map(of_pack).collect()
-        };
-        found.push(if sure == category {
-            vec![bounds(None)]
-        } else {
-            (packs.iter().enumerate())
-                .filter(|(_, pack)| pack.category == category && pack.length.most != Some(0))
-                .map(|(index, _)| bounds(Some(index)))
-                .collect()
-        });
-    }
-    found
+/// The lengths of a call's spreads that are tried.
+struct Trials {
+    /// For each trial, the length of each pack, and then of each spread as
+    /// they are written.
+    lengths: Vec<Vec<u64>>,
+    /// Whether instances are known to have them.
+    occur: bool,
+    /// Whether an instance may have others that a call's own rereads would
+    /// not read, which stay undecided.
+    untried: bool,
 }
 
-/// How many entries a pack has in one trial, and how often it is spread.
+impl Trials {
+    /// For each category that the entries of `packs` can have together, and
+    /// each of `ranges`, the first number up to `allowed` that they can have.
+    ///
+    /// A connection decides the category, and then an unsettled entry. So
+    /// whether a pack is empty matters only where the packs that never are
+    /// leave the category open. Each choice then says of one pack that it has
+    /// an entry, and leaves the others free. A choice is worked out only
+    /// where it can reach a range that none before it did, and is dropped
+    /// before the next: one table is held, whatever the number of packs.
+    fn of(packs: &[SpreadPack], ranges: &[(u64, u64)], allowed: u64) -> Self {
+        use ValueCategory::{Connection, Unsettled, Value};
+        let mut trials = Trials {
+            lengths: Vec::new(),
+            occur: packs.iter().all(|pack| pack.length.occurs),
+            untried: false,
+        };
+        let sure = (packs.iter())
+            .filter(|pack| pack.length.least > 0)
+            .fold(Value, |sure, pack| join_categories(sure, pack.category));
+        for category in [Value, Unsettled, Connection] {
+            if join_categories(category, sure) != category {
+                continue;
+            }
+            let brings =
+                |pack: &SpreadPack| pack.category == category && pack.length.most != Some(0);
+            // Two packs of the same bounds bring it in the same numbers.
+            let alike = |one: &SpreadPack, other: &SpreadPack| {
+                (one.times, one.length.least, one.length.most)
+                    == (other.times, other.length.least, other.length.most)
+            };
+            let choices: Vec<_> = if sure == category {
+                vec![None]
+            } else {
+                (0..packs.len())
+                    .filter(|&index| brings(&packs[index]))
+                    .filter(|&index| {
+                        !(packs[..index].iter())
+                            .any(|before| brings(before) && alike(before, &packs[index]))
+                    })
+                    .map(Some)
+                    .collect()
+            };
+            let mut found: Vec<Option<Vec<u64>>> = vec![None; ranges.len()];
+            let mut past = vec![false; ranges.len()];
+            for given in choices {
+                if found.iter().all(Option::is_some) {
+                    break;
+                }
+                let bounds = Bounds::of(packs, category, given);
+                let (least, most) = Bounds::together(&bounds);
+                // Whether a range has a number from `start` on that this
+                // choice may give.
+                let reaches = |range: usize, start: u64, end: u64| {
+                    let (first, last) = ranges[range];
+                    first.max(least).max(start) <= last.min(most).min(end)
+                };
+                for (range, past) in past.iter_mut().enumerate() {
+                    *past |= reaches(range, allowed.saturating_add(1), u64::MAX);
+                }
+                let left: Vec<_> = (0..ranges.len())
+                    .filter(|&range| found[range].is_none() && reaches(range, 0, allowed))
+                    .collect();
+                if left.is_empty() {
+                    continue;
+                }
+                let sums = Sums::of(bounds, most.min(allowed));
+                for range in left {
+                    let (first, last) = ranges[range];
+                    found[range] =
+                        (first..=last.min(sums.limit)).find_map(|count| sums.lengths(count));
+                }
+            }
+            // The rest of a range past the limit is not known to be empty.
+            trials.untried |= (found.iter().zip(past)).any(|(found, past)| found.is_none() && past);
+            trials.lengths.extend(found.into_iter().flatten());
+        }
+        trials
+    }
+}
+
+/// How many entries a pack has in one choice, and how often it is spread.
 struct Bounds {
     least: u64,
     most: Option<u64>,
     times: u64,
 }
 
-/// The most entries that `packs` give together, or `None` for no limit.
-fn most_together(packs: &[Bounds]) -> Option<u64> {
-    packs.iter().try_fold(0u64, |total, pack| {
-        total.checked_add(pack.most?.checked_mul(pack.times)?)
-    })
+impl Bounds {
+    /// Those of `packs` where nothing they give outranks `category`, and the
+    /// pack `given` has an entry.
+    fn of(packs: &[SpreadPack], category: ValueCategory, given: Option<usize>) -> Vec<Self> {
+        let of_pack = |(index, pack): (usize, &SpreadPack)| Bounds {
+            least: (pack.length.least).max(u64::from(given == Some(index))),
+            most: if join_categories(category, pack.category) == category {
+                pack.length.most
+            } else {
+                Some(0)
+            },
+            times: pack.times,
+        };
+        packs.iter().enumerate().map(of_pack).collect()
+    }
+
+    /// The fewest and the most entries that `packs` give together. One past
+    /// `u64`, or with no limit, is its largest number.
+    fn together(packs: &[Self]) -> (u64, u64) {
+        let sum = |of: &dyn Fn(&Self) -> u64| {
+            (packs.iter()).fold(0u64, |total, pack| {
+                total.saturating_add(of(pack).saturating_mul(pack.times))
+            })
+        };
+        let most = sum(&|pack| pack.most.unwrap_or(u64::MAX));
+        (sum(&|pack| pack.least), most)
+    }
 }
 
-/// The numbers of entries that some packs give together.
+/// The numbers of entries that some packs give together, up to a limit.
 struct Sums {
     packs: Vec<Bounds>,
-    /// The most that they give, or `None` for no limit.
-    most: Option<u64>,
-    /// The largest number that is worked out here.
     limit: u64,
-    /// For each pack, by the number that it and those before it give, the
-    /// fewest entries it then has past its least.
-    past: Vec<Vec<Option<u64>>>,
+    /// For each pack, whether it and those before it can give a number: a
+    /// byte for each.
+    reached: Vec<Vec<bool>>,
 }
 
 impl Sums {
-    fn of(packs: Vec<Bounds>, allowed: u64) -> Self {
-        let most = most_together(&packs);
-        let limit = most.map_or(allowed, |most| most.min(allowed));
-        let mut past: Vec<Vec<Option<u64>>> = Vec::new();
+    fn of(packs: Vec<Bounds>, limit: u64) -> Self {
+        #[cfg(test)]
+        tests::TABLES.with_borrow_mut(tests::Tables::made);
+        let mut reached: Vec<Vec<bool>> = Vec::new();
         for pack in &packs {
             let least = pack.least.checked_mul(pack.times);
-            let more = pack.most.map(|most| most.checked_sub(pack.least));
-            let reached = |rest: u64| match past.last() {
-                Some(before) => before[rest as usize].is_some(),
-                None => rest == 0,
-            };
-            let mut own: Vec<Option<u64>> = Vec::new();
+            let more = pack.most.map(|most| most.saturating_sub(pack.least));
+            // The fewest entries past its least with which the pack gives a
+            // number. Of the packs before it only whether they can is kept.
+            let mut past: Vec<Option<u64>> = Vec::new();
             for count in 0..=limit {
                 let rest = least.and_then(|least| count.checked_sub(least));
-                own.push(if rest.is_some_and(reached) {
+                let others = rest.is_some_and(|rest| gives(reached.last(), rest));
+                past.push(if others {
                     Some(0)
                 } else {
                     (count.checked_sub(pack.times))
-                        .and_then(|before| own[before as usize])
+                        .and_then(|before| past[before as usize])
                         .map(|entries| entries + 1)
-                        .filter(|entries| more.is_none_or(|more| more >= Some(*entries)))
+                        .filter(|entries| more.is_none_or(|more| *entries <= more))
                 });
             }
-            past.push(own);
+            reached.push(past.iter().map(Option::is_some).collect());
         }
         Self {
             packs,
-            most,
             limit,
-            past,
+            reached,
         }
     }
 
     /// A length of each pack with which they give `count` entries together.
     fn lengths(&self, mut count: u64) -> Option<Vec<u64>> {
+        if !gives(self.reached.last(), count) {
+            return None;
+        }
         let mut lengths = Vec::new();
-        for (pack, past) in self.packs.iter().zip(&self.past).rev() {
-            let length = pack.least + past[count as usize]?;
+        for (index, pack) in self.packs.iter().enumerate().rev() {
+            let before = index.checked_sub(1).map(|index| &self.reached[index]);
+            let length = (pack.least..=count / pack.times)
+                .find(|length| gives(before, count - length * pack.times))?;
             count -= length * pack.times;
             lengths.push(length);
         }
         lengths.reverse();
         Some(lengths)
+    }
+}
+
+/// Whether the packs that `reached` is of can give `count` entries: with no
+/// pack, none.
+fn gives(reached: Option<&Vec<bool>>, count: u64) -> bool {
+    reached.map_or(count == 0, |reached| reached[count as usize])
+}
+
+#[cfg(test)]
+impl Drop for Sums {
+    fn drop(&mut self) {
+        tests::TABLES.with_borrow_mut(tests::Tables::dropped);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ValueCategory::{Connection, Unsettled, Value};
+
+    /// How many [`Sums`] a test made, and how many it held at once.
+    #[derive(Default)]
+    pub(super) struct Tables {
+        made: usize,
+        live: usize,
+        most: usize,
+    }
+
+    impl Tables {
+        pub(super) fn made(&mut self) {
+            self.made += 1;
+            self.live += 1;
+            self.most = self.most.max(self.live);
+        }
+
+        pub(super) fn dropped(&mut self) {
+            self.live -= 1;
+        }
+    }
+
+    thread_local! {
+        pub(super) static TABLES: RefCell<Tables> = RefCell::default();
+    }
+
+    fn pack(
+        index: usize,
+        (least, most, times): (u64, Option<u64>, u64),
+        category: ValueCategory,
+    ) -> SpreadPack {
+        SpreadPack {
+            length: Length {
+                of: LengthOf::Entries(index),
+                least,
+                most,
+                occurs: true,
+            },
+            times,
+            category,
+        }
+    }
+
+    /// The trials, how many tables they took and how many were held at once.
+    fn tried(packs: &[SpreadPack], ranges: &[(u64, u64)], allowed: u64) -> (Trials, usize, usize) {
+        TABLES.take();
+        let trials = Trials::of(packs, ranges, allowed);
+        let tables = TABLES.take();
+        assert_eq!(tables.live, 0);
+        (trials, tables.made, tables.most)
+    }
+
+    /// 480 connections that can each be empty: the first pack brings every
+    /// number, so one table is made, and never one for each pack.
+    #[test]
+    fn many_optional_connections_take_one_table_at_a_time() {
+        let ranges = [(0, 0), (1, 1), (2, u64::MAX)];
+        let mut packs: Vec<_> = (0..479)
+            .map(|i| pack(i, (0, Some(1), 1), Connection))
+            .collect();
+        packs.push(pack(479, (0, None, 1), Connection));
+        let (trials, made, held) = tried(&packs, &ranges, 40);
+        // Empty: one with no entry. A connection: one entry, and two.
+        let counts: Vec<u64> = (trials.lengths.iter())
+            .map(|one| one.iter().sum())
+            .collect();
+        assert_eq!((counts, trials.untried), (vec![0, 1, 2], false));
+        // The empty choice takes one too.
+        assert_eq!((made, held), (2, 1));
+
+        // Each is spread twice, so no choice gives an odd number. Those of
+        // the same bounds are one choice.
+        let twice: Vec<_> = (0..480)
+            .map(|i| pack(i, (0, Some(1), 2), Connection))
+            .collect();
+        let (trials, made, held) = tried(&twice, &[(0, 0), (1, 1), (3, 3)], 40);
+        assert_eq!((trials.lengths.len(), trials.untried), (1, false));
+        assert_eq!((made, held), (2, 1));
+
+        // Packs of different bounds are different choices, one after another.
+        let apart: Vec<_> = (1..=12)
+            .map(|i| pack(i, (0, Some(1), 2 * i as u64), Connection))
+            .collect();
+        let (_, made, held) = tried(&apart, &[(1, 1), (3, 3), (5, 5)], 40);
+        assert!(made > 1, "{made}");
+        assert_eq!(held, 1);
+    }
+
+    /// Every category and range that some lengths give has a trial, and no
+    /// other: held against all lengths of small packs.
+    #[test]
+    fn the_trials_are_those_that_lengths_give() {
+        let (allowed, unbounded) = (3, 7);
+        let ranges = [(0, 0), (1, 2), (3, 3), (4, 5), (6, u64::MAX)];
+        let mut kinds = Vec::new();
+        for bounds in [
+            (0, Some(1)),
+            (1, Some(2)),
+            (0, None),
+            (2, None),
+            (0, Some(0)),
+        ] {
+            for times in [1, 2] {
+                for category in [Value, Unsettled, Connection] {
+                    kinds.push(((bounds.0, bounds.1, times), category));
+                }
+            }
+        }
+        for (one, &first) in kinds.iter().enumerate() {
+            for &second in &kinds[one..] {
+                for third in [((0, Some(1), 1), Connection), ((1, Some(1), 1), Value)] {
+                    let packs: Vec<_> = [first, second, third]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (bounds, category))| pack(index, bounds, category))
+                        .collect();
+                    let said = |lengths: &[u64]| {
+                        let count: u64 = (lengths.iter().zip(&packs))
+                            .map(|(length, pack)| length * pack.times)
+                            .sum();
+                        let category = (lengths.iter().zip(&packs))
+                            .filter(|(length, _)| **length > 0)
+                            .fold(Value, |all, (_, pack)| join_categories(all, pack.category));
+                        let range = ranges.iter().position(|(a, b)| (*a..=*b).contains(&count));
+                        (count, (category as usize, range.unwrap()))
+                    };
+                    let all = |pack: &SpreadPack| {
+                        pack.length.least..=pack.length.most.unwrap_or(unbounded)
+                    };
+                    let (mut within, mut past) = (BTreeSet::new(), BTreeSet::new());
+                    for a in all(&packs[0]) {
+                        for b in all(&packs[1]) {
+                            for c in all(&packs[2]) {
+                                let (count, case) = said(&[a, b, c]);
+                                if count <= allowed {
+                                    within.insert(case);
+                                } else {
+                                    past.insert(case);
+                                }
+                            }
+                        }
+                    }
+                    let (trials, _, held) = tried(&packs, &ranges, allowed);
+                    let cases: Vec<_> = trials.lengths.iter().map(|one| said(one).1).collect();
+                    let what = format!("{first:?}, {second:?}, {third:?}: {:?}", trials.lengths);
+                    assert_eq!(cases.len(), within.len(), "{what}");
+                    assert_eq!(cases.into_iter().collect::<BTreeSet<_>>(), within, "{what}");
+                    for lengths in &trials.lengths {
+                        assert!(
+                            (lengths.iter().zip(&packs)).all(|(one, pack)| all(pack).contains(one)),
+                            "{what}"
+                        );
+                    }
+                    // A range that only longer spreads reach is left undecided.
+                    // One may be named that parity keeps empty.
+                    if past.difference(&within).next().is_some() {
+                        assert!(trials.untried, "{what}");
+                    }
+                    assert!(held <= 1, "{what}");
+                }
+            }
+        }
     }
 }
