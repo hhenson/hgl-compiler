@@ -1020,10 +1020,29 @@ impl<'a> Typer<'a> {
                             changed = true;
                             continue;
                         }
-                        if let Some(argument) =
+                        if let Some(Argument::Constant(mut constant)) =
                             defaulted_argument(self.env.program, constant, index, &own, found)
                         {
-                            found[index] = Some(argument);
+                            // GEN-2d.7: a settled default must give a compile-time
+                            // constant before the call's requirement is tested.
+                            if !crate::constant::worked_out(&constant.value)
+                                && !crate::constant::has_deferred_type_query(&constant.value)
+                                && self.default_inputs_settled(&default, &own, found)
+                            {
+                                self.results.diagnostics.emit(error(
+                                    Category::Type,
+                                    codes::GENERIC_ARGUMENT_CONSTANT,
+                                    at,
+                                    format!(
+                                        "this leaves `{}` to its default, `{}`, which gives no \
+                                         compile-time constant for this call",
+                                        generic.name, constant.text
+                                    ),
+                                    "GEN-8",
+                                ));
+                                constant.value = ConstantValue::Unknown;
+                            }
+                            found[index] = Some(Argument::Constant(constant));
                             changed = true;
                         }
                     }
@@ -1051,6 +1070,37 @@ impl<'a> Typer<'a> {
         for (index, argument) in provisional {
             found[index].get_or_insert(argument);
         }
+    }
+
+    /// GEN-2d.7: check the written dependencies even if specialization
+    /// lost a symbolic operand while folding the expression. A default
+    /// with no generic reads is checked at its declaration (GEN-2d.8).
+    fn default_inputs_settled(
+        &self,
+        default: &SourceUse,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> bool {
+        let mut reads = default.generic_reads(self.env.program).peekable();
+        if reads.peek().is_none() {
+            return false;
+        }
+        let mut symbolic = own.to_vec();
+        symbolic.extend(self.env.signature.generics.iter().map(|generic| generic.at));
+        reads.all(|at| {
+            let Some(index) = own.iter().position(|own| *own == at) else {
+                return false;
+            };
+            match &found[index] {
+                Some(Argument::Constant(constant)) => {
+                    !matches!(constant.value, ConstantValue::Unknown)
+                        && !constant.value.names_one_of(&symbolic)
+                        && !crate::constant::has_deferred_type_query(&constant.value)
+                }
+                Some(Argument::Type(ty)) => whole(ty) && !names_parameter(ty),
+                _ => false,
+            }
+        })
     }
 
     /// The default `default` of a generic value parameter of
