@@ -144,6 +144,23 @@ impl<F: ReduceStep> Steps<F> {
         &mut self.state[i]
     }
 
+    /// CRUN-6. The graph sees one reduction record. Finish each live
+    /// step before resuming the first panic for the graph to report.
+    fn end<'a>(groups: impl IntoIterator<Item = &'a mut Self>) {
+        let mut first = Ok(());
+        for steps in groups {
+            for (live, step) in steps.live.iter_mut().zip(&mut steps.state) {
+                if std::mem::take(live) {
+                    // `and` evaluates its argument even after a failure.
+                    first = first.and(crate::failure::caught(|| step.stop()));
+                }
+            }
+        }
+        if let Err(panic) = first {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
     fn stop(&mut self, i: usize) {
         // `take` leaves a blank slot for the next lifetime.
         if std::mem::take(&mut self.live[i]) {
@@ -419,7 +436,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Pie
         _: In<'_, T>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        self.clear();
+        Steps::end(self.levels.iter_mut().map(|level| &mut level.steps));
         Ok(())
     }
 }
@@ -605,7 +622,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
         _: In<'_, F::Acc>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        self.clear();
+        Steps::end([&mut self.steps]);
         Ok(())
     }
 }

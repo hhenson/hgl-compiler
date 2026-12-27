@@ -733,3 +733,73 @@ fn replacing_the_backing_dictionary_keeps_the_ordered_step() {
     gives::<i64>(w, &["1 12", "2 13"]);
     assert_eq!(counts(), (1, 1, 2));
 }
+
+/// CRUN-6. Each start gets its own number. Every stop panics so both
+/// missing stops and replacing the first failure are observable.
+#[derive(Default)]
+struct PanickingStop(usize);
+
+thread_local! {
+    static STOPPED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+impl ReduceStep for PanickingStop {
+    type Member = i64;
+    type Acc = i64;
+
+    fn start(&mut self) {
+        self.0 = STARTS.get() + 1;
+        STARTS.set(self.0);
+    }
+
+    fn stop(&mut self) {
+        STOPPED.with_borrow_mut(|seen| seen.push(self.0));
+        panic!("stop {}", self.0);
+    }
+
+    fn combine(&mut self, a: i64, b: &i64) -> Result<Reduction<i64>, Fault> {
+        Ok(Reduction::Value(a + b))
+    }
+}
+
+/// CRUN-6, RED-9. No order assumed between steps.
+fn check_stop_panic(ordered: bool) {
+    use hgl_engine::{Failure, Phase};
+
+    STARTS.set(0);
+    let mut w = Wiring::new();
+    let entries = dict(&mut w, vec![(1, (0..4).map(|i| Set(i, i + 1)).collect())]);
+    let result = if ordered {
+        let seed = value(&mut w, vec![(1, 0)]);
+        w.reduce_ordered::<PanickingStop>(entries, seed)
+    } else {
+        w.reduce::<PanickingStop, _>(entries, None)
+    };
+    w.result(result);
+    let failed = drive(
+        w,
+        |_| {},
+        |_, result: In<'_, i64>| {
+            assert_eq!(result.value(), Some(&10));
+        },
+    )
+    .unwrap_err();
+    let mut stopped = STOPPED.take();
+    let expected = if ordered { 4 } else { 3 };
+    assert_eq!(STARTS.take(), expected);
+    assert_eq!(failed.first.code, Failure::PANIC);
+    assert_eq!(failed.first.phase, Phase::Stop);
+    assert_eq!(failed.first.panic, Some(format!("stop {}", stopped[0])));
+    stopped.sort_unstable();
+    assert_eq!(stopped, (1..=expected).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_panicking_step_still_stops_the_rest_of_the_tree() {
+    check_stop_panic(false);
+}
+
+#[test]
+fn a_panicking_step_still_stops_the_rest_of_the_chain() {
+    check_stop_panic(true);
+}

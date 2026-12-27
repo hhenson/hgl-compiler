@@ -1416,6 +1416,12 @@ hgraph: partial
   tags graph wiring failures with the construction phase and HGL raise site.
 - Left: Cleanup errors use the runtime's failure report.
 
+hgl-rust: partial
+
+- On shutdown, every live tree or ordered reduction step stops even if
+  another panics. The first panic names the reduction and stop phase
+  (#3796). Emitting reductions remains open.
+
 ## CRUN-7
 
 runner: planned
