@@ -109,3 +109,21 @@ suite!(full_modules, "full/modules");
 suite!(full_operators, "full/operators");
 suite!(full_packs, "full/packs");
 suite!(full_timing, "full/timing");
+
+suite!(branches, "branches");
+suite!(calls_and_types, "calls_and_types");
+suite!(captures, "captures");
+suite!(map_children, "map_children");
+suite!(outputs, "outputs");
+suite!(selection, "selection");
+suite!(services, "services");
+suite!(validity, "validity");
+
+suite!(full_branches, "full/branches");
+suite!(full_formatting, "full/formatting");
+suite!(full_nullable, "full/nullable");
+suite!(full_places, "full/places");
+suite!(full_services, "full/services");
+suite!(full_types, "full/types");
+suite!(full_validity, "full/validity");
+suite!(full_wakes, "full/wakes");

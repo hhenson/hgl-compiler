@@ -1,0 +1,30 @@
+module audit.one_field_any
+
+# eval-run: compiler, 1 test: boxing a nested value in a one-field struct
+# TYPE-4, TYPE-5, TYPE-8
+struct BoxAny { item: any }
+struct OptAny { item: any? = null }
+struct Box<T> { item: T }
+struct Payload { n: i64 }
+struct DefaultAny<T> requires list<T> == list<T> { item: any = DefaultAny<Payload>(item: 1) }
+fn given() -> bool => DefaultAny<atomic<Payload>>(item: DefaultAny<Payload>(item: 2)).item == DefaultAny<Payload>(item: 2)
+fn defaulted() -> bool => DefaultAny<atomic<Payload>>().item == DefaultAny<Payload>(item: 1)
+fn distinct() -> bool => DefaultAny<atomic<Payload>>(item: DefaultAny<str>(item: 3)).item == DefaultAny<str>(item: 3)
+const fn via_let_box() -> bool {
+    let inner = BoxAny(item: 1)
+    return BoxAny(item: inner).item == BoxAny(item: 1)
+}
+const fn via_let_opt() -> bool {
+    let inner = OptAny()
+    return OptAny(item: inner).item != null
+}
+test any_nesting {
+    assert BoxAny(item: BoxAny(item: 1)).item == BoxAny(item: 1)
+    assert OptAny(item: OptAny()).item != null
+    assert Box<any>(item: Box<any>(item: 2)).item == Box<any>(item: 2)
+    assert via_let_box() && via_let_opt()
+    # TYPE-3, TYPE-4, TYPE-5, TYPE-8, TYPE-9 (#3293): nesting survives atomic erasure.
+    assert eval given() == [true]
+    assert eval defaulted() == [true]
+    assert eval distinct() == [true]
+}

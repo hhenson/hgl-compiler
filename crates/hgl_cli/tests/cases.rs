@@ -1136,7 +1136,7 @@ fn reflected_pack_followups_reject_invalid_calls() {
     let file = write(
         &root,
         "demo.reflected_pack_followups.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.reflected_pack_followups.hgl"),
+        include_str!("hgraph/fixtures/full/places/demo.reflected_pack_followups.hgl"),
     );
     let output = hgl(&["test", &file, "--rejections-only"]);
     let stdout = text(&output.stdout);
