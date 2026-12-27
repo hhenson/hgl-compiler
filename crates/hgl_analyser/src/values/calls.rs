@@ -3409,7 +3409,11 @@ fn ready_values(
     if supplied.is_empty() {
         return Vec::new();
     }
-    let own: Vec<_> = signature.generics.iter().map(|generic| generic.at).collect();
+    let own: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .collect();
     supplied
         .extract_if(.., |(index, _)| {
             callable_value_pattern(program, signature, *index)
