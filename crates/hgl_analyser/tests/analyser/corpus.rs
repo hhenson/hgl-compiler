@@ -113,7 +113,8 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         &[
             (8, "warning/requires.unused"),
             (11, "warning/requires.incomplete"),
-            (16, "warning/requires.excluded"),
+            // GEN-16i: near_plain lacks requires.unused at line 15 (#3852).
+            (23, "warning/requires.excluded"),
         ],
     ),
 ];
@@ -154,6 +155,41 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.assignment_through",
         "GEN-20g, FN-15: a place reached through a `T?` given to a `var` parameter (#2589)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_basket",
+        "GEN-39g: dispatch on a basket entry (#3844, #3847)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_covered",
+        "GEN-39d: coverage of the program’s structs (#3844, #3845)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_generic",
+        "GEN-39d: coverage per generic instance (#3844, #3845)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_parts",
+        "GEN-39g: recursive dispatch on a part (#3844, #3847)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_state",
+        "GEN-39e: dispatch with state (#3844)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_worth",
+        "GEN-39a, GEN-39b: dispatch declaration and candidates (#3844)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.nearest_parent",
+        "GEN-41: prefer the nearer parent at an operator (#3850)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
@@ -199,11 +235,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_integer_literals",
         "GEN-5h: literals the candidates agree on or that stand in a tuple (#2329), and in a constructor (#2277)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_specificity",
-        "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
