@@ -95,7 +95,7 @@ fn switch_split_and_entry(flag: &str, returns: bool) {
         drive(
             graph,
             |_| {},
-            |_, result: In<'_, Dict<i64>>| {
+            |_, result: In<'_, Dict<i64, i64>>| {
                 seen.push(Dict::whole(result));
             },
         )

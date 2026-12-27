@@ -18,13 +18,15 @@ pub enum TestFailure {
     Run(Failures),
     /// A failed assertion, which no enclosing block can catch.
     Assertion(String),
+    /// Unequal traces in an equality assertion (TST-4).
+    Difference(String),
 }
 
 impl fmt::Display for TestFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Run(failures) => failures.fmt(f),
-            Self::Assertion(message) => f.write_str(message),
+            Self::Assertion(message) | Self::Difference(message) => f.write_str(message),
         }
     }
 }
@@ -41,7 +43,9 @@ impl Running<'_> {
         self.statement = statement;
         let message = match block(self) {
             Ok(()) => format!("the block raised nothing, and `{code}` was expected"),
-            Err(error @ TestFailure::Assertion(_)) => return Err(error),
+            Err(error @ (TestFailure::Assertion(_) | TestFailure::Difference(_))) => {
+                return Err(error);
+            }
             Err(TestFailure::Run(failures)) => {
                 let first = &failures.first;
                 if first.phase == Phase::Stop || failures.stop.is_some() {
@@ -89,7 +93,7 @@ impl<T: Recorded> Expected<'_, T> {
             Some(self.difference(*time, None, Some(value)))
         });
         match (self.negated, difference) {
-            (false, Some(message)) => Err(TestFailure::Assertion(message)),
+            (false, Some(message)) => Err(TestFailure::Difference(message)),
             (true, None) => Err(TestFailure::Assertion("the two traces are the same".into())),
             _ => Ok(()),
         }

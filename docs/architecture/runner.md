@@ -155,6 +155,24 @@ items. Each item check restores its import or declaration and the associated
 documentation examples, then runs all semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
 
+## Case results
+
+`hgl test --results-json FILE` writes a JSON array in report order, with
+or without a target (TST-14, TST-15). The terminal report stays the same.
+An empty selection writes `[]`. A run stopped before checking writes no
+report. Use a new file for each run. An existing file or a write error
+gives status 2. A debug build makes a launch plan and excludes this option.
+
+Each object has `module`, `name` (the owner's label where unnamed),
+`kind` (`rejection` or `executable`), `outcome` (`passed`, `failed` or
+`not_run`), `reason` (the explanation, null on success) and `place`.
+The place gives `file`, `line` and `column` at the rejection owner, test
+name or example fence. Lines and Unicode scalar columns start at one.
+
+`cause` distinguishes missing errors alone (`"missing"`), unequal traces
+(`"difference"`) and a target refusal such as `{"unsupported":"an eval"}`.
+Other cases have a null cause.
+
 ## The record of a run
 
 `hgl test --target TARGET --record FILE` writes what each run of a test
@@ -349,8 +367,9 @@ To add a program:
    the name is taken off.
 
 The test writes results of type `i64`, and dictionaries of them, also in a
-dictionary. The engine's keys are of `i64` so far, so for a `str` key the test
-wires a number and writes its letter. A node reads the dictionary and writes the
+dictionary. The keys of `keys.hgl` are the texts and structs of the program. The
+modules that the engine's own tests also run with numbers wire a number for a
+`str` key, and the record has its letter. A node reads the dictionary and writes the
 cell, as core's `record` does on hgraph. So where a `map` fails there is no cell
 for that cycle, though its result holds what the other members wrote (MAP-12): a
 node that fails wakes no reader.

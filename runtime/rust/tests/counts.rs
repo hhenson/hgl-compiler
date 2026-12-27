@@ -509,7 +509,7 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
                 (run, fill)
             });
             let (_, clear) = counted(|| run.cycle(10).unwrap());
-            let result = run.root().result::<Dict<i64>>().unwrap();
+            let result = run.root().result::<Dict<i64, i64>>().unwrap();
             assert_eq!(result.keys().count() as i64, keys);
             if !map {
                 assert_eq!(result.removed().count() as i64, keys);

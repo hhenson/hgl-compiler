@@ -44,7 +44,7 @@ impl Typer<'_> {
             };
             if let Some(inner) = selections.iter().find(|call| call.at == given.value.at) {
                 let nested = self.trial_values(inner, combination, depth + 1);
-                if let AtInstance::Selected(chosen, _) =
+                if let AtInstance::Selected(chosen, ..) =
                     self.select_at_instance(inner, combination, &no_packs, nested)
                     && let Some(result) = chosen.result()
                 {

@@ -50,6 +50,7 @@
 mod check_json;
 mod doc;
 mod fetch;
+mod open_calls_json;
 mod progress;
 mod project;
 mod test_paths;
@@ -113,7 +114,7 @@ impl Command {
     /// standard output is JSON; `None` for one that shows none.
     fn progress_json(&self) -> Option<bool> {
         match self {
-            Command::Check(arguments) => Some(arguments.json),
+            Command::Check(arguments) => Some(arguments.json || arguments.open_calls),
             Command::Test(arguments) => Some(arguments.debug_build.is_some()),
             Command::Build(arguments) => Some(matches!(arguments.format, BuildFormat::Json)),
             Command::Run(arguments) => Some(arguments.debug_build.is_some()),
@@ -223,6 +224,11 @@ struct CheckArgs {
     #[arg(long, conflicts_with = "modules")]
     json: bool,
 
+    /// Write the operator calls another program could redirect, as JSON:
+    /// for a library whose calls are to be closed, as core's are.
+    #[arg(long, conflicts_with_all = ["modules", "json"])]
+    open_calls: bool,
+
     #[command(flatten)]
     limits: LimitArgs,
 }
@@ -307,6 +313,11 @@ struct TestArgs {
     /// for its source roots, which is kept for the next run.
     #[arg(long, visible_alias = "out", value_name = "DIR", requires = "target")]
     keep: Option<PathBuf>,
+
+    /// Write each selected case, its outcome, reason and source place as
+    /// JSON to a new file. The printed report is unchanged.
+    #[arg(long, value_name = "FILE", conflicts_with = "debug_build")]
+    results_json: Option<PathBuf>,
 
     /// Write what each run of a test published to this file, which
     /// `hgl_build_tool compare-records` reads
@@ -860,6 +871,19 @@ fn check(arguments: &CheckArgs) -> ExitCode {
             ExitCode::SUCCESS
         };
     }
+    // CORE-11: a list for a library's own checks. It takes the place of
+    // the summary; what is reported, and the exit code, stay the same. The
+    // calls of a rejected program are not listed.
+    if arguments.open_calls {
+        if !diagnostics.has_errors() {
+            let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
+            if let Err(error) = open_calls_json::write(std::io::stdout().lock(), &sources, &calls) {
+                eprintln!("hgl: cannot write the open calls: {error}");
+                return ExitCode::from(EXIT_FAILED);
+            }
+        }
+        return report(&sources, diagnostics);
+    }
     // The module the compiler supplied is not counted or listed: the
     // counts and the listing are of what the source roots hold. It is
     // in the program only when its files were read whole: under a
@@ -1193,6 +1217,7 @@ fn test(arguments: TestArgs) -> ExitCode {
             debug_build: arguments.debug_build,
             keep: arguments.keep,
             record: arguments.record,
+            results_json: arguments.results_json,
             limits: arguments.limits.into(),
             jobs: arguments.native.jobs,
             no_pch: arguments.native.no_pch,
@@ -1215,9 +1240,9 @@ fn test(arguments: TestArgs) -> ExitCode {
     };
     let report = hgl_runner::run(&sources, &files, &diagnostics, &selection, None);
     if selection.source_files.is_some() && report.cases.is_empty() && !report.prevented() {
-        return print_empty_test_selection(true);
+        return print_empty_test_selection(true, arguments.results_json.as_deref());
     }
-    print_report(&sources, &report)
+    print_report(&sources, &report, arguments.results_json.as_deref())
 }
 
 /// The modules of a program as text, for `hgl check --modules`:

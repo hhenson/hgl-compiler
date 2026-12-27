@@ -6,7 +6,10 @@ mod bind;
 mod call;
 mod value;
 pub use bind::{Bind, Reads, by_value};
-pub use call::{Open, Target};
+pub use call::{
+    Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
+    Source, Stop, Target, entries_list,
+};
 pub(crate) use value::tested_as;
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
@@ -111,6 +114,8 @@ pub(crate) struct Lower<'a> {
     pub(crate) selected_empty: bool,
     /// The conversions on this reader variant.
     pub(crate) reads: &'a [Reading],
+    /// What its calls are bound with.
+    pub(crate) calls: Calls<'a>,
 }
 
 impl Reads for Lower<'_> {

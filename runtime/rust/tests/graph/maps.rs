@@ -49,7 +49,7 @@ fn mapped_out_gives_what_hgraph_gave() {
     let source = wiring.node::<keyed::Changes>(one_key(5, 3), ());
     let made = mapped(&mut wiring, source);
     wiring.result(made);
-    gives::<Dict<i64>>(
+    gives::<Dict<i64, i64>>(
         wiring,
         &[
             "1 {0: 3, 1: 4, 2: 5}",
@@ -82,7 +82,7 @@ fn random_members_of_members_agree_with_the_model() {
 node! {
     /// How often it ran.
     Ran, 40, { ran: i64 = 0 },
-    (_dict: Dict<i64>) -> i64,
+    (_dict: Dict<i64, i64>) -> i64,
     |own, out, _cx| {
         own.ran += 1;
         out.write(own.ran);
@@ -120,7 +120,7 @@ fn a_key_without_a_value_wakes_only_a_map() {
             gives::<i64>(wiring, &["1 0", "2 0", "3 0", "4 1"]);
         } else {
             wiring.result(made);
-            gives::<Dict<i64>>(wiring, &expected);
+            gives::<Dict<i64, i64>>(wiring, &expected);
         }
     }
 }
@@ -128,7 +128,7 @@ fn a_key_without_a_value_wakes_only_a_map() {
 node! {
     /// The first, whenever the second changes.
     Two, 44, {},
-    (ran: i64, _dict: Dict<i64>) -> i64,
+    (ran: i64, _dict: Dict<i64, i64>) -> i64,
     |_own, out, _cx| {
         out.write(ran.value().copied().unwrap_or(0));
     }
@@ -160,7 +160,7 @@ fn a_key_without_a_value_in_an_entry_wakes_the_map_over_it() {
     });
     wiring.result(made);
     let expected = ["1 {7: {0: 0}}", "2 {7: {1: 1}}", "3 {7: {} -0}"];
-    gives::<Dict<Dict<i64>>>(wiring, &expected);
+    gives::<Dict<i64, Dict<i64, i64>>>(wiring, &expected);
 }
 
 node! {
@@ -193,7 +193,7 @@ fn an_entry_without_a_value_is_not_lost() {
     });
     wiring.result(made);
     let expected = ["1 {1: 10005, 2: 12006}", "3 {2: 20006}"];
-    gives::<Dict<i64>>(wiring, &expected);
+    gives::<Dict<i64, i64>>(wiring, &expected);
 }
 
 /// Whether an entry has a value when it leaves is what counts, not whether it had
@@ -220,7 +220,7 @@ fn an_entry_may_gain_and_clear_its_value_before_it_leaves() {
         "2 {1: 20601, 2: 20002}",
         "3 {1: 30001}",
     ];
-    gives::<Dict<i64>>(wiring, &expected);
+    gives::<Dict<i64, i64>>(wiring, &expected);
 }
 
 /// A value from outside is cleared in the cycle in which a member starts. The one
@@ -238,7 +238,7 @@ fn a_member_that_starts_loses_nothing() {
     });
     wiring.result(made);
     said();
-    gives::<Dict<i64>>(wiring, &["1 {1: 1}", "2 {1: 1, 2: 2}"]);
+    gives::<Dict<i64, i64>>(wiring, &["1 {1: 1}", "2 {1: 1, 2: 2}"]);
     let mut told = said();
     told.retain(|told| told.starts_with("run"));
     // No order of two members is promised.
@@ -259,9 +259,9 @@ fn a_member_may_give_its_key() {
         &mut wiring,
         vec![(1, vec![Set(5, 1), Set(7, 1)]), (2, vec![Set(5, 2)])],
     );
-    let made = wiring.map(MAP, Join::Inner, (d,), |inner, _| inner.key());
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, _| inner.key::<i64>());
     wiring.result(made);
-    gives::<Dict<i64>>(wiring, &["1 {5: 5, 7: 7}"]);
+    gives::<Dict<i64, i64>>(wiring, &["1 {5: 5, 7: 7}"]);
 }
 
 /// A dictionary that never had a value gives a `map` that has none. An empty
@@ -281,7 +281,7 @@ fn a_map_is_valid_with_its_dictionary() {
             inner.node::<Told>((), (base, v))
         });
         wiring.result(made);
-        gives::<Dict<i64>>(wiring, expected);
+        gives::<Dict<i64, i64>>(wiring, expected);
     }
 }
 
@@ -299,7 +299,7 @@ fn a_passive_connection_from_outside_wakes_no_member() {
         inner.node::<Sampled>((), (v, base))
     });
     wiring.result(made);
-    gives::<Dict<i64>>(wiring, &["1 {1: 11}", "3 {1: 22}"]);
+    gives::<Dict<i64, i64>>(wiring, &["1 {1: 11}", "3 {1: 22}"]);
 }
 
 /// A dictionary from outside, split by a `map` in a member.
@@ -327,7 +327,7 @@ fn a_member_splits_a_dictionary_from_outside() {
         // To the new member all of it is new.
         "3 {2: {7: 101, 8: 102}}",
     ];
-    gives::<Dict<Dict<i64>>>(wiring, &expected);
+    gives::<Dict<i64, Dict<i64, i64>>>(wiring, &expected);
 }
 
 /// The message of the panic that `run` ends in.
@@ -421,7 +421,7 @@ fn a_wire_of_the_wrong_wiring_is_refused() {
     };
     assert_eq!(panic_of(first), OTHER);
     const NO_OUTER: &str = "this wiring is not the inside of a `map`";
-    assert_eq!(panic_of(|| Wiring::new().key()), NO_OUTER);
+    assert_eq!(panic_of(|| Wiring::new().key::<i64>()), NO_OUTER);
     let alone = || {
         let mut wiring = Wiring::new();
         let base = value(&mut wiring, vec![]);
@@ -444,7 +444,7 @@ fn a_plan_is_shared_by_two_runs() {
     let mut runs = [10, 20].map(|now| Run::start(&plan, now, 100).expect("it starts"));
     let mut cycle = |nth: usize, now| {
         runs[nth].cycle(now).expect("no node fails");
-        let result = runs[nth].root().result::<Dict<Dict<i64>>>();
+        let result = runs[nth].root().result::<Dict<i64, Dict<i64, i64>>>();
         Dict::change(result.expect("a result"))
     };
     assert_eq!(cycle(0, 11), "{1: {0: 1, 1: 2}}");
@@ -458,7 +458,7 @@ fn a_plan_is_shared_by_two_runs() {
 node! {
     /// Counts notifications of the whole result (TIME-3).
     CountModified, 90, {},
-    (rows: Dict<Dict<i64>>) -> (),
+    (rows: Dict<i64, Dict<i64, i64>>) -> (),
     |_own, _out, _cx| {
         assert!(rows.modified());
         crate::common::members::say(Dict::whole(rows));
@@ -494,7 +494,7 @@ fn second_walk(key: i64, expected: &str) {
     });
     graph.node::<CountModified>((), (rows,));
     let keys = graph.map(MAP, Join::Inner, (rows,), |outer, (row,)| {
-        outer.map(INNER, Join::Inner, (row,), |inner, _| inner.key())
+        outer.map(INNER, Join::Inner, (row,), |inner, _| inner.key::<i64>())
     });
     graph.result(keys);
     let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
@@ -506,7 +506,10 @@ fn second_walk(key: i64, expected: &str) {
     assert_eq!(said(), ["{1: {0: 5}, 2: {0: 1}}"]);
     run.wake(b.node());
     run.cycle(10).unwrap();
-    assert_eq!(Dict::<Dict<i64>>::whole(run.result().unwrap()), expected);
+    assert_eq!(
+        Dict::<i64, Dict<i64, i64>>::whole(run.result().unwrap()),
+        expected
+    );
     assert!(said().is_empty());
     run.stop().unwrap();
 }
