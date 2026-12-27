@@ -3,6 +3,7 @@
 
 use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Program, Scalar, Signature, Type};
 use hgl_lower::operations::OperationId;
+use hgl_lower::simple::Simple;
 
 mod later;
 mod numbers;
@@ -216,7 +217,7 @@ pub(crate) fn boolean_equality(
 }
 
 /// NUM-3, NUM-12, OPS-7, OPS-8. A policy member selects the Rust body.
-pub(crate) fn policy<'a>(
+fn policy<'a>(
     signature: &'a Signature,
     arguments: &'a [Argument],
 ) -> Option<(&'a str, Option<&'a str>, Policy<'a>)> {
@@ -253,6 +254,34 @@ pub(crate) fn candidates(id: OperationId) -> impl Iterator<Item = (usize, &'stat
             (native.name, native.parameters, Some(native.result))
                 == (row.name, row.parameters, row.result)
         })
+}
+
+/// Select a body for a checked operation. A refusal carries the unsupported
+/// policy option when the table has bodies for the operation (NATIVE-7).
+pub(crate) fn resolve(
+    id: OperationId,
+    signature: &Signature,
+    arguments: &[Argument],
+) -> Result<(usize, &'static Native), Option<String>> {
+    let mut bodies = candidates(id).peekable();
+    if bodies.peek().is_none() {
+        return Err(None);
+    }
+    let policy = policy(signature, arguments);
+    let selected = policy.map_or(Policy::None, |(_, _, selected)| selected);
+    bodies
+        .find(|(_, body)| body.policy == selected)
+        .ok_or_else(|| {
+            policy.map(|(option, member, _)| match member {
+                Some(member) => format!("`{option}: .{member}`"),
+                None => format!("a `{option}` that is not known"),
+            })
+        })
+}
+
+/// NUM-11. Both signs of numeric zero are the default tolerance.
+pub(crate) fn zero_tolerance(literal: Option<Simple>) -> bool {
+    matches!(literal, Some(Simple::Float(0.0) | Simple::Int(0)))
 }
 
 /// NUM-4, NUM-11. Numeric equality bodies implement the zero defaults.

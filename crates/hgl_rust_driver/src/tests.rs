@@ -153,15 +153,24 @@ impl Checked {
     /// Builds `output` and runs its tests: how many crates were compiled, and
     /// the outcome and record of each test. The error is that of the build.
     fn run(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, String)>), String> {
+        let (compiled, ran) = self.run_records(output)?;
+        let ran = ran
+            .into_iter()
+            .map(|(outcome, record)| (outcome, record.ending()));
+        Ok((compiled, ran.collect()))
+    }
+
+    /// Builds and runs the tests, keeping every publication and the ending.
+    fn run_records(
+        &self,
+        output: &Output,
+    ) -> Result<(usize, Vec<(CaseOutcome, TestRecord)>), String> {
         let cases = self.report.cases.iter();
         let cases: Vec<_> = cases
             .map(|case| test_case(case, output, &self.sources))
             .collect();
         let chosen: Vec<_> = cases.iter().collect();
-        let (compiled, ran) = build_and_run(&self.arguments, output, &chosen, true)?;
-        let ran = ran.into_iter();
-        let ran = ran.map(|(outcome, record)| (outcome, record.ending()));
-        Ok((compiled, ran.collect()))
+        build_and_run(&self.arguments, output, &chosen, true)
     }
 
     /// The place of the only statement of test `index`, as a report has it.

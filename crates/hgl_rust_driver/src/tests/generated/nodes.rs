@@ -289,14 +289,13 @@ fn real(x: f64) -> bool {
         return (quotient == (12.0 / x)) && !(remainder == remainder)
     }
 }
-fn real_equal(x: f64, y: f64) -> bool { when { return x == y } }
+fn real_equal(x: f64, y: f64) -> bool { when { return x =={abs: -0.0} y } }
 fn bool_equal(x: bool, y: bool) -> bool { when { return x == y } }
 fn lifted_equal(x: i64, y: i64) -> bool => x == y
 test traces {
     assert eval twice([1, _, 2]) == [7, _, 11]
     assert eval named([0, 2], [0, 3], [false, true]) == [7, -3]
     assert eval over([1, 5]) == [1, 5]
-    assert eval two_failures([1], [1]) == [13]
     assert eval real_equal([1.0, 2.0], [1.0, 3.0]) == [true, false]
     assert eval bool_equal([true, false], [true, true]) == [true, false]
     assert eval lifted_equal([1, 2], [1, 3]) == [true, false]
@@ -315,7 +314,7 @@ test remainder_failure { eval rem([0]) }
 "#;
     let directory = scratch();
     let checked = Checked::from_source(directory.path(), source);
-    let (_, ran) = checked.run(&checked.output).unwrap();
+    let (_, mut ran) = checked.run_records(&checked.output).unwrap();
     assert_eq!(ran.len(), 10);
     assert!(matches!(ran[0].0, CaseOutcome::Passed));
     for ((outcome, _), (marker, code, node)) in ran[1..].iter().zip([
@@ -339,4 +338,15 @@ test remainder_failure { eval rem([0]) }
             "{outcome:?}"
         );
     }
+    let (_, record) = ran.remove(1);
+    let path = directory.path().join("graph_failure.txt");
+    RecordFile::create(&path, TARGET)
+        .unwrap()
+        .write(&[("m::graph_failure", record)])
+        .unwrap();
+    let record = fs::read_to_string(path).unwrap();
+    assert!(
+        record.contains("\ncell 0 13\nbroke numeric.division_by_zero\n"),
+        "{record}"
+    );
 }

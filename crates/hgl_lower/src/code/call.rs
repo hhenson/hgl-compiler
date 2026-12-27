@@ -133,6 +133,8 @@ pub struct Argument {
     pub parameter: usize,
     /// What is evaluated. A place stays typed until its path is lowered.
     pub value: Value,
+    /// The written scalar literal, including a unary minus (EXPR-13).
+    pub literal: Option<crate::simple::Simple>,
     /// How the callee takes it.
     pub pass: Pass,
     /// Where it comes from.
@@ -680,6 +682,7 @@ impl Values<'_> {
             call.arguments.push(Argument {
                 parameter: slot,
                 value,
+                literal: crate::simple::literal(expr),
                 pass,
                 source: Source::Written,
                 held,
@@ -710,9 +713,10 @@ impl Values<'_> {
                 continue;
             }
             let declared = binding.declared(slot);
-            let argument = |value, pass, source, held, fits| Argument {
+            let argument = |value, literal, pass, source, held, fits| Argument {
                 parameter: slot,
                 value,
+                literal,
                 pass,
                 source,
                 held,
@@ -766,7 +770,14 @@ impl Values<'_> {
                         Pass::Value
                     };
                     let source = Source::Default(Box::new(Scoped { body, of }));
-                    argument(value, pass, source, held, binding.fits(slot))
+                    argument(
+                        value,
+                        crate::simple::literal(&default),
+                        pass,
+                        source,
+                        held,
+                        binding.fits(slot),
+                    )
                 }
                 // UNIT-8: "A parameter whose type is written `T?` needs no
                 // default to be omitted: it is taken to have a default of
@@ -781,7 +792,14 @@ impl Values<'_> {
                         kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
                     };
                     let held = parameter.ty.clone();
-                    argument(value, Pass::Value, Source::Null, held, None)
+                    argument(
+                        value,
+                        Some(crate::simple::Simple::Null),
+                        Pass::Value,
+                        Source::Null,
+                        held,
+                        None,
+                    )
                 }
                 None => {
                     stop(Stop::Missing(parameter.name.clone()), at);

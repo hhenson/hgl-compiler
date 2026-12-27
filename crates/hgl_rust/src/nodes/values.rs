@@ -13,7 +13,7 @@ use hgl_lower::code::{
 };
 use hgl_lower::nodes::Role;
 
-use crate::natives::{self, Native, Policy};
+use crate::natives::{self, Native};
 use crate::program::place;
 
 use super::{Writer, indent, scalar_type};
@@ -253,42 +253,31 @@ impl Writer<'_> {
             return self.missing(at, format_args!("the call of `{name}` ({stop:?})"));
         }
         // NUM-11. Check equality options before selecting the exact body.
-        for argument in &call.arguments {
-            let parameter = &signature.parameters[argument.parameter];
-            if name == "eq_"
-                && parameter.configuration
-                && natives::is_tolerance(&parameter.name)
-                && !matches!(
-                    argument.value.kind,
-                    ValueKind::Literal(Constant::Written(Literal::Float(0.0) | Literal::Int(0)))
-                )
-            {
-                return self.missing(
-                    at,
-                    format_args!("the operation `eq_` with a nondefault `{}`", parameter.name),
-                );
+        if name == "eq_" {
+            for argument in &call.arguments {
+                let Some(parameter) = signature.parameters.get(argument.parameter) else {
+                    continue;
+                };
+                if parameter.configuration
+                    && natives::is_tolerance(&parameter.name)
+                    && !natives::zero_tolerance(argument.literal)
+                {
+                    return self.missing(
+                        at,
+                        format_args!("the operation `eq_` with a nondefault `{}`", parameter.name),
+                    );
+                }
             }
         }
         let native = match call.target {
-            Ok(Target::Operation(id)) => {
-                let policy = natives::policy(signature, &call.generics);
-                let selected = policy.map_or(Policy::None, |(_, _, selected)| selected);
-                let Some((_, native)) =
-                    natives::candidates(id).find(|(_, native)| native.policy == selected)
-                else {
-                    if let Some((option, member, _)) = policy {
-                        return self.missing(
-                            at,
-                            format_args!(
-                                "the operation `{name}` with `{option}: .{}`",
-                                member.unwrap_or("unknown")
-                            ),
-                        );
-                    }
-                    return self.missing(at, format_args!("the operation `{name}`"));
-                };
-                native
-            }
+            Ok(Target::Operation(id)) => match natives::resolve(id, signature, &call.generics) {
+                Ok((_, native)) => native,
+                Err(option) => {
+                    let suffix =
+                        option.map_or_else(String::new, |option| format!(" with {option}"));
+                    return self.missing(at, format_args!("the operation `{name}`{suffix}"));
+                }
+            },
             _ if natives::boolean_equality(program, module, declaration, &call.generics) => {
                 &natives::BOOL_EQUAL
             }
