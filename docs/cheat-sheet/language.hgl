@@ -35,6 +35,10 @@ const fn counted(values: ...i64) -> i64 {
     return number
 }
 const fn latest(values: ...i64) -> i64 => values[-1]
+const fn counted_later(values: ...i64) -> i64 {
+    let later = values[1:]
+    return counted(...later) + counted(...values[1:])
+}
 const fn shown<...As{1:*}>(values: ...As) -> str
     requires each arg in arg_keys(As) { As[arg] in {i64, str} } => format("{}", values[0])
 
@@ -61,6 +65,7 @@ test operators_and_packs {
     assert numbered(3) == (1, 3)
     assert counted(1, 2, 3) == 3
     assert latest(1, 2, 3) == 3
+    assert counted_later(1, 2, 3) == 4 && counted_later() == 0
     assert shown("a", 1) == "a"
 }
 

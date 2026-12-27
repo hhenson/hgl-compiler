@@ -229,6 +229,15 @@ mod requests;
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
 mod sizes;
+// Which positions a slice takes (EXPR-35).
+mod slice_walks;
+// The parts of a slice that decide a type or a pack's entries (EXPR-35, FN-19d).
+mod slice_constants;
+mod sliced_operands;
+// A slice, `x[a:b:c]`, and core's `slice` by its name (EXPR-35, GEN-19f).
+mod slices;
+// Which pack a name denotes, and a slice of one declared by position (FN-19, FN-19d).
+mod pack_slices;
 // What an instance judges of the types its body writes (GEN-7 I10, I11).
 mod instance_types;
 // A function's body and its statements: `let`, `var`, assignment, `return` (FN-7, EXPR-3).

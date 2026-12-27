@@ -468,6 +468,7 @@ impl<'a> Reader<'a> {
                     declaration: *declaration,
                     arguments: fields,
                     infer_types: false,
+                    defaulted: Vec::new(),
                     pending: crate::hir::PendingFields::default(),
                 }
             }
@@ -2109,6 +2110,7 @@ const OK: bool = 1.0 == 1
                     declaration: program.modules[core].declarations.len() + 10,
                     generics: Vec::new(),
                     type_packs: Vec::new(),
+                    defaulted: Vec::new(),
                     requirements: Vec::new(),
                     defer_pack_members: false,
                     contextual: Vec::new(),

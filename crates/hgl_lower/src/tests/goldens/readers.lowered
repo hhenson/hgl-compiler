@@ -432,6 +432,7 @@
                     declaration: 0,
                     generics: [],
                     type_packs: [],
+                    defaulted: [],
                     requirements: [],
                     defer_pack_members: false,
                     contextual: [],

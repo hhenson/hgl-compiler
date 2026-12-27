@@ -93,6 +93,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidates/literals.rs",
     "values/candidates/report.rs",
     "values/candidates/public_conditions.rs",
+    "values/candidates/slices.rs",
     "values/candidates/tag_tests.rs",
     "values/reports.rs",
     "values/readings.rs",
@@ -100,6 +101,11 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidate_contracts/ties.rs",
     "values/inference.rs",
     "values/forwarded_packs.rs",
+    "values/pack_slices.rs",
+    "values/slice_constants.rs",
+    "values/sliced_operands.rs",
+    "values/slice_walks.rs",
+    "values/slices.rs",
     "values/shared_packs.rs",
     "values/dependent_packs.rs",
     "values/format_calls.rs",
@@ -230,8 +236,6 @@ pub(crate) const CONVERTED: &[&str] = &[
 /// reads with them: six into `resolve.rs`, five out of `laws.rs` and one
 /// out of `read.rs`, so the rows hold their total. #1996 raised that of
 /// `resolve.rs` by one for the adaptor a `bind` names (SVC-11 item 9).
-/// #2936 raised that of `forms.rs` by two for a slice, which no pass reads
-/// yet (EXPR-35).
 pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 2 (#1438).
     ("assemble.rs", 1),
@@ -240,7 +244,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("documentation.rs", 1),
     ("resolve.rs", 30),
     // Slice 3 (#1439).
-    ("forms.rs", 3),
+    ("forms.rs", 1),
     ("phases.rs", 3),
     ("laws.rs", 0),
     ("signatures.rs", 3),
@@ -301,6 +305,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidates/literals.rs", 0),
     ("values/candidates/report.rs", 0),
     ("values/candidates/public_conditions.rs", 0),
+    ("values/candidates/slices.rs", 0),
     ("values/candidates/tag_tests.rs", 0),
     ("values/reports.rs", 0),
     ("values/readings.rs", 0),
@@ -308,6 +313,11 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidate_contracts/ties.rs", 0),
     ("values/inference.rs", 0),
     ("values/forwarded_packs.rs", 0),
+    ("values/pack_slices.rs", 0),
+    ("values/slice_constants.rs", 0),
+    ("values/sliced_operands.rs", 0),
+    ("values/slice_walks.rs", 0),
+    ("values/slices.rs", 0),
     ("values/shared_packs.rs", 0),
     ("values/dependent_packs.rs", 0),
     ("values/format_calls.rs", 0),

@@ -1126,6 +1126,7 @@ impl GraphDestinations {
             generics,
             type_packs,
             requirements,
+            defaulted,
             defer_pack_members,
             ..
         } = callee
@@ -1150,7 +1151,7 @@ impl GraphDestinations {
             at,
             (*module, *declaration),
             (generics, type_packs),
-            arguments,
+            (arguments, defaulted),
             (requirements, defer_pack_members),
         );
     }

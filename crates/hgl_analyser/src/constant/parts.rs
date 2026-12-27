@@ -17,7 +17,9 @@
 //! A part of a generic value parameter is held as the read it is
 //! ([`ConstantValue::Field`], [`ConstantValue::Entry`]) until the
 //! parameter is given a value, and so is one of a constant that a call
-//! computes, which has no value here.
+//! computes, which has no value here. The octets of a `bytes` are worked
+//! out where it is core's `convert` of a constant `str`, or such joined
+//! with `+` ([`octets`]).
 
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
@@ -26,8 +28,8 @@ use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
 use super::{
-    At, ConstantValue, DeclarationKind, Fault, Scope, Typed, bound, fit, fits, module_constant,
-    name, names_constant_of, operand, value, written_inputs, written_type,
+    At, ConstantValue, Constants, DeclarationKind, Fault, Scope, Typed, bound, fit, fits,
+    module_constant, name, names_constant_of, operand, value, written_inputs, written_type,
 };
 use crate::body::terms::{CoreName, Head, NameKey, Operand, Policy, Role};
 use crate::body::walk::{self, own};
@@ -35,6 +37,8 @@ use crate::body::{Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
     Form, constant_expression, constant_type, default_of, generic_forms, type_input, type_parts,
 };
+use crate::hir::BinaryOperator;
+use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::type_facts::symbolic;
 use crate::types::{NamedKind, Scalar, Type};
@@ -203,17 +207,12 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     }
     // A local, a parameter and a function are no constant.
     let root = name(base, scope)?;
-    let mut place = declared(base, scope);
-    for step in steps.iter().rev() {
-        place = place.and_then(|place| place_of_part(place, step, scope));
-    }
     // A part whose type is not known here cannot be held to its place's.
-    let ty = place
-        .and_then(|place| {
-            let ty = place_type(&place, scope)?;
-            (place.at.owner == at.owner || !names_parameter(&ty)).then_some(ty)
-        })
-        .ok_or(Fault::NotConstant)?;
+    let (ty, place) =
+        type_of_read(declared(base, scope), &steps, scope).ok_or(Fault::NotConstant)?;
+    if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
+        return Err(Fault::NotConstant);
+    }
 
     let held = steps
         .iter()
@@ -225,16 +224,156 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let depth = scope.constants.depth.get();
     if depth < DEPTH {
         scope.constants.depth.set(depth + 1);
-        let read = followed(root.value, steps, &ty, scope);
+        let read = followed(root.value, steps, (&ty, &held), scope);
         scope.constants.depth.set(depth);
         if let Some(read) = read? {
             return Ok(read);
         }
     }
+    let held = match held {
+        // GEN-8c: a generic argument says which entry this takes. What it is
+        // taken from is known now, and an instance has only this value to
+        // judge it by.
+        ConstantValue::Entry(of, key) => {
+            let of = known_base(at, scope).unwrap_or(*of);
+            ConstantValue::entry_of(&of, &key)
+        }
+        held => held,
+    };
     match held {
         ConstantValue::Unevaluated => Err(Fault::NotConstant),
         held => Ok(Typed::of(held, Some(ty))),
     }
+}
+
+/// The type of what `steps`, the last first, take of a value whose place has
+/// the written type `place` (TYPE-4, EXPR-7), and that type as it is written
+/// where it is. `None` where it is not told here.
+fn type_of_read<'s>(
+    place: Option<Place<'s>>,
+    steps: &[Step],
+    scope: &Scope<'s>,
+) -> Option<(Type, Option<Place<'s>>)> {
+    let (last, before) = steps.split_first()?;
+    let place =
+        (before.iter().rev()).try_fold(place?, |place, step| place_of_part(place, step, scope))?;
+    if reads_an_octet(&place, last, scope) {
+        return Some((Type::Scalar(Scalar::I64), None));
+    }
+    let place = place_of_part(place, last, scope)?;
+    Some((place_type(&place, scope)?, Some(place)))
+}
+
+/// `value` with each part it reads of a constant that is held by its name
+/// worked out where that is known now: an instance has given what it reads,
+/// `H.data[2]`, or which part, `BLOCKS[I][2]` (GEN-8c). A read that fails
+/// (EXPR-7) is one of an empty list, which has no value and fails wherever it
+/// is evaluated.
+pub(super) fn read_out(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> ConstantValue {
+    let part = |value: &ConstantValue| read_out(value, program, constants);
+    let boxed = |value: &ConstantValue| Box::new(part(value));
+    let value = match value {
+        ConstantValue::Field(of, name) => ConstantValue::Field(boxed(of), name.clone()),
+        ConstantValue::Entry(of, key) => {
+            // `BLOCKS[H.data[0] - 65]`: the entry is found by what its key
+            // comes to. A key that fails is kept, and fails the read (ERR-9).
+            let key = part(key);
+            let key = match super::fails_when_given(&key, &|_| None) {
+                true => key,
+                false => key.substituted(&|_| None),
+            };
+            ConstantValue::Entry(boxed(of), Box::new(key))
+        }
+        ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
+        ConstantValue::Binary(operator, left, right) => {
+            return ConstantValue::Binary(*operator, boxed(left), boxed(right));
+        }
+        ConstantValue::RangeLength(lower, upper) => {
+            return ConstantValue::RangeLength(boxed(lower), boxed(upper));
+        }
+        ConstantValue::Constructed { of, members, from } => {
+            return ConstantValue::Constructed {
+                of: of.clone(),
+                members: members.clone(),
+                from: boxed(from),
+            };
+        }
+        ConstantValue::List(values) => {
+            return ConstantValue::List(values.iter().map(part).collect());
+        }
+        ConstantValue::Tuple(values) => {
+            return ConstantValue::Tuple(values.iter().map(part).collect());
+        }
+        value => return value.clone(),
+    };
+    match read_from_its_name(&value, program, constants) {
+        Some(read) if read.failed => ConstantValue::Entry(
+            Box::new(ConstantValue::List(Vec::new())),
+            Box::new(ConstantValue::Int(0)),
+        ),
+        Some(read) => read.value,
+        None => value,
+    }
+}
+
+/// What the read `value` of a part of a constant held by its name comes to.
+/// `None` where it is another read, or is not worked out.
+fn read_from_its_name(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> Option<Typed> {
+    let mut steps = Vec::new();
+    let mut root = value;
+    let declared = loop {
+        root = match root {
+            ConstantValue::Field(of, name) => {
+                steps.push(Step::Field(name.clone()));
+                of
+            }
+            ConstantValue::Entry(of, key) => {
+                let ty = super::given_type(program, key);
+                steps.push(Step::Entry(Box::new(Typed::of((**key).clone(), ty))));
+                of
+            }
+            ConstantValue::Named {
+                module,
+                declaration,
+                ..
+            } => break (*module, *declaration),
+            _ => return None,
+        };
+    };
+    let place = type_of_constant(program, declared)?;
+    let scope = Scope {
+        program,
+        file: place.file,
+        parameter: &|_| None,
+        arguments: &[],
+        type_packs: &[],
+        constants,
+    };
+    let (ty, _) = type_of_read(Some(place), &steps, &scope)?;
+    if names_parameter(&ty) {
+        return None;
+    }
+    followed(root.clone(), steps, (&ty, value), &scope).ok()?
+}
+
+/// What the read `at` of an entry takes it from, a part of a constant itself,
+/// where its entries are worked out.
+fn known_base(at: At, scope: &Scope) -> Option<ConstantValue> {
+    let (base, _) = step(at, scope).ok()??;
+    let base = reads_a_part(base).then(|| part(base, scope))?.ok()?.value;
+    let entries = matches!(
+        base,
+        ConstantValue::Str(_) | ConstantValue::List(_) | ConstantValue::Octets { .. }
+    );
+    (entries && super::worked_out(&base)).then_some(base)
 }
 
 /// The base of the read `at` and the step it takes, or `None` where `at`
@@ -334,18 +473,28 @@ fn struct_of(place: At, program: &Program) -> Option<(usize, usize)> {
     }
 }
 
+/// True for an `i64`. EXPR-7: brackets read an element of each type whose
+/// elements stand in an order by such an index.
+fn index(key: &Typed) -> bool {
+    key.ty()
+        .is_some_and(|ty| fits(ty, &Type::Scalar(Scalar::I64)))
+}
+
+/// True where `step` takes an element of a `bytes`. EXPR-7: it is the
+/// octet there, an `i64`: a type that is written nowhere, and that has no
+/// part of its own, so such a step is the last one a read takes.
+fn reads_an_octet<'s>(place: &Place<'s>, step: &Step, scope: &Scope<'s>) -> bool {
+    matches!(step, Step::Entry(key) if index(key))
+        && scalar(place.clone().resolved(scope).at) == Some(Scalar::Bytes)
+}
+
 /// The written type of the part of a value of type `place` that `step`
 /// takes (TYPE-4, EXPR-7). `None` where such a value has no such part, or
-/// where its type is not told by what is written there.
+/// where its type is not told by what is written there, as that of an
+/// octet is not ([`reads_an_octet`]).
 fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option<Place<'s>> {
     let place = place.resolved(scope);
     let at = place.at;
-    // EXPR-7: brackets read an element of each type whose elements stand in
-    // an order by an `i64` index.
-    let index = |key: &Typed| {
-        key.ty()
-            .is_some_and(|ty| fits(ty, &Type::Scalar(Scalar::I64)))
-    };
     match (at.form(), step) {
         (WrittenForm::NamedType, Step::Field(name)) => {
             let (of, given) = place.structure(scope.program)?;
@@ -509,11 +658,12 @@ enum Source<'s> {
 }
 
 /// What taking `steps`, the last first, from the constant `root` comes
-/// to, as a value of `ty`. `None` where it is not worked out.
+/// to, as a value of `ty`. `held` is the read as it is held where that is
+/// no value of its own. `None` where it is not worked out.
 fn followed(
     root: ConstantValue,
     mut steps: Vec<Step>,
-    ty: &Type,
+    (ty, held): (&Type, &ConstantValue),
     scope: &Scope,
 ) -> Result<Option<Typed>, Fault> {
     let program = scope.program;
@@ -562,7 +712,17 @@ fn followed(
                     return Err(Fault::Reported);
                 }
                 let Some(taken) = steps.last() else {
-                    return whole(at, ty, &inner);
+                    let read = whole(at, ty, &inner)?;
+                    // A `bytes` made here is no constant that has a name,
+                    // and is held as the part it is.
+                    if read.is_none()
+                        && *ty == Type::Scalar(Scalar::Bytes)
+                        && let Some(octets) = made_octets(at, &inner)
+                    {
+                        let read = with_octets(held.clone(), octets);
+                        return Ok(Some(Typed::of(read, Some(ty.clone()))));
+                    }
+                    return Ok(read);
                 };
                 if let Some(key) = names_constant_of(at, &inner) {
                     // Its failure, or its cycle, is reported where it is
@@ -721,6 +881,16 @@ fn entry<'s>(
             None => Selected::Untold,
         });
     }
+    // An octet of a `bytes` is none either.
+    if scalar(place.at) == Some(Scalar::Bytes) {
+        return Ok(match (octets(at, scope), &key.value) {
+            (Some(octets), ConstantValue::Int(index)) => match octets.at(*index) {
+                Some(octet) => Selected::Value(Source::Value(ConstantValue::Int(octet.into()))),
+                None => Selected::Outside,
+            },
+            _ => Selected::Untold,
+        });
+    }
     let entries = written_inputs(at);
     let written = |used: Use| Selected::Value(Source::Written((at.to(used), scope.file), None));
     Ok(match (place.at.form(), at.form()) {
@@ -775,16 +945,147 @@ fn entry<'s>(
     })
 }
 
+/// The octets the expression `at`, of a `bytes`, comes to: those of a
+/// constant or of a part of one, or [`made_octets`]. `None` where they are
+/// not worked out here.
+fn octets(at: At, scope: &Scope) -> Option<Octets> {
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    if at.missing() {
+        return None;
+    }
+    if !matches!(at.term(), Term::Ref(_)) && !reads_a_part(at) {
+        return made_octets(at, scope);
+    }
+    match value(at, Some(&Type::Scalar(Scalar::Bytes)), scope)
+        .ok()?
+        .value
+    {
+        ConstantValue::Octets { octets, .. } => Some(octets),
+        _ => None,
+    }
+}
+
+/// The octets of a `bytes` that `at` makes: of core's `convert` of a
+/// constant `str`, its UTF-8, and of two joined by `+` (OPS-1).
+pub(super) fn made_octets(at: At, scope: &Scope) -> Option<Octets> {
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    if let Term::Apply {
+        head: Head::Identity(CoreName::Binary(BinaryOperator::Add)),
+        ..
+    } = at.term()
+    {
+        if super::configured(at) {
+            return None;
+        }
+        let (left, right, _) = super::operands(at).ok()?;
+        return Some(Octets::joined(octets(left, scope)?, octets(right, scope)?));
+    }
+    let text = converted(at, scope)?;
+    let of = |read: Result<Typed, Fault>| match read.ok()?.value {
+        ConstantValue::Str(text) => Some(Octets::of(&text)),
+        _ => None,
+    };
+    // UNIT-13: a constant "has that one value wherever it is read", so its
+    // octets are made once, for whichever name of it is converted.
+    let Some(key) = first_name(text, scope) else {
+        return of(value(text, Some(&Type::Scalar(Scalar::Str)), scope));
+    };
+    if let Some(octets) = scope.constants.texts.borrow().get(&key) {
+        return Some(octets.clone());
+    }
+    let octets = of(module_constant(scope, key))?;
+    (scope.constants.texts.borrow_mut()).insert(key, octets.clone());
+    Some(octets)
+}
+
+/// The constant that `at` names, or the one that names no other where each
+/// names the next (UNIT-13). `None` where `at` names none.
+fn first_name(at: At, scope: &Scope) -> Option<(usize, usize)> {
+    let key = names_constant_of(at.to(walk::ungrouped(at.body, at.used)), scope)?;
+    if !scope.constants.known.borrow().contains_key(&key) {
+        // Working it out finds what it names.
+        module_constant(scope, key).ok()?;
+    }
+    let first = scope.constants.first_names.borrow().get(&key).copied();
+    Some(first.unwrap_or(key))
+}
+
+/// Keeps which constant `key` is one more name of, where its expression `at`
+/// names one, which has been worked out.
+pub(super) fn keep_name(key: (usize, usize), at: At, scope: &Scope) {
+    if let Some(first) = first_name(at, scope) {
+        (scope.constants.first_names.borrow_mut()).insert(key, first);
+    }
+}
+
+/// What core's `convert` is given in the call `at`, by position or by its
+/// parameter's name (EXPR-2), where that is all the call says but for the
+/// types of a `bytes` made of a `str`.
+fn converted<'b>(at: At<'b>, scope: &Scope) -> Option<At<'b>> {
+    let Term::Apply {
+        head: Head::Callable(callee),
+        inputs,
+    } = at.term()
+    else {
+        return None;
+    };
+    let Binding::Declarations {
+        module,
+        declarations,
+    } = bound(at.to(*callee), scope)?.1
+    else {
+        return None;
+    };
+    let of = &scope.program.modules[*module].declarations;
+    if Some(*module) != scope.program.core()
+        || !(declarations.iter()).all(|&declaration| of[declaration].name == "convert")
+    {
+        return None;
+    }
+    let operator = (declarations.iter().map(|&declaration| &of[declaration]))
+        .find(|declared| declared.kind == DeclarationKind::Operator)?;
+    let public = scope.program.body_tree.owner(operator.typing_owner());
+    let taken = public.declaration.parameters.first()?.name.as_ref()?;
+    let mut given = None;
+    // GEN-8: the types written are `convert<T, V, O>`'s, in that order.
+    let mut types = [Scalar::Bytes, Scalar::Str, Scalar::Bytes].into_iter();
+    for input in inputs {
+        let value = at.to(input.value);
+        match &input.role {
+            Role::Generic if scalar(value.own()) == Some(types.next()?) => {}
+            Role::Positional if given.is_none() => given = Some(value),
+            Role::Labelled(label) if given.is_none() && label.text == taken.text => {
+                given = Some(value);
+            }
+            _ => return None,
+        }
+    }
+    given
+}
+
+/// `read`, a `bytes` held as what names it, with its octets.
+pub(super) fn with_octets(read: ConstantValue, octets: Octets) -> ConstantValue {
+    match read {
+        // Its own octets are the ones it has.
+        read @ ConstantValue::Octets { .. } => read,
+        read => ConstantValue::Octets {
+            read: Box::new(read),
+            octets,
+        },
+    }
+}
+
 /// The position the index `index` reads in a list of `length`: one below
 /// zero counts from the end (EXPR-7).
-fn position(index: i64, length: usize) -> Option<usize> {
+pub(crate) fn position(index: i64, length: usize) -> Option<usize> {
     let length = i64::try_from(length).ok()?;
     let index = if index < 0 { index + length } else { index };
     usize::try_from(index).ok().filter(|_| index < length)
 }
 
 impl ConstantValue {
-    /// What `self[key]` selects of a `str`, or of a list or a tuple whose
+    /// What `self[key]` selects of a `str`, of a `bytes` whose octets are
+    /// known, or of a list or a tuple whose
     /// elements are worked out. The type of a tuple's read has held its
     /// index within its length.
     pub(super) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
@@ -796,6 +1097,12 @@ impl ConstantValue {
                 Some(position) => Selected::Value(values[position].clone()),
                 None => Selected::Outside,
             },
+            (ConstantValue::Octets { octets, .. }, ConstantValue::Int(index)) => {
+                match octets.at(*index) {
+                    Some(octet) => Selected::Value(ConstantValue::Int(octet.into())),
+                    None => Selected::Outside,
+                }
+            }
             (ConstantValue::Str(text), ConstantValue::Int(index)) => {
                 match crate::hir::character_at(text, *index) {
                     Some(character) => Selected::Value(ConstantValue::Str(character)),
@@ -849,6 +1156,7 @@ impl ConstantValue {
                 | ConstantValue::Binary(..)
                 | ConstantValue::Field(..)
                 | ConstantValue::Entry(..)
+                | ConstantValue::Octets { .. }
         )
     }
 }

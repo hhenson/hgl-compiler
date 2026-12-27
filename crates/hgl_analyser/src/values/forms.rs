@@ -192,15 +192,23 @@ impl<'a> Typer<'a> {
     /// result, which are the result's own (ERR-3)"; ERR-12): a result's
     /// T, the value of a `T?`. `reads` says whether a `T?`'s payload is
     /// one this place reads, a struct's for a member, a list's for an
-    /// index; what is not is left as it is.
+    /// index; what is not is left as it is. TYPE-14: the `?` of a window
+    /// "just means the value can be omitted": the window is never null, and
+    /// is read as the window it is.
     pub(super) fn received(&mut self, base: Expr, reads: impl Fn(&Type) -> bool) -> Expr {
-        let base = match &base.ty {
+        let mut base = match &base.ty {
             Type::Result { value, .. } if whole(&base.ty) && !open(value) => {
                 self.take(base, Taken::Value)
             }
             _ => base,
         };
         match &base.ty {
+            Type::Nullable(payload)
+                if matches!(**payload, Type::RollingWindow { .. }) && reads(payload) =>
+            {
+                base.ty = base.ty.omission_removed().clone();
+                base
+            }
             Type::Nullable(payload) if reads(payload) => self.take(base, Taken::Read),
             _ => base,
         }
@@ -391,6 +399,14 @@ pub(super) fn index_collection(ty: &Type) -> bool {
     )
 }
 
+/// GEN-19f, condition 1: the types whose slices are core's, whatever
+/// candidates are declared: those an index reads but a dictionary, whose
+/// entries stand in no order.
+pub(super) fn is_row(ty: &Type) -> bool {
+    let ty = atomic_payload(ty);
+    index_collection(ty) && !matches!(ty, Type::Dict { .. })
+}
+
 /// EXPR-7: an element of a `str` is a `str` of one character.
 const CHARACTER: &Type = &Type::Scalar(Scalar::Str);
 /// EXPR-7: an element of a `bytes` is its octet, an `i64` from 0 to 255.
@@ -421,8 +437,14 @@ pub(super) fn indexed_payload(mut ty: &Type) -> &Type {
 impl Typer<'_> {
     /// Read a bracket base through the same wrappers as indexed_payload.
     pub(super) fn index_receiver(&mut self, mut base: Expr) -> Expr {
-        while let Some((read, _)) = index_read(&base.ty) {
-            base = self.take(base, read);
+        while let Some((read, inner)) = index_read(&base.ty) {
+            // TYPE-14: an optional window can be omitted. Its elements
+            // are read from the window without a nullable payload read.
+            if matches!(read, Taken::Read) && matches!(inner, Type::RollingWindow { .. }) {
+                base.ty = inner.clone();
+            } else {
+                base = self.take(base, read);
+            }
         }
         base
     }
