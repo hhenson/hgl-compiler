@@ -243,11 +243,12 @@ fn a_blocked_child_signal_holds_up_no_limited_test() {
     SigSet::from(Signal::SIGCHLD).thread_block().unwrap();
     // Of two jobs, `held` has one until it is released, so `next` starts
     // only as `ends` is found to have ended. Were that at a limit, `held`,
-    // whose own is the shorter, would have been ended before.
+    // whose own is the shorter, would have been ended before. Both are short
+    // enough for that to fail here, and nothing waits for them otherwise.
     write(
         root,
         "src/a.hgl",
-        "module a\n@timeout(1h)\nintegration_test ends { assert true }\n\
+        "module a\n@timeout(40s)\nintegration_test ends { assert true }\n\
         @timeout(30s)\nintegration_test held { assert true }\n\
         test next { assert true }\n",
     );
