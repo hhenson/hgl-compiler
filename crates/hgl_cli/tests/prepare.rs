@@ -457,6 +457,60 @@ fn a_missing_cache_is_protected_across_case_aliases() {
     }
 }
 
+/// LIB-11, #3706: the project can have a second name of its own, here in
+/// another case, while the directories below it are missing. Whether it
+/// has depends on the filesystem of `TMPDIR`.
+#[test]
+fn a_missing_cache_is_protected_under_another_name_of_the_project() {
+    let dir = tempdir().unwrap();
+    let project_dir = dir.path().join("demo");
+    fs::create_dir(&project_dir).unwrap();
+    project(&project_dir);
+    let other = dir.path().join("Demo");
+    if !other.exists() {
+        // Names that differ in case are two here.
+        return;
+    }
+    for (existing, cache) in [
+        ("", "native/hgraph/demo"),
+        ("native", "native/HGraph/demo"),
+        ("native/hgraph", "Native/hgraph/Demo"),
+    ] {
+        fs::create_dir_all(project_dir.join(existing)).unwrap();
+        let output = prepare_with(&project_dir, &other.join(cache), &[], 2);
+        assert_eq!(text(&output.stdout), format!("refused    {HEADER}\n"));
+        assert!(!project_dir.join("native/hgraph/demo").exists());
+    }
+}
+
+/// LIB-11, #3706: a link to `file/` or `file/.` leads nowhere, so it is
+/// an error and not the file. A missing target may still end so.
+#[cfg(unix)]
+#[test]
+fn a_cache_link_that_needs_a_directory_does_not_lead_to_a_file() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    for (i, target) in ["hgl.toml/", "hgl.toml/."].into_iter().enumerate() {
+        let (alias, chain) = (format!("alias{i}"), format!("chain{i}"));
+        symlink(target, dir.join(&alias)).unwrap();
+        symlink(&alias, dir.join(&chain)).unwrap();
+        for cache in [alias, chain] {
+            let output = prepare_with(dir, Path::new(&cache), &[], 2);
+            assert!(
+                text(&output.stderr).contains("cannot resolve the library cache"),
+                "{target}: {output:?}"
+            );
+            assert!(!dir.join("native").exists());
+        }
+    }
+    symlink("elsewhere/.", dir.join("missing")).unwrap();
+    prepare_with(dir, Path::new("missing"), &[], 0);
+    assert!(dir.join(HEADER).is_file() && dir.join(STUB).is_file());
+}
+
 /// LIB-11: the last allowed link still has a target. One more must fail
 /// explicitly, even if the target would be outside the provider tree.
 #[cfg(unix)]

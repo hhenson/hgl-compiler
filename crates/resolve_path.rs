@@ -4,8 +4,18 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+/// Whether `path` ends in a separator, or in `.` after one.
+fn needs_directory(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let bytes = bytes.strip_suffix(b".").unwrap_or(bytes);
+    bytes
+        .last()
+        .is_some_and(|&last| std::path::is_separator(last.into()))
+}
+
 /// Resolve each link before processing the next component. The caller
-/// decides which lookup errors can be ignored, including at `..`.
+/// decides which lookup errors can be ignored, including at `..` and
+/// where a link's target must be a directory.
 pub(crate) fn resolve_path(
     path: &Path,
     lookup: fn(&Path) -> io::Result<Option<PathBuf>>,
@@ -42,6 +52,11 @@ pub(crate) fn resolve_path(
                 }
                 other => resolved.push(other.as_os_str()),
             }
+        }
+        // `components` drops a last `/` or `/.`, which only a directory
+        // may have. An empty name keeps it for the lookup.
+        if needs_directory(path) {
+            lookup(&resolved.join(""))?;
         }
         Ok(())
     }

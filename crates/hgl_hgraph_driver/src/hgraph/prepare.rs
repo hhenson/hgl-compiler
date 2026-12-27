@@ -22,6 +22,7 @@ use hgl_hgraph::provider::{self, Provider};
 use hgl_source::SourceMap;
 use walkdir::WalkDir;
 
+use super::build::same_file;
 use crate::{EXIT_FAILED, report};
 
 #[path = "../../../resolve_path.rs"]
@@ -105,23 +106,26 @@ pub(super) fn run(
     }
     // A failed lookup prevents writes, but the stale scan can still
     // report the project's readable headers.
-    let (cache, can_write) = match project.cache.as_deref().map(cache_path).transpose() {
-        Ok(cache) => (cache, true),
+    let resolved = project.cache.as_deref().map(|cache| {
+        let cache = cache_path(cache)?;
+        let inside = contains(&cache, &project.directory)?;
+        Ok::<_, String>((cache, inside))
+    });
+    let (cache, can_write) = match resolved.transpose() {
+        Ok(Some((_, true))) => {
+            eprintln!(
+                "hgl: {}: a fetched library's tree is never changed (LIB-11)",
+                project.directory.display()
+            );
+            return ExitCode::from(EXIT_FAILED);
+        }
+        Ok(cache) => (cache.map(|(cache, _)| cache), true),
         Err(error) => {
             eprintln!("hgl: cannot resolve the library cache: {error}");
             failed = true;
             (None, false)
         }
     };
-    if let Some(cache) = &cache
-        && project.directory.starts_with(cache)
-    {
-        eprintln!(
-            "hgl: {}: a fetched library's tree is never changed (LIB-11)",
-            project.directory.display()
-        );
-        return ExitCode::from(EXIT_FAILED);
-    }
     let project = &Project {
         args: project,
         cache,
@@ -240,7 +244,7 @@ fn place(project: &Project<'_>, path: &str) -> Result<PathBuf, String> {
     for part in directories {
         spelled(&at, part)?;
         at.push(part);
-        if let Some(why) = foreign(project, &at) {
+        if let Some(why) = foreign(project, &at)? {
             return Err(why);
         }
     }
@@ -250,61 +254,83 @@ fn place(project: &Project<'_>, path: &str) -> Result<PathBuf, String> {
 
 /// LIB-11: only a missing component may be assumed safe to append.
 fn cache_path(cache: &Path) -> Result<PathBuf, String> {
-    let resolved = resolve_path::resolve_path(cache, |part| match part.symlink_metadata() {
+    resolve_path::resolve_path(cache, |part| match part.symlink_metadata() {
         Ok(entry) if entry.is_symlink() => part.read_link().map(Some),
         Ok(_) => Ok(None),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     })
-    .map_err(|error| format!("{}: {error}", cache.display()))?;
+    .map_err(|error| format!("{}: {error}", cache.display()))
+}
 
-    // Match the canonical spelling of the manifest directory, including
-    // the volume prefix on Windows, even when the cache itself is absent.
-    for prefix in resolved.ancestors() {
-        match prefix.canonicalize() {
-            Ok(mut path) => {
-                let tail = resolved
-                    .strip_prefix(prefix)
+/// The part of `path` that exists, and the missing rest of it. `None`
+/// where not even its root exists, as on an absent Windows drive.
+fn split(path: &Path) -> Result<Option<(&Path, &Path)>, String> {
+    for existing in path.ancestors() {
+        match fs::metadata(existing) {
+            Ok(_) => {
+                let missing = path
+                    .strip_prefix(existing)
                     .expect("an ancestor is a prefix");
-                path.extend(tail.components());
-                return Ok(path);
+                return Ok(Some((existing, missing)));
             }
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("{}: {error}", prefix.display())),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", existing.display())),
         }
     }
-    Ok(resolved)
+    Ok(None)
+}
+
+/// Whether two names lead, or would once made, to one directory. The
+/// names of what exists prove nothing: a casefolded parent or a second
+/// mount gives one directory several. Those of what does not exist yet
+/// are compared by the case rule of [`spelled`].
+fn same_place(left: &Path, right: &Path) -> Result<bool, String> {
+    let (Some((left, left_missing)), Some((right, right_missing))) = (split(left)?, split(right)?)
+    else {
+        return Ok(false);
+    };
+    Ok(left_missing
+        .as_os_str()
+        .eq_ignore_ascii_case(right_missing.as_os_str())
+        && same_file(left, right)?)
+}
+
+/// Whether `directory` is `cache` or lies below it.
+fn contains(cache: &Path, directory: &Path) -> Result<bool, String> {
+    for parent in directory.ancestors() {
+        if same_place(parent, cache)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Why `directory`, which is below the project's, is no part of the
 /// project, where it is not: what it leads to is another's, or it is the
 /// tree of a library, which its own manifest heads, or it is the library
-/// cache (LIB-11).
-fn foreign(project: &Project<'_>, directory: &Path) -> Option<String> {
+/// cache (LIB-11). An error where that cannot be found out.
+fn foreign(project: &Project<'_>, directory: &Path) -> Result<Option<String>, String> {
     let shown = directory.display();
     if fs::symlink_metadata(directory).is_ok_and(|found| found.is_symlink()) {
-        return Some(format!(
+        return Ok(Some(format!(
             "{shown} is a link, and only the project's own directory is written"
-        ));
+        )));
     }
     if fs::symlink_metadata(directory.join(project.args.manifest)).is_ok() {
-        return Some(format!(
+        return Ok(Some(format!(
             "{shown} has its own {}, and only this project's directory is written",
             project.args.manifest
-        ));
+        )));
     }
-    let resolved = project.cache.as_deref()?;
-    let cache = project.args.cache.as_deref()?;
-    // For missing names apply the same case rule as spelled. Recheck the
-    // configured path too, since an earlier write may have made it live.
-    let case_alias = resolved.starts_with(&project.args.directory)
-        && directory
-            .as_os_str()
-            .eq_ignore_ascii_case(resolved.as_os_str());
-    let same = directory == resolved
-        || (case_alias && matches!(directory.try_exists(), Ok(false)))
-        || matches!((directory.canonicalize(), cache.canonicalize()), (Ok(a), Ok(b)) if a == b);
-    same.then(|| format!("{shown} is the library cache, which is never written here (LIB-11)"))
+    let (Some(resolved), Some(configured)) = (&project.cache, &project.args.cache) else {
+        return Ok(None);
+    };
+    // Recheck the configured path too, since an earlier write may have
+    // made it live.
+    let same =
+        same_place(directory, resolved)? || matches!(same_file(directory, configured), Ok(true));
+    Ok(same.then(|| format!("{shown} is the library cache, which is never written here (LIB-11)")))
 }
 
 /// Refuses `name` where `directory` has an entry that differs from it in
@@ -415,8 +441,10 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
     let mut root = project.args.directory.clone();
     for part in DIRECTORY {
         root.push(part);
-        if foreign(project, &root).is_some() {
-            return (Vec::new(), Vec::new());
+        match foreign(project, &root) {
+            Ok(None) => {}
+            Ok(Some(_)) => return (Vec::new(), Vec::new()),
+            Err(error) => return (Vec::new(), vec![error]),
         }
         match root.try_exists() {
             Ok(true) => {}
@@ -435,7 +463,8 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| {
-            !entry.file_type().is_dir() || foreign(project, entry.path()).is_none()
+            // The walk itself reports a directory that cannot be read.
+            !entry.file_type().is_dir() || !matches!(foreign(project, entry.path()), Ok(Some(_)))
         });
     for entry in entries {
         let entry = match entry {
@@ -460,4 +489,45 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
         }
     }
     (found, unread)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A link to the project stands in for the second name that a
+    /// casefolded parent or another mount gives it: no lookup turns either
+    /// name into the other. Neither file has a place in the cache, whichever
+    /// of its directories exist (LIB-11, #3706).
+    #[test]
+    fn a_cache_under_a_second_name_of_the_project_is_not_written() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let directory = root.join("demo");
+        fs::create_dir(&directory).unwrap();
+        let other = root.join("other");
+        std::os::unix::fs::symlink("demo", &other).unwrap();
+        // The project lies in a cache that has another name for it.
+        assert_eq!(contains(&other, &directory), Ok(true));
+        assert_eq!(contains(&other.join("native"), &directory), Ok(false));
+        for existing in ["", "native", "native/hgraph", "native/hgraph/demo"] {
+            fs::create_dir_all(directory.join(existing)).unwrap();
+            for (cache, refused) in [("demo", true), ("demos", false)] {
+                let cache = other.join("native/hgraph").join(cache);
+                let args = PrepareArgs {
+                    directory: directory.clone(),
+                    manifest: "hgl.toml",
+                    cache: Some(cache.clone()),
+                };
+                let project = Project {
+                    args: &args,
+                    cache: Some(cache),
+                };
+                for file in ["demo/text.hpp", "demo/text.cpp"] {
+                    let placed = place(&project, file);
+                    assert_eq!(placed.is_err(), refused, "{existing}: {placed:?}");
+                }
+            }
+        }
+    }
 }
