@@ -279,8 +279,8 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
 };
 } // namespace detail
 
-/// ERR-8, RUN-4: compose the call once. The default branch accepts successive
-/// live keys, so even a tick immediately following a failure selects afresh.
+/// ERR-8, RUN-4: compose the call once and alternate between two live
+/// branches so a tick immediately following a failure selects afresh.
 template <class G, class... Args>
 auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... args) {
     using Branches = detail::CaptureBranches<G>;
@@ -308,10 +308,13 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
         return compile_shaped_child<typename Branches::Ended>(wiring, ports...);
     }, inputs);
     std::vector<hgraph::SwitchBranchGraph> branches;
-    branches.push_back({hgraph::Value{i64{0}}, std::move(ended.graph)});
-    hgraph::SwitchBranchGraph fallback{{}, std::move(live.graph)};
+    // Distinct keys that select the same fallback can keep the same SDK
+    // branch. Give each live key its own branch using the same compiled call.
+    branches.push_back({hgraph::Value{i64{1}}, live.graph});
+    branches.push_back({hgraph::Value{i64{2}}, std::move(live.graph)});
+    hgraph::SwitchBranchGraph inactive{{}, std::move(ended.graph)};
     auto branch = hgraph::compiled::switch_(wiring, key.erased(), live.inputs, std::move(branches),
-                                            std::move(fallback));
+                                            std::move(inactive));
     using Keys = key_ticks::KeyTicks<typename Result::schema>;
     if constexpr (Keys::any) {
         const auto moved = key_ticks::all_key_ticks(wiring, {

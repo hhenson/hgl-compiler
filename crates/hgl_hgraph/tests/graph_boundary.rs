@@ -32,7 +32,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("statements.rs", 24, 9),
     ("statements/hooks.rs", 0, 0),
     ("calls.rs", 27, 4),
-    ("expressions.rs", 77, 35),
+    // Includes the typed leaf for a materialized nullable generic value (GEN-8).
+    ("expressions.rs", 77, 36),
     ("values.rs", 2, 0),
     ("windows.rs", 25, 15),
     ("types.rs", 0, 0),

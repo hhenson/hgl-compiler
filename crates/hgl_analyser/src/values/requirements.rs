@@ -52,7 +52,7 @@ pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
 pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
-pub(super) use stated::abstract_struct;
+pub(super) use stated::{abstract_struct, matching_condition};
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
 pub(crate) use unmatched::warn_unmatched;
@@ -2646,6 +2646,17 @@ impl<'a> Typer<'a> {
         if !asked.options.is_empty() {
             return None;
         }
+        if stating.iter().any(|said| said.asking.options.is_empty())
+            && let Some(at) = first_operand(public, given)
+        {
+            self.note_stated(
+                operator,
+                at,
+                stating
+                    .iter()
+                    .map(|said| (said.required.index, said.asking.options.is_empty())),
+            );
+        }
         stating.retain(|said| said.asking.options.is_empty());
         let result = said_result(&stating).ok()?;
         stating
@@ -2678,10 +2689,13 @@ impl<'a> Typer<'a> {
         let mut options = self.call_asking((operator, public), given).options;
         let mut named = HashSet::new();
         let mut incomplete = None;
+        let mut unmatched = Vec::new();
         // GEN-7b.7: an exact match takes precedence over a contextual fit.
         if stating.iter().any(|said| said.asking.options == options) {
             named.extend(options.iter().map(|option| option.name.clone()));
-            stating.retain(|said| said.asking.options == options);
+            unmatched = stating
+                .extract_if(.., |said| said.asking.options != options)
+                .collect();
         } else {
             // GEN-16i: fit each option once per requirement. Keep the first
             // requirement's fitting types for the suggested correction.
@@ -2714,8 +2728,20 @@ impl<'a> Typer<'a> {
                 }
                 incomplete = Incomplete::of(options, &stating);
             } else {
-                stating = matching;
+                unmatched = std::mem::replace(&mut stating, matching);
             }
+        }
+        // GEN-16i, conditions 3 and 4: credit the matches with the options
+        // given, or keep the incomplete requirements credited if none fits.
+        if let Some(at) = first_operand(public, &operands) {
+            self.note_stated(
+                operator,
+                at,
+                stating
+                    .iter()
+                    .map(|said| (said.required.index, true))
+                    .chain(unmatched.iter().map(|said| (said.required.index, false))),
+            );
         }
         let gives = said_result(&stating)
             .ok()
@@ -2937,9 +2963,6 @@ impl<'a> Typer<'a> {
         if found.iter().any(|said| said.gives) {
             found.retain(|said| said.gives);
         }
-        if let Some(at) = first_operand(public, given) {
-            self.note_stated(operator, at, found.iter().map(|said| said.required.index));
-        }
         found
     }
 
@@ -2972,8 +2995,17 @@ impl<'a> Typer<'a> {
                 gives: true,
             })
             .collect();
-        self.note_stated(operator, at, stating.iter().map(|said| said.required.index));
         let complete = stating.iter().any(|said| said.asking.options.is_empty());
+        self.note_stated(
+            operator,
+            at,
+            stating.iter().map(|said| {
+                (
+                    said.required.index,
+                    !complete || said.asking.options.is_empty(),
+                )
+            }),
+        );
         let incomplete = (!complete).then(|| Incomplete::of(Vec::new(), &stating));
         (!stating.is_empty(), incomplete.flatten())
     }
@@ -3278,7 +3310,7 @@ fn names_function(program: &Program, callee: &SourceUse) -> bool {
         Some(Binding::Declarations { module, declarations })
             if declarations.iter().any(|&named| matches!(
                 program.modules[*module].declarations[named].kind,
-                DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_)
+                DeclarationKind::Function(_) | DeclarationKind::Dispatch | DeclarationKind::NativeFunction(_)
             ))
     )
 }

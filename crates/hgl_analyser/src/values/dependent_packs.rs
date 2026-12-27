@@ -295,6 +295,14 @@ pub(super) fn reflected_bounds(
     (minimum.max(lower), maximum.into_iter().chain(upper).min())
 }
 
+/// GEN-39b.7: a candidate must accept every width the dispatch admits.
+pub(super) fn covers_widths(
+    (min, max): (u64, Option<u64>),
+    (low, high): (u64, Option<u64>),
+) -> bool {
+    min <= low && max.is_none_or(|max| high.is_some_and(|high| high <= max))
+}
+
 /// The bounds a generic pack is declared with (GEN-10c).
 fn declared_bounds(generic: &GenericParameter) -> (u64, Option<u64>) {
     match generic.kind {
@@ -759,7 +767,18 @@ impl<'a> Typer<'a> {
             // the entry is read there as a value is.
             return Some(self.read_source(node, Some(&Type::Unknown)));
         };
-        let mut value = self.function_argument(node, template);
+        // GEN-7c, GEN-18: metadata is attached to the operator's concrete
+        // operand types. Read it at the type the generic body proves.
+        let source = node.ungrouped();
+        let projected = (source.is_name() || source.reference())
+            .then(|| self.named_callback(&source, template.value))
+            .flatten()
+            .filter(|&(module, declaration)| {
+                self.env.program.modules[module].declarations[declaration].kind
+                    == crate::program::DeclarationKind::Operator
+            })
+            .and_then(|_| self.callback_with_singleton_types(template));
+        let mut value = self.function_argument(node, projected.as_deref().unwrap_or(template));
         // FN-17: the function given has the function type's
         // parameter and result types, so its entry is of that type.
         if matches!(value.ty, Type::Function(_)) {

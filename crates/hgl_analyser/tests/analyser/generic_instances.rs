@@ -6,6 +6,7 @@
 //! rule.
 
 mod admitted_uses;
+mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
 mod result_projections;
@@ -7617,6 +7618,30 @@ fn a_settled_conditional_marks_the_branch_widened_to_it() {
     assert_eq!(tails, [true]);
 }
 
+/// FN-15, GEN-7: a dependent member's type waits for an instance,
+/// while the declaration can already check the argument's root place.
+#[test]
+fn a_dependent_member_argument_requires_a_place_at_declaration() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Counter { count: i64 }
+const fn set_count(var n: i64) { n = 1 }
+
+export const fn immutable_base<T>(counter: T) requires T == Counter {
+    set_count(counter.count) #! name/binding.immutable FN-15
+}
+export const fn rvalue_base<T>(var counter: T) requires T == Counter {
+    set_count((if true { counter } else { counter }).count) #! type/argument.place FN-15
+}
+const fn mutable_base<T>(var counter: T) requires T == Counter {
+    set_count(counter.count)
+}
+const fn update(var counter: Counter) { mutable_base<Counter>(counter) }
+"#,
+    )]);
+}
+
 /// EXPR-1, GEN-5, GEN-7: replay a grouped operator once the type of
 /// the conditional settles. A valid instance must have a candidate.
 #[test]
@@ -7641,64 +7666,4 @@ fn rejected() -> i64 => bad(1) #! operator/operator.no_candidate GEN-5
     )]);
     let instance = instance_called_by(&checked, body(&checked, "admitted"));
     assert!(called(&checked, &instance).contains(&"add_(i64, i64)".to_string()));
-}
-
-/// EXPR-9, GEN-2, GEN-5: pairs supply a dictionary's types.
-/// ERR-2, GEN-8: a written type supplies the place of a result tag.
-#[test]
-fn operator_inputs_with_nested_lists() {
-    common::marked(&[(
-        "m.hgl",
-        r#"module m
-operator by_any<T>(v: dict<str, list<T, 2>>) -> i64
-impl const fn by_any<T>(v: dict<str, list<T, 2>>) -> i64 => 1
-const fn named<T>(v: dict<str, list<T, 2>>) -> i64 => 1
-operator tags<T>(v: result<list<T, 2>, error>) -> i64
-impl const fn tags<T>(v: result<list<T, 2>, error>) -> i64 => 1
-const fn by_name<T>(v: result<list<T, 2>, error>) -> i64 => 1
-const fn inferred(ys: list<i64, 2>) -> i64 => by_any(["a": ys])
-const fn placed(ys: list<i64, 2>) -> i64 => tags<i64>(ok(ys))
-const fn control(ys: list<i64, 2>) -> i64 => by_any<i64>(["a": ys]) + named(["a": ys]) + by_name<i64>(ok(ys))
-"#,
-    )]);
-}
-
-/// GEN-7l, GEN-8c, ERR-9: deferred selection still judges the option.
-#[test]
-fn failed_option_at_the_call_making_the_instance() {
-    common::marked(&[(
-        "m.hgl",
-        r#"module m
-operator by<const n: i64, T>(v: T) -> i64
-impl const fn by<const n: i64, T>(v: T) -> i64 => 1
-const fn generic<T, const I: i64>(v: T) -> i64 => by(v, n: 10 // I)
-const fn settled<const I: i64>(v: i64) -> i64 => by(v, n: 10 // I)
-const fn bad() -> i64 => generic<i64, 0>(1) #! type/constant.failure GEN-8
-const fn control() -> i64 => settled<0>(1) #! type/constant.failure GEN-8
-const fn good() -> i64 => generic<i64, 1>(1) + settled<1>(1)
-"#,
-    )]);
-}
-
-/// GEN-8c: the nested call and its instance agree on the computed value.
-#[test]
-fn arithmetic_on_a_named_struct_entry_supplies_an_instance_key() {
-    let checked = module(
-        r#"struct Held {
-    row: list<i64>
-}
-const HELD: Held = Held(row: [0, 1])
-const fn of<const n: i64>() -> i64 => n
-const fn added<const H: Held>() -> i64 => of<(H.row[1] + 1)>()
-const fn caller() -> i64 => added<HELD>()
-"#,
-    );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let outer = instance_called_by(&checked, body(&checked, "caller"));
-    let (_, _, arguments, _) = first_call(&outer);
-    assert!(matches!(
-        arguments.as_slice(),
-        [Argument::Constant(n)] if matches!(n.value, ConstantValue::Int(2))
-    ));
-    instance_called_by(&checked, &outer);
 }

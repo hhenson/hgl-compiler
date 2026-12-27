@@ -15,10 +15,7 @@ pub(super) use crate::instance_set::{
 };
 use crate::values::instance_requests::InstanceRequests;
 use crate::values::operands::SourceOperands;
-use crate::values::{
-    SourceUse,
-    operands::{arguments_of, ungrouped},
-};
+use crate::values::{SourceUse, operands::ungrouped};
 use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
@@ -180,7 +177,10 @@ impl<'a> Typer<'a> {
             }
             return Some((kind, ty));
         }
-        let written = arguments_of(list).into_iter().map(|(_, value)| value);
+        let written = self
+            .call_arguments(list)
+            .into_iter()
+            .map(|(_, value)| value);
         self.name_tests(written, |typer, value| {
             typer.read_source(value, None);
         });

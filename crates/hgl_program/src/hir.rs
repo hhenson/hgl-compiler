@@ -1191,6 +1191,9 @@ pub enum ExprKind {
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1). The source writes nothing for it.
     Widen(Box<Expr>),
+    /// A nullable generic value materialized from its payload or a null
+    /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
+    NullableValue(Box<Expr>),
     /// `convert<list<B>>(values)`: a list of structs taken as a list of
     /// an abstract struct `B` they inherit from. Core's OPS-6: "it
     /// yields the same elements". The expression's type is the list
@@ -1282,9 +1285,8 @@ pub enum ExprKind {
         /// the delta of.
         member: usize,
     },
-    /// A member read awaiting a selected instance: the base type of a
-    /// graph's, or the name of one in a hook that a generic value
-    /// parameter gives (GEN-8c).
+    /// A member read awaiting the base type (GEN-7) or a name supplied
+    /// by a generic value parameter (GEN-8c).
     DeferredMember {
         /// What the member is read from.
         base: Box<Expr>,
@@ -2622,6 +2624,7 @@ impl Expr {
             }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::DeferredEnumFrom(inner)
@@ -2821,6 +2824,7 @@ impl Expr {
             }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::DeferredEnumFrom(inner)
@@ -3210,11 +3214,13 @@ impl Expr {
         conjuncts
     }
 
-    /// The root of a place, such as `book` in `book.orders[0]`.
+    /// The root of a place, such as `book` in `book.orders[0]`, even when
+    /// a field's position awaits its instance (GEN-7, FN-15).
     /// A struct proof preserves the binding's place (EXPR-34, FN-15).
     pub fn place_root(&self) -> &Expr {
         let mut root = self;
         while let ExprKind::Field { base, .. }
+        | ExprKind::DeferredMember { base, .. }
         | ExprKind::Index { base, .. }
         | ExprKind::ProvedStruct(base) = &root.kind
         {

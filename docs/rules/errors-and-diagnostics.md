@@ -134,6 +134,7 @@ analyser: partial
 - Bound with `let`, `.value` is the call's output and `.error` an `error`, both connections; `.value` of an outputless call is `capture.output_field`
 - A function parameter is a callable it names (FN-17, #2391): the call is checked against the parameter's function type, and a `const fn` parameter given no connection is `capture.phase` at the call that makes the instance
 - Checks a direct `.value` or `.error` read as well as projection from a `let` binding.
+- Core's captured `slice` rejects a constant zero step at the argument (EXPR-35). A live zero step fails inside the boundary. Tests: `slices`, `child_sinks`.
 - Any other use of a whole `capture`, bound with `var` among them, is `type.mismatch` at it: the name a `let` gives it is read only as `.value` or `.error`, and a second `let` takes neither.
 - Left: Dropping the whole `capture` is unchecked.
 
@@ -172,6 +173,12 @@ hgraph: partial
   `target.unsupported`. A key set nested in a captured composite output is not
   owned. Temporal schemas follow TYPE-9.
 
+hgl-rust: partial
+
+- Hand-wired graphs expose a captured value and error as independent
+  connections. An outputless graph of sinks exposes only its error.
+  Rust emission and the full HGL error value remain open.
+
 ## ERR-8
 
 parser: done
@@ -190,7 +197,8 @@ hgraph: partial
 
 - The host stops the failed part before its next sibling runs (TIME-2).
   A selector in the enclosing graph starts a fresh part on the next input
-  tick unless restart is disabled.
+  tick unless restart is disabled. Two distinct live switch branches share
+  one compiled graph so consecutive input ticks can each start a fresh part.
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The
@@ -214,6 +222,20 @@ hgraph: partial
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
+
+hgl-rust: partial
+
+- The first part starts with its parent. Evaluation failure stops it after
+  completed writes, including the other due map members (MAP-12). A new
+  part starts in the next cycle with an input publication unless restart
+  is disabled. Further walks in the failure cycle cannot restart it.
+  Lifecycle failures and panics escape without publishing a new error.
+  The host retains the error site and time and copies scalar results and
+  dictionary entries, including vacant keys. A fresh empty dictionary
+  ticks even when the retained dictionary was empty.
+- Tested by hand in `runtime/rust/tests/graph/capture.rs` and
+  `runtime/rust/src/capture/tests.rs`. Window expiry, reference and nested
+  collection results, service inputs and Rust emission remain open.
 
 ## ERR-9
 
@@ -409,8 +431,10 @@ hgraph: partial
 hgl-rust: partial
 
 - Following a reference preserves the first failure by rank (TIME-2, #3796).
-- Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.
-- A shared lifted scalar native reports the first call in wiring, even when
+- Reports a bounds failure at its `eval` (item 5). Preserves the first failure
+  and a later stop failure under `assert raises` (item 6).
+- Scalar arithmetic in written nodes and lifted calls reports the failing
+  operator’s line (ERR-17.3). The first lifted call in wiring can fail even when
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes, adaptors and lifted HGL bodies.
 - A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

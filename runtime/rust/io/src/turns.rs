@@ -234,10 +234,18 @@ impl<'a> Loop<'a> {
     /// e.g. on an interrupt or when only a task is ready. An error stops
     /// the graph. Socket errors are inputs, not errors of the loop.
     pub fn turn(&mut self) -> io::Result<Next> {
+        self.turn_for(Duration::MAX)
+    }
+
+    /// As [Self::turn], but also wake for an owner timer. The delay is
+    /// translated to the run's wall clock for this wait only. Check the
+    /// owner's monotonic clock again on return, including after clock jumps.
+    /// An owner wake alone does not admit input or schedule a graph cycle.
+    pub fn turn_for(&mut self, delay: Duration) -> io::Result<Next> {
         if self.io.is_none() {
             return Ok(Next::End);
         }
-        let result = self.step();
+        let result = self.step(delay);
         if matches!(result, Ok(Next::End) | Err(_)) {
             self.tasks.clear();
             self.pending.clear();
@@ -260,7 +268,7 @@ impl<'a> Loop<'a> {
         })
     }
 
-    fn step(&mut self) -> io::Result<Next> {
+    fn step(&mut self, delay: Duration) -> io::Result<Next> {
         let now = clock(self.run)?;
         let deadline = match self.next(now) {
             Next::End => return Ok(Next::End),
@@ -271,6 +279,7 @@ impl<'a> Loop<'a> {
             Next::Refused(_) => unreachable!("only a step can be refused"),
         };
 
+        let deadline = earlier(now, deadline, delay);
         let room = self.settings.batch.get() - self.pending.len();
         let io = self.io.as_mut().unwrap();
         guarded("Io::wait", || io.wait(deadline, room, &mut self.pending))?;
@@ -350,4 +359,22 @@ fn clock(run: &mut Run) -> io::Result<Time> {
     run.wall_clock(ClockSource::Run)
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "I/O requires a real-time run"))
+}
+
+fn earlier(now: Time, graph: Deadline, delay: Duration) -> Deadline {
+    if delay.is_zero() {
+        return Deadline::Now;
+    }
+    // Round up so a positive sub-microsecond remainder still sleeps.
+    let Ok(us) = Time::try_from(delay.as_nanos().div_ceil(1000)) else {
+        return graph;
+    };
+    let Some(at) = now.checked_add(us) else {
+        return graph;
+    };
+    match graph {
+        Deadline::Never => Deadline::At(at),
+        Deadline::At(t) => Deadline::At(t.min(at)),
+        Deadline::Now => Deadline::Now,
+    }
 }
