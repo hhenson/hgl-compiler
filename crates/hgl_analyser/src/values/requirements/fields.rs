@@ -3,7 +3,9 @@
 //! it is written, and which requirements its `each` makes known in a
 //! loop over the struct's fields.
 
+use crate::declared::MemberTypes;
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
 
 use crate::FIELD_TYPES;
 use crate::hir;

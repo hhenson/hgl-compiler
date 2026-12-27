@@ -32,6 +32,7 @@
 //! binds. A `publish` is served as a `subscribe` is, its dictionary the port,
 //! and is assigned nothing (SVC-50, SVC-52).
 
+use hgl_analyser::InterfaceReads;
 use std::collections::BTreeMap;
 
 use hgl_analyser::hir::{Bind, Body, ExprKind};

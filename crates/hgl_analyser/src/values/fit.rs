@@ -5,10 +5,13 @@
 //! Also whether a function fits the template of a callback (FN-17).
 //! Part of the typing pass ([`super`]).
 
+use crate::declared::MemberTypes;
+use crate::substitution::Specialization;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
+use crate::values::operands::DeclarationOperands;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 

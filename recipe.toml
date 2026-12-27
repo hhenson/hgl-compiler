@@ -86,7 +86,7 @@ paths = [
     "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**", "runtime/rust/**",
     "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_rust*/**", "crates/hgl_driver/**", "crates/hgl_runner/**",
-    "crates/hgl_lower/**", "crates/hgl_analyser/**", "crates/hgl_parser/**",
+    "crates/hgl_lower/**", "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_parser/**",
     "crates/hgl_lexer/**", "crates/hgl_diagnostics/**", "crates/hgl_source/**",
     "crates/hgl_value_rules/**",
 ]
@@ -110,7 +110,7 @@ needs = ["tool:cargo"]
 [[step]]
 name = "analyser-layers-base"
 on = ["pull-request"]
-paths = ["crates/hgl_analyser/**"]
+paths = ["crates/hgl_analyser/**", "crates/hgl_program/**"]
 # Only the base's layers.toml is read, so a pass follows the base's tree (hgl-ai#2932).
 # v3's Ready has no base yet (hgl-ai#5687). It compares the head with itself then, which
 # checks the head's own table. The gate has the base and makes the comparison.

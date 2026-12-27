@@ -13,10 +13,15 @@ use crate::types::{
     Type,
 };
 use crate::values::Typer;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
 use crate::values::call_terms::options_of;
+use crate::values::candidates::GivenOperands;
 use crate::values::fit::{is_integer_literal, not_null, whole};
+use crate::values::operands::SourceOperands;
 use crate::values::operands::constant_text;
 use crate::values::requirement_solver::{Asking, RequiredOption};
+use crate::values::requirements::RequirementSource;
 use crate::{TestCandidateScope, codes, error};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
