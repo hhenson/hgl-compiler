@@ -772,10 +772,7 @@ impl<'a> Typer<'a> {
             .collect();
         for argument in given {
             self.type_written_literal(public, &public_bindings, argument);
-            if !argument.by_place
-                || argument.explicit.is_some()
-                || !contains_sequence(argument.source().view())
-            {
+            if !argument.by_place || argument.explicit.is_some() {
                 continue;
             }
             let Some(slot) = argument.key.public_parameter(public) else {
@@ -786,6 +783,17 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let pattern = substitute_within(&parameter.ty, &public_bindings);
+            // ERR-2, GEN-8: a written type can complete the result
+            // place of ok or err even when the payload is a variable.
+            let tagged = !public_bindings.is_empty()
+                && argument.source().ungrouped().result_tag().is_some()
+                && matches!(
+                    super::fit::not_null(Some(&pattern)),
+                    Some(Type::Result { .. })
+                );
+            if !tagged && !contains_sequence(argument.source().view()) {
+                continue;
+            }
             if matches!(
                 super::fit::not_null(Some(&pattern)),
                 Some(

@@ -3353,6 +3353,22 @@ fn constructed<'m>(
     Some(named.map(|(name, _)| name.as_str()))
 }
 
+/// GEN-8c: an operation on a named constant's field or entry can
+/// become concrete after substitution. Keep a direct read by name
+/// (UNIT-13), and retain failures for the argument diagnostic (ERR-9).
+pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -> ConstantValue {
+    if !matches!(value, ConstantValue::Unary(..) | ConstantValue::Binary(..))
+        || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
+    {
+        return value;
+    }
+    let read = parts::read_out(&value, program, &Constants::default());
+    if fails_when_given(&read, &|_| None) {
+        return value;
+    }
+    read.substituted(&|_| None)
+}
+
 /// Whether `value`, with what `given` gives each generic value parameter in
 /// it, has no value: `Some(true)` where evaluating it fails (ERR-9), and
 /// `Some(false)` where this compiler does not work it out. A part it reads of
