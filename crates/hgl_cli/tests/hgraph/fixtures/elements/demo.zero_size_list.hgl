@@ -1,0 +1,42 @@
+module demo.zero_size_list
+struct Bag {
+    items: list<i64, 0>
+}
+fn bypass(values: list<i64, 0>, tick: i64) -> i64 => tick
+fn relay(values: list<i64, 0>) -> list<i64, 0> {
+    when all_valid(values) { return values }
+}
+fn empty_out(tick: i64) -> list<i64, 0> {
+    when { return [] }
+}
+fn unchanged(tick: i64) -> list<i64, 0> {
+    when { return delta<list<i64, 0>>() }
+}
+fn constant_connection(tick: i64) -> list<i64, 0> {
+    return relay([])
+}
+const fn double(value: i64) -> i64 => value * 2
+fn doubled(values: list<i64, 0>) -> list<i64, 0> => map(double, values)
+fn struct_round(bag: Bag, tick: i64) -> Bag {
+    return bag
+}
+fn items_of(bag: Bag) -> list<i64, 0> {
+    when all_valid(bag) && all_valid(bag.items) { return bag.items }
+}
+test empty_input {
+    assert eval bypass(values: [[]], tick: [5]) == [5]
+}
+test reads_and_writes {
+    assert eval relay(values: [[]]) == [[]]
+    assert eval empty_out(tick: [1, 2]) == [[], _]
+    assert eval unchanged(tick: [1, 2]) == [[], _]
+}
+test constants_and_map {
+    assert eval constant_connection(tick: [1]) == [[]]
+    assert eval doubled(values: [[]]) == [[]]
+}
+test struct_field {
+    assert eval struct_round(bag: [Bag(items: [])], tick: [1]) == [Bag(items: [])]
+    assert eval items_of(bag: [Bag(items: [])]) == [[]]
+}
+# eval-run: compiler, 4 tests: TYPE-10, TST-9, TIME-7: replay, constant and mapped ports for a fixed list of length zero

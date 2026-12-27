@@ -1,0 +1,32 @@
+module demo.atomic_constructors
+# TYPE-4, TYPE-5, TYPE-9: keyed and positional constructors of composite atomic fields
+struct Lines {
+    lines: atomic<list<i64>>
+}
+struct Opt {
+    lines: atomic<list<i64>?>
+}
+struct MaybeLines {
+    lines: atomic<list<i64>>? = null
+}
+const fn l1() -> Lines => Lines(lines: [1, 2])
+const fn o1() -> Opt => Opt(lines: [1, 2])
+const fn o2() -> Opt => Opt(lines: null)
+const fn o4(given: list<i64>?) -> Opt => Opt(lines: given)
+const fn kl1() -> Lines => {lines: [1, 2]}
+const fn ko1() -> Opt => {lines: [1, 2]}
+const fn ko2() -> Opt => {lines: null}
+const fn m1() -> MaybeLines => MaybeLines(lines: [5, 6])
+const fn m2() -> MaybeLines => MaybeLines(lines: null)
+test atomic_field_constructors {
+    assert l1().lines == [1, 2]
+    assert o1().lines == [1, 2]
+    assert o2().lines == null
+    assert o4(null).lines == null
+    assert o4([3, 4]).lines == [3, 4]
+    assert kl1().lines == [1, 2]
+    assert ko1().lines == [1, 2]
+    assert ko2().lines == null
+    assert m1().lines == [5, 6]
+    assert m2().lines == null
+}

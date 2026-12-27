@@ -900,6 +900,17 @@ keeps to its share: one compile for each processor takes up to 26 GB. Pass `--ga
 to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
 `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
+
+Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder
+under `hgraph/fixtures/` as a single HGL program. Add related modules
+there, keeping candidates that change another test’s resolution in
+separate programs. The `full/` folders run outside the pull request gate.
+The harness lists the files independently and parses their explicit
+paths (UNIT-1). It matches the CLI's directory run to that inventory
+by case kind and source position in the JSON results (TST-12 to TST-15),
+including integration cases when requested (TST-17). Every case must
+pass exactly once.
+
 The Linux and macOS C++ jobs run the SDK suite and the Core conformance
 gate below. Both platforms also run the SDK with `HGL_CPP_FLAGS` naming
 the address and undefined-behaviour sanitizers. macOS runs Core with
