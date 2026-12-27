@@ -156,6 +156,15 @@ fn a_use_with_other_options_than_stated_is_warned_of() {
             "m.hgl:10:75 warning/requires.unused GEN-16i",
         ],
     );
+    assert_eq!(
+        checked
+            .report
+            .matches("another requirement covers this use with the options it supplies")
+            .count(),
+        2,
+        "{}",
+        checked.report
+    );
     for named in [
         "leaves out its option `abs`",
         "write `requires eq_{abs: f64}(T, T) -> bool`",

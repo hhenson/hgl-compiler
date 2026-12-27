@@ -9,13 +9,31 @@
 use crate::common;
 
 use std::collections::BTreeMap;
+use std::fs;
+
+use sha2::{Digest, Sha256};
 
 use common::{
     check_broken, check_broken_isolated, example_modules, expected_rejections, hgl_files, spec_hgl,
-    split_lines,
+    spec_root, split_lines,
 };
 
 use common::groups::{header, programs};
+
+/// Identifies the chapter from pin 5f14367558 in source-only checkouts.
+fn has_old_requirement_example() -> bool {
+    let path = spec_root().join("hgl_spec/spec/language/generics-and-operators.md");
+    let chapter = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    Sha256::digest(chapter.as_bytes()).as_slice()
+        == [
+            0x7d, 0x90, 0xbf, 0xb8, 0x4e, 0xdc, 0xe6, 0x7f, 0xa4, 0x6d, 0x31, 0x10, 0xf4, 0x49,
+            0x87, 0xab, 0x20, 0xa5, 0x16, 0x64, 0x0b, 0xe5, 0x10, 0x7c, 0x68, 0x99, 0x04, 0x51,
+            0xa0, 0x2e, 0x82, 0xff,
+        ]
+}
 
 #[test]
 fn expected_rejections_count_cr_and_crlf_line_breaks() {
@@ -514,12 +532,8 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 ("either", "{i64, bool}", "requires.excluded"),
                 ("near_plain", "eq_(T, T)", "requires.unused"),
             ] {
-                // The example gains near_plain with the raised pin.
-                if name == "near_plain"
-                    && !lines
-                        .iter()
-                        .any(|line| line.trim_start().starts_with("const fn near_plain<"))
-                {
+                // Only the old chapter predates near_plain.
+                if name == "near_plain" && has_old_requirement_example() {
                     continue;
                 }
                 let line = declaration_lines(first_text, name)
