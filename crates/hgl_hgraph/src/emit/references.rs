@@ -444,7 +444,7 @@ impl Emitter<'_> {
             .iter()
             .filter(|local| changes || active.contains(local))
             .map(|&local| {
-                if changes {
+                if changes || context.observed.contains(&local) {
                     context.input_woke(body, local)
                 } else {
                     context.input_ticked(body, local)

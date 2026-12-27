@@ -484,12 +484,12 @@
     modified [2]
     holds typed @0:251..255
     @0:270..275 let #5 Refer typed @0:278..282
-    @0:295..303 let #6 Own typed @0:306..311
+    @0:295..303 let #6 Own typed @0:308..309
     @0:320..382 if typed @0:323..331
       @0:334..346 publish out whole typed @0:341..346
       @0:334..346 leave
     else
-      @0:354..382 if typed @0:357..363
+      @0:354..382 if typed @0:359..361
         @0:366..380 publish out whole typed @0:373..380
         @0:366..380 leave
     @0:391..405 publish out whole typed @0:398..405
@@ -507,7 +507,7 @@
   when @0:574..647 valid [0]
     valid #0
     @0:589..596 publish out#1 whole typed @0:595..596
-    @0:605..624 if typed @0:608..613
+    @0:605..624 if typed @0:610..611
       @0:616..622 leave
     @0:633..641 publish out whole typed @0:640..641
     @0:633..641 leave

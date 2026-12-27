@@ -189,7 +189,7 @@ fn ref_marks(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics
                 continue;
             };
             let body = store.owner(owner);
-            let marks = ref_tokens(body);
+            let marks = ref_tokens(body, declaration.kind == DeclarationKind::Dispatch);
             if marks.is_empty() {
                 continue;
             }
@@ -206,6 +206,7 @@ fn ref_marks(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics
                     Some("a value candidate of an operator")
                 }
                 DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Dispatch
                 | DeclarationKind::Implementation(Role::Temporal, _) => {
                     (phase == Some(Phase::Graph)).then_some("a graph")
                 }
@@ -325,10 +326,12 @@ fn signal_marks(
 /// Each `ref` written before a parameter of a declaration or before its
 /// result type, in the order written (FN-16). A configuration
 /// parameter's is no parameter's.
-fn ref_tokens(body: &OwnerBody) -> Vec<&TokenSite> {
+fn ref_tokens(body: &OwnerBody, dispatch: bool) -> Vec<&TokenSite> {
     body.declaration
         .parameters
         .iter()
+        // GEN-39a reports the selector at its name.
+        .skip(usize::from(dispatch))
         .map(|parameter| parameter.at)
         .chain(body.declaration.result_at)
         .filter_map(|at| ref_mark(body, at))
@@ -382,7 +385,11 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
             };
             let body = store.owner(owner);
             for (parameter, written) in parameters_as_written(signature, body, file) {
-                if !parameter.var || parameter.configuration {
+                if !parameter.var
+                    || parameter.configuration
+                    || (declaration.kind == DeclarationKind::Dispatch
+                        && body.declaration.parameters.first() == Some(written))
+                {
                     continue;
                 }
                 let Some(var) = body

@@ -93,7 +93,9 @@ graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
 entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
 at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
-(ERR-8). It also tests tree and ordered reduction (RED-1 to RED-7) over
+(ERR-8). Hand-wired captures retain values and errors across failures and
+test restart on input, including a passive argument (ERR-7, ERR-8).
+It also tests tree and ordered reduction (RED-1 to RED-7) over
 dictionary entries and list positions by hand. Full capture, references to
 collections and reduction emission remain open.
 Hand-wired graphs check failure order through references (TIME-2, ERR-17)
@@ -120,7 +122,7 @@ sample in the parser corpus test.
 | --- | --- | --- |
 | Tokens: `source-text.md`, less `literal`, `NL` and `EOF` | lexer | done |
 | `expect_error`, `gap`, `error_category`: a comment's form | runner | done |
-| `dispatch_decl` in a module or test (GEN-39, #3844) | parser | planned |
+| `dispatch_decl` in a module or test (GEN-39a) | parser | done |
 | `mesh_decl` in a module or test (MESH-1, #3899) | parser | planned |
 | `as` at comparison precedence (EXPR-34, #3868) | parser | planned |
 | `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | planned |

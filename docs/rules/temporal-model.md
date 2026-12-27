@@ -422,7 +422,12 @@ hgraph: partial
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
   designate another endpoint leaves the whole's designation as it is.
 - A node that reads the delta of a fixed list also observes the list it designates, a second `REF` input
-  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is declared passive, so hgraph schedules nothing for it at start, and `start` subscribes it where a handler subscribes to the list, so a switch that publishes nothing still wakes a subscribed reader, and `modified(q)` is true of a list so given that has something valid (TIME-3); an evaluation it alone would cause with nothing valid to sample is left at once, unless the switch lost the reader the value it had (TIME-3, END-4). Where the observer
+  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is
+  declared passive, so hgraph schedules nothing for it at start. The generated start hook subscribes it
+  where a handler subscribes to the list, and `activate` and `passivate` change both subscriptions (END-5).
+  A switch that publishes nothing still wakes an active reader, and `modified(q)` is true of a list so
+  given that has something valid (TIME-3). An observer evaluation with nothing valid to sample needs
+  another wake source or a loss of the value the reader held (TIME-3, END-4). Where the observer
   ticks, the reader was given another list whole (a `ref` result, a temporal `if`, a projection such as
   `rows[-1]` that moves as a list shrinks): `delta_value` reports each valid position as updated and none
   removed, a row of a list of lists as a whole, read by `delta_value` or recorded (TIME-10, TYPE-16e.1,
@@ -463,8 +468,9 @@ hgraph: partial
   `S` where the callback projects it. The callback of an ordered `reduce` takes its
   captures the same way (MAP-2, RED-5, FN-14, #2052, #2120).
 - Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
-  node's start cycle unless a genuine initial designation, active input tick
-  (including a sampled input on branch entry), or due timer woke the node; runs before
+  node's start cycle unless a genuine initial designation, an active input wake
+  (including an observed list designation or a sampled input on branch entry), or
+  a due timer woke the node; runs before
   input-reading `expect` checks and handlers, keeps a delayed first evaluation active,
   and keeps later active withdrawals (verified on SDK 0.9.35; recheck on 0.9.36 under
   #1930, #2050). A start-cycle initial designation with no payload also passes the
@@ -480,8 +486,10 @@ hgraph: done
 
 - The alarm keeps the earliest requested wake (CAP-5). An active publication
   or an active input's loss of its value takes precedence, even when a
-  passive input publishes too. An unsubscribed or passivated input alone
-  leaves the wake to the alarm. Only the timer's handlers run then (TIME-3).
+  passive input publishes too. A designation switch of an active observed
+  fixed list with something to sample also takes precedence (TIME-10).
+  An unsubscribed or passivated input alone leaves the wake to the alarm.
+  Only the timer's handlers run then (TIME-3).
   Branch entry (CTRL-2), a successful check on a passive argument (ERR-12,
   ERR-15) or a designation refresh (FN-16) requires a due alarm to run its handler.
   A node with no temporal inputs handles the alarm the same way.
