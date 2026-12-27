@@ -42,7 +42,7 @@ use super::providers::{Files, Providers, inputs_path, provider_source};
 use super::{
     DEBUG_SOURCES,
     application::Stop,
-    sdk::{Description, last_lines},
+    sdk::{Description, Family, last_lines},
     stamp::{Stamp, file_digest},
 };
 
@@ -64,6 +64,13 @@ pub(super) const LOCK: &str = ".hgl-lock";
 
 /// The optional compilation database written by the driver.
 pub(super) const COMPILE_COMMANDS: &str = "compile_commands.json";
+
+// Compile a wrapper so that #pragma once stays in an included header.
+// Only this wrapper has a precompiled neighbour. Plain builds can still
+// include mod-core.h without picking up a previous build's PCH.
+const CORE_WRAPPER: &str = "modules/mod-core.pch.h";
+/// A compiler may leave dumps beside the wrapper and its precompiled file.
+pub(super) const CORE_PRODUCT_PREFIX: &str = "mod-core.pch.";
 
 /// Build and dependency logs Ninja maintains next to the manifest.
 pub(super) const NINJA_FILES: [&str; 2] = [".ninja_log", ".ninja_deps"];
@@ -357,6 +364,11 @@ pub(super) struct Workspace {
     pub(super) cache: PathBuf,
     /// The lock, let go when it is dropped.
     _lock: fs::File,
+    /// The outer workspace stays locked while using its second inventory.
+    outer: Option<fs::File>,
+    /// A run can still reuse this locked mixed inventory if opening the
+    /// production child failed. Only a production miss needs the error.
+    pub(super) production_error: Option<String>,
     /// Revisit these roots if discovery or input identity validation fails.
     pub(super) roots: Vec<SourcePath>,
     /// Source identities shared by clean, stamp invalidation and generation.
@@ -399,9 +411,91 @@ impl Workspace {
             directory,
             cache: cache.to_owned(),
             _lock: lock,
+            outer: None,
+            production_error: None,
             roots: roots.to_vec(),
             inputs,
         })
+    }
+
+    /// #3789: the first inventory keeps the original layout. Its counterpart
+    /// has independent generated headers, Ninja state and stamps. Always lock
+    /// from outside in, including when cleaning both inventories.
+    pub(super) fn other(&self, tests: bool, create: bool) -> Result<Option<Self>, String> {
+        let directory = self.directory.join(if tests {
+            ".hgl-tests"
+        } else {
+            ".hgl-production"
+        });
+        let failed = |error: io::Error| format!("{}: {error}", directory.display());
+        let lock_path = directory.join(LOCK);
+        match fs::symlink_metadata(&directory) {
+            Ok(info) if !info.is_dir() => {
+                return Err(format!("{} is not a build directory", directory.display()));
+            }
+            Ok(_) => match fs::symlink_metadata(&lock_path) {
+                Ok(info)
+                    if info.is_file() && !same_file(&lock_path, &self.directory.join(LOCK))? => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !create => {
+                    return Ok(None);
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && fs::read_dir(&directory).map_err(failed)?.next().is_none() => {}
+                _ => {
+                    return Err(format!(
+                        "{} is not an HGL build directory",
+                        directory.display()
+                    ));
+                }
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !create {
+                    return Ok(None);
+                }
+                fs::create_dir(&directory).map_err(failed)?;
+            }
+            Err(error) => return Err(failed(error)),
+        }
+        let inner = lock(&directory)?;
+        let stamped = || super::PreviousBuild::read_dir(&directory).is_some();
+        if !super::clean::owns_workspace(&directory, stamped).map_err(failed)? {
+            for entry in fs::read_dir(&directory).map_err(failed)? {
+                if entry.map_err(failed)?.file_name() != LOCK {
+                    return Err(format!(
+                        "{} is not an HGL build directory",
+                        directory.display()
+                    ));
+                }
+            }
+        }
+        let outer = self._lock.try_clone().map_err(failed)?;
+        Ok(Some(self.inventory(directory, inner, Some(outer))))
+    }
+
+    /// Probe the mixed inventory from a locked production workspace. If
+    /// production is the child, reuse the outer lock we already hold.
+    pub(super) fn mixed(&self) -> Option<Self> {
+        match &self.outer {
+            Some(lock) => Some(self.inventory(
+                self.directory.parent()?.to_owned(),
+                lock.try_clone().ok()?,
+                None,
+            )),
+            None => self.other(true, false).ok().flatten(),
+        }
+    }
+
+    fn inventory(&self, directory: PathBuf, lock: fs::File, outer: Option<fs::File>) -> Self {
+        Self {
+            directory,
+            cache: self.cache.clone(),
+            _lock: lock,
+            outer,
+            production_error: None,
+            roots: self.roots.clone(),
+            inputs: self.inputs.clone(),
+        }
     }
 
     /// Protect the complete discovery result before a clean, SDK error or
@@ -435,6 +529,9 @@ impl Workspace {
                 .check(&self.directory.join(name), "build output")
         };
         self.inputs.check(&self.manifest(), "build manifest")?;
+        if plan.core_pch.is_some() {
+            check(CORE_WRAPPER)?;
+        }
         for provider in &output.providers {
             check(&inputs_path(provider))?;
         }
@@ -469,6 +566,7 @@ impl Workspace {
         // files that appeared since keying before checking the output paths.
         files.validate()?;
         self.check_outputs(output, plan)?;
+        self.mark_child()?;
         let units = translation_units(output, tests);
         hgl_driver::progress::begin_counted(Phase::Generating, units);
         for file in &output.files {
@@ -484,7 +582,19 @@ impl Workspace {
             }
         }
         providers.write_inputs(&self.directory, files)?;
-        write_if_changed(&self.manifest(), &ninja_file(output, description, tests))?;
+        if plan.core_pch.is_some() {
+            write_if_changed(
+                &self.directory.join(CORE_WRAPPER),
+                &format!(
+                    "{}\n#include \"mod-core.h\"\n",
+                    hgl_hgraph::GENERATED_HEADER
+                ),
+            )?;
+        }
+        write_if_changed(
+            &self.manifest(),
+            &ninja_file(output, description, tests, plan.core_pch.as_deref()),
+        )?;
         hgl_driver::progress::advance(Phase::Generating, units, None);
         Ok(())
     }
@@ -492,6 +602,26 @@ impl Workspace {
     /// The manifest Ninja uses for this workspace.
     pub(super) fn manifest(&self) -> PathBuf {
         self.directory.join("build.ninja")
+    }
+
+    /// A checked-only test or interrupted generation can leave files in
+    /// the child without ever publishing the complete Ninja manifest.
+    pub(super) fn mark_child(&self) -> Result<(), String> {
+        let manifest = self.manifest();
+        if self.outer.is_some()
+            && !manifest
+                .try_exists()
+                .map_err(|error| format!("{}: {error}", manifest.display()))?
+        {
+            self.inputs.check(&manifest, "build manifest")?;
+            self.empty_manifest()?;
+        }
+        Ok(())
+    }
+
+    /// Retain ownership of the child without publishing any build rules.
+    pub(super) fn empty_manifest(&self) -> Result<(), String> {
+        write_text(&self.manifest(), &format!("{MANIFEST_HEADER}\n"))
     }
 
     /// Checks the requested database against the sources on builds and
@@ -540,6 +670,7 @@ pub(super) struct BuildPlan {
     targets: Vec<String>,
     artifacts: Vec<String>,
     chosen: BTreeSet<usize>,
+    core_pch: Option<String>,
 }
 
 impl BuildPlan {
@@ -584,6 +715,7 @@ impl BuildPlan {
             targets,
             artifacts,
             chosen: (0..output.providers.len()).collect(),
+            core_pch: None,
         }
     }
 
@@ -617,7 +749,45 @@ impl BuildPlan {
             targets,
             artifacts: artifacts.into_iter().collect(),
             chosen,
+            core_pch: None,
         })
+    }
+
+    /// #3789: estimate parse work from the generated files of this plan.
+    /// Precompile when repeated copies of Core outweigh reading the readers'
+    /// sources and declarations once. Preserve provider include order.
+    pub(super) fn with_core_pch(mut self, output: &Output, family: Option<Family>) -> Self {
+        let Some(family) = family else { return self };
+        if !output.providers.is_empty() {
+            return self;
+        }
+        let planned: BTreeSet<_> = self.artifacts.iter().collect();
+        let mut files = BTreeSet::from(["modules/mod-core.h"]);
+        let mut readers = 0usize;
+        for unit in &output.units {
+            if unit.includes_core && planned.contains(&object(&unit.source)) {
+                readers += 1;
+                files.insert(&unit.source);
+                files.insert(&unit.header);
+            }
+        }
+        let mut distinct_bytes = 0;
+        let mut repeated_bytes = 0;
+        for file in &output.files {
+            if files.contains(file.path.as_str()) {
+                distinct_bytes += file.text.len();
+            }
+            if file.path == "modules/mod-core.h" {
+                repeated_bytes = file.text.len().saturating_mul(readers.saturating_sub(1));
+            }
+        }
+        if repeated_bytes > distinct_bytes {
+            let path = Path::new(CORE_WRAPPER).with_extension(family.precompiled_extension());
+            let path = path.display().to_string();
+            self.artifacts.push(path.clone());
+            self.core_pch = Some(path);
+        }
+        self
     }
 }
 
@@ -643,6 +813,7 @@ impl Workspace {
             targets,
             artifacts,
             chosen,
+            core_pch,
         } = &plan;
         if targets.is_empty() {
             return Ok(plan.artifacts);
@@ -654,14 +825,14 @@ impl Workspace {
             self.inputs
                 .check_native_output(&self.directory.join(name), "Ninja state")?;
         }
-        for artifact in objects(artifacts) {
+        for artifact in objects(artifacts).chain(core_pch) {
             // Every object rule writes its dependency list to $out.d.
             let depfile = self.directory.join(format!("{artifact}.d"));
             self.inputs
                 .check_native_output(&depfile, "compiler depfile")?;
         }
         Stamp::remove_unverified(previous, self, artifacts)?;
-        let prefixes = object_prefixes(artifacts);
+        let prefixes = object_prefixes(artifacts, core_pch.is_some());
         let before = snapshot_object_outputs(&self.directory, &prefixes);
         let result = (|| {
             let mut counted = objects(artifacts).count();
@@ -845,7 +1016,12 @@ pub(crate) fn native_build_child(
 }
 
 /// The `build.ninja` of `output`, built with `description`.
-fn ninja_file(output: &Output, description: &Description, tests: bool) -> String {
+fn ninja_file(
+    output: &Output,
+    description: &Description,
+    tests: bool,
+    core_pch: Option<&str>,
+) -> String {
     let mut text = format!(
         "{MANIFEST_HEADER}\n\
          # It is written again whenever it changes.\n\
@@ -884,12 +1060,31 @@ fn ninja_file(output: &Output, description: &Description, tests: bool) -> String
          depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
          rule link\n  command = $cxx -o $out $in $ldflags\n  description = link $out\n\n",
     );
+    if let Some(path) = core_pch {
+        // Clang chains the runtime PCH. GCC accepts one PCH per unit,
+        // so its wrapper reads the runtime through mod-core.h instead.
+        let base = match description.family {
+            Family::AppleClang => include,
+            Family::Gcc => "",
+        };
+        text.push_str(&format!(
+            "rule precompile\n  command = $cxx $cflags{base} -MD -MF $out.d -MT $out -x c++-header $in -o $out\n  \
+             depfile = $out.d\n  deps = gcc\n  description = precompile $in\n\n\
+             build {path}: precompile {CORE_WRAPPER} | modules/mod-core.h\n"
+        ));
+    }
     for unit in &output.units {
         text.push_str(&format!(
-            "build {}: unit {}\n",
+            "build {}: unit {}",
             ninja_path(&object(&unit.source)),
             ninja_path(&unit.source)
         ));
+        if unit.includes_core
+            && let Some(path) = core_pch
+        {
+            text.push_str(&format!(" | {path}\n  pch = {CORE_WRAPPER}"));
+        }
+        text.push('\n');
     }
     for native in &output.providers {
         let [provider, check] = provider_objects(native);
@@ -1013,8 +1208,8 @@ fn object(source: &str) -> String {
 /// products (such as `-fdump-*`, `-gsplit-dwarf`, coverage, or `-save-temps`).
 const OBJECT_DIRS: [&str; 3] = ["obj/modules", "obj/tests", "obj/applications"];
 
-/// The `<dir>/<stem>.` prefixes of every object planned for this build.
-fn object_prefixes(artifacts: &[String]) -> Vec<String> {
+/// Prefixes of the planned objects and any Core precompilation outputs.
+fn object_prefixes(artifacts: &[String], core_pch: bool) -> Vec<String> {
     artifacts
         .iter()
         .filter_map(|artifact| {
@@ -1024,11 +1219,11 @@ fn object_prefixes(artifacts: &[String]) -> Vec<String> {
                 .any(|dir| stem.starts_with(&format!("{dir}/")))
                 .then(|| format!("{stem}."))
         })
+        .chain(core_pch.then(|| format!("modules/{CORE_PRODUCT_PREFIX}")))
         .collect()
 }
 
-/// Digests of regular files in [`OBJECT_DIRS`] whose relative paths start with
-/// one of `prefixes`.
+/// Digests of compiler outputs beside objects and the Core wrapper.
 fn snapshot_object_outputs(
     directory: &Path,
     prefixes: &[String],
@@ -1037,7 +1232,11 @@ fn snapshot_object_outputs(
     if prefixes.is_empty() {
         return found;
     }
-    for dir in OBJECT_DIRS {
+    let modules = prefixes
+        .iter()
+        .any(|prefix| prefix.starts_with("modules/"))
+        .then_some("modules");
+    for dir in OBJECT_DIRS.into_iter().chain(modules) {
         let Ok(entries) = fs::read_dir(directory.join(dir)) else {
             continue;
         };
@@ -1053,7 +1252,9 @@ fn snapshot_object_outputs(
                 continue;
             };
             let relative = format!("{dir}/{name}");
-            if prefixes.iter().any(|prefix| relative.starts_with(prefix)) {
+            if relative != CORE_WRAPPER
+                && prefixes.iter().any(|prefix| relative.starts_with(prefix))
+            {
                 found.insert(relative, file_digest(&entry.path()).ok());
             }
         }
@@ -1086,6 +1287,38 @@ mod tests {
         snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
+
+    /// #3789: the other inventory must not enter an unrelated directory
+    /// or wait on a second name for the lock it already holds.
+    #[cfg(unix)]
+    #[test]
+    fn the_second_inventory_refuses_aliases_and_foreign_files() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let child = root.join(".hgl-tests");
+        std::os::unix::fs::symlink(root, &child).unwrap();
+        assert!(workspace.other(true, true).is_err());
+        fs::remove_file(&child).unwrap();
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("notes"), "keep").unwrap();
+        assert!(workspace.other(true, true).is_err());
+        fs::hard_link(root.join(super::LOCK), child.join(super::LOCK)).unwrap();
+        assert!(workspace.other(true, true).is_err());
+        fs::remove_file(child.join(super::LOCK)).unwrap();
+        fs::write(child.join(super::LOCK), "").unwrap();
+        assert!(workspace.other(true, true).is_err());
+        assert_eq!(fs::read(child.join("notes")).unwrap(), b"keep");
+        fs::remove_file(child.join("notes")).unwrap();
+        let other = workspace.other(true, true).unwrap().unwrap();
+        other.mark_child().unwrap();
+        drop(other);
+        fs::write(child.join("notes"), "keep").unwrap();
+        crate::hgraph::clean::workspace(&workspace, None).unwrap();
+        assert!(workspace.other(true, true).unwrap().is_some());
+        fs::write(child.join("build.ninja"), "handwritten").unwrap();
+        assert!(workspace.other(true, true).is_err());
+    }
 
     /// #3476: stamp invalidation may run before a build plan exists.
     #[test]
@@ -1207,6 +1440,49 @@ mod tests {
         }
     }
 
+    /// #3789: the decision follows the shared work in the selected units.
+    #[test]
+    fn core_precompilation_counts_only_planned_readers() {
+        let mut output = super::Output {
+            units: vec![],
+            files: vec![hgl_hgraph::File {
+                path: "modules/mod-core.h".into(),
+                text: "declarations".repeat(5),
+            }],
+            executables: vec![],
+            tests: vec![],
+            applications: vec![],
+            providers: vec![],
+        };
+        for index in 0..4 {
+            let source = format!("modules/mod-core.{index}.cpp");
+            output.files.push(hgl_hgraph::File {
+                path: source.clone(),
+                text: "body".into(),
+            });
+            output.units.push(hgl_hgraph::Unit {
+                module: "core".into(),
+                test_only: false,
+                source,
+                header: "modules/mod-core.h".into(),
+                includes_core: true,
+            });
+        }
+        let family = Some(super::Family::Gcc);
+        let plan = super::BuildPlan::program(&output, false);
+        assert!(plan.with_core_pch(&output, family).core_pch.is_some());
+        let mut selection = super::BuildPlan::program(&output, false);
+        selection.artifacts.truncate(2);
+        assert!(selection.with_core_pch(&output, family).core_pch.is_none());
+        output.files[0].text = "tiny".into();
+        assert!(
+            super::BuildPlan::program(&output, false)
+                .with_core_pch(&output, family)
+                .core_pch
+                .is_none()
+        );
+    }
+
     #[test]
     fn only_module_units_use_the_optional_precompiled_header() {
         let output = super::Output {
@@ -1215,6 +1491,7 @@ mod tests {
                 test_only: false,
                 source: "modules/mod-demo.cpp".into(),
                 header: "modules/mod-demo.h".into(),
+                includes_core: false,
             }],
             files: vec![],
             executables: vec![],
@@ -1230,14 +1507,14 @@ mod tests {
             header: Some("with space/hgl_pch.h".into()),
             libraries: vec![],
         };
-        let default = super::ninja_file(&output, &description, true);
+        let default = super::ninja_file(&output, &description, true, None);
         let variable = "pch = 'with space/hgl_pch.h'\n";
         let flags = " -Winvalid-pch -include $pch";
         assert!(default.contains(variable));
         assert!(default.contains(&format!("rule unit\n  command = $cxx $cflags{flags} -MD")));
         assert_eq!(default.matches("$pch").count(), 1);
         description.header = None;
-        let plain = super::ninja_file(&output, &description, true);
+        let plain = super::ninja_file(&output, &description, true, None);
         assert!(!plain.contains("pch"));
         assert!(
             plain.contains("rule unit\n  command = $cxx $cflags -MD -MF $out.d -c $in -o $out")
@@ -1281,10 +1558,16 @@ mod tests {
         .unwrap();
 
         let artifacts = vec!["obj/modules/mod-demo-twice.o".to_string()];
-        let prefixes = object_prefixes(&artifacts);
+        fs::create_dir(root.join("modules")).unwrap();
+        let dump = "modules/mod-core.pch.h.gch-mod-core.pch.h.005t.original";
+        let untouched = "modules/mod-core.pch.notes";
+        fs::write(root.join(untouched), "mine").unwrap();
+        let prefixes = object_prefixes(&artifacts, true);
         let before = snapshot_object_outputs(root, &prefixes);
 
-        // Simulated compiler run with `-fdump-rtl-final`.
+        // Simulate GCC writing dumps beside the PCH and a module object.
+        fs::write(root.join(dump), "tree dump").unwrap();
+        fs::write(root.join("modules/mod-core.pch.h.gch"), "pch").unwrap();
         fs::write(root.join("obj/modules/mod-demo-twice.o"), "obj bytes").unwrap();
         fs::write(
             root.join("obj/modules/mod-demo-twice.cpp.364r.final"),
@@ -1296,6 +1579,8 @@ mod tests {
         assert_eq!(
             written,
             vec![
+                "modules/mod-core.pch.h.gch",
+                dump,
                 "obj/modules/mod-demo-twice.cpp.364r.final",
                 "obj/modules/mod-demo-twice.o",
             ]
@@ -1307,5 +1592,13 @@ mod tests {
         assert!(!previous.matches_artifact(root, "obj/value.hpp"));
         assert!(!previous.matches_artifact(root, "obj/modules/mod-options.i"));
         assert!(!previous.matches_artifact(root, "obj/modules/mod-demo-twice.i"));
+        assert!(crate::hgraph::clean::is_output(
+            &root.join(dump),
+            std::path::Path::new(dump),
+            |name| previous.matches_artifact(root, name)
+        ));
+        crate::hgraph::clean::workspace(&workspace, Some(&previous)).unwrap();
+        assert!(!root.join(dump).exists());
+        assert!(root.join(untouched).is_file());
     }
 }
