@@ -40,10 +40,10 @@ pub fn inventory(
 
     let parsed = Discovery::of(sources, files, diagnostics);
     let mut cases = Vec::new();
-    let mut omitted = std::collections::HashSet::new();
+    let mut omitted = HashMap::<_, std::collections::HashSet<_>>::new();
     for (index, _) in &parsed.owned {
         let owner = &parsed.candidates[*index];
-        if omitted.insert((owner.file, owner.span)) && !owner.integration {
+        if omitted.entry(owner.file).or_default().insert(owner.span) && !owner.integration {
             cases.push((
                 CaseKind::Rejection,
                 Place::new(sources, owner.file, owner.start),
@@ -51,7 +51,14 @@ pub fn inventory(
         }
     }
     for file in files.iter().filter(|file| !file.compiler_supplied) {
-        let survives = |span| !omitted.contains(&(file.file, span));
+        // SDOC-9: a member's example belongs to the omitted outer item too.
+        let left_out = omitted.get(&file.file);
+        let survives = |span: hgl_source::Span| {
+            !left_out
+                .into_iter()
+                .flatten()
+                .any(|outer| outer.start <= span.start && span.end <= outer.end)
+        };
         if !survives(file.root.span()) {
             continue; // TST-18: one case for the entire file.
         }

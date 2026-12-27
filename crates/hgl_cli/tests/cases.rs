@@ -224,8 +224,10 @@ fn invalid_metadata_and_surviving_errors_stop_the_run() {
             "const fn stray() -> str => \"a\\q\"\n",
         ),
     );
-    let output = hgl(&["test", &argument(&root)]);
+    let json = root.join("prevented.json");
+    let output = hgl(&["test", &argument(&root), "--results-json", &argument(&json)]);
     assert_eq!(output.status.code(), Some(1));
+    assert!(!json.exists());
     assert_eq!(text(&output.stdout), "no case was run\n");
     let stderr = text(&output.stderr);
     assert!(
@@ -274,11 +276,16 @@ fn a_run_with_no_cases_says_so() {
     let json = root.join("empty.json");
     let output = hgl(&["test", &argument(&root), "--results-json", &argument(&json)]);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(std::fs::read_to_string(json).unwrap(), "[]");
+    assert_eq!(std::fs::read_to_string(&json).unwrap(), "[]");
     assert_eq!(
         text(&output.stdout),
         "no case was selected: this run shows nothing\n"
     );
+
+    std::fs::write(&json, "keep").unwrap();
+    let retry = hgl(&["test", &argument(&root), "--results-json", &argument(&json)]);
+    assert_eq!(retry.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(json).unwrap(), "keep");
 }
 
 /// TST-13, TST-14: selection keeps the whole program available to a test

@@ -97,7 +97,7 @@ fn verify(
     directory: &Path,
     cases: &[CaseResult],
     status: Option<i32>,
-    expected: &mut Gaps<'_>,
+    gaps: &Gaps<'_>,
     found: &mut BTreeMap<String, String>,
 ) -> Result<Vec<String>> {
     let parsed = parse_program_as_written(
@@ -114,6 +114,13 @@ fn verify(
     if !cases.iter().any(|case| case.kind == suite.required) {
         problems.push(format!("no {:?} case in {}", suite.required, suite.module));
     }
+    // Only this suite can account for its listed failures, even if a
+    // different root declares a case with the same qualified name.
+    let prefix = format!("{}::", suite.module);
+    let mut expected: BTreeMap<_, _> = gaps
+        .iter()
+        .filter_map(|(&name, cause)| name.starts_with(&prefix).then_some((name, cause)))
+        .collect();
     let mut names = HashSet::new();
     for case in cases {
         let site = &case.site;
@@ -146,7 +153,9 @@ fn verify(
             (_, Status::Passed, None) => continue,
             (CaseKind::Rejection, Status::Failed, Some(Cause::Missing))
             | (CaseKind::Executable, Status::Failed, Some(Cause::Difference)) => {}
-            (CaseKind::Executable, Status::NotRun, Some(Cause::Unsupported(form))) => {
+            (CaseKind::Executable, Status::NotRun, Some(Cause::Unsupported(form)))
+                if site.module == suite.module =>
+            {
                 found.insert(name.clone(), form.clone());
             }
             _ => {
@@ -154,10 +163,15 @@ fn verify(
                 continue;
             }
         }
-        if expected.remove(name.as_str()) != case.cause {
+        if expected.remove(name.as_str()) != case.cause.as_ref() {
             problems.push(format!("unexpected {:?}: {name}", case.cause));
         }
     }
+    problems.extend(
+        expected
+            .keys()
+            .map(|name| format!("listed case passed or is missing: {name}")),
+    );
     for (kind, at) in inventory {
         problems.push(format!(
             "missing {kind:?} case at {}:{}:{}",
@@ -241,13 +255,14 @@ pub(crate) fn check(
     let path = target.unsupported_cases();
     let list_text = fs::read_to_string(&path)?;
     let list: KnownGaps = toml::from_str(&list_text)?;
-    let mut expected = listed_cases(&list)?;
+    let gaps = listed_cases(&list)?;
     if let Some(records) = records {
         fs::create_dir_all(records)?;
     }
     let scratch = tempfile::tempdir()?;
     let mut problems = Vec::new();
     let mut found = BTreeMap::new();
+    let mut complete = true;
     for suite in &SUITES {
         let root = suite.module.replace('.', "/");
         let directory = core.join("tests").join(&root);
@@ -267,22 +282,29 @@ pub(crate) fn check(
                 .arg(records.join(format!("{}.txt", suite.module)));
         }
         let status = command.status()?;
-        let cases: Vec<CaseResult> = serde_json::from_slice(&fs::read(&json)?)?;
-        problems.extend(verify(
-            suite,
-            &directory,
-            &cases,
-            status.code(),
-            &mut expected,
-            &mut found,
-        )?);
+        let report = fs::read(&json).and_then(|bytes| {
+            serde_json::from_slice::<Vec<CaseResult>>(&bytes).map_err(io::Error::other)
+        });
+        match report {
+            Ok(cases) => problems.extend(verify(
+                suite,
+                &directory,
+                &cases,
+                status.code(),
+                &gaps,
+                &mut found,
+            )?),
+            Err(error) => {
+                complete = false;
+                problems.push(format!(
+                    "{}: cannot read test results ({status}): {error}",
+                    suite.module
+                ));
+            }
+        }
     }
-    problems.extend(
-        expected
-            .keys()
-            .map(|name| format!("listed case passed or is missing: {name}")),
-    );
-    if regenerate_list {
+    // Never replace the list with results from only part of the run.
+    if regenerate_list && complete {
         write_list(&path, &list_text, &found)?;
         println!("wrote {} cases to {}", found.len(), path.display());
         return Ok(true);

@@ -1,6 +1,7 @@
 //! Keep the core gate's case accounting and the suite root selection stable.
 
 use super::*;
+use Status::{Failed, NotRun, Passed};
 
 #[test]
 fn writes_only_hgraph_gaps_and_preserves_the_failing_tables() -> Result<()> {
@@ -31,15 +32,13 @@ fn listed_names_belong_to_a_suite_module() -> Result<()> {
     Ok(())
 }
 
-/// TST-12 to TST-15, TST-17: the parser accounts for a case even if the
-/// runner never lists it. A second result at another case's place cannot hide it.
-#[test]
-fn every_selected_owner_and_test_has_its_own_outcome() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let file = root.path().join("suite.hgl");
+// Use the same nested source and passing rows for each gate check.
+fn rows(root: &Path, folder: &str) -> Result<[CaseResult; 2]> {
+    fs::create_dir_all(root.join(folder))?;
+    let file = root.join(folder).join("bell.hgl");
     fs::write(
         &file,
-        "module conformance.runtime\n# expect-error(name, \"name.duplicate\")\nfn bad() {}\ntest ok { assert true }\nintegration_test live { assert true }\n",
+        "module conformance.runtime\n# expect-error(name, \"name.duplicate\")\nconst fn bad() -> i64 => 0\ntest ok { assert true }\nintegration_test live { assert true }\n",
     )?;
     let row = |kind, name: &str, line, column| CaseResult {
         site: hgl_runner::CaseSite {
@@ -52,28 +51,193 @@ fn every_selected_owner_and_test_has_its_own_outcome() -> Result<()> {
             },
         },
         kind,
-        outcome: Status::Passed,
+        outcome: Passed,
         reason: None,
         cause: None,
     };
-    let test = || row(CaseKind::Executable, "ok", 4, 6);
-    let rejection = || row(CaseKind::Rejection, "bad", 3, 1);
-    let check = |cases: &[CaseResult]| {
+    Ok([
+        row(CaseKind::Executable, "ok", 4, 6),
+        row(CaseKind::Rejection, "bad", 3, 1),
+    ])
+}
+
+/// TST-12 to TST-15, TST-17: the parser accounts for a case even if the
+/// runner never lists it. A second result at another case's place cannot hide it.
+#[test]
+fn every_selected_owner_and_test_has_its_own_outcome() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let mut cases = rows(dir, "programs")?;
+    let check = |cases: &[CaseResult], status| {
         verify(
             &SUITES[2],
-            root.path(),
+            dir,
             cases,
-            Some(0),
-            &mut Gaps::new(),
+            status,
+            &Gaps::new(),
             &mut BTreeMap::new(),
         )
     };
-    assert!(check(&[test(), rejection()])?.is_empty());
+    assert!(check(&cases, Some(0))?.is_empty());
+    for status in [Some(1), None] {
+        let problems = check(&cases, status)?;
+        assert!(
+            problems.iter().any(|p| p.contains("exit status")),
+            "{status:?}"
+        );
+    }
+    let file = &cases[1].site.place.file;
     assert_eq!(
-        check(&[test()])?,
-        [format!("missing Rejection case at {}:3:1", file.display())]
+        check(&cases[..1], Some(0))?,
+        [format!("missing Rejection case at {file}:3:1")]
     );
-    assert!(!check(&[test(), test()])?.is_empty());
-    assert!(!check(&[rejection()])?.is_empty());
+    assert!(!check(&cases[1..], Some(0))?.is_empty());
+    cases[1].site = cases[0].site.clone();
+    cases[1].kind = CaseKind::Executable;
+    assert!(
+        check(&cases, Some(0))?
+            .iter()
+            .any(|p| p.contains("duplicate executable"))
+    );
+    Ok(())
+}
+
+/// TST-13, TST-15: only the listed cause excuses a failure, including
+/// the nested path and bare const fn name of a rejection.
+#[test]
+fn gaps_require_the_exact_failure_and_must_still_occur() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let runtime = &SUITES[2];
+    let passing = rows(dir, "programs")?;
+    for (table, index, cause, outcome, code) in [
+        ("rejections.x", 1, Cause::Missing, Failed, 1),
+        ("differences.x", 0, Cause::Difference, Failed, 1),
+        ("eval", 0, Cause::Unsupported("eval".into()), NotRun, 2),
+    ] {
+        let key = [
+            "conformance.runtime::ok",
+            "conformance.runtime::programs/bell.hgl::bad",
+        ][index];
+        let mut cases = rows(dir, "programs")?;
+        let known = toml::from_str(&format!("{table} = [\"{key}\"]"))?;
+        let gaps = listed_cases(&known)?;
+        let check = |suite, cases: &[CaseResult], exit, gaps: &Gaps| {
+            verify(suite, dir, cases, Some(exit), gaps, &mut BTreeMap::new())
+        };
+        cases[index].outcome = outcome;
+        let absent = check(runtime, &cases, code, &gaps)?;
+        assert!(absent.iter().any(|p| p.contains("unexpected")));
+        if outcome == NotRun {
+            cases[index].cause = Some(Cause::Unsupported("other".into()));
+            assert!(!check(runtime, &cases, code, &gaps)?.is_empty());
+        }
+        cases[index].cause = Some(cause);
+        assert!(!check(runtime, &cases, code, &Gaps::new())?.is_empty());
+
+        // A language root claiming a runtime case cannot use its gap or
+        // hide a pass or omission when the runtime root is checked next.
+        if cases[index].kind == CaseKind::Executable {
+            let wrong = check(&SUITES[1], &cases, code, &gaps)?;
+            assert!(
+                wrong
+                    .iter()
+                    .any(|p| p.contains("unexpected") && p.contains(key))
+            );
+        }
+        let stale = format!("listed case passed or is missing: {key}");
+        assert_eq!(check(runtime, &passing, 0, &gaps)?, [stale.as_str()]);
+        assert!(check(runtime, &[], 0, &gaps)?.contains(&stale));
+
+        let mut found = BTreeMap::new();
+        let problems = verify(runtime, dir, &cases, Some(code), &gaps, &mut found)?;
+        assert!(problems.is_empty(), "{problems:?}");
+        if outcome == NotRun {
+            assert_eq!(found[key], "eval");
+        }
+    }
+    Ok(())
+}
+
+/// TST-14, TST-17: a lost integration marker must not select real-time cases.
+#[test]
+fn realtime_cases_are_excluded_by_module_and_path() -> Result<()> {
+    for folder in ["programs", "realtime"] {
+        let root = tempfile::tempdir()?;
+        let mut cases = rows(root.path(), folder)?;
+        if folder == "programs" {
+            for row in &mut cases {
+                row.site.module.push_str(".realtime");
+            }
+        }
+        let problems = verify(
+            &SUITES[2],
+            root.path(),
+            &cases,
+            Some(0),
+            &Gaps::new(),
+            &mut BTreeMap::new(),
+        )?;
+        assert_eq!(
+            problems.iter().filter(|p| p.contains("real-time")).count(),
+            2
+        );
+    }
+    Ok(())
+}
+
+/// SDOC-9, TST-13: a rejected declaration takes its member's example with it.
+#[test]
+fn member_examples_survive_only_outside_rejected_items_in_their_file() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let member = "    /** Value.\n\n    Examples:\n        ~~~hgl\n        assert true\n        ~~~\n    */\n    value: i64";
+    let item = format!(
+        "module demo\n# expect-error(name, \"name.duplicate\")\nstruct Bad {{\n{member}\n}}\n"
+    );
+    fs::write(
+        root.path().join("members.hgl"),
+        format!("{item}struct Good {{\n{member}\n}}\n"),
+    )?;
+    // Keep identical offsets in a different file without the annotation.
+    fs::write(
+        root.path().join("other.hgl"),
+        item.replace("expect-error", "description:"),
+    )?;
+    let parsed = parse_program_as_written(
+        &[SourcePath::given(root.path().into())],
+        Default::default(),
+        true,
+    )
+    .unwrap();
+    let cases = hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    let at = |file: &str, line| {
+        cases
+            .iter()
+            .any(|(_, p)| p.file.ends_with(file) && p.line == line)
+    };
+    assert_eq!(cases.len(), 3, "{cases:?}");
+    assert!(at("members.hgl", 3) && at("members.hgl", 17) && at("other.hgl", 7));
+    Ok(())
+}
+
+/// TST-15: a runner that stops without results supplies no evidence.
+#[cfg(unix)]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn absent_reports_fail_the_gate_after_every_suite_has_run() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let runner = root.path().join("runner");
+    fs::write(&runner, "#!/bin/sh\necho \"$2\" >> \"$0.log\"\nexit 23\n")?;
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    assert!(!check(
+        &runner,
+        root.path(),
+        CoreTarget::Hgraph,
+        false,
+        None
+    )?);
+    let runs = fs::read_to_string(root.path().join("runner.log"))?;
+    assert_eq!(runs.lines().count(), SUITES.len());
     Ok(())
 }
