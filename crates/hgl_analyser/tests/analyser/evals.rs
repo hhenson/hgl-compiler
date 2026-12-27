@@ -85,6 +85,25 @@ test publications {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// TYPE-9, TST-5, GEN-2: a provisional field type gives the dictionary
+/// its ordinary value type while the keys determine the type argument.
+#[test]
+fn trace_constructors_infer_generic_collection_fields() {
+    let checked = common::module(
+        r#"struct Share { id: str }
+struct Basket<K> { legs: dict<K, atomic<Share>> }
+fn seen(what: atomic<Basket<str>>) -> str => "a"
+test publications {
+    let basket = Basket(legs: ["x": Share(id: "a")])
+    assert eval seen(what: [basket]) == ["a"]
+    assert eval seen(what: [Basket(legs: ["x": Share(id: "a")])]) == ["a"]
+    assert eval seen(what: [Basket<str>(legs: ["x": Share(id: "a")])]) == ["a"]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// TYPE-9, TST-5: the held field type still checks each collection entry.
 #[test]
 fn trace_constructors_reject_wrong_collection_entries() {
