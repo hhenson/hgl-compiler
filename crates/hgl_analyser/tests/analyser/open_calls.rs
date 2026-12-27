@@ -802,6 +802,47 @@ export fn two<...Ts>(const y: tuple<...Ts>, const c: i64, xs: ...i64{{{bounds}}}
     );
 }
 
+/// GEN-5o, FN-6: which spreads are empty matters only where it changes the
+/// role. Sixteen passes, each of at most one entry, change nothing beside a
+/// known connection, and one thing beside a pack of them that can be empty.
+#[test]
+fn many_optional_spreads_are_still_tried() {
+    let library = |bounds: &str| {
+        let each = |write: &dyn Fn(usize) -> String| (0..16).map(write).collect::<String>();
+        let generics = each(&|i| format!("...T{i}{{0:1}}, "));
+        let parameters = each(&|i| format!("const y{i}: tuple<...T{i}>, "));
+        let spreads = each(&|i| format!(", ...{{for k in arg_keys(T{i}): c}}"));
+        format!(
+            "module lib
+export operator lifted<...As>(parts: ...As) -> i64
+impl const fn lifted(parts: ...i64) -> i64 => 1
+export operator live<...As>(parts: ...As) -> i64
+impl fn live(parts: ...i64) -> i64 {{ when {{ return 1 }} }}
+export fn two<{generics}>({parameters}const c: i64, xs: ...i64{{{bounds}}}) -> i64 {{
+    let a = lifted(...xs{spreads})
+    return live(...xs{spreads})
+}}
+"
+        )
+    };
+    // The operator of each open call, and how many entries its case has.
+    let open = |bounds: &str| {
+        let calls = open_calls(&library(bounds));
+        let rows = calls.iter().map(|open| {
+            assert!(matches!(open.finding, Finding::Open(_)), "{open:?}");
+            let entries = open.selected().unwrap().parameters[0].arguments.len();
+            (open.call.operator.name.clone(), entries)
+        });
+        rows.collect::<Vec<_>>()
+    };
+    assert_eq!(open("1"), [("lifted".to_string(), 1)]);
+    // `live` is open with no connection, first with no entry at all.
+    assert_eq!(
+        open("0:1"),
+        [("lifted".to_string(), 1), ("live".to_string(), 0)]
+    );
+}
+
 /// GEN-9: an identity is read for each domain of its clause, so its call is
 /// judged for each: closed for `i64`, and open for `f64`, whose candidate
 /// widens the operand.
