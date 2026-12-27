@@ -30,5 +30,16 @@ fn called_slices_run_on_the_sdk() {
         "examples.slices.hgl",
         include_str!("../../../hgl_parser/tests/fixtures/slices/slices.hgl"),
     );
+    // GEN-21h: a connection supplies the sequence or the bounds.
+    write(
+        root.path(),
+        "demo.graph_slices.hgl",
+        include_str!("../fixtures/demo.graph_slices.hgl"),
+    );
+    write(
+        root.path(),
+        "examples.composition_slices.hgl",
+        include_str!("../../../hgl_parser/tests/fixtures/slices/composition_slices.hgl"),
+    );
     fixtures::run(root.path(), false);
 }

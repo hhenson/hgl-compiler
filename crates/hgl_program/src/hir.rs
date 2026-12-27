@@ -2312,6 +2312,9 @@ pub enum Answer {
 pub enum Form {
     /// `name(arguments)`.
     Named,
+    /// `x[a:b:c]`: the call of `slice` that brackets are (GEN-19f). In a
+    /// graph they wait for what the call by name does not (GEN-21h).
+    Slice,
     /// `left + right`: a symbol between two operands.
     Binary(BinaryOperator),
     /// `-value`: a symbol before one operand.

@@ -491,6 +491,9 @@ name = "hgl_engine"
 version = "2026.12.16"
 dependencies = [
  "hgl_value_rules",
+ "libc",
+ "rustix",
+ "tempfile",
 ]
 
 [[package]]
