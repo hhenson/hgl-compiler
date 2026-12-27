@@ -835,7 +835,7 @@ struct Take {
     static void eval(hgraph::In<"wake", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
                      hgraph::Scalar<"channel", Handle<C>> channel, hgraph::Out<Output> out) {
         const auto bind = channel.value().channel->bind_site();
-        const CallSite site{bind};
+        const hglrt::CallSite site{bind};
         if constexpr (F == Form::burst) {
             if (list<typename C::result_delta> taken = channel.value().channel->take_burst(); !taken.empty()) {
                 out.set(std::move(taken));

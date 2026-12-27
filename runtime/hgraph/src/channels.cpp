@@ -52,7 +52,7 @@ constexpr const char* stop_phase = "stop";
 // ---- An instance -------------------------------------------------------------
 
 Instance::Instance(Settings settings) : settings_(std::move(settings)) {
-    const CallSite site{bind_site()};
+    const hglrt::CallSite site{bind_site()};
     // SVC-20, SVC-44: admission judges a bound whose value it knows.
     if (settings_.max_pending.has_value() && *settings_.max_pending <= 0) {
         fail_uncoded(std::format("`max_pending` is more than zero, and this is {}", *settings_.max_pending));
