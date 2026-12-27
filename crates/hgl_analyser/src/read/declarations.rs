@@ -178,9 +178,11 @@ impl Compared {
         }
     }
 
-    /// True for a parameter that something not read here may yet tell.
+    /// True for a parameter that something not read here may yet tell. One
+    /// whose kind is settled has no more to tell of what it stands with.
     fn may_be_told(self, evidence: &[Evidence]) -> bool {
         matches!(self, Self::Parameter(index, _) if evidence[index].open)
+            && self.kind(evidence) == Kind::Unknown
     }
 
     /// Leaves a parameter open; true when it was not.

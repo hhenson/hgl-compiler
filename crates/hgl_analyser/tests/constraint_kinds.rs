@@ -374,3 +374,34 @@ fn an_operand_of_a_type_not_told_leaves_the_other_open() {
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
     assert_eq!(values_first(&checked), ["Of", "Whole"]);
 }
+
+/// GEN-3c, GEN-10, GEN-13a: a value the slot's form settles is no longer
+/// open, so a set of it and a type is mixed and leaves X unresolved. One
+/// whose type is not told still leaves X open, through a chain too.
+#[test]
+fn a_settled_member_of_a_mixed_set_does_not_leave_the_subject_open() {
+    let checked = module(concat!(
+        "struct Slot<const K: dict<str, i64>, ...Ts> { v: i64 }\n",
+        "struct Of<const K: T, T> { v: i64 }\n",
+        "struct Pick<X, N> requires X in {i64, N} { s: Slot<N> }\n",
+        "struct Swap<X, N> requires X in {N, i64} { s: Slot<N, i64, str> }\n",
+        "struct Chain<W, X, N> requires W == X && X in {i64, N} { s: Slot<N> }\n",
+        "struct Same<X, N> requires X == N { s: Slot<N> }\n",
+        "struct Open<W, X, N, T> requires W == X && X in {i64, N} {\n",
+        "    s: Of<N, T>\n",
+        "    v: T\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:5:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:6:14 type/generic.kind_unresolved GEN-13",
+            "m.hgl:6:17 type/generic.kind_unresolved GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(values_first(&checked), ["Slot", "Of", "Same"]);
+}
