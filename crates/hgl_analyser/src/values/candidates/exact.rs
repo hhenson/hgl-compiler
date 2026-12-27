@@ -54,7 +54,7 @@ impl<'a> Typer<'a> {
                                     Specific::Same if lifted(right, left) => Specific::Less,
                                     outer => outer,
                                 };
-                            outer.and(self.tuple_entry_match(
+                            outer.and(self.aggregate_entry_match(
                                 &argument.value,
                                 left_payload,
                                 right_payload,
@@ -70,42 +70,68 @@ impl<'a> Typer<'a> {
         )
     }
 
-    /// GEN-5l.2 and GEN-5e.3: compare the entries of a written tuple in
-    /// their own places. Opposite widenings remain incomparable at R5.
-    fn tuple_entry_match(
+    /// GEN-5l.2 and GEN-5e.3: compare written aggregate entries in their
+    /// own places, including nested collections. Opposite widenings
+    /// remain incomparable at R5.
+    fn aggregate_entry_match(
         &self,
         value: &Expr,
         left: &Type,
         right: &Type,
         widening: bool,
     ) -> Specific {
-        let (ExprKind::Tuple(entries), Some(Type::Tuple(left)), Some(Type::Tuple(right))) =
-            (&value.kind, not_null(Some(left)), not_null(Some(right)))
-        else {
-            return Specific::Same;
+        let compare = |entry: &Expr, left, right| {
+            let widens = |expected| {
+                self.written_widening(entry, expected, widening)
+                    .or_else(|| {
+                        self.type_widening(
+                            &entry.ty,
+                            expected,
+                            widening && is_integer_literal(entry),
+                        )
+                    })
+            };
+            widening_order(widens(left), widens(right))
+                .and(self.aggregate_entry_match(entry, left, right, widening))
         };
-        if entries.len() != left.len() || entries.len() != right.len() {
-            return Specific::Same;
+        match (&value.kind, not_null(Some(left)), not_null(Some(right))) {
+            (ExprKind::Tuple(entries), Some(Type::Tuple(left)), Some(Type::Tuple(right)))
+                if entries.len() == left.len() && entries.len() == right.len() =>
+            {
+                entries
+                    .iter()
+                    .zip(left)
+                    .zip(right)
+                    .fold(Specific::Same, |order, ((entry, left), right)| {
+                        order.and(compare(entry, left, right))
+                    })
+            }
+            (
+                ExprKind::Sequence(entries),
+                Some(Type::List { element: left, .. } | Type::Set(left)),
+                Some(Type::List { element: right, .. } | Type::Set(right)),
+            ) => entries.iter().fold(Specific::Same, |order, entry| {
+                order.and(compare(entry, left, right))
+            }),
+            (
+                ExprKind::Pairs(entries),
+                Some(Type::Dict {
+                    key: left_key,
+                    value: left_value,
+                }),
+                Some(Type::Dict {
+                    key: right_key,
+                    value: right_value,
+                }),
+            ) => entries.iter().fold(Specific::Same, |order, (key, value)| {
+                order.and(compare(key, left_key, right_key)).and(compare(
+                    value,
+                    left_value,
+                    right_value,
+                ))
+            }),
+            _ => Specific::Same,
         }
-        entries
-            .iter()
-            .zip(left)
-            .zip(right)
-            .fold(Specific::Same, |order, ((entry, left), right)| {
-                let widens = |expected| {
-                    self.written_widening(entry, expected, widening)
-                        .or_else(|| {
-                            self.type_widening(
-                                &entry.ty,
-                                expected,
-                                widening && is_integer_literal(entry),
-                            )
-                        })
-                };
-                order
-                    .and(widening_order(widens(left), widens(right)))
-                    .and(self.tuple_entry_match(entry, left, right, widening))
-            })
     }
 
     /// True where `exact` takes an `atomic<S>` as its S, lifted, and
@@ -172,8 +198,8 @@ impl<'a> Typer<'a> {
     /// Admission has already checked it in each candidate's reading.
     fn written_widening(&self, value: &Expr, expected: &Type, widening: bool) -> Option<bool> {
         match &value.kind {
-            // EXPR-8, EXPR-9: only the outer value can widen here. Both
-            // list extents are exact until R6.
+            // EXPR-8, EXPR-9: compare the outer value here and the entries
+            // separately at R5. Both list extents are exact until R6.
             ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_) => Some(
                 matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
                     || wider_delta(expected),

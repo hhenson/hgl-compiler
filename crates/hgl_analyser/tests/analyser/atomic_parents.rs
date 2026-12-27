@@ -182,6 +182,24 @@ const fn call(s: Square) -> i64 => pick(s, (1, 2))
     assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
 }
 
+/// GEN-5l.2, GEN-5e.3, GEN-41: a list entry can cross the widening
+/// preference of its enclosing tuple's other entry in either order.
+#[test]
+fn crossed_tuple_and_list_widenings_precede_parent_specificity() {
+    let parents = "abstract struct Shape {}
+abstract struct Flat : Shape {}
+struct Square : Flat {}
+operator pick<T, P>(s: T, pair: P) -> i64";
+    let flat = "impl const fn pick(s: Flat, pair: tuple<i64?, list<i64>>) -> i64 => 1";
+    let shape = "impl const fn pick(s: Shape, pair: tuple<i64, list<i64?>>) -> i64 => 2";
+    let call = "const fn call(s: Square) -> i64 => pick(s, (1, [2]))";
+    for [first, second] in [[flat, shape], [shape, flat]] {
+        let checked = module(&[parents, first, second, call].join("\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+    }
+}
+
 /// GEN-41 and TYPE-14: contextual literals with no struct to widen
 /// give neither candidate a nearer parent.
 #[test]
