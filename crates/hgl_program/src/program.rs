@@ -246,12 +246,14 @@ impl Program {
 
 /// GEN-39c: the implementation selected for a concrete struct. The
 /// dispatch's own declaration denotes its default block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DispatchTarget {
     /// Module and declaration of the implementation.
     pub declaration: (usize, usize),
     /// Bindings of the implementation, including those from the selector.
     pub generics: Vec<Argument>,
+    /// GEN-10: each pack's actual entries, keyed by generic slot.
+    pub type_packs: Vec<crate::hir::TypePackArgument>,
 }
 
 /// GEN-39c/d: one choice table per program and dispatch application.

@@ -1019,12 +1019,42 @@ impl Program {
         ty: &Type,
         at: Location,
     ) -> Option<ExprKind> {
-        // TYPE-14: "`T?` denotes an ordinary value that is either a T or
-        // null": a value of it other than null is a T.
-        let of = match ty {
-            Type::Nullable(inner) if !matches!(value, ConstantValue::Null) => inner.as_ref(),
-            other => other,
+        // UNIT-13: retain the declaration's type when reading a name,
+        // field or entry. TYPE-14, GEN-8: a payload becomes a nullable
+        // value at the generic parameter's type.
+        let read = match value {
+            ConstantValue::Named { .. }
+            | ConstantValue::Field(..)
+            | ConstantValue::Entry(..)
+            | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
+            _ => None,
         };
+        if let Type::Nullable(payload) = ty {
+            let inner = match read {
+                Some(read) if read.ty == *ty => return Some(read.kind),
+                Some(read) if read.ty == **payload => read,
+                Some(_) => return None,
+                None if matches!(value, ConstantValue::Null) => Expr {
+                    kind: ExprKind::Literal(Value::Null),
+                    ty: ty.clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+                None => Expr {
+                    kind: self.constant(value, payload, at)?,
+                    ty: (**payload).clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+            };
+            return Some(ExprKind::NullableValue(Box::new(inner)));
+        }
+        if let Some(read) = read {
+            return (read.ty == *ty).then_some(read.kind);
+        }
+        let of = ty;
         // A constant under `any`, an element of a `list<any>`, says its
         // own type: a member its enum, and a list's or a tuple's
         // elements are each an `any` in turn.
@@ -1116,16 +1146,6 @@ impl Program {
                     .map(|(value, of)| element(value, of))
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Tuple)
-            }
-            // UNIT-13: one held by its name is read from its declaration,
-            // and a field or an entry of one from what declares it. The read is of the
-            // declared type, so a `T` is no reading of a `T?` (TYPE-14).
-            ConstantValue::Named { .. }
-            | ConstantValue::Field(..)
-            | ConstantValue::Entry(..)
-            | ConstantValue::Octets { .. } => {
-                let read = self.declared_constant(value, at)?;
-                (read.ty == *ty).then_some(read.kind)
             }
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),

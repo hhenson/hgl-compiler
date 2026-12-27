@@ -446,9 +446,11 @@ dispatch absent(x: atomic<Item>) -> str
 dispatch outer(x: atomic<Item>) -> str => absent(x)
 impl fn outer<T>(x: atomic<T>) -> str requires T in {A, B} => "ok"
 fn concrete(x: atomic<A>) -> str => outer(x)
+fn literal() -> str => outer(A())
 fn general(x: atomic<Item>) -> str => outer(x)
 test calls {
     assert eval concrete(x: [A()]) == ["ok"]
+    assert eval literal() == ["ok"]
     assert eval general(x: [A()]) == ["ok"] #! operator/impl.missing GEN-39d
 }
 "#,
@@ -504,6 +506,7 @@ impl fn describe(x: atomic<Visible>) -> str => x.id
             "middle.hgl",
             r#"module middle
 use base::{Item, Visible, describe}
+struct Hidden : Item {}
 fn selected<T>(x: atomic<Item>, v: T) -> str =>
     if T is i64 { describe(x) } else { x.id }
 export fn number() -> str => selected(Visible(id: "a"), 1)
@@ -521,7 +524,13 @@ test instances {
 "#,
         ),
     ]);
-    assert!(checked.findings[0].message.contains("Hidden"));
+    for name in ["base::Hidden", "middle::Hidden"] {
+        assert!(
+            checked.findings[0].message.contains(name),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-39c.3,6: incomparable parents tie, even if another parent
@@ -571,4 +580,128 @@ test both {
 "#,
     )]);
     assert!(checked.findings[0].message.contains("inner"));
+}
+
+/// GEN-39c.3,6: two paths to one implementation are one choice.
+#[test]
+fn a_diamond_reaches_one_parent() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+abstract struct Parent : Item {}
+abstract struct Left : Parent {}
+abstract struct Right : Parent {}
+struct Both : Left, Right {}
+dispatch side(x: atomic<Item>) -> str
+impl fn side(x: atomic<Parent>) -> str => "parent"
+test diamond {
+    assert eval side(x: [Both()]) == ["parent"]
+}
+"#,
+    )]);
+}
+
+/// GEN-39d.1–2, SVC-11: three unconstructed applications of Entry come
+/// from a specialized field, a binding and the entry's type argument.
+#[test]
+fn an_application_uses_types_in_fields_and_at_its_root() {
+    let checked = marked(&[(
+        "app.hgl",
+        r#"application app
+abstract struct Item {}
+struct A : Item {}
+struct Entry<T> : Item { value: T }
+struct Box<T> { child: Entry<T> }
+struct Holder { boxed: Box<i64> }
+dispatch label(x: atomic<Item>) -> str
+impl fn label(x: atomic<A>) -> str => "a"
+publish sent<T>(value: T)
+adaptor every<T> serves sent<T> {}
+fn start<T>() -> str requires T in struct => label(A())
+bind every<Entry<bool>>
+eval start<Entry<str>>() #! operator/impl.missing GEN-39d
+"#,
+    )]);
+    for name in ["Entry<i64>", "Entry<bool>", "Entry<str>"] {
+        assert!(
+            checked.findings[0].message.contains(name),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-39d.5, TST-1: the ordinary helper chooses a different operator
+/// candidate in the test, and only that candidate calls the dispatch.
+#[test]
+fn a_test_selects_inside_an_ordinary_helper() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch missing(x: atomic<Item>) -> str
+operator pick<T>(x: T) -> str
+impl fn pick<T>(x: T) -> str => "production"
+fn helper(x: i64) -> str => pick(x)
+test scoped {
+    impl fn pick(x: i64) -> str => missing(A())
+    assert eval helper(x: [1]) == ["test"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+}
+
+/// GEN-10, GEN-39c.1, GEN-39d.4: packs share an unknown scalar slot.
+/// Their entries decide admission and reach the selected implementation.
+#[test]
+fn packs_choose_and_name_separate_instances() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch label<...Ts>(x: atomic<Item>, values: ...Ts) -> str
+impl fn label<...Us>(x: atomic<A>, values: ...Us) -> str requires each U in types(Us) { U == i64 } => "numbers"
+fn numbers() -> str => label(A(), 1)
+fn words() -> str => label(A(), "word")
+test calls {
+    assert eval numbers() == ["numbers"]
+    assert eval words() == ["words"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    assert!(
+        checked.findings[0].message.contains("label<[str]>"),
+        "{}",
+        checked.report
+    );
+    let tables = &checked.program.dispatch_tables;
+    assert_eq!(tables.len(), 2);
+    let (_, target) = tables
+        .iter()
+        .flat_map(|table| &table.choices)
+        .next()
+        .unwrap();
+    assert_eq!(target.type_packs[0].types[0].to_string(), "i64");
+}
+
+/// GEN-39d.5, FN-17: passing a function counts even if the helper
+/// ignores it. The selector is unknown at that reference.
+#[test]
+fn an_unused_function_argument_counts() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch missing(x: atomic<Item>) -> str
+fn ignore(f: fn(atomic<Item>) -> str) -> str => "unused"
+fn entry() -> str => ignore(missing)
+test callback {
+    assert eval entry() == ["unused"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
 }

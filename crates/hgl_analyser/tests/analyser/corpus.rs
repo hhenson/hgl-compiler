@@ -113,7 +113,7 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         &[
             (8, "warning/requires.unused"),
             (11, "warning/requires.incomplete"),
-            // GEN-16i: near_plain lacks requires.unused at line 15 (#3852).
+            (15, "warning/requires.unused"),
             (23, "warning/requires.excluded"),
         ],
     ),
