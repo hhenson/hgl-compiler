@@ -559,6 +559,8 @@ pub struct Wiring {
     /// What the calls so far put in the store of the run. While the graph of a member is
     /// wired, that one has it.
     pub(crate) globals: Store,
+    /// A slot is reserved while its clients are wired.
+    pub(crate) services: Vec<Option<crate::services::Service>>,
 }
 
 impl Default for Wiring {
@@ -584,6 +586,7 @@ impl Wiring {
             begins: Vec::new(),
             outer: None,
             globals: Store::default(),
+            services: Vec::new(),
         }
     }
 
