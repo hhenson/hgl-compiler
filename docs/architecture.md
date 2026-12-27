@@ -195,7 +195,7 @@ the job the way the design needs is dropped.
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block a signal and check that a child was reaped |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
-| `rustix` | `hgl_net_tcp`, `hgl_build_tool` | safe nonblocking connect, socket limits, readiness, process CPU time and signalling packed harness groups |
+| `rustix` | `hgl_net_tcp`, `hgl_build_tool` | safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
 | `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; the cycles among the adaptors of a run (SVC-39) |

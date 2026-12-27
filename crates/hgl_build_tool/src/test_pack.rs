@@ -4,34 +4,20 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
 
 use clap::Subcommand;
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Result;
+use crate::{Result, list_checks, packed::children};
 
 const MANIFEST: &str = "target/debug/programs.json";
-
-/// The packed launcher stopped on a cancellation signal.
-#[derive(Debug)]
-pub(crate) struct Interrupted;
-
-impl std::fmt::Display for Interrupted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("packed tests interrupted")
-    }
-}
-
-impl std::error::Error for Interrupted {}
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -271,10 +257,10 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
         ))
     });
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
-    let staged_archive = stage.path().join("programs.tar.xz");
+    let staged_archive = stage.path().join("programs.tar.gz");
     checked(
         Command::new("tar")
-            .arg("-cJf")
+            .args(["--use-compress-program=gzip -1", "-cf"])
             .arg(&staged_archive)
             .args(["hgl-tests", "tree"])
             .current_dir(stage.path()),
@@ -323,59 +309,34 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
     Ok(tree)
 }
 
-/// One active process group. An interrupt also prevents the next harness from starting.
-#[derive(Default)]
-struct Harnesses {
-    active: Option<Pid>,
-    stopped: bool,
-}
-
-impl Harnesses {
-    fn watch() -> Result<Arc<Mutex<Self>>> {
-        let harnesses = Arc::new(Mutex::new(Self::default()));
-        let state = Arc::clone(&harnesses);
-        ctrlc::set_handler(move || {
-            let mut state = state.lock().expect("harness state");
-            state.stopped = true;
-            if let Some(group) = state.active {
-                // A harness may ignore TERM. The build step is already stopping.
-                let _ = kill_process_group(group, Signal::KILL);
-            }
-        })?;
-        Ok(harnesses)
-    }
-
-    fn run(state: &Mutex<Self>, command: &mut Command) -> Result<bool> {
-        let mut child = {
-            let mut state = state.lock().expect("harness state");
-            if state.stopped {
-                return Err(Interrupted.into());
-            }
-            let child = command.process_group(0).spawn()?;
-            state.active = Some(Pid::from_child(&child));
-            child
-        };
-        let status = child.wait();
-        let mut state = state.lock().expect("harness state");
-        state.active = None;
-        if state.stopped {
-            return Err(Interrupted.into());
-        }
-        Ok(status?.success())
-    }
-}
-
-fn test(tree: &Path, program: &Program, harnesses: &Mutex<Harnesses>) -> Result<bool> {
+fn test(tree: &Path, program: &Program, passes: Option<&mut list_checks::Passes>) -> Result<bool> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
     command.current_dir(tree.join(&program.crate_dir));
-    if program.kind == "doc" {
-        println!("   {}", program.label);
+    let header = if program.kind == "doc" {
         command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
+        format!("   {}", program.label)
     } else {
-        println!("     Running {} ({})", program.label, path.display());
+        format!("     Running {} ({})", program.label, path.display())
+    };
+    // Buffer at most one harness when collecting passes. A failed harness
+    // cannot strand a reader by leaving a descendant's stdout open.
+    let log = if passes.is_some() {
+        let mut log = tempfile::tempfile()?;
+        writeln!(log, "{header}")?;
+        command.stdout(log.try_clone()?);
+        Some(log)
+    } else {
+        println!("{header}");
+        None
+    };
+
+    let status = children::wait(children::spawn(&mut command)?);
+    if let Some((mut log, passes)) = log.zip(passes) {
+        log.rewind()?;
+        passes.extend(list_checks::collect_passes(BufReader::new(log))?);
     }
-    let success = Harnesses::run(harnesses, &mut command)?;
+    let success = status?.success();
     if !success {
         println!(
             "error: {} of {} failed",
@@ -386,11 +347,43 @@ fn test(tree: &Path, program: &Program, harnesses: &Mutex<Harnesses>) -> Result<
     Ok(success)
 }
 
+fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Result<bool> {
+    if programs.is_empty() {
+        return Err("pack contains no matching test programs".into());
+    }
+    children::watch()?;
+    let mut passes = check_lists.then(list_checks::Passes::new);
+    let mut passed = true;
+    for program in programs {
+        passed &= test(tree, program, passes.as_mut())?;
+    }
+    if let Some(passes) = passes {
+        return list_checks::finish_workspace(tree, passed, passes);
+    }
+    Ok(passed)
+}
+
+fn read_pack(tree: &Path) -> Result<Pack> {
+    Ok(serde_json::from_slice(&fs::read(tree.join(MANIFEST))?)?)
+}
+
+/// Run the ordinary harnesses in a relocated workspace, then credit their
+/// exact passes to Linux's static list checks.
+pub(crate) fn workspace() -> Result<bool> {
+    let tree = env::current_dir()?;
+    let pack = read_pack(&tree)?;
+    run_programs(
+        &tree,
+        pack.programs.iter().collect(),
+        cfg!(target_os = "linux"),
+    )
+}
+
 /// Relocate the pack once, then run programs with libtest's fixed thread count.
 pub(crate) fn run(mode: PackCommand) -> Result<bool> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
-    let pack: Pack = serde_json::from_slice(&fs::read(root.join("tree").join(MANIFEST))?)?;
+    let pack = read_pack(&root.join("tree"))?;
     let tree = relocate(root, &pack)?;
     let programs = match mode {
         PackCommand::All { shard, shards } => {
@@ -456,13 +449,5 @@ pub(crate) fn run(mode: PackCommand) -> Result<bool> {
                 .into());
         }
     };
-    if programs.is_empty() {
-        return Err("pack contains no matching test programs".into());
-    }
-    let harnesses = Harnesses::watch()?;
-    let mut passed = true;
-    for program in programs {
-        passed &= test(&tree, program, &harnesses)?;
-    }
-    Ok(passed)
+    run_programs(&tree, programs, false)
 }
