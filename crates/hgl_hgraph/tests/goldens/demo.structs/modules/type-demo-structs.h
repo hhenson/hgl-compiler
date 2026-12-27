@@ -64,7 +64,7 @@ struct hglrt::delta_of<::hgl::demo_hgl::structs_hgl::m_::Holding_hgl>
 namespace hgl::demo_hgl::structs_hgl::m_
 {
 
-// struct MarketQuote (TYPE-3), module demo.structs, line 9
+// struct MarketQuote (TYPE-3), module demo.structs, line 8
 struct MarketQuote_hgl
 {
     ::hgraph::Int bid_hgl;
@@ -86,7 +86,7 @@ struct MarketQuote_hgl
 };
 }  // namespace d_
 
-// struct NotedQuote (TYPE-3), module demo.structs, line 135
+// struct NotedQuote (TYPE-3), module demo.structs, line 50
 struct NotedQuote_hgl
 {
     ::hgraph::Int bid_hgl;
@@ -108,7 +108,7 @@ struct NotedQuote_hgl
 };
 }  // namespace d_
 
-// struct Inner (TYPE-3), module demo.structs, line 170
+// struct Inner (TYPE-3), module demo.structs, line 85
 struct Inner_hgl
 {
     ::hgraph::Int low_hgl;
@@ -130,7 +130,7 @@ struct Inner_hgl
 };
 }  // namespace d_
 
-// struct Outer (TYPE-3), module demo.structs, line 175
+// struct Outer (TYPE-3), module demo.structs, line 90
 struct Outer_hgl
 {
     ::hgl::demo_hgl::structs_hgl::m_::Inner_hgl inner_hgl;
@@ -152,7 +152,7 @@ struct Outer_hgl
 };
 }  // namespace d_
 
-// struct PlainQuote (TYPE-3), module demo.structs, line 299
+// struct PlainQuote (TYPE-3), module demo.structs, line 194
 struct PlainQuote_hgl
 {
     ::hgraph::Int bid_hgl;
@@ -174,7 +174,7 @@ struct PlainQuote_hgl
 };
 }  // namespace d_
 
-// struct Wrapped (TYPE-3), module demo.structs, line 330
+// struct Wrapped (TYPE-3), module demo.structs, line 225
 struct Wrapped_hgl
 {
     ::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl noted_hgl;
@@ -196,7 +196,7 @@ struct Wrapped_hgl
 };
 }  // namespace d_
 
-// struct Holding (TYPE-3), module demo.structs, line 419
+// struct Holding (TYPE-3), module demo.structs, line 314
 struct Holding_hgl
 {
     ::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl quote_hgl;

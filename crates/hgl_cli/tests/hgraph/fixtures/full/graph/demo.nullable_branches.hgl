@@ -1,0 +1,270 @@
+module demo.nullable_branches
+
+fn or_thousand(acc: i64, x: i64?) -> i64 =>
+    if x == null { acc + 1000 } else { acc + x }
+
+fn direct(x: i64?) -> i64 => if x != null { x } else { 0 }
+
+# TYPE-15: silence and a published null affect branch selection independently.
+test a_branch_uses_the_present_and_retained_payload {
+    assert eval or_thousand(acc: [1, 2, 3, 4, 5], x: [_, null, 5, _, null]) ==
+        [_, 1002, 8, 9, 1005]
+    assert eval direct(x: [_, null, 5, null, 7]) == [_, 0, 5, 0, 7]
+}
+
+fn invalidatable(command: i64) -> i64? {
+    inject out
+    when {
+        if command < 0 {
+            invalidate(out)
+        } else if command == 0 {
+            return null
+        } else {
+            return command
+        }
+    }
+}
+
+fn across_invalidation(acc: i64, command: i64) -> i64 =>
+    or_thousand(acc, invalidatable(command))
+
+# FN-11, TIME-1 and ERR-12: a source that loses its value reads as null, so
+# the null branch publishes. Before its first publication neither does (LIFT-8).
+test invalidation_clears_the_projected_payload {
+    assert eval across_invalidation(acc: [1, 2, 3, 4], command: [5, -1, 7, 0]) ==
+        [6, 1002, 10, 1004]
+    assert eval across_invalidation(acc: [1, 2, 3, 4], command: [_, -1, 7, _]) ==
+        [_, _, 10, 11]
+}
+
+fn is_missing(command: i64) -> bool => invalidatable(command) == null
+fn is_present(command: i64) -> bool => null != invalidatable(command)
+fn shown(command: i64) -> i64 {
+    let held = invalidatable(command)
+    return if held == null { -1 } else { held + 100 }
+}
+
+# FN-11 and TYPE-15: a scalar that loses its value reads as null, once.
+test an_invalidated_scalar_reads_as_null {
+    assert eval is_missing(command: [_, 5, -1, -1, 7, 0, -1]) ==
+        [_, false, true, _, false, true, true]
+    assert eval is_present(command: [5, -1, 7]) == [true, false, true]
+    assert eval shown(command: [5, -1, 7]) == [105, -1, 107]
+}
+
+fn invalidatable_pair(command: i64) -> tuple<i64, i64>? {
+    inject out
+    when {
+        if command < 0 {
+            invalidate(out)
+        } else if command == 0 {
+            return null
+        } else {
+            return (command, command + 1)
+        }
+    }
+}
+
+fn pair_is_missing(command: i64) -> bool => invalidatable_pair(command) == null
+fn pair_is_present(command: i64) -> bool => invalidatable_pair(command) != null
+
+# FN-11 and TYPE-15: a tuple held whole reads as the scalar does.
+test an_invalidated_tuple_reads_as_null {
+    assert eval pair_is_missing(command: [_, 5, -1, -1, 7, 0, -1]) ==
+        [_, false, true, _, false, true, true]
+    assert eval pair_is_present(command: [5, -1, 7]) == [true, false, true]
+}
+
+fn invalidatable_outcome(command: i64) -> result<i64, error> {
+    inject out
+    when {
+        if command < 0 {
+            invalidate(out)
+        } else if command == 0 {
+            return err(error(message: "none"))
+        } else {
+            return ok(command)
+        }
+    }
+}
+
+fn outcome_is_missing(command: i64) -> bool => invalidatable_outcome(command) == null
+
+# FN-11 and ERR-15: a result reads as its nullable form, an error as null.
+test an_invalidated_result_reads_as_null {
+    assert eval outcome_is_missing(command: [_, 5, -1, -1, 7]) ==
+        [_, false, true, _, false]
+    assert eval outcome_is_missing(command: [5, 0, -1, 7]) ==
+        [false, true, true, false]
+}
+
+fn relayed_outcome(command: i64) -> result<i64, error> => invalidatable_outcome(command)
+
+fn held_is_missing(command: i64) -> bool {
+    let outcome = invalidatable_outcome(command)
+    return outcome == null
+}
+fn held_is_present(command: i64) -> bool {
+    let outcome = invalidatable_outcome(command)
+    return outcome != null
+}
+fn relayed_is_missing(command: i64) -> bool => relayed_outcome(command) == null
+fn relayed_shown(command: i64) -> i64 {
+    let held: i64? = relayed_outcome(command)
+    return if held == null { -1 } else { held + 100 }
+}
+
+# ERR-15 and FN-11: so does a result that a `let` holds or a graph call
+# relays, whose nullable form a node of its own reads.
+test an_invalidated_held_result_reads_as_null {
+    assert eval held_is_missing(command: [5, -1, 7]) == [false, true, false]
+    assert eval held_is_missing(command: [_, 5, -1, -1, 7, 0, -1]) ==
+        [_, false, true, _, false, true, true]
+    assert eval held_is_present(command: [5, -1, 7]) == [true, false, true]
+}
+test an_invalidated_relayed_result_reads_as_null {
+    assert eval relayed_is_missing(command: [5, -1, 7]) == [false, true, false]
+}
+test a_branch_leaves_a_withdrawn_result {
+    assert eval relayed_shown(command: [5, -1, 7, 0, 8]) == [105, -1, 107, -1, 108]
+}
+
+fn invalidatable_pair_outcome(command: i64) -> result<tuple<i64, i64>, error> {
+    inject out
+    when {
+        if command < 0 {
+            invalidate(out)
+        } else if command == 0 {
+            return err(error(message: "none"))
+        } else {
+            return ok((command, command + 1))
+        }
+    }
+}
+
+fn held_pair_is_missing(command: i64) -> bool {
+    let outcome = invalidatable_pair_outcome(command)
+    return outcome == null
+}
+
+# ERR-15 and TYPE-15: a tuple held whole reads as the scalar does.
+test an_invalidated_held_tuple_result_reads_as_null {
+    assert eval held_pair_is_missing(command: [5, -1, -1, 7, 0, -1]) ==
+        [false, true, _, false, true, true]
+}
+
+# The withdrawn price of hgl-compiler#2155: 0 withdraws, a negative input
+# fails, and the reader gives 0 for no value and -1 for a valid null.
+fn quote(x: i64) -> result<i64, error> {
+    inject out
+    when {
+        if x == 0 {
+            invalidate(out)
+        } else {
+            if x < 0 { return err(error(message: "negative", code: "convert.invalid")) }
+            return ok(x)
+        }
+    }
+}
+
+fn amount(p: i64?) -> i64 {
+    when valid([]) {
+        if !valid(p) { return 0 }
+        if p == null { return -1 }
+        return p
+    }
+}
+
+fn at_call(x: i64) -> i64? => quote(x)
+fn at_return(x: i64) -> i64? {
+    let r = quote(x)
+    return r
+}
+fn price_direct(x: i64) -> i64 => amount(at_call(x))
+fn price_reader(x: i64) -> i64 {
+    let r = quote(x)
+    return amount(r)
+}
+fn price_saved(x: i64) -> i64 {
+    let r = quote(x)
+    let p: i64? = r
+    return amount(p)
+}
+fn price_returned(x: i64) -> i64 => amount(at_return(x))
+
+# ERR-15, END-4 and TIME-3: each form of the price is lost once, with the
+# result, and is a valid null for its error.
+test a_direct_nullable_price_is_withdrawn {
+    assert eval price_direct([5, 0, 0, -1, 0, 7]) == [5, 0, _, -1, 0, 7]
+}
+test a_result_given_to_a_nullable_reader_is_withdrawn {
+    assert eval price_reader([5, 0, 0, -1, 0, 7]) == [5, 0, _, -1, 0, 7]
+}
+test a_saved_nullable_price_is_withdrawn {
+    assert eval price_saved([5, 0, 0, -1, 0, 7]) == [5, 0, _, -1, 0, 7]
+}
+test a_returned_nullable_price_is_withdrawn {
+    assert eval price_returned([5, 0, 0, -1, 0, 7]) == [5, 0, _, -1, 0, 7]
+}
+
+fn optional_quote(x: i64) -> result<i64?, error> {
+    inject out
+    when {
+        if x == 0 {
+            invalidate(out)
+        } else {
+            if x == 1 { return ok(null) }
+            return ok(x)
+        }
+    }
+}
+fn price_optional(x: i64) -> i64 {
+    let r = optional_quote(x)
+    let p: i64? = r
+    return amount(p)
+}
+
+# ERR-15: a success that is itself nullable is lost the same way.
+test a_saved_nullable_success_is_withdrawn {
+    assert eval price_optional([5, 0, 0, 1, 0, 7]) == [5, 0, _, -1, 0, 7]
+}
+
+fn sample(pulse: bool, p: i64?) -> i64 {
+    when modified(pulse) && valid([]) {
+        if !valid(p) { return 0 }
+        if p == null { return -1 }
+        return p
+    }
+}
+
+fn probe(x: i64, pulse: bool) -> i64 {
+    let r = quote(x)
+    let p: i64? = r
+    return sample(pulse, p)
+}
+
+# ERR-15, END-4 and TIME-1: a probe a cycle after the loss finds no value.
+test a_later_probe_finds_no_withdrawn_price {
+    assert eval probe([5, 0, _, 7], [_, _, true, true]) == [_, _, 0, 7]
+}
+test a_later_probe_finds_no_withdrawn_null {
+    assert eval probe([-1, 0, _, 7], [_, _, true, true]) == [_, _, 0, 7]
+}
+test a_probe_follows_each_outcome {
+    assert eval probe([0, 5, 5, -1, -1], [true, true, true, true, true]) ==
+        [0, 5, 5, -1, -1]
+}
+
+fn reduced(items: list<i64, 2>) -> i64 =>
+    reduce(fn(acc: i64, x: i64?) =>
+        if x == null { acc + 1000 } else { acc + x }, items, 0)
+
+# RED-2 and ERR-12: the anonymous temporal callback reads its refined input.
+test a_reduce_callback_reads_the_admitted_member {
+    assert eval reduced(items: [
+        delta<list<i64, 2>>(updated: [0: 5]),
+        delta<list<i64, 2>>(updated: [1: 2]),
+        delta<list<i64, 2>>(removed: [1]),
+    ]) == [1005, 7, 1005]
+}
+# eval-run: compiler, 18 tests: baseline 2026-12-06; Hgraph null test node of a scalar, tuple or result connection that loses its value, portable cases return to Core with hgl_core#780 #2584; the node that reads a held or relayed result as nullable, portable cases in hgl_core#674 #2155

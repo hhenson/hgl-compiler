@@ -1,0 +1,3 @@
+        # expect-error(type, "type.mismatch")
+        # expect-error(operator, "operator.no_candidate")
+        hit = sample((item, item), same<tuple<Grade, i64>>) && hit

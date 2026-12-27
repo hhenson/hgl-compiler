@@ -562,7 +562,9 @@ impl Handler<'_> {
             ExprKind::Index { base, index } => {
                 let of = self.place(base)?;
                 let (part, grows, dictionary) = match of {
-                    Type::List { ref size, .. } => (self.position(&of, index), size.is_none(), false),
+                    Type::List { ref size, .. } => {
+                        (self.position(&of, index), size.is_none(), false)
+                    }
                     Type::Tuple(_) => (self.position(&of, index), false, false),
                     Type::Dict { .. } => (None, false, true),
                     _ => return None,
