@@ -178,12 +178,12 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
 [[step]]
 name = "sdk-sanitize"
 on = ["pull-request"]
+# On both platforms, run the PR sanitizer for C++ emission, build inputs,
+# and SDK suite edits. The full sanitizer runs cover other changes (#3769).
 paths = [
-    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
-    "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
-    "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
-    "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
-    "crates/hgl_cli/tests/cpp/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**",
+    "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**",
+    "crates/hgl_cli/tests/hgraph.rs", "crates/hgl_cli/tests/hgraph/**",
 ]
 address_limit = false
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk gate"
@@ -342,11 +342,9 @@ needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
 name = "macos-sdk-sanitize"
 on = ["pull-request"]
 paths = [
-    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**", "Cargo.*", ".cargo/**",
-    "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**", "crates/hgl_targets/**",
-    "crates/hgl_driver/**", "crates/hgl_cli/src/**", "crates/hgl_cli/tests/hgraph*",
-    "crates/hgl_cli/tests/hgraph/**", "crates/hgl_cli/tests/cpp*",
-    "crates/hgl_cli/tests/cpp/**",
+    "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "scripts/**",
+    "crates/hgl_hgraph*/**", "crates/hgl_cpp*/**",
+    "crates/hgl_cli/tests/hgraph.rs", "crates/hgl_cli/tests/hgraph/**",
 ]
 address_limit = false
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk gate"
