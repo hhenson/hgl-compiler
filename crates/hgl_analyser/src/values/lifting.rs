@@ -706,7 +706,7 @@ fn category_with_functions(
                     ..
                 } if matches!(
                     program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal)
+                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(Role::Temporal)
                         | DeclarationKind::Interface(_)
                 ) =>
@@ -1097,6 +1097,7 @@ pub(super) fn record_with(
                         name,
                         at,
                         variant_proven,
+                        instance_name: None,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {

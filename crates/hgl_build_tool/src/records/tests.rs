@@ -153,6 +153,33 @@ fn a_test_of_one_side_differs_unless_the_other_target_is_not_to_run_it() {
     assert_eq!((found.pending, found.only_right), (0, 1), "{found:?}");
 }
 
+#[test]
+fn a_filtered_comparison_can_omit_pending_cases_in_the_same_module() {
+    let picked = "target hgraph\ntest demo::a\npassed\n";
+    let rust = on_rust(picked);
+    for (left, right) in [(picked, rust.as_str()), (rust.as_str(), picked)] {
+        let found = compared(left, right, "");
+        assert_eq!((found.compared, found.pending), (1, 0));
+        assert!(found.problems.is_empty(), "{found:?}");
+    }
+}
+
+/// The checked-in baseline covers the whole Rust list, including modules
+/// that may disappear entirely between revisions.
+#[test]
+fn rust_pending_cases_are_in_the_baseline_record() -> Result<()> {
+    let baseline = parse(include_str!(
+        "../../../../runtime/rust/tests/baseline/hgraph.txt"
+    ))?;
+    for name in pending_cases(CoreTarget::HglRust)? {
+        assert!(
+            baseline.tests.contains_key(name.as_str()),
+            "{name} is absent from the baseline"
+        );
+    }
+    Ok(())
+}
+
 /// #3047: an explicit skip does not hide an unlisted omission on either side.
 #[test]
 fn a_test_that_neither_target_ran_needs_both_lists() {

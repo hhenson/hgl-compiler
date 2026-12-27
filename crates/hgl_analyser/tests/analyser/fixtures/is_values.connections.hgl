@@ -68,6 +68,36 @@ fn unguarded(shape: Shape) -> bool {
     }
 }
 
+# EXPR-34, ERR-12, TYPE-14: omission adds no nullable payload.
+fn omitted_input(shape: atomic<Shape>? = null) -> bool {
+    when valid(shape) {
+        if shape is Round {
+            # expect-error(operator, "operator.no_candidate")
+            return shape == null
+        }
+        return false
+    }
+}
+
+# EXPR-34, ERR-12, TYPE-14: a refined nullable payload still admits comparison.
+fn nullable_payload(shape: atomic<Shape?>) -> bool {
+    when valid(shape) {
+        if shape is Round {
+            return shape == null
+        }
+        return false
+    }
+}
+
+fn omitted_nullable_payload(shape: atomic<Shape?>? = null) -> bool {
+    when valid(shape) {
+        if shape is Round {
+            return null != shape
+        }
+        return false
+    }
+}
+
 # eval-run: compiler, 1 test: a test of a connection and of a hook's input (#2779)
 test is_connections {
     let round = Round(name: "round", radius: 2.0)

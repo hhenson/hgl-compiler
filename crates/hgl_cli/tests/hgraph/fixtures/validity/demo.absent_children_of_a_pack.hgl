@@ -1,0 +1,144 @@
+module demo.absent_children_of_a_pack
+
+# eval-run: compiler, 6 tests: reading captured pack entries through endpoints
+# ERR-14, TIME-1, TIME-9 (#2436)
+# A child of a captured pack entry is read of the entry's endpoint, at
+# a constant key and at one known when it runs (FN-14, FN-19).
+
+struct Tagged {
+    amount: i64
+    tag: i64?
+}
+
+const fn applied(f: const fn(str) -> f64) -> f64 => f("a")
+const fn applied_nullable(f: const fn() -> f64?) -> f64? => f()
+const fn total(d: dict<str, f64>) -> f64 {
+    var sum = 0.0
+    for key, value in d { sum += value }
+    return sum
+}
+
+fn called<...As>(values: ...As) -> f64? {
+    when all_valid(values[0]) { return (fn() -> f64? { return values[0]["a"] })() }
+}
+fn given<...As>(values: ...As) -> f64? {
+    when all_valid(values[0]) { return applied_nullable(fn() -> f64? { return values[0]["a"] }) }
+}
+fn position<...As>(values: ...As) -> f64? {
+    when all_valid(values[0]) { return (fn() -> f64? { return values[0][3] })() }
+}
+fn is_absent<...As>(values: ...As) -> bool {
+    when all_valid(values[0]) { return (fn() -> bool { return values[0]["a"] == null })() }
+}
+fn plain<...As>(values: ...As) -> f64 {
+    when all_valid(values[0]) { return (fn() -> f64 { return values[0]["a"] })() }
+}
+fn straight<...As>(values: ...As) -> f64? {
+    when all_valid(values[0]) { return values[0]["a"] }
+}
+fn computed<...As>(values: ...As) -> f64 {
+    when all_valid(values[0]) { return applied(fn(k: str) -> f64 { return values[0][k] }) }
+}
+fn computed_called<...As>(values: ...As) -> f64? {
+    when all_valid(values[0]) && valid(values[1]) {
+        return (fn() -> f64? { return values[0][values[1]] })()
+    }
+}
+fn untaken<...As>(values: ...As) -> f64 {
+    when all_valid(values[0]) {
+        return (fn() -> f64 {
+            if values[1] { return values[0]["a"] }
+            return 0.0
+        })()
+    }
+}
+fn child_and_whole<...As>(values: ...As) -> f64 {
+    when all_valid(values[0]) {
+        return (fn() -> f64 {
+            let x: f64? = values[0]["a"]
+            if x != null { return x + total(values[0]) }
+            return total(values[0])
+        })()
+    }
+}
+fn nested<...As>(values: ...As) -> f64? {
+    when all_valid(values[0]) {
+        return (fn() -> f64? { return (fn() -> f64? { return values[0]["a"] })() })()
+    }
+}
+fn named<...As>(values: ...{As}) -> f64? {
+    when all_valid(values["d"]) { return (fn() -> f64? { return values["d"]["a"] })() }
+}
+fn field<...As>(values: ...As) -> i64? {
+    when all_valid(values[0]) { return (fn() -> i64? { return values[0].tag })() }
+}
+fn called_one(d: dict<str, f64>) -> f64? => called(d)
+fn given_one(d: dict<str, f64>) -> f64? => given(d)
+fn position_one(xs: list<f64>) -> f64? => position(xs)
+fn is_absent_one(d: dict<str, f64>) -> bool => is_absent(d)
+fn plain_one(d: dict<str, f64>) -> f64 => plain(d)
+fn straight_one(d: dict<str, f64>) -> f64? => straight(d)
+fn computed_one(d: dict<str, f64>) -> f64 => computed(d)
+fn computed_called_one(d: dict<str, f64>, k: str) -> f64? => computed_called(d, k)
+fn untaken_one(d: dict<str, f64>, go: bool) -> f64 => untaken(d, go)
+fn child_and_whole_one(d: dict<str, f64>) -> f64 => child_and_whole(d)
+fn homogeneous(values: ...dict<str, f64>) -> f64? {
+    when all_valid(values[0]) { return (fn() -> f64? { return values[0]["a"] })() }
+}
+fn bound<...As>(values: ...As) -> f64? {
+    when all_valid(values[0]) {
+        return (fn() -> f64? {
+            let x = values[0]["a"]
+            return x
+        })()
+    }
+}
+fn both<...As>(values: ...As) -> f64 {
+    when all_valid(values[0]) {
+        return (fn() -> f64 {
+            let child = (fn() -> f64 {
+                let x: f64? = values[0]["a"]
+                if x != null { return x }
+                return 10.0
+            })()
+            let whole = (fn() -> f64 { return total(values[0]) })()
+            return child + whole
+        })()
+    }
+}
+fn named_one(x: i64, d: dict<str, f64>) -> f64? => named(x: x, d: d)
+fn field_one(x: Tagged) -> i64? => field(x)
+fn homogeneous_one(d: dict<str, f64>) -> f64? => homogeneous(d)
+fn bound_one(d: dict<str, f64>) -> f64? => bound(d)
+fn both_one(d: dict<str, f64>) -> f64 => both(d)
+fn nested_one(d: dict<str, f64>) -> f64? => nested(d)
+
+test an_absent_constant_child {
+    assert eval called_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval given_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval position_one(xs: [[1.0]]) == [null]
+    assert eval is_absent_one(d: [["b": 1.0], ["a": 2.0]]) == [true, false]
+    assert eval straight_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval nested_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval named_one(x: [1], d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval homogeneous_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval bound_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+}
+test an_absent_child_read_for_its_value {
+    assert eval plain_one(d: [["a": 1.0]]) == [1.0]
+    assert raises("value.unset_read") { eval plain_one(d: [["b": 1.0]]) }
+}
+test a_key_known_when_it_runs {
+    assert eval computed_one(d: [["a": 2.0]]) == [2.0]
+    assert eval computed_called_one(d: [["b": 1.0], ["a": 2.0]], k: ["a"]) == [null, 2.0]
+}
+test an_optional_field {
+    assert eval field_one(x: [delta<Tagged>(amount: 1), delta<Tagged>(tag: delta<i64?>(value: 3))]) == [null, 3]
+}
+test a_branch_not_taken_reads_nothing {
+    assert eval untaken_one(d: [["b": 1.0]], go: [false]) == [0.0]
+}
+test a_child_and_the_whole {
+    assert eval child_and_whole_one(d: [["b": 1.0], ["a": 2.0]]) == [1.0, 4.0]
+    assert eval both_one(d: [["b": 1.0], ["a": 2.0]]) == [11.0, 4.0]
+}

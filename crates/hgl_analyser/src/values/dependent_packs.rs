@@ -295,6 +295,14 @@ pub(super) fn reflected_bounds(
     (minimum.max(lower), maximum.into_iter().chain(upper).min())
 }
 
+/// GEN-39b.7: a candidate must accept every width the dispatch admits.
+pub(super) fn covers_widths(
+    (min, max): (u64, Option<u64>),
+    (low, high): (u64, Option<u64>),
+) -> bool {
+    min <= low && max.is_none_or(|max| high.is_some_and(|high| high <= max))
+}
+
 /// The bounds a generic pack is declared with (GEN-10c).
 fn declared_bounds(generic: &GenericParameter) -> (u64, Option<u64>) {
     match generic.kind {
@@ -371,6 +379,11 @@ impl<'a> Typer<'a> {
                         .map(|(position, entry)| {
                             let value = match &entry.forwarded {
                                 Some((_, value)) => value.clone(),
+                                None if entry.value.ungrouped().lambda() => Expr::unsettled(
+                                    ExprKind::Unread,
+                                    Type::Unknown,
+                                    entry.value.at(),
+                                ),
                                 None => {
                                     self.argument(
                                         Some(slot),
@@ -390,6 +403,12 @@ impl<'a> Typer<'a> {
             let arguments: Vec<_> = supplied
                 .iter()
                 .map(|(offset, value)| (assigned[*offset].name_text(), value))
+                .collect();
+            let anonymous_entries: Vec<_> = supplied
+                .iter()
+                .map(|(offset, _)| &assigned[*offset])
+                .filter(|entry| entry.forwarded.is_none() && entry.value.ungrouped().lambda())
+                .map(|entry| &entry.value)
                 .collect();
             let result_shapes =
                 if for_this.is_some() && evidence.as_ref().is_some_and(|value| !value.is_empty()) {
@@ -436,6 +455,7 @@ impl<'a> Typer<'a> {
             // have settled, where a mismatch with them is the report.
             let inputs = CallbackInputs {
                 supplied: for_this.is_some().then_some(&arguments),
+                anonymous_entries: &anonymous_entries,
                 excluded: &excluded,
                 evidence: evidence.as_ref().filter(|_| for_this.is_some()),
                 inferred: None,
@@ -630,7 +650,7 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         for ((offset, _), (key, ty)) in supplied.iter().zip(captured.iter_mut()) {
             let entry = &assigned[*offset];
-            if entry.forwarded.is_some() || !self.deferred_function(&entry.value) {
+            if entry.forwarded.is_some() || !self.deferred_pack_function(&entry.value) {
                 continue;
             }
             if let Some(value) = self.pack_function(&entry.value, actual, key) {
@@ -649,7 +669,7 @@ impl<'a> Typer<'a> {
         self.results.diagnostics.len() == reported
     }
 
-    /// FN-8 and FN-17: read each function named in a pack declared for a
+    /// FN-8 and FN-17: read each written function in a pack declared for a
     /// callback against the callback parameter its key reaches. A pack
     /// gives each entry its argument as a call of the callback does, so a
     /// function reaches only a parameter that takes one, and is read
@@ -717,10 +737,10 @@ impl<'a> Typer<'a> {
         self.results.diagnostics.len() == reported
     }
 
-    /// FN-17e condition 2: the function named at `node`, read against the
-    /// parameter of the callback `actual` that its pack key reaches. None
-    /// where that parameter takes no function, which is reported here, or
-    /// where a pack of the callback's own takes the entry by name.
+    /// FN-17e condition 2: read the function at `node` against the
+    /// parameter of `actual` that its key reaches. A parameter taking a
+    /// value reads it as a value. A named pack of the callback's own
+    /// has no single parameter type to read against.
     fn pack_function(
         &mut self,
         node: &SourceUse,
@@ -733,12 +753,19 @@ impl<'a> Typer<'a> {
                 PackKey::Name(name) => input.name() == Some(name.as_str()) && packed.is_none(),
                 PackKey::Position(_) => packed == Some(Pack::Positional),
             }
-        })?;
+        });
+        let Some(reached) = reached else {
+            // A matched name in the callback's own named pack has no
+            // function template. Read the lambda as a value (FN-17).
+            return node
+                .ungrouped()
+                .lambda()
+                .then(|| self.read_source(node, Some(&Type::Unknown)));
+        };
         let Type::Function(template) = reached.ty() else {
             // FN-17: the parameter it reaches takes no function, and
             // the entry is read there as a value is.
-            self.read_source(node, Some(&Type::Unknown));
-            return None;
+            return Some(self.read_source(node, Some(&Type::Unknown)));
         };
         let mut value = self.function_argument(node, template);
         // FN-17: the function given has the function type's
@@ -798,7 +825,13 @@ impl<'a> Typer<'a> {
         self.given_on_requires_met(callback.at, target, (generics, type_packs), &arguments);
     }
 
-    /// A function named in a pack declared for a callback, not yet read
+    /// FN-17e: a pack entry can defer an anonymous function until matching
+    /// finds its template. Ordinary unknown operands still read its body.
+    pub(super) fn deferred_pack_function(&self, node: &SourceUse) -> bool {
+        node.ungrouped().lambda() || self.deferred_function(node)
+    }
+
+    /// A function written in a pack declared for a callback, not yet read
     /// against the callback parameter it reaches (FN-8, FN-17).
     pub(super) fn forwarded_function(&self, given: &Given) -> bool {
         !given.by_function
@@ -806,7 +839,7 @@ impl<'a> Typer<'a> {
             && given
                 .node
                 .as_ref()
-                .is_some_and(|node| self.deferred_function(node))
+                .is_some_and(|node| self.deferred_pack_function(node))
     }
 
     /// Check reflected bounds and written member types now that the

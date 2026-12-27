@@ -2433,45 +2433,49 @@ pub(crate) fn covers_every_value(
     covered.len() + pending >= size
 }
 
-/// CTRL-6, EXPR-13: the configured symbols a switch label can need.
-/// Follow the labels' input edges once per owner, including nested uses.
-pub(super) fn label_symbols(tree: &crate::body::BodyStore) -> HashMap<&'static str, usize> {
+/// CTRL-6: the label roots in an owner's switches.
+pub(super) fn switch_labels(owner: &crate::body::OwnerBody) -> impl Iterator<Item = Use> + '_ {
+    owner
+        .terms
+        .iter()
+        .flat_map(|term| match term {
+            Term::Select { arms, .. } => arms.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|arm| match arm.test {
+            Match::Label(label) => Some(label),
+            _ => None,
+        })
+}
+
+/// CTRL-6, GEN-5, EXPR-13: configured symbols reachable through input edges,
+/// with the number of operands before configuration.
+pub(super) fn configured_symbols(
+    owner: &crate::body::OwnerBody,
+    roots: impl IntoIterator<Item = Use>,
+) -> impl Iterator<Item = (&'static str, usize)> + '_ {
     use crate::body::terms::{CoreName, Role};
-    let mut symbols = HashMap::new();
-    for owner in &tree.owners {
-        let labels = owner
-            .terms
-            .iter()
-            .flat_map(|term| match term {
-                Term::Select { arms, .. } => arms.as_slice(),
-                _ => &[],
-            })
-            .filter_map(|arm| match arm.test {
-                Match::Label(label) => Some(label),
-                _ => None,
-            });
-        for reached in crate::body::walk::reached(owner, labels) {
+
+    crate::body::walk::reached(owner, roots)
+        .into_iter()
+        .filter_map(|reached| {
             let Term::Apply {
                 head: Head::Identity(symbol),
                 inputs,
             } = owner.term(reached.term)
             else {
-                continue;
+                return None;
             };
             let operands = match symbol {
                 CoreName::Binary(_) => 2,
                 CoreName::Unary(_) => 1,
-                _ => continue,
+                _ => return None,
             };
-            if inputs
+            inputs
                 .iter()
                 .any(|input| matches!(input.role, Role::Configuration(_)))
-            {
-                symbols.insert(symbol.identity(), operands);
-            }
-        }
-    }
-    symbols
+                .then_some((symbol.identity(), operands))
+        })
 }
 
 /// EXPR-13, CTRL-6: convert the selected implementation's result just

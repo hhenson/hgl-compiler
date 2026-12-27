@@ -6,6 +6,11 @@ export fn costed(price: i64, lots: i64) -> i64 {
     when modified(price) && valid(lots) { return price * lots }
 }
 
+# FN-7, NUM-2, ERR-17.3. Scalar arithmetic executes in the handler.
+fn amount_with_fee(price: i64, lots: i64) -> i64 {
+    when { return price * lots + 1 }
+}
+
 struct Quote { bid: i64 }
 
 # TIME-4, ERR-14. Naming the child leaves its payload unread until the guard holds.
@@ -16,10 +21,39 @@ fn first_bid<...Ts>(items: ...Ts) -> i64 {
     }
 }
 
+# GEN-7, TIME-1, TIME-9. A constraint lets the hook name a field endpoint.
+fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
+    when valid(q.bid) && valid([]) { return q.bid }
+}
+
+# GEN-8c, GEN-19b, TIME-9. The fitted name selects the guarded child.
+fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote} {
+    when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
+}
+
+struct Wrap<T> { item: T }
+
+# ERR-14, TIME-9. A valid child makes the containing endpoint valid.
+fn guarded_parent<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid([]) {
+        let b = w.item.bid
+        if valid(b) {
+            let change = delta_value(w.item)
+            return 1
+        }
+    }
+}
+
 fn bid_of(q: Quote) -> i64 => first_bid(q)
+fn constrained_bid_of(q: Quote) -> i64 => constrained_bid<Quote>(q)
+fn named_bid_of(q: Quote) -> i64 => named_bid<Quote, "bid">(q)
+fn guarded_parent_of(w: Wrap<Quote>) -> i64 => guarded_parent<Quote>(w)
 
 test guarded_bid {
     assert eval bid_of(q: [Quote(bid: 7)]) == [7]
+    assert eval constrained_bid_of(q: [Quote(bid: 7)]) == [7]
+    assert eval named_bid_of(q: [Quote(bid: 7)]) == [7]
+    assert eval guarded_parent_of(w: [Wrap<Quote>(item: Quote(bid: 7))]) == [1]
 }
 
 fn told(price: i64) {
@@ -54,6 +88,7 @@ fn unread_capture(price: i64) -> i64 {
 }
 
 test wakes {
+    assert eval amount_with_fee([2, 3], [4, 5]) == [9, 16]
     assert eval costed(price: [2, _, 3], lots: [_, 5, _]) == [_, _, 15]
     assert eval priced(price: [2]) == [2]
 }
@@ -65,6 +100,9 @@ test sink_retention {
         eval unread_branch(price: [2, 0])
     }
     assert eval unread_capture(price: [2, 0]) == [2, 0]
+    assert raises("numeric.division_by_zero") {
+        eval checked(price: [2, 0])
+    }
 }
 
 /** The longest list so far: a `cache` is worked out again on a restart. */
@@ -191,4 +229,12 @@ fn approved_tick(price: i64, open: bool) -> i64 {
 
 test only_open_market_prices_publish {
     assert eval approved_tick([100, _, 102, _, 104], [_, true, _, false]) == [_, _, 102]
+}
+
+@suppress_warning("node.no_activation")
+fn retain<T>(input: T) { when modified([]) { } }
+
+fn checked(price: i64) -> i64 {
+    retain(checked_price(price))
+    return price
 }

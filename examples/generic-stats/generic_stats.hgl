@@ -1,6 +1,13 @@
 /** Running statistics written once for any type that adds and orders. */
 module examples.generic_stats
 
+# GEN-39a, GEN-39b. A whole reading carries its unit and its kind.
+abstract struct Reading { unit: str }
+struct Count : Reading { value: i64 }
+
+dispatch magnitude(sample: atomic<Reading>) -> f64
+impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
+
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str
@@ -316,8 +323,11 @@ export struct SpotTrade : Trade {
     price: Money
 }
 
-/** A trade settled later. */
-export struct ForwardTrade : Trade {
+/** Trades booked for future settlement. */
+export abstract struct DeferredTrade : Trade {}
+
+/** A forward trade, with the months until settlement. */
+export struct ForwardTrade : DeferredTrade {
     months: i64
 }
 
@@ -336,6 +346,15 @@ test the_larger_trade_keeps_its_own_type {
     let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
     let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
     assert larger_trade(near, far).months == 1
+}
+
+operator booking_desk<T>(trade: T) -> str
+impl const fn booking_desk(trade: Trade) -> str => "general"
+impl const fn booking_desk(trade: DeferredTrade) -> str => "forwards"
+
+# GEN-41: ForwardTrade takes the candidate for its nearer parent.
+test forward_trades_go_to_the_forwards_desk {
+    assert booking_desk(ForwardTrade(book: "metals", quantity: 5, months: 1)) == "forwards"
 }
 
 /** The months until a trade of any kind settles. */
@@ -368,3 +387,18 @@ test reverse_active_fills {
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
     requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
+
+@suppress_warning("node.no_activation")
+fn retain_check<T>(input: T) { when modified([]) { } }
+
+fn checked_fills(fills: i64) -> i64 {
+    retain_check(100 // fills)
+    return fills
+}
+
+test a_ratio_check_runs_alongside_raw_fills {
+    assert eval checked_fills([2, 4]) == [2, 4]
+    assert raises("numeric.division_by_zero") {
+        eval checked_fills([2, 0])
+    }
+}

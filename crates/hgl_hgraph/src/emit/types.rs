@@ -24,7 +24,7 @@
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::types::fixed_list_size;
+use hgl_lower::types::{fixed_list_size, visit_applied_structs};
 
 use super::Emitter;
 use super::composites;
@@ -301,6 +301,9 @@ impl Emitter<'_> {
                     == DeclarationKind::Struct
                 {
                     self.note_struct(*module, *declaration);
+                    if !self.abstract_structs.is_empty() {
+                        self.note_applied_parents(ty);
+                    }
                 } else {
                     self.note_enum(*module, *declaration);
                     self.note_native_type(*module, *declaration);
@@ -332,6 +335,20 @@ impl Emitter<'_> {
             }
             _ => {}
         }
+    }
+
+    /// TYPE-4, TYPE-14: a null outer field can be the only use of a
+    /// concrete parent inside a generic struct. Record it without adding
+    /// dependencies to the declaration's types header.
+    fn note_applied_parents(&mut self, ty: &Type) {
+        visit_applied_structs(self.program, ty, &mut |owner, key, applied| {
+            if self.abstract_structs.contains(&owner) {
+                self.piece
+                    .applied_parents
+                    .entry(key.to_owned())
+                    .or_insert_with(|| applied.clone());
+            }
+        });
     }
 
     /// Notes enum `declaration` of `module`, where it is another module's

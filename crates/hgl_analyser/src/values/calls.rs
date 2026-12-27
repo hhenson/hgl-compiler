@@ -243,9 +243,7 @@ impl<'a> Typer<'a> {
         let Some(parent) = node.parent() else {
             return false;
         };
-        parent
-            .callee()
-            .is_some_and(|callee| callee.ungrouped() == *node)
+        parent.callee().is_some_and(|callee| callee == *node)
             || (parent.list_site().is_some()
                 && self
                     .call_entries(&parent)
@@ -3638,6 +3636,7 @@ pub(super) fn function_pair(
                 value.get_or_insert(index);
             }
             DeclarationKind::Function(Role::Temporal)
+            | DeclarationKind::Dispatch
             | DeclarationKind::NativeFunction(Role::Temporal)
             | DeclarationKind::Interface(_) => {
                 temporal.get_or_insert(index);

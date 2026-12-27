@@ -103,6 +103,25 @@ pub(super) fn collection(ty: &Type) -> bool {
     )
 }
 
+/// GEN-7: only the instance can tell whether this type has a child.
+fn dependent_child_type(ty: &Type) -> bool {
+    matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+}
+
+/// GEN-7: a path through a dependent dot member awaits the instance,
+/// including any brackets that follow that member.
+pub(super) fn dependent_projection(mut value: &Expr) -> bool {
+    loop {
+        match &value.kind {
+            ExprKind::DeferredMember { base, .. } if dependent_child_type(&base.ty) => {
+                return true;
+            }
+            ExprKind::DeferredMember { base, .. } | ExprKind::Index { base, .. } => value = base,
+            _ => return false,
+        }
+    }
+}
+
 /// A child of an entry of a pack of one type, as the declaration knows it
 /// ([`Typer::known_child`]).
 struct KnownChild {
@@ -201,6 +220,7 @@ impl<'a> Typer<'a> {
             sliced: false,
             steps: Some(Vec::new()),
             deferred: None,
+            dependent: false,
             parent: None,
             may_be_absent: false,
         })
@@ -216,6 +236,59 @@ impl<'a> Typer<'a> {
     /// steps from it, `None` where one is known only when the program
     /// runs.
     pub(super) fn steps_of(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
+        self.projection_steps(value, false)
+    }
+
+    /// GEN-7 D1: a singleton requirement supplies the shape for
+    /// declaration-time checks while the HIR still awaits specialization.
+    fn declaration_child_type(&self, value: &Expr) -> Type {
+        let ty = match &value.kind {
+            ExprKind::DeferredMember {
+                base,
+                name,
+                instance_name: None,
+                ..
+            } if dependent_projection(value) => {
+                let ty = self.declaration_child_type(base);
+                self.field_at(&ty, name)
+                    .and_then(|member| self.stepped_type(&ty, &Step::Field(member)))
+                    .unwrap_or(Type::Unknown)
+            }
+            ExprKind::Index { base, index } if dependent_projection(base) => {
+                let ty = self.declaration_child_type(base);
+                match &ty {
+                    Type::List { element, .. } | Type::Dict { value: element, .. } => {
+                        element.as_ref().clone()
+                    }
+                    _ => self
+                        .step(&ty, index)
+                        .and_then(|step| self.stepped_type(&ty, &step))
+                        .unwrap_or(Type::Unknown),
+                }
+            }
+            _ => value.ty.clone(),
+        };
+        self.singleton_type_bound(&ty).unwrap_or(ty)
+    }
+
+    /// TIME-9: a dependent dot needs a struct in at least one permitted
+    /// shape. A finite bound containing only atomic values rules it out.
+    fn may_have_dependent_field(&self, ty: &Type) -> bool {
+        self.declared_type_bound(ty).is_none_or(|types| {
+            types.iter().any(|ty| {
+                matches!(
+                    ty,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                )
+            })
+        })
+    }
+
+    /// A dependent field can provisionally start at a generic input.
+    fn projection_steps(&self, value: &Expr, dependent: bool) -> Option<(ChildOrigin, Location)> {
         match &value.kind {
             // A `T?` is no collection, though a test against null has
             // refined the read to its T (ERR-12): it publishes whole.
@@ -232,10 +305,11 @@ impl<'a> Typer<'a> {
                     Some(_) => self.packed_input_type(origin.input, None)?,
                     None => &self.flow.locals()[origin.input].ty,
                 };
-                collection(ty).then_some((origin, value.at))
+                (collection(ty) || (dependent && dependent_child_type(ty)))
+                    .then_some((origin, value.at))
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
-                self.packed_child_root(value)
+                self.packed_child_root(value, dependent)
             }
             ExprKind::BoundChild(local) => self
                 .flow
@@ -259,20 +333,72 @@ impl<'a> Typer<'a> {
                 }
                 Some((origin, at))
             }
-            // GEN-8c: a member whose name each instance gives is a child of
-            // the struct, and which one it is the instance says.
-            ExprKind::DeferredMember { base, .. }
-                if matches!(
+            // GEN-7, GEN-8c: the instance gives the field's position,
+            // from the base type or from a generic field name.
+            ExprKind::DeferredMember {
+                base,
+                name,
+                instance_name,
+                ..
+            } if (matches!(
                     base.ty,
                     Type::Named {
                         kind: NamedKind::Struct,
                         ..
                     }
-                ) && !self.reads_atomic(base) =>
+                ) || dependent_projection(value))
+                    && !self.reads_atomic(base) =>
             {
-                let (mut origin, at) = self.steps_of(base)?;
-                origin.parent = origin.steps.take();
+                let (mut origin, at) =
+                    self.projection_steps(base, dependent_child_type(&base.ty))?;
+                if !self.may_have_dependent_field(&base.ty) {
+                    return None;
+                }
+                let dependent = dependent_projection(value);
+                let field = if dependent {
+                    let receiver = self.declaration_child_type(base);
+                    match receiver {
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        } if instance_name.is_none() => self.field_at(&receiver, name),
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        } => None,
+                        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+                        _ => return None,
+                    }
+                } else {
+                    None
+                };
+                origin.dependent |= dependent;
+                if origin.steps.is_some() || !dependent {
+                    origin.parent.clone_from(&origin.steps);
+                }
+                origin.steps = origin.steps.zip(field).map(|(mut steps, member)| {
+                    steps.push(Step::Field(member));
+                    steps
+                });
                 origin.may_be_absent = false;
+                Some((origin, at))
+            }
+            // GEN-7: the instance checks the index and whether its base
+            // has temporal children. Preserve the known prefix.
+            ExprKind::Index { base, index } if dependent_projection(base) => {
+                let (mut origin, at) = self.steps_of(base)?;
+                let ty = self.declaration_child_type(base);
+                if ty != Type::Unknown && !collection(&ty) {
+                    return None;
+                }
+                if origin.steps.is_some() {
+                    origin.parent.clone_from(&origin.steps);
+                }
+                let step = collection(&ty).then(|| self.step(&ty, index)).flatten();
+                origin.steps = origin.steps.zip(step).map(|(mut steps, step)| {
+                    steps.push(step);
+                    steps
+                });
                 Some((origin, at))
             }
             // A window or atomic child is no collection (TIME-9, TYPE-9):
@@ -320,7 +446,7 @@ impl<'a> Typer<'a> {
 
     /// A structural entry has children of its own (FN-19, TIME-1).
     /// Use the input's endpoint type before any hook payload projection.
-    fn packed_child_root(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
+    fn packed_child_root(&self, value: &Expr, dependent: bool) -> Option<(ChildOrigin, Location)> {
         let written = self.retained_operand(Read::Pack, value.at)?;
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.pack_entries_of(root)?;
@@ -339,13 +465,14 @@ impl<'a> Typer<'a> {
             }
             _ => return None,
         };
-        collection(ty).then(|| {
+        (collection(ty) || (dependent && dependent_child_type(ty))).then(|| {
             (
                 ChildOrigin {
                     input,
                     entry: Some(key),
                     steps: Some(Vec::new()),
                     deferred: None,
+                    dependent: false,
                     sliced: false,
                     parent: None,
                     may_be_absent: false,
@@ -683,15 +810,19 @@ impl<'a> Typer<'a> {
             }
             // The member's name is the last token (LEX-9).
             Some(CoreName::GetAttr) => {
-                walk::tokens(parent.body(), parent.used)
-                    .last()
-                    .is_some_and(|name| {
-                        self.struct_member(ty, &MemberName::Field(name.text.to_string()))
-                    })
+                (dependent_child_type(ty) && self.may_have_dependent_field(ty))
+                    || walk::tokens(parent.body(), parent.used)
+                        .last()
+                        .is_some_and(|name| {
+                            self.struct_member(ty, &MemberName::Field(name.text.to_string()))
+                        })
             }
-            _ => self
-                .member_call(parent)
-                .is_some_and(|(_, name)| self.struct_member(ty, &name)),
+            _ => self.member_call(parent).is_some_and(|(_, name)| {
+                (dependent_child_type(ty)
+                    && self.may_have_dependent_field(ty)
+                    && (matches!(name, MemberName::Field(_)) || self.generic_struct(ty, &name)))
+                    || self.struct_member(ty, &name)
+            }),
         }
     }
 
@@ -842,6 +973,9 @@ impl<'a> Typer<'a> {
         if self.names_child(&value) {
             return value;
         }
+        if dependent_projection(&value) && self.following_read(node).is_some() {
+            return value;
+        }
         // FN-16: "A `ref` parameter and its children, `xs[i]` and
         // `quote.bid`, are endpoints, not values ... A read of the value
         // ... of one rejects". EXPR-7: "A structural projection of a
@@ -854,6 +988,15 @@ impl<'a> Typer<'a> {
         {
             let written = node.text().to_string();
             self.ref_read(input, Some(&written), RefRead::Value, value.at);
+            return value;
+        }
+        // GEN-7 D1: a known field path is checked here. The instance
+        // still supplies the actual HIR projection and checks open paths.
+        if dependent_projection(&value) {
+            if let Some(Child::Named(path)) = self.child_of(&value) {
+                let whole = read_whole_all_valid(&self.declaration_child_type(&value));
+                self.admit_child(path, node, value.at, whole);
+            }
             return value;
         }
         // TYPE-11: a window's value, "read in a hook ... is a `list<V>` of
@@ -1203,6 +1346,7 @@ impl<'a> Typer<'a> {
         let Type::Named {
             module,
             declaration,
+            kind: NamedKind::Struct,
             ..
         } = ty
         else {
@@ -1426,30 +1570,8 @@ impl<'a> Typer<'a> {
         // TIME-9: "`all_valid` takes only a type with children or a
         // window; another endpoint, a set's among them, is rejected
         // (`endpoint.argument`)".
-        if operation == EndpointOperation::AllValid
-            && !collection(&child.ty)
-            && !matches!(
-                child.ty,
-                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
-            )
-        {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::ENDPOINT_ARGUMENT,
-                    child.at,
-                    format!(
-                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
-                         dictionary) or a window, and `{}` is neither",
-                        child.ty
-                    ),
-                    "TIME-9",
-                )
-                .with_note(
-                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
-                     is a `rolling_window`",
-                ),
-            );
+        if operation == EndpointOperation::AllValid {
+            self.check_child_all_valid(&child);
         }
         // FN-16: a child of a `ref` parameter is an endpoint, and "the
         // endpoint operations take them (TIME-9), `delta_value` aside".
@@ -1483,22 +1605,10 @@ impl<'a> Typer<'a> {
                 deferred: Some(path),
                 ..
             }) = self.deferred_child_origin(&child)
+                && self.modes.hook() != Some(Hook::Start)
                 && !(sliced && self.admit_sliced_path(input, &path, named, DeferredRead::Delta))
-                && !self.admit_deferred_path(
-                    input,
-                    entry.as_ref(),
-                    path,
-                    named,
-                    DeferredRead::Delta,
-                )
-                && self
-                    .named_root(named)
-                    .and_then(|root| self.local_use(root))
-                    .is_some_and(|local| self.flow.bound_children().contains_key(&local))
             {
-                // ERR-14: binding the alias skipped the entry read. Its
-                // delta consumes the payload here, just as returning it does.
-                self.pack_input_read(input, entry, named, false);
+                self.admit_deferred_path(input, entry.as_ref(), path, named, DeferredRead::Delta);
             }
         }
         let ty = match operation {
@@ -1532,6 +1642,41 @@ impl<'a> Typer<'a> {
             },
             ty,
         )
+    }
+
+    /// TIME-9: check the recovered shape without settling the child HIR.
+    fn check_child_all_valid(&mut self, child: &Expr) {
+        let recovered;
+        let ty = if dependent_projection(child) {
+            recovered = self.declaration_child_type(child);
+            &recovered
+        } else {
+            &child.ty
+        };
+        if !collection(ty)
+            && !matches!(
+                ty,
+                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
+            )
+        {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::ENDPOINT_ARGUMENT,
+                    child.at,
+                    format!(
+                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
+                         dictionary) or a window, and `{}` is neither",
+                        ty
+                    ),
+                    "TIME-9",
+                )
+                .with_note(
+                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
+                     is a `rolling_window`",
+                ),
+            );
+        }
     }
 
     /// `invalidate` of `argument`, where that is written as a place in the
@@ -1590,13 +1735,13 @@ impl<'a> Typer<'a> {
                     codes::ENDPOINT_ARGUMENT,
                     named.at(),
                     format!(
-                        "`invalidate` takes `out` or an endpoint in it, and `{}` is a part of a \
-                         value that is held whole",
+                        "`invalidate` takes `out` or a writable endpoint in it, and `{}` \
+                         cannot be used as one here",
                         named.text()
                     ),
                     "END-11",
                 )
-                .with_note("an `atomic<V>`, a window and a `V?` have no child"),
+                .with_note("an `atomic<V>` and a window have no writable child"),
             );
             return rejected;
         }
@@ -1641,6 +1786,32 @@ impl<'a> Typer<'a> {
     ) -> Vec<Fact> {
         if let Some(path) = self.tested_child(child) {
             return child_facts(operation, path);
+        }
+        // TIME-9, GEN-7, ERR-14: a guard on a dependent leaf or its
+        // inferred alias already proves its known ancestors valid.
+        // The leaf's all_valid fact must wait for specialization.
+        if let Some((
+            ChildOrigin {
+                input,
+                entry,
+                parent: Some(steps),
+                dependent: true,
+                ..
+            },
+            _,
+        )) = self.steps_of(child)
+        {
+            if entry.is_none() && steps.is_empty() {
+                return vec![Fact::Valid(input)];
+            }
+            return child_facts(
+                EndpointOperation::Valid,
+                ChildPath {
+                    input,
+                    entry,
+                    steps,
+                },
+            );
         }
         let Some(ChildOrigin {
             input: pack,
@@ -1728,6 +1899,7 @@ impl<'a> Typer<'a> {
             steps: None,
             sliced: self.selects_in_slice(entry),
             deferred: Some(path),
+            dependent: false,
             parent: None,
             may_be_absent: false,
         })
@@ -1746,8 +1918,16 @@ impl<'a> Typer<'a> {
                     origin.deferred.as_mut()?.extend(suffix.into_iter().rev());
                     return Some(origin);
                 }
-                ExprKind::DeferredMember { base, name, .. } => {
-                    suffix.push(WrittenStep::Member(name.clone()));
+                ExprKind::DeferredMember {
+                    base,
+                    name,
+                    instance_name,
+                    ..
+                } => {
+                    suffix.push(match instance_name {
+                        Some(selector) => WrittenStep::InstanceMember(selector.clone()),
+                        None => WrittenStep::Member(name.clone()),
+                    });
                     root = base;
                 }
                 ExprKind::Index { base, index } => {
@@ -1769,6 +1949,7 @@ impl<'a> Typer<'a> {
                         steps: None,
                         sliced: selected.is_some_and(|of| self.selects_in_slice(of.view())),
                         deferred: Some(suffix),
+                        dependent: false,
                         parent: None,
                         may_be_absent: false,
                     });
@@ -1936,15 +2117,33 @@ impl<'a> Typer<'a> {
                 .zip(key)
                 .is_none_or(|(entry, key)| entry.may_match(key, bounds))
         };
-        let mut guarded_entry = false;
-        // TIME-1: track the deepest admitted endpoint separately from
-        // the deepest prefix known to be a collection. An all_valid
-        // admits one temporal step, whatever payload follows it.
-        // Some(0) names the entry itself. None means there is no proof.
-        let mut admitted = None;
-        let mut collection = None;
-        for fact in self.flow.present() {
-            match fact {
+        // TYPE-9: a collection proof at the read's own selector rules
+        // out an atomic there. A proof at a possible selector match
+        // also rules out an atomic for admission from that same selector.
+        let facts = self.flow.present();
+        let collection_depth = |wanted: &EntryKey| {
+            facts
+                .iter()
+                .filter_map(|fact| match fact {
+                    Fact::DeferredChildGuard {
+                        pack: input,
+                        key: entry,
+                        path: prefix,
+                        proof: DeferredProof::Collection,
+                    } if *input == pack
+                        && entry.as_ref() == Some(wanted)
+                        && path.starts_with(prefix) =>
+                    {
+                        Some(prefix.len())
+                    }
+                    _ => None,
+                })
+                .max()
+        };
+        let definite_collection = key.and_then(collection_depth);
+        let mut guarded_entry = kind == DeferredRead::Delta;
+        for fact in facts {
+            let (depth, entry) = match fact {
                 Fact::DeferredChildGuard {
                     pack: guarded,
                     key: entry,
@@ -1955,59 +2154,48 @@ impl<'a> Typer<'a> {
                     if !may_prefix(guard, &path) {
                         continue;
                     }
-                    let depth = guard.len();
-                    match proof {
-                        DeferredProof::Valid => admitted = admitted.max(Some(depth)),
-                        DeferredProof::AllValid => admitted = admitted.max(Some(depth + 1)),
-                        DeferredProof::Collection => {
-                            // GEN-7a: a possible match can supply admission
-                            // but only a definite one rules out an atomic.
-                            if key.is_some() && entry.as_ref() == key && path.starts_with(guard) {
-                                collection = collection.max(Some(depth));
-                            }
-                        }
-                    }
+                    let depth = match proof {
+                        DeferredProof::Valid => guard.len(),
+                        DeferredProof::AllValid => guard.len() + 1,
+                        DeferredProof::Collection => continue,
+                    };
+                    (depth, entry.as_ref())
                 }
                 Fact::AllValid(parent)
                     if parent.input == pack
                         && parent.steps.is_empty()
                         && matches_entry(&parent.entry) =>
                 {
-                    admitted = admitted.max(Some(1));
+                    (1, parent.entry.as_ref())
                 }
                 Fact::DeferredPackGuard {
                     pack: guarded,
                     all_valid: true,
-                } if *guarded == pack => admitted = admitted.max(Some(1)),
-                // TYPE-9: validity of this entry admits its atomic payload.
-                // A possible match inferred from another entry's child
-                // cannot establish an independent guard on this root.
+                } if *guarded == pack => (1, key),
                 Fact::ChildValid(parent)
                     if parent.input == pack
                         && parent.steps.is_empty()
                         && (parent.entry.as_ref() == key
                             || kind == DeferredRead::Delta && matches_entry(&parent.entry)) =>
                 {
-                    admitted = admitted.max(Some(0));
+                    (0, parent.entry.as_ref())
                 }
-                Fact::Valid(input) if *input == pack => admitted = admitted.max(Some(0)),
-                Fact::DeferredPackGuard { pack: input, .. }
-                    if kind == DeferredRead::Delta && *input == pack =>
-                {
-                    guarded_entry = true;
-                }
-                _ => {}
+                Fact::Valid(input) if *input == pack => (0, key),
+                _ => continue,
+            };
+            guarded_entry = true;
+            if depth >= path.len()
+                || kind == DeferredRead::Value
+                    && Some(depth) > definite_collection.max(entry.and_then(collection_depth))
+            {
+                return true;
             }
         }
-        if !guarded_entry && admitted.is_none() {
+        if !guarded_entry {
             return false;
         }
-        // TYPE-9: an atomic payload may be projected, but cannot be
-        // named as a further endpoint for delta_value (TIME-9).
-        if path.contains(&WrittenStep::Runtime)
-            || admitted >= Some(path.len())
-            || (kind == DeferredRead::Value && admitted > collection)
-        {
+        // TIME-1: a runtime child index is checked when it runs.
+        if path.contains(&WrittenStep::Runtime) {
             return true;
         }
         self.unadmitted_child(read, read.at());

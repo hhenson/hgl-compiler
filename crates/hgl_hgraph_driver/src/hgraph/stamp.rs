@@ -8,7 +8,7 @@ use std::path::{Component, Path};
 
 use hgl_driver::cases::{Action, TestCase};
 use hgl_driver::tree::SourcePath;
-use hgl_runner::CaseKind;
+use hgl_runner::{CaseKind, Selection};
 use serde::{Deserialize, Serialize};
 
 use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
@@ -23,6 +23,32 @@ const PREVIOUS: &str = ".hgl-previous-build.json";
 pub(super) const STAMP_FILES: [&str; 2] = [FILE, PREVIOUS];
 const VERSION: u32 = 2;
 
+/// Which launches a successful build covers. The full case inventory
+/// alone cannot say which tests an entry registered (#3790).
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(super) enum Coverage {
+    /// All units, providers and entries of this inventory.
+    #[default]
+    Full,
+    /// One or more production applications, identified by their artifacts.
+    Applications,
+    /// Qualified identities registered in the stamped test executables.
+    Named(BTreeSet<String>),
+    /// Whole modules selected for the debugger.
+    DebugTests,
+}
+
+/// The inventory or launch a cache hit has to satisfy.
+#[derive(Clone, Copy)]
+pub(super) enum Request<'a> {
+    /// All artifacts, with or without tests.
+    Build(bool),
+    /// The application named by the caller, or the only application.
+    Run(Option<&'a str>),
+    /// A named selection, including its source and kind filters.
+    Named(&'a Selection),
+}
+
 /// A successful build for one input key, with its recorded artifacts.
 #[derive(Deserialize, Serialize)]
 pub(super) struct Stamp {
@@ -35,9 +61,10 @@ pub(super) struct Stamp {
     /// editing one never invalidates build reuse.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retained_artifacts: Vec<Artifact>,
-    /// A debugger's test selection does not cover the whole program.
+    /// Older stamps can still supply artifact digests. The compiler
+    /// executable is part of the key, so they cannot give a cache hit.
     #[serde(default)]
-    partial_tests: bool,
+    coverage: Coverage,
     /// The program's built applications and, where built, its tests.
     pub(super) program: Program,
 }
@@ -49,7 +76,7 @@ struct StampRef<'a> {
     artifacts: &'a [Artifact],
     #[serde(skip_serializing_if = "<[Artifact]>::is_empty")]
     retained_artifacts: &'a [Artifact],
-    partial_tests: bool,
+    coverage: &'a Coverage,
     program: &'a Program,
 }
 
@@ -65,6 +92,12 @@ pub(super) struct PreviousBuild {
 }
 
 impl PreviousBuild {
+    /// Was the outer inventory built with tests? A first failed build
+    /// can leave only optional output digests with no program key.
+    pub(super) fn includes_tests(&self) -> Option<bool> {
+        (!self.stamp.key.is_empty()).then_some(self.stamp.program.tests.is_some())
+    }
+
     /// Finds the current stamp, or the previous one after a failed build.
     pub(super) fn read(workspace: &Workspace) -> Option<Self> {
         Self::read_dir(&workspace.directory)
@@ -103,8 +136,17 @@ impl PreviousBuild {
     }
 
     /// Only a current stamp vouches for an executable that can run now.
-    pub(super) fn reusable(&self, workspace: &Workspace, key: &str, tests: Option<bool>) -> bool {
-        self.active && self.stamp.reusable(workspace, key, tests)
+    pub(super) fn reusable(&self, workspace: &Workspace, key: &str, request: Request<'_>) -> bool {
+        self.active && self.stamp.reusable(workspace, key, request)
+    }
+
+    /// Growing a module's entry must keep its previous registrations.
+    /// A changed snapshot starts over, even if the module name survives.
+    pub(super) fn registrations(&self, key: &str) -> Option<&BTreeSet<String>> {
+        match &self.stamp.coverage {
+            Coverage::Named(names) if self.stamp.key == key => Some(names),
+            _ => None,
+        }
     }
 
     /// The complete case inventory for an active snapshot, even if only
@@ -125,11 +167,8 @@ impl PreviousBuild {
         stems: &BTreeSet<&str>,
     ) -> bool {
         self.test_inventory(key).is_some()
-            && self.stamp.verified_paths(workspace).is_some_and(|paths| {
-                stems
-                    .iter()
-                    .all(|stem| paths.contains(test_target_stem(stem).as_str()))
-            })
+            && matches!(self.stamp.coverage, Coverage::Full | Coverage::DebugTests)
+            && self.stamp.covers_tests(workspace, stems)
     }
 
     /// A failed discovery or an editor's save can leave the index incomplete
@@ -170,6 +209,11 @@ impl PreviousBuild {
     /// A changed identity still fails the build, even if a fresh check
     /// allows us to withdraw permission to reuse the previous executable.
     pub(super) fn invalidate(workspace: &Workspace, previous: Option<&Self>) -> Result<(), String> {
+        // A failed production open leaves only a mixed hit to check. SDK,
+        // input and key failures must leave its test stamp active.
+        if workspace.production_error.is_some() {
+            return Ok(());
+        }
         if let Err(reason) = workspace.inputs.validate() {
             Self::withdraw_if_safe(workspace).map_err(|error| format!("{reason} ({error})"))?;
             return Err(reason);
@@ -215,7 +259,7 @@ impl PreviousBuild {
                     key: &build.stamp.key,
                     artifacts: &build.stamp.artifacts,
                     retained_artifacts: &merged_retained,
-                    partial_tests: build.stamp.partial_tests,
+                    coverage: &build.stamp.coverage,
                     program: &build.stamp.program,
                 })
                 .map_err(|error| error.to_string())?;
@@ -297,19 +341,46 @@ impl Stamp {
             .all(|case| case.site.place.line != 0)
     }
 
-    fn reusable(&self, workspace: &Workspace, key: &str, tests: Option<bool>) -> bool {
-        if self.key != key
-            || self.partial_tests
-            || !self.has_case_sites()
-            || tests.is_some_and(|tests| tests != self.program.tests.is_some())
-            // A test build checks rejection cases and builds on whatever
-            // their outcome (TST-14). An ordinary build or run is rejected
-            // by a case that fails, so it checks the cases itself and
-            // does not reuse a test build that holds any (TST-13, #1940).
-            || (tests != Some(true)
-                && self.program.tests.iter().flatten().any(|case| case.kind == CaseKind::Rejection))
-        {
+    fn reusable(&self, workspace: &Workspace, key: &str, request: Request<'_>) -> bool {
+        if self.key != key || !self.has_case_sites() {
             return false;
+        }
+        let tests = self.program.tests.as_deref();
+        let cases = tests.unwrap_or_default();
+        // TST-13, TST-14: ordinary commands must check rejection owners
+        // omitted by a test build, whatever their recorded outcome.
+        if match request {
+            Request::Build(want_tests) => want_tests != tests.is_some(),
+            Request::Named(_) => tests.is_none(),
+            Request::Run(_) => cases.iter().any(|case| case.kind == CaseKind::Rejection),
+        } {
+            return false;
+        }
+        match (&self.coverage, request) {
+            (Coverage::Full, _) => {}
+            (Coverage::Named(names), Request::Named(selection)) => {
+                let mut stems = BTreeSet::new();
+                for case in cases.iter().filter(|case| case.selected(selection)) {
+                    if let Action::Run(test) = &case.action {
+                        if !names.contains(&case.identity) {
+                            return false;
+                        }
+                        stems.insert(test.stem.as_str());
+                    }
+                }
+                return self.covers_tests(workspace, &stems);
+            }
+            (Coverage::Applications, Request::Run(named)) => {
+                let path = match (named, self.program.applications.as_slice()) {
+                    (Some(path), _) => path,
+                    (None, [only]) => &only.path,
+                    _ => return false,
+                };
+                return self
+                    .verified_paths(workspace)
+                    .is_some_and(|paths| paths.contains(application_target(path).as_str()));
+            }
+            _ => return false,
         }
         let Some(artifacts) = self.verified_paths(workspace) else {
             return false;
@@ -329,6 +400,14 @@ impl Stamp {
                     Action::Checked(_) => true,
                     Action::Run(test) => listed(test_target_stem(&test.stem)),
                 })
+    }
+
+    fn covers_tests(&self, workspace: &Workspace, stems: &BTreeSet<&str>) -> bool {
+        self.verified_paths(workspace).is_some_and(|paths| {
+            stems
+                .iter()
+                .all(|stem| paths.contains(test_target_stem(stem).as_str()))
+        })
     }
 
     fn verified_paths(&self, workspace: &Workspace) -> Option<HashSet<&str>> {
@@ -371,7 +450,7 @@ impl Stamp {
         key: &str,
         artifacts: Vec<String>,
         program: &Program,
-        partial_tests: bool,
+        coverage: &Coverage,
         previous: Option<&Self>,
         history: Option<&PreviousBuild>,
     ) -> Result<String, String> {
@@ -379,7 +458,7 @@ impl Stamp {
         // same source snapshot. A different key gets a fresh inventory.
         let new: HashSet<_> = artifacts.iter().map(String::as_str).collect();
         let mut retained: Vec<_> = previous
-            .filter(|previous| previous.key == key)
+            .filter(|previous| previous.key == key && !matches!(coverage, Coverage::Full))
             .into_iter()
             .flat_map(|previous| &previous.artifacts)
             .filter(|artifact| {
@@ -419,7 +498,7 @@ impl Stamp {
             key,
             artifacts: &retained,
             retained_artifacts: &retained_artifacts,
-            partial_tests,
+            coverage,
             program,
         })
         .map_err(|error| error.to_string())
@@ -456,7 +535,7 @@ impl Stamp {
             key: String::new(),
             artifacts: Vec::new(),
             retained_artifacts: Vec::new(),
-            partial_tests: false,
+            coverage: Coverage::Full,
             program: Program {
                 units: Vec::new(),
                 applications: Vec::new(),

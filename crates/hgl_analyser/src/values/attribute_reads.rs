@@ -121,8 +121,9 @@ impl<'a> Typer<'a> {
         if !self.owner_as_written(&base, owner.as_ref(), &read, at) {
             return (ExprKind::Unread, Type::Unknown);
         }
-        let MemberName::Field(field) = read else {
-            return self.awaited_member(base, name, at);
+        let field = match read {
+            MemberName::Field(field) => field,
+            MemberName::Instance(selector) => return self.awaited_member(base, name, selector),
         };
         let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
         // GEN-8: V is the type of the field. The read stays as the dot
@@ -532,14 +533,26 @@ impl<'a> Typer<'a> {
     /// GEN-8c: the member of `base` whose name each instance gives. Of a
     /// struct a hook reads the children of, the read keeps its base, so what
     /// holds of every child is judged where it is declared (TIME-5, FN-16).
-    fn awaited_member(&self, base: Expr, name: Written<'_>, at: Location) -> (ExprKind, Type) {
-        let kind = if self.modes.hook().is_some() && self.input_of(&base).is_some() {
+    fn awaited_member(
+        &self,
+        base: Expr,
+        name: Written<'_>,
+        selector: ConstantValue,
+    ) -> (ExprKind, Type) {
+        let at = name.at();
+        let member = Expr::unsettled(
             ExprKind::DeferredMember {
                 base: Box::new(base),
                 name: name.text().to_string(),
+                instance_name: Some(selector),
                 at,
                 variant_proven: false,
-            }
+            },
+            Type::Unknown,
+            at,
+        );
+        let kind = if self.modes.hook().is_some() && self.input_of(&member).is_some() {
+            member.kind
         } else {
             ExprKind::Unread
         };
@@ -551,7 +564,7 @@ impl<'a> Typer<'a> {
     /// member: a struct, or a `bytes` (TYPE-24). `getattr_(p, "x")` and `p.x`
     /// of one are read in each instance. A parameter with no such requirement
     /// keeps the operator's candidates its requirement may state.
-    fn generic_struct(&self, ty: &Type, name: &MemberName) -> bool {
+    pub(super) fn generic_struct(&self, ty: &Type, name: &MemberName) -> bool {
         if !matches!(ty, Type::Parameter { .. } | Type::PackMember { .. }) {
             return false;
         }

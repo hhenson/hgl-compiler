@@ -33,13 +33,17 @@ pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 use exact::callback_input_from_arguments;
 mod literals;
+mod parent_order;
+use parent_order::parent_order;
 mod public_conditions;
 mod report;
 mod sequence_readings;
 mod slices;
 mod success;
 mod tag_tests;
-pub(super) use success::{guarantees_success, parameter_types, payload_fits, result_in_candidate};
+pub(super) use success::{
+    ParameterTypes, guarantees_success, parameter_types, payload_fits, result_in_candidate,
+};
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
 mod unselected;
@@ -2438,9 +2442,20 @@ impl<'a> Typer<'a> {
             |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
         let structurally_outranks = |left: &Chosen<'_>, right: &Chosen<'_>| {
             selection::outranks(
-                (left.declared, &left.type_packs),
-                (right.declared, &right.type_packs),
+                (left.declared, &left.taken, &left.type_packs),
+                (right.declared, &right.taken, &right.type_packs),
                 public,
+                &|supplied, left, right| parent_order(program, supplied, left, right),
+                |left_index, right_index| {
+                    given.iter().zip(&left.bound).zip(&right.bound).find_map(
+                        |((argument, left_place), right_place)| {
+                            (left_place.parameter() == Some(left_index)
+                                && right_place.parameter() == Some(right_index))
+                            .then(|| selection::Supplied::of(argument.ty(), &argument.value))
+                            .flatten()
+                        },
+                    )
+                },
             )
         };
         let (mut selected, pending) = selection::rank(
@@ -2610,16 +2625,6 @@ impl<'a> Typer<'a> {
         if !result_fits || !among {
             return false;
         }
-        let mut declared = vec![None; signature.parameters.len()];
-        for (parameter, index) in public
-            .parameters
-            .iter()
-            .zip(public.candidate_parameters(signature))
-        {
-            if let Some(index) = index {
-                declared[index] = Some(parameter);
-            }
-        }
         // Match each supplied argument, including every entry a pack captures.
         let value_candidate = candidate.kind.role() == Some(Role::Value);
         for (given, &place) in given.iter().zip(bound) {
@@ -2643,43 +2648,28 @@ impl<'a> Typer<'a> {
                 return false;
             }
         }
-        for (index, parameter) in signature.parameters.iter().enumerate() {
-            let count = bound
-                .iter()
-                .filter(|place| place.parameter() == Some(index))
-                .count() as u64;
-            let admitted = if parameter.pack.is_some() {
+        signature
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| parameter.pack.is_some())
+            .all(|(index, parameter)| {
+                let count = bound
+                    .iter()
+                    .filter(|place| place.parameter() == Some(index))
+                    .count() as u64;
                 let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
                 count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
-            } else {
-                // GEN-6f, GEN-6g, UNIT-8: only a parameter written as
-                // nullable supplies implicit null.
-                count != 0
-                    || parameter.has_default
-                    || wanted
-                        .callback
-                        .as_ref()
-                        .and_then(|callback| callback.reflected)
-                        .is_some_and(|excluded| {
-                            let name =
-                                declared[index].map_or(&parameter.name, |public| &public.name);
-                            excluded.contains(&name.as_str())
-                        })
-                    || declared[index].is_some_and(|public| {
-                        public.has_default
-                            // GEN-6: the public default `null` does not
-                            // supply a narrowed, non-nullable candidate input.
-                            && (!matches!(public.ty, Type::Nullable(_))
-                                || default_at(self.env.program, operator, public)
-                                    .is_none_or(|default| !written_null(&default)))
-                    })
-                    || matches!(written.parameters[index].ty, Type::Nullable(_))
-            };
-            if !admitted {
-                return false;
-            }
-        }
-        true
+            })
+            && self.fixed_candidate_inputs_supplied(
+                (signature, written),
+                (operator, public),
+                bound,
+                wanted
+                    .callback
+                    .as_ref()
+                    .and_then(|callback| callback.reflected),
+            )
     }
 
     /// True when the candidate `signature`, of an operator whose public
@@ -3281,6 +3271,14 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|&index| (checking[index].key.name(), &checking[index].value))
                     .collect();
+                let anonymous_entries: Vec<_> = reading
+                    .supplied
+                    .iter()
+                    .map(|&index| &checking[index])
+                    .filter(|argument| self.forwarded_function(argument))
+                    .filter_map(|argument| argument.node.as_ref())
+                    .filter(|node| node.ungrouped().lambda())
+                    .collect();
                 let excluded: Vec<_> = reading.excluded.iter().map(String::as_str).collect();
                 let Type::Function(written) = &parameter.ty else {
                     return None;
@@ -3332,6 +3330,7 @@ impl<'a> Typer<'a> {
                 let inferred = std::cell::Cell::default();
                 let inputs = CallbackInputs {
                     supplied: Some(&supplied),
+                    anonymous_entries: &anonymous_entries,
                     excluded: &excluded,
                     evidence: Some(&evidence),
                     inferred: Some(&inferred),

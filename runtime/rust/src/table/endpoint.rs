@@ -65,6 +65,9 @@ registered! {
     fn keys_at(&self) -> Time {
         each!(self, table => table.keys_changed_at())
     }
+    fn invalidate_children(out: &mut Out<'_, Self>) {
+        out.edit().table.invalidate_all();
+    }
 }
 
 impl<K: Key, V> Default for Dict<K, V> {
@@ -126,11 +129,6 @@ impl<K: Key, V: Stored> Dict<K, V> {
     /// What lies at that entry, if it is still there (END-10).
     pub(crate) fn named(&self, entry: EntryId) -> Option<&Stamped<V>> {
         self.place(each!(self, table => table.resolve(entry))?)
-    }
-
-    /// Whether its entries are the results of a `map`'s members.
-    pub(crate) fn is_mapped(&self) -> bool {
-        matches!(self.store, Store::Members(..))
     }
 
     /// The slots that a reader looks at in the cycle at `now`: those touched in
@@ -218,6 +216,61 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
         self.settle();
     }
 
+    /// ERR-8. Copy the first result of a part as one replacement. Later
+    /// turns visit only the slots edited in this walk. Vacant members
+    /// still have keys, including when the last valid member lost its value.
+    pub(crate) fn retain_dict(&mut self, input: In<'_, Dict<K, V>>, replace: bool) -> News
+    where
+        V: Clone,
+    {
+        let Some(source) = input.delta_source() else {
+            self.invalidate();
+            return if self.changed() {
+                News::Value
+            } else {
+                News::None
+            };
+        };
+        let slots = source.slots();
+        let now = self.now();
+        let target = self.edit();
+        if replace {
+            target.table.remove_all();
+        }
+        let mut copy = |at| {
+            let entry = slots.look(at);
+            if !entry.held {
+                target.remove(entry.key);
+            } else if let Some(value) = source.value(at) {
+                target.set(entry.key.clone(), value.clone());
+            } else {
+                let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
+                if target.table.valid(slot) {
+                    target.table.invalidate(slot);
+                }
+            }
+        };
+        if replace {
+            for at in 0..slots.count() {
+                if slots.look(at).held {
+                    copy(at);
+                }
+            }
+        } else {
+            for &at in slots.walked(now) {
+                copy(at);
+            }
+        }
+        // ERR-8.5, CTRL-13. Entry into the new part publishes even
+        // when both dictionaries are empty and the delta is empty.
+        if replace && input.valid() {
+            self.publish();
+            News::Value
+        } else {
+            self.settle()
+        }
+    }
+
     /// Stamps the dictionary with what this evaluation did so far, and gives
     /// what its readers find (MAP-10, END-5).
     pub(crate) fn settle(&mut self) -> News {
@@ -228,7 +281,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             self.publish();
             News::Value
         } else if !valid && was {
-            self.invalidate();
+            self.lose_value();
             News::Value
         } else {
             self.take_back();
@@ -261,11 +314,23 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
         })
     }
 
+    /// END-4. A whole loss hides the delta on every walk of the cycle.
+    /// A map can lose its last value while retaining keys (MAP-10), so
+    /// readers and reductions still need its entry losses.
+    pub(crate) fn delta_source(self) -> Option<&'c Dict<K, V>> {
+        let dict = self.place()?.inside();
+        // A capture copies mapped entries into owned slots. A whole
+        // invalidation retires all keys, a mapped loss leaves some held.
+        (self.valid()
+            || matches!(dict.store, Store::Members(..))
+            || each!(dict, table => table.held != 0))
+        .then_some(dict)
+    }
+
     /// The slots to look at. Without a dictionary there is none.
     fn looked_at(self) -> LookedAt<'c, K, V> {
         let (now, all) = (self.now(), self.first_seen());
-        let dict = self.place().map(Stamped::inside);
-        dict.map_or(
+        self.delta_source().map_or(
             LookedAt {
                 dict: None,
                 all: 0..0,

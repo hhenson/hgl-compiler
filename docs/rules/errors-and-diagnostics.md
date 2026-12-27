@@ -172,6 +172,12 @@ hgraph: partial
   `target.unsupported`. A key set nested in a captured composite output is not
   owned. Temporal schemas follow TYPE-9.
 
+hgl-rust: partial
+
+- Hand-wired graphs expose a captured value and error as independent
+  connections. An outputless graph of sinks exposes only its error.
+  Rust emission and the full HGL error value remain open.
+
 ## ERR-8
 
 parser: done
@@ -202,7 +208,8 @@ hgraph: partial
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
-  The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
+  The replacement assertions in `hgl_cli/tests/fixtures/probe.captured_function.hgl`
+  run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
   with no cycles. Deferred construction and HGL start and stop failures escape
   enclosing boundaries with their raise sites (ERR-17). Host exceptions
@@ -213,6 +220,20 @@ hgraph: partial
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
+
+hgl-rust: partial
+
+- The first part starts with its parent. Evaluation failure stops it after
+  completed writes, including the other due map members (MAP-12). A new
+  part starts in the next cycle with an input publication unless restart
+  is disabled. Further walks in the failure cycle cannot restart it.
+  Lifecycle failures and panics escape without publishing a new error.
+  The host retains the error site and time and copies scalar results and
+  dictionary entries, including vacant keys. A fresh empty dictionary
+  ticks even when the retained dictionary was empty.
+- Tested by hand in `runtime/rust/tests/graph/capture.rs` and
+  `runtime/rust/src/capture/tests.rs`. Window expiry, reference and nested
+  collection results, service inputs and Rust emission remain open.
 
 ## ERR-9
 
@@ -269,6 +290,7 @@ analyser: done
 
 - In a value function, a hook and a graph a direct test against null refines an immutable nullable parameter, `let` or loop binding to its payload's type: in the branch the test holds for, across `!` and the Boolean connectives, and after a branch that returns
 - In a graph the proved read of an `atomic<T?>` is an `atomic<T>`, including before generic substitution. An outer `?` marking omission supplies no proof (TYPE-9, TYPE-14, #3815).
+- After a struct test in a hook, `atomic<S?>` and `atomic<S?>?` inputs still admit comparison with `null`. An omission-only `atomic<S>?` input rejects that comparison (EXPR-34, TYPE-14, #3079). Tests: `is_values.connections`.
 - The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
 - A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
 - A test of a value, `shape is Round` (#2779), proves an immutable binding
@@ -385,6 +407,7 @@ parser: done
 analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
+- GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
 
@@ -405,8 +428,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.
-- A shared lifted scalar native reports the first call in wiring, even when
+- Following a reference preserves the first failure by rank (TIME-2, #3796).
+- Reports a bounds failure at its `eval` (item 5). Preserves the first failure
+  and a later stop failure under `assert raises` (item 6).
+- Scalar arithmetic in written nodes and lifted calls reports the failing
+  operator’s line (ERR-17.3). The first lifted call in wiring can fail even when
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes, adaptors and lifted HGL bodies.
 - A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

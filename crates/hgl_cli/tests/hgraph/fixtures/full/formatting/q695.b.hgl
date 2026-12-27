@@ -1,0 +1,7 @@
+module q695.b
+
+# FMT-3, FMT-4, FMT-5, UNIT-13
+use q695.a::{pattern}
+const P: str = pattern("{:.1f}")
+const fn show(value: f64) -> str => format(P, value)
+test later_body { assert show(1.5) == "1.5" }

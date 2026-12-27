@@ -61,6 +61,13 @@ hgraph: partial
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.
 
+hgl-rust: partial
+
+- Writes scalar temporal instances from lowering as separate functions in the
+  declaring module, with a piece type for each node instance. Calls and crate
+  dependencies name the concrete instance.
+- Left: other type arguments, callable specialization and lifted user value functions.
+
 ## GEN-3
 
 parser: done
@@ -106,6 +113,7 @@ parser: partial
 
 analyser: partial
 
+- An `impl fn` binds a dispatch by the same lookup as an operator (GEN-4a, GEN-39b).
 - An `impl fn` is a temporal candidate and an `impl const fn` a value candidate; each binds an operator its module declares, its file imports, or the prelude binds, and one that names no operator is `impl.unknown_operator`; a value candidate's body is read as a value function's
 - An operator declared in a named test has that test in its identity. A test-declared candidate binds its operator in the test’s lexical scope and participates in selection throughout its module's test runs (TST-1).
 - An operator's requirement `O in {...}` on its bare result parameter limits its candidates' results
@@ -122,6 +130,7 @@ hgraph: done
 
 analyser: partial
 
+- A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
 - In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
 - A function parameter's kind, `const fn(...)` beside `fn(...)`, does not make two candidates' parameter types differ, for written and generic types and for a reflected pack, `...{Ps}`, which is compared by the inputs the call gives it (GEN-5o, GEN-6j, FN-17b, #2513). Left: in a value function, a temporal function given to a lone value candidate reports `type.mismatch`, where GEN-6j has `operator.no_candidate` (#2627).
 - Under a membership, the analyser resolves queries in the requested result as well as the operands before selecting a candidate. The request can come from the context or an explicit output argument (GEN-7 D2, TYPE-18, #1836).
@@ -137,7 +146,7 @@ analyser: partial
 - A fixed-length tuple pattern outranks a tuple pattern with a pack that admits it. The comparison also applies inside nested and nullable tuple types.
 - After the fewest result reads, a candidate that takes every `T?` operand whole outranks one that reads the T of one, before exact matches are compared. Two that each read one are not compared there, however many each reads (GEN-5k, #2327).
 - Exact parameter matches are compared before structural specificity (GEN-12). A candidate that widens fewer arguments in this comparison beats one that widens those same arguments and another. Opposite widenings leave the call ambiguous. Widenings include `T?`, `delta<V?>` (TYPE-16), an inherited parent struct, the nullable of one for a nullable struct (#1319), and `any`.
-- A tuple or collection written in the call participates in exact matching (GEN-5l, EXPR-8, EXPR-9). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
+- R5 compares written tuple and collection entries in their own places, including nested dictionary keys and values and contextual enum members (GEN-5l, EXPR-8, EXPR-9, TYPE-7). Opposing widenings leave the candidates incomparable (GEN-5e.3). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
 - An `if` or a block with a literal in it is compared by the one type of its branches' values (CTRL-10), a `.member` as its enum (TYPE-7), and an `atomic<S>` or window connection as the S or the list that lifting passes (GEN-5d, GEN-5l, #2328).
 - For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
 - Keeping the value of an anonymous callback body with no written result counts as an exact match (GEN-5m, FN-17). An inferred callback input `R` beats its nullable widening `R?`, including when both candidates take the supplying argument as `R?` (#879, `values.rs`).
@@ -202,6 +211,8 @@ analyser: partial
 - An instance that binds a type parameter to `signal` reads its body again: `delta<T>` or the delta of a T is `delta.unsupported_shape` (I9, TYPE-16, #1276), and a tuple's or list's entry, a field's type, a written type naming T or a local of it is `signal.position` (I11, TYPE-12, #1329). So does one that binds an entry of a type pack to `signal`, in the body and in the signature (#3113).
 - A struct applied to a bare pack, `Pair<...Ts>`, is counted in each instance: another number of types than it takes is `generic.argument_count` at the call (I10, GEN-14, `values/instance_types.rs`, #1291). So is one in a function's signature, and one in the fields of a struct that the function applies (GEN-10c, #3113). One in a branch that a test of a type selects is counted where the instance selects it (GEN-7j, `values/requirements/branch_types.rs`, #3057). Left: one whose condition also names what a loop binds (#3166).
 - A member read `p.x` of a parameter stated to be a struct is read in each instance, `member.unknown` at the call where its struct has none (I9, #1452).
+- A dependent dot member retains its base. A hook can name the field as a child endpoint, including through a constant `getattr_` or with further bracket selectors. A guard proves its known ancestors valid. Concrete type bounds allow admission checks in the declaration, and known non-struct bounds rule out dot-member endpoints. Instance checking resolves the remaining path (EXPR-7, GEN-19, TIME-1, TIME-9, FN-16, #3086). A `var` argument still checks the root place in the declaration (FN-15).
+- A hook can guard a field selected by `getattr_(q, f)` when both the receiver type and the constant name are generic. The fitted instance checks the selected field and reports an unknown name (GEN-8c, GEN-19b, TIME-9, #3853).
 - A call whose argument's type an instance's selection settles is held to its callee's `requires` in that instance (I3, GEN-3, #2765).
 - When an ordinary input settles late, the graph instance checks written pack members before requirements and keeps the answers. The instance uses the types it recovered to check callbacks and contextual arguments before reporting parameters that remain unresolved (GEN-3, GEN-8, GEN-16, GEN-17b, #3115).
 - A `switch` label that repeats another only in an instance reports at the call that makes the instance, the label as a note (GEN-7p, CTRL-6, #1355).
@@ -314,6 +325,7 @@ analyser: partial
 - The borrowed runtime view `schemas(pack)` requires one pack operand even when discarded. A malformed call reports the local `schemas.form` diagnostic. Ordinary value contexts reject the borrowed view.
 - `each` and `any` over `field_types(S)` in the `requires` of a function, a candidate and a struct. The view is each field's declared type, a parent's first, with the struct's arguments in place (TYPE-4). Over a type that is no struct neither holds. A positive `any` over the view binds an unresolved generic as one over a pack does, once what the call gives or another conjunct resolves `S` (GEN-10b). It is tested in candidate selection (GEN-5) and for a named operator requirement (GEN-16); no body is read. A requirement that comes through the view to itself with no `!` on the cycle holds there. One that comes back to itself outside the view does not hold that way (GEN-16, #1073), and a generic call's requirement is answered with the same steps it was tested with, so it takes the candidate a direct call selects. Where a requirement tested on the way to such a repeat holds with the repeat left out and does not hold with it counted, the program rejects as under a negation, at the call or the requirement that began the whole test (`requires.cycle`, whose catalogue row is proposed; GEN-16 checks a repeat through no view alike). `field_types(Row)` and `field_types(alias::Row)` name a struct that takes no generic argument or whose only parameter is a pack that admits none (the empty pack), or an enum or native type, over which neither quantifier holds; no argument, more than one, a labelled one, or one that is no name, parentheses included, reports `field_types.form`, and a name that binds no type, a generic value parameter or a type pack included, `type.not_a_type`; a struct's type pack is expanded in its fields, and `Ts[key]` takes the member at the struct's key; a candidate's options keep their call values beside the view (GEN-6). A positive `each` says `S` is a struct and makes its requirements known for the field value of a value-code loop over a value of `S` (GEN-7, CTRL-12); each instance rereads the loop with its own fields. Across `||`, in the condition or inside the `each` body, only the requirements both alternatives resolve to alike are known, and an `each` speaks for the parameter its subject is bound to, not one of the same name. `field_types` elsewhere is `name.unknown`.
 - One substitution gives a field of a struct with a pack its type with the pack's arguments in place, as `field_types(S)` has it: `Row<str, i64>`'s `tuple<str, ...Ts>` is `tuple<str, str, i64>`. A field read and an atomic check take the one field they name (`specialized_member`); a construction that writes the arguments (TYPE-5), a field left out, a delta's construction and properties (TYPE-16) and `field_types` take every field (`specialized_members`) (#1689). A pack whose arguments a construction has not settled (`Row(cells: ...)`) has no known arity, so the fields that name it stay unknown and the others keep their types (EXPR-5); each tuple that names the pack is charged the sequence's combined weight against the type-size bound (GEN-10).
+- The corpus checks `examples.pack_each_loop` (GEN-10h, GEN-3e, GEN-7b). An `each` over pack types supplies a field access and one over keys supplies an operator call in a loop over the keys.
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292); graph field loops (#373).
 
 lowering: partial
@@ -325,6 +337,9 @@ hgraph: partial
 
 - C++ uses the analysed argument order, names and types when it writes each pack's
   parameters, including an empty capture.
+- For an atomic abstract struct, the analyser infers a leaf's pack from its
+  parent and checks its cardinality and repeated occurrences before HGraph
+  registers the leaf (GEN-10c.4, GEN-10d.3, TYPE-9, #3854).
 - Quantifier verdicts and bindings are settled in the analyser before C++ emission.
 - A struct with a type pack is a class template over a C++ parameter pack, and a tuple field that names the pack expands it, in its delta too; a concrete application names the pack's types in order, and a pack beside fixed parameters takes the rest (#1689). C++ takes the pack last, so the parameters declared after it stand before it in the template; the struct's name and its nominal schema keep the declared order (#2368).
 - Such a struct with no generic value has hgraph bundle traits, each of the pack's types a bundle argument (`bundle_value<Ts_>...`), so a concrete application is a temporal value (TYPE-9, #1815). An application with no type argument at all is named bare, `Tagged`, as the analyser writes it; a fixed argument stays beside an empty pack, `Fixed<i64>`.
@@ -372,7 +387,7 @@ analyser: partial
 - A const input that grows through a forwarded call, `grow(p + "x", ...args)`, makes a new forwarding instance at each call, and the walk reports `generic.instance_limit` at the initiating call past the same instance bound, or where its text passes the argument size (#706). A walk that has followed an instance for a call does not follow it again for that call, and a call where any walk meets the bound is reported once.
 - `type(N) in {i64, f64}` and `type(N) == i64` in a `requires` read `type(N)` as the query of TYPE-18 and make a plain `N` a value; at a call the ordinary type of the value `N` is given is held to the set (`requires.unmet`), and it gives `N` no value (`generic.unresolved`, GEN-8); on a type parameter it is a kind conflict. `type(N)` is the type `N` is declared with, `const N: list<i64>`, or else that of its value, a list, a tuple or a module's constant too (GEN-13b, `a_requires_reads_the_type_of_a_list_or_a_tuple`); of a value that has none, `[]` or `null`, it is not known, and the call is `requires.unmet`. Grouping the query changes no verdict: `(type(N)) in {i64}` is judged as `type(N)` is, for a resolved pack call, accepting `7` and reporting `requires.unmet` for `7.5` (partial, tested: `a_grouped_query_decides_pack_membership`; other groupings and other query forms are not checked).
 - Under GEN-13a, equality and membership carry kind evidence in either direction. A set determines its subject's kind only when its members agree, independent of constraint order (GEN-3c). A type compared with the name of a constant that holds none is reported at that name alone (`type.not_a_type`, UNIT-10). A comparison with itself (#1369), another unsettled parameter or a `Type` constant leaves a struct's otherwise unused parameter unresolved (`generic.kind_unresolved`).
-- A size, numeric default, negative number or enum member determines a value parameter. So does an argument for a value slot of a struct, with a pack of any length beside it. `type(N) == list<i64>`, written either way round, makes what N is compared with a value too (GEN-13b). `strip_null`, `atomic` and `delta` say what their operand does. Where the type of N is not told here, `type(N) == type(M)`, what N is compared with stays open and is not reported. A numeric default or `type(U) == i64` conflicts with `U in {i64, f64}` (`generic.kind_conflict`), and so does `U in {1, 2}` where U is the default of a `Type`. A value of `Type` or `Type?` may compare with `i64`, while `T in {Type}` makes T a type (TYPE-14, TYPE-18). Covered by `generic_arguments` and `constraint_kinds` (#3080).
+- A size, numeric default, negative number or enum member determines a value parameter. So does an argument for a value slot of a struct, with a pack of any length beside it. `type(N) == list<i64>`, written either way round, makes what N is compared with a value too (GEN-13b). `strip_null`, `atomic` and `delta` say what their operand does. Where the type of N is not told here, `type(N) == type(M)`, what N is compared with stays open and is not reported. `type(U) == any` excludes a descriptor for U. An `any` or `any?` destination for a default or forwarded argument can box a descriptor while U itself has type `Type` (GEN-5d, TYPE-8, TYPE-18, #3834). A numeric default or `type(U) == i64` conflicts with `U in {i64, f64}` (`generic.kind_conflict`), and so does `U in {1, 2}` where U is the default of a `Type`. A value of `Type` or `Type?` may compare with `i64`, while `T in {Type}` makes T a type (TYPE-14, TYPE-18). Covered by `generic_arguments` and `constraint_kinds` (#3080).
 - Left: a default that names anything else; the kind any other constraint gives; a call that supplies no type for a function's parameter its signature does not settle
 
 ## GEN-14
@@ -417,6 +432,7 @@ analyser: partial
 - The options in braces are part of a requirement (GEN-16h): a constant for one that candidates declare as a generic value parameter, `paced{mode: M}(T) -> T`, and a type for any other, `eq_{abs: f64}(T, T) -> bool`. One of the other kind is `requirement.operand`, one given twice `argument.duplicate`, one that no candidate declares `argument.unknown`, each where it is written. Each candidate fits a constant option to its resolved parameter type using the declaring scope’s value parameter types (GEN-6f, GEN-13). An integer fit fixes literal precision even when its guard fails. Written calls and requirements rank generic options alike. R5 compares each written entry and prefers an enum over its nullable for a shorthand member (TYPE-7). Opposite exact matches remain ambiguous (GEN-5e). Among otherwise tied candidates, R7 compares differing literal entries within those options, including lists and tuples (GEN-5h, GEN-5i, GEN-5l). A failed module constant keeps its single diagnostic at the declaration (UNIT-13). A list literal can supply its common element type and bind a size before defaults. A named list keeps its inner sizes (GEN-2b, GEN-12, EXPR-9, TYPE-10). Written calls and requirements fit options before defaults and guards read them. A default can depend on a later option or another default, including when requesting the public output (GEN-2d, GEN-5, GEN-8d). Arithmetic in an open slot waits for its type. A valid float reading survives an integer overflow in a candidate that rejects the operands (EXPR-5, ERR-9). A known option that fits no candidate makes the requirement false even under negation (GEN-15). Active repeats and cached answers distinguish the readings available to each candidate (GEN-16d). The analyser checks constant options in the declaring scope, including module constants, and accepts a pack member as one type (GEN-17). A runtime option reports `generic.argument_constant` (GEN-8) and a known evaluation failure reports `constant.failure` (ERR-9) where written or at the call whose arguments expose the failure, including in nested requirements and callback selection. A guard evaluated first can skip the failing option (GEN-15). Only visible candidates contribute option names (TST-1). Law predicates reject braces (GEN-16a).
 - A graph's requirement, and that of a candidate that is a graph, takes a temporal candidate as well as a value one (GEN-16b). A call in an anonymous value function of a graph takes a value candidate, which each instance selects
 - Warns of a `requires` that does not match its body (GEN-16i): `requires.incomplete` at a use whose options no requirement that states it names, with the requirement to write; `requires.unused` at a requirement that states no use in the body, never of a candidate, and with the one to write where a candidate of another operator asks for it; `requires.excluded` at a type or value a membership lists that every call rejects for what a function called or a struct applied there asks of an operator, through functions that state nothing. A use can widen to a stated option type, including a fixed list passed to a nullable unsized list parameter (TYPE-10). A literal fits in the stated option type, including `1` in `f64?` and `[1, 2]` in `list<f64>` (EXPR-5, TYPE-14). Constant options match in any common declared context, including one fixed by the requested result, another operand or an earlier declared option, independent of candidate order. The suggested requirement retains types that already fit. Discarded callback trials contribute no uses. An instance-dependent loop in a lambda can have no passes, while a guard combining a runtime value with a type test checks both branches (CTRL-16, GEN-7j). Each can be acknowledged (ERR-10). Core's own source, which the compiler supplies, is not warned of
+- Left of GEN-16i: `requires.unused` on a plain requirement when another names the options of every use (`near_plain`, #3852).
 - Left of GEN-16i: a requirement in an `each` is warned of only where the body has no use of its operator at all, one whose operator the body also uses with no operand, or on operands not yet typed, is not warned of, and what an anonymous function bound to a name calls gives no `requires.excluded`
 - A value candidate that marks a parameter `var` answers as any other (GEN-16b), and each instance checks that what the body gives it is a place (GEN-16g)
 - Of types that name a generic parameter of the body, a requirement is not met only where no type the parameter stands for has a candidate: each candidate refuses by its own `requires` or the operator's, has another form, as every candidate of `compare_` does for a `tuple<U, i64>`, or gives a `T?` where the type asked is no `?` (#2771). Otherwise it is not told, under a `!` too, so a candidate that requires `!(add_(T, T) -> T)` takes no `U` the body says nothing of (GEN-7b, #2364)
@@ -514,6 +530,7 @@ analyser: partial
 
 analyser: partial
 
+- A result payload reached through a struct-proved binding and given to a `var` parameter reports only `binding.immutable` (EXPR-34, FN-15, #3079). Tests: `is_values.rejected`.
 - An assignment to a place that is never assigned rejects with `binding.immutable`: a module `const`, a field of an `error`, a part of `out` of a `ref` result, and a compound assignment to that `out`. An assignment to `.value` or `.error` of a result, or the place given to a `var` parameter, is one `binding.immutable`, and not the guard's `result.required_variant` (#1282): through a nullable read, from a module constant, from a capture, when the place settles in a graph instance, and before the exact write-back type is checked. A read in the place's own index keeps its report. A compound assignment to `out` outside a `when` reports `out.lifecycle` once.
 - An element of a `str` or a `bytes`, and in a graph one of a window, is read-only: assigning it, compound or not, or giving it to a `var` parameter is `binding.immutable` (GEN-20b, #2935). Tests: `element_reads`.
 - Left: assignments bind `setitem_` and `setattr_` and select their candidates; a list write's option, a program candidate's read and write-back, and the places in composition.
@@ -525,7 +542,7 @@ analyser: partial
 - In composition and value code, bracket reads and assignments reject a constant index outside a fixed list or its atomic wrapper with `list.index` (EXPR-7, GEN-33). Growing lists and runtime indices keep their existing behaviour.
 - In composition, a connection of `atomic<K>` is a key of a `dict<K, V>`, read or written, as one of `K` is (GEN-21a, GEN-21e, #2393).
 - An element of a connection of a `str`, a `bytes` or a window is a lifted call, and its index may be a connection (GEN-21a, condition 7, #2935). Tests: `element_reads`, `demo.elements`.
-- A slice of a connection of a tuple or a fixed list, its ends known when the graph is built, is the children taken, put together: a tuple or a `list<T, M>` by constants, and a `list<T>` by core's `slice` of the positions otherwise. Any other slice with a connection in it is the lifted call of `slice`. Brackets are `Form::Slice`, and the call by name `Form::Named` (GEN-21h, #3720). A connection of a `T?` or a `result` given to the lifted call, and a step of `i64?`, are `type.mismatch`. Where an instance settles a part's category, the slice is read there (GEN-7). Units: `values/slices`. The empty slice of an atomic tuple waits for the tuple. A slice's parts are evaluated in written order (EXPR-2). Tests: `slices`, `demo.graph_slices`.
+- A slice of a connection of a tuple or a fixed list, its ends known when the graph is built, is the children taken, put together: a tuple or a `list<T, M>` by constants, and a `list<T>` by core's `slice` of the positions otherwise. Any other slice with a connection in it is the lifted call of `slice`. Brackets are `Form::Slice`, and the call by name `Form::Named` (GEN-21h, #3720). A connection of a `T?` or a `result` given to the lifted call, and a step of `i64?`, are `type.mismatch`. Only a nullable permits selection through to the children. A connected `result` rejects even for an empty tuple slice. Where an instance settles the category of a row or step, it rechecks these restrictions (GEN-7, #3834). Units: `values/slices`. The empty slice of an atomic tuple waits for the tuple. A slice's parts are evaluated in written order (EXPR-2). Tests: `slices`, `demo.graph_slices`.
 - Left: structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
 lowering: partial
@@ -665,3 +682,42 @@ analyser: done
 analyser: done
 
 - Rejects a `getitem_`, `setitem_` or `slice` candidate outside core declared for a list, a tuple, a `str`, a `bytes`, a window, or their `T?` or `result`, and a `getitem_` or `setitem_` one for a dictionary, which has no slice, with `impl.index` (#1610, #1620, #2935, #2936). Tests: `operator_symbols`, `element_reads`, `slices`.
+
+## GEN-39
+
+parser: done
+
+- A `dispatch` takes a graph signature and an optional default body in a module or named test (GEN-39a).
+
+analyser: partial
+
+- A dispatch takes `atomic<S>` for an abstract struct S. Calls and function arguments use its declared signature. A candidate takes a descendant directly or by a positive bound and cannot add options or strengthen the other inputs (GEN-39a, GEN-39b, tests in `dispatch.rs`).
+- Left: check choice and coverage per program and generic instance (GEN-39c, GEN-39d, SVC-11, #3845).
+- Check recursive calls on a part of the selector (GEN-39g, FN-3, #3847).
+
+lowering: planned
+
+- A direct call or a switch over the chosen implementation, with a bound on layouts (GEN-39e to GEN-39g, #3846).
+
+hgraph: planned
+
+- Select by the concrete struct (GEN-39e, CTRL-2, #3848) and build a recursive call when chosen (GEN-39g, #3849).
+
+## GEN-40
+
+analyser: unscheduled
+
+- Proposed: choice and coverage for a `mesh` by key. The design is recorded in #3022 and #3754. Implementation issues await the rules for mesh members.
+
+## GEN-41
+
+analyser: done
+
+- At R6, prefer the nearer parent when both candidates take the supplied struct as a parent, including an atomic payload and parents with bound generic arguments. R5 exactness takes priority, including crossed widenings within written tuples and their nested collections. A fully written parent outranks a generic parent. Unrelated parents tie at their parameter. Tests: `atomic_parents`, `sheet.functions::nearer_parent`.
+- A candidate that outranks every other candidate wins even if the defeated candidates' preferences cycle. With no such winner, the three-way cycle of hgl_spec#671 reports `operator.ambiguous` in every declaration order. Test: `atomic_parents`.
+
+## GEN-42
+
+diagnostics: partial
+
+- The catalogue lists the proposed codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Coverage (#3845), recursion checks (#3847) and lowering (#3846) remain. Mesh is unscheduled (GEN-40).
