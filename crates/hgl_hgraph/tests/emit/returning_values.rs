@@ -2,6 +2,137 @@
 
 use super::emit;
 
+/// CTRL-5, CTRL-10, EXPR-17 (#3833): a comprehension pass cannot
+/// take a return meant for the graph, even when both give the same type.
+#[test]
+fn a_return_from_a_comprehension_names_the_enclosing_graph() {
+    let emitted = super::emit_with(
+        &[(
+            "m.hgl",
+            r"module m
+fn collected(halt: bool, items: list<i64, 2>, ys: list<i64, 2>) -> list<i64, 2> {
+    let zs = [for item in items: {
+        if halt { return ys }
+        item
+    }]
+    return [zs[0] + 1, zs[1] + 1]
+}
+test early {
+    assert eval collected([true, false], [[10, 11], [20, 21]], [[99, 98], [99, 98]]) == [[99, 98], [21, 22]]
+}
+",
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let reason = emitted.blocked("early").expect("no pass continuation");
+    assert!(
+        reason.contains("a `return` from the enclosing graph in a list comprehension"),
+        "{reason}"
+    );
+}
+
+/// CTRL-5, EXPR-17 (#3833): at zero extent only the source runs.
+#[test]
+fn an_empty_comprehension_checks_only_the_source_for_returns() {
+    let text = super::module(
+        "module m
+fn empty(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in xs: {
+        if gate { return xs }
+        v
+    }]
+}
+",
+    );
+    assert!(text.contains("::element_port("), "{text}");
+    assert!(!text.contains(".push_back("), "{text}");
+}
+
+/// EXPR-17, CTRL-5 (#3833): a nested empty comprehension skips its entry
+/// both as an iterable and inside a pass. Its own iterable still runs.
+#[test]
+fn nested_empty_comprehensions_skip_only_the_entry() {
+    let text = super::module(
+        "module m
+fn nested(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in [for w in xs: {
+        if gate { return xs }
+        w
+    }]: v]
+}
+fn nested_entry(xs: list<i64, 0>, const gate: bool) -> list<list<i64, 0>, 1> {
+    return [for i in 0..<1: [for w in xs: {
+        if gate { return [xs] }
+        w
+    }]]
+}
+",
+    );
+    assert!(!text.contains("if (gate_hgl)"), "{text}");
+    assert_eq!(text.matches(".push_back(").count(), 1, "{text}");
+}
+
+/// EXPR-17, CTRL-5 (#3833): even an empty comprehension evaluates
+/// its source, including the source of a nested comprehension.
+#[test]
+fn empty_comprehensions_still_report_returns_in_the_source() {
+    for source in [
+        "module m
+fn source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in {
+        if gate { return xs }
+        xs
+    }: v]
+}
+",
+        "module m
+fn nested_source(xs: list<i64, 0>, const gate: bool) -> list<i64, 0> {
+    return [for v in [for w in {
+        if gate { return xs }
+        xs
+    }: w]: v]
+}
+",
+    ] {
+        let emitted = emit(&[("m.hgl", source)]);
+        assert!(
+            emitted.reported.iter().any(|report| report
+                .contains("a `return` from the enclosing graph in a list comprehension")),
+            "{source}\n{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// CTRL-5, EXPR-2: a block nested in a call has no statement continuation.
+/// A return in a nested tail must not escape through its outer block either.
+#[test]
+fn an_unsupported_returning_operand_is_refused_before_wiring() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r"module m
+fn echo(x: i64) -> i64 => x
+fn nested(cond: bool, x: i64) -> i64 {
+    return echo({
+        let v = x
+        {
+            if cond { return x }
+            v
+        }
+    }) + 1
+}
+",
+    )]);
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|report| report.contains("a `return` in a connection block")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// EXPR-2, ERR-5, ERR-12: what may fail before an arm that returns fails
 /// first. The arm's statements stand before the whole statement, so a read
 /// that may fail ahead of it leaves the function unwritten.

@@ -1,0 +1,8 @@
+module core
+# GEN-16, UNIT-8: a required symbol inherits configuration that reads public generic arguments
+export operator add_<T, const N: i64 = 2>{adjustment: i64 = N}(lhs: T, rhs: T) -> T
+impl const fn add_{adjustment: i64}(lhs: i64, rhs: i64) -> i64 => adjustment
+export operator neg_<T, const N: i64 = 3>{adjustment: i64 = N}(value: T) -> T
+impl const fn neg_{adjustment: i64}(value: i64) -> i64 => adjustment
+export operator eq_(lhs: i64, rhs: i64) -> bool
+native impl const fn eq_(lhs: i64, rhs: i64, abs: f64 = 0.0, rel: f64 = 0.0) -> bool

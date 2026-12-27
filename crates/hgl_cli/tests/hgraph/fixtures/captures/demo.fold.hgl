@@ -1,0 +1,17 @@
+module demo.fold
+
+# eval-run: compiler, 1 test: widening the reduction callback result
+# RED-5, TYPE-14
+
+fn plain(x: i64?) -> i64 {
+    when { return 5 }
+}
+
+fn combine(accumulated: i64?, member: i64?) -> i64? => plain(member)
+
+export fn fold(values: list<i64?>, seed: i64) -> i64? =>
+    reduce<i64?, i64?, list<i64?>>(combine, values, seed)
+
+test widened_combiner {
+    assert eval fold(values: [[2]], seed: [1]) == [delta<i64?>(value: 5)]
+}

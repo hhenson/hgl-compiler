@@ -334,8 +334,8 @@ pub struct Calls<'a> {
 }
 
 impl<'a> Calls<'a> {
-    /// What the calls of a body with the copies `copies` are bound with, a
-    /// value function's or a node's.
+    /// Bind calls in a value function, node, default or test using the
+    /// body's copy analysis.
     pub(crate) fn of(
         instances: &'a Instances,
         operations: &'a Operations,
@@ -355,6 +355,7 @@ impl<'a> Calls<'a> {
 }
 
 /// Reads of a default, whose scope has no input (UNIT-7).
+/// A test's locals are likewise ordinary values (TST-3).
 struct Settled;
 
 impl Reads for Settled {
@@ -364,6 +365,27 @@ impl Reads for Settled {
 
     fn checked(&self, _: LocalId) -> bool {
         false
+    }
+}
+
+impl<'a> Values<'a> {
+    /// UNIT-7, TST-3. Use ordinary locals for a default or test. A default
+    /// shares the caller's pending expansions to detect recursion (UNIT-8).
+    pub(crate) fn settled(
+        program: &'a Program,
+        body: &'a Body,
+        instances: &'a Instances,
+        operations: &'a Operations,
+        copies: &'a Copies,
+        pending: &'a Pending,
+    ) -> Self {
+        Self {
+            program,
+            locals: &body.locals,
+            reads: &Settled,
+            selected_empty: false,
+            calls: Calls::of(instances, operations, copies, pending),
+        }
     }
 }
 
@@ -773,19 +795,14 @@ impl Values<'_> {
                     let of = (module, declaration, declared);
                     let body = default.body();
                     let copies = Copies::of(program, &body);
-                    let values = Values {
+                    let values = Values::settled(
                         program,
-                        locals: &body.locals,
-                        reads: &Settled,
-                        selected_empty: false,
-                        calls: Calls {
-                            copies: &copies,
-                            recorder: false,
-                            graph: false,
-                            written: None,
-                            ..self.calls
-                        },
-                    };
+                        &body,
+                        self.calls.instances,
+                        self.calls.operations,
+                        &copies,
+                        self.calls.pending,
+                    );
                     let expanding = &self.calls.pending.expanding;
                     let value = if expanding.borrow().contains(&of) {
                         // Written inside itself, it would have no end.

@@ -2136,7 +2136,7 @@ lowering: done
 
 hgraph: done
 
-- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A lifted call asks it of every input before it binds a value (`hgl_cli`'s `hgraph/lifted_admission.rs`), and so does a node's `expect` line (FN-20, `hgraph/expect_guards.rs`).
+- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A lifted call asks it of every input before it binds a value (`hgl_cli`'s `hgraph/fixtures/full/validity/demo.lifted_admission.hgl`), and so does a node's `expect` line (FN-20, `hgraph/fixtures/calls_and_types/audit.expect_guards.hgl`).
 
 ## LIFT-12
 

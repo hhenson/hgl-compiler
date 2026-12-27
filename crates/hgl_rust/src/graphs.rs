@@ -20,11 +20,12 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Write as _};
 
-use hgl_analyser::{Detail, LocalKind, Scalar, Signature, Type};
+use hgl_analyser::{DeclarationKind, Detail, LocalKind, Role, Scalar, Signature, Type};
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::body::GraphBody;
 use hgl_lower::each::{Each, Over};
+use hgl_lower::instances::Instance;
 use hgl_lower::operations::{Form as OperationForm, OperationId};
 use hgl_lower::pieces::Reach;
 use hgl_lower::reasons::Reason;
@@ -134,7 +135,7 @@ impl<'a> Writer<'a> {
     pub(crate) fn graph(
         mut self,
         declaration: usize,
-        signature: &Signature,
+        instance: Option<&Instance>,
         graph: &GraphBody,
     ) -> Piece {
         let unit = &self.lowered.program.modules[self.module];
@@ -143,11 +144,20 @@ impl<'a> Writer<'a> {
         if let Some(line) = unit.expectations[declaration].lines.first() {
             self.decline(line.at, "an `expect` line");
         }
-        if let Some(written) = &unit.bodies[declaration] {
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            unreachable!("a graph has a callable signature");
+        };
+        let (signature, written) = match instance {
+            Some(instance) => (&instance.signature, Some(&instance.body)),
+            None => (signature, unit.bodies[declaration].as_ref()),
+        };
+        if let Some(written) = written {
             let locals = &graph.body(written).locals;
             self.locals = names::locals(locals.iter().map(|local| local.name.as_str()));
-            let vars = locals.iter().map(|local| local.kind == LocalKind::Var);
-            self.vars = vars.collect();
+            self.vars = locals
+                .iter()
+                .map(|local| local.kind == LocalKind::Var)
+                .collect();
         }
         self.piece.engine.insert("Wiring");
         let mut parameters = String::from("wiring: &mut Wiring");
@@ -167,7 +177,7 @@ impl<'a> Writer<'a> {
         self.piece.text = format!(
             "{}fn {}({parameters}){result} {{\n{}{body}}}\n",
             if declared.exported { "pub " } else { "" },
-            self.names.functions[self.module][declaration],
+            self.names.function((self.module, declaration), instance),
             self.nodes,
         );
         self.piece
@@ -303,15 +313,17 @@ impl<'a> Writer<'a> {
             return String::new();
         };
         let declared = &program.modules[module].declarations[declaration];
-        // Core's functions are written once a program can reach one (R2.7).
-        if program.core() == Some(module) {
-            self.decline(at, format!("a call of core's `{}`", declared.name));
+        if declared.kind != DeclarationKind::Function(Role::Temporal) {
+            self.piece.reach.uses.insert((module, declaration, None));
             return String::new();
         }
-        // GEN-2: a function for each instance comes with slice R2.7.
-        if call.instance.is_some() {
-            self.decline(at, format!("a call of the generic `{}`", declared.name));
-        }
+        // GEN-2: the call and emitted body share the same lowered instance.
+        let instance = call.instance.map(|position| {
+            self.lowered
+                .instances
+                .at(position)
+                .expect("a lowered call names a lowered instance")
+        });
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
@@ -326,8 +338,12 @@ impl<'a> Writer<'a> {
                 }
             };
         }
-        self.piece.reach.uses.insert((module, declaration, None));
-        let function = &self.names.functions[module][declaration];
+        self.piece.reach.uses.insert((
+            module,
+            declaration,
+            instance.map(|instance| instance.suffix.clone()),
+        ));
+        let function = self.names.function((module, declaration), instance);
         let path = if module == self.module {
             "crate".to_string()
         } else {

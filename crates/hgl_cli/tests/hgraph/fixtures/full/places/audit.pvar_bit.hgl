@@ -1,0 +1,8 @@
+module audit.pvar_bit
+
+# FN-15, EXPR-3
+const fn set_flag(var v:bool) { v=true }
+const fn updated()->bool {var a=[false]
+set_flag(a[0])
+ return a[0]}
+test changed { assert updated() }

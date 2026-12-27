@@ -203,33 +203,14 @@ fn written_node_cycles_allocate_nothing() {
     );
     module.text.push_str("\n/// Hook entries in the native node probe.\npub static EVALUATIONS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);\n");
 
-    let main = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == MAIN)
-        .unwrap();
-    main.text = include_str!("../../../tests/goldens/nodes/probe.rs").into();
     output.files.push(File {
         path: "program/src/alloc_count.rs".into(),
         text: include_str!("../../../../../runtime/rust/alloc_count/src/lib.rs").into(),
     });
-    let program = output
-        .crates
-        .iter_mut()
-        .find(|made| made.name == hgl_rust::PROGRAM)
-        .unwrap();
-    program.uses.push("hgl_engine".into());
-
-    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
-    let built = workspace.build(&output, None).unwrap();
-    let ran = std::process::Command::new(built.executable)
-        .output()
-        .unwrap();
-    println!("{}", String::from_utf8_lossy(&ran.stdout));
-    assert!(
-        ran.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ran.stderr)
+    run_probe(
+        directory.path(),
+        &mut output,
+        include_str!("../../../tests/goldens/nodes/probe.rs"),
     );
 }
 
