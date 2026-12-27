@@ -1,6 +1,8 @@
 //! Configuration of a selected operator candidate (GEN-6, FN-18, UNIT-8).
 
 use crate::common;
+use hgl_analyser::ConfigurationDefaults;
+use hgl_analyser::InstanceDefaults;
 
 use common::{body, check, module};
 use hgl_analyser::Detail;

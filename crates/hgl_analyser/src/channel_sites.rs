@@ -14,6 +14,8 @@
 //! is known. What only the building of the graph shows fails its construction
 //! (hgl-compiler#1997).
 
+use crate::values::CaseLabels;
+use easy_ext::ext;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -49,6 +51,8 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
+/// The channel sites of an adaptor's instances.
+#[ext(ChannelSiteChecks)]
 impl Program {
     /// Reports each second site of a channel in `body`, an instance of the
     /// generic adaptor `adaptor`: its generic arguments may write how many

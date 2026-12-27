@@ -1,6 +1,9 @@
 //! Lexical and projected typing tables. Bindings already live in the
 //! module and are read through Program::binding_of (UNIT-10).
 
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -66,7 +69,7 @@ pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWrit
 
 /// GEN-7j, condition 2: what is written in one branch that a test of a type
 /// selects ([`Program::types_in_branch`]).
-pub(super) struct BranchTypes<'p> {
+pub(crate) struct BranchTypes<'p> {
     /// The types it writes, by term.
     pub(super) types: Vec<(TermKey, &'p WrittenType)>,
     /// The explicit generic arguments it gives, by application (GEN-8).
@@ -99,6 +102,8 @@ thread_local! {
     pub(crate) static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Where instances are written.
+#[ext(InstanceSiteReads)]
 impl InstanceSites {
     /// Index the lexical records of a module once.
     pub(super) fn new(module: &Module, store: &BodyStore) -> Self {
@@ -124,6 +129,8 @@ impl InstanceSites {
     }
 }
 
+/// Sites by region.
+#[ext(IndexReads)]
 impl Index {
     fn new(store: &BodyStore, keys: &[TermKey]) -> Self {
         let mut entries: Vec<_> = keys
@@ -143,7 +150,7 @@ impl Index {
     /// to the terms inside that use. No source positions enter the key.
     fn region(&self, store: &BodyStore, root: Site) -> impl Iterator<Item = usize> + '_ {
         #[cfg(test)]
-        crate::lookup::LEXICAL_LOOKUPS.set(crate::lookup::LEXICAL_LOOKUPS.get() + 1);
+        hgl_program::lookup::LEXICAL_LOOKUPS.set(hgl_program::lookup::LEXICAL_LOOKUPS.get() + 1);
         let origin = store.origin(root);
         let first = origin.source_order;
         let after = first.saturating_add(origin.written_node_count);
@@ -433,10 +440,12 @@ pub(super) fn project_operand<R>(
     })
 }
 
+/// What typing recorded in a region or a branch.
+#[ext(BranchTables)]
 impl Program {
     /// Positions in publication order. A cold query can run before the
     /// body indexes exist. It still selects by owner (TYPE-18).
-    fn lexical_slots(&self, root: Site, annotations: bool) -> Vec<usize> {
+    pub(crate) fn lexical_slots(&self, root: Site, annotations: bool) -> Vec<usize> {
         let store = &self.body_tree;
         let module = super::typer::required(
             self.module_by_header[store.owner(root.owner).key.file as usize],
@@ -468,7 +477,7 @@ impl Program {
     /// written: its annotations, then the generic arguments of its calls
     /// and of the functions it gives by name (GEN-8). Those in a branch that
     /// a test of a type selects, `branches`, are [`Self::types_in_branch`]'s.
-    pub(super) fn owner_types(
+    pub(crate) fn owner_types(
         &self,
         owner: OwnerId,
         branches: Vec<Site>,
@@ -479,7 +488,7 @@ impl Program {
 
     /// GEN-7: [`Program::owner_types`] inside one use of `owner`, its body,
     /// but for those in a branch that only an instance selects (GEN-7j).
-    pub(super) fn types_in(
+    pub(crate) fn types_in(
         &self,
         owner: OwnerId,
         used: crate::body::Use,
@@ -489,7 +498,7 @@ impl Program {
     }
 
     /// The types written inside `site`, as [`Program::owner_types`] gives them.
-    fn site_types(
+    pub(crate) fn site_types(
         &self,
         site: Site,
         branches: Vec<Site>,
@@ -525,7 +534,7 @@ impl Program {
     /// GEN-7j, condition 2: the annotations and the applications written in
     /// the branch at `site`, which a test of a type has selected, of those
     /// that `judged` admits ([`Self::written_in_branch`]).
-    pub(super) fn types_in_branch(
+    pub(crate) fn types_in_branch(
         &self,
         site: Site,
         judged: impl Fn(TermKey) -> bool,
@@ -551,7 +560,7 @@ impl Program {
 
     /// Whether a term is written in `branch`, a branch that a test of a type
     /// selects, and in none inside it that another test selects.
-    pub(super) fn written_in_branch(&self, branch: Site) -> impl Fn(TermKey) -> bool {
+    pub(crate) fn written_in_branch(&self, branch: Site) -> impl Fn(TermKey) -> bool {
         let store = &self.body_tree;
         let inside: Vec<_> = type_test_branches(self, branch.owner)
             .into_iter()
@@ -576,7 +585,7 @@ impl Program {
     }
 
     /// FN-4, FN-17: preserve resolution order across dependent statements.
-    pub(super) fn variable_uses(
+    pub(crate) fn variable_uses(
         &self,
         owner: OwnerId,
     ) -> impl Iterator<Item = (Location, Location)> {
@@ -599,7 +608,7 @@ impl Program {
 
     /// GEN-7: annotations inside one body use, in publication order, but for
     /// those of [`Self::types_in_branch`].
-    pub(super) fn annotations_in(
+    pub(crate) fn annotations_in(
         &self,
         owner: OwnerId,
         used: crate::body::Use,
@@ -623,7 +632,7 @@ impl Program {
 
     /// GEN-17: annotations before GEN-8 applications, both in publication
     /// order. Requirements and CTRL-16 branches have their own checks.
-    pub(super) fn pack_member_types(&self, owner: OwnerId) -> impl Iterator<Item = &Type> {
+    pub(crate) fn pack_member_types(&self, owner: OwnerId) -> impl Iterator<Item = &Type> {
         let store = &self.body_tree;
         let body = store.owner(owner);
         let unit = super::typer::required(self.module_of(owner));

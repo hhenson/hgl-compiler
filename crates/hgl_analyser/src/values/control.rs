@@ -2,6 +2,10 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
+use crate::constant::ConstantSubstitution;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
 use super::SourceUse;
@@ -2297,17 +2301,20 @@ fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {
     })
 }
 
+/// The statements of a block.
+#[ext(StatementSource)]
 impl SourceUse {
     /// CTRL-5: all statements in a discarded block, including its tail.
-    pub(super) fn statements(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn statements(&self) -> impl Iterator<Item = SourceUse> {
         let steps = match self.term() {
             Term::Region { steps, tail } => Some(steps.iter().chain(tail.iter())),
             _ => None,
         };
         steps.into_iter().flatten().map(|step| self.to(*step))
     }
+
     /// CTRL-15: the names introduced by this iteration.
-    fn iteration_names(&self) -> Vec<TokenSite> {
+    pub(super) fn iteration_names(&self) -> Vec<TokenSite> {
         let Term::Iterate { binders, .. } = self.term() else {
             return Vec::new();
         };
@@ -2475,6 +2482,8 @@ fn configured_label(
     placed_label_constant(program, &result, 0, &mut HashMap::new())
 }
 
+/// The label of a case.
+#[ext(CaseLabels)]
 impl hir::Case {
     /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
     /// value. Only a placed label needs its module constants followed again.

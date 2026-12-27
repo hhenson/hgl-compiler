@@ -3,6 +3,9 @@
 //! `layout_applications` fills the table from the instance set of a lowering,
 //! before emission; targets only look up the resulting identities.
 
+use crate::declared::MemberTypes;
+use crate::substitution::Specialization;
+use easy_ext::ext;
 use hgl_diagnostics::Location;
 
 use crate::declared::{names_one_of, splits_pack, substitute_within};
@@ -26,6 +29,8 @@ pub(crate) fn query_key(at: Location, arguments: &[(Location, Argument)]) -> Opt
     Some((at, keys))
 }
 
+/// A struct's layout for later stages.
+#[ext(LayoutChecks)]
 impl Program {
     /// The type of each field the struct `ty` has, in the struct's
     /// order, with the generic arguments `ty` gives in place of the
@@ -76,16 +81,6 @@ impl Program {
         )
     }
 
-    fn checked_layout_identity(
-        &self,
-        at: Location,
-        arguments: &[(Location, Argument)],
-    ) -> Option<Type> {
-        let values = self.layout_queries.0.get()?;
-        let key = query_key(at, arguments)?;
-        values.read().unwrap().get(&key).cloned()
-    }
-
     /// Apply generic arguments to a layout type using only identities already
     /// checked for this application (GEN-2, TYPE-18).
     pub fn checked_layout_type(&self, ty: &Type, arguments: &[(Location, &Argument)]) -> Type {
@@ -125,5 +120,19 @@ impl Program {
         self.project_query(value, arguments, &|at, args| {
             self.checked_layout_identity(at, args)
         })
+    }
+}
+
+/// The identity of a layout.
+#[ext(LayoutIdentity)]
+impl Program {
+    fn checked_layout_identity(
+        &self,
+        at: Location,
+        arguments: &[(Location, Argument)],
+    ) -> Option<Type> {
+        let values = self.layout_queries.0.get()?;
+        let key = query_key(at, arguments)?;
+        values.read().unwrap().get(&key).cloned()
     }
 }

@@ -10,7 +10,7 @@ The body tree: one desugared, untyped tree of core terms for each source owner, 
 4. **The early constant reader reads the core.** `constant.rs` takes an owner and a use. #1041 replaces it with an evaluator over typed HIR.
 5. **A representation, not a rule.** The tree implements no language rule and has no entry in the [rule ledger](../rules.md). A change of it alone keeps the accepted and rejected programs, the typed HIR, every diagnostic (order, category, code, message, notes, primary and related spans) and both reading budgets: see [Comparing a change with its parent](#comparing-a-change-with-its-parent).
 6. **The store is frozen.** After building it is immutable and `Send + Sync`. IDs are local to their owner.
-7. **A reader selects on the term.** A reader selects on the term and its head. It reads `WrittenForm` only for a rule that judges the written form (EXPR-1 grouping, GEN-14, TYPE-18 and the rest of the “Rule and origin evidence” inventory below), and cites the rule in a comment there. `body/boundary.rs` counts each file’s `WrittenForm::` reads (see [The boundary](#the-boundary)).
+7. **A reader selects on the term.** A reader selects on the term and its head. It reads `WrittenForm` only for a rule that judges the written form (EXPR-1 grouping, GEN-14, TYPE-18 and the rest of the “Rule and origin evidence” inventory below), and cites the rule in a comment there. `boundary.rs` counts each file’s `WrittenForm::` reads (see [The boundary](#the-boundary)).
 
 ## The body tree
 
@@ -26,7 +26,7 @@ At entry to analysis, before assembly, the builder reads each parsed file and it
 | `Select`, `Iterate` | Selection among guarded regions and iteration of a region over a domain. They preserve branch scope, binder scope and evaluation order. The semantic reader decides static selection, runtime flow, graph composition or constraint evaluation. |
 | `Leave`, `Gap` | An explicit transfer to a return target, or an unavailable input with its recovery children. A yield is a resumable effect. A valid omitted argument is absence from the call’s inputs. |
 
-**The types.** This is `crates/hgl_analyser/src/body/` (`terms.rs`, `origin.rs`, `owner.rs`, `sites.rs`) without the fields that only serve lookups. Expressions and statements share IDs. An expression statement is a step edge, a block is a region, and a written type is an addressable root into these same terms.
+**The types.** This is `crates/hgl_program/src/body/` (`terms.rs`, `origin.rs`, `owner.rs`, `sites.rs`) without the fields that only serve lookups. Expressions and statements share IDs. An expression statement is a step edge, a block is a region, and a written type is an addressable root into these same terms.
 
 ```rust
 struct OwnerId(u32);                          // a position in the store
@@ -202,7 +202,7 @@ The builder keeps one store for each file set. Source text and line tables come 
 
 **Keys of lexical facts.** What a reference is bound to, what a GEN-14 run was decided to be, what a written type means and what a call selected are each keyed by `TermKey`, its owner and term: every use of a term, `(x)` or `x`, finds the one fact. An origin is no key, since `x += 1` makes a `store` and an `add_` at one origin. What a rule asks of one written occurrence (a read’s blame, a construct’s reading, a pair probe) is keyed by `Site`. A call carries generic inputs in declaration-reader order and checked operands in binding order. Subtree membership asks the store by owner and preorder (#1649).
 
-**What still joins by location.** Typed HIR has a location and no use, so these readers go from one to the other. `body/boundary.rs` counts them and forbids any other exact-span lookup.
+**What still joins by location.** Typed HIR has a location and no use, so these readers go from one to the other. `boundary.rs` counts them and forbids any other exact-span lookup.
 
 | Join | Why it is there | Removed by |
 | --- | --- | --- |
@@ -224,11 +224,11 @@ The report is `reading.limit`, citing EXPR-5. [Construct allowance](../../crates
 
 ## The boundary
 
-`body/boundary.rs` reads the Rust of `crates/hgl_analyser`, tests included, as tokens. It holds:
+`boundary.rs` of `hgl_analyser` reads the Rust of that crate and of `crates/hgl_program`, tests included, as tokens. It holds:
 
-**One reader of rowan.** No file outside `src/body.rs` and `src/body/` names a parser or rowan type, a retired accessor or an exact-span lookup, directly, by a renamed import or by a re-export. The exceptions are exact lines: comment text, the entry points’ signatures, test parsing in `tests/analyser/common/mod.rs` and test stack sizing. The same check covers `crates/hgl_doc/src`, with one exact import for the text-based documentation helpers. Review covers aliases inside macros (#1592, option b).
+**One reader of rowan.** No file outside the `body` module of `hgl_program` and the source views in `written.rs` of `hgl_analyser` names a parser or rowan type, a retired accessor or an exact-span lookup, directly, by a renamed import or by a re-export. The exceptions are exact lines: comment text, the entry points’ signatures, test parsing in `tests/analyser/common/mod.rs` and test stack sizing. The same check covers `crates/hgl_doc/src`, with one exact import for the text-based documentation helpers. Review covers aliases inside macros (#1592, option b).
 
-**Written-form count (rule 7).** `body/boundary.rs` holds `WRITTEN_FORMS`, a row for each file: the number of `WrittenForm::` paths in its code, read as tokens, so spacing, line breaks, comments and string literals do not change it. A count above its row fails, and so does one below it until the row is lowered, so the table stays exact. Raising a row is a visible table edit, and its pull request names the rule that judges the written form there, from the “Rule and origin evidence” column of the lowering tables. No file outside the builder imports a tag, renames or aliases the type, holds a tag in a constant or implements a method on it, which would read a tag without the counted path. The count is a measure: a predicate the builder defines on `WrittenForm` is outside it, and review holds each read to rule 7.
+**Written-form count (rule 7).** `boundary.rs` holds `WRITTEN_FORMS`, a row for each file: the number of `WrittenForm::` paths in its code, read as tokens, so spacing, line breaks, comments and string literals do not change it. A count above its row fails, and so does one below it until the row is lowered, so the table stays exact. Raising a row is a visible table edit, and its pull request names the rule that judges the written form there, from the “Rule and origin evidence” column of the lowering tables. No file outside the builder imports a tag, renames or aliases the type, holds a tag in a constant or implements a method on it, which would read a tag without the counted path. The count is a measure: a predicate the builder defines on `WrittenForm` is outside it, and review holds each read to rule 7.
 
 **Token reads.** `TOKEN_READS` holds exact rows for uses of `TokenSite::is_*` outside the builder (#1648). Unlisted files have zero reads. The check collects predicate names from the implementation and counts method and associated paths in Rust tokens, including macro bodies. A same-named method on another type also counts.
 

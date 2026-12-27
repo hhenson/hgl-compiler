@@ -2,6 +2,8 @@
 //! the same constant as (GEN-3, GEN-7), for the body's reading. Part of the
 //! `requires` checks ([`super`]).
 
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::Location;
 use std::collections::{HashMap, HashSet};
 

@@ -10,6 +10,8 @@
 //! this file. Only this file joins the two, so the model does not depend on
 //! the typing that fills its table.
 
+use crate::instance::InstanceReads;
+use easy_ext::ext;
 use std::cell::RefCell;
 
 use hgl_diagnostics::Diagnostics;
@@ -19,6 +21,8 @@ use crate::instance_set::{Faults, InstanceId, InstanceInputs, Request};
 use crate::program::Program;
 use crate::types::Argument;
 
+/// The request for an instance, made once for its key.
+#[ext(InstanceRequests)]
 impl Program {
     /// The instance a request makes, made once for its key: the
     /// declaration's signature and body as the request takes them

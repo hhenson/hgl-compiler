@@ -94,7 +94,7 @@ needs = ["tool:tar", "tool:python3", "tool:git"]
 [[step]]
 name = "check-analyser-layers"
 on = ["pull-request"]
-paths = ["crates/hgl_analyser/**"]
+paths = ["crates/hgl_analyser/**", "crates/hgl_program/**"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-analyser-layers --base ../artifacts/analyser-layers-base/base-layers.toml"
 cargo_group = "core"
 parallel_safe = true

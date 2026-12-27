@@ -49,6 +49,12 @@
 //! checks did not reports what reading it found, once at each call that
 //! makes it ([`Faults`](crate::instance_set::Faults)).
 
+use crate::const_inputs::ConstInputs;
+use crate::instance::InstanceDefaults;
+use crate::layout_applications::LayoutPreparation;
+use crate::substitution::Specialization;
+use crate::values::InstanceRequests;
+use crate::values::PartEqualities;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 

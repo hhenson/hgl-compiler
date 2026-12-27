@@ -3,6 +3,7 @@
 //! gives a channel it serves (SVC-49). Part of the typing pass
 //! ([`super`]). Where a channel is called is [`super::channels`]'s.
 
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;

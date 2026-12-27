@@ -10,6 +10,7 @@
 //! designation follower, and which of those are also statically projected into
 //! a child so the boundary can keep a value route beside the reference route.
 
+use hgl_analyser::ConstInputs;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
