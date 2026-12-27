@@ -690,11 +690,17 @@ fn symbolic_pack_keys_follow_forwarding_and_agree() {
         r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
 struct Wrap<const k: i64, ...Us> { inner: Pick<k, ...Us> }
 struct AtomicPrefix<const k: i64, ...Us> { inner: Pick<k, atomic<Pair>, ...Us> }
+struct Hold<T> { value: T }
+struct TimedHold<T> { value: delta<T> }
+struct HeldPrefix<const k: i64, ...Us> { inner: Pick<k, Hold<atomic<Pair>>, ...Us> }
+struct TimedPrefix<const k: i64, ...Us> { inner: Pick<k, TimedHold<atomic<Pair>>, ...Us> }
 struct Prefix<const k: i64, ...Us> { inner: Pick<k, i64, ...Us> }
 channel nested<const k: i64>(send: Wrap<k, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_spread<const k: i64, ...Ts>(send: Wrap<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
 channel nested_bad<const k: i64>(send: AtomicPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_good<const k: i64>(send: AtomicPrefix<k, i64>?)
+channel nested_held<const k: i64>(send: HeldPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_timed<const k: i64>(send: TimedPrefix<k, atomic<Pair>>?)
 channel nested_prefix<const k: i64>(send: Prefix<k, atomic<Pair>, atomic<Pair>>?)
 channel shared<const k: i64>(send: tuple<Pick<k, i64, atomic<Pair>>, Pick<k, atomic<Pair>, i64>>?) #! local:type/channel.type SVC-41
 channel shared_nested<const k: i64>(send: tuple<Wrap<k, i64, atomic<Pair>>, Pick<k, atomic<Pair>, i64>>?) #! local:type/channel.type SVC-41

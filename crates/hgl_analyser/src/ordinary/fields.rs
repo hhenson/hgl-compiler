@@ -622,9 +622,9 @@ impl<'p> Fields<'p> {
                 }
             };
             for area in shown.places.iter() {
-                let mut projected = projection(area);
-                projected.atomic = Runs::default();
-                part.add(&projected);
+                // Keep atomics exposed by ordinary fields available to a
+                // surrounding keyed projection.
+                part.add(&projection(area));
             }
             for area in shown.keyed.iter() {
                 let projected = projection(area);
