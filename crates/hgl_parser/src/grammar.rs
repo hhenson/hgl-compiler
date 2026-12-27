@@ -89,13 +89,10 @@ pub(crate) fn can_begin(kind: SyntaxKind) -> bool {
         || kind == SyntaxKind::At
 }
 
-/// True for a reserved word that can start a statement or declaration
-/// (LEX-5) and stops list recovery after a line break. This is a heuristic.
-/// Even `return` and `when` can be argument labels (LEX-9).
-pub(crate) fn is_list_recovery_keyword(kind: SyntaxKind) -> bool {
+/// Reserved words that start a statement other than an expression.
+fn is_statement_keyword(kind: SyntaxKind) -> bool {
     matches!(
         kind,
-        // Statements.
         SyntaxKind::KwLet
             | SyntaxKind::KwVar
             | SyntaxKind::KwReturn
@@ -110,18 +107,27 @@ pub(crate) fn is_list_recovery_keyword(kind: SyntaxKind) -> bool {
             | SyntaxKind::KwYield
             | SyntaxKind::KwSwitch
             | SyntaxKind::KwAssert
-            // Declarations.
-            | SyntaxKind::KwModule
-            | SyntaxKind::KwUse
-            | SyntaxKind::KwExport
-            | SyntaxKind::KwImpl
-            | SyntaxKind::KwStruct
-            | SyntaxKind::KwAbstract
-            | SyntaxKind::KwEnum
-            | SyntaxKind::KwOperator
-            | SyntaxKind::KwInstantiate
-            | SyntaxKind::KwTest
     )
+}
+
+/// True for a reserved word that can start a statement or declaration
+/// (LEX-5) and stops list recovery after a line break. This is a heuristic.
+/// Even `return` and `when` can be argument labels (LEX-9).
+pub(crate) fn is_list_recovery_keyword(kind: SyntaxKind) -> bool {
+    is_statement_keyword(kind)
+        || matches!(
+            kind,
+            SyntaxKind::KwModule
+                | SyntaxKind::KwUse
+                | SyntaxKind::KwExport
+                | SyntaxKind::KwImpl
+                | SyntaxKind::KwStruct
+                | SyntaxKind::KwAbstract
+                | SyntaxKind::KwEnum
+                | SyntaxKind::KwOperator
+                | SyntaxKind::KwInstantiate
+                | SyntaxKind::KwTest
+        )
 }
 
 /// True for a reserved word that names a scalar type.

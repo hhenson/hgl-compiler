@@ -7,6 +7,14 @@
 use crate::kind::SyntaxKind::*;
 use crate::parser::{Bracket, Choice, Context, Parser, Verdict};
 
+/// Where the current list of items is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Module,
+    Application,
+    Test,
+}
+
 /// The declaration that starts at the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
@@ -55,25 +63,28 @@ impl Parser<'_> {
         // UNIT-1: a file names one module, before anything else.
         // UNIT-14: "An application is one file, headed `application
         // name`, where a module's files are headed `module name`."
-        if self.at(KwModule) {
+        let scope = if self.at(KwModule) {
             let errors = self.errors;
             self.module_decl();
             self.end_of_item(errors, false);
+            Scope::Module
         } else if self.at_application() {
             let errors = self.errors;
             self.application_decl();
             self.end_of_item(errors, false);
+            Scope::Application
         } else {
             self.expected_rule("`module` or `application`", "UNIT-1");
-        }
-        self.items(false);
+            Scope::Module
+        };
+        self.items(scope);
         self.finish();
     }
 
     /// Declarations with no `module` line before them.
     pub(crate) fn declarations(&mut self) {
         self.start(Fragment);
-        self.items(false);
+        self.items(Scope::Module);
         self.finish();
     }
 
@@ -112,7 +123,8 @@ impl Parser<'_> {
     ///             | interface_decl | adaptor_decl | native_adaptor_decl ;
     /// test_item = function_decl | struct_decl | enum_decl | test_decl ;
     /// ```
-    fn items(&mut self, in_test: bool) {
+    fn items(&mut self, scope: Scope) {
+        let in_test = scope == Scope::Test;
         loop {
             if self.at(Eof) || (in_test && self.at(RBrace)) {
                 break;
@@ -121,8 +133,18 @@ impl Parser<'_> {
             // last one and are not counted against its first token.
             self.begin_entry();
             let Some(item) = self.item_kind() else {
+                // UNIT-14: keep other statements distinct so the analyser
+                // can reject each at its own word (application.statement).
+                if self.at_application_statement(scope) {
+                    let errors = self.errors;
+                    self.start(StoreStmt);
+                    self.statement();
+                    self.finish();
+                    self.end_of_item(errors, false);
+                    continue;
+                }
                 self.expected("a declaration");
-                self.skip_to_item(in_test);
+                self.skip_to_item(scope);
                 continue;
             };
             match item {
@@ -202,6 +224,8 @@ impl Parser<'_> {
             // item begins and a name follows it, at once or after its
             // own braces. `export` is never written on one.
             Ident if self.at_bind() => return Some(Item::Bind),
+            // UNIT-14, LEX-10: `bind{limit: 2}(1)` is an ordinary call.
+            Ident if self.call_configuration_at(1) => return Some(Item::Store),
             _ => {}
         }
         // `export` may come first; the declaration is named by what
@@ -261,7 +285,7 @@ impl Parser<'_> {
         match item {
             Item::Module => self.module_decl(),
             Item::Use => self.use_decl(),
-            Item::Function => self.function_decl(false),
+            Item::Function => self.function_decl(),
             Item::Struct => self.struct_decl(),
             Item::Enum => self.enum_decl(),
             Item::Operator => self.operator_decl(),
@@ -285,9 +309,18 @@ impl Parser<'_> {
         }
     }
 
+    /// UNIT-14: after ruling out declarations and ordinary store items,
+    /// a name can still begin a generic call (EXPR-10) or assignment
+    /// (EXPR-3). Recovery must stop at the same words as normal parsing.
+    fn at_application_statement(&self, scope: Scope) -> bool {
+        scope == Scope::Application
+            && (super::is_statement_keyword(self.current())
+                || matches!(self.current(), KwIf | Ident))
+    }
+
     /// Steps over tokens, into one `Error` node, up to the next line that
-    /// starts a declaration. Takes at least one token.
-    fn skip_to_item(&mut self, in_test: bool) {
+    /// starts an item. Takes at least one token.
+    fn skip_to_item(&mut self, scope: Scope) {
         let mut depth = 0usize;
         self.start(Error);
         loop {
@@ -302,10 +335,12 @@ impl Parser<'_> {
             }
             if depth == 0 {
                 // The `}` that closes the enclosing test context.
-                if in_test && self.at(RBrace) {
+                if scope == Scope::Test && self.at(RBrace) {
                     break;
                 }
-                if self.at_line_start() && self.item_kind().is_some() {
+                if self.at_line_start()
+                    && (self.item_kind().is_some() || self.at_application_statement(scope))
+                {
                     break;
                 }
             }
@@ -403,7 +438,7 @@ impl Parser<'_> {
         if self.at(KwInject) {
             self.inject_decl();
         } else {
-            // `item_kind` has seen a name and its `(`: a call, and no
+            // `item_kind` has seen a name and a call suffix, and no
             // more of an expression than that.
             self.named_call_stmt();
         }
@@ -467,7 +502,7 @@ impl Parser<'_> {
     ///     function_body ;
     /// function_body = "=>", expression | block ;
     /// ```
-    fn function_decl(&mut self, test_helper: bool) {
+    fn function_decl(&mut self) {
         self.start(FnDecl);
         // ERR-10: `@suppress_warning("...")` stands on the lines before a
         // named function.
@@ -487,13 +522,6 @@ impl Parser<'_> {
             return;
         }
 
-        if test_helper && self.at(KwExport) {
-            self.error(
-                "a test helper must be a private `fn` or `const fn`",
-                "TST-1",
-                None,
-            );
-        }
         if self.eat(KwExport) {
             if self.at(KwImpl) && !self.cut() {
                 // The grammar has `export` or `impl`, and no form with
@@ -1428,7 +1456,6 @@ impl Parser<'_> {
     /// native declarations are read only for error recovery.
     fn test_declaration(&mut self, item: Item) {
         match item {
-            Item::Function => self.function_decl(true),
             Item::Use | Item::NativeType | Item::NativeFunction | Item::NativeAdaptor => {
                 self.error(
                     "a named test admits no imports or native declarations",
@@ -1439,12 +1466,9 @@ impl Parser<'_> {
                 self.item(item);
                 self.finish();
             }
-            _ => {
-                if self.at(KwExport) {
-                    self.error("a test declaration cannot be exported", "TST-1", None);
-                }
-                self.item(item);
-            }
+            // TST-1, SVC-2 item 7: preserve `export` for the analyser's
+            // test.export check, as in an unnamed context.
+            _ => self.item(item),
         }
     }
 
@@ -1485,7 +1509,7 @@ impl Parser<'_> {
             self.check_body_brace();
             self.bump();
             self.nested(Context::BLOCK, |parser| {
-                parser.items(true);
+                parser.items(Scope::Test);
                 parser.close_brace();
             });
             self.leave();
