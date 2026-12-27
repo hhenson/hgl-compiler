@@ -75,6 +75,16 @@ impl Program {
 }
 
 impl<'a> Typer<'a> {
+    /// ERR-7 and ERR-8: this application supplies the boundary's callable
+    /// and options. An application nested inside an argument does not.
+    pub(super) fn names_captured_call(&self, call: Written<'_>) -> bool {
+        self.modes.callable().is_some_and(|site| {
+            call.arguments()
+                .next()
+                .is_some_and(|(_, first)| first.site() == site)
+        })
+    }
+
     /// EXPR-2: omit the callable already supplied by a capture.
     pub(super) fn supplied<'b>(
         &self,

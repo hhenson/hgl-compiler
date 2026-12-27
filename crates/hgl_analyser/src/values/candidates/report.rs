@@ -253,6 +253,7 @@ impl<'a> Typer<'a> {
         out::Selected {
             candidate,
             lifted,
+            core_slice: self.slices_a_row(operator, public, given),
             preferred: role.or_else(|| self.preferred_role(given)),
             generics: self.generics_report(given, chosen),
             result: out::Output {

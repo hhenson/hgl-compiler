@@ -914,12 +914,7 @@ impl<'a> Typer<'a> {
     ) -> Vec<(bool, Option<TokenSite>, SourceUse)> {
         // ERR-8: braces on capture belong to the boundary. Only skip
         // them on this application, never on a nested argument call.
-        let captured = self.modes.callable().is_some_and(|site| {
-            list.view()
-                .arguments()
-                .next()
-                .is_some_and(|(_, first)| first.site() == site)
-        });
+        let captured = self.names_captured_call(list.view());
         list.configuration()
             .filter(|_| !captured)
             .map(|(name, value)| (true, Some(name), value))

@@ -232,6 +232,9 @@ const fn fixed(xs: list<i64, 3>) -> list<i64, 3> => xs[::1 - 1] #! type/slice.st
 const fn row(row: tuple<i64, str>) -> tuple<> => row[::0] #! type/slice.step EXPR-35
 const fn empty() -> tuple<> => ()[::0] #! type/slice.step EXPR-35
 const fn named(xs: list<i64>) -> list<i64> => slice(xs, step: 0) #! type/slice.step EXPR-35
+fn direct(s: str) -> str => slice(s, step: 0) #! type/slice.step EXPR-35
+fn covered(s: str) -> str => capture{restart: false}(slice, s, step: 0).value #! type/slice.step EXPR-35
+fn covered_positional(s: str) -> str => capture(slice, s, null, null, ZERO).value #! type/slice.step EXPR-35
 const fn runs(xs: list<i64>, by: i64) -> list<i64> => xs[::by]
 const fn stepped<const N: i64>(xs: list<i64>) -> list<i64> => xs[::N]
 const fn stepped_row<const N: i64>(row: tuple<i64, str>) -> i64 {

@@ -130,10 +130,13 @@ impl<'a> Typer<'a> {
         }
         // GEN-8: a value of another type than S, a tuple for a `str` among
         // them, is fitted to S by the operator, and S has the slices.
-        let children = matches!(
-            atomic_payload(sliced),
-            Type::Tuple(_) | Type::List { size: Some(_), .. }
-        );
+        // ERR-7: a capture needs a call to place inside the boundary.
+        // Check the step, then let ordinary candidate selection read it.
+        let children = !self.names_captured_call(call)
+            && matches!(
+                atomic_payload(sliced),
+                Type::Tuple(_) | Type::List { size: Some(_), .. }
+            );
         let base = match sequence.filter(|_| children) {
             Some(sequence) => {
                 // GEN-19e: an S that is a row is the type of what the wrappers

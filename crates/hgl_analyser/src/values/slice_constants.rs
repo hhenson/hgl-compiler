@@ -98,10 +98,11 @@ impl<'a> Typer<'a> {
         public: &Signature,
     ) -> Option<WrittenSlice<'w>> {
         let mut closed = None;
+        let captured = self.names_captured_call(call);
         for input in call.inputs() {
             match &input.role {
                 Role::Spread => return None,
-                Role::Configuration(label) => {
+                Role::Configuration(label) if !captured => {
                     if label.text.as_ref() != "closed" || closed.is_some() {
                         return None;
                     }
