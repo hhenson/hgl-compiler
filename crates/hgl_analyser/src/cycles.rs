@@ -508,6 +508,8 @@ fn queried_field_types(
                 };
                 ty = next;
             }
+            // `base[a:b]`: a list's slice has its elements (EXPR-35).
+            CoreName::Slice if matches!(ty, Type::List { .. }) => {}
             _ => break,
         }
         base = parent;

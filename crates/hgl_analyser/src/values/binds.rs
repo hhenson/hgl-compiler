@@ -78,7 +78,11 @@ impl Typer<'_> {
             (self.open_options(&name, &target, signature), Type::Unknown)
         } else {
             let reported = self.results.diagnostics.len();
-            let read = self.call_function(&name, &target, adaptor, None, written);
+            // SVC-11, GEN-10b: the direct adaptor call owns the same
+            // allowance across retries as an ordinary named call.
+            let read = self.with_witness_limit(target.at(), |typer| {
+                typer.call_function(&name, &target, adaptor, None, written)
+            })?;
             // FN-3: no option is a connection.
             self.constants_of(&read.0);
             // ERR-9: one report for one `bind`.

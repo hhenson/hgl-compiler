@@ -114,6 +114,8 @@ struct ReadCall<'c> {
     /// GEN-2d: what the call and its requirements bound before any
     /// defaults, kept only when a law is unstated.
     bound: Vec<bool>,
+    /// GEN-2d: indices of the defaults taken by this call, for the instance.
+    taken: Vec<usize>,
     /// The defaults that rest on a law the call leaves unstated (GEN-18b).
     unstated: Vec<usize>,
     /// What was inferred, before a call that waits puts its defaults
@@ -191,6 +193,8 @@ struct Judgement {
 struct ResolvedCall<'r> {
     generics: &'r [Argument],
     type_packs: &'r [hir::TypePackArgument],
+    /// Which of `generics`, by position, are defaults (GEN-2d).
+    defaulted: &'r [usize],
     /// `generics`, each with its parameter.
     map: &'r [(Location, &'r Argument)],
     pack_types: &'r PackTypes<'r>,
@@ -503,6 +507,7 @@ impl<'a> Typer<'a> {
             result_fallback,
             defaults,
             bound,
+            taken,
             unstated,
             inferred,
             late,
@@ -626,6 +631,7 @@ impl<'a> Typer<'a> {
             declaration,
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
             requirements,
             defer_pack_members: false,
             contextual: Vec::new(),
@@ -1030,6 +1036,9 @@ impl<'a> Typer<'a> {
         defaulted.extend(omitted.defaults());
         defaulted.sort_unstable();
         defaulted.dedup();
+        read.taken.clone_from(&defaulted);
+        read.taken
+            .retain(|&index| omitted.defaulted[index] || !omitted.resolved[index]);
         self.generic_values(name, callee, generics, (&[], &defaulted), found);
     }
 
@@ -1259,6 +1268,7 @@ impl<'a> Typer<'a> {
             ResolvedCall {
                 generics: &resolved,
                 type_packs: &type_packs,
+                defaulted: &read.taken,
                 map: &map,
                 pack_types: &pack_types,
             },
@@ -1289,6 +1299,7 @@ impl<'a> Typer<'a> {
             declaration,
             generics: resolved,
             type_packs,
+            defaulted: read.taken,
             requirements,
             defer_pack_members,
             options: None,
@@ -1338,6 +1349,7 @@ impl<'a> Typer<'a> {
         let ResolvedCall {
             generics: resolved,
             type_packs,
+            defaulted,
             map,
             pack_types,
         } = with;
@@ -1359,11 +1371,13 @@ impl<'a> Typer<'a> {
             } else {
                 // GEN-18: the laws of the functions this call gives.
                 let laws = self.function_laws(callee, arguments);
-                defer_pack_members = if takes_pack {
-                    !self.pack_requires_met_with_laws(at, callee, resolved, type_packs, &laws)
-                } else {
-                    !self.requires_met_with_laws(at, callee, resolved, &laws)
-                };
+                defer_pack_members = !self.with_defaulted(callee, defaulted, |typer| {
+                    if takes_pack {
+                        typer.pack_requires_met_with_laws(at, callee, resolved, type_packs, &laws)
+                    } else {
+                        typer.requires_met_with_laws(at, callee, resolved, &laws)
+                    }
+                });
             }
         }
         // GEN-10, GEN-16: beside a type pack, once its types are settled
@@ -1525,6 +1539,7 @@ impl<'a> Typer<'a> {
                     declaration,
                     generics,
                     type_packs,
+                    defaulted,
                     requirements,
                     defer_pack_members,
                     contextual,
@@ -1687,7 +1702,9 @@ impl<'a> Typer<'a> {
                 }
             }
             packs.sort_by_key(|pack| pack.parameter);
-            self.complete_function_bindings(
+            // GEN-2d: a default left open before may be bound now.
+            defaulted.retain(|&index| found[index].is_some());
+            let taken = self.complete_function_bindings(
                 call.at,
                 (*module, *declaration),
                 signature,
@@ -1695,6 +1712,7 @@ impl<'a> Typer<'a> {
                 &mut found,
                 values,
             );
+            defaulted.extend(taken);
             if self.results.diagnostics.len() != before {
                 call.kind = ExprKind::Unread;
                 return true;
@@ -1840,7 +1858,7 @@ impl<'a> Typer<'a> {
                 call.at,
                 callee,
                 (&resolved, &packs),
-                arguments,
+                (arguments, defaulted),
                 (requirements, defer_pack_members),
             );
         }
@@ -1932,7 +1950,7 @@ impl<'a> Typer<'a> {
         at: Location,
         callee: (usize, usize),
         (resolved, packs): (&[Argument], &[hir::TypePackArgument]),
-        arguments: &[hir::Argument],
+        (arguments, defaulted): (&[hir::Argument], &[usize]),
         (requirements, deferred): (&mut Vec<hir::Answer>, &mut bool),
     ) {
         // GEN-17b.5: a member written in the signature must exist
@@ -1959,11 +1977,13 @@ impl<'a> Typer<'a> {
         }
         let before = self.results.diagnostics.len();
         let laws = self.function_laws(callee, arguments);
-        *deferred = if packs.is_empty() {
-            !self.requires_met_with_laws(at, callee, resolved, &laws)
-        } else {
-            !self.pack_requires_met_with_laws(at, callee, resolved, packs, &laws)
-        };
+        *deferred = !self.with_defaulted(callee, defaulted, |typer| {
+            if packs.is_empty() {
+                typer.requires_met_with_laws(at, callee, resolved, &laws)
+            } else {
+                typer.pack_requires_met_with_laws(at, callee, resolved, packs, &laws)
+            }
+        });
         if self.results.diagnostics.len() != before || *deferred {
             return;
         }
@@ -3179,7 +3199,8 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
-    /// before their dependents. Only then can a default fill a gap.
+    /// before their dependents. Only then can a default fill a gap. Gives
+    /// the parameters, by position, that took one.
     pub(super) fn complete_function_bindings(
         &mut self,
         at: Location,
@@ -3188,7 +3209,8 @@ impl<'a> Typer<'a> {
         (arguments, packs): (&[hir::Argument], &[hir::TypePackArgument]),
         found: &mut [Option<Argument>],
         mut values: Option<DependentValues>,
-    ) {
+    ) -> Vec<usize> {
+        let mut taken = Vec::new();
         let program = self.env.program;
         let declared = &program.modules[callee.0].declarations[callee.1];
         let generics = &signature.generics;
@@ -3205,19 +3227,18 @@ impl<'a> Typer<'a> {
         let missing = |found: &[Option<Argument>]| found.iter().filter(|v| v.is_none()).count();
         loop {
             let before = missing(found);
-            super::quantifiers::bind(program, declared, generics, packs, found);
+            self.bind_by_requirement(declared, generics, packs, found);
             if let Some(values) = &mut values {
                 let ready = ready_values(generics, &mut values.supplied, found);
                 if !ready.is_empty() {
                     self.generic_values(&values.name, declared, generics, (&ready, &[]), found);
                     if self.results.diagnostics.len() != reported {
-                        return;
+                        return taken;
                     }
                     // A resolved constant can enable another witness.
                     continue;
                 }
             }
-            self.generic_value_equalities(declared, generics, packs, found);
             if missing(found) < before {
                 continue;
             }
@@ -3257,8 +3278,9 @@ impl<'a> Typer<'a> {
             if !defaults.is_empty() {
                 self.function_law_defaults(callee, signature, arguments, &defaults, found);
                 self.generic_defaults(at, declared, generics, &defaults, found);
+                taken.extend(defaults.into_iter().filter(|&index| found[index].is_some()));
                 if self.results.diagnostics.len() != reported {
-                    return;
+                    return taken;
                 }
                 if missing(found) < before {
                     continue;
@@ -3279,6 +3301,7 @@ impl<'a> Typer<'a> {
             }
             break;
         }
+        taken
     }
 
     /// GEN-3, GEN-8, ERR-9: a rejected requirement takes precedence.
@@ -3864,6 +3887,7 @@ impl<'a> Typer<'a> {
         // With the arguments given, each field's type is known and the
         // values are read against it.
         let mut pending = hir::PendingFields::default();
+        let mut defaulted = Vec::new();
         let (arguments, arguments_of_type) = match given {
             Some(given) => (self.bind(name, list, &slots, Takes::Fields), given),
             None if !inferring => (self.bind(name, list, &slots, Takes::Fields), Vec::new()),
@@ -3980,11 +4004,13 @@ impl<'a> Typer<'a> {
                 // the struct its types, in the pack's place among its
                 // arguments: `Columns(cells: ([1], ["a"]))` is
                 // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
+                let taken = omitted.defaults();
+                let mut position = 0;
                 let found: Vec<Argument> = found
                     .into_iter()
                     .enumerate()
                     .flat_map(|(index, found)| {
-                        match type_packs.iter().find(|pack| pack.parameter == index) {
+                        let given = match type_packs.iter().find(|pack| pack.parameter == index) {
                             Some(pack)
                                 if matches!(
                                     read.generics[index].kind,
@@ -3994,7 +4020,12 @@ impl<'a> Typer<'a> {
                                 pack.types.iter().cloned().map(Argument::Type).collect()
                             }
                             _ => vec![found.unwrap_or(Argument::Type(Type::Unknown))],
+                        };
+                        if taken.contains(&index) {
+                            defaulted.push(position);
                         }
+                        position += given.len();
+                        given
                     })
                     .collect();
                 (arguments, found)
@@ -4026,7 +4057,9 @@ impl<'a> Typer<'a> {
                     .record_inferred_key(self.env.tree().annotation_key(list.owner, list.used));
             }
             let checked_from = self.results.diagnostics.len();
-            self.requires_met(at, (module, declaration), applied);
+            self.with_defaulted((module, declaration), &defaulted, |typer| {
+                typer.requires_met(at, (module, declaration), applied);
+            });
             self.defer_provisional_use(
                 (list, at),
                 ((module, declaration), applied),
@@ -4049,6 +4082,7 @@ impl<'a> Typer<'a> {
             declaration,
             arguments,
             infer_types: inferring,
+            defaulted,
             pending,
         };
         // TYPE-9: outside a graph what is made is an ordinary value, so a

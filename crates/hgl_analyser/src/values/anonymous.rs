@@ -591,10 +591,21 @@ fn close(
             return;
         };
         match &expression.kind {
-            ExprKind::Local(local)
-            | ExprKind::Narrowed(local)
-            | ExprKind::EndpointOf(local)
-            | ExprKind::BoundChild(local) => captured(*local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::BoundChild(local) => {
+                captured(*local);
+            }
+            ExprKind::EndpointOf(local) => {
+                captured(*local);
+                // FN-14, TIME-9: a native endpoint<T> argument borrows the
+                // input even when no operation such as valid names it.
+                if value
+                    && *local < first
+                    && Some(*local) != out
+                    && matches!(expression.ty, Type::Endpoint(_))
+                {
+                    endpoints.insert(*local);
+                }
+            }
             ExprKind::PackEntry { pack, key } => capture_entry(*pack, key, &expression.ty),
             ExprKind::Endpoint {
                 inputs: Some(locals),
@@ -772,6 +783,14 @@ fn read_as_endpoints(body: &mut Body, endpoints: &HashSet<LocalId>, stopping: bo
             };
         }
         match expression.kind {
+            // TIME-1, TIME-9: pass the captured endpoint on without
+            // reading its payload at the call.
+            ExprKind::EndpointOf(local)
+                if endpoints.contains(&local) && matches!(expression.ty, Type::Endpoint(_)) =>
+            {
+                let input = bound(locals, local, expression);
+                expression.kind = ExprKind::ChildEndpointOf(Box::new(input));
+            }
             ExprKind::Local(local)
                 if endpoints.contains(&local) && !matches!(expression.ty, Type::Endpoint(_)) =>
             {

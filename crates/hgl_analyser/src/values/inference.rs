@@ -7,8 +7,8 @@ use super::unification::{
     bare_parameter, expanded_pack, infer, infer_callback_parts, tuple_pack_cardinality, type_pack,
 };
 pub(super) use super::unification::{
-    has_tuple_equation, infer_equations, revisit_tuple_inputs, settle_tuple_inputs,
-    tuple_pack_bindings, tuple_pack_fits,
+    has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
+    settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Predicate, Term};
@@ -179,6 +179,7 @@ impl<'a> Typer<'a> {
                 // (TIME-1); replay is graph composition.
                 Fact::AllValid(_)
                 | Fact::ChildValid(_)
+                | Fact::ChildAdmitted(_)
                 | Fact::DeferredChildGuard { .. }
                 | Fact::DeferredPackGuard { .. } => None,
             })
@@ -488,18 +489,9 @@ impl<'a> Typer<'a> {
             };
             self.remember_type_queries_in(&value);
             let read = self.source_constant(&value, expected);
-            if let Some(why) = self.not_constant(&read, value.view()) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    value.at(),
-                    format!(
-                        "`{}` is a generic value parameter, and this is no compile-time \
-                         constant: {why}",
-                        name.text.as_ref()
-                    ),
-                    "GEN-8",
-                ));
+            if let Some(why) = self.not_constant(&read, value.view(), expected) {
+                let report = why.report(value.at(), &format!("`{}`", name.text));
+                self.results.diagnostics.emit(report);
             }
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(&value),
@@ -702,6 +694,7 @@ impl<'a> Typer<'a> {
                     _ => None,
                 })
             }
+            ConstantValue::Octets { .. } => Some(Type::Scalar(Scalar::Bytes)),
             ConstantValue::Named {
                 module,
                 declaration,
@@ -957,68 +950,101 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
     ) {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let before_reports = self.results.diagnostics.len();
+        // GEN-2d, GEN-13: a provisional value used to place arguments
+        // may still need conversion (EXPR-5). Rebuild ordinary defaults
+        // from their fitted dependencies, keeping callback laws (GEN-18).
+        // A graph may not have a whole place yet. Preserve the provisional
+        // arguments for instance replay and for recovery after a mismatch.
+        let mut provisional = Vec::new();
         for &index in defaulted {
-            let generic = &generics[index];
-            let GenericKind::Value(declared) = &generic.kind else {
-                continue;
-            };
-            let Some(default) = generic_default(self.env.program, declaration, generic) else {
-                continue;
-            };
-            // GEN-18 is evaluated against the static function argument
-            // by the call reader, rather than by the cold constant reader.
-            if crate::laws::predicate(default.body(), default.used).is_some() {
-                continue;
+            if let Some(default) = generic_default(self.env.program, declaration, &generics[index])
+                && crate::laws::predicate(default.body(), default.used).is_none()
+                && let Some(argument) = found[index].take()
+            {
+                provisional.push((index, argument));
             }
-            // A default that is not of the type as it is declared is
-            // reported there (`signatures`). One whose type names a
-            // type parameter is of it for one call and not another: the
-            // `2` of `<T, const fallback: T = 2>` is no `str`.
-            let expected = generic_value_place(declared, &own, found);
-            match self.unfit_default(&default, &expected, declared) {
-                Some(Ok(value)) => {
-                    // The default as a value of the type the call
-                    // resolves (EXPR-5): the `f64` 2 where `T` is one.
-                    let constant = Constant {
-                        text: constant_text(&default),
-                        value,
-                    };
-                    // UNIT-8: a default of a type the call decides was not
-                    // judged where it is declared.
-                    let dependent = names_parameter(declared)
-                        && (self.typed_value(default.view(), Some(&expected)))
-                            .is_ok_and(|read| read.evaluation_failed());
-                    if dependent || default_fails(&constant, &own, found) {
-                        self.results.diagnostics.emit(failing_default(
-                            &generic.name,
-                            &constant.text,
-                            at,
-                        ));
-                        // What has been reported says nothing more (ERR-9).
-                        found[index] = Some(Argument::Constant(Constant {
-                            value: ConstantValue::Unknown,
-                            ..constant
-                        }));
-                        continue;
+        }
+        'fit: loop {
+            let mut changed = false;
+            for &index in defaulted {
+                if found[index].is_some() {
+                    continue;
+                }
+                let generic = &generics[index];
+                let GenericKind::Value(declared) = &generic.kind else {
+                    continue;
+                };
+                let Some(default) = generic_default(self.env.program, declaration, generic) else {
+                    continue;
+                };
+                // GEN-18 is evaluated against the static function argument
+                // by the call reader, rather than by the cold constant reader.
+                if crate::laws::predicate(default.body(), default.used).is_some() {
+                    continue;
+                }
+                // A default that is not of the type as it is declared is
+                // reported there (`signatures`). One whose type names a
+                // type parameter is of it for one call and not another: the
+                // `2` of `<T, const fallback: T = 2>` is no `str`.
+                let expected = generic_value_place(declared, &own, found);
+                match self.unfit_default(&default, &expected, declared) {
+                    Some(Ok(value)) => {
+                        // The default as a value of the type the call
+                        // resolves (EXPR-5): the `f64` 2 where `T` is one.
+                        let constant = Constant {
+                            text: constant_text(&default),
+                            value,
+                        };
+                        // UNIT-8: a default of a type the call decides was not
+                        // judged where it is declared.
+                        let dependent = names_parameter(declared)
+                            && (self.typed_value(default.view(), Some(&expected)))
+                                .is_ok_and(|read| read.evaluation_failed());
+                        if dependent || default_fails(&constant, &own, found) {
+                            self.results.diagnostics.emit(failing_default(
+                                &generic.name,
+                                &constant.text,
+                                at,
+                            ));
+                            // What has been reported says nothing more (ERR-9).
+                            found[index] = Some(Argument::Constant(Constant {
+                                value: ConstantValue::Unknown,
+                                ..constant
+                            }));
+                            changed = true;
+                            continue;
+                        }
+                        if let Some(argument) =
+                            defaulted_argument(self.env.program, constant, index, &own, found)
+                        {
+                            found[index] = Some(argument);
+                            changed = true;
+                        }
                     }
-                    found[index] =
-                        defaulted_argument(self.env.program, constant, index, &own, found);
+                    Some(Err(described)) => {
+                        self.results.diagnostics.emit(error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            at,
+                            format!(
+                                "this leaves `{}` to its default, {described}, and `{}` is \
+                                 `{expected}` here",
+                                generic.name, generic.name
+                            ),
+                            "GEN-13",
+                        ));
+                        break 'fit;
+                    }
+                    None => {}
                 }
-                Some(Err(described)) => {
-                    self.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        format!(
-                            "this leaves `{}` to its default, {described}, and `{}` is \
-                             `{expected}` here",
-                            generic.name, generic.name
-                        ),
-                        "GEN-13",
-                    ));
-                }
-                None => {}
             }
+            if !changed || self.results.diagnostics.len() != before_reports {
+                break;
+            }
+        }
+        for (index, argument) in provisional {
+            found[index].get_or_insert(argument);
         }
     }
 
@@ -1520,20 +1546,11 @@ impl<'a> Typer<'a> {
                             ..
                         }) = argument
                             && let Some(node) = sources[position].map(Written::retain)
-                            && let Some(why) =
-                                self.not_constant(&self.source_constant(&node, None), node.view())
+                            && let read = self.source_constant(&node, None)
+                            && let Some(why) = self.not_constant(&read, node.view(), None)
                         {
-                            self.results.diagnostics.emit(error(
-                                Category::Type,
-                                codes::GENERIC_ARGUMENT_CONSTANT,
-                                *at,
-                                format!(
-                                    "`{}` is a generic value parameter, and this is no \
-                                     compile-time constant: {why}",
-                                    generic.name
-                                ),
-                                "GEN-8",
-                            ));
+                            let report = why.report(*at, &format!("`{}`", generic.name));
+                            self.results.diagnostics.emit(report);
                         }
                         found[position] = Some(match argument {
                             Argument::Type(ty) => {
@@ -1760,18 +1777,11 @@ impl<'a> Typer<'a> {
             }
         }
         self.infer_from_result(name, places, &mut learned.found);
-        let omitted = self.settle_defaults(places, &given, &learned.late, &mut learned.found);
         // A resolved callback determines its reflected types before
         // another place can use a keyed member of those types (GEN-17).
         // Its part check waits for the shared packs (OPS-2).
         let before_packs = self.results.diagnostics.len();
-        let mut packs = self.read_callback_packs(
-            (name, list),
-            places,
-            &mut given,
-            &mut learned.found,
-            &omitted.defaults(),
-        );
+        let mut packs = self.read_callback_packs((name, list), places, &mut given, &mut learned);
         for (pack, bound_reported) in
             self.settle_call_packs(list, places, &given, &mut learned, &mut packs)
         {
@@ -1807,6 +1817,13 @@ impl<'a> Typer<'a> {
         } else {
             Vec::new()
         };
+        let omitted = self.settle_defaults(
+            places,
+            &given,
+            &packs.bound,
+            &learned.late,
+            &mut learned.found,
+        );
         let mut placed = self.place_arguments(
             places,
             &mut given,
@@ -2124,6 +2141,13 @@ impl<'a> Typer<'a> {
             }
             value
         };
+        // EXPR-35: its place says which fixed-size list a slice is, and what
+        // it slices says what T is. It is read there, where it is written.
+        if let Some(value) = self.sliced_value(node, &read_as, false) {
+            let value = as_given(value);
+            self.learn_from(places, contexts, reading, &value, learned, takes);
+            return None;
+        }
         // With an ordered block among the arguments, every one is read
         // where it is written (CTRL-10).
         let ordered = given.first_block != given.assigned.len();
@@ -2257,6 +2281,22 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let generic = &generics[index];
+            // GEN-2, GEN-7: a literal can echo an unresolved size from
+            // its provisional place. A parameter in the caller's scope,
+            // including a recursive call's own N, is genuine evidence.
+            if let Some(Argument::Constant(constant)) = &learned.found[index]
+                && generics.iter().any(|parameter| {
+                    constant.value.names_one_of(&[parameter.at])
+                        && !self
+                            .env
+                            .signature
+                            .generics
+                            .iter()
+                            .any(|caller| caller.at == parameter.at)
+                })
+            {
+                learned.found[index] = None;
+            }
             if learned.late.contains(&generic.at)
                 && matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
                 && !source_contexts.iter().any(|ty| mentions(ty, &[generic.at]))
@@ -2339,11 +2379,12 @@ impl<'a> Typer<'a> {
         &mut self,
         places: &Places,
         given: &GivenArguments,
+        settled_packs: &[hir::TypePackArgument],
         late: &HashSet<Location>,
         found: &mut [Option<Argument>],
     ) -> Omitted {
         let probed = self.probe_packs(places, given, found);
-        let packs = self.read_packs(places, given, &probed, found);
+        let packs = self.read_packs(places, given, (&probed, settled_packs), found);
         let mut late = late.clone();
         // GEN-12: in a generic graph the instance settles the rest of an
         // argument that is not whole here, `ok(chosen)`, and that decides.
@@ -2369,9 +2410,9 @@ impl<'a> Typer<'a> {
     }
 
     /// Reads what is given to the packs of types, which no other argument
-    /// needs before its place, where an `any` may bind from it a parameter
-    /// that would otherwise take its default (GEN-2d, GEN-10b). Each reading
-    /// is taken back: only its type is used. One entry for each argument.
+    /// needs before its place, where an `any` may bind from it an unresolved
+    /// parameter before arguments are placed or defaults are taken (GEN-2d,
+    /// GEN-10b). Each reading is taken back: only its type is used.
     fn probe_packs(
         &mut self,
         places: &Places,
@@ -2379,9 +2420,10 @@ impl<'a> Typer<'a> {
         found: &[Option<Argument>],
     ) -> Vec<Option<Expr>> {
         let mut probed = vec![None; given.assigned.len()];
-        let defaulting = (places.defaults.iter().zip(found))
-            .any(|(default, found)| default.is_some() && found.is_none());
-        if !defaulting || !quantifiers::may_bind(self.env.program, places.declaration) {
+        let has_open_non_pack = places.generics.iter().zip(found).any(|(generic, found)| {
+            !matches!(generic.kind, GenericKind::Pack { .. }) && found.is_none()
+        });
+        if !has_open_non_pack || !quantifiers::may_bind(self.env.program, places.declaration) {
             return probed;
         }
         for (position, entry) in given.assigned.iter().enumerate() {
@@ -2424,27 +2466,33 @@ impl<'a> Typer<'a> {
         probed
     }
 
-    /// The packs whose every type the values read so far give, for a
-    /// positive `any` to bind from before a default is taken (GEN-10b).
+    /// The packs whose types the settled callbacks, tuples, or values read so
+    /// far give, for a positive `any` to bind from before arguments are placed
+    /// or defaults are taken (GEN-10b).
     fn read_packs(
         &self,
         places: &Places,
         given: &GivenArguments,
-        probed: &[Option<Expr>],
+        (probed, settled_packs): (&[Option<Expr>], &[hir::TypePackArgument]),
         found: &[Option<Argument>],
     ) -> Vec<hir::TypePackArgument> {
         let mut packs = Vec::new();
+        let in_generic_graph = self.modes.graph() && !self.env.signature.generics.is_empty();
         for (index, generic) in places.generics.iter().enumerate() {
             if !matches!(generic.kind, GenericKind::Pack { .. }) {
                 continue;
             }
+            let settled = settled_packs.iter().find(|pack| pack.parameter == index);
             // What a tuple given earlier says of the pack.
             let captured = match &found[index] {
                 Some(Argument::Type(Type::Tuple(types))) => Some(types),
                 _ => None,
             };
             let slot = (places.slots.iter()).position(|slot| slot.type_pack == Some(index));
-            let entries: Option<Vec<_>> = if let Some(slot) = slot {
+            if let Some(slot) = slot {
+                if given.computed {
+                    continue;
+                }
                 let values = (given.values.iter().zip(probed))
                     .map(|(kept, probed)| kept.as_ref().or(probed.as_ref()));
                 let of_pack: Vec<_> = (given.assigned.iter().zip(values))
@@ -2452,9 +2500,10 @@ impl<'a> Typer<'a> {
                     .collect();
                 // GEN-2b: a tuple decides the width with the types.
                 let captured = captured.filter(|types| types.len() == of_pack.len());
-                (of_pack.into_iter().enumerate())
+                let mut pending_entry = false;
+                let entries: Vec<_> = (of_pack.into_iter().enumerate())
                     .map(|(position, (entry, value))| {
-                        let given = || {
+                        let given_ty = || {
                             value.map(|value| {
                                 // TST-5: only the call an `eval` stands for has these.
                                 let evaluating =
@@ -2462,25 +2511,50 @@ impl<'a> Typer<'a> {
                                 self.pack_entry_type(&places.slots[slot], value, evaluating)
                             })
                         };
+                        let key = entry
+                            .pack
+                            .clone()
+                            .map(|(_, key)| key)
+                            .or_else(|| settled.and_then(|pack| pack.keys.get(position).cloned()))
+                            .unwrap_or(hir::PackKey::Position(position));
+                        let settled_ty = settled
+                            .and_then(|pack| pack.types.get(position).cloned())
+                            .filter(whole);
                         // A list written out takes its size from the tuple.
                         let captured = captured.map(|types| types[position].clone());
-                        let ty = captured.filter(whole).or_else(given)?;
-                        let key = entry.pack.clone().map(|(_, key)| key);
-                        Some((key.unwrap_or(hir::PackKey::Position(position)), ty))
+                        let ty = captured
+                            .filter(whole)
+                            .or(settled_ty)
+                            .or_else(given_ty)
+                            .unwrap_or(Type::Unknown);
+                        if !whole(&ty) && !takes_its_type(&entry.value) {
+                            pending_entry = true;
+                        }
+                        (key, ty)
                     })
-                    .collect()
-            } else {
-                captured.map(|types| {
-                    (types.iter().enumerate())
-                        .map(|(position, ty)| (hir::PackKey::Position(position), ty.clone()))
-                        .collect()
-                })
-            };
-            if let Some(entries) = entries
+                    .collect();
+                let mut pack = hir::TypePackArgument::keyed(index, entries);
+                pack.infer_from_arguments = in_generic_graph
+                    && places
+                        .written_pack
+                        .is_none_or(|(written, _)| written != index)
+                    && !matches!(places.patterns[slot], Type::Trace { .. })
+                    && pending_entry;
+                packs.push(pack);
+            } else if let Some(settled) = settled {
+                if settled.forwarded_from.is_none() || settled.holds_its_source() {
+                    packs.push(settled.clone());
+                }
+            } else if let Some(types) = captured
                 && !given.computed
-                && entries.iter().all(|(_, ty)| whole(ty))
             {
-                packs.push(hir::TypePackArgument::keyed(index, entries));
+                let entries = (types.iter().enumerate())
+                    .map(|(position, ty)| (hir::PackKey::Position(position), ty.clone()))
+                    .collect();
+                let mut pack = hir::TypePackArgument::keyed(index, entries);
+                pack.infer_from_arguments =
+                    in_generic_graph && pack.types.iter().any(|ty| !whole(ty));
+                packs.push(pack);
             }
         }
         packs
@@ -2509,18 +2583,26 @@ impl<'a> Typer<'a> {
         (name, list): (&TokenSite, &SourceUse),
         places: &Places,
         given: &mut GivenArguments,
-        found: &mut [Option<Argument>],
-        defaulted: &[usize],
+        learned: &mut Learned<'_>,
     ) -> CallPacks {
         let generics = places.generics;
         let mut packs = CallPacks::default();
-        if let Some(callable) = places.callable {
+        if let Some(callable) = places.callable
+            && (given.dependent_pack.is_some()
+                || callable.2.parameters.iter().any(|parameter| {
+                    matches!(&parameter.ty, Type::Function(template) if template.named_pack.is_some())
+                }))
+        {
+            // GEN-2d, GEN-17: the reflected pack may change the binding.
+            // Keep the defaults for reading the callback private to this trial.
+            let mut trial = learned.found.clone();
+            let defaulted = self.settle_defaults(places, given, &[], &learned.late, &mut trial).defaults();
             let unresolved = Argument::Type(Type::Unknown);
-            let map = known_arguments(generics, found, Some(&unresolved));
+            let map = known_arguments(generics, &trial, Some(&unresolved));
             let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),
                 (callable, given.dependent_pack),
-                (places.slots, &map, defaulted),
+                (places.slots, &map, &defaulted),
                 (&mut given.assigned, &mut given.values),
             );
             given.rejected_dependent |= rejected;
@@ -2531,7 +2613,12 @@ impl<'a> Typer<'a> {
             if let (Some(index), Some(value)) = (entry.slot, value)
                 && matches!(value.kind, hir::ExprKind::StaticCallable(_))
             {
-                infer(places.patterns[index], &value.ty, generics, found);
+                infer(
+                    places.patterns[index],
+                    &value.ty,
+                    generics,
+                    &mut learned.found,
+                );
             }
         }
         packs
@@ -2831,6 +2918,9 @@ impl<'a> Typer<'a> {
             let value = given.values[position].take();
             let argument = match (assigned.slot, value) {
                 (Some(index), value) => {
+                    // EXPR-9, ERR-9: read_without_place already discarded
+                    // readings to repeat. Keep a literal that reported a
+                    // fault even when its place has since been resolved.
                     let read = (value, given.unfitted[position]);
                     self.place_argument(&placing, (position, index), read, &mut placed)
                 }
@@ -5306,44 +5396,6 @@ fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
         }
         (_, _, actual) => actual,
     }
-}
-
-/// What a requested output decides about the result's type (GEN-2).
-/// A nullable place alone leaves a bare type parameter open. An
-/// explicit type argument decides it whole. A requested payload of a
-/// fallible result can also be read from a nullable success (ERR-12,
-/// ERR-15). In that case a bare success parameter can be decided by
-/// the inputs first, such as a dictionary's value type in `get`.
-/// The returned pair preserves that argument context during inference.
-pub(super) fn infer_from_place<'r, 'p>(
-    result: &'r Type,
-    requested: &'p Type,
-    written: bool,
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) -> Option<(&'r Type, &'p Type)> {
-    let (result, fallible) = if let Type::Result { value, error } = result
-        && !matches!(not_null(Some(requested)), Some(Type::Result { .. }))
-    {
-        (value.as_ref(), **error == Type::Error)
-    } else {
-        (result, false)
-    };
-    if !written && matches!(result, Type::Parameter { .. }) {
-        if fallible {
-            return Some((result, requested));
-        }
-        if matches!(requested, Type::Nullable(_)) {
-            return None;
-        }
-    }
-    let place = if written || matches!(result, Type::Nullable(_)) {
-        requested
-    } else {
-        not_null(Some(requested)).unwrap_or(requested)
-    };
-    infer(result, place, generics, found);
-    None
 }
 
 /// The constant that stands for a generic value nothing has said

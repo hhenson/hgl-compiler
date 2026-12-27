@@ -25,9 +25,15 @@ function compares two values of any struct field by field.
   ([GEN-4][generics], [GEN-5][generics]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
+- The helper `latest<C>` reads the last element of a list with
+  `getitem_(batch, -1)`, even though the module declares a generic candidate
+  that returns zero ([GEN-7][generics], [GEN-19][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
+- A lifted call to `calibrated(reading)` inherits the operator's factors
+  `[1]`. For an `f64` reading the candidate takes a `list<f64>`, so the
+  default multiplies each reading by `1.0` ([GEN-6g][generics], [FN-6][functions]).
 - A generic struct, `Summary<T>` ([TYPE-3][types], [GEN-1][generics],
   [GEN-2][generics]).
 - A generic node, `summary<T>`, taking and returning an `atomic<...>`
@@ -46,7 +52,8 @@ function compares two values of any struct field by field.
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
   it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), read
-  through a call that hands its pack on, `audit_names<...Ts>`, and published
+  through a call that hands its pack on, `audit_names<...Ts>`, sliced to its
+  trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
@@ -295,7 +302,19 @@ test mean_of_fixed_size_lists {
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
+    let single: list<f64, 1> = [1.0]
+    assert sample_width(single, trio) == 3 && sample_width(pair, single) == 2
 }
+```
+
+`sample_width` takes the size of the first batch with at least two
+readings. The sibling condition on `N` filters the sizes offered by
+`any` ([GEN-3c][generics], [GEN-10b][generics]).
+
+```hgl
+/** The width of the first batch that has more than one reading. */
+const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
+    requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
 ```
 
 `batch_total` sums the readings in order ([CTRL-12][control]). The
@@ -361,7 +380,16 @@ test an_audit_row_is_held_in_a_struct {
     assert audit_names(row.cells) == "minor;"
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
+    assert audit_cells(row.cells) == ("GBP", 250)
 }
+```
+
+`audit_cells` leaves the changed names out: a slice of a tuple is the
+tuple of the positions it takes, here one of the pack's types
+([EXPR-35][expressions]).
+
+```hgl
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
 ```
 
 `audit_row` makes the row of a change to an amount. Called with
@@ -635,7 +663,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:211 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:238 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -688,6 +716,7 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md

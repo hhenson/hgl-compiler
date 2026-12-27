@@ -190,11 +190,9 @@ pub enum Type {
         name: String,
         /// The key, concrete or bound by a generic parameter or constraint.
         key: Constant,
-        /// True when selected by position from a tuple expansion
-        /// (`tuple<...Us>`), rather than by a written pack key (`Us[k]`).
-        /// A tuple position counts from either end of the pack's types even
-        /// when the pack also backs a named argument pack `args: ...{Us}`
-        /// (EXPR-7, GEN-10, GEN-17a).
+        /// True for a tuple position in a pack that also supports named
+        /// keys. On a positional pack both `t[k]` and `Us[k]` use false
+        /// so the same member has one type (EXPR-7, GEN-10, GEN-17a).
         by_position: bool,
     },
     /// `tuple<i64, str>`
@@ -868,6 +866,16 @@ pub enum ConstantValue {
     /// here or at one that has none (FN-1). It is worked out once a
     /// parameter in it is given a value.
     Entry(Box<ConstantValue>, Box<ConstantValue>),
+    /// A `bytes` whose octets are worked out: no literal writes one, so it
+    /// is held as what names it, a constant or a part of one, with its
+    /// octets beside it. An entry of it is known (EXPR-7), and everything
+    /// else is said of what names it.
+    Octets {
+        /// What names it.
+        read: Box<ConstantValue>,
+        /// Its octets.
+        octets: crate::octets::Octets,
+    },
     /// The number of passes of a range with generic value bounds (EXPR-17).
     RangeLength(Box<ConstantValue>, Box<ConstantValue>),
     /// A constant expression whose value depends on a `type(...)` query

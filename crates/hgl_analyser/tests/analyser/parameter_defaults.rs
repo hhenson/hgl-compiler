@@ -277,7 +277,7 @@ fn an_omitted_default_keeps_the_helper_constant_failure() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:28 type/generic.argument_constant GEN-8"],
+        ["m.hgl:4:28 type/constant.failure GEN-8"],
         "{}",
         checked.report
     );
@@ -1122,6 +1122,12 @@ fn a_losing_candidate_rejects_for_what_its_admission_reads() {
         (
             plain.to_string(),
             candidate(", const c: i64 = b", "c != 1"),
+            rejects,
+        ),
+        // GEN-2d: the same read through a forward reference.
+        (
+            plain.to_string(),
+            "impl const fn wide<T, const a: i64, const c: i64 = b, const b: i64 = 10 // a>(x: T) -> i64 requires c != 1 => 1\n".to_string(),
             rejects,
         ),
         (

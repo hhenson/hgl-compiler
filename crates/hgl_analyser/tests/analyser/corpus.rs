@@ -283,7 +283,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/expressions-and-bindings.md",
         "examples.slices",
-        "EXPR-35: slices, `x[a:b:c]` (#2936)",
+        "GEN-19f: Core does not declare `slice` yet (hgl_core#835); `slices.rs` reads the module with one",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
