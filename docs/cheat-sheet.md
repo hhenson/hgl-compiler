@@ -132,6 +132,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
 | `data.is_contiguous` | Of a `bytes`: its octets are in one block of memory, as a constant's are. No part of its value | [TYPE-24][types] |
+| `requires T in {bytes, Packed}`<br>`=> getattr_(x, "is_contiguous")` | The same read by name, where the types listed are `bytes` and structs that have the field | [GEN-19][gen], [TYPE-24][types] |
 | `day.year` | A part of a date; its run is **not yet** ([2499][i2499]) | [IDX-8][idx] |
 
 ## Branches
@@ -315,6 +316,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `sizes + more`, `sizes + 3`, `book + late`, `book - late` | Lists joined; an entry added at the end; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
 | `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
 | `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
+| `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | In value code, the list or the value itself | none | [MAP-11][map], [RED-8][map] |
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |

@@ -826,7 +826,7 @@ impl<'a, 't> Walk<'a, 't> {
                 self.counted(|walk| walk.expression(entry));
                 false
             }
-            ExprKind::Capture(inner) => {
+            ExprKind::Capture { call: inner, .. } => {
                 let ExprKind::Call {
                     callee, arguments, ..
                 } = &inner.kind
