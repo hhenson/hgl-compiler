@@ -26,8 +26,6 @@ test assignments {
 const fn decades(value: f64) -> f64 => log{base: 10}(value)
 
 # Core's rules for these are agreed, and its source does not declare them.
-# expect-error(operator, "operator.no_candidate")
-const fn fewer(sizes: set<i64>, gone: set<i64>) -> set<i64> => sizes - gone
 # expect-error(name, "name.unknown")
 const fn root(value: f64) -> f64 => sqrt(value)
 # expect-error(name, "name.unknown")
