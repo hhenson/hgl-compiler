@@ -3,7 +3,8 @@
 set -eu
 allowed=$(sed 's/ # .*//; /^#/d; /^$/d' python-allowlist.txt)
 paths=$(git ls-files -- '*.py')
-shebangs=$(git grep --threads=1 --cached --no-color -nI -E '^#!.*[/[:space:]]python[0-9.]*([[:space:]]|$)' || [ "$?" -eq 1 ])
+shebangs=$(git grep --threads=1 --cached --no-color -nI -E \
+    "^#!.*[/[:space:]\"'](python|pypy)([0-9]+(\.[0-9]+)*t?)?([[:space:]\"']|$)" || [ "$?" -eq 1 ])
 {
     printf '%s\n' "$paths"
     printf '%s\n' "$shebangs" | sed -n 's/:1:#!.*$//p'
