@@ -23,6 +23,8 @@ use crate::body::{
     terms::{Aggregate, CoreName, Head, Literal, Operand, Primitive, ReadMode, TypeConstructor},
     walk,
 };
+use crate::values::tables::BranchTables;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use std::collections::HashMap;
 

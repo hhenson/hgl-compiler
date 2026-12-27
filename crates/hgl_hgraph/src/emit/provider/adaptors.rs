@@ -27,6 +27,7 @@
 
 use std::collections::BTreeSet;
 
+use hgl_analyser::written::WrittenView;
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Signature, Type, adaptor_channel};
 use hgl_lower::types::{fixed_list_size, inherited};
 

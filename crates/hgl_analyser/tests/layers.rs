@@ -35,7 +35,7 @@ mod walk;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use model::Crate;
+use model::{Crate, LOWER};
 use table::{Found, Table};
 
 /// What the guard made of a set of sources and a table.
@@ -165,6 +165,9 @@ fn foreign() -> Foreign {
         .expect("[dependencies]")
         .keys()
     {
+        if name == LOWER {
+            continue;
+        }
         foreign.crates.insert(name.replace('-', "_"));
         let src = manifest.join("..").join(name).join("src");
         if src.is_dir() {
@@ -174,14 +177,26 @@ fn foreign() -> Foreign {
     foreign
 }
 
+/// The analyser's files, with those of [`LOWER`] as a module of that name.
+fn both_crates(manifest: &Path) -> BTreeMap<String, String> {
+    let mut files = read_tree(&manifest.join("src"));
+    let root = files.get_mut("lib.rs").expect("lib.rs");
+    root.push_str(&format!("\nmod {LOWER};\n"));
+    for (path, text) in read_tree(&manifest.join("..").join(LOWER).join("src")) {
+        let path = match path.as_str() {
+            "lib.rs" => format!("{LOWER}.rs"),
+            _ => format!("{LOWER}/{path}"),
+        };
+        files.insert(path, text.replace("crate::", &format!("crate::{LOWER}::")));
+    }
+    files
+}
+
 /// The real analyser against the real table.
 fn real() -> (Report, String) {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let table = std::fs::read_to_string(manifest.join("layers.toml")).expect("layers.toml");
-    (
-        guard(&read_tree(&manifest.join("src")), &table, &foreign()),
-        table,
-    )
+    (guard(&both_crates(manifest), &table, &foreign()), table)
 }
 
 #[test]
@@ -723,6 +738,52 @@ fn a_field_assigned_or_changed_by_a_method_is_a_write() {
     let report = guard(&files, &table, &flow_state());
     assert_eq!(report.problems, Vec::<String>::new());
     assert_eq!(report.found.counts["flow_writers"], 2);
+}
+
+#[test]
+fn each_file_of_the_lower_crate_is_a_writer_of_its_own() {
+    // One unit for its dependencies, yet Cargo lets any of its files write the state. A
+    // module above names the type by the root's re-export or by the crate, from any depth.
+    let writes = |ty: &str| format!("pub fn f(x: &mut {ty}) {{ x.flag = false; }}\n");
+    let files = |above: &str| {
+        let above = writes(above);
+        let lower = writes("crate::hgl_program::Program");
+        sources(&[
+            (
+                "lib.rs",
+                "mod hgl_program;\nmod a;\npub use hgl_program::Program;\n",
+            ),
+            (
+                "hgl_program.rs",
+                "mod program;\nmod canonical;\nmod imports;\nmod reader;\npub use program::Program;\n",
+            ),
+            (
+                "hgl_program/program.rs",
+                "pub struct Program { pub flag: bool }\n",
+            ),
+            ("hgl_program/canonical.rs", lower.as_str()),
+            ("hgl_program/imports.rs", lower.as_str()),
+            (
+                "hgl_program/reader.rs",
+                "pub fn g(x: &crate::hgl_program::Program) -> bool { x.flag }\n",
+            ),
+            ("a.rs", "mod inner;\n"),
+            ("a/inner.rs", above.as_str()),
+        ])
+    };
+    let foreign = Foreign {
+        states: &[("program_writers", "Program", LOWER)],
+        ..Foreign::default()
+    };
+    let layers = [("lib", 1), (LOWER, 1), ("a", 2), ("a/inner", 2)];
+    let table = table_text(&layers, &[], &[("program_writers", 3)])
+        .replace("families = []", "families = [\"hgl_program\"]");
+    for spelling in ["crate::Program", "hgl_program::Program"] {
+        let report = guard(&files(spelling), &table, &foreign);
+        assert_eq!(report.problems, Vec::<String>::new(), "{spelling}");
+        // Two below and one above.
+        assert_eq!(report.found.counts["program_writers"], 3, "{spelling}");
+    }
 }
 
 #[test]

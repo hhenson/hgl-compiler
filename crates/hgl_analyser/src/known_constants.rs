@@ -4,6 +4,8 @@
 //! helpers and configured labels. `const_inputs`, the pattern reader and
 //! the typer ask it.
 
+use crate::constant::ConstantLiterals;
+use easy_ext::ext;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -51,6 +53,8 @@ pub(crate) fn known_store_key_in(
     }
 }
 
+/// Bindings whose value is known.
+#[ext(KnownBindings)]
 impl Program {
     /// Every parameter this reified expression reads is fixed on this route.
     pub(crate) fn proven_store_input(&self, value: &Expr) -> bool {
@@ -1755,7 +1759,7 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
 
 #[cfg(test)]
 mod tests {
-    use crate::body::tests::analyse_files;
+    use crate::tests::analyse_files;
     use hgl_diagnostics::Diagnostics;
     use hgl_source::SourceMap;
 

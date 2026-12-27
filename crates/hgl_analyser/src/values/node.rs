@@ -9,6 +9,11 @@ use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
 };
+use crate::layout_queries::LayoutChecks;
+use crate::values::control::StatementSource;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 
 use super::arguments::endpoint_argument;
@@ -1125,10 +1130,12 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// The parts of a node's body.
+#[ext(NodeSource)]
 impl SourceUse {
     /// TST-17: declarations local to a test are separate owners. Its
     /// leading injections are exactly the initial capability steps.
-    fn leads_test(&self) -> bool {
+    pub(super) fn leads_test(&self) -> bool {
         let Some(body) = self.body().root(Slot::Body) else {
             return false;
         };
@@ -1137,6 +1144,7 @@ impl SourceUse {
             .take_while(Self::injection)
             .any(|step| step == *self)
     }
+
     /// TIME-8: a capability declaration.
     pub(super) fn injection(&self) -> bool {
         matches!(

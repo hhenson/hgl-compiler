@@ -3,7 +3,11 @@
 
 use super::*;
 use crate::body::terms::{Operand, Predicate};
+use crate::constant::ConstantSubstitution;
+use crate::substitution::Specialization;
 use crate::values::inference::{failing_default, generic_value_place};
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::requirements::tests_its_body;
 
 /// Reads a candidate's default and whether it fails under the current bindings.

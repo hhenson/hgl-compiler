@@ -6,6 +6,7 @@
 //! A finding is written `file:line:column category/code rule`.
 
 use crate::common;
+use hgl_analyser::PartEqualities;
 
 use common::module;
 use hgl_analyser::hir::Answer;

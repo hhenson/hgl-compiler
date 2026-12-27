@@ -2,6 +2,9 @@
 //! while the graph is built, and the places that take no connection
 //! (FN-3, FN-6, CTRL-14, EXPR-14). Part of the typing pass ([`super`]).
 
+use crate::layout_queries::LayoutChecks;
+use crate::values::deltas::DeltaProperties;
+use crate::values::operands::SourceOperands;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;

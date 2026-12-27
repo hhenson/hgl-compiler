@@ -6,6 +6,10 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
+use crate::instance::InstanceDefaults;
+use crate::layout_queries::LayoutChecks;
+use crate::values::FieldDefaultInstances;
+use crate::values::FieldDefaults;
 use std::borrow::Cow;
 use std::ops::Deref;
 

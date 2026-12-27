@@ -4,6 +4,7 @@ use crate::hir::{Expr, ExprKind};
 use crate::program_tables::{Given, Key, Selecting};
 use crate::types::{Argument, Constant, GenericKind, GenericParameter, Pack, Signature, Type};
 use crate::values::SourceUse;
+use easy_ext::ext;
 use std::collections::HashSet;
 
 /// What an argument of a call is given to in a candidate.
@@ -116,6 +117,8 @@ pub(super) enum CallbackLawValue {
     Named(SourceUse),
 }
 
+/// What a key of a call names.
+#[ext(CallKeys)]
 impl Key {
     /// The index of a public parameter, if this entry names one.
     pub(super) fn public_parameter(&self, signature: &Signature) -> Option<usize> {
@@ -204,6 +207,8 @@ impl Key {
     }
 }
 
+/// What a call gives a parameter, by its terms.
+#[ext(GivenTerms)]
 impl Given {
     /// An operand of a symbol, which is read before the symbol's
     /// candidates are: in the place `position`, with the value it has.
@@ -244,9 +249,11 @@ impl Given {
     }
 }
 
+/// The argument a selection gives a parameter.
+#[ext(SelectingTerms)]
 impl Selecting {
     /// Its arguments, as the call gives them.
-    pub(super) fn given(&self) -> &[Given] {
+    pub(crate) fn given(&self) -> &[Given] {
         &self.arguments
     }
 

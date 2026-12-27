@@ -11,6 +11,9 @@
 //! each later one is held to it (GEN-2, FN-17). A source the call wrote
 //! before any of them, a written pack or a result place, comes first.
 
+use crate::declared::MemberTypes;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};

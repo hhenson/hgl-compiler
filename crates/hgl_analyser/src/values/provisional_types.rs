@@ -2,6 +2,9 @@
 //! operator supplies. Known tuple positions, fields and independent generic
 //! arguments remain known even when a sibling takes its type from the instance.
 
+use crate::declared::MemberTypes;
+use crate::substitution::Specialization;
+use crate::values::call_terms::SelectingTerms;
 use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
