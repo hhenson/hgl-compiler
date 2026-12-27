@@ -1,11 +1,12 @@
-//! FN-3, FN-6: equal lifted calls in one graph share the first call's output.
+//! FN-3, FN-6: equal calls in one graph share the first call's output.
 //! The transpiler supplies the native table row (including the policy) and
 //! the parameter bound as configuration. Wiring knows the actual values and
 //! endpoints, even across graph calls and passes of a loop.
 
 use std::any::TypeId;
+use std::collections::HashMap;
 
-use super::{Inputs, Piece, Wire, Wiring};
+use super::{Inputs, NodeId, Piece, Wire, Wiring};
 
 /// The row determines the signature. Keep its Rust types too so that even
 /// a hand-written caller reusing a row cannot mix wires of different types.
@@ -74,6 +75,44 @@ impl Scalar for f64 {
 }
 
 impl Wiring {
+    /// Wires a generated scalar node, sharing equal calls (FN-3). The
+    /// generated code gives the same endpoints as `inputs` in port order,
+    /// and the identity bits of every field of `consts` in parameter order.
+    /// Panics if an endpoint belongs to another wiring.
+    pub fn written<P: Piece, const I: usize, const C: usize>(
+        &mut self,
+        consts: P::Consts,
+        inputs: <P::In as Inputs>::Wires,
+        endpoints: [NodeId; I],
+        settings: [u64; C],
+    ) -> Wire<P::Out> {
+        let key = (endpoints.map(|node| node.of(self.layout.id())), settings);
+        let kind = TypeId::of::<(P, [u32; I], [u64; C])>();
+        let calls = self.written.entry(kind).or_insert_with(|| {
+            // Each declaration uses a fixed-size key, kept inline in its map.
+            Box::new(HashMap::<([u32; I], [u64; C]), u32>::new())
+        });
+        let calls = calls
+            .downcast_mut::<HashMap<([u32; I], [u64; C]), u32>>()
+            .expect("a call table for this piece and binding shape");
+        if let Some(&index) = calls.get(&key) {
+            return self.wire(index);
+        }
+        let wire = self.node::<P>(consts, inputs);
+        self.written
+            .get_mut(&kind)
+            .unwrap()
+            .downcast_mut::<HashMap<([u32; I], [u64; C]), u32>>()
+            .unwrap()
+            .insert(key, wire.node.index);
+        wire
+    }
+
+    /// FN-3: the identity of an ordinary scalar supplied as configuration.
+    pub fn setting_bits<T: Scalar>(value: T) -> u64 {
+        value.bits()
+    }
+
     /// Wires a lifted scalar native of core (FN-6). `native` is its row and
     /// the name of its scalar parameter, or the empty string for none.
     /// Panics if an input is of another wiring.

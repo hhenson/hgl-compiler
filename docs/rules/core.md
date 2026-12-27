@@ -65,6 +65,11 @@ hgraph: done
 - Lowers numeric arithmetic to the selected core candidate, retaining result type, floor
   division, modulo and floating-point special cases.
 
+hgl-rust: partial
+
+- Written scalar handlers widen fitted integer literals to `f64`.
+- Left: operations in written handlers.
+
 ## NUM-2
 
 hgraph: done
@@ -629,6 +634,17 @@ hgraph: planned
 analyser: done
 
 - Reads `is_contiguous` of a `bytes`, by `getattr_` too, and lifts it for a connection; it is never assigned (#2824). Tests: `bytes_members`.
+
+## IDX-10
+
+analyser: partial
+
+- A slice of a `str`, a `bytes`, a list or a window selects core's candidate of `slice`, and one of a tuple is written out (EXPR-35, GEN-19f). A call by name on connections waits as FN-11 says. Tests: `slices`, and core's `slices`.
+- Left: brackets in a graph (GEN-21h, #3720).
+
+hgraph: done
+
+- Calls the natives of `slices.h` through core's candidates. Tests: `slices_tests.cpp`, `demo.called_slices`.
 
 ## TEN-1
 
@@ -1559,6 +1575,7 @@ hgraph: partial
 analyser: partial
 
 - A keyed map, or a native map over a growing list, rejects a callback whose selected key parameter is `const`, because the child's key or position is a connection (`connection.as_constant`, FN-1).
+- Over a list the selected parameter is an `i64`, the position: core's candidates require it, and a callback with another type there has none (`operator.no_candidate`).
 
 lowering: partial
 
@@ -1607,6 +1624,12 @@ hgl-rust: partial
 hgraph: planned
 
 - `map` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+
+## MAP-12
+
+hgraph: planned
+
+- The members of a `map` run in the order hgraph has them, which is one of those the rule leaves open. No test of this stage cites it yet.
 
 ## RED-1
 
@@ -1715,6 +1738,12 @@ hgl-rust: partial
 hgraph: planned
 
 - `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+
+## RED-9
+
+hgraph: planned
+
+- A step runs after the steps whose result it takes. No test of this stage cites it yet.
 
 ## SET-1
 
@@ -1834,8 +1863,9 @@ hgraph: partial
 - A graph call with a temporal `i64`, `f64`, `bool` or `str` positional or named argument selects Core's HGL candidate by default, with `require_valid` true: it ticks in each cycle an argument ticks, once every argument is valid. The candidate observes input validity and tick state each cycle (GEN-5 ranks it above the value candidate where the call has a temporal argument).
 - Any other argument type lifts the native value formatter (FN-11), publishing text at every admitted evaluation, including an equal result.
 - A call that gives `{trigger: beat}` selects Core's trigger candidate, which declares the option with no default (GEN-6): it ticks in each cycle the trigger ticks and in no other, with or without arguments, and not at graph start.
-- A call with no arguments and no trigger is all-scalar (FN-6): its constant text publishes once at graph start (FN-3).
-- Left: `{engine_time}` in a call with no temporal argument is declined by the C++ target, and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+- A call with no arguments, no trigger and neither `sample` nor `require_valid` is all-scalar (FN-6): its constant text publishes once at graph start (FN-3).
+- A call with no arguments that gives `sample` or `require_valid` selects Core's start candidate. With a `sample` of 1, the default, the node writes once, as the graph starts, with that cycle's `{engine_time}`. With a larger one it writes nothing (FMT-8).
+- Left: `{engine_time}` in an all-scalar call with neither option nor trigger is declined by the C++ target, and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
 
 ## FMT-7
 
@@ -1849,7 +1879,7 @@ hgraph: partial
 
 - The lifted native value candidate formats a collection whole when it ticks. Explicit `Marked<T>` values retain the value formatter's existing tick-prefix support (FMT-7, FMT-9).
 - The HGL graph candidate, selected by default for scalar inputs, forwards positional and named input endpoints to the private renderer with the two text options. A wire-time scalar bound to a temporal input supplies a one-publication endpoint (FN-3).
-- `sample` gives the nth text, the 2nth and so on, counting the texts `require_valid` admits, or the trigger's ticks with a trigger. A value below 1 is not rejected where the call is compiled: 0 fails the node as the program runs (`numeric.division_by_zero`), pending hhenson/hgl_core#239.
+- `sample` gives the nth text, the 2nth and so on, counting the texts `require_valid` admits, or the trigger's ticks with a trigger. A value below 1 is not rejected where the call is compiled: 0 fails the node as it starts (`numeric.out_of_range`).
 - With a trigger, the arguments are passive inputs: a marked place marks one that published in the trigger's cycle, and `require_valid` holds the text until every argument is valid.
 - Left: `print_delta` and collection deltas, and the other argument types (#434).
 
@@ -2003,13 +2033,13 @@ hgraph: done
 
 hgraph: planned
 
-- `+` of two lists or dictionaries, and of a list and an entry, is core's HGL, which runs as any. Of sets core declares none yet (hgl_core#751).
+- `+` of two lists or dictionaries, and of a list and an entry, is core's HGL, which runs as any. So are two sets, and a set and a member. The cheat sheet's `collections_in_value_code` runs them.
 
 ## COLL-9
 
 hgraph: planned
 
-- `-` of two dictionaries is core's HGL, which runs as any. Of sets core declares none yet (hgl_core#751).
+- `-` of two dictionaries, of two sets, and of a set and a member is core's HGL, which runs as any. The cheat sheet's `collections_in_value_code` runs it.
 
 ## COLL-10
 
@@ -2282,7 +2312,7 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - The runtime library's part (`arrivals.h`): each offer to a native adaptor's channel merges as it is accepted, for deltas of every result type. The one arrival is held as at most two deltas, what was removed and what is set, published in one evaluation (END-5). Of a set or a dictionary the net change alone is published, so a pair that cancels is no tick (CSVC-3, item 3); not yet of a dictionary whose entries are structs, tuples or lists, nor of a list (#2026, #2586, #2757). What is held does not grow with the offers. The exception is a list's delta that drops a count (TYPE-16e) from a size that no earlier offer gave: it is held apart, and so is one that no list can take, on which the run fails (TYPE-16f). So is a delta that removes a part of a nullable struct or tuple not known to be null, which fails where that has a value (TYPE-16i), and the removal of a field or a position holding a list that grows, where the offers do not show that the list had a value (TYPE-16h). A nullable's delta that sets no part of it changes nothing, so a null offered before it stands (TIME-7).
-- A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. Later updates to the same field can merge into one delta (TYPE-16, #3227).
+- A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates can merge into one delta (TYPE-16, #3227).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026, #2586).

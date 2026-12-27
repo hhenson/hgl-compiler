@@ -289,6 +289,43 @@ TEST_CASE("CSVC-11, TYPE-16: partial offers to a nested nullable stay bounded an
     CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
 }
 
+TEST_CASE("CSVC-11, TYPE-16: alternating partial offers retain the checks for both nested fields") {
+    using Schema = TS<Optional<t::Sides>>;
+    using D = Change<Schema>;
+    using PairChange = Change<TS<Optional<t::Pair>>>;
+    const PairChange pair{PairD{.a = 1, .b = 2}};
+    const D initial{t::d_::Sides{.left = pair, .right = pair}};
+    std::vector<D> offers;
+    for (i64 value = 3; value <= 100; ++value) {
+        offers.emplace_back(t::d_::Sides{.left = PairD{.a = value}});
+        offers.emplace_back(t::d_::Sides{.right = PairD{.a = value + 1}});
+    }
+    const auto changes = conflated<Schema>(offers);
+    REQUIRE(changes == std::vector<D>{
+                           t::d_::Sides{.left = PairD{.a = 3}, .right = PairD{.a = 4}},
+                           t::d_::Sides{.left = PairD{.a = 100}, .right = PairD{.a = 101}}});
+
+    auto& [in_order, merged] = sides<Schema>;
+    in_order = merged = {};
+    in_order.given = {{initial}};
+    merged.given = {{initial}};
+    for (const D& offer : offers) {
+        in_order.given.push_back({offer});
+        merged.given.emplace_back();
+    }
+    merged.given.back() = changes;
+    run_sides<Schema>();
+    REQUIRE(merged.held.size() == in_order.given.size());
+    CHECK(merged.held.back() == "100 2 / 101 2");
+    CHECK(merged.held.back() == in_order.held.back());
+
+    in_order = merged = {};
+    in_order.given = {{}};
+    merged.given = {{D{t::d_::Sides{.left = pair, .right = PairChange{}}}},
+                    conflated<Schema>({offers[0], offers[1], D{t::d_::Sides{.right = PairD{.b = 5}}}})};
+    CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
+}
+
 TEST_CASE("CSVC-11, TYPE-16: a complete nested initialization replaces a nested null in one offer") {
     using MaybeDeep = TS<Optional<t::Deep>>;
     using DeepD = Change<MaybeDeep>;

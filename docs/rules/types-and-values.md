@@ -35,6 +35,7 @@ hgl-rust: partial
 - Value rules use distinct Unicode text and unsigned octet sequences. Shared
   cases check their length and order.
 - The Rust engine distinguishes `bool`, `i64`, `f64` and UTF-8 `str`. Its key metadata excludes `f64` even through nested parts.
+- Written node inputs, settings and results use the distinct `bool`, `i64` and `f64` scalar representations.
 - Engine storage and key operations for `bytes`, dynamic key checks and in-place append for both text and bytes remain open.
 
 ## TYPE-2
@@ -638,7 +639,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
-- Generated nullable values, temporal widening and collection key checks remain open.
+- Generated scalar handlers use ordinary nullable locals and test their presence.
+- Left: nullable temporal interfaces, temporal widening and collection key checks.
 
 ## TYPE-15
 

@@ -44,6 +44,12 @@ struct Deep {
     friend bool operator==(const Deep&, const Deep&) = default;
 };
 
+struct Sides {
+    std::optional<Pair> left{};
+    std::optional<Pair> right{};
+    friend bool operator==(const Sides&, const Sides&) = default;
+};
+
 namespace d_ {
 struct Pair {
     std::optional<i64> a{};
@@ -70,8 +76,32 @@ struct Deep {
     hglrt::set<hglrt::str> removed_{};
     friend bool operator==(const Deep&, const Deep&) = default;
 };
+struct Sides {
+    std::optional<hglrt::delta_t<std::optional<t::Pair>>> left{};
+    std::optional<hglrt::delta_t<std::optional<t::Pair>>> right{};
+    hglrt::set<hglrt::str> removed_{};
+    friend bool operator==(const Sides&, const Sides&) = default;
+};
 } // namespace hglrt_arrivals_test::d_
 
+template <>
+struct hglrt::delta_of<t::Sides> {
+    using type = t::d_::Sides;
+};
+template <>
+struct hglrt::fields<t::Sides> {
+    static constexpr auto members = std::tuple{&t::Sides::left, &t::Sides::right};
+};
+template <>
+struct hglrt::fields<t::d_::Sides> {
+    static constexpr auto members = std::tuple{&t::d_::Sides::left, &t::d_::Sides::right};
+};
+template <>
+struct hglrt::type_named<t::d_::Sides> {
+    static constexpr std::string_view name = "delta<test::Sides>";
+    static constexpr std::array<std::string_view, 2> fields{"left", "right"};
+    static constexpr bool delta = true;
+};
 template <>
 struct hglrt::delta_of<t::Deep> {
     using type = t::d_::Deep;
@@ -113,6 +143,10 @@ struct std::hash<t::Deep> {
     std::size_t operator()(const t::Deep& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
+struct std::hash<t::Sides> {
+    std::size_t operator()(const t::Sides& value) const { return ::hglrt::hash_of(value); }
+};
+template <>
 struct hgraph::native_bundle<t::Pair> {
     using schema = NominalBundle<"test.arrivals", "Pair", false, BundleParents<>, BundleArguments<>,
                                  Field<"a", Int>, Field<"b", Int>>;
@@ -125,6 +159,14 @@ struct hgraph::native_bundle<t::Deep> {
                                  Field<"maybe", Optional<native_bundle<t::Pair>::schema>>,
                                  Field<"note", Optional<Int>>>;
     static constexpr auto members = ::hglrt::fields<t::Deep>::members;
+};
+
+template <>
+struct hgraph::native_bundle<t::Sides> {
+    using schema = NominalBundle<"test.arrivals", "Sides", false, BundleParents<>, BundleArguments<>,
+                                 Field<"left", Optional<native_bundle<t::Pair>::schema>>,
+                                 Field<"right", Optional<native_bundle<t::Pair>::schema>>>;
+    static constexpr auto members = ::hglrt::fields<t::Sides>::members;
 };
 
 namespace hglrt_arrivals_test {
@@ -258,6 +300,11 @@ std::string held(const V& view) {
                                            (value->maybe ? text(value->maybe->a) + " " + text(value->maybe->b) : "null") +
                                            " " + text(value->note)
                                      : "null";
+        } else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>, std::optional<t::Sides>>) {
+            const auto pair = [](const std::optional<t::Pair>& field) {
+                return field ? text(field->a) + " " + text(field->b) : "null";
+            };
+            return value ? pair(value->left) + " / " + pair(value->right) : "null";
         } else {
             return value.has_value() ? text(*value) : "null";
         }

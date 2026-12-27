@@ -267,15 +267,8 @@ struct MergedEntry {
         set->merge(std::forward<D>(change));
     }
     template <class D>
-    [[nodiscard]] bool takes(const D& change, bool fresh, bool can_keep_first = true) const {
-        const auto takes_at = [&](const M& merger) {
-            if constexpr (requires { merger.takes(change, can_keep_first); }) {
-                return merger.takes(change, can_keep_first);
-            } else {
-                return merger.takes(change);
-            }
-        };
-        return set.has_value() ? takes_at(*set) : takes_at(M(fresh || removed));
+    [[nodiscard]] bool takes(const D& change, bool fresh) const {
+        return set.has_value() ? set->takes(change) : M(fresh || removed).takes(change);
     }
 };
 
@@ -288,7 +281,7 @@ class MergedParts {
 
     explicit MergedParts(bool fresh) : fresh_(fresh) {}
 
-    [[nodiscard]] bool takes(const D& change, bool can_keep_first = true) const {
+    [[nodiscard]] bool takes(const D& change) const {
         if constexpr (takes_any) {
             return true;
         } else {
@@ -301,7 +294,7 @@ class MergedParts {
                         return false;
                     }
                 }
-                return !given.has_value() || held.takes(*given, fresh_, can_keep_first);
+                return !given.has_value() || held.takes(*given, fresh_);
             };
             return [&]<std::size_t... I>(std::index_sequence<I...>) {
                 return (taken(std::get<I>(parts_), part_of<I>(change), removes_part<I>(change)) && ...);
@@ -667,7 +660,7 @@ class MergedNullable {
     using Delta = nullable_delta<T, D>;
 
     explicit MergedNullable(bool) {}
-    [[nodiscard]] bool takes(const Delta& change, bool can_keep_first = true) const {
+    [[nodiscard]] bool takes(const Delta& change) const {
         if (!change.value.has_value()) {
             return !needs_payload_ && !first_partial_.has_value();
         }
@@ -680,8 +673,7 @@ class MergedNullable {
         // Keep an update that needs an existing payload ahead of later writes.
         // Otherwise complementary partial updates can hide its failure (CSVC-11).
         if (sets && (needs_payload_ ||
-                     (!there_ && (null || !can_keep_first) &&
-                      hglrt::detail::extent_of<T>(given) != hglrt::detail::delta_extent::whole))) {
+                     (null && hglrt::detail::extent_of<T>(given) != hglrt::detail::delta_extent::whole))) {
             return false;
         }
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
@@ -693,11 +685,7 @@ class MergedNullable {
         } else if (!null && hglrt::detail::removes_held<T>(given)) {
             return false;
         }
-        // The first partial already carries any checks introduced by its own
-        // fields. A later offer that needs a new check starts a separate step.
-        const bool keep_nested_first = can_keep_first && !first_partial_.has_value();
-        return set_.has_value() ? set_->takes(given, keep_nested_first)
-                                : Set(null_).takes(given, keep_nested_first);
+        return set_.has_value() ? set_->takes(given) : Set(null_).takes(given);
     }
     void merge(Delta&& change) {
         if (!change.value.has_value()) {
@@ -748,11 +736,24 @@ class MergedNullable {
         if (null_) {
             return Delta{};
         }
+        auto nested_first = set_->before();
         if (first_partial_.has_value()) {
-            return has_later_update_ ? std::move(first_partial_) : std::nullopt;
+            if (!has_later_update_) {
+                return std::nullopt;
+            }
+            if (!nested_first.has_value()) {
+                return std::move(first_partial_);
+            }
+            // Each nested check is the first partial for its field. It either
+            // repeats the check in the enclosing first write or adds a check
+            // for an independent field. It cannot complete an absent payload.
+            Set first(false);
+            first.merge(*std::move(first_partial_->value));
+            first.merge(*std::move(nested_first));
+            return Delta{first.after()};
         }
-        if (auto first = set_->before(); first.has_value()) {
-            return Delta{*std::move(first)};
+        if (nested_first.has_value()) {
+            return Delta{*std::move(nested_first)};
         }
         return std::nullopt;
     }
