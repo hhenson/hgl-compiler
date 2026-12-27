@@ -731,6 +731,7 @@ impl<'a> Typer<'a> {
         let selections_before = self.results.selections().len();
         // ERR-7: "What it gives is bound with `let`".
         let binds_capture = annotation.is_none() && kind == LocalKind::Let;
+        let reports_before = self.results.diagnostics.len();
         let written = binder.default.and_then(|v| node.child(v));
         let value = written.as_ref().map(|value| {
             let initializer = Some(value.ungrouped().at());
@@ -807,6 +808,9 @@ impl<'a> Typer<'a> {
             self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
         };
         let at = Location::new(self.env.file, name.span);
+        if kind == LocalKind::Var && binder.annotation.is_none() {
+            self.check_trace_variable(&ty, at, reports_before);
+        }
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
         if annotation.is_none() {
             self.record_inferred_held_local(local, value.as_ref());
@@ -841,9 +845,19 @@ impl<'a> Typer<'a> {
             let output = captured_output(self.env.program, self.flow.locals(), call);
             self.flow.record_capture(local, output);
         }
-        // EXPR-3: "Initialization fixes a binding's value/connection
-        // category".
-        let category = match &value {
+        self.settle_local_category(local, value.as_ref());
+        if kind == LocalKind::Let
+            && let Some(value) = &value
+        {
+            self.remember_immediate_local(local, value);
+        }
+        Stmt::Declare { local, value }
+    }
+
+    /// EXPR-3: "Initialization fixes a binding's value/connection
+    /// category".
+    fn settle_local_category(&mut self, local: LocalId, value: Option<&Expr>) {
+        let category = match value {
             Some(value) if self.modes.graph() => self.category(value),
             // A `var` of a graph declared with no value: its first
             // assignment says what it is.
@@ -851,12 +865,45 @@ impl<'a> Typer<'a> {
             _ => ValueCategory::Value,
         };
         self.flow.settle_category(local, category);
-        if kind == LocalKind::Let
-            && let Some(value) = &value
-        {
-            self.remember_immediate_local(local, value);
+    }
+
+    /// TST-3: a trace is bound with `let`, even if another statement in
+    /// its initializer reported a field escape. Until #2394 diagnoses
+    /// trace elements and entries, check collections here too. A struct's
+    /// type arguments can still name a trace after its field was rejected.
+    fn check_trace_variable(&mut self, ty: &Type, at: Location, reports_before: usize) {
+        let rejects = match ty {
+            Type::Trace { .. } => true,
+            _ => {
+                let collection_trace = ty.any_part_within(
+                    &|part| matches!(part, Type::Trace { .. }),
+                    &|_| false,
+                    &|part| {
+                        matches!(
+                            part,
+                            Type::List { .. }
+                                | Type::Tuple(_)
+                                | Type::Set(_)
+                                | Type::Dict { .. }
+                                | Type::Nullable(_)
+                        )
+                    },
+                );
+                collection_trace
+                    && !self.results.diagnostics.as_slice()[reports_before..]
+                        .iter()
+                        .any(|report| report.code.as_str() == codes::TRACE_ESCAPE)
+            }
+        };
+        if rejects {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TRACE_VARIABLE,
+                at,
+                "a trace must be bound with `let`".to_string(),
+                "TST-3",
+            ));
         }
-        Stmt::Declare { local, value }
     }
 
     /// GEN-7d, TYPE-14: remember when a nullable inferred hook local
