@@ -653,42 +653,6 @@ fn a_manifest_with_no_library_writes_no_lock() {
     assert_status(&output, 0);
     assert_eq!(stdout(&output), "");
     assert!(world.lock_text().is_none());
-
-    // Remove the helper override and make both cache and temporary
-    // storage unavailable in the child's environment.
-    let unavailable = world.path("no-directory");
-    fs::write(&unavailable, "").unwrap();
-    let offline = || {
-        world
-            .fetch_command(&["--offline"])
-            .env_remove(hgl_fetch::CACHE)
-            .env_remove("XDG_CACHE_HOME")
-            .env("HOME", &unavailable)
-            .env("TMPDIR", &unavailable)
-            .output()
-            .unwrap()
-    };
-    let output = offline();
-    assert_status(&output, 0);
-    assert_eq!(stdout(&output), "");
-    assert!(world.lock_text().is_none());
-
-    let local = world.path("local");
-    fs::create_dir_all(local.join("hgl")).unwrap();
-    fs::write(local.join("hgl/local.hgl"), "module local\n").unwrap();
-    fs::write(local.join("hgl.toml"), library("local")).unwrap();
-    world.manifest("source = ['src']\n[dependencies]\nlocal = { path = '../local' }\n");
-    let output = offline();
-    assert_status(&output, 0);
-    let lock = world.lock();
-    let [library] = lock.libraries.as_slice() else {
-        panic!("{}", stdout(&output));
-    };
-    assert_eq!(library.name, "local");
-    assert!(matches!(
-        &library.source,
-        Source::Path { path, .. } if path == Path::new("../local")
-    ));
 }
 
 /// Finding 1 (LIB-10, LIB-11): a lock in step is kept whole. A missing tree

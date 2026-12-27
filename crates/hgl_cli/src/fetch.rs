@@ -1,6 +1,7 @@
 //! Library commands beside the compiler pipeline (LIB-10 to LIB-14).
 //! Read the options, ask hgl_fetch to do the work and print its progress.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -73,6 +74,7 @@ fn execute(offline: bool, std_address: Option<String>, change: Option<Change>) -
         std_address,
         change,
         Cache::from_environment(),
+        io::stdout().lock(),
     )
 }
 
@@ -82,6 +84,7 @@ fn execute_from(
     std_address: Option<String>,
     change: Option<Change>,
     cache: Result<Cache, String>,
+    mut stdout: impl Write,
 ) -> ExitCode {
     let cache = match cache {
         Ok(cache) => cache,
@@ -101,7 +104,7 @@ fn execute_from(
         std_address,
     };
     let mut report = |event: Event| match event {
-        Event::Library(line) => println!("{line}"),
+        Event::Library(line) => writeln!(stdout, "{line}").expect("write library progress"),
         Event::Warning(message) | Event::Waiting(message) => eprintln!("hgl: {message}"),
     };
     let result = match change {
@@ -114,7 +117,7 @@ fn execute_from(
                 // The lock is beside the manifest, as the example in
                 // LIB-10 shows it: its name says which file.
                 let name = outcome.lock.file_name().unwrap_or_default();
-                println!("wrote {}", name.to_string_lossy());
+                writeln!(stdout, "wrote {}", name.to_string_lossy()).expect("write lock progress");
             }
             ExitCode::SUCCESS
         }
@@ -136,18 +139,22 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
         let fetch = || {
-            execute_from(
+            let mut stdout = Vec::new();
+            let status = execute_from(
                 root.to_path_buf(),
                 true,
                 None,
                 None,
                 Err("no cache directory".into()),
-            )
+                &mut stdout,
+            );
+            assert_eq!(status, ExitCode::SUCCESS);
+            String::from_utf8(stdout).unwrap()
         };
         let manifest = root.join("hgl.toml");
         let lock = root.join(LOCK_FILE);
         fs::write(&manifest, "source = ['src']\n").unwrap();
-        assert_eq!(fetch(), ExitCode::SUCCESS);
+        assert_eq!(fetch(), "");
         assert!(!lock.exists());
 
         fs::create_dir_all(root.join("local/src")).unwrap();
@@ -162,7 +169,7 @@ mod tests {
             "source = ['src']\n[dependencies]\nlocal = { path = 'local' }\n",
         )
         .unwrap();
-        assert_eq!(fetch(), ExitCode::SUCCESS);
+        assert_eq!(fetch(), format!("local  path\nwrote {LOCK_FILE}\n"));
         let text = fs::read_to_string(&lock).unwrap();
         let (lock, _) = hgl_manifest::Lock::parse(&lock, &text).unwrap();
         let [library] = lock.libraries.as_slice() else {
