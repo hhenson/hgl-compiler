@@ -1026,7 +1026,10 @@ fn rust_files(root: &std::path::Path) -> Vec<String> {
 /// Scan Rust tokens so that comments, strings and spacing cannot mask a
 /// read. Restrict exceptions to the whole line and the intended file.
 fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
-    let integration = file.starts_with("tests/");
+    // The analyser's own integration tests have exemptions. Those of either crate are
+    // checked for an inferred input.
+    let own_tests = file.starts_with("tests/");
+    let integration = own_tests || file.starts_with("hgl_program/tests/");
     let lines: Vec<_> = text.lines().map(str::trim).collect();
     let lexical = CONVERTED.contains(&row(file).as_ref());
     let stream = tokens(text);
@@ -1043,7 +1046,7 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         let allowed = file == "src/documentation.rs" && ALLOWED.contains(&code)
             || file == "hgl_doc/src/view/comment.rs" && code == DOC_LAYOUT
             || file == COMMON && PARSING.contains(&code)
-            || integration && STACK.contains(&code)
+            || own_tests && STACK.contains(&code)
             || file == PIPELINE && ENTRIES.contains(&code);
         if !allowed {
             if let Some(&item) = FORBIDDEN.iter().find(|&&item| item == word) {
@@ -2045,11 +2048,18 @@ mod tests {
     fn parser_exceptions_are_local_to_the_input_adapter() {
         for line in PARSING.iter().filter(|line| line.starts_with("use ")) {
             assert!(violations_in(COMMON, line).is_empty());
-            assert!(!violations_in("tests/analyser/new.rs", line).is_empty());
+            for file in [
+                "tests/analyser/new.rs",
+                "hgl_program/tests/analyser/common/mod.rs",
+            ] {
+                assert!(!violations_in(file, line).is_empty(), "{file}");
+            }
         }
         for line in STACK {
             assert!(violations_in("tests/new.rs", line).is_empty());
-            assert!(!violations_in("src/new.rs", line).is_empty());
+            for file in ["src/new.rs", "hgl_program/tests/new.rs"] {
+                assert!(!violations_in(file, line).is_empty(), "{file}");
+            }
         }
         for text in [
             "pub use r#hgl_parser as p;",
@@ -2058,10 +2068,13 @@ mod tests {
             "use hgl_parser::documentation::Comment;",
             "let s = \"//\"; use r#rowan as r;",
             "let token = input . r#root.first_token();",
+            "let _ = core.attach(id).root.first_token();",
             "let example = input.examples[0].test.clone();",
             "let node = test.syntax_node();",
         ] {
-            assert!(!violations_in("tests/new.rs", text).is_empty(), "{text}");
+            for file in ["tests/new.rs", "hgl_program/tests/new.rs"] {
+                assert!(!violations_in(file, text).is_empty(), "{file}: {text}");
+            }
         }
         for text in [
             "tree.syntax().text()",

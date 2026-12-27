@@ -747,7 +747,7 @@ fn each_file_of_the_lower_crate_is_a_writer_of_its_own() {
     let writes = |ty: &str| format!("pub fn f(x: &mut {ty}) {{ x.flag = false; }}\n");
     let files = |above: &str| {
         let above = writes(above);
-        let canonical = writes("crate::hgl_program::Program");
+        let lower = writes("crate::hgl_program::Program");
         sources(&[
             (
                 "lib.rs",
@@ -755,13 +755,14 @@ fn each_file_of_the_lower_crate_is_a_writer_of_its_own() {
             ),
             (
                 "hgl_program.rs",
-                "mod program;\nmod canonical;\nmod reader;\npub use program::Program;\n",
+                "mod program;\nmod canonical;\nmod imports;\nmod reader;\npub use program::Program;\n",
             ),
             (
                 "hgl_program/program.rs",
                 "pub struct Program { pub flag: bool }\n",
             ),
-            ("hgl_program/canonical.rs", canonical.as_str()),
+            ("hgl_program/canonical.rs", lower.as_str()),
+            ("hgl_program/imports.rs", lower.as_str()),
             (
                 "hgl_program/reader.rs",
                 "pub fn g(x: &crate::hgl_program::Program) -> bool { x.flag }\n",
@@ -775,12 +776,13 @@ fn each_file_of_the_lower_crate_is_a_writer_of_its_own() {
         ..Foreign::default()
     };
     let layers = [("lib", 1), (LOWER, 1), ("a", 2), ("a/inner", 2)];
-    let table = table_text(&layers, &[], &[("program_writers", 2)])
+    let table = table_text(&layers, &[], &[("program_writers", 3)])
         .replace("families = []", "families = [\"hgl_program\"]");
     for spelling in ["crate::Program", "hgl_program::Program"] {
         let report = guard(&files(spelling), &table, &foreign);
         assert_eq!(report.problems, Vec::<String>::new(), "{spelling}");
-        assert_eq!(report.found.counts["program_writers"], 2, "{spelling}");
+        // Two below and one above.
+        assert_eq!(report.found.counts["program_writers"], 3, "{spelling}");
     }
 }
 
