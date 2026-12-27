@@ -175,24 +175,36 @@ fn name_after(parent: &SyntaxNode, after: SyntaxKind) -> Option<SyntaxToken> {
 /// `native` are not reserved (LEX-9, LEX-10), so the tree holds them as
 /// identifiers and their place says what they are.
 fn has_word_before(parent: &SyntaxNode, word: &str, before: SyntaxKind) -> bool {
-    tokens(parent)
-        .take_while(|token| token.kind() != before)
-        .any(|token| token.kind() == SyntaxKind::Ident && token.text() == word)
+    let mut modifier = false;
+    for token in tokens(parent) {
+        if token.kind() == before {
+            return modifier;
+        }
+        if token.kind() == SyntaxKind::LParen {
+            break;
+        }
+        modifier |= token.kind() == SyntaxKind::Ident && token.text() == word;
+    }
+    false
 }
 
 // ---- Files ----
 
 impl SourceFile {
-    /// The `module` line. A file has one, first (UNIT-1); `None` for a
-    /// file that does not start with it.
+    /// The `module` line (UNIT-1). When the header is missing, a later
+    /// module declaration still identifies the file during recovery.
+    /// An application header already identifies its file (UNIT-14).
     pub fn module_decl(&self) -> Option<ModuleDecl> {
+        if self.application_decl().is_some() {
+            return None;
+        }
         child(&self.syntax)
     }
 
     /// The `application` line, for the file of an application
     /// (UNIT-14); `None` for a module's file.
     pub fn application_decl(&self) -> Option<ApplicationDecl> {
-        child(&self.syntax)
+        ApplicationDecl::cast(self.syntax.children().next()?)
     }
 
     /// The imports and declarations of the file, in source order.
@@ -421,7 +433,9 @@ impl StructDecl {
 
     /// The `export` before the struct, when it has one.
     pub fn export(&self) -> Option<SyntaxToken> {
-        tokens(&self.syntax).find(|token| token.kind() == SyntaxKind::KwExport)
+        tokens(&self.syntax)
+            .next()
+            .filter(|token| token.kind() == SyntaxKind::KwExport)
     }
 }
 
@@ -454,13 +468,16 @@ impl NativeTypeDecl {
     /// words are identifiers as well (LEX-10), so the name is the third.
     pub fn name(&self) -> Option<SyntaxToken> {
         tokens(&self.syntax)
+            .take_while(|token| token.kind() != SyntaxKind::LBrace)
             .filter(|token| token.kind() == SyntaxKind::Ident)
             .nth(2)
     }
 
     /// The `export` before the type, when it has one.
     pub fn export(&self) -> Option<SyntaxToken> {
-        tokens(&self.syntax).find(|token| token.kind() == SyntaxKind::KwExport)
+        tokens(&self.syntax)
+            .next()
+            .filter(|token| token.kind() == SyntaxKind::KwExport)
     }
 }
 
@@ -647,12 +664,14 @@ impl TestDecl {
 
     /// The test's name.
     pub fn name(&self) -> Option<SyntaxToken> {
-        if self.is_integration() {
-            // `integration_test name`: the word is a name too, and the
-            // test's is the one after it.
-            return tokens(&self.syntax)
-                .filter(|token| token.kind() == SyntaxKind::Ident)
-                .nth(1);
+        let mut head = self.head_tokens();
+        if head
+            .next()
+            .is_some_and(|token| token.text() == "integration_test")
+        {
+            return head
+                .next()
+                .filter(|token| token.kind() == SyntaxKind::Ident);
         }
         name_after(&self.syntax, SyntaxKind::KwTest)
     }
@@ -671,12 +690,30 @@ impl TestDecl {
     /// True for `integration_test name { ... }` (TST-17): a test that
     /// may run in real time, and is run only when it is asked for.
     pub fn is_integration(&self) -> bool {
-        // An `export` before it has been reported by the parser.
-        tokens(&self.syntax)
-            .find(|token| token.kind() != SyntaxKind::KwExport)
-            .is_some_and(|word| {
-                word.kind() == SyntaxKind::Ident && word.text() == "integration_test"
-            })
+        self.head_tokens().next().is_some_and(|word| {
+            word.kind() == SyntaxKind::Ident && word.text() == "integration_test"
+        })
+    }
+
+    /// The depth limit can flatten a timeout annotation into direct tokens.
+    fn head_tokens(&self) -> impl Iterator<Item = SyntaxToken> {
+        let mut head = tokens(&self.syntax).peekable();
+        if head
+            .peek()
+            .is_some_and(|token| token.kind() == SyntaxKind::At)
+        {
+            while let Some(token) = head.peek() {
+                if token.kind() == SyntaxKind::KwTest || token.text() == "integration_test" {
+                    break;
+                }
+                let close = token.kind() == SyntaxKind::RParen;
+                let _ = head.next();
+                if close {
+                    break;
+                }
+            }
+        }
+        head.skip_while(|token| token.kind() == SyntaxKind::KwExport)
     }
 }
 

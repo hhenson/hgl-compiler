@@ -1210,7 +1210,8 @@ impl<'a> Typer<'a> {
             );
         }
         let (ty, present) = self.flow.local_read_type(local);
-        let ty = self.membership_type(ty.clone());
+        let narrowed = present && *ty != self.flow.locals()[local].ty;
+        let ty = self.membership_type(ty.into_owned());
         if let Some((_, Argument::Constant(value))) = self
             .flow
             .field_passes()
@@ -1243,7 +1244,7 @@ impl<'a> Typer<'a> {
         // payload, which the read records (`ExprKind::Narrowed`).
         let kind = if present && !whole(&ty) && self.deferred_presence(local) {
             ExprKind::DeferredPresent(local)
-        } else if present && matches!(self.flow.locals()[local].ty, Type::Nullable(_)) {
+        } else if narrowed {
             ExprKind::Narrowed(local)
         } else {
             ExprKind::Local(local)

@@ -36,36 +36,45 @@ pub fn attached(node: &SyntaxNode) -> Option<SyntaxToken> {
 /// (`attached`), so a comment that documents nothing, or the earlier of
 /// two, is not listed.
 pub fn documented_lines(source: &SourceFile, root: &SyntaxNode) -> Vec<(usize, usize)> {
-    root.descendants()
-        .filter_map(|node| {
-            let comment = attached(&node)?;
-            let start = comment.span().start;
-            let line = source.line_index(start);
-            let range = source.line_range(line)?;
-            let mut before = comment.prev_token();
-            while let Some(token) = before {
-                if token.span().end as usize <= range.start {
-                    break;
-                }
-                if !matches!(
-                    token.kind(),
-                    SyntaxKind::Whitespace
-                        | SyntaxKind::LineContinuation
-                        | SyntaxKind::BlockComment
-                        | SyntaxKind::DocComment
-                        | SyntaxKind::LineComment
-                ) {
-                    return None;
-                }
-                before = token.prev_token();
-            }
-            let first = node
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .find(|token| !token.kind().is_trivia())?;
-            Some((line, source.line_index(first.span().start)))
-        })
+    documented_comment_spans(source, root)
+        .map(|(comment, declaration)| (source.line_index(comment.start), declaration))
         .collect()
+}
+
+/// Each line-leading attached documentation comment's exact span and
+/// the 0-based line of its declaration (SDOC-1, TST-12, TST-13).
+pub fn documented_comment_spans<'a>(
+    source: &'a SourceFile,
+    root: &'a SyntaxNode,
+) -> impl Iterator<Item = (Span, usize)> + 'a {
+    root.descendants().filter_map(move |node| {
+        let comment = attached(&node)?;
+        let start = comment.span().start;
+        let line = source.line_index(start);
+        let range = source.line_range(line)?;
+        let mut before = comment.prev_token();
+        while let Some(token) = before {
+            if token.span().end as usize <= range.start {
+                break;
+            }
+            if !matches!(
+                token.kind(),
+                SyntaxKind::Whitespace
+                    | SyntaxKind::LineContinuation
+                    | SyntaxKind::BlockComment
+                    | SyntaxKind::DocComment
+                    | SyntaxKind::LineComment
+            ) {
+                return None;
+            }
+            before = token.prev_token();
+        }
+        let first = node
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .find(|token| !token.kind().is_trivia())?;
+        Some((comment.span(), source.line_index(first.span().start)))
+    })
 }
 
 /// Each item in `root` (flattening unnamed `test { ... }` contexts) as
@@ -316,12 +325,16 @@ fn read_examples(
         });
         let mut code = String::new();
         let mut source = Vec::new();
+        let mut code_end = fence.start;
         for (event, range) in markdown.by_ref() {
             match event {
                 Event::End(pulldown_cmark::TagEnd::CodeBlock) => break,
-                Event::Text(text) => {
+                Event::Text(rendered) => {
+                    if !range.is_empty() {
+                        code_end = range.start + text[range.clone()].trim_end_matches('\n').len();
+                    }
                     source.extend(code_source(lines, &starts, range, code.len()));
-                    code.push_str(&text);
+                    code.push_str(&rendered);
                 }
                 _ => {}
             }
@@ -335,6 +348,7 @@ fn read_examples(
                 source_offset(lines, &starts, fence.end),
             ),
             source,
+            code_end: source_offset(lines, &starts, code_end),
         });
     }
 }
@@ -469,6 +483,7 @@ pub struct Example {
     /// The original fence, including its delimiters where present.
     pub fence: Span,
     source: Vec<CodeSource>,
+    code_end: u32,
 }
 
 /// A run of the fence's rendered bytes with their original positions.

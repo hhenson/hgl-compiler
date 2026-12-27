@@ -182,10 +182,10 @@ pub enum Taken {
     Error,
 }
 
-/// ERR-5, ERR-12. Propagation in a still-typed owner. Only a value
+/// ERR-5, ERR-12. Propagation in a value function or a still-typed owner. Only a value
 /// function can return an error. Its E can admit a result failure
 /// without admitting the built-in error of a null read.
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Propagation {
     /// A checked result can return from this body.
     pub result: bool,

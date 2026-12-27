@@ -1395,7 +1395,7 @@ impl<'a> Typer<'a> {
                 let read = declared.map(|id| self.flow.local_read_type(id));
                 // ERR-12: a guard at the query may postdate the local whose
                 // initializer reads this binding. Replay reads it unrefined.
-                if in_initializer && read.is_some_and(|(_, present)| present) {
+                if in_initializer && read.as_ref().is_some_and(|(_, present)| *present) {
                     return deferred();
                 }
                 // A generic parameter is recorded as used, and has no local.
@@ -1459,8 +1459,8 @@ impl<'a> Typer<'a> {
             .map(query_binding)
             .chain(
                 locals
-                    .iter()
-                    .map(|&(at, ty)| (at, Argument::Type(ty.clone()))),
+                    .into_iter()
+                    .map(|(at, ty)| (at, Argument::Type(ty.into_owned()))),
             )
             .chain(replays.into_iter().map(replayed))
             .collect()
