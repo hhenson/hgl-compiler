@@ -167,6 +167,7 @@ analyser: partial
   An outer `?` allows omission. A nullable collection held inside an atomic
   needs a non-null payload for projection in composition (TYPE-14, ERR-12,
   GEN-19e, #3120). Tested in `element_reads`.
+- The analyser still wraps non-ordinary fields of an atomic struct in an extra `atomic`, as `map` over `what.legs` in `examples.atomic_fields` shows (#3865).
 - A bracket read or assignment on `list<V, N>` or `atomic<list<V, N>>` checks the same integer constants as a tuple. Positions from `-N` through `N - 1` are in range. Others report `list.index` at the index, including every constant position for an empty fixed list (GEN-21, GEN-33). A generic size or index waits for its instance (GEN-7i).
 - When a graph's deferred collection type settles, its bracket reads get the element type and take the implicit reads needed by the base, index or key (GEN-7, ERR-12, ERR-15). For a fixed list, reads and assignments check the retained index with the instance's generic arguments (GEN-7i, GEN-7p).
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
@@ -451,7 +452,7 @@ analyser: partial
 analyser: partial
 
 - Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
-- Left: a configured link in a longer chain selects `and_` or `or_`, not the chain's operator.
+- In graph composition a configured link selects its own `and_` or `or_` call. Adjacent unconfigured links can still form a chain (hgl_spec#640).
 
 ## EXPR-21
 
@@ -548,9 +549,14 @@ hgraph: done
 
 ## EXPR-34
 
+parser: planned
+
+- The cast `x as S` at comparison precedence (#3868).
+
 analyser: planned
 
 - `x is S` of a value and `T is S` of a type, each a `bool` (#2779).
+- The cast `x as S` returns `S?`. Graph casts and tests use the connection's retained shape (TIME-9a, #3868).
 
 ## EXPR-35
 

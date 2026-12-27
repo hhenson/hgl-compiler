@@ -27,6 +27,10 @@ const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
 const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
+const TEMPORAL: &str = "hgl_spec/spec/language/temporal-model.md";
+
+const TYPES: &str = "hgl_spec/spec/language/types-and-values.md";
+
 /// GEN-39 examples share the same pending declaration syntax.
 const fn dispatch(opening: &'static str) -> Pending {
     Pending {
@@ -47,10 +51,31 @@ pub const PENDING: &[Pending] = &[
     dispatch("module examples.dispatch_parts"),
     dispatch("test by_block {"),
     dispatch("module examples.dispatch_basket"),
+    dispatch("module examples.instruments"),
     Pending {
         file: GENERICS,
-        opening: "mesh price(what: atomic<Instrument>) -> result<f64, error> {",
-        reason: "GEN-40: mesh member rules pending (design #3022)",
+        opening: "mesh price(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> {",
+        reason: "GEN-40: mesh member rules pending (design #3022), TYPE-25: `with key` (#3884)",
+    },
+    Pending {
+        file: EXPRESSIONS,
+        opening: "module examples.is_test",
+        reason: "EXPR-34: the `as` cast (#3868)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "const fn first_by<T>(a: T, b: T) -> i64 {",
+        reason: "GEN-7s, TYPE-25: `with key` on a generic parameter (#3884)",
+    },
+    Pending {
+        file: TEMPORAL,
+        opening: "module examples.shape_held",
+        reason: "EXPR-34, TIME-9a: the `as` cast and leaf rule (#3868)",
+    },
+    Pending {
+        file: TYPES,
+        opening: "module examples.key_parts",
+        reason: "TYPE-25: `with key` (#3884)",
     },
     Pending {
         file: DIAGNOSTICS,

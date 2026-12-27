@@ -37,6 +37,7 @@ analyser: partial
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - A value parameter's value that the arguments or the place give is held to the parameter's type, as a written one is: a window's `3s`, or its `d * 2` of a `const d: duration`, is no `const n: i64` (`type.mismatch`), and an operator's candidate that declares one is not admitted (GEN-5, #2339). Tests: `sizes_given`.
 - A parameter an argument decided takes no list of another size, in either order: `type.mismatch` in a function's call, no candidate in an operator's (GEN-2b, #1622). Core's own `eq_` and `ne_` compare the two until core has a list's `compare_` (OPS-14). Tests: `operator_symbols`.
+- A `delta<T>` parameter infers `T` from a distinct delta type. An ordinary payload such as `f64` leaves `T` for an explicit type or another argument to decide (GEN-2b, hgl_core#907).
 - A later argument widens a parameter to an abstract struct the type decided inherits from whatever is written around it, in either order: a `T`, a `T?`, an `atomic<T>` or a `delta<atomic<T>>`, and a bare `T` given two atomic connections. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - Left: packs; temporal bodies
 
@@ -700,16 +701,16 @@ hgraph: planned
 
 analyser: unscheduled
 
-- Proposed: choice and coverage for a `mesh` by key. The design is recorded in #3022 and #3754. Implementation issues await the rules for mesh members.
+- Proposed: choice and coverage for a `mesh` by key, including `mesh.key_struct`. The design is recorded in #3022 and #3754. The member rules are tracked in hgl_spec#682.
 
 ## GEN-41
 
 analyser: planned
 
-- Proposed: prefer the nearer parent at R6 of operator selection (GEN-5n, #3850).
+- Prefer the nearer parent at R6 of operator selection (GEN-5n, #3850).
 
 ## GEN-42
 
 diagnostics: partial
 
-- The catalogue lists the proposed codes. ERR-16 already reserves both execution codes. Dispatch diagnostics and failures await declarations (#3844), coverage (#3845), recursion checks (#3847) and lowering (#3846). Mesh is unscheduled (GEN-40).
+- The catalogue lists the dispatch codes. ERR-16 already reserves both execution codes. Dispatch diagnostics and failures await declarations (#3844), coverage (#3845), recursion checks (#3847) and lowering (#3846). Mesh is unscheduled (GEN-40).

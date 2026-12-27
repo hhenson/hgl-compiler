@@ -64,6 +64,8 @@ hgraph: done
 
 - Lowers numeric arithmetic to the selected core candidate, retaining result type, floor
   division, modulo and floating-point special cases.
+- Finite floating-point `//` uses the remainder method, rounding the quotient
+  estimate to the nearest whole number with ties down and preserving signed zero (hgl_core#920).
 
 hgl-rust: partial
 
@@ -1667,7 +1669,8 @@ hgraph: partial
 
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
-- Left: native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections (#370).
+- The pinned Core examples cover partial members and forwarding composite zero updates. Their traces that need nullable collections remain `no-run` (#1605, #2587).
+- Native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections remain pending (#370). A lifted value candidate reads a growing list whole while the temporal candidate is pending (#3672).
 
 hgl-rust: partial
 
@@ -1677,6 +1680,10 @@ hgl-rust: partial
   whole-input checks remain open.
 
 ## RED-3
+
+analyser: planned
+
+- With the pinned Core, `reduce` in a local binding rejects an untyped callback beside an integer zero when the input list holds `f64` (GEN-5h, #3745).
 
 hgraph: partial
 
@@ -1756,6 +1763,7 @@ hgl-rust: partial
 hgraph: planned
 
 - `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+- The pinned Core suite includes a nullable combiner on a growing list, with its zero returned for an empty list (hgl_core#911).
 
 ## RED-9
 

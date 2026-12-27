@@ -218,6 +218,7 @@ analyser: partial
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
+- The `switch.return_value` warning for a same-line return and label with two valid readings remains pending (#3882).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 

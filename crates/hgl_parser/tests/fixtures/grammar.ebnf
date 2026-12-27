@@ -24,7 +24,7 @@ expression = or_expr ;
 or_expr = and_expr, { "||", [ operator_configuration ], and_expr } ;
 and_expr = equality_expr, { "&&", [ operator_configuration ], equality_expr } ;
 equality_expr = comparison_expr, { ( "==" | "!=" ), [ operator_configuration ], comparison_expr } ;
-comparison_expr = additive_expr, { ( "<" | "<=" | ">" | ">=" | "<=>" | "in" ), [ operator_configuration ], additive_expr | "is", type } ;
+comparison_expr = additive_expr, { ( "<" | "<=" | ">" | ">=" | "<=>" | "in" ), [ operator_configuration ], additive_expr | ( "is" | "as" ), type } ;
 additive_expr = multiplicative_expr, { ( "+" | "-" ), [ operator_configuration ], multiplicative_expr } ;
 multiplicative_expr = unary_expr, { ( "*" | "/" | "//" | "%" ), [ operator_configuration ], unary_expr } ;
 unary_expr = ( "-" | "!" ), [ operator_configuration ], unary_expr | postfix_expr ;
@@ -86,7 +86,7 @@ generic_parameters = "<", generic_parameter, { ",", generic_parameter }, [ "," ]
 generic_parameter = IDENTIFIER | "...", IDENTIFIER, [ cardinality ] | "const", IDENTIFIER, ":", value_type, [ "=", const_expression ] ;
 cardinality = "{", INTEGER_LITERAL, [ ":", ( INTEGER_LITERAL | "*" ) ], "}" ;
 generic_arguments = "<", generic_argument, { ",", generic_argument }, [ "," ], ">" ;
-generic_argument = type | const_expression | type_expansion ;
+generic_argument = type, [ key_parts ] | const_expression | type_expansion ;
 type_expansion = "...", type ;
 requires_clause = "requires", constraint_expression ;
 constraint_expression = constraint_or ;
@@ -107,7 +107,7 @@ operator_properties = "properties", "<", value_type, { ",", value_type }, ">", "
 operator_property = "associative" | "commutative" | "identity", "=", const_expression ;
 instantiate_decl = "instantiate", instantiation, { ",", instantiation }, [ "," ] ;
 instantiation = callable_name, "<", materialization_argument, { ",", materialization_argument }, [ "," ], ">" ;
-materialization_argument = type | const_expression | "_" ;
+materialization_argument = type, [ key_parts ] | const_expression | "_" ;
 # native-boundaries.md
 native_type_decl = [ "export" ], "native", "type", IDENTIFIER, [ native_type_body ] ;
 native_type_body = "{", [ NL ], [ native_property, { NL, native_property }, [ NL ] ], "}" ;
@@ -122,7 +122,7 @@ run_target = ( IDENTIFIER | qualified_name ), [ generic_arguments ], call_suffix
 # services-and-adaptors.md
 interface_decl = [ "export" ], ( feed_decl | subscribe_decl | request_decl | publish_decl | channel_decl ) ;
 feed_decl = "feed", callable_name, [ generic_parameters ], "(", ")", "->", type, [ requires_clause ] ;
-subscribe_decl = "subscribe", callable_name, [ generic_parameters ], "(", IDENTIFIER, ":", type, ")", "->", type, [ requires_clause ] ;
+subscribe_decl = "subscribe", callable_name, [ generic_parameters ], "(", IDENTIFIER, ":", type, [ key_parts ], ")", "->", type, [ requires_clause ] ;
 request_decl = "request", callable_name, [ generic_parameters ], configuration_parameters, "(", IDENTIFIER, ":", type, ")", "->", type, [ requires_clause ] ;
 publish_decl = "publish", callable_name, [ generic_parameters ], "(", IDENTIFIER, ":", type, ")", [ requires_clause ] ;
 channel_decl = "channel", callable_name, [ generic_parameters ], "(", [ IDENTIFIER, ":", type ], ")", [ "->", type ], [ requires_clause ] ;
@@ -175,9 +175,11 @@ value_tuple_member = value_type | "...", value_type ;
 list_type = "list", "<", type, [ ",", size_expression ], ">" ;
 value_list_type = "list", "<", value_type, [ ",", size_expression ], ">" ;
 size_expression = additive_expr | "unbounded" ;
-set_type = "set", "<", value_type, ">" ;
-dict_type = "dict", "<", value_type, ",", type, ">" ;
-value_dict_type = "dict", "<", value_type, ",", value_type, ">" ;
+set_type = "set", "<", value_type, [ key_parts ], ">" ;
+dict_type = "dict", "<", value_type, [ key_parts ], ",", type, ">" ;
+value_dict_type = "dict", "<", value_type, [ key_parts ], ",", value_type, ">" ;
+key_parts = "with", "key", "{", key_part, { ",", key_part }, [ "," ], "}" ;
+key_part = "type" | ".", member_name ;
 rolling_window_type = "rolling_window", "<", value_type, ",", const_expression, [ ",", const_expression ], ">" ;
 endpoint_type = "endpoint", "<", type, ">" ;
 result_type = "result", "<", value_type, ",", value_type, ">" ;

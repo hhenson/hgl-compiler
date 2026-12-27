@@ -149,6 +149,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "endpoint.position"),
     (Category::Type, "nullable.key"),
     (Category::Type, "key.unstable"),
+    (Category::Type, "key.form"), // TYPE-25, pending #3884
     (Category::Type, "generic.argument_count"),
     (Category::Type, "list.size"),
     (Category::Type, "generic.kind_conflict"),
@@ -263,6 +264,7 @@ pub const EXECUTION_CODES: &[&str] = &[
     "value.write_after_invalidate", // TIME-7
     "value.no_field",               // TYPE-16i
     "enum.no_member",
+    "struct.unknown", // TIME-9a, pending #3868
     "switch.unmatched",
     "impl.unmatched", // GEN-42
     "store.key_type",
@@ -294,6 +296,8 @@ pub fn is_execution(code: &str) -> bool {
 pub const WARNING_CODES: &[&str] = &[
     // LEX-12: the run's log has it, from `libhglrt`.
     "date_time.offset_chosen",
+    "key.unstable_struct", // TYPE-1, pending #3878
+    "mesh.key_struct",     // GEN-40, design #3022
     "name.hides_function",
     "name.hides_declaration",
     "node.no_activation",
@@ -304,6 +308,7 @@ pub const WARNING_CODES: &[&str] = &[
     "requires.incomplete",
     "requires.unused",
     "statement.no_effect",
+    "switch.return_value", // CTRL-6, pending #3882
 ];
 
 /// True when the catalogue lists `code` as a warning.

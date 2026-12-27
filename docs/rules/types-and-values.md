@@ -11,6 +11,7 @@ analyser: partial
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
+- Rejection and execution failure for unstable whole abstract-struct keys, and the `key.unstable_struct` warning at their written types, remain pending (#3878).
 
 optimiser: done
 
@@ -151,6 +152,7 @@ hgraph: partial
 analyser: partial
 
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
+- Cycles through another module's struct inside an `atomic`, and unsized lists or dictionaries of atomic elements outside it, remain pending (#3865).
 
 lowering: partial
 
@@ -830,3 +832,13 @@ hgl-rust: partial
 - The flat byte value helper preserves both the octets and their allocation
   through `contiguous`. The shared cases test both. Segmented byte storage,
   constants and `is_contiguous` emission still wait.
+
+## TYPE-25
+
+parser: planned
+
+- `with key {type, .field}` on a set element, dictionary key, subscribe parameter or generic argument (#3884).
+
+analyser: planned
+
+- Key parts, their type and duplicate checks (`key.form`), and the keyed collection's identity (#3884).
