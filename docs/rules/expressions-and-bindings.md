@@ -236,6 +236,7 @@ hgraph: partial
 - Writes a tuple with an entry that is a connection as a structural port of its positions, which makes no node: each is the connection or the constant it is given (`hglrt::made`, FN-3) (#1327).
 - Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
 - Traces a connection of `tuple<>` and wires `()` as a constant one, which ticks once (TIME-7, #1173).
+- Prints the singleton comma in tuple values and tuple delta updates in application and trace failure text.
 
 ## EXPR-9
 

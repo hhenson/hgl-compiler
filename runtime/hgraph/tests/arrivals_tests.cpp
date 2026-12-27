@@ -264,6 +264,29 @@ TEST_CASE("CSVC-11, TYPE-16i.4–5: invalid removals survive conflation for publ
     const PairD given{.a = 1};
     CHECK(conflated<PairTS>({bad_field, given}) == std::vector<PairD>{bad_field, given});
 
+    using Tuple = hgraph::UnNamedTSB<Field<"_0", Int>, Field<"_1", Int>>;
+    using TupleD = Change<Tuple>;
+    const TupleD bad_position{{}, {2}};
+    const TupleD update{{i64{1}, std::nullopt}};
+    CHECK(conflated<Tuple>({update, update}) == std::vector<TupleD>{update});
+    const auto taken = conflated<Tuple>({bad_position, update});
+    REQUIRE(taken == std::vector<TupleD>{bad_position, update});
+    try {
+        hglrt::detail::check_removed(taken.front(), std::source_location::current());
+        FAIL("expected publication's removal check to reject the position");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == "value.index_out_of_range");
+    }
+
+    // The parent must check its child even though the tuple's own children are scalars.
+    using Nested = hgraph::UnNamedTSB<Field<"_0", Tuple>>;
+    using NestedD = Change<Nested>;
+    const NestedD bad_child{{bad_position}};
+    const NestedD update_child{{update}};
+    CHECK(conflated<Nested>({update_child, bad_child, update_child}) ==
+          std::vector<NestedD>{update_child, bad_child, update_child});
+    CHECK(conflated<hgraph::UnNamedTSB<>>({{}, {}}) == std::vector<std::tuple<>>{{}});
+
     using MaybePair = TS<Optional<t::Pair>>;
     using MaybePairD = Change<MaybePair>;
     const MaybePairD null_pair{};

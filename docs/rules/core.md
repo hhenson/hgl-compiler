@@ -1019,6 +1019,7 @@ analyser: partial
 
 - `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
 - A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
+- Left: writable places through a nullable composite (TYPE-9, END-7, END-8, #1605).
 - Left: a place in an input is `endpoint.argument`, as an input itself is under END-4, where the text has `binding.immutable`.
 
 hgraph: partial
@@ -1026,7 +1027,7 @@ hgraph: partial
 - A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
-- Left: a dictionary's entry.
+- Left: a dictionary's entry and places through a nullable composite (#1605).
 
 hgl-rust: partial
 
@@ -2332,7 +2333,7 @@ hgraph: partial
 - `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
 - An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
 - A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions (TYPE-16h.6).
-- A delta removing an unknown struct field, or naming an invalid removed part in a nullable struct or tuple, stays separate so publication reports the removal error (TYPE-16i.4–5).
+- A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026, #2586).
