@@ -223,6 +223,32 @@ TEST_CASE("CSVC-11, TYPE-16: partial offers keep omitted fields of an initialize
     CHECK(merged.held.back() == in_order.held.back());
 }
 
+TEST_CASE("CSVC-11, TYPE-16: a batch of partial offers to a published nullable stays bounded") {
+    using Schema = TS<Optional<t::Pair>>;
+    using D = Change<Schema>;
+    const D initial{PairD{.a = 1, .b = 2}};
+    std::vector<D> offers;
+    for (i64 value = 3; value <= 100; ++value) {
+        offers.emplace_back(PairD{.a = value});
+    }
+    const auto changes = conflated<Schema>(offers);
+    REQUIRE(changes == std::vector<D>{PairD{.a = 3}, PairD{.a = 100}});
+
+    auto& [in_order, merged] = sides<Schema>;
+    in_order = merged = {};
+    in_order.given = {{initial}};
+    merged.given = {{initial}};
+    for (const D& offer : offers) {
+        in_order.given.push_back({offer});
+        merged.given.emplace_back();
+    }
+    merged.given.back() = changes;
+    run_sides<Schema>();
+    REQUIRE(merged.held.size() == in_order.given.size());
+    CHECK(merged.held.back() == "(100 2)");
+    CHECK(merged.held.back() == in_order.held.back());
+}
+
 TEST_CASE("CSVC-11, TYPE-16: a complete nested initialization replaces a nested null in one offer") {
     using MaybeDeep = TS<Optional<t::Deep>>;
     using DeepD = Change<MaybeDeep>;

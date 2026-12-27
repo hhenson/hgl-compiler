@@ -662,7 +662,7 @@ class MergedNullable {
     explicit MergedNullable(bool) {}
     [[nodiscard]] bool takes(const Delta& change) const {
         if (!change.value.has_value()) {
-            return !needs_payload_;
+            return !needs_payload_ && !first_partial_.has_value();
         }
         const D& given = *change.value;
         const bool null = null_ && !there_;
@@ -698,8 +698,16 @@ class MergedNullable {
         if (!hglrt::detail::sets_part<T>(*change.value)) {
             return;
         }
-        if (!there_) {
-            needs_payload_ = hglrt::detail::extent_of<T>(*change.value) != hglrt::detail::delta_extent::whole;
+        if (!there_ && hglrt::detail::extent_of<T>(*change.value) != hglrt::detail::delta_extent::whole) {
+            if constexpr (AtEndpoint && !hglrt::detail::is_tuple<T>::value) {
+                // Publish the first partial on its own to check that a payload
+                // exists. The remaining partials can share one merged delta.
+                first_partial_.emplace(std::move(change));
+                there_ = true;
+                return;
+            } else {
+                needs_payload_ = true;
+            }
         }
         if constexpr (!AtEndpoint) {
             // A complete initialization replaces a nested null in the whole
@@ -727,6 +735,9 @@ class MergedNullable {
         if (null_) {
             return Delta{};
         }
+        if (first_partial_.has_value()) {
+            return std::move(first_partial_);
+        }
         if (auto first = set_->before(); first.has_value()) {
             return Delta{*std::move(first)};
         }
@@ -736,6 +747,9 @@ class MergedNullable {
     [[nodiscard]] Delta after() {
         if (set_.has_value()) {
             return Delta{set_->after()};
+        }
+        if (first_partial_.has_value()) {
+            return *std::move(first_partial_);
         }
         return null_ ? Delta{} : Delta{D{}};
     }
@@ -750,6 +764,7 @@ class MergedNullable {
     /// Whether what was said since a null, or in all, gives the T a value.
     bool there_ = false;
     std::optional<Set> set_{};
+    std::optional<Delta> first_partial_{};
 };
 
 template <class T, class D>

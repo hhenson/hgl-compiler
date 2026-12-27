@@ -23,6 +23,7 @@ use super::lifting::{
 use super::modes::{CapturePlace, Modes};
 use super::operands::takes_its_type;
 use super::read_flow::LoopMark;
+use super::read_results::Reports;
 
 use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer, children};
@@ -1108,6 +1109,7 @@ impl<'a> Typer<'a> {
         // table can store only one type at a source location.
         let outer_written = self.results.collect_written(None);
         for field in members {
+            let observed = self.results.reports().map_or(0, Reports::len);
             let name_ty = Type::Scalar(Scalar::Str);
             let name_local = self.declare(
                 name.text.as_ref(),
@@ -1158,6 +1160,14 @@ impl<'a> Typer<'a> {
             // TYPE-18: the next pass reads the same syntax with a
             // different field binding. Keep only the enclosing queries.
             self.restore_type_queries(type_queries);
+            // CORE-11: each pass has calls of its own, at the same sites.
+            if let Some(reports) = self
+                .results
+                .reports()
+                .filter(|reports| reports.every_call())
+            {
+                reports.list_cases(observed);
+            }
             statements.push(pass_block(pass, at));
         }
         self.results.collect_written(outer_written);

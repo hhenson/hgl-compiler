@@ -1022,7 +1022,7 @@ pub(in crate::values) fn instances_hold(
                         continue;
                     }
                     match typer.select_at_instance(call, instance, &enclosing_packs, None) {
-                        AtInstance::Selected(chosen, given) => {
+                        AtInstance::Selected(chosen, given, _) => {
                             let (module, declaration, generics) =
                                 (chosen.module, chosen.declaration, chosen.generics.clone());
                             let type_packs = chosen.type_packs.clone();
