@@ -16,6 +16,8 @@ mod list_checks;
 mod records;
 mod release;
 mod sdk_stamp;
+#[cfg(unix)]
+mod test_pack;
 
 use core_target::CoreTarget;
 
@@ -47,6 +49,19 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Build Cargo test programs and archive them with their tracked sources.
+    #[cfg(unix)]
+    PackTests {
+        archive: PathBuf,
+        #[arg(last = true)]
+        cargo_options: Vec<OsString>,
+    },
+    /// Relocate an unpacked test archive and run a command from it.
+    #[cfg(unix)]
+    Packed {
+        #[command(subcommand)]
+        command: test_pack::PackCommand,
+    },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
@@ -174,6 +189,13 @@ enum Mode {
 
 fn run(mode: Mode) -> Result<bool> {
     match mode {
+        #[cfg(unix)]
+        Mode::PackTests {
+            archive,
+            cargo_options,
+        } => test_pack::create(&archive, &cargo_options)?,
+        #[cfg(unix)]
+        Mode::Packed { command } => return test_pack::run(command),
         Mode::CheckCore {
             hgl,
             core,

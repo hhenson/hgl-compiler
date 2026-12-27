@@ -295,6 +295,15 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
     // A packed tree of sources is no Git checkout: it has no pin to hold the
     // sources to.
     if root.join(".git").exists() {
+        if cfg!(unix)
+            && !Command::new("sh")
+                .arg("scripts/check-python.sh")
+                .current_dir(&root)
+                .status()?
+                .success()
+        {
+            return Ok(false);
+        }
         let unpinned = checkout::unpinned(&root)
             .ok_or("`git submodule status` failed: whether spec/ is at its pins is unknown")?;
         for path in &unpinned {

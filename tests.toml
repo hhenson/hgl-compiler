@@ -8,7 +8,7 @@
 # with the packed SDK, and `hgl-tests` chooses the test programs (both in recipe.toml).
 #
 # `needs` are v2's but for these: a test step cannot need a build step or a source, the SDK
-# is an artifact, and python3 runs `hgl-tests`. `cxx_cache` needs a source, so it is gone.
+# is an artifact. `cxx_cache` needs a source, so it is gone.
 repo = "hgl-compiler"
 unit = "repository"
 env = { CARGO_TERM_COLOR = "never", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }
@@ -28,7 +28,7 @@ steps = ["test-full", "sdk-full", "sdk-sanitize-full", "macos-sdk-full", "macos-
 [[step]]
 name = "check-lists"
 on = ["main", "pull-request", "workflow-dispatch"]
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
+run = "tar -xf artifacts/test-programs/test-programs.tar.xz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
 platforms = ["linux"]
 parallel_safe = true
 memory_per_job_mib = 448
@@ -36,7 +36,7 @@ job_budget_mib = 3072
 memcap_gb = 4
 time = "10m"
 parser = "cargo"
-needs = ["tool:tar", "tool:python3", "tool:git"]
+needs = ["tool:tar", "tool:git"]
 
 [[step]]
 name = "check-lists-pins"
@@ -47,7 +47,7 @@ paths = [
     "crates/hgl_analyser/tests/conformance_warnings.toml", "crates/hgl_cli/tests/check.rs",
     "crates/hgl_cli/tests/common/cases.rs", "crates/hgl_hgraph/ci/unsupported_cases.toml",
 ]
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
+run = "tar -xf artifacts/test-programs/test-programs.tar.xz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
 platforms = ["linux"]
 parallel_safe = true
 memory_per_job_mib = 512
@@ -55,7 +55,7 @@ job_budget_mib = 3072
 memcap_gb = 8
 time = "40m"
 parser = "cargo"
-needs = ["tool:tar", "tool:python3", "tool:git"]
+needs = ["tool:tar", "tool:git"]
 
 # --- The workspace's tests ---
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
@@ -63,14 +63,14 @@ needs = ["tool:tar", "tool:python3", "tool:git"]
 [[step]]
 name = "test"
 on = ["main", "pull-request", "workflow-dispatch"]
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests all"
+run = "tar -xf artifacts/test-programs/test-programs.tar.xz && ./hgl-tests packed all"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 5376
 memcap_gb = 8
 time = "60m"
 parser = "cargo"
-needs = ["tool:tar", "tool:python3", "tool:git"]
+needs = ["tool:tar", "tool:git"]
 
 # `time` fits a Mac that gives the step 2 jobs, the least on a busy host. With 2 jobs v2's
 # step was cut at 60 minutes on mac256, in its last long test program; mac192 needs about
@@ -78,21 +78,21 @@ needs = ["tool:tar", "tool:python3", "tool:git"]
 [[step]]
 name = "test-full"
 on = ["nightly", "release"]
-run = "tar -xf artifacts/test-full-programs/test-full-programs.tar.gz && ./hgl-tests all"
+run = "tar -xf artifacts/test-full-programs/test-full-programs.tar.xz && ./hgl-tests packed all"
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 6144
 memcap_gb = 8
 time = "120m"
 parser = "cargo"
-needs = ["tool:tar", "tool:python3", "tool:git"]
+needs = ["tool:tar", "tool:git"]
 
 # The analyser's layers.toml may not rise above the base's, which the build packs.
 [[step]]
 name = "check-analyser-layers"
 on = ["pull-request"]
 paths = ["crates/hgl_analyser/**"]
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-analyser-layers --base ../artifacts/analyser-layers-base/base-layers.toml"
+run = "tar -xf artifacts/test-programs/test-programs.tar.xz && ./hgl-tests packed run target/debug/hgl_build_tool check-analyser-layers --base ../artifacts/analyser-layers-base/base-layers.toml"
 cargo_group = "core"
 parallel_safe = true
 memory_per_job_mib = 512
@@ -100,7 +100,7 @@ job_budget_mib = 3072
 memcap_gb = 4
 time = "10m"
 parser = "lines"
-needs = ["tool:tar", "tool:python3"]
+needs = ["tool:tar"]
 
 # --- libhglrt's tests, plain then sanitized ---
 [[step]]
@@ -148,7 +148,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 [[step]]
 name = "sdk-plain"
 on = ["main", "pull-request", "workflow-dispatch"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk gate"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed sdk gate"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
@@ -158,12 +158,12 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "90m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-full"
 on = ["nightly", "release"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk full"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed sdk full"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
@@ -173,7 +173,7 @@ job_budget_mib = 15360
 memcap_gb = 20 # #2975
 time = "90m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-sanitize"
@@ -186,7 +186,7 @@ paths = [
     "crates/hgl_cli/tests/cpp/**",
 ]
 address_limit = false
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk gate"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed sdk gate"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
 cargo_group = "sdk-sanitize"
@@ -196,13 +196,13 @@ job_budget_mib = 20480
 memcap_gb = 29 # #2975
 time = "120m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-sanitize-full"
 on = ["nightly", "release"]
 address_limit = false
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk full"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed sdk full"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
 cargo_group = "sdk-sanitize"
@@ -212,12 +212,12 @@ job_budget_mib = 30720
 memcap_gb = 44
 time = "120m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # Core's cases are held to crates/hgl_hgraph/ci/unsupported_cases.toml by hgl_build_tool.
 [[step]]
 name = "build-tool-test"
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests crate hgl_build_tool"
+run = "tar -xf artifacts/test-programs/test-programs.tar.xz && ./hgl-tests packed crate hgl_build_tool"
 platforms = ["linux"]
 cargo_group = "core"
 parallel_safe = true
@@ -226,11 +226,11 @@ job_budget_mib = 3072
 memcap_gb = 4
 time = "20m"
 parser = "cargo"
-needs = ["tool:tar", "tool:python3", "tool:git"]
+needs = ["tool:tar", "tool:git"]
 
 [[step]]
 name = "core-cases"
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests pool target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 cargo_group = "core"
@@ -240,11 +240,11 @@ job_budget_mib = 9216
 memcap_gb = 11 # #2975
 time = "60m"
 parser = "lines"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "core-doc-examples"
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests run target/debug/hgl test spec/hgl_core/hgl --target hgraph"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed run target/debug/hgl test spec/hgl_core/hgl --target hgraph"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-core-docs" }
 cargo_group = "core-docs"
@@ -254,7 +254,7 @@ job_budget_mib = 6144
 memcap_gb = 8
 time = "60m"
 parser = "hgl-test"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # --- macOS ---
 # The sanitized steps set address_limit = false (ASan under `hgl-ai cap`). macOS reserves a
@@ -297,7 +297,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 [[step]]
 name = "macos-sdk-plain"
 on = ["main", "pull-request", "workflow-dispatch"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk gate"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed sdk gate"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
@@ -307,12 +307,12 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "90m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-full"
 on = ["nightly", "release"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk full"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed sdk full"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
@@ -322,11 +322,11 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "90m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-core-cases"
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests pool target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-core" }
 cargo_group = "core"
@@ -336,7 +336,7 @@ job_budget_mib = 12288
 memcap_gb = 16
 time = "60m"
 parser = "lines"
-needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-sanitize"
@@ -349,7 +349,7 @@ paths = [
     "crates/hgl_cli/tests/cpp/**",
 ]
 address_limit = false
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk gate"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed sdk gate"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
 cargo_group = "sdk-sanitize"
@@ -359,13 +359,13 @@ job_budget_mib = 28160
 memcap_gb = 36
 time = "120m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-sanitize-full"
 on = ["nightly", "release"]
 address_limit = false
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests sdk full"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed sdk full"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
 cargo_group = "sdk-sanitize"
@@ -375,7 +375,7 @@ job_budget_mib = 28160
 memcap_gb = 36
 time = "120m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-core-cases-sanitize"
@@ -394,7 +394,7 @@ paths = [
     "crates/hgl_build_tool/src/main.rs", "crates/hgl_build_tool/src/core_gate*",
     "crates/hgl_build_tool/src/core_gate/**",
 ]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests pool target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.xz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool check-core target/debug/hgl spec/hgl_core"
 platforms = ["macos"]
 address_limit = false
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-core-sanitize" }
@@ -405,4 +405,4 @@ job_budget_mib = 28160
 memcap_gb = 36
 time = "90m"
 parser = "lines"
-needs = ["sdk:hgraph-deps", "tool:tar", "tool:python3"]
+needs = ["sdk:hgraph-deps", "tool:tar"]

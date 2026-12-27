@@ -54,7 +54,7 @@ sha256 = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
 
 [[step]]
 name = "fmt"
-run = "cargo fmt --check"
+run = "scripts/check-python.sh && cargo fmt --check"
 cargo_group = "lint"
 parallel_safe = true
 memory_per_job_mib = 128
@@ -137,6 +137,7 @@ needs = ["tool:git"]
 # sandbox does not allow.
 # It serves steps with different `on` and `paths`, so it has neither and always runs. On
 # macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
+# XZ keeps the stripped harnesses within the builder's artifact budget.
 #
 # The tests have paths of the checkout compiled in: CARGO_MANIFEST_DIR, CARGO_BIN_EXE_hgl
 # and CARGO_TARGET_TMPDIR. `packed-rustc` compiles them with a path of a fixed length in
@@ -146,22 +147,13 @@ needs = ["tool:git"]
 name = "test-programs"
 run = '''
 set -eu
-python3 -B scripts/tests/test_run_test_programs.py
-python3 -B scripts/tests/test_check_hgraph_sdk.py
-python3 -B scripts/tests/test_packed_sdk.py
-cp scripts/pack/packed-rustc "$HGL_AI_BUILD_DIR/packed-rustc"
-
-cp scripts/pack/keep-doc-test "$HGL_AI_BUILD_DIR/keep-doc-test"
-
-cp scripts/pack/pack-tests "$HGL_AI_BUILD_DIR/pack-tests"
-
-cp scripts/pack/hgl-tests "$HGL_AI_BUILD_DIR/hgl-tests"
-(cd "$HGL_AI_BUILD_DIR" && chmod +x packed-rustc keep-doc-test pack-tests hgl-tests)
+export CARGO_PROFILE_DEV_OPT_LEVEL=1
+export CARGO_PROFILE_DEV_STRIP=symbols
 set --
 if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
-"$HGL_AI_BUILD_DIR/pack-tests" test-programs "$@"
+cargo "$@" run --locked -p hgl_build_tool -- pack-tests "$HGL_AI_BUILD_DIR/test-programs.tar.xz" -- "$@"
 '''
-artifacts = ["$HGL_AI_BUILD_DIR/test-programs.tar.gz"]
+artifacts = ["$HGL_AI_BUILD_DIR/test-programs.tar.xz"]
 cargo_group = "test-programs"
 parallel_safe = true
 memory_per_job_mib = 448
@@ -169,7 +161,7 @@ job_budget_mib = 5376
 memcap_gb = 8
 time = "60m"
 parser = "cargo"
-needs = ["tool:cargo", "tool:git", "tool:python3"]
+needs = ["tool:cargo", "tool:git", "tool:tar"]
 
 # `test` ignores the slow tests; the feature `nightly` runs them too.
 [[step]]
@@ -177,11 +169,13 @@ name = "test-full-programs"
 on = ["nightly", "release"]
 run = '''
 set -eu
-set -- --features nightly
-if [ "$(uname -s)" = Darwin ]; then set -- "$@" --config "profile.dev.package.'*'.opt-level=3"; fi
-"$HGL_AI_BUILD_DIR/pack-tests" test-full-programs "$@"
+export CARGO_PROFILE_DEV_OPT_LEVEL=1
+export CARGO_PROFILE_DEV_STRIP=symbols
+set --
+if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
+cargo "$@" run --locked -p hgl_build_tool -- pack-tests "$HGL_AI_BUILD_DIR/test-full-programs.tar.xz" -- --features nightly "$@"
 '''
-artifacts = ["$HGL_AI_BUILD_DIR/test-full-programs.tar.gz"]
+artifacts = ["$HGL_AI_BUILD_DIR/test-full-programs.tar.xz"]
 cargo_group = "test-programs"
 parallel_safe = true
 memory_per_job_mib = 512
@@ -189,7 +183,7 @@ job_budget_mib = 6144
 memcap_gb = 8
 time = "60m"
 parser = "cargo"
-needs = ["step:test-programs", "tool:cargo", "tool:git", "tool:python3"]
+needs = ["tool:cargo", "tool:git", "tool:tar"]
 
 # --- The SDK and the runtime library ---
 # The SDK for the tests, and what the steps below share. `with-sdk` is for the tester,
