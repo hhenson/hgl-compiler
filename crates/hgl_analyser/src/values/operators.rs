@@ -13,7 +13,7 @@ use super::requests::{
     OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
 pub(super) use crate::program_tables::ReflectedCall;
-use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
