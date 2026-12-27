@@ -1079,6 +1079,26 @@ the equality decision in its checked core body. For TST-1, the instance
 table temporarily retains that decision from the reread with the calling
 module's test candidates. The report consumes it at the end of analysis.
 
+`analyse_open_calls` asks the same records which calls another program could
+redirect (CORE-11, #3721), for
+[`hgl check --open-calls`](cli.md#calls-a-program-could-redirect). It also
+observes generic bodies, once and as written, and the calls the report above
+has no site for: `x += y`, a function given by name, an `expect`, an enum's
+numbers, generic defaults and law identities. `Call::basis` says what settles a
+call that is not decided once (GEN-7): the body's `requires`, a constant of a
+pass (CTRL-16), or its cases, each with its request and decision in
+`Call::members`: the passes over a struct's fields, the domains of a law, the
+types of a membership, and the pack keys and spread lengths that
+`values/open_cases.rs` tries. A trial has a reader of its own
+(`Typer::observed_apart`): it spends nothing of the body's allowances, and
+`Program::read_apart` puts back the tables it writes in the program. A case
+that no instance is shown to have, `Basis::Supposed`, can show a call closed
+and not open.
+`open_calls.rs` then asks of each decision which step of GEN-5 could prefer
+another candidate. A candidate's parameter may have any
+type (GEN-6b is not enforced), so an operator's own concrete type closes no
+call; it does settle whether brackets are a list, a set or a dictionary.
+
 ### Symbols
 
 The compiler has no table of what an operator admits. A symbol stands

@@ -107,8 +107,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 85
 functions_over_400 = 2
-largest_cycle = 102
-largest_cycle_without_doors = 53
+largest_cycle = 103
+largest_cycle_without_doors = 54
 modes_writers = 1
 program_writers = 12
 results_writers = 1
@@ -212,6 +212,7 @@ results_writers = 1
 "values/channels" = 10
 "values/selected_calls" = 10
 "values/slice_constants" = 10
+"values/open_cases" = 10
 "formatting" = 10
 # 11 Typing: expressions
 "values/expressions" = 11
@@ -252,6 +253,7 @@ results_writers = 1
 "service_instances" = 15
 "store_keys" = 15
 # 16 Output
+"open_calls" = 16
 "monomorphise" = 16
 "call_inputs" = 16
 "layout_applications" = 16

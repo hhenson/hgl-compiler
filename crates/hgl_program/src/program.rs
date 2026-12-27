@@ -133,7 +133,107 @@ impl Drop for WitnessAllowance<'_> {
     }
 }
 
+/// A table of the program as it stood, put back where this is dropped.
+struct Saved<'a, T> {
+    table: &'a std::cell::RefCell<T>,
+    /// `Option`: `drop` moves the value out of a borrowed `self`.
+    value: Option<T>,
+}
+
+impl<'a, T: Clone> Saved<'a, T> {
+    fn of(table: &'a std::cell::RefCell<T>) -> Self {
+        let value = Some(table.borrow().clone());
+        Self { table, value }
+    }
+}
+
+impl<T> Drop for Saved<'_, T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            self.table.replace(value);
+        }
+    }
+}
+
 impl Program {
+    /// Keeps what is read while the result lives apart from the program: a
+    /// reading writes these tables through a shared reference, and a reading
+    /// made only to be observed (CORE-11) leaves nothing in them that a
+    /// later one could answer to. It has its own witness allowance too.
+    #[must_use]
+    pub fn read_apart(&self) -> impl Sized + use<'_> {
+        // No `..`: a new table does not compile until it is named here.
+        let Program {
+            instance_set,
+            instance_call_fits,
+            rejected_instances,
+            deferred_uses,
+            requirement_uses,
+            query_sources,
+            cold_pool_reads,
+            equalities,
+            private_operator_uses,
+            reported_parts,
+            declared_tests,
+            judged_branches,
+            skipped_branches,
+            selected_store_routes,
+            selected_const_demands,
+            // The allowance below puts this back.
+            witness_paths: _,
+            // `Typer::take_back` does, a module's `warning_reads` among them.
+            unplanned_module_patterns: _,
+            modules: _,
+            // `StoreInputScope` does.
+            store_input_contexts: _,
+            // Made once and kept: the same whichever reading asks first.
+            layout_queries: _,
+            type_value_storage: _,
+            float_key_storage: _,
+            runtime_store_key_owners: _,
+            // Not written through a shared reference.
+            has_dependent_type_queries: _,
+            deferred_type_fits: _,
+            callback_phase_bodies: _,
+            graph_sources: _,
+            deferred_list_sizes: _,
+            generic_field_loops: _,
+            inferred_key_exprs: _,
+            module_by_header: _,
+            sources: _,
+            const_demands: _,
+            runtime_store_keys: _,
+            changing_store_slots: _,
+            generic_store_bodies: _,
+            generic_payload_bodies: _,
+            instance_sites: _,
+            pack_branch_reports: _,
+            body_tree: _,
+        } = self;
+        (
+            WitnessAllowance::enter(self),
+            (
+                Saved::of(instance_set),
+                Saved::of(instance_call_fits),
+                Saved::of(rejected_instances),
+                Saved::of(deferred_uses),
+                Saved::of(requirement_uses),
+                Saved::of(query_sources),
+                Saved::of(cold_pool_reads),
+            ),
+            (
+                Saved::of(equalities),
+                Saved::of(private_operator_uses),
+                Saved::of(reported_parts),
+                Saved::of(declared_tests),
+                Saved::of(judged_branches),
+                Saved::of(skipped_branches),
+                Saved::of(selected_store_routes),
+                Saved::of(selected_const_demands),
+            ),
+        )
+    }
+
     /// Reserve one GEN-10b path before constructing its trial.
     pub fn start_witness_path(&self) -> bool {
         let left = self.witness_paths.get().expect("a scoped witness search");

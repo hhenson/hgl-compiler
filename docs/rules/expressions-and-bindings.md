@@ -26,7 +26,8 @@ analyser: partial
 lowering: partial
 
 - Graph wiring holds arguments that act or can fail in evaluation order, written arguments before defaults; it names each temporary before its use and holds earlier arguments across a later rebinding, named calls included (`hgl_lower::wire`, #1656).
-- Hook operands use the call ordering rule, including checked reads. Changes include blocks with statements and calls that can assign a place through a `var` argument (FN-15, #3556). Calls themselves remain typed.
+- Hook operands use the call ordering rule, including checked reads. Changes include blocks with statements and calls that can assign a place through a `var` argument (FN-15, #3556).
+- A value call holds its arguments in the order written and says whether each is evaluated before the next (`code::Call`, #3713). Tested in `node_calls` and `tests/check.rs`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -111,7 +112,7 @@ analyser: partial
 lowering: partial
 
 - Records integer literal widening in hook values as `Convert` (#3556).
-- Left: conversions inside still-typed calls and constructions.
+- Left: conversions inside still-typed constructions.
 
 ## EXPR-6
 
@@ -290,6 +291,11 @@ analyser: partial
 
 - The configuration of `&&` and `||` is read between the operands, and that of `!` before its operand, in value code and a graph (#1280). Tests: `operator_symbols`, `selections`.
 
+lowering: partial
+
+- A value call keeps the order written apart from the order of its parameters (`code::Call::order`, #3713). Tested in `node_calls`.
+- Left: the forms the `hgraph` entry of EXPR-2 lists.
+
 hgraph: done
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
@@ -400,6 +406,7 @@ analyser: partial
 lowering: partial
 
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
+- One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
 - Left: writes through list or dictionary indices and atomic fields.
 
 hgraph: partial

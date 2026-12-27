@@ -1722,7 +1722,13 @@ impl<'a> Typer<'a> {
                 call.origin = Origin::Implied("FMT-5");
                 call.setting = Setting::ValueBody;
                 if !untold {
-                    call.outcome = self.report_outcome(operator, &given, &selected, excluded);
+                    call.outcome = self.report_outcome(
+                        operator,
+                        &given,
+                        &selected,
+                        excluded,
+                        Some(Role::Value),
+                    );
                     // FMT-5 diagnoses a missing unique conversion even
                     // when GEN-5 has several survivors. Keep those ties.
                     if let Outcome::Rejected { code, .. } = &mut call.outcome {
@@ -1735,7 +1741,7 @@ impl<'a> Typer<'a> {
             } else if Some(operator.module) == program.core()
                 && matches!(op.name.as_str(), "eq_" | "compare_")
                 && let Outcome::Selected(report) =
-                    self.report_outcome(operator, &given, &selected, excluded)
+                    self.report_outcome(operator, &given, &selected, excluded, None)
             {
                 comparison = Some(std::rc::Rc::from(report));
             }

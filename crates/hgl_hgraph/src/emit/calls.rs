@@ -4,13 +4,13 @@
 //! runtime library defines (NATIVE-7). Part of the transpiler, the last
 //! stage.
 //!
-//! Each parameter is given its argument, or what `hgl_lower` says one
-//! left out is given (UNIT-8): a default, read with nothing in scope
-//! (UNIT-7), or `null`. A `var` parameter is given the place its argument
-//! names (FN-15), and a call that assigns places stands as a statement of
-//! its own. An argument read from a place that the same call gives a
-//! `var` parameter is a copy: "The call changes the place and no value"
-//! (FN-15, the copy rule).
+//! `hgl_lower::code::Call` says what a call calls, what each parameter is
+//! given and how, in the order it is evaluated, and what one left out is
+//! given (UNIT-7, UNIT-8). This module writes that. A `var` parameter is
+//! given the place its argument names (FN-15), and a call that assigns
+//! places stands as a statement of its own. Two kinds of place are copied
+//! back for what C++ can refer to: an element of a `list<bool>`, and a
+//! field of an abstract struct that another argument reads.
 //!
 //! An inline computed spread supplies the arguments selected by the
 //! analyser's passes (FN-19, CTRL-16). A skipped entry leaves the
@@ -38,32 +38,29 @@
 //! Core's `write` uses the ordinary native function binding, with its
 //! stream and flush arguments (OUT-1, OUT-2).
 //!
-//! EXPR-2: the arguments are evaluated in the order written, and then
-//! the defaults of those left out. C++ evaluates a call's arguments in
-//! no order it promises, so where more than one of them may fail each
-//! is a statement of its own, in that order, in a lambda called where
-//! the call is written.
+//! EXPR-2: C++ evaluates a call's arguments in no order it promises, so
+//! where `Call::hold` says that an order shows each is a statement of its
+//! own, in that order, in a lambda called where the call is written.
 
 use hgl_analyser::PartEqualities;
-use hgl_analyser::StoreKeys;
-use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Value};
+use hgl_analyser::hir::{Argument, Body, Callee, Expr, ExprKind};
 use hgl_analyser::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, NamedKind, OperatorRef,
     Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
-use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
+use hgl_lower::calls::DefaultValue;
 pub(super) use hgl_lower::calls::{changes, may_fail};
-use hgl_lower::code::{Open, Target};
-use hgl_lower::copies::place_of;
+use hgl_lower::code::{
+    Argument as Given, Call, Endpoint, Hold, Instance, Open, Pass, Scoped, Source, Stop, Target,
+    Value as Code, entries_list,
+};
 use hgl_lower::instances::CallableLimit;
-use hgl_lower::operations::provider_order;
-use hgl_lower::optimise::{constant_with_bytes, reads_no_parameter};
-use hgl_lower::types::{fixed_list_size, inherited, unwidened};
+use hgl_lower::types::{fixed_list_size, inherited};
 
 use super::Emitter;
-use super::anonymous::{anonymous_arguments, anonymous_signature};
-use super::equality::Written;
+use super::anonymous::anonymous_signature;
+use super::equality::{Written, from_entries};
 use super::expressions::integer_literal;
 use super::names;
 use super::reasons;
@@ -71,13 +68,25 @@ use super::statements::Scope;
 use super::types::enum_member;
 use super::values::in_one_block;
 
-/// The concrete signature and C++ name at a value call site.
-struct ValueTarget<'a> {
-    name: String,
-    signature: &'a Signature,
-    instance: Option<&'a hgl_lower::instances::Instance>,
-    /// The declaration that owns any defaults (UNIT-8).
-    callee: &'a Callee,
+/// An argument as C++, as a call that holds its arguments declares it.
+struct Held {
+    /// Its value, or the place that a `var` parameter takes.
+    text: String,
+    /// The type it is held as: that of a place given as it is, `auto&`.
+    ty: String,
+    /// What holds the indices of a place, before the next argument.
+    before: String,
+}
+
+impl Held {
+    /// A value of the C++ type `ty`.
+    fn new(text: String, ty: impl Into<String>) -> Self {
+        Self {
+            text,
+            ty: ty.into(),
+            before: String::new(),
+        }
+    }
 }
 
 impl Emitter<'_> {
@@ -103,7 +112,22 @@ impl Emitter<'_> {
         let limit = self
             .instances
             .callable_limit(self.program, callee, arguments)?;
-        let (module, declaration) = callee.declaration()?;
+        Some(self.limited(at, callee.declaration()?, limit))
+    }
+
+    /// A handler's contextual input or output payload is a checked read,
+    /// even when the HIR represents it as a local (TIME-7, EXPR-2).
+    pub(super) fn may_fail_here(&self, value: &Expr) -> bool {
+        hgl_lower::code::Reads::may_fail_here(self, value)
+    }
+
+    /// What reports that `limit` declined the instance of `declaration`.
+    fn limited(
+        &mut self,
+        at: Location,
+        (module, declaration): (usize, usize),
+        limit: CallableLimit,
+    ) -> String {
         let name = &self.program.modules[module].declarations[declaration].name;
         let (reason, count) = match limit {
             CallableLimit::Size => (&reasons::CALLABLE_SIZE_LIMIT, crate::CALLABLE_LIMITS.size),
@@ -113,588 +137,217 @@ impl Emitter<'_> {
                 crate::CALLABLE_LIMITS.growth,
             ),
         };
-        Some(self.missing_reason(at, reasons::with(reason, &[name, &count])))
+        self.missing_reason(at, reasons::with(reason, &[name, &count]))
     }
 
-    /// A handler's contextual input or output payload is a checked read,
-    /// even when the HIR represents it as a local (TIME-7, EXPR-2).
-    pub(super) fn may_fail_here(&self, value: &Expr) -> bool {
-        hgl_lower::code::Reads::may_fail_here(self, value)
-    }
-
-    /// A call of `callee` with `arguments` as C++ (FN-5, NATIVE-7);
-    /// `whole` is the call.
-    pub(super) fn call(
-        &mut self,
-        scope: &mut Scope,
-        callee: &Callee,
-        arguments: &[Argument],
-        whole: &Expr,
-    ) -> String {
-        let at = whole.at;
-        // The first call a lifted helper writes is the one it lifts: those
-        // among its defaults look their instances up.
-        let selected = self.selected.take();
+    /// The call `call`, written at `at`, as C++ (FN-5, NATIVE-7).
+    pub(super) fn call(&mut self, scope: &mut Scope, call: &Call, at: Location) -> String {
+        if let Some(refused) = self.refuses_own_window(scope, call, at) {
+            return refused;
+        }
+        if !self.converts(call) {
+            return "0".to_string();
+        }
         // True for the call that is the whole of a statement.
         let statement = std::mem::take(&mut scope.statement_call);
-        let text = match &whole.kind {
-            ExprKind::Call { text, .. } => text.as_deref(),
-            _ => None,
+        let Some(called) = self.called_value(call, at) else {
+            return "0".to_string();
         };
-        if let Some(renderer) = hgl_analyser::formatting::renderer(self.program, callee) {
-            return self.format_call(scope, callee, renderer, arguments, text, whole);
-        }
-        let target = Target::of(self.operations, callee);
-        if let Ok(Target::Anonymous(function)) = target {
-            if !function.template.value {
-                return self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
-            }
-            let signature = anonymous_signature(function);
-            let Some(name) = self.anonymous_helper(function, &signature, None) else {
-                return "0".to_string();
-            };
-            let Some(arguments) = anonymous_arguments(scope, function, arguments) else {
-                return self.missing_reason(function.at, &reasons::ANONYMOUS_CALL_CAPTURE);
-            };
-            return self.value_call(
-                scope,
-                &arguments,
-                whole,
-                statement,
-                ValueTarget {
-                    name,
-                    signature: &signature,
-                    instance: None,
-                    callee,
-                },
-            );
-        }
-        let program = self.program;
-        if let Err(open) = target {
-            let reason = match open {
-                Open::Required => &reasons::REQUIRED_CALL,
-                Open::Parameter => &reasons::UNRESOLVED_FUNCTION_ARGUMENT,
-                Open::Unread => &reasons::VALUE_CALL,
-            };
-            return self.missing_reason(at, reason);
-        }
-        let (module, declaration) = callee.declaration().expect("a resolved callee");
-        let generics = callee.generics();
-        let declared = &program.modules[module].declarations[declaration];
-        let Some(Detail::Callable(declared_signature)) =
-            program.modules[module].details.get(declaration)
-        else {
-            return self.missing_reason(at, &reasons::VALUE_CALL);
-        };
-        // OPS-2: core's structural `==` of a value a part of which has an
-        // equality the program declares compares that part by it
-        // (`equality`): a lambda is called in the native's place.
-        let structural = match (declared.kind, generics) {
-            (
-                DeclarationKind::NativeCandidate(Role::Value, _),
-                [GenericArgument::Type(compared)],
-            ) if program.structural_equality() == Some((module, declaration)) => {
-                match self.structural_equality(compared, callee.test_candidates(), at) {
-                    Written::Same => None,
-                    Written::Lambda(lambda) => Some(lambda),
-                    Written::Refused => return "0".to_string(),
-                }
-            }
-            _ => None,
-        };
-        // What is called, and the signature its parameters are of: an
-        // instance's has the call's generic arguments in place.
-        let mut concrete = None;
-        let (called, signature): (String, &Signature) =
-            match declared.kind {
-                DeclarationKind::Function(Role::Value)
-                | DeclarationKind::Implementation(Role::Value, _) => {
-                    if !self.instances.instanced_call(program, callee) {
-                        self.piece.reach.uses.insert((module, declaration, None));
-                        (
-                            names::function(program, module, declaration, None),
-                            declared_signature,
-                        )
-                    } else {
-                        let instances = self.instances;
-                        let Some(instance) = instances.called(program, callee, arguments, selected)
-                        else {
-                            return self.callable_refusal(at, callee, arguments).unwrap_or_else(
-                                || self.missing_reason(at, &reasons::VALUE_CALL_INSTANCE),
-                            );
-                        };
-                        self.piece.reach.uses.insert((
-                            module,
-                            declaration,
-                            Some(instance.suffix.clone()),
-                        ));
-                        concrete = Some(instance);
-                        (
-                            names::function(program, module, declaration, Some(&instance.suffix)),
-                            &instance.signature,
-                        )
-                    }
-                }
-                DeclarationKind::NativeCandidate(..) if structural.is_some() => {
-                    (structural.unwrap_or_default(), declared_signature)
-                }
-                DeclarationKind::NativeCandidate(Role::Value, operator) => {
-                    let Some(name) = self.native_candidate(
-                        (module, declaration),
-                        declared_signature,
-                        operator,
-                        generics,
-                        at,
-                    ) else {
-                        return "0".to_string();
-                    };
-                    (name, declared_signature)
-                }
-                // NATIVE-7: a native of the program's own is called in its
-                // module's provider.
-                DeclarationKind::NativeFunction(Role::Value) if Some(module) != program.core() => {
-                    match self.natives.function(program, module, declaration) {
-                        // A function of the declaring module's converts
-                        // what crosses (`natives`).
-                        Ok(_) if super::provider::crosses(declared_signature) => {
-                            self.piece.reach.uses.insert((module, declaration, None));
-                            (
-                                names::function(program, module, declaration, None),
-                                declared_signature,
-                            )
-                        }
-                        Ok(name) => {
-                            self.piece.natives.insert(module);
-                            (name, declared_signature)
-                        }
-                        Err(why) => {
-                            return self.missing_reason(
-                                at,
-                                reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name, &why]),
-                            );
-                        }
-                    }
-                }
-                DeclarationKind::NativeFunction(Role::Value) => {
-                    let Some((name, first)) = self.provided(module, declaration) else {
-                        return self.missing_reason(
-                            at,
-                            reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name, &""]),
-                        );
-                    };
-                    let name = names::native(&name);
-                    // TIME-9: the adapter deduces its view types from the borrows.
-                    let name = if declared_signature
-                        .parameters
-                        .iter()
-                        .any(|p| matches!(p.ty, Type::Endpoint(_)))
-                    {
-                        name
-                    } else {
-                        let Some(name) = self.templated(&name, &first, generics, at) else {
-                            return "0".to_string();
-                        };
-                        name
-                    };
-                    (name, declared_signature)
-                }
-                _ => return self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE),
-            };
-        self.value_call(
-            scope,
-            arguments,
-            whole,
-            statement,
-            ValueTarget {
-                name: called,
-                signature,
-                instance: concrete,
-                callee,
-            },
-        )
+        let written = self.value_call(scope, call, &called, statement, at);
+        self.lent(call, written)
     }
 
-    /// Writes ordinary argument passing once for named and anonymous
-    /// targets, in the written evaluation order (EXPR-2).
+    /// TYPE-8, TYPE-14, UNIT-8: whether each argument can be converted from
+    /// or to an `any` where its parameter asks. Each that cannot is reported.
+    fn converts(&mut self, call: &Call) -> bool {
+        let mut converts = true;
+        for argument in &call.arguments {
+            let given = &argument.value;
+            converts &= argument
+                .fits
+                .as_ref()
+                .is_none_or(|fits| self.check_any_type(fits, &given.ty, given.null_only, given.at));
+        }
+        converts
+    }
+
+    /// The C++ function that `call` calls. `None` for one not written, which
+    /// is reported.
+    fn called_value(&mut self, call: &Call, at: Location) -> Option<String> {
+        let program = self.program;
+        let target = match &call.target {
+            Ok(target) => target,
+            Err(open) => {
+                let reason = match open {
+                    Open::Required => &reasons::REQUIRED_CALL,
+                    Open::Parameter => &reasons::UNRESOLVED_FUNCTION_ARGUMENT,
+                    Open::Unread => &reasons::VALUE_CALL,
+                };
+                self.missing_reason(at, reason);
+                return None;
+            }
+        };
+        if let Target::Anonymous(function) = target {
+            if !function.template.value {
+                self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
+                return None;
+            }
+            return self.anonymous_helper(function, &anonymous_signature(function), None);
+        }
+        let (module, declaration) = call.declaration?;
+        let generics = &call.generics[..];
+        let declared = &program.modules[module].declarations[declaration];
+        let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
+        else {
+            self.missing_reason(at, &reasons::VALUE_CALL);
+            return None;
+        };
+        match declared.kind {
+            DeclarationKind::Function(Role::Value)
+            | DeclarationKind::Implementation(Role::Value, _) => {
+                let suffix = match call.instance {
+                    Instance::Single => None,
+                    Instance::Made(position) => Some(self.instances.at(position)?.suffix.clone()),
+                    Instance::Missing(Some(limit)) => {
+                        self.limited(at, (module, declaration), limit);
+                        return None;
+                    }
+                    Instance::Missing(None) => {
+                        self.missing_reason(at, &reasons::VALUE_CALL_INSTANCE);
+                        return None;
+                    }
+                };
+                let name = names::function(program, module, declaration, suffix.as_deref());
+                self.piece.reach.uses.insert((module, declaration, suffix));
+                Some(name)
+            }
+            DeclarationKind::NativeCandidate(Role::Value, operator) => {
+                // OPS-2: core's structural `==` of a value a part of which
+                // has an equality the program declares compares that part by
+                // it (`equality`): a lambda is called in the native's place.
+                if let [GenericArgument::Type(compared)] = generics
+                    && program.structural_equality() == Some((module, declaration))
+                {
+                    match self.structural_equality(compared, call.tests, at) {
+                        Written::Same => {}
+                        Written::Lambda(lambda) => return Some(lambda),
+                        Written::Refused => return None,
+                    }
+                }
+                self.native_candidate((module, declaration), signature, operator, generics, at)
+            }
+            // NATIVE-7: a native of the program's own is called in its
+            // module's provider.
+            DeclarationKind::NativeFunction(Role::Value) if Some(module) != program.core() => {
+                match self.natives.function(program, module, declaration) {
+                    // A function of the declaring module's converts what
+                    // crosses (`natives`).
+                    Ok(_) if super::provider::crosses(signature) => {
+                        self.piece.reach.uses.insert((module, declaration, None));
+                        Some(names::function(program, module, declaration, None))
+                    }
+                    Ok(name) => {
+                        self.piece.natives.insert(module);
+                        Some(name)
+                    }
+                    Err(why) => {
+                        self.missing_reason(
+                            at,
+                            reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name, &why]),
+                        );
+                        None
+                    }
+                }
+            }
+            DeclarationKind::NativeFunction(Role::Value) => {
+                let Some((name, first)) = self.provided(module, declaration) else {
+                    self.missing_reason(
+                        at,
+                        reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name, &""]),
+                    );
+                    return None;
+                };
+                let name = names::native(&name);
+                // TIME-9: the adapter deduces its view types from the borrows.
+                let mut parameters = signature.parameters.iter();
+                if parameters.any(|p| matches!(p.ty, Type::Endpoint(_))) {
+                    Some(name)
+                } else {
+                    self.templated(&name, &first, generics, at)
+                }
+            }
+            _ => {
+                self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
+                None
+            }
+        }
+    }
+
+    /// The call of `called` with the arguments of `call`, in the order that
+    /// lowering gives (EXPR-2). `statement` is true where the call is the
+    /// whole of one: FN-15, a call that assigns places is written with what
+    /// it assigns where it stands, which only a statement has room for.
     fn value_call(
         &mut self,
         scope: &mut Scope,
-        arguments: &[Argument],
-        whole: &Expr,
+        call: &Call,
+        called: &str,
         statement: bool,
-        ValueTarget {
-            name: called,
-            signature,
-            instance: concrete,
-            callee,
-        }: ValueTarget<'_>,
+        at: Location,
     ) -> String {
-        let at = whole.at;
-        let program = self.program;
-        // True for the call that is a compound assignment's value.
-        let updating = std::mem::take(&mut scope.updating);
-        // FN-15: a call that assigns places is written with what it
-        // assigns where it stands, which only a statement has room for.
-        // This also supplies the list place to core's `append` and
-        // `extend` (LIST-1, LIST-2, LIST-3).
-        let native_pack = hgl_lower::instances::NativePack::of(program, callee, arguments);
-        let signature = native_pack
-            .as_ref()
-            .map_or(signature, |pack| &pack.signature);
-        // TIME-8, CAP-6: every store operation checks its key as it is
-        // evaluated, but core's recorder, which writes the run's own key.
-        // The check is the call's own: it follows every argument, which is
-        // evaluated once in the order written (EXPR-2).
-        let store_key = program.store_key_argument(callee, arguments).filter(|_| {
-            !self
-                .temporal
-                .as_ref()
-                .is_some_and(|context| context.run_recorder)
-        });
-        let assigns = signature.parameters.iter().any(|parameter| parameter.var);
-        if assigns && !statement {
+        if call.assigns && !statement {
             return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
         }
-        // The places the call gives its `var` parameters: an argument
-        // read from one of them is a copy.
-        let parameter_for = |argument: &Argument| {
-            if let Some(pack) = &native_pack {
-                return pack.parameter(argument);
+        let mut copied = vec![false; call.arguments.len()];
+        let mut written = Vec::new();
+        let bound = call
+            .stop
+            .as_ref()
+            .map_or(call.arguments.len(), |stop| stop.0);
+        for (argument, copied) in call.arguments[..bound].iter().zip(&mut copied) {
+            *copied = self.copies_place(argument);
+            match self.argument(scope, argument, *copied, at) {
+                Some(given) => written.push(given),
+                None => return "0".to_string(),
             }
-            concrete.map_or_else(
-                || argument.parameter.filter(|_| argument.pack.is_none()),
-                |instance| instance.parameter(argument),
-            )
-        };
-        let given_places: Vec<usize> = runtime_arguments(arguments)
-            .filter(|(_, argument)| {
-                parameter_for(argument)
-                    .and_then(|index| signature.parameters.get(index))
-                    .is_some_and(|parameter| parameter.var)
-            })
-            .filter_map(|(_, argument)| place_of(&scope.body.locals, &argument.value))
-            .collect();
-        // FN-15: "a call with several gives each place its value in the
-        // order of the parameters"; where two `var` parameters name places
-        // under the same root local, each runs on a mutable local copy of
-        // its own and writes back in parameter order.
-        let shared_place = |argument: &Argument| {
-            place_of(&scope.body.locals, &argument.value)
-                .is_some_and(|root| given_places.iter().filter(|&&given| given == root).count() > 1)
-        };
-        // FN-15, TYPE-5: a field of an abstract struct is a place in what
-        // the value holds alone, a copy it takes where another value shares
-        // it (`hglrt::owned`). C++ may take that place before another
-        // argument copies the same local, which would then share what the
-        // call changes: such a place runs on a mutable local copy too.
-        let shared_abstract = |argument: &Argument| {
-            abstract_field(program, &argument.value)
-                && place_of(&scope.body.locals, &argument.value).is_some_and(|root| {
-                    runtime_arguments(arguments).any(|(_, other)| {
-                        !std::ptr::eq(other, argument) && reads_local(&other.value, root)
-                    })
-                })
-        };
-        // An argument that runs statements of its own may change what an
-        // argument before it reads: then every argument is evaluated in
-        // turn, and each that is no place is held as a value of its own,
-        // what it read then.
-        let changing = arguments.iter().any(|argument| changes(&argument.value));
-        // Each parameter's argument: the one written for it, or what
-        // `hgl_lower` says one left out is given (UNIT-8), a default read
-        // with nothing in scope (UNIT-7). Each is the parameter's
-        // position, what is written for it, whether it may fail, and how
-        // it is held where it is evaluated before the call.
-        let mut written: Vec<(usize, String, bool, Held)> = Vec::new();
-        // The store operation's key, which the call checks as it starts.
-        let mut checked_key = None;
-        for (_, argument) in runtime_arguments(arguments) {
-            let Some(index) =
-                parameter_for(argument).filter(|&index| index < signature.parameters.len())
-            else {
-                return self.missing_reason(argument.value.at, &reasons::VALUE_PACK_ARGUMENT);
-            };
-            let parameter = &signature.parameters[index];
-            if let Type::Endpoint(payload) = &parameter.ty {
-                if callee.declaration().is_some_and(|(module, declaration)| {
-                    matches!(
-                        program.modules[module].declarations[declaration].kind,
-                        DeclarationKind::NativeFunction(_)
-                    )
-                }) {
-                    let view = self.expression(scope, &argument.value);
-                    written.push((
-                        index,
-                        view,
-                        self.may_fail_here(&argument.value),
-                        Held::Borrow,
-                    ));
-                    continue;
-                }
-                // A hidden FN-14 capture passes the selector itself,
-                // without checking its position or reading its payload (ERR-14).
-                let value = match argument.value.kind {
-                    ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(scope.local(local)),
-                    ExprKind::EndpointOf(local) => self.view(&scope.body.locals, local),
-                    _ => None,
-                };
-                let Some(value) = value else {
-                    return self
-                        .missing_reason(argument.value.at, &reasons::VALUE_CALL_ENDPOINT_CAPTURE);
-                };
-                let Some(ty) = self.bound_child_type(payload, argument.value.at) else {
-                    return "0".to_string();
-                };
-                // TIME-10, END-8: an observed list, or a row taken from one,
-                // is given with the reader's standing to that list.
-                let value = match argument.value.kind {
-                    ExprKind::Local(local)
-                    | ExprKind::Narrowed(local)
-                    | ExprKind::EndpointOf(local) => self
-                        .taking_for(scope, local)
-                        .map_or(value.clone(), |taking| format!("{ty}({value}, {taking})")),
-                    _ => value,
-                };
-                written.push((index, value, false, Held::Value(ty)));
-                continue;
-            }
-            if parameter.var {
-                // FN-15: a shared root place (two `var` parameters under the
-                // same local), an element of an unsized `list<bool>`
-                // (`std::vector<bool>`, whose element is a bit proxy rather
-                // than a `bool&`), and a field of an abstract struct beside
-                // an argument that reads its local all run on a mutable
-                // local copy and write back to the place in parameter order.
-                if shared_place(argument)
-                    || bool_list_element(&argument.value)
-                    || shared_abstract(argument)
-                {
-                    let Some(ty) = self.named_type(&argument.value.ty) else {
-                        return self.missing_reason(
-                            argument.value.at,
-                            reasons::with(&reasons::VALUE_TYPE, &[&argument.value.ty]),
-                        );
-                    };
-                    let Some((steps, place)) = self.held_place(scope, &argument.value) else {
-                        return self
-                            .missing_reason(argument.value.at, &reasons::VAR_ARGUMENT_PLACE);
-                    };
-                    written.push((
-                        index,
-                        place,
-                        self.may_fail_here(&argument.value),
-                        Held::CopyOut { steps, ty },
-                    ));
-                    continue;
-                }
-                // FN-15: the place is read "once every argument of the
-                // call is evaluated", one that replaces or grows its list
-                // included. An index that a later argument could change,
-                // or that may itself fail, is held in turn, and the place
-                // is taken where the call is made
-                // (`composites::held_place`).
-                if changing || self.indexed_may_fail(&argument.value) {
-                    let Some((steps, place)) = self.held_place(scope, &argument.value) else {
-                        return self
-                            .missing_reason(argument.value.at, &reasons::VAR_ARGUMENT_PLACE);
-                    };
-                    written.push((
-                        index,
-                        place,
-                        self.may_fail_here(&argument.value),
-                        Held::Steps(steps),
-                    ));
-                    continue;
-                }
-                let Some(place) = self.place(scope, &argument.value) else {
-                    return self.missing_reason(argument.value.at, &reasons::VAR_ARGUMENT_PLACE);
-                };
-                written.push((
-                    index,
-                    place,
-                    self.may_fail_here(&argument.value),
-                    Held::Place,
-                ));
-                continue;
-            }
-            let key = store_key.is_some_and(|key| std::ptr::eq(key, &argument.value));
-            if key {
-                checked_key = Some(index);
-            }
-            let value = self.expression(scope, &argument.value);
-            // TYPE-10: the ordinary unsized parameter takes the fixed
-            // list's entries. Read the array once, in argument order.
-            match self.entries_list(&parameter.ty, &argument.value.ty) {
-                Some(Ok(ty)) => {
-                    let list = super::equality::from_entries(&ty, &value);
-                    written.push((
-                        index,
-                        list,
-                        self.may_fail_here(&argument.value),
-                        Held::Value(ty),
-                    ));
-                    continue;
-                }
-                Some(Err(list_type)) => {
-                    return self
-                        .missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[&list_type]));
-                }
-                None => {}
-            }
-            let Some(ty) = self.named_type(&argument.value.ty) else {
-                return self.missing_reason(
-                    at,
-                    reasons::with(&reasons::VALUE_TYPE, &[&argument.value.ty]),
-                );
-            };
-            let read = scope
-                .copies
-                .places(program, &scope.body.locals, &argument.value);
-            let (value, held) = if read.iter().any(|place| given_places.contains(place)) {
-                // A copy, which the call's change of the place leaves as
-                // it was (FN-15).
-                let Some(ty) = self.named_type(&parameter.ty) else {
-                    return self
-                        .missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[&parameter.ty]));
-                };
-                (format!("{ty}({value})"), Held::Value(ty))
-            } else if parameter.constant && constant_argument(program, &argument.value) {
-                (in_one_block(&ty, &value), Held::Value(ty))
-            } else if self.refers(&argument.value) {
-                (value, Held::Reference(ty))
-            } else {
-                (value, Held::Value(ty))
-            };
-            // The key counts as one that may fail, so that any other that
-            // may is held first, in the order written, and the call's own
-            // check comes after them all.
-            written.push((
-                index,
-                value,
-                key || self.may_fail_here(&argument.value),
-                held,
-            ));
         }
-        // EXPR-18: a compound assignment evaluates its right operand and
-        // then calls the candidate, "which reads the place".
-        if updating
-            && let Some((.., held)) = written.first_mut()
-            && let Held::Reference(ty) | Held::Value(ty) = held
-        {
-            *held = Held::Last(std::mem::take(ty));
-        }
-        let mut defaulted: Vec<(usize, String, bool, Held)> = Vec::new();
-        for (index, parameter) in signature.parameters.iter().enumerate() {
-            if matches!(parameter.ty, Type::Function(_))
-                || written.iter().any(|(given, ..)| *given == index)
-            {
-                continue;
-            }
-            if parameter.pack.is_some() {
-                return self.missing_reason(at, &reasons::VALUE_CALL_PACK);
-            }
-            let declared = native_pack.as_ref().map_or_else(
-                || concrete.map_or(index, |instance| instance.original_parameter(index)),
-                |pack| pack.original_parameter(index),
-            );
-            let default = left_out(program, callee, declared, parameter);
-            match default {
-                Some(LeftOut::Default(default)) => {
-                    // A default that calls its own function with that
-                    // same argument left out would be written inside
-                    // itself without end.
-                    let (module, declaration) = callee.declaration().expect("a named default");
-                    let key = (module, declaration, declared);
-                    if self.expanding.contains(&key) {
-                        return self.missing_reason(default.at, &reasons::RECURSIVE_DEFAULT);
-                    }
-                    self.expanding.push(key);
-                    let value = self.write_default(&default);
-                    self.expanding.pop();
-                    let Some(value) = value else {
-                        return "0".to_string();
-                    };
-                    // EXPR-5, TYPE-14, UNIT-8: null takes the selected
-                    // nullable parameter's type. Its generic source type
-                    // need not have a concrete C++ name here.
-                    let ty = if matches!(default.kind, ExprKind::Literal(Value::Null))
-                        && matches!(parameter.ty, Type::Nullable(_))
-                    {
-                        &parameter.ty
-                    } else {
-                        &default.ty
-                    };
-                    let Some(ty) = self.named_type(ty) else {
-                        return self.missing_reason(
-                            default.at,
-                            reasons::with(&reasons::VALUE_TYPE, &[&ty]),
-                        );
-                    };
-                    let value = if parameter.constant && constant_argument(program, &default) {
-                        in_one_block(&ty, &value)
-                    } else {
-                        value
-                    };
-                    defaulted.push((index, value, may_fail(&default), Held::Value(ty)));
-                }
-                // UNIT-8: "A parameter whose type is written `T?` needs no
-                // default to be omitted: it is taken to have a default of
-                // `null`".
-                Some(LeftOut::Null) => {
-                    let Some(ty) = self.named_type(&parameter.ty) else {
-                        return self.missing_reason(
-                            at,
-                            reasons::with(&reasons::VALUE_TYPE, &[&parameter.ty]),
-                        );
-                    };
-                    defaulted.push((index, "::std::nullopt".to_string(), false, Held::Value(ty)))
-                }
-                None => {
+        if let Some((_, at, stop)) = &call.stop {
+            let reason = match stop {
+                Stop::Capture => &reasons::ANONYMOUS_CALL_CAPTURE,
+                Stop::Unplaced => &reasons::VALUE_PACK_ARGUMENT,
+                Stop::Pack => &reasons::VALUE_CALL_PACK,
+                Stop::Recursive => &reasons::RECURSIVE_DEFAULT,
+                Stop::Missing(name) => {
                     return self.missing_reason(
-                        at,
-                        reasons::with(&reasons::MISSING_CALL_ARGUMENT, &[&parameter.name]),
+                        *at,
+                        reasons::with(&reasons::MISSING_CALL_ARGUMENT, &[name]),
                     );
                 }
-            }
+            };
+            return self.missing_reason(*at, reason);
         }
         scope.acted = true;
-        // EXPR-2: the arguments written, in the order written, and then
-        // the defaults of those left out. Where more than one of them
-        // may fail, C++, which evaluates a call's arguments in no order
-        // it promises, is given each as a statement of its own, in that
-        // order, before the call; a lambda called where the call is
-        // gives them a block to be in.
-        let mut given: Vec<String> = vec![String::new(); signature.parameters.len()];
-        let native_candidate = callee.declaration().is_some_and(|(module, declaration)| {
-            matches!(
-                program.modules[module].declarations[declaration].kind,
-                DeclarationKind::NativeCandidate(..)
-            )
-        });
-        let joined = |mut given: Vec<String>| {
-            // The key, read or held, is checked where the operation is
-            // called: after the arguments, before the operation runs.
-            if let Some(index) = checked_key {
-                given[index] = super::store::checked(&given[index]);
-            }
-            let argument = |(slot, parameter): (usize, &hgl_analyser::Parameter)| {
-                (!matches!(parameter.ty, Type::Function(_))).then(|| given[slot].as_str())
-            };
-            let ordered = provider_order(signature, native_candidate);
-            ordered.filter_map(argument).collect::<Vec<_>>().join(", ")
+        let hold = call.hold(copied.contains(&true));
+        let joined = |given: Vec<String>| {
+            let given = call.order.iter().map(|&index| {
+                // The key, read or held, is checked where the operation is
+                // called: after the arguments, before the operation runs.
+                if call.arguments[index].key {
+                    super::store::checked(&given[index])
+                } else {
+                    given[index].clone()
+                }
+            });
+            given.collect::<Vec<_>>().join(", ")
         };
-        let ordered: Vec<(usize, String, bool, Held)> =
-            written.into_iter().chain(defaulted).collect();
-        let has_steps = ordered
-            .iter()
-            .any(|(_, _, _, held)| matches!(held, Held::CopyOut { .. } | Held::Steps(_)));
-        if !changing && !has_steps && ordered.iter().filter(|(_, _, fails, _)| *fails).count() <= 1
-        {
-            for (index, value, _, _) in ordered {
-                given[index] = value;
-            }
+        if hold == Hold::No {
+            let given = written.into_iter().map(|given| given.text).collect();
             return format!("{called}({})", joined(given));
         }
+        // C++ evaluates a call's arguments in no order it promises, so each
+        // is a statement of its own, before the call; a lambda called where
+        // the call is gives them a block to be in.
+        //
         // A place is held by a reference to it, and what something else
         // holds by a `const` reference; any other value as it is, so that
         // nothing it is part of is gone before the call: `[7][0]` is an
@@ -703,79 +356,189 @@ impl Emitter<'_> {
         // element of a `list<bool>` is read as the vector's reference to
         // its bit, which a later argument could change.
         //
-        // FN-15: a shared place or a `list<bool>` element is copied into a
-        // mutable local of its own, passed to the callee, and written back
-        // in parameter order on both normal return and failure. Every place
-        // is looked up after the last argument.
+        // FN-15: every place is looked up after the last argument. A copied
+        // one is a mutable local of its own, passed to the callee, and
+        // written back in parameter order on both normal return and failure.
         let mut steps = String::new();
-        let mut places: Vec<(String, String, String)> = Vec::new();
+        let mut places = String::new();
         let mut writebacks: Vec<(usize, String, String)> = Vec::new();
-        for (index, value, _, held) in ordered {
-            let declared = match held {
-                Held::CopyOut { steps: held, ty } => {
-                    steps.push_str(&held);
-                    let name = names::temporary("argument", self.temporary());
-                    places.push((ty, name.clone(), value.clone()));
-                    writebacks.push((index, value, name.clone()));
-                    given[index] = name;
-                    continue;
-                }
-                Held::Steps(held) => {
-                    // The place's indices, held in turn; the place itself
-                    // after the last argument.
-                    steps.push_str(&held);
-                    let name = names::temporary("argument", self.temporary());
-                    places.push(("auto&".to_string(), name.clone(), value));
-                    given[index] = name;
-                    continue;
-                }
-                Held::Place => {
-                    let name = names::temporary("argument", self.temporary());
-                    places.push(("auto&".to_string(), name.clone(), value));
-                    given[index] = name;
-                    continue;
-                }
-                Held::Last(ty) => {
-                    let name = names::temporary("argument", self.temporary());
-                    places.push((format!("const {ty}&"), name.clone(), value));
-                    given[index] = name;
-                    continue;
-                }
-                Held::Borrow => "const auto&".to_string(),
-                Held::Reference(ty) if !changing => format!("const {ty}&"),
-                Held::Reference(ty) | Held::Value(ty) => format!("const {ty}"),
-            };
+        let mut given = Vec::new();
+        for ((argument, copied), Held { text, ty, before }) in
+            call.arguments.iter().zip(copied).zip(written)
+        {
+            steps.push_str(&before);
             let name = names::temporary("argument", self.temporary());
-            steps.push_str(&format!("{declared} {name} = {value}; "));
-            given[index] = name;
+            if argument.pass.assigns() {
+                places.push_str(&format!("{ty} {name} = {text}; "));
+                if copied {
+                    writebacks.push((argument.parameter, text, name.clone()));
+                }
+            } else if argument.last {
+                places.push_str(&format!("const {ty}& {name} = {text}; "));
+            } else {
+                let reference = match argument.pass {
+                    Pass::Endpoint(lent) => lent.native,
+                    Pass::Refer => hold == Hold::InTurn,
+                    _ => false,
+                };
+                let reference = if reference { "&" } else { "" };
+                steps.push_str(&format!("const {ty}{reference} {name} = {text}; "));
+            }
+            given.push(name);
         }
-        for (ty, name, place) in places {
-            steps.push_str(&format!("{ty} {name} = {place}; "));
-        }
-        let call = format!("{called}({})", joined(given));
+        steps.push_str(&places);
+        let written = format!("{called}({})", joined(given));
         if writebacks.is_empty() {
-            return format!("[&] {{ {steps}return {call}; }}()");
+            return format!("[&] {{ {steps}return {written}; }}()");
         }
         // FN-15: "a call with several gives each place its value in the
         // order of the parameters", and a failure leaves each place holding
         // what its parameter held when it failed.
-        writebacks.sort_by_key(|(index, ..)| *index);
+        writebacks.sort_by_key(|(parameter, ..)| *parameter);
         let writeback = names::temporary("writeback", self.temporary());
         let mut commit = String::new();
         for (_, place, name) in writebacks {
             commit.push_str(&format!("{place} = ::std::move({name}); "));
         }
-        if signature.result.is_none() {
-            format!(
-                "[&] {{ {steps}auto {writeback} = [&] {{ {commit}}}; try {{ {call}; }} catch (...) {{ {writeback}(); throw; }} {writeback}(); }}()"
-            )
-        } else {
+        if call.gives {
             let run = names::temporary("call", self.temporary());
             let result = names::temporary("result", self.temporary());
             format!(
-                "[&] {{ {steps}auto {writeback} = [&] {{ {commit}}}; auto {run} = [&] {{ try {{ return {call}; }} catch (...) {{ {writeback}(); throw; }} }}; auto {result} = {run}(); {writeback}(); return {result}; }}()"
+                "[&] {{ {steps}auto {writeback} = [&] {{ {commit}}}; auto {run} = [&] {{ try {{ return {written}; }} catch (...) {{ {writeback}(); throw; }} }}; auto {result} = {run}(); {writeback}(); return {result}; }}()"
+            )
+        } else {
+            format!(
+                "[&] {{ {steps}auto {writeback} = [&] {{ {commit}}}; try {{ {written}; }} catch (...) {{ {writeback}(); throw; }} {writeback}(); }}()"
             )
         }
+    }
+
+    /// FN-15: whether the callee changes a copy of the place `argument`,
+    /// which is written back. Lowering asks it of two places under one local.
+    /// The target needs it of an element of an unsized `list<bool>`, whose
+    /// element is a bit proxy and no `bool&`, and of a field of an abstract
+    /// struct beside an argument that reads its local. TYPE-5: such a field is
+    /// a place in what the value holds alone, a copy it takes where another
+    /// value shares it (`hglrt::owned`). C++ may take that place before the
+    /// other argument copies the local, which would then share what the call
+    /// changes.
+    fn copies_place(&self, argument: &Given) -> bool {
+        match argument.pass {
+            Pass::CopyBack => true,
+            Pass::Place { beside, .. } => argument.value.expression().is_some_and(|place| {
+                bool_list_element(place) || (beside && abstract_field(self.program, place))
+            }),
+            _ => false,
+        }
+    }
+
+    /// `argument` of a call at `at` as C++. `None` for one not written, which
+    /// is reported.
+    fn argument(
+        &mut self,
+        scope: &mut Scope,
+        argument: &Given,
+        copied: bool,
+        at: Location,
+    ) -> Option<Held> {
+        let value = &argument.value;
+        match argument.pass {
+            Pass::Endpoint(lent) if lent.native => {
+                return Some(Held::new(self.code_value(scope, value), "auto"));
+            }
+            Pass::Endpoint(lent) => return self.captured(scope, argument, lent.of),
+            Pass::Place { .. } | Pass::CopyBack => {
+                return self.given_place(scope, argument, copied);
+            }
+            _ => {}
+        }
+        let text = match &argument.source {
+            Source::Written => self.code_value(scope, value),
+            Source::Default(of) => self.default_value(of, value)?,
+            Source::Null => "::std::nullopt".to_string(),
+        };
+        let at = match argument.source {
+            Source::Default(_) => value.at,
+            _ => at,
+        };
+        // A copy names the type of what it reads first, and then its own.
+        if argument.pass == Pass::Copy {
+            self.held_type(&value.ty, at)?;
+        }
+        let ty = self.held_type(&argument.held, at)?;
+        let text = match argument.pass {
+            Pass::Entries => from_entries(&ty, &text),
+            Pass::Copy => format!("{ty}({text})"),
+            Pass::Constant => in_one_block(&ty, &text),
+            _ => text,
+        };
+        Some(Held::new(text, ty))
+    }
+
+    /// The C++ name of `ty`, which an argument is held as.
+    fn held_type(&mut self, ty: &Type, at: Location) -> Option<String> {
+        let named = self.named_type(ty);
+        if named.is_none() {
+            self.missing_reason(at, reasons::with(&reasons::VALUE_TYPE, &[ty]));
+        }
+        named
+    }
+
+    /// A hidden FN-14 capture passes the selector itself, without checking
+    /// its position or reading its payload (ERR-14).
+    fn captured(&mut self, scope: &mut Scope, argument: &Given, of: Endpoint) -> Option<Held> {
+        let at = argument.value.at;
+        let (local, value) = match of {
+            Endpoint::Held(local) => (local, Some(scope.local(local))),
+            Endpoint::Whole(local) => (local, self.view(&scope.body.locals, local)),
+            Endpoint::Part(_) | Endpoint::Other => (0, None),
+        };
+        let Some(value) = value else {
+            self.missing_reason(at, &reasons::VALUE_CALL_ENDPOINT_CAPTURE);
+            return None;
+        };
+        let ty = self.bound_child_type(&argument.held, at)?;
+        // TIME-10, END-8: an observed list, or a row taken from one, is given
+        // with the reader's standing to that list.
+        let text = match self.taking_for(scope, local) {
+            Some(taking) => format!("{ty}({value}, {taking})"),
+            None => value,
+        };
+        Some(Held::new(text, ty))
+    }
+
+    /// A place given to a `var` parameter. FN-15: it is read "once every
+    /// argument of the call is evaluated", one that replaces or grows its
+    /// list included. An index that a later argument could change, or that
+    /// may itself fail, is held in turn (`composites::held_place`).
+    fn given_place(&mut self, scope: &mut Scope, argument: &Given, copied: bool) -> Option<Held> {
+        let value = &argument.value;
+        let place = value.expression().expect("a place stays typed");
+        let ty = if copied {
+            self.held_type(&value.ty, value.at)?
+        } else {
+            "auto&".to_string()
+        };
+        let written = if copied || matches!(argument.pass, Pass::Place { indexed: true, .. }) {
+            self.held_place(scope, place)
+        } else {
+            self.place(scope, place).map(|place| (String::new(), place))
+        };
+        let Some((before, text)) = written else {
+            self.missing_reason(value.at, &reasons::VAR_ARGUMENT_PLACE);
+            return None;
+        };
+        Some(Held { text, ty, before })
+    }
+
+    /// The default `value`, in the scope `of` (UNIT-7, UNIT-8).
+    fn default_value(&mut self, of: &Scoped, value: &Code) -> Option<String> {
+        self.pending.expanding.borrow_mut().push(of.of);
+        let written = self.alone(&of.body, value.at, |emitter, scope| {
+            emitter.code_value(scope, value)
+        });
+        self.pending.expanding.borrow_mut().pop();
+        written
     }
 
     /// The runtime library's name for the native `declaration` of `module`
@@ -902,40 +665,6 @@ impl Emitter<'_> {
     }
 }
 
-/// How an argument evaluated before its call (EXPR-2) is held until the
-/// call is made, with the C++ type of the value it holds.
-#[derive(Clone)]
-enum Held {
-    /// A native endpoint view, borrowed until return even if another argument writes.
-    Borrow,
-    /// A place given to a `var` parameter: a reference to it.
-    Place,
-    /// A place given to a `var` parameter whose index may fail, or beside
-    /// an argument that runs statements: the steps that hold its indices,
-    /// in order, and the place taken where the call is made.
-    Steps(String),
-    /// A place given to a `var` parameter that runs on a mutable local copy
-    /// and writes back in parameter order (FN-15): a place whose root local
-    /// is given to more than one `var` parameter, or an element of an
-    /// unsized `list<bool>` (`std::vector<bool>`, whose element is a bit
-    /// proxy rather than a `bool&`).
-    CopyOut { steps: String, ty: String },
-    /// What a local, a constant or a part of one holds, which outlives
-    /// the call: a `const` reference to it.
-    Reference(String),
-    /// What the place of a compound assignment holds, read after every
-    /// other argument (EXPR-18): a `const` reference to it.
-    Last(String),
-    /// Any other value: a value of its own.
-    Value(String),
-}
-
-/// Whether `value`, given to a `const` parameter, is evaluated as a constant
-/// is, with each `bytes` in one block (TYPE-24, condition 5; FN-1).
-fn constant_argument(program: &Program, value: &Expr) -> bool {
-    constant_with_bytes(program, value) && reads_no_parameter(value)
-}
-
 /// True where `expr` names an element of an unsized `list<bool>`
 /// (`std::vector<bool>`), whose element is a bit proxy rather than a
 /// `bool&` (FN-15, TYPE-4). Fixed lists `list<bool, N>` use `std::array`
@@ -965,15 +694,6 @@ fn abstract_field(program: &Program, place: &Expr) -> bool {
         ExprKind::Index { base, .. } => abstract_field(program, base),
         _ => false,
     }
-}
-
-/// True where `value` reads the local `local` anywhere inside it.
-fn reads_local(value: &Expr, local: usize) -> bool {
-    let mut found = false;
-    value.walk(&mut |expression| {
-        found |= expression.local_read() == Some(local);
-    });
-    found
 }
 
 /// A constant, a generic value argument (GEN-8), as a C++ constant
@@ -1041,14 +761,25 @@ impl Emitter<'_> {
     /// Write the omitted parameter's expression in its own lexical scope
     /// (UNIT-7, UNIT-8), including the locals of a statement block.
     pub(super) fn write_default(&mut self, default: &DefaultValue<'_>) -> Option<String> {
-        let body = default.body();
-        let mut scope = Scope::cold(self.program, &body);
+        self.alone(&default.body(), default.at, |emitter, scope| {
+            emitter.expression(scope, default)
+        })
+    }
+
+    /// What `write` writes of a default at `at` whose scope is `body`.
+    fn alone(
+        &mut self,
+        body: &Body,
+        at: Location,
+        write: impl FnOnce(&mut Self, &mut Scope) -> String,
+    ) -> Option<String> {
+        let mut scope = Scope::cold(self.program, body);
         // A default's local IDs do not index the caller's temporal readers.
         let temporal = self.temporal.take();
-        let value = self.expression(&mut scope, default);
+        let value = write(self, &mut scope);
         self.temporal = temporal;
         if !scope.before.is_empty() {
-            self.refuse(default.at, &reasons::DEFAULT_FAILURE);
+            self.refuse(at, &reasons::DEFAULT_FAILURE);
             return None;
         }
         Some(value)
@@ -1056,31 +787,15 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
-    /// TYPE-10: where `parameter` is an unsized list, or a nullable of one
-    /// (GEN-5d, TYPE-14), and `argument` a fixed-size one, the parameter
-    /// takes the argument's entries: the C++ type of the unsized list of
-    /// the argument's element, or that list's type where the target does
-    /// not name it. `None` for any other pair. A generic native declaration can still name its type
-    /// parameter in `parameter`; the argument has its concrete element.
+    /// The C++ type of the list of entries that `parameter` takes from
+    /// `argument` ([`entries_list`]), or that list's type where the target
+    /// does not name it.
     pub(super) fn entries_list(
         &mut self,
         parameter: &Type,
         argument: &Type,
     ) -> Option<Result<String, Type>> {
-        let (
-            Type::List { size: None, .. },
-            Type::List {
-                element,
-                size: Some(_),
-            },
-        ) = (unwidened(parameter), argument)
-        else {
-            return None;
-        };
-        let list_type = Type::List {
-            element: element.clone(),
-            size: None,
-        };
-        Some(self.named_type(&list_type).ok_or(list_type))
+        let list = entries_list(parameter, argument)?;
+        Some(self.named_type(&list).ok_or(list))
     }
 }

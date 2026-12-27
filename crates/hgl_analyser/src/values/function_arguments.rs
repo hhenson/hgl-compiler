@@ -402,13 +402,11 @@ impl<'a> Typer<'a> {
         (template, inputs): (&FunctionType, &CallbackInputs<'_>),
     ) -> Option<(Callee, FunctionType)> {
         let token = Location::new(self.env.file, name.span);
-        self.report_site(
-            operator,
-            node.at(),
-            token,
-            crate::selections::Form::Bare,
-            template.result.as_ref(),
-        );
+        // FN-17: the template says the phase its function is selected in.
+        self.with_callback_role(template, |typer, _| {
+            let form = crate::selections::Form::Bare;
+            typer.report_site(operator, node.at(), token, form, template.result.as_ref());
+        });
         // FN-17, GEN-7: the receiving template is evidence for the
         // selection. A generic input or result can change the winner.
         if self.results.reports().is_some() && !self.env.signature.generics.is_empty() {
@@ -832,7 +830,14 @@ impl<'a> Typer<'a> {
                     explicit_result: destination.is_some(),
                     ..wanted
                 };
-                typer.report_decision(token, operator, &report, given, &selected, excluded);
+                typer.report_decision(
+                    (token, Some(role)),
+                    operator,
+                    &report,
+                    given,
+                    &selected,
+                    excluded,
+                );
             }
             // A cycle found under the callback's test leaves it untold,
             // as any call it rejects is (GEN-16).

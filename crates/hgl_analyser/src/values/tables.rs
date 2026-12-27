@@ -32,6 +32,13 @@ pub(super) struct Tables<'a> {
     pub(super) selecting: &'a RefCell<Vec<Selecting>>,
 }
 
+impl<'a> Tables<'a> {
+    /// The written type of `key`.
+    pub(super) fn written_at(&self, key: TermKey) -> Option<&'a Type> {
+        self.annotations.get(&key).copied()
+    }
+}
+
 /// Lexical meanings of written types and explicit arguments (GEN-8).
 pub(super) fn tables(
     module: &Module,

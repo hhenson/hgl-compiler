@@ -14,22 +14,85 @@ use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
+use super::Written;
 use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
 use super::operands::{written_default_at, written_generic_default};
-use super::{PackInputs, PackTypes, Tables, Typer, tables};
+use super::{PackInputs, PackTypes, Reports, Tables, Typer, tables};
 use crate::body::{
-    Slot, Term,
+    Slot, Term, TermKey,
     terms::{Head, Match, Role as InputRole},
     walk,
 };
 use crate::declared::names_parameter;
 use crate::hir::{DefaultExpr, ExprKind, TypePackArgument, Value};
-use crate::program::{DeclarationKind, Program, Role};
+use crate::program::{Declaration, DeclarationKind, Module, Program, Role};
+use crate::selections::Part;
 use crate::types::{
     Argument, Detail, FieldRef, GenericKind, Parameter, Scalar, Signature, StructType, Type,
 };
 use crate::{codes, error};
+
+/// The operator calls of the constants a declaration writes in its header:
+/// an enum's numbers (TYPE-7), the defaults of its generic value parameters
+/// (UNIT-8) and the identities of its laws (GEN-9). The ordinary report has
+/// none of them, so they are read here for `reports` alone (CORE-11), and
+/// whatever the reading finds is left out.
+pub(super) fn observe_constants<'a>(
+    (program, module, declaration): (&'a Program, &'a Module, &'a Declaration),
+    signature: &'a Signature,
+    found: Tables<'a>,
+    reports: &'a Reports,
+) {
+    let Some(owner) = declaration.owner else {
+        return;
+    };
+    let integer = Type::Scalar(Scalar::I64);
+    let members = program.body_tree.owner(owner).declaration.members.iter();
+    let numbers = members
+        .filter_map(|member| member.default)
+        .filter_map(|used| program.operand_use(owner, used).child_use(used))
+        .map(|written| (written, &integer));
+    let generics = signature.generics.iter().filter_map(|generic| {
+        let GenericKind::Value(ty) = &generic.kind else {
+            return None;
+        };
+        Some((written_generic_default(program, declaration, generic)?, ty))
+    });
+    let numbers = numbers.filter(|_| declaration.kind == DeclarationKind::Enum);
+    let read = |written: Written<'a>, ty: Option<&Type>| {
+        let selecting = RefCell::default();
+        let tables = Tables {
+            selecting: &selecting,
+            ..found
+        };
+        let mut diagnostics = Diagnostics::new();
+        let typer = Typer::bare(
+            program,
+            module,
+            declaration,
+            signature,
+            tables,
+            &mut diagnostics,
+        );
+        let mut typer = typer.report_calls(Some(reports), Part::Default);
+        typer.expression_use(written, ty);
+    };
+    for (written, ty) in numbers.chain(generics) {
+        read(written, Some(ty).filter(|ty| !names_parameter(ty)));
+    }
+    if declaration.kind != DeclarationKind::Operator {
+        return;
+    }
+    let annotation = |key| found.written_at(key);
+    let identities = property_identities(program, declaration, annotation);
+    for (written, ty) in identities {
+        // Each domain has its own reading, and so its own calls.
+        let start = reports.len();
+        read(written, Some(ty));
+        reports.list_cases(start);
+    }
+}
 
 impl<'a> Typer<'a> {
     /// The value a constant is written with, read as a value of
@@ -302,49 +365,57 @@ impl<'a> Typer<'a> {
     /// GEN-9: the identity is read independently against every concrete
     /// domain named by its clause, allowing the usual EXPR-5 widening.
     pub(super) fn property_identities(mut self) {
-        let owner = self.env.declaration.typing_owner();
-        let body = self.env.tree().owner(owner);
-        for clause in &body.declaration.properties {
-            for index in clause.members.clone() {
-                let property = &body.declaration.members[index as usize];
-                if !property
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| name.text.as_ref() == "identity")
-                {
-                    continue;
-                }
-                let Some(identity) = property.default else {
-                    continue;
-                };
-                let Some(identity) = self
-                    .env
-                    .program
-                    .operand_use(owner, identity)
-                    .child_use(identity)
-                else {
-                    continue;
-                };
-                for index in clause.domain.clone() {
-                    let Some(domain) = body.root(Slot::PropertyDomain(index)) else {
-                        continue;
-                    };
-                    let Some(expected) = self.env.written_of(owner, domain) else {
-                        continue;
-                    };
-                    if names_parameter(expected) || matches!(expected, Type::Unknown) {
-                        continue;
-                    }
-                    // Keep only the diagnostics from each read.
-                    let mut mark = self.mark();
-                    let value = self.expression_use(identity, Some(expected));
-                    self.fit(value, expected, "the identity's domain");
-                    self.results.discard_selections(&mark.results);
-                    self.restore_read(&mut mark, false);
-                }
-            }
+        let env = &self.env;
+        let annotation = |key| env.written_at(key);
+        let identities = property_identities(env.program, env.declaration, annotation);
+        for (identity, expected) in identities {
+            // Keep only the diagnostics from each read.
+            let mut mark = self.mark();
+            let value = self.expression_use(identity, Some(expected));
+            self.fit(value, expected, "the identity's domain");
+            self.results.discard_selections(&mark.results);
+            self.restore_read(&mut mark, false);
         }
     }
+}
+
+/// Each `identity` the operator writes, once for each concrete domain of
+/// its clause (GEN-9).
+fn property_identities<'a>(
+    program: &'a Program,
+    declaration: &Declaration,
+    annotation: impl Fn(TermKey) -> Option<&'a Type>,
+) -> Vec<(Written<'a>, &'a Type)> {
+    let owner = declaration.typing_owner();
+    let body = program.body_tree.owner(owner);
+    let mut found = Vec::new();
+    for clause in &body.declaration.properties {
+        for index in clause.members.clone() {
+            let property = &body.declaration.members[index as usize];
+            let named = property.name.as_ref();
+            if named.is_none_or(|name| name.text.as_ref() != "identity") {
+                continue;
+            }
+            let Some(identity) = property
+                .default
+                .and_then(|used| program.operand_use(owner, used).child_use(used))
+            else {
+                continue;
+            };
+            found.extend(
+                clause
+                    .domain
+                    .clone()
+                    .filter_map(|index| body.root(Slot::PropertyDomain(index)))
+                    .filter_map(|domain| {
+                        annotation(program.body_tree.annotation_key(owner, domain))
+                    })
+                    .filter(|ty| !names_parameter(ty) && !matches!(ty, Type::Unknown))
+                    .map(|expected| (identity, expected)),
+            );
+        }
+    }
+    found
 }
 
 /// Read a default in its definition, for an omission or for cycle detection.
