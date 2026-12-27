@@ -89,9 +89,9 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// The parts of a call of core's `slice`, given by position or by the
-    /// operator's parameter names (EXPR-2). `None` for any other shape,
-    /// which the operator's own reading reports.
+    /// The written parts of a call of core's `slice`, given by position or
+    /// by the operator's parameter names (EXPR-2). The operator reader
+    /// binds spread entries and reports other argument shapes.
     pub(super) fn slice_inputs<'w>(
         &self,
         call: Written<'w>,
@@ -101,7 +101,6 @@ impl<'a> Typer<'a> {
         let captured = self.names_captured_call(call);
         for input in call.inputs() {
             match &input.role {
-                Role::Spread => return None,
                 Role::Configuration(label) if !captured => {
                     if label.text.as_ref() != "closed" || closed.is_some() {
                         return None;
@@ -208,6 +207,22 @@ impl<'a> Typer<'a> {
     /// GEN-19f, condition 4: the option `closed`, "a compile-time constant,
     /// as the ends and the step are".
     fn constant_closed(&mut self, part: Written<'_>) -> Part<Closed> {
+        let Some(value) = self.read_closed(part) else {
+            return Part::Rejected;
+        };
+        let ty = value.ty.clone();
+        match self.constant_part(part, &ty, &value, ConstantFor::Elements) {
+            Part::Known(ConstantValue::Member(member)) => {
+                Closed::member(&member.name).map_or(Part::Rejected, Part::Known)
+            }
+            Part::Later => Part::Later,
+            _ => Part::Rejected,
+        }
+    }
+
+    /// The option `closed`, as the type core declares for it. `None` where it
+    /// is rejected.
+    pub(super) fn read_closed(&mut self, part: Written<'_>) -> Option<Expr> {
         let program = self.env.program;
         let declared = self
             .selection
@@ -222,21 +237,10 @@ impl<'a> Typer<'a> {
                     _ => None,
                 }
             });
-        let Some(ty) = declared.map(|parameter| &parameter.ty) else {
-            return Part::Rejected;
-        };
+        let ty = declared.map(|parameter| &parameter.ty)?;
         let value = self.read_source(&part.retain(), Some(ty));
         let value = self.fit(value, ty, "the option `closed`");
-        if !self.admits(ty, &value.ty) {
-            return Part::Rejected;
-        }
-        match self.constant_part(part, ty, &value, ConstantFor::Elements) {
-            Part::Known(ConstantValue::Member(member)) => {
-                Closed::member(&member.name).map_or(Part::Rejected, Part::Known)
-            }
-            Part::Later => Part::Later,
-            _ => Part::Rejected,
-        }
+        self.admits(ty, &value.ty).then_some(value)
     }
 
     /// The constant `part` comes to as a value of `ty`. What is none

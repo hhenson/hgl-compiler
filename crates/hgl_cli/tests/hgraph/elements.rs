@@ -69,6 +69,21 @@ fn called_slices_run_on_the_sdk() {
     );
 }
 
+/// GEN-21h: slices of a connection, and by one: the children put together, and
+/// the lifted call that waits for the parts written.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn graph_slices_run_on_the_sdk() {
+    passes(
+        "demo.graph_slices",
+        include_str!("../fixtures/demo.graph_slices.hgl"),
+    );
+    passes(
+        "examples.composition_slices",
+        include_str!("../../../hgl_parser/tests/fixtures/slices/composition_slices.hgl"),
+    );
+}
+
 /// The specification's own two modules of an index, as hgl_spec `5f1436755` has them.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
