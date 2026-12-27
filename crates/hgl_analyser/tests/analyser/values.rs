@@ -6415,3 +6415,93 @@ fn a_deferred_pack_child_guard_in_start_reports_lifecycle() {
         checked.report
     );
 }
+
+/// TIME-1, TIME-4, GEN-7a (#3605): naming an unfitted pack child for
+/// its delta still requires admission at the declaration.
+#[test]
+fn an_unfitted_pack_child_delta_requires_admission() {
+    let checked = module(
+        r#"fn read<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) { return delta_value(items[0].bid) }
+}"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:41 phase/payload.unguarded TIME-1"],
+        "{}",
+        checked.report
+    );
+
+    let checked = module(
+        r#"fn read<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[0].bid) { let change = delta_value(items[0].bid) }
+        return 0
+    }
+}"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TIME-1, TIME-4, TIME-9, TYPE-9, GEN-7a (#3605): if the two
+/// selectors can agree, their joined guard still proves the parent is
+/// a collection. Reading a sibling requires its own admission.
+#[test]
+fn a_deferred_selector_join_keeps_the_collection_shape() {
+    let checked = module(
+        r#"struct Quote { bid: i64
+    ask: i64 }
+struct Book { q: Quote }
+fn read<const K: i64, ...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[K].q.bid) || valid(items[0].q.bid) { return items[K].q.ask }
+    }
+}"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "phase/payload.unguarded");
+    assert_eq!(checked.findings[0].rule, "TIME-1");
+    assert!(
+        checked.report.contains("`items[K].q.ask`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// TIME-1, TIME-4, GEN-7a, GEN-7l/p (#3605): a conditional entry match
+/// keeps the same field in a homogeneous or heterogeneous pack. Only
+/// an instance where both alternatives guard that field admits it.
+#[test]
+fn a_deferred_selector_join_keeps_the_fixed_field_until_fitting() {
+    for signature in [
+        "<const K: i64>(qs: ...Quote)",
+        "<const K: i64, ...Ts>(qs: ...Ts)",
+    ] {
+        let declared = format!(
+            r#"struct Quote {{ bid: i64 }}
+fn read{signature} -> i64 {{
+    when valid([]) {{
+        if valid(qs[K].bid) || valid(qs[1].bid) {{ return qs[1].bid }}
+    }}
+}}
+"#
+        );
+        let checked = module(&declared);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+        let matching = "fn probe(a: Quote, b: Quote) -> i64 => read<1>(a, b)";
+        let checked = module(&format!("{declared}{matching}"));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+        let mismatching = "fn probe(a: Quote, b: Quote) -> i64 => read<0>(a, b)";
+        let checked = module(&format!("{declared}{mismatching}"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "phase/payload.unguarded");
+        assert_eq!(checked.findings[0].rule, "TIME-1");
+        assert!(
+            checked.summary()[0].starts_with(&format!("m.hgl:{}:", declared.lines().count() + 2)),
+            "{}",
+            checked.report
+        );
+    }
+}

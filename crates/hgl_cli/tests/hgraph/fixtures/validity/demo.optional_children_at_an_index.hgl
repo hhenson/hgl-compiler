@@ -1,0 +1,104 @@
+module demo.optional_children_at_an_index
+
+# eval-run: compiler, 7 tests: lowering checked reads at computed indices
+# ERR-14, TIME-1, TIME-9 (#2608)
+# Under `all_valid` of its parent, an optional child that is not valid is
+# null at an index known when it runs too (TIME-9). One nothing admits, one
+# past the end and a dictionary's entry still fail.
+
+struct Book { tags: list<i64?, 2> }
+
+const fn call(f: const fn() -> i64?) -> i64? => f()
+
+fn fixed(xs: list<i64?, 2>, i: i64) -> i64? { when all_valid(xs) && valid(i) { return xs[i] } }
+fn growing(xs: list<i64?>, i: i64) -> i64? { when all_valid(xs) && valid(i) { return xs[i] } }
+fn growing_constant(xs: list<i64?>) -> i64? { when all_valid(xs) { return xs[0] } }
+fn bound(xs: list<i64?, 2>, i: i64) -> i64? {
+    when all_valid(xs) && valid(i) {
+        let x = xs[i]
+        return x
+    }
+}
+fn is_null(xs: list<i64?, 2>, i: i64) -> bool { when all_valid(xs) && valid(i) { return xs[i] == null } }
+fn bound_is_null(xs: list<i64?, 2>, i: i64) -> bool {
+    when all_valid(xs) && valid(i) {
+        let x = xs[i]
+        return x == null
+    }
+}
+fn result_place(xs: list<i64?, 2>, i: i64) -> bool {
+    when all_valid(xs) && valid(i) {
+        let r: result<i64?, error> = xs[i]
+        return is_ok(r)
+    }
+}
+fn generic<T>(xs: list<T, 2>, i: i64) -> T { when all_valid(xs) && valid(i) { return xs[i] } }
+fn generic_is_null<T>(xs: list<T, 2>, i: i64) -> bool { when all_valid(xs) && valid(i) { return xs[i] == null } }
+fn generic_one(xs: list<i64?, 2>, i: i64) -> i64? => generic(xs, i)
+fn generic_is_null_one(xs: list<i64?, 2>, i: i64) -> bool => generic_is_null(xs, i)
+fn unadmitted_generic_one(xs: list<i64?, 2>, i: i64) -> bool => unadmitted_generic(xs, i)
+fn in_field(b: Book, i: i64) -> i64? { when all_valid(b.tags) && valid(i) { return b.tags[i] } }
+fn in_a_call(xs: list<i64?, 2>, i: i64) -> i64? {
+    when all_valid(xs) && valid(i) { return (fn() -> i64? { return xs[i] })() }
+}
+fn given(xs: list<i64?, 2>, i: i64) -> i64? {
+    when all_valid(xs) && valid(i) { return call(fn() -> i64? { return xs[i] }) }
+}
+fn atomic_child(xs: list<atomic<i64?>, 2>, i: i64) -> bool { when all_valid(xs) && valid(i) { return xs[i] == null } }
+
+fn unadmitted(xs: list<i64?, 2>, i: i64) -> i64? { when { return xs[i] } }
+fn unadmitted_generic<T>(xs: list<T, 2>, i: i64) -> bool { when { return xs[i] == null } }
+fn unadmitted_guard(xs: list<i64?, 2>, i: i64) -> i64? {
+    when {
+        if all_valid(xs) { return 1 }
+        return xs[i]
+    }
+}
+fn guarded(xs: list<i64?, 2>, i: i64) -> i64? {
+    when {
+        if all_valid(xs) { return xs[i] }
+        return -1
+    }
+}
+fn is_valid(xs: list<i64?, 2>, i: i64) -> bool { when all_valid(xs) && valid(i) { return valid(xs[i]) } }
+fn entry(d: dict<str, i64?>, k: str) -> i64? { when all_valid(d) && valid(k) { return d[k] } }
+fn clearing(a: i64) -> i64? {
+    inject out
+    when { if a < 0 { invalidate(out) } else { return a } }
+}
+fn cleared(d: dict<str, i64>, k: str) -> i64? => entry(map(clearing, d), k)
+
+test an_unset_position_is_null {
+    assert eval fixed(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)}), delta<list<i64?, 2>>(updated: {1: delta<i64?>(value: 4)})], i: [1]) == [null, 4]
+    assert eval growing(xs: [delta<list<i64?>>(updated: {1: delta<i64?>(value: 1)})], i: [0]) == [null]
+    assert eval growing_constant(xs: [delta<list<i64?>>(updated: {1: delta<i64?>(value: 1)})]) == [null]
+    assert eval bound(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) == [null]
+    assert eval is_null(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1, 0]) == [true, false]
+    assert eval bound_is_null(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1, 0]) == [true, false]
+    assert eval result_place(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) == [true]
+    assert eval in_field(b: [delta<Book>(tags: delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)}))], i: [1]) == [null]
+    assert eval guarded(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) == [null]
+}
+test a_generic_hook {
+    assert eval generic_one(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) == [null]
+    assert eval generic_is_null_one(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) == [true]
+}
+test an_anonymous_function {
+    assert eval in_a_call(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) == [null]
+    assert eval given(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) == [null]
+}
+test an_atomic_child {
+    assert eval atomic_child(xs: [delta<list<atomic<i64?>, 2>>(updated: {0: 1})], i: [1, 0]) == [true, false]
+}
+test what_all_valid_does_not_admit {
+    assert raises("value.unset_read") { eval unadmitted(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) }
+    assert raises("value.unset_read") { eval unadmitted_generic_one(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)})], i: [1]) }
+}
+test what_the_collection_does_not_hold {
+    assert raises("value.unset_read") { eval growing(xs: [[1]], i: [3]) }
+    assert raises("value.unset_read") { eval entry(d: [{"a": 1}], k: ["b"]) }
+    assert raises("value.unset_read") { eval cleared(d: [{"a": 1, "b": -1}], k: ["b"]) }
+}
+test valid_tells_unset_from_null {
+    assert eval is_valid(xs: [delta<list<i64?, 2>>(updated: {0: delta<i64?>(value: 1)}), delta<list<i64?, 2>>(updated: {1: delta<i64?>()})], i: [1]) == [false, true]
+}

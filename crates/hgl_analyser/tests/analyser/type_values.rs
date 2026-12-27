@@ -160,9 +160,9 @@ fn nullable_atomic_type_descriptors_share_one_identity() {
     for (other, repeats) in [("i64?", true), ("i64", false)] {
         let source = format!(
             "module m\n\
-             fn repeated(a: atomic<i64?>?, b: {other}) -> i64 {{\n\
+             fn repeated(b: {other}, a: atomic<i64?>?) -> i64 {{\n\
                  let members: set<Type> = [type(a), type(b)]\n\
-                 let keys: dict<Type, i64> = [type(a): 1, type(b): 2]\n\
+                 let descriptor_map: dict<Type, i64> = [type(a): 1, type(b): 2]\n\
                  return 0\n\
              }}\n"
         );

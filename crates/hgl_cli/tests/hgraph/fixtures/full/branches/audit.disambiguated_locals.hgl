@@ -1,0 +1,58 @@
+module audit.disambiguated_locals
+
+# eval-run: compiler, 2 tests: disambiguating timer and capture names
+# TIME-9, FN-14, FN-17, UNIT-10, UNIT-12
+
+fn scheduled_after_state_local(trigger: i64, const flag: bool) -> i64 {
+    state seed: i64 = if flag {
+        let scheduler = 10
+        scheduler
+    } else { 0 }
+    inject scheduler
+    when modified(trigger) {
+        schedule(scheduler, 1us, "ping")
+    }
+    when scheduled() {
+        return seed + 1
+    }
+}
+
+fn alarm_ref_after_state_local(a: i64, b: i64, const flag: bool) -> ref i64 {
+    state seed: i64 = if flag {
+        let alarm = 1
+        alarm
+    } else { 0 }
+    inject alarm
+    when modified(a) {
+        schedule(alarm, 1us)
+        return a
+    }
+    when scheduled() {
+        if seed > 0 { return b }
+        return a
+    }
+}
+
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+const fn through_lambda(f: const fn(i64) -> i64, input: i64) -> i64 =>
+    apply(fn(n) => if n < 0 {
+        let increment_by = 1
+        n + increment_by
+    } else {
+        f(n)
+    }, input)
+
+const fn transitive_capture(input: i64) -> i64 {
+    let increment_by = input + 1
+    return through_lambda(fn(n) => n + increment_by, input)
+}
+
+test disambiguated_scheduler_and_alarm_wake_checks {
+    assert eval{length: 3us} scheduled_after_state_local(trigger: [1], flag: true) == [_, 11]
+    assert eval{length: 3us} alarm_ref_after_state_local(a: [10, _, _], b: [20, _, 22], flag: true) == [10, 20, 22]
+}
+
+test disambiguated_inherited_capture_parameter {
+    assert transitive_capture(4) == 9
+    assert transitive_capture(-3) == -2
+}

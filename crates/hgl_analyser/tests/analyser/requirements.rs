@@ -3881,8 +3881,8 @@ fn a_nullable_atomic_payload_can_meet_a_nullable_type() {
     for (ty, rejects) in [("i64?", true), ("list<i64>?", false)] {
         for condition in ["A != B?", "B? != A"] {
             let checked = module(&format!(
-                "const fn keep<A, B>(a: A, b: B) -> i64 requires {condition} => 1\n\
-                 const fn outer<U>(n: {ty}, xs: atomic<U?>) -> i64 => keep(n, xs)\n"
+                "fn keep<A, B>(b: B, a: A) -> i64 requires {condition} => 1\n\
+                 fn outer<U>(xs: atomic<U?>, n: {ty}) -> i64 => keep<{ty}, atomic<U?>>(xs, n)\n"
             ));
             assert_eq!(
                 checked.findings.len(),
@@ -3893,6 +3893,21 @@ fn a_nullable_atomic_payload_can_meet_a_nullable_type() {
             if rejects {
                 assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
             }
+        }
+
+        let checked = module(&format!(
+            "operator keep<A, B>(b: B, a: A) -> i64\n\
+             impl fn keep<A, B>(b: B, a: A) -> i64 requires !(A in {{B?, str}}) => 1\n\
+             fn outer<U>(xs: atomic<U?>, n: {ty}) -> i64 => keep<{ty}, atomic<U?>>(xs, n)\n"
+        ));
+        assert_eq!(
+            checked.findings.len(),
+            if rejects { 1 } else { 0 },
+            "{}",
+            checked.report
+        );
+        if rejects {
+            assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
         }
     }
 }
@@ -3913,9 +3928,6 @@ fn a_known_type_is_in_no_set_whose_symbolic_members_it_cannot_be() {
         ("!(A in {B, str})", "list<i64>", "list<U>", false),
         ("!(A in {B, i64})", "i64", "list<U>", false),
         ("A in {B, str}", "i64", "list<U>", false),
-        // TYPE-9, TYPE-14: a second nullable can collapse after substitution.
-        ("!(A in {B?, str})", "i64?", "atomic<U?>", false),
-        ("!(A in {B?, str})", "list<i64>?", "atomic<U?>", true),
         // GEN-3d, GEN-7b: strip_null(U) can be i64. The outer list
         // still rules out i64, and another alternative can settle the set.
         ("!(A in {strip_null(B), str})", "i64", "U", false),

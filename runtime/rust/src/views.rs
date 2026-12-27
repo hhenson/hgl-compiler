@@ -393,7 +393,16 @@ impl<'c, T> Out<'c, T> {
     /// Takes the value away (END-4). Where the place was not valid before
     /// the evaluation, nothing has happened and it keeps its earlier stamp
     /// (END-5).
-    pub fn invalidate(&mut self) {
+    pub fn invalidate(&mut self)
+    where
+        T: Stored,
+    {
+        T::invalidate_children(self);
+        self.lose_value();
+    }
+
+    /// MAP-10. Losing the last valid member leaves the keys alone.
+    pub(crate) fn lose_value(&mut self) {
         if self.was_valid() {
             self.place.stamp = self.entry.changed(-self.now);
             self.changed = true;
