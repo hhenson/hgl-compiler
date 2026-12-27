@@ -1,6 +1,10 @@
-//! D1–D3 in docs/design/hgl-rust/DECISIONS.md. Standalone cost comparisons
+//! D1–D4 in docs/design/hgl-rust/DECISIONS.md. Standalone cost comparisons
 //! for the runtime design, outside the graph and the test gate.
 //! Run cargo bench -p hgl_engine --bench decisions.
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "decisions/process.rs"]
+mod process;
 
 use std::hint::black_box;
 use std::rc::Rc;
@@ -267,6 +271,14 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
 }
 
 fn matrix(load: &str) {
+    println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
+    println!("Recorded macOS and Linux runs 1–3 = v2 for D1 and D2, v3 for D3");
+    println!(
+        "id load bytes readers changed current_copy current_other pairs current_flag    \
+         macOS_copy other pairs macOS_flag    Linux1_copy other pairs Linux1_flag    \
+         Linux2_copy other pairs Linux2_flag    Linux3_copy other pairs Linux3_flag    \
+         v1_macOS_copy other    v1_Linux_loaded_copy other"
+    );
     fn size<const N: usize>(load: &str) {
         for n in [1, 4, 10] {
             let case = format!("{load} {N} {n}");
@@ -292,20 +304,21 @@ fn matrix(load: &str) {
     size::<256>(load);
     size::<4096>(load);
     size::<1048576>(load);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    process::matrix(load);
 }
 
 fn main() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if process::reader() {
+        return;
+    }
     if !std::env::args().any(|arg| arg == "--bench") {
         return;
     }
-    println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
-    println!("Recorded macOS and Linux runs 1–3 = v2 for D1 and D2, v3 for D3");
-    println!(
-        "id load bytes readers changed current_copy current_other pairs current_flag    \
-         macOS_copy other pairs macOS_flag    Linux1_copy other pairs Linux1_flag    \
-         Linux2_copy other pairs Linux2_flag    Linux3_copy other pairs Linux3_flag    \
-         v1_macOS_copy other    v1_Linux_loaded_copy other"
-    );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    println!("D4 skipped (requires Linux or macOS)");
     matrix("idle");
 
     let jobs = thread::available_parallelism().unwrap().get().div_ceil(2);
