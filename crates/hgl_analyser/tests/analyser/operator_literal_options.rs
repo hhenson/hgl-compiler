@@ -1255,16 +1255,18 @@ fn callback_context_keeps_independent_tuple_parameters() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-2b, GEN-5, EXPR-5, EXPR-9, FN-17: an integer literal for U
-/// does not undo the peer's T when checking a partly literal tuple.
+/// GEN-2b, GEN-5, EXPR-5, EXPR-9, FN-17: an integer literal for public U
+/// cannot undo the peer's T when checking a partly literal tuple.
+/// The candidates take the earlier integer separately, so the tuple
+/// decides their own U in declared parameter order.
 #[test]
 fn callback_context_keeps_the_peer_despite_a_provisional_sibling_type() {
     let checked = module(concat!(
         "operator pick<T, U>(f: const fn(T) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool\n",
-        "impl const fn pick<T, U>(f: const fn(T) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool requires T == f64 => f(y)\n",
+        "impl const fn pick<T, U>(f: const fn(T) -> bool, u0: i64, x: tuple<T, U>, y: T) -> bool requires T == f64 => f(y)\n",
         "const fn picked() -> bool => pick(fn(a) => true, 1, (1, 2.5), 2.5)\n",
         "operator pick_pack<T, U, ...Ps>(f: const fn(T, ...{Ps}) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool\n",
-        "impl const fn pick_pack<T, U>(f: const fn(T) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool => f(y)\n",
+        "impl const fn pick_pack<T, U>(f: const fn(T) -> bool, u0: i64, x: tuple<T, U>, y: T) -> bool => f(y)\n",
         "const fn reflected() -> bool => pick_pack(fn(a) => a == 2.5, 1, (1, 2.5), 2.5)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

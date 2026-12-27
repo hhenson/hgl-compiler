@@ -79,12 +79,14 @@ impl Writer<'_> {
                 return;
             }
             TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
+            TestStatement::Assert { .. } => {
+                return self.decline(at, "an `assert` of an ordinary value");
+            }
             TestStatement::Other(reason) => {
                 return self.decline(
                     at,
                     match reason {
                         Other::Bind => "a `bind` statement in a test",
-                        Other::Assert => "an `assert` of an ordinary value",
                         Other::Value(form) => form,
                     },
                 );

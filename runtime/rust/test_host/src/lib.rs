@@ -193,7 +193,7 @@ impl Running<'_> {
     /// It simulates the graph that `wire` wires from [`START`] until nothing
     /// is due before the exclusive end. `T` is the type of its result, and
     /// `()` where it has none. Panics where the result is of another type.
-    pub fn eval<T: Recorded>(
+    pub fn eval<T: Recorded + Clone + Default>(
         &mut self,
         statement: usize,
         wire: impl FnOnce(&mut Wiring),
@@ -203,7 +203,7 @@ impl Running<'_> {
 
     /// CEVAL-1, TST-4: check the bounds before wiring and the trace only
     /// after a successful run. Record even a run whose assertion fails.
-    pub fn evaluate<T: Recorded>(
+    pub fn evaluate<T: Recorded + Clone + Default>(
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
@@ -216,6 +216,7 @@ impl Running<'_> {
         let ended = simulation_bounds(config).and_then(|bounds| {
             let mut wiring = Wiring::new();
             wire(&mut wiring);
+            wiring.record_result::<T>();
             simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
                 if let Some(value) = publication::<T>(run) {
                     if self.recording {
@@ -282,7 +283,6 @@ fn simulate_with(
     let mut run = Run::start_with(plan, bounds, Given::simulation())?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
         let done = run.cycle(now);
-        // What a cycle published before it failed counts too.
         cycled(now - bounds.start, &run);
         done?;
     }
