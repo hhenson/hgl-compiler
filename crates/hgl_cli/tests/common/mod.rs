@@ -113,7 +113,7 @@ pub fn stub_sdk(root: &Path) -> [(&'static str, String); 2] {
     write(
         &sdk,
         "hgl-sdk.txt",
-        &format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\n"),
+        &format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\n"),
     );
     let deps = root.join("deps");
     for part in ["include", "lib"] {

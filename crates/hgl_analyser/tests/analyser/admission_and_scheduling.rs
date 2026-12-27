@@ -131,6 +131,17 @@ fn scheduled_in_an_anonymous_function_is_outside_the_node() {
     );
 }
 
+/// EXPR-1, FN-9, TIME-9, UNIT-10: grouping preserves the selector's node
+/// requirement even when a module constant has the same name.
+#[test]
+fn a_grouped_scheduled_selector_is_rejected_outside_a_node() {
+    let direct = module("const scheduled: i64 = 2\nconst fn outside() { scheduled() }\n");
+    let grouped = module("const scheduled: i64 = 2\nconst fn outside() { (scheduled)() }\n");
+    assert_eq!(direct.findings.len(), 1);
+    assert_eq!(grouped.findings.len(), 1);
+    assert_eq!(grouped.findings[0].code, direct.findings[0].code);
+}
+
 /// TIME-9: `scheduled()` is the selector, and core declares no function
 /// of the name: it has no generic parameter, and GEN-8's "A call may
 /// supply its generic arguments" gives it none to take

@@ -395,8 +395,8 @@ fn scalar_samples_and_fresh_state() {
 }
 
 /// CTRL-2, CTRL-13. The inner if loses its held true at 2us. At 3us
-/// the counter starts fresh with the held input. hgraph misses this
-/// last tick (#3524), so this case stays outside the shared baseline.
+/// the counter starts fresh with the held input. The hgraph SDK gate
+/// checks the same sequence separately (#3524).
 #[test]
 fn selector_returns() {
     shows("1 2 - 1", branches::returns);

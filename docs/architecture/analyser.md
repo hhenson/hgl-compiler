@@ -22,10 +22,10 @@ It is built in passes:
 | Generic kinds | Whether a plain generic parameter is a type or a value; each generic argument against its parameter's kind | GEN-13, GEN-14 | done |
 | Signatures | What a callable's signature must hold once its types are read: a generic value parameter's default, and each constant its `requires` compares one with, is of its type; an option's name is one kind across an operator's candidates | GEN-13, GEN-6, GEN-3 | done |
 | Documentation | The keys of a documentation comment's `Args:` and `Type Args:` sections, against the declaration's parameters and generic parameters; nothing recorded | SDOC-3, SDOC-6 | in part: `Requires:` and `Properties:` keys are not checked |
-| Value expressions | The type of every expression of a value function and of every constant; each body written down typed | EXPR-2, EXPR-3, EXPR-5, EXPR-7, EXPR-9, NUM-1, FN-4, FN-7, TYPE-5, TYPE-7, TYPE-14, ERR-6 | in part: see "Value expressions" below |
-| Phases | Composition and runtime bodies, temporal shapes, lifting | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
+| Value expressions | Types of expressions in value and temporal function bodies and in constant initializers; typed bodies record expression categories and which calls lift in composition | EXPR-2, EXPR-3, EXPR-5, EXPR-7, EXPR-9, NUM-1, FN-3, FN-4, FN-6, FN-7, TYPE-5, TYPE-7, TYPE-14, ERR-6 | in part: see "Value expressions" below |
+| Phases | Composition and runtime classification, temporal shape checks | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
 | Generics and operators | Generic resolution, `requires`, candidate selection | GEN-5, GEN-7, GEN-16 | in part: see "Symbols" and "Requirements" below |
-| Constant cycles | A constant whose value depends on itself, directly or through what working it out reads. It reads the typed program, so it runs last | UNIT-13 | done: see "Constants" below |
+| Constant cycles | A constant whose value depends on itself, directly or through what working it out reads. The check reads the program after typing | UNIT-13 | done: see "Constants" below |
 | Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, in the views of UNIT-14 and TST-1 too, and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
@@ -426,15 +426,16 @@ for the pass that selects candidates.
 The body of a temporal function describes one of two things (FN-2), and
 `Module::phases` records which for each `fn` and each `impl fn`:
 
-| The body holds | It describes | The function is |
+| The function's own body holds | It describes | The function is |
 | --- | --- | --- |
-| `state`, `cache`, `inject`, `start`, `when`, `stop` or `yield`, anywhere in it | Runtime | A node |
+| `state`, `cache`, `start`, `when`, `stop`, `yield` or an `inject` that names a capability other than `global_state` | Runtime | A node |
 | None of those | Composition | A graph |
 
 "Classification precedes phase checking, even if the trigger occurs in
 an invalid nested position", so the pass looks only at which constructs
-a body holds, and reports nothing. A conditional or a loop does not
-make a body runtime (FN-3).
+the function's own body holds, skipping nested function bodies, and
+reports nothing. A conditional or a loop does not make a body runtime
+(FN-3). A graph may inject `global_state` (FN-9).
 
 A node's body is then held to its shape (FN-2, owner's decisions of
 2026-11-16 on hhenson/hgl_spec#53): "its `state`, `cache`, and `inject`
@@ -461,10 +462,14 @@ the node reads or the capability itself, given to a parameter of the
 capability's type (TIME-8).
 
 A named test is a composition block with assertions (TST-3), and the
-same pass holds it to that: a `state`, a `cache`, an `inject`, a hook, a
-`yield` or a `return` in it, at any depth but inside an anonymous
-function, is `test.statement_phase`. `assert raises("code")` names one
-accepted code of the test's module, as a string literal written out
+same pass reports `test.statement_phase` for a `state`, a `cache`, a
+hook, a `yield`, a `return` or an injection of any capability other
+than `run_config`, at any depth outside nested function bodies.
+An injection naming only `run_config` is allowed among the leading
+injections of an [integration test](#integration-tests) (TST-17).
+In other positions it is `inject.position` ([RUN-6](#applications)).
+`assert raises("code")` names one accepted code of the test's module,
+as a string literal written out
 (TST-10, ERR-16, `Module::accepts_code`); anything else is
 `test.raises_code`.
 
