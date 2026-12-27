@@ -8,11 +8,15 @@
 mod discovery;
 #[path = "world_names/pair.rs"]
 mod pair;
+mod random;
+mod replay;
 
 use discovery::Discovery;
 use hgl_net::locator::{Delivery, Owner};
 use hgl_net::{ProcessId, Time};
 use pair::Pair;
+use random::Random;
+use replay::shortest;
 use std::time::Duration;
 
 fn ms(steps: u64) -> Duration {
@@ -20,16 +24,10 @@ fn ms(steps: u64) -> Duration {
 }
 const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 
-// SplitMix64. Use the high bits also for the link's retry sampler.
-struct Random(u64);
-
 impl Random {
+    // The link maps samples by their high half, so take the high bits.
     fn sample(&mut self) -> u32 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut x = self.0;
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((x ^ (x >> 31)) >> 32) as u32
+        (self.bits() >> 32) as u32
     }
 
     fn pick(&mut self, n: usize) -> usize {
@@ -203,49 +201,10 @@ fn run(seed: u64, events: &[Event]) -> World {
     world
 }
 
-// Exhaust all shorter subsequences by length. Greedy deletion can get
-// stuck at a larger example when two faults mask each other.
-fn shortest(events: &[Event], fails: impl Fn(&[Event]) -> bool) -> Vec<Event> {
-    for size in 0..events.len() {
-        for bits in 0..1usize << events.len() {
-            if bits.count_ones() as usize == size {
-                let subset: Vec<_> = events
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &e)| (bits & (1 << i) != 0).then_some(e))
-                    .collect();
-                if fails(&subset) {
-                    return subset;
-                }
-            }
-        }
-    }
-    events.to_vec()
-}
-
 fn check(seed: u64, events: &[Event]) {
-    replay(seed, events, |seed, trace| {
+    replay::check(seed, "names", events, |trace| {
         run(seed, trace);
     });
-}
-
-fn replay(seed: u64, events: &[Event], scenario: fn(u64, &[Event])) {
-    let failure = |trace: &[Event]| {
-        std::panic::catch_unwind(|| scenario(seed, trace))
-            .err()
-            .map(|e| {
-                let message = e
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| e.downcast_ref::<&str>().copied())
-                    .unwrap_or("panic");
-                message.lines().next().unwrap_or_default().to_owned()
-            })
-    };
-    if let Some(reason) = failure(events) {
-        let minimal = shortest(events, |trace| failure(trace).as_ref() == Some(&reason));
-        panic!("seed {seed}, shortest events {minimal:?}, {reason}");
-    }
 }
 
 fn simulate(seed: u64) {
@@ -275,8 +234,8 @@ fn simulate(seed: u64) {
 fn contest_with_and_without_an_answer() {
     let contest = [(24, Fault::Isolate(0)), (24, Fault::Claim)];
     for events in [&contest[..], &contest[1..]] {
-        replay(0, events, |seed, trace| {
-            let world = run(seed, trace);
+        replay::check(0, "contest", events, |trace| {
+            let world = run(0, trace);
             if trace.iter().any(|(_, f)| matches!(f, Fault::Claim)) {
                 world
                     .discovery
@@ -290,8 +249,8 @@ fn contest_with_and_without_an_answer() {
 // Check exact paths and grants until all watches have been replayed.
 #[test]
 fn uninterrupted_service_without_discovery() {
-    replay(3, &[(24, Fault::Locator)], |seed, events| {
-        let mut w = World::new(seed);
+    replay::check(3, "outage", &[(24, Fault::Locator)], |events| {
+        let mut w = World::new(3);
         for step in 0..24 {
             w.step(Time(ms(step)));
         }
@@ -330,6 +289,32 @@ fn shortest_keeps_absolute_times_and_escapes_a_local_minimum() {
         trace.iter().any(|(_, f)| matches!(f, Fault::Claim)) || trace.len() == 2
     });
     assert!(matches!(result.as_slice(), [(2, Fault::Claim)]));
+}
+
+// #3708. Both failures are equalities, so their reports start alike. The
+// shorter one is a different defect and must not replace the original.
+#[test]
+fn reduction_keeps_the_original_assertion() {
+    let events = [(2, Fault::Claim), (3, Fault::Locator), (7, Fault::Crash(0))];
+    let panic = std::panic::catch_unwind(|| {
+        replay::check(5, "control", &events, |trace| {
+            let crashed = trace.iter().any(|(_, f)| matches!(f, Fault::Crash(_)));
+            let claimed = trace.iter().any(|(_, f)| matches!(f, Fault::Claim));
+            if crashed && claimed {
+                assert_eq!(trace.len(), 0);
+            }
+            if crashed {
+                assert_eq!(trace.len(), 0);
+            }
+        });
+    })
+    .unwrap_err();
+    let report = panic.downcast_ref::<String>().unwrap();
+    assert!(
+        report.contains("seed=5, shortest events=[(2, Claim), (7, Crash(0))]"),
+        "{report}"
+    );
+    assert!(report.contains("left: 2"), "{report}");
 }
 
 #[test]

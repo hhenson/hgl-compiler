@@ -60,6 +60,8 @@ pub(super) struct Pair {
     links: [Link; 2],
     monitor: [Monitor; 2],
     queue: Vec<Flight>,
+    // Dialled and not yet closed at both ends, even with nothing in flight.
+    open: Vec<Attempt>,
     muted: Vec<(Attempt, usize)>,
     confirmed: Vec<Path>,
     inbox: [Vec<Owner>; 2],
@@ -75,6 +77,7 @@ impl Pair {
             links: [link(ids[0], ids[1]), link(ids[1], ids[0])],
             monitor: Default::default(),
             queue: vec![],
+            open: vec![],
             muted: vec![],
             confirmed: vec![],
             inbox: Default::default(),
@@ -109,21 +112,26 @@ impl Pair {
         }
         self.links[1 - i].restarted(now, id).unwrap();
         self.drain(now, 1 - i, ms(1));
-        assert!(!self.connected());
+        // No attempt outlives either start. Bytes in flight can still arrive.
+        self.open.clear();
+        assert_eq!(self.links[1 - i].live(), None, "survivor kept its path");
     }
 
     /// Break the whole connection or blackhole just one direction. Neither
     /// endpoint is told about a blackhole, even if it keeps writing.
     pub(super) fn cut(&mut self, now: Time, slot: usize, silent: bool) {
         let i = usize::from(self.slots[1] == slot);
-        let mut attempts: Vec<_> = self.queue.iter().map(|f| f.attempt).collect();
-        attempts.extend(self.monitor.iter().filter_map(|m| m.live.map(|p| p.0)));
-        for a in attempts {
+        let monitor = &self.monitor;
+        self.open
+            .retain(|a| !monitor.iter().all(|m| m.closed.contains(a)));
+        for a in self.open.clone() {
             if silent {
                 self.muted.push((a, i));
             } else {
                 for end in 0..2 {
-                    self.broken(now, end, a);
+                    if !self.monitor[end].closed.contains(&a) {
+                        self.broken(now, end, a);
+                    }
                 }
             }
         }
@@ -168,6 +176,7 @@ impl Pair {
             match action {
                 Action::Dial(a) => {
                     assert_eq!((a.from, a.to), (self.ids[i], self.ids[1 - i]));
+                    self.open.push(a);
                     self.queue(now, delay, 1 - i, a, Packet::Open);
                 }
                 Action::Send(a, msg) => {
@@ -238,7 +247,6 @@ impl Pair {
             return;
         }
         if matches!(f.packet, Packet::Open) {
-            // Simultaneous completions have already been ordered by dialler.
             for end in [1 - i, i] {
                 let stale = !self.ids.contains(&a.from)
                     || !self.ids.contains(&a.to)
@@ -269,7 +277,9 @@ impl Pair {
                 }
             }
             Packet::Data(_) | Packet::Fragment => {
-                assert_eq!(self.links[i].received(now, a).is_ok(), live);
+                let accepted = self.links[i].received(now, a).is_ok();
+                assert!(!(stale && accepted), "retired traffic accepted");
+                assert_eq!(accepted, live);
                 if live {
                     m.heard = now;
                     if let Packet::Data(owner) = f.packet {
@@ -298,12 +308,15 @@ impl Pair {
 
     /// Deliver due messages first. A byte at the deadline still saves a link.
     pub(super) fn step(&mut self, now: Time, rng: &mut Random) {
-        let mut j = 0;
-        while j < self.queue.len() {
-            if self.queue[j].due > now {
-                j += 1;
-                continue;
-            }
+        // Ties run in dialler then dial number order, as link requires of
+        // simultaneous opens. The first minimum keeps each stream in order.
+        while let Some((j, _)) = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.due <= now)
+            .min_by_key(|(_, f)| (f.attempt.from, f.attempt.number))
+        {
             let flight = self.queue.remove(j);
             self.deliver(now, flight, rng);
         }
@@ -363,5 +376,116 @@ impl Pair {
             0
         };
         self.inbox[i].drain(..n)
+    }
+}
+
+fn at(step: u64) -> Time {
+    Time(ms(step))
+}
+
+// Two starts with their first path up. Returns the step after it.
+fn joined(rng: &mut Random) -> (Pair, u64) {
+    let mut pair = Pair::new([0, 1], [ProcessId(1), ProcessId(2)]);
+    let up = (0..16).find(|&step| {
+        pair.step(at(step), rng);
+        pair.connected()
+    });
+    (pair, up.expect("no first path") + 1)
+}
+
+// #3708. The higher side retries first but its dial takes longer, so both
+// opens complete together. The lower side's dial still has to win.
+#[test]
+fn staggered_retries_that_open_together_prefer_the_lower_dialler() {
+    let mut rng = Random(0);
+    let (mut pair, t) = joined(&mut rng);
+    pair.cut(at(t), 0, false);
+    for (end, sample) in [(1, 0), (0, u32::MAX)] {
+        pair.links[end].tick(at(t), sample).unwrap();
+        pair.drain(at(t), end, ms(1));
+    }
+    for (end, wait, delay) in [(1, 1, 2), (0, 2, 1)] {
+        pair.links[end].tick(at(t + wait), 0).unwrap();
+        pair.drain(at(t + wait), end, ms(delay));
+    }
+    let opens = pair
+        .queue
+        .iter()
+        .filter(|f| matches!(f.packet, Packet::Open));
+    assert!(
+        opens
+            .map(|f| (f.attempt.from, f.due))
+            .eq([(ProcessId(2), at(t + 3)), (ProcessId(1), at(t + 3))])
+    );
+    for step in t + 3..t + 13 {
+        pair.step(at(step), &mut rng);
+    }
+    assert_eq!(pair.path().0.from, ProcessId(1));
+}
+
+// #3708. The lower side's Choose goes into silence. Nothing is in flight
+// and nothing is live, but losing the connection must end both handshakes.
+#[test]
+fn loss_ends_a_silent_handshake() {
+    let mut rng = Random(0);
+    let mut pair = Pair::new([0, 1], [ProcessId(1), ProcessId(2)]);
+    pair.step(at(0), &mut rng);
+    pair.cut(at(0), 1, true);
+    for step in 1..6 {
+        pair.step(at(step), &mut rng);
+    }
+    assert!(pair.queue.is_empty());
+    // Unaided, both ends would wait for the handshake allowance.
+    assert!(pair.links.iter().all(|l| l.deadline() >= Some(at(12))));
+    pair.cut(at(6), 0, false);
+    for end in 0..2 {
+        assert_eq!(pair.links[end].deadline(), Some(at(6)), "still negotiating");
+        assert_eq!(pair.monitor[end].closed.len(), 2, "each dial breaks once");
+    }
+    // A second loss finds nothing left to break.
+    pair.queue.clear();
+    pair.cut(at(6), 0, false);
+    assert!(pair.queue.is_empty());
+    let up = (6..32).find(|&step| {
+        pair.step(at(step), &mut rng);
+        pair.connected()
+    });
+    assert!(up.is_some(), "no path after the loss");
+}
+
+// #3708. Bytes sent before a restart arrive after it. The survivor rejects
+// them, and the check notices a layer that would still take them.
+#[test]
+fn survivor_rejects_traffic_from_before_a_restart() {
+    for (fragment, faulty) in [(false, false), (true, false), (false, true), (true, true)] {
+        let result = std::panic::catch_unwind(|| {
+            let mut rng = Random(0);
+            let (mut pair, t) = joined(&mut rng);
+            let (link, path) = (pair.links[0].clone(), pair.path());
+            let packet = if fragment {
+                Packet::Fragment
+            } else {
+                Packet::Data(Owner {
+                    process: ProcessId(2),
+                    start: 1,
+                    grant: hgl_net::Grant(1),
+                    address: "host".into(),
+                })
+            };
+            pair.write(at(t), 1, path.0, packet, &mut rng);
+            pair.restart(at(t), 1, ProcessId(3));
+            assert_eq!(pair.monitor[0].live, None);
+            if faulty {
+                pair.links[0] = link;
+                pair.monitor[0].live = Some(path);
+            }
+            for step in t..t + 3 {
+                pair.step(at(step), &mut rng);
+            }
+            assert!(pair.queue.iter().all(|f| f.attempt != path.0));
+            assert_eq!(pair.arrived(0).count(), 0);
+        });
+        let message = result.err().map(|e| *e.downcast::<&str>().unwrap());
+        assert_eq!(message, faulty.then_some("retired traffic accepted"));
     }
 }
