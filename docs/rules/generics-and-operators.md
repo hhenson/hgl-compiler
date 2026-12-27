@@ -184,7 +184,7 @@ analyser: partial
 
 analyser: partial
 
-- A literal `null` can take a parameter's type under `P == i64?` or a finite membership when at least one choice remains and each admits null (GEN-3b, GEN-7d, TYPE-14, #2743). An equality with a type that still names another parameter, such as `P == T?`, does not yet supply this proof.
+- A literal `null` can take a parameter's type under `P == i64?` or a finite membership when at least one choice remains and each admits null (GEN-3b, GEN-7d, TYPE-14, #2743). Two sets for one named pack member, `Ps[key]`, with no type in common leave no choice (GEN-3b.5, GEN-17, #3702). An equality with a type that still names another parameter, such as `P == T?`, does not yet supply this proof.
 - Where field-pass pack membership leaves arm selection to an instance,
   one declaration read per arm records value-test names and checks
   operator admission for generic operands, field types and formal laws,

@@ -9,6 +9,12 @@ const fn missing<P>() -> P requires P in {i64?, str?} => null
 const fn narrowed<P, T>(x: T) -> P requires P in {i64?, i64} && T == i64 && !(P == T) => null
 const fn overlap<P, T>(x: T) -> P requires P in {i64?} && T in {i64, str} && T in {str} => null
 
+# GEN-3b.5, GEN-17. The two sets for one pack member have `str` in common.
+const key: str = "item"
+const fn measured<P, ...Ps>(f: const fn(...{Ps}) -> i64) -> P
+    requires P in {i64?} && Ps[key] in {i64, str} && Ps[key] in {str} => null
+const fn width(item: str) -> i64 => 1
+
 test nullable_results {
     let inferred = none()
     assert inferred == null
@@ -18,6 +24,7 @@ test nullable_results {
     assert missing<str?>() == null
     assert narrowed<i64?, i64>(1) == null
     assert overlap<i64?, str>("a") == null
+    assert measured<i64?>(width) == null
 }
 
 # GEN-7d, TYPE-14. Each admitted type must allow null.
@@ -39,3 +46,7 @@ const fn excluded<P, T>(x: T) -> P requires P == i64? && T == i64? && !(P == T) 
 const fn disjoint<P, T>(x: T) -> P requires P in {i64?} && T in {i64} && T in {str} => null
 # expect-error(type, "type.mismatch")
 const fn exhausted<P, T>(x: T) -> P requires P == i64? && T in {str} && !(T == str) => null
+
+# GEN-3b.5, GEN-7d, GEN-17. The same where the sets are of a pack member.
+# expect-error(type, "type.mismatch")
+const fn unmeasured<P, ...Ps>(f: const fn(...{Ps}) -> i64) -> P requires P in {i64?} && Ps[key] in {i64} && Ps[key] in {str} => null

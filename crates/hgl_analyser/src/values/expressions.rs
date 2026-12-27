@@ -636,6 +636,9 @@ impl<'a> Typer<'a> {
             return false;
         };
         let domains = self.finite_domains();
+        if domains.contradictory() {
+            return false;
+        }
         let related =
             |seed| self.related_parameters(&condition, &self.env.signature.generics, [seed]);
         let inputs = related(*at);
