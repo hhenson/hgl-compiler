@@ -15,9 +15,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Local, LocalId};
-use hgl_analyser::{
-    Declaration, DeclarationKind, Detail, Parameter, Program, Signature, Test, Type,
-};
+use hgl_analyser::{Declaration, DeclarationKind, Detail, Parameter, Program, Signature, Test};
+use hgl_lower::operations::{Form, Operation};
 
 /// An HGL name (LEX-1: an ASCII letter or `_`, then letters, digits and
 /// `_`) as a C++ identifier.
@@ -220,9 +219,8 @@ pub(crate) fn test_identifier(test: &Test, index: usize) -> String {
 /// A type as part of a native function's name: `i64` as it is, and any
 /// other character than a letter or a digit as `_`. The runtime
 /// library's natives are named so.
-fn mangled(ty: &Type) -> String {
-    ty.to_string()
-        .chars()
+fn mangled(ty: &str) -> String {
+    ty.chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() {
                 character
@@ -233,14 +231,34 @@ fn mangled(ty: &Type) -> String {
         .collect()
 }
 
-/// The name the runtime library gives a native candidate of core
-/// (NATIVE-7): the candidate's name, then the types of its parameters,
-/// each after a `_`. `add_(i64, i64)` is `add__i64_i64`.
-pub(super) fn native_candidate(name: &str, signature: &Signature) -> String {
-    let types: Vec<String> = native_candidate_parameters(signature)
-        .map(|(_, parameter)| mangled(&parameter.ty))
-        .collect();
-    format!("{name}_{}", types.join("_"))
+/// The runtime library's name for one of core's operations (NATIVE-7), with
+/// any leading template arguments that its declaration does not give.
+///
+/// A candidate's is its name and then the types of its parameters, each after
+/// a `_`: `add_(i64, i64)` is `add__i64_i64`. A function's is `fn_` and its
+/// name. A private function of core binds to the operation it stands for,
+/// without selecting an HGL operator (GEN-5).
+pub(crate) fn operation(operation: &Operation) -> (String, &'static [&'static str]) {
+    let named = |name: &str| (name.to_string(), &[] as &[&str]);
+    match (operation.form, operation.name, operation.parameters) {
+        // IDX-4, ERR-6, CAP-6: these give the whole result, a successful
+        // null among them. A recorded read of one applies its form.
+        (Form::Candidate, "get", ["GlobalState", ..]) => named("get_store_result"),
+        (Form::Candidate, "get", ["dict<K, T>", ..]) | (Form::Function, "_dict_get", _) => {
+            named("get_dict_result")
+        }
+        (Form::Function, "_dict_keys", _) => named("keys_dict_K__V_"), // SET-1
+        (Form::Function, "_store_put", _) => named("put_GlobalState_str_V"), // CAP-6
+        // TEN-8, TYPE-7: read the declared number from the generated
+        // enum metadata. The provider deduces Rolling from the value.
+        (Form::Function, "rolling_number", _) => ("convert_E".into(), &["::hgraph::Int"]),
+        (Form::Function, name, _) => (format!("fn_{name}"), &[]),
+        (form, name, parameters) => {
+            let types: Vec<_> = parameters.iter().map(|ty| mangled(ty)).collect();
+            let wiring = if form == Form::Wired { "wire_" } else { "" };
+            (format!("{wiring}{name}_{}", types.join("_")), &[])
+        }
+    }
 }
 
 /// The provider's argument order uses ordinary inputs first, then
@@ -254,26 +272,6 @@ pub(super) fn native_candidate_parameters(
         .clone()
         .filter(|(_, parameter)| !parameter.configuration)
         .chain(parameters.filter(|(_, parameter)| parameter.configuration))
-}
-
-/// The provider and leading template arguments for a native Core function
-/// (NATIVE-7). Private calls bind directly to the same runtime operations
-/// as the candidates, without selecting an HGL operator (GEN-5).
-pub(super) fn native_function(declared: &Declaration) -> (String, Vec<String>) {
-    let name = declared.name.as_str();
-    if !declared.exported && !declared.test_only {
-        match name {
-            // IDX-4, ERR-6: preserve the whole result, including a successful null.
-            "_dict_get" => return ("get_dict_result".into(), vec![]),
-            "_dict_keys" => return ("keys_dict_K__V_".into(), vec![]), // SET-1
-            "_store_put" => return ("put_GlobalState_str_V".into(), vec![]), // CAP-6
-            // TEN-8, TYPE-7: read the declared number from the generated
-            // enum metadata. The provider deduces Rolling from the value.
-            "rolling_number" => return ("convert_E".into(), vec!["::hgraph::Int".into()]),
-            _ => {}
-        }
-    }
-    (format!("fn_{name}"), vec![])
 }
 
 /// A native as the generated code calls it, qualified from the global
@@ -298,7 +296,7 @@ fn candidate_identifier(name: &str, detail: Option<&Detail>, declaration: usize)
         Some(Detail::Callable(signature)) => signature
             .parameters
             .iter()
-            .map(|parameter| mangled(&parameter.ty))
+            .map(|parameter| mangled(&parameter.ty.to_string()))
             .collect(),
         _ => Vec::new(),
     };
@@ -623,36 +621,41 @@ mod tests {
         assert_eq!(string("a\"b\\c\né"), "\"a\\\"b\\\\c\\n\\303\\251\"");
     }
 
-    /// NUM-14, NATIVE-7: named operators without a trailing underscore take
-    /// one `_` before their parameter types (`sqrt_f64`), unlike symbol
-    /// operators whose HGL name ends with `_` (`neg__f64`).
+    /// NATIVE-7: a named operator takes one `_` before its parameter types
+    /// (`sqrt_f64`, NUM-14), and a symbol's, whose HGL name ends with `_`, two
+    /// (`neg__f64`). Two operations share a name only where the library's
+    /// template tells them apart by what they give or by a policy (OPS-4,
+    /// NUM-3), or where both do the same.
     #[test]
-    fn native_candidate_names_sqrt_with_one_underscore() {
-        use hgl_analyser::{Parameter, Scalar, Signature, Type};
-        use hgl_diagnostics::Location;
-        use hgl_source::{SourceMap, Span};
-
-        let mut sources = SourceMap::new();
-        let file = sources.add("test.hgl", "").expect("test file");
-        let signature = Signature {
-            generics: Vec::new(),
-            parameters: vec![Parameter {
-                name: "value".into(),
-                at: Location::new(file, Span::new(0, 0)),
-                configuration: false,
-                constant: false,
-                var: false,
-                reference: false,
-                ty: Type::Scalar(Scalar::F64),
-                pack: None,
-                pack_bounds: (0, None),
-                has_default: false,
-            }],
-            result: Some(Type::Scalar(Scalar::F64)),
-            reference: false,
-        };
-        assert_eq!(super::native_candidate("sqrt", &signature), "sqrt_f64");
-        assert_eq!(super::native_candidate("neg_", &signature), "neg__f64");
+    fn an_operation_is_named_by_what_it_takes() {
+        let names: Vec<_> = hgl_lower::operations::OPERATIONS
+            .iter()
+            .map(|row| (super::operation(row).0, row))
+            .collect();
+        for expected in [
+            "sqrt_f64",
+            "neg__f64",
+            "add__i64_i64",
+            "eq__i64_i64_f64_f64",
+        ] {
+            assert!(names.iter().any(|(name, _)| name == expected), "{expected}");
+        }
+        for (index, (name, row)) in names.iter().enumerate() {
+            for (_, other) in names[..index].iter().filter(|(other, _)| other == name) {
+                let same = |private: &str, public: &str| {
+                    [row.name, other.name] == [private, public]
+                        || [row.name, other.name] == [public, private]
+                };
+                assert!(
+                    (row.name, row.parameters) == (other.name, other.parameters)
+                        || same("_dict_get", "get")
+                        || same("_dict_keys", "keys")
+                        || same("_store_put", "put")
+                        || same("rolling_number", "convert"),
+                    "{name}: {row:?} and {other:?}"
+                );
+            }
+        }
     }
 
     /// UNIT-10, UNIT-12 (#1506): unique locals keep their plain `identifier`,

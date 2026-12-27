@@ -1010,7 +1010,7 @@ Abseil of its own shares nothing with the library's.
 | `application_host.h` | What an application's entry unit needs, and no hgraph header: `main`, which runs the run statement once, writes what became of it to a results file, and stops a run when its host asks: down standard input, or by an interrupt | RUN-3, CRUN-6 |
 
 A native is a function named as the emitter names the candidate
-(`hgl_hgraph`, `names::native_candidate`): the operator's name and the type
+(`hgl_hgraph`, `names::operation`): the operator's name and the type
 of each parameter, `add__i64_i64`. Both the name and the native call put
 ordinary parameters before configuration. Argument evaluation follows
 the written order (EXPR-13). One with a generic type parameter is a

@@ -26,10 +26,11 @@ mod children;
 pub(super) use children::Slot;
 
 use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, LocalId, ValueCategory};
-use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
+use hgl_analyser::{DeclarationKind, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
+use hgl_lower::operations::Form;
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
@@ -592,23 +593,11 @@ impl Emitter<'_> {
     /// The wiring function supplied for a native temporal candidate of core.
     /// SET-1 wires the provider's dictionary membership projection this way.
     pub(super) fn native_wiring_name(&self, module: usize, index: usize) -> Option<String> {
-        let owner = &self.program.modules[module];
-        let declaration = &owner.declarations[index];
-        if Some(module) != self.program.core()
-            || !matches!(
-                declaration.kind,
-                DeclarationKind::NativeCandidate(Phase::Temporal, _)
-            )
-        {
+        let operation = self.operations.get(module, index)?.get();
+        if operation.form != Form::Wired {
             return None;
         }
-        let Detail::Callable(signature) = owner.details.get(index)? else {
-            return None;
-        };
-        let name = format!(
-            "wire_{}",
-            names::native_candidate(&declaration.name, signature)
-        );
+        let (name, _) = names::operation(operation);
         (self.provides)(&name).then(|| names::native(&name))
     }
 

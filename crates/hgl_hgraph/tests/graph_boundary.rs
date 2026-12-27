@@ -31,7 +31,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     // N2 starts at 64ef43f29 (#3296).
     ("statements.rs", 24, 15),
     ("statements/hooks.rs", 0, 0),
-    ("calls.rs", 27, 23),
+    ("calls.rs", 27, 12),
     ("expressions.rs", 77, 38),
     ("values.rs", 2, 0),
     ("windows.rs", 25, 17),

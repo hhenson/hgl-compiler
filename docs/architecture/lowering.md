@@ -29,7 +29,8 @@ A transpiler reads these from `&Lowered`.
 | `wire` | Orders graph calls, calls of services (a `Call` of the interface, whose `path` is set aside and whose `timeout` is an input), lifted calls, reads, captures, constants, silent inputs, views and bindings as flat steps. Each temporary has one use. A capture owns a child graph. `Child` selects a member, a position settled at composition or a child to follow. `Made` assembles a fixed list or replaces a member, innermost first. Lowering places a read at the producer, at the consumer or in a separate step. The `hgl_hgraph` boundary test uses `proc-macro2` to count the remaining HIR paths in the printer (#1656). | FN-3, FN-6, FN-7, FN-11, FN-16, EXPR-2, EXPR-7, EXPR-9, EXPR-15, CTRL-14, TIME-9, TIME-10, TYPE-9, TYPE-12, TYPE-14, UNIT-8, ERR-4, ERR-7, ERR-12, ERR-15 |
 | `simple` | Recognizes ordinary literals, including negated literals, and locals (`Simple`) for `hgl_rust`. It decodes literal trace publications (`literal`) and converts duration offsets or datetime literals to microseconds from the start (`micros`). Ordinary value and trace literal recognition excludes widened expressions. | EXPR-2, LEX-7, UNIT-7, TST-7 |
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
-| `code` | Hook blocks, binding modes, choices, publication and exit | EXPR-3, FN-7, FN-13, CTRL-10, TIME-7 |
+| `code` | Hook blocks, binding modes, choices, publication and exit, and what a call calls (`Target`) | EXPR-3, EXPR-19, FN-7, FN-13, GEN-5, CTRL-10, TIME-7 |
+| `operations` | The checked list of core's native functions, each by its name, form and declared types, with whether it can fail (`fails`) and whether it changes something outside its result (`changes`). `Operations` finds the row of a declaration, and `code::Target::Operation` names it. A row marked `ahead` is one that a runtime may have before the pinned core declares it | NATIVE-1, NATIVE-5, NATIVE-7, OPS-4, ERR-5 |
 | `nodes` | The interface, storage, checks and executable hooks of each written node. Also which inputs a `ref` result designates and how | FN-2, FN-16, FN-20, TIME-3 to TIME-10, GEN-2, ERR-15 |
 | `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and judges a temporal child by its connections or whole (`Children`). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` and `bytes` assignments append in place, which concatenations are written as ordered append pieces, and which constant expressions may make a `bytes` | TYPE-1, TYPE-24, EXPR-3 |
@@ -58,6 +59,14 @@ requires is the call of its candidate and what it gives is settled.
 A lifted call's arguments that are connections are its node's inputs,
 and the rest its configuration. The targets read them (compiler issue
 270).
+
+A target says from `operations` which operations its runtime has
+(NATIVE-7). The hgraph target names each (`names::operation`) and keeps
+the few that the library has no function for (`runtime::provides`). Tests
+compare the list with the pinned core, the hgraph target's answer with
+the library's headers, and `fails` with the Rust bodies. After a pin of
+core that adds a native function, add its row. Until then a call of it is
+reported.
 
 The Rust graph writer uses typed local names and variable kinds. Its test
 writer reads the time, value and publication kind of `hir::Cell` and
