@@ -14,28 +14,10 @@
 
 use crate::common;
 
-/// GEN-39 fragments blocked on the same declaration syntax as the parser corpus.
-const fn dispatch(opening: &'static str) -> (&'static str, &'static str, &'static str) {
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        opening,
-        "GEN-39, TST-1: dispatch declaration (#3844)",
-    )
-}
-
 /// The specification's fragments that do not parse cleanly yet, each
 /// as its document under `spec/` and its first line, trimmed: the
 /// parser corpus's pending samples (`hgl_parser/tests/corpus.rs`).
 const UNPARSED: &[(&str, &str, &str)] = &[
-    dispatch("module examples.dispatch_worth"),
-    dispatch("dispatch label(what: atomic<Instrument>) -> str { return what.id }"),
-    dispatch("module examples.dispatch_covered"),
-    dispatch("module examples.dispatch_generic"),
-    dispatch("module examples.dispatch_state"),
-    dispatch(r#"errors { "priced.no_price" }"#),
-    dispatch("module examples.dispatch_parts"),
-    dispatch("test by_block {"),
-    dispatch("module examples.dispatch_basket"),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "mesh price(what: atomic<Instrument>) -> result<f64, error> {",

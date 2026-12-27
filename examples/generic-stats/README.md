@@ -20,6 +20,10 @@ function compares two values of any struct field by field.
 
 ## Features
 
+- `magnitude` declares a dispatch on a whole `Reading` and a candidate
+  that converts a `Count` to `f64` ([GEN-39][generics]). The compiler
+  checks these declarations. Executing a dispatch is still pending.
+
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).

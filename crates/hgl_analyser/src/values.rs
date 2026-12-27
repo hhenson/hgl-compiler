@@ -492,6 +492,7 @@ pub(crate) fn check(
                 // the phase pass holds it to.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _),
                     Some(Detail::Callable(signature)),
                 ) if module.phases.get(position) == Some(&Some(Phase::Node)) => {
@@ -526,6 +527,7 @@ pub(crate) fn check(
                 // SVC-10: an adaptor's body is one too.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _)
                     | DeclarationKind::Adaptor,
                     Some(Detail::Callable(signature)),

@@ -3278,7 +3278,7 @@ fn names_function(program: &Program, callee: &SourceUse) -> bool {
         Some(Binding::Declarations { module, declarations })
             if declarations.iter().any(|&named| matches!(
                 program.modules[*module].declarations[named].kind,
-                DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_)
+                DeclarationKind::Function(_) | DeclarationKind::Dispatch | DeclarationKind::NativeFunction(_)
             ))
     )
 }

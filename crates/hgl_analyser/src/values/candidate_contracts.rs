@@ -12,7 +12,7 @@ use hgl_diagnostics::{Category, Diagnostics, Severity};
 use crate::body::Slot;
 use crate::constant::{Constants, Scope};
 use crate::declared::{bind_result, result_types_differ, substitute_within};
-use crate::program::{Declaration, DeclarationKind, Program};
+use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
 use crate::types::{Argument, Detail, GenericKind, NamedKind, Parameter, Scalar, Signature, Type};
 use crate::{codes, error};
 
@@ -20,6 +20,7 @@ use super::forms::index_collection;
 use super::forms::is_row;
 use super::requirements::declared_requirement;
 
+mod dispatch;
 mod ties;
 
 /// Report contradictions and ties that follow from the candidates' declarations.
@@ -28,6 +29,7 @@ pub(crate) fn check_candidate_contracts(
     diagnostics: &mut Diagnostics,
     tests: bool,
 ) {
+    dispatch::selectors(program, diagnostics);
     let constants = Constants::default();
     for (index, module) in program.modules.iter().enumerate() {
         for (candidate, detail) in module.declarations.iter().zip(&module.details) {
@@ -42,20 +44,18 @@ pub(crate) fn check_candidate_contracts(
             else {
                 continue;
             };
-            let shadowed = candidate.test_owner.is_some()
-                && module.declarations.iter().any(|other| {
-                    other.kind == DeclarationKind::Operator
-                        && other.test_owner == candidate.test_owner
-                        && other.name == candidate.name
-                        && diagnostics.as_slice().iter().any(|diagnostic| {
-                            diagnostic.primary == other.at
-                                && diagnostic.code.as_str() == codes::NAME_DUPLICATE
-                        })
-                });
-            if shadowed
+            if shadowed(module, candidate, diagnostics)
                 || declaration_has_error(program, candidate, diagnostics)
                 || declaration_has_error(program, declared, diagnostics)
             {
+                continue;
+            }
+            let dispatch = declared.kind == DeclarationKind::Dispatch;
+            if dispatch
+                && let Some(problem) =
+                    dispatch::candidate(program, index, candidate, signature, operator, public)
+            {
+                diagnostics.emit(problem.with_related(declared.at, "the dispatch declaration"));
                 continue;
             }
             if let Some((parameter, given, mode)) = missing_modifier(public, signature) {
@@ -93,6 +93,12 @@ pub(crate) fn check_candidate_contracts(
                 continue;
             }
             let Some(mut parameters) = parameter_types(public, signature, role) else {
+                if dispatch {
+                    diagnostics.emit(dispatch::parameter_error(
+                        candidate.at,
+                        "inconsistent bindings for the dispatch parameters",
+                    ));
+                }
                 continue;
             };
             // GEN-6: the candidate's own result can settle an otherwise
@@ -116,6 +122,12 @@ pub(crate) fn check_candidate_contracts(
                 .zip(&parameters.arguments)
                 .map(|(parameter, argument)| (parameter.at, argument))
                 .collect();
+            if dispatch
+                && let Some(problem) = dispatch::parameter_types(public, signature, &bindings)
+            {
+                diagnostics.emit(problem.with_related(declared.at, "the dispatch declaration"));
+                continue;
+            }
             let expected = bind_result(public.result.as_ref(), &bindings).map(|result| {
                 result_in_candidate(result, public, signature, &bindings, &parameters)
             });
@@ -129,27 +141,14 @@ pub(crate) fn check_candidate_contracts(
                         .with_related(declared.at, "the operator's declaration"),
                 );
             }
-            let parameter = |at| {
-                let generic = public.generics.iter().find(|generic| generic.at == at)?;
-                match &generic.kind {
-                    GenericKind::Value(ty) => Some(substitute_within(ty, &bindings)),
-                    _ => None,
-                }
-            };
-            let scope = Scope {
+            if violates_requirement(
                 program,
-                file: declared.at.file,
-                parameter: &parameter,
-                arguments: &bindings,
-                type_packs: &[],
-                constants: &constants,
-            };
-            if declared_requirement(
-                &scope,
-                (operator.module, operator.declaration),
+                operator,
+                public,
                 &parameters.arguments,
-            ) == Some(false)
-            {
+                &bindings,
+                &constants,
+            ) {
                 diagnostics.emit(
                     error(
                         Category::Operator,
@@ -165,6 +164,55 @@ pub(crate) fn check_candidate_contracts(
         }
     }
     ties::check(program, diagnostics, tests);
+}
+
+/// TST-1: a local declaration that collides with a visible name has
+/// already been rejected. Do not check its candidate against the other name.
+fn shadowed(
+    module: &crate::program::Module,
+    candidate: &Declaration,
+    diagnostics: &Diagnostics,
+) -> bool {
+    candidate.test_owner.is_some()
+        && module.declarations.iter().any(|other| {
+            other.kind.takes_candidates()
+                && other.test_owner == candidate.test_owner
+                && other.name == candidate.name
+                && diagnostics.as_slice().iter().any(|diagnostic| {
+                    diagnostic.primary == other.at
+                        && diagnostic.code.as_str() == codes::NAME_DUPLICATE
+                })
+        })
+}
+
+/// GEN-6b.5: a candidate must satisfy the public requirement wherever
+/// its declared parameters already decide the answer.
+fn violates_requirement(
+    program: &Program,
+    operator: OperatorRef,
+    public: &Signature,
+    arguments: &[Argument],
+    bindings: &[(hgl_diagnostics::Location, &Argument)],
+    constants: &Constants,
+) -> bool {
+    let parameter = |at| {
+        let generic = public.generics.iter().find(|generic| generic.at == at)?;
+        match &generic.kind {
+            GenericKind::Value(ty) => Some(substitute_within(ty, bindings)),
+            _ => None,
+        }
+    };
+    let scope = Scope {
+        program,
+        file: program.modules[operator.module].declarations[operator.declaration]
+            .at
+            .file,
+        parameter: &parameter,
+        arguments: bindings,
+        type_packs: &[],
+        constants,
+    };
+    declared_requirement(&scope, (operator.module, operator.declaration), arguments) == Some(false)
 }
 
 /// GEN-37, GEN-38: why no read selects a candidate of the core operator

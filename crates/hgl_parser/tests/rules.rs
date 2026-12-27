@@ -3367,6 +3367,7 @@ fn a_test_context_admits_nothing_else() {
         "native fn n() -> i64",
         "native type Handle",
         "operator add(a: i64) -> i64",
+        "dispatch value(x: atomic<Shape>) -> i64",
         "instantiate add<i64>",
     ] {
         assert_eq!(

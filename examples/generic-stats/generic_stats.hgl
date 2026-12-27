@@ -1,6 +1,13 @@
 /** Running statistics written once for any type that adds and orders. */
 module examples.generic_stats
 
+# GEN-39a, GEN-39b. A whole reading carries its unit and its kind.
+abstract struct Reading { unit: str }
+struct Count : Reading { value: i64 }
+
+dispatch magnitude(sample: atomic<Reading>) -> f64
+impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
+
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str
