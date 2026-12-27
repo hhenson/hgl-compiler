@@ -333,7 +333,8 @@ In the traces a member is a number. Its value is its own number and the values i
 
 Three rules cover the table:
 1. **The value is that of the plain recursion.** In each cycle every member has the value that a recursive function would give,
-   worked out from today's inputs and the member's own state before the cycle. How the host orders and pauses the members is never seen.
+   worked out from today's inputs and the member's own state before the cycle. How the host orders and pauses the members is never seen, but
+   for the failures below.
 2. **A circle at any moment of a cycle is the failure of the mesh.** The owner: "The mesh may not ever represent a cycle in an evaluation cycle,
    and creating one during the cycle, even if it may go away by the end of the cycle is still a failure." It is judged on the reads of this
    cycle: a member that is asked for and has a tick runs first, so a read that it gives up is gone before the new one counts.
@@ -345,8 +346,8 @@ Three rules cover the table:
 **Where 2 and 3 meet:** a circle whose last reader lets go in the very cycle that closes it. Here it fails if its members are needed as the cycle
 begins, by the keys of now and the reads of the cycle before. So case 9 fails. If it was their key that left `keys`, none of them runs, and nothing
 fails. Where more moves in that cycle, the order of the engine can decide otherwise: 28 times in 6.2 million random cycles. The order also decides
-whether a member that is let go of had run before. All else is the same in any order: the values, the members that live on and their state, and
-the failure of a circle that is still needed at the end (run, with other valid ranks and any order within a rank, section 5).
+whether a member that is let go of had run before, and so whether an ordinary failure in it counts. All else is the same in any order: the
+values, the members that live on and their state, and the failure of a circle that is still needed at the end (run, with other valid ranks and any order within a rank, section 5).
 
 ### A member that fails
 The owner: "I would prefer we use result when we want error handling", and of `capture`: "that still has a place, just not the dedicated error
@@ -410,8 +411,8 @@ of a mesh never sees the answer "waits".
 An edge belongs to one selection, not to a pair of members. That is what case 5 needs.
 
 ### Order
-Due members wait in one bucket for each rank, and the host takes the lowest. Every member below it that is needed is then done, so "is the one I
-ask for finished?" is one comparison of ranks. There is no list of waiting members to keep and to wake.
+Due members wait in one bucket for each rank, and the host takes the lowest, within a rank by slot (`dynamic-children.md` 5; the trial takes the
+last one marked). Every member below it that is needed is then done, so "is the one I ask for finished?" is one comparison of ranks. There is no list of waiting members to keep and to wake.
 
 A selection `others[k]` looks up the slot and its rank. If the member exists, is needed and lies below, the value is read at
 once, with no pause. Otherwise the selection writes an ask, the walk answers "waits", and the host does what the ask says:
@@ -421,8 +422,8 @@ once, with no pause. Otherwise the selection writes an ask, the walk answers "wa
 2. Not below the reader: if all that the asked one reads lies lower still, put it at the reader's rank − 1. This moves nothing
    else. If not, look for a path from the asked one down to the reader:
    - no path: raise the reader above it, and the reader's readers in turn;
-   - a path with an edge from an earlier cycle: set that edge **aside**. It orders nothing any more, and its reader looks
-     again when it runs. It asks for the same key, and the edge is new, or for another, and it is gone. Then try again;
+   - a path with an edge from an earlier cycle: set that edge **aside**, of several the one nearest the reader. It orders nothing any
+     more, and its reader looks again when it runs. It asks for the same key, and the edge is new, or for another, and it is gone. Then try again;
    - a path of edges all asked for in this cycle: a circle, and the mesh fails here.
 3. The reader is due again, at its rank.
 
@@ -459,11 +460,12 @@ so it gives the read up or closes the circle before the cycle ends.
   pass 2 and its epilogue. Each inner member then stops exactly once, also one that has started and never run (run). If somebody asks for the
   paused member again in that cycle, it goes on from the piece that waited (run). It is not run to its end for nobody: that would also run what it
   asked for, and a failure there would end the run.
-- At the end of a cycle nothing waits and nothing is set aside. A checkpoint therefore holds the members and the
-  key of each selection. Edges, `needed` and ranks are built again from these (proposed). The ranks can then differ. They decide no value, no
-  member and no state (run), but they can decide what "Where 2 and 3 meet" in section 2 leaves to the order. So in the cycle in which the last
-  reader of a new circle lets go, a run that was started again can fail where the first would not, or the other way round. Saving the ranks
-  would not close this, since the order within a rank counts too (run). Judging circles at the end of the cycle would, but case 9 would then pass.
+- At the end of a cycle nothing waits and nothing is set aside. A checkpoint holds the members, the key of each selection, and **all that orders**
+  (proposed, not built): the rank of each member (4 bytes), the slot numbers and the free list, which it has already (`engine-core.md` 7), and the
+  order of the edges in each member's list of readers, which the search for a path follows. `needed` is counted again.
+- **So a run that starts again decides as the first would have,** also what "Where 2 and 3 meet" in section 2 leaves to the order. With ranks built
+  anew it could fail where the first run did not, and then again at each try from the same checkpoint. The rule itself promises nothing about
+  the order.
 
 ### Memory
 The table of the host holds a handle to each member's block. While a member runs, its handle is taken out: the member is exclusive, and all
@@ -514,6 +516,10 @@ engine is, with other valid ranks for the same edges after every cycle, with any
 model in values, ticks, losses, members and state. Failures were compared by cycle: 124,000 runs end in one, and 13, 40 and 52 runs end
 otherwise than as the engine is. In each of them the first difference is a circle whose last reader let go in that cycle. The other kinds
 ran with other ranks too, against the model alone: no difference.
+
+No member of the trial fails, but the order decides which of those that are let go of have run. In 20,000 runs of the first kind, 0.7 million
+cycles, that differed in 1,137 cycles with other ranks and in 2,225 with any order within a rank. The architect ran a case where an ordinary
+failure hangs on it, in a small model of the order alone.
 
 Eleven faults were planted on purpose for these rules, and all are caught. Four are about a member that is set aside: what it reads still counts, it is
 not brought back, its old result is read, and it forgets that it waited. The last of these showed only after some thousand random runs. Two are
@@ -605,6 +611,8 @@ random runs. These shapes must be among them:
 - a member whose key leaves `keys` as it ticks: it does not run; one that another member asks for later in that cycle: it runs, with its state;
 - a member that stops while it is paused, by its last reader and by a failure under a `capture`: each inner member stops exactly once, also one that
   has started and never run; one that is asked for again while it is paused: it goes on from there;
+- a checkpoint in the cycle before a last reader lets go, once of a member that fails when it runs, once of a new circle: the run that starts
+  again ends as the first does;
 - an alias that moves, small and large, and one behind it that moves in the same cycle: the delta counts from what was shown before, and the
   member that was named begins to read the alias in that very cycle;
 - a key that enters and leaves a result, by `keys` and by a read, while its member lives for another reader: the member does not run;
