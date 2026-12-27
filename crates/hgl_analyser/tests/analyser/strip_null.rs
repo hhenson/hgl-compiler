@@ -361,7 +361,23 @@ fn an_atomic_of_a_strip_null_is_evidence_for_mixed_operands() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-3d, GEN-7, TYPE-9: each spelling of a type that a `requires` states
+/// GEN-3d, TYPE-16a: a delta of a stripped scalar is the scalar in a
+/// candidate's own requirement (hgl-compiler#3144).
+#[test]
+fn a_candidate_requires_a_delta_of_a_strip_null() {
+    let candidate = concat!(
+        "operator flag<T>(value: T) -> bool\n",
+        "impl const fn flag<T>(value: T) -> bool requires T == delta<strip_null(bool?)> => true\n",
+    );
+    let met = module(&format!("{candidate}const fn check() -> bool => flag(true)\n"));
+    assert_eq!(met.summary(), NONE, "{}", met.report);
+    let unmet = module(&format!("{candidate}const fn check() -> bool => flag(1)\n"));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "operator/operator.no_candidate");
+    assert_eq!(unmet.findings[0].rule, "GEN-5");
+}
+
+/// GEN-3d, GEN-7, TYPE-9, TYPE-16a: each spelling of a type that a `requires` states
 /// is that type to a candidate's own `requires`, on either side of `!=` or
 /// `==`, in either order of the operands (hgl-compiler#3063).
 #[test]
@@ -386,6 +402,8 @@ fn a_candidate_requires_reads_a_stated_strip_null_on_either_side() {
         ("T in {atomic<strip_null(bool?)>}", "bool"),
         ("T == list<strip_null(i64?)>", "list<i64>"),
         ("T == list<atomic<strip_null(i64?)>>", "list<i64>"),
+        ("T == delta<strip_null(bool?)>", "bool"),
+        ("T == list<delta<strip_null(i64?)>>", "list<i64>"),
     ]
     .into_iter()
     .enumerate()

@@ -46,6 +46,9 @@ function compares two values of any struct field by field.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- An `observations` candidate counts a Boolean flag. Its requirement
+  `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
+  non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
 - A generic loop over a struct's fields, `for name, value in before`, that
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement

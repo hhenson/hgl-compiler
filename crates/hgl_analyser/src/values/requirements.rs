@@ -3983,7 +3983,8 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
         // TYPE-9: formed again with what its payload now is, so that
         // `atomic<strip_null(bool?)>` is a `bool`, as `atomic<bool>` is.
         Type::Atomic(inner) => Some(Type::atomic(*part(*inner)?)),
-        Type::Delta(inner) => Some(Type::Delta(part(*inner)?)),
+        // TYPE-16a: a resolved scalar is its own delta.
+        Type::Delta(inner) => Some(Type::delta(*part(*inner)?)),
         Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
         Type::Dict { key, value } => Some(Type::Dict {
             key: part(*key)?,

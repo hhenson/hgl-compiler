@@ -33,6 +33,11 @@ const fn tagged<T, U>(tag: T, value: U) -> tuple<T, U>
 const fn numbered<U>(value: U) -> tuple<i64, U>
     requires U in {i64, i64?} => tagged(1, value)
 
+# GEN-3d, TYPE-16a. A bool change is itself a bool.
+operator flag_count<T>(change: T) -> i64
+impl const fn flag_count<T>(change: T) -> i64
+    requires T == delta<strip_null(bool?)> => if change { 1 } else { 0 }
+
 const fn counted(values: ...i64) -> i64 {
     var number = 0
     for value in values { number += 1 }
@@ -68,6 +73,7 @@ test operators_and_packs {
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)
+    assert flag_count(true) == 1 && flag_count(false) == 0
     assert counted(1, 2, 3) == 3
     assert latest(1, 2, 3) == 3
     assert counted_later(1, 2, 3) == 4 && counted_later() == 0
