@@ -168,7 +168,7 @@ fn a_record_has_the_runs_of_each_test() {
         results("record", Some("--record"), &all),
         "start 0\neval 0 1\ncell 0 1 1\ncell 0 2 2\nended 0\neval 0 2\nended 0\npassed 0\n\
          start 1\neval 1 1\ncell 1 1 1\ncell 1 2 2\nended 1\n\
-         eval 1 2\ncell 1 1 1\ncell 1 2 2\nbroke 1 demo.past_the_last\n\
+         eval 1 2\ncell 1 1 1\nbroke 1 demo.past_the_last\n\
          failed 1 2 demo.hgl:3: demo.past_the_last, in run of `counts`\n\
          start 2\neval 2 1\ncell 2 1 1\ncell 2 2 2\nbroke 2 -\n\
          failed 2 1 demo.hgl:2: engine.panic, in run of `counts`: a node\\npanicked\n\
