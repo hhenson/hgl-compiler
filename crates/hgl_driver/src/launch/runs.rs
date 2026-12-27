@@ -3,9 +3,9 @@
 //! command ends them all (TST-17).
 
 use std::io::{self, Read as _};
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -124,6 +124,26 @@ impl TestRuns {
     }
 }
 
+/// What a launch with a limit asks of the system. The methods given here are
+/// the real ones; a test puts its own in their place.
+trait Threads {
+    /// Starts a thread, or says why the system refuses one.
+    fn spawn(&self, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        // Unlike `std::thread::spawn`, a builder does not panic.
+        std::thread::Builder::new().spawn(work).map(drop)
+    }
+
+    /// Waits for what a thread sends, up to `limit`.
+    fn receive<T>(&self, sent: &Receiver<T>, limit: Duration) -> Result<T, RecvTimeoutError> {
+        sent.recv_timeout(limit)
+    }
+}
+
+/// The system's own threads and clock.
+struct System;
+
+impl Threads for System {}
+
 /// Runs `command` to its end, and gives what it printed and how it
 /// ended; or, where `limit` is given and the run is still going when it
 /// passes, ends it and says so. Only this run's own process is ended.
@@ -136,7 +156,16 @@ pub(super) fn finish(
     if limit.is_none() && stop.is_none() {
         return command.output().map(|output| (output, false));
     }
-    let runs = stop.cloned().unwrap_or_default();
+    finish_on(&System, command, limit, &stop.cloned().unwrap_or_default())
+}
+
+/// [`finish`] for one of `runs`, on the threads of `threads`.
+fn finish_on(
+    threads: &impl Threads,
+    command: &mut Command,
+    limit: Option<Duration>,
+    runs: &TestRuns,
+) -> io::Result<(Output, bool)> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -144,21 +173,8 @@ pub(super) fn finish(
     let Some(child) = runs.start(|| SharedChild::spawn(command))? else {
         until_exit();
     };
-    let mut stderr = child.take_stderr().expect("piped above");
-    // What it prints is read as it runs, so that it never waits on a full
-    // pipe. With no limit this thread can read it before it waits.
-    let mut read = move || {
-        let mut printed = Vec::new();
-        let _ = stderr.read_to_end(&mut printed);
-        printed
-    };
-    let (reader, stderr) = if limit.is_some() {
-        (Some(std::thread::spawn(read)), Vec::new())
-    } else {
-        (None, read())
-    };
-    let ended = wait(&child, limit);
-    if ended.is_err() {
+    let finished = wait(threads, &child, limit);
+    if finished.is_err() {
         // A failed wait must not leave the executable behind.
         let _ = child.kill();
         let _ = child.wait();
@@ -168,39 +184,57 @@ pub(super) fn finish(
         // The stop may be what ended it, which is no outcome of the test.
         until_exit();
     }
-    let (status, timed_out) = ended?;
-    let stderr = reader.map_or(stderr, |reader| reader.join().unwrap_or_default());
-    let output = Output {
+    finished
+}
+
+/// Waits for `child` to end, and gives what it printed and how it ended,
+/// and whether that was here, once `limit` had passed. An error can leave
+/// it running.
+fn wait(
+    threads: &impl Threads,
+    child: &Arc<SharedChild>,
+    limit: Option<Duration>,
+) -> io::Result<(Output, bool)> {
+    let mut stderr = child.take_stderr().expect("piped by the caller");
+    // What it prints is read as it runs, so that it never waits on a full
+    // pipe. With no limit this thread can read it before it waits.
+    let mut read = move || {
+        let mut printed = Vec::new();
+        let _ = stderr.read_to_end(&mut printed);
+        printed
+    };
+    let output = |status, stderr| Output {
         status,
         stdout: Vec::new(),
         stderr,
     };
-    Ok((output, timed_out))
-}
-
-/// Waits for `child` to end, and gives how it did and whether it was
-/// ended here, once `limit` had passed.
-fn wait(child: &Arc<SharedChild>, limit: Option<Duration>) -> io::Result<(ExitStatus, bool)> {
     let Some(limit) = limit else {
-        return Ok((child.wait()?, false));
+        let printed = read();
+        return Ok((output(child.wait()?, printed), false));
     };
+    let (print, printed) = channel();
+    threads.spawn(move || drop(print.send(read())))?;
     // A thread of its own waits for the end, so that the limit needs no
     // signal: `hgl` may have been started with SIGCHLD blocked.
     let (end, ended) = channel();
     let waited = Arc::clone(child);
-    std::thread::spawn(move || end.send(waited.wait()));
-    match ended.recv_timeout(limit) {
-        Ok(status) => Ok((status?, false)),
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("its wait was lost")),
-        Err(RecvTimeoutError::Timeout) => {
-            if let Some(status) = child.try_wait()? {
-                return Ok((status, false));
+    threads.spawn(move || drop(end.send(waited.wait())))?;
+    let (status, timed_out) = match threads.receive(&ended, limit) {
+        Ok(status) => (status?, false),
+        Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("its wait was lost")),
+        Err(RecvTimeoutError::Timeout) => match child.try_wait()? {
+            Some(status) => (status, false),
+            None => {
+                // It may have ended by itself since.
+                let _ = child.kill();
+                (child.wait()?, true)
             }
-            // It may have ended by itself since.
-            let _ = child.kill();
-            Ok((child.wait()?, true))
-        }
-    }
+        },
+    };
+    Ok((
+        output(status, printed.recv().unwrap_or_default()),
+        timed_out,
+    ))
 }
 
 /// Holds a thread that has nothing left to do until the stop exits the
@@ -213,26 +247,40 @@ fn until_exit() -> ! {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::path::Path;
+    use std::cell::{Cell, RefCell};
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc::Sender;
     use std::thread::{Scope, ScopedJoinHandle};
 
     use nix::errno::Errno;
+    use nix::sys::signal::{SigSet, SigmaskHow, Signal};
     use nix::sys::wait::{WaitPidFlag, waitpid};
     use nix::unistd::Pid;
 
     use super::*;
 
+    /// A new named pipe in `directory`.
+    fn pipe(directory: &Path) -> PathBuf {
+        let pipe = directory.join("pipe");
+        let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        pipe
+    }
+
     /// A process that runs until it is ended: nothing writes to its pipe.
     fn endless(directory: &Path) -> Command {
-        let pipe = directory.join("pipe");
-        if !pipe.exists() {
-            let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
-            assert!(made.success());
-        }
         let mut command = Command::new("cat");
-        command.arg(pipe);
+        command.arg(pipe(directory));
         command
+    }
+
+    /// Whether the system has no such child of this process: one that was
+    /// waited for, and not one that ended only.
+    fn reaped(id: u32) -> bool {
+        let process = Pid::from_raw(id.cast_signed());
+        waitpid(process, Some(WaitPidFlag::WNOHANG)) == Err(Errno::ECHILD)
     }
 
     /// What [`TestRuns::start`] gives.
@@ -326,12 +374,187 @@ mod tests {
         });
         let active = runs.lock();
         assert_eq!((active.starting, active.running.len()), (0, 1));
-        // Only the stop waited for it. The system no longer has it as a
-        // child of this process, as it has one that ended and was not reaped.
-        let process = Pid::from_raw(active.running[0].id().cast_signed());
-        assert_eq!(
-            waitpid(process, Some(WaitPidFlag::WNOHANG)),
-            Err(Errno::ECHILD)
-        );
+        // Only the stop waited for it.
+        assert!(reaped(active.running[0].id()));
+    }
+
+    /// Refuses the thread that comes after `allowed` others.
+    struct Refusing<'a> {
+        allowed: Cell<usize>,
+        runs: &'a TestRuns,
+        /// The executables registered as a thread was refused.
+        registered: RefCell<Vec<u32>>,
+    }
+
+    impl Threads for Refusing<'_> {
+        fn spawn(&self, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+            if let Some(left) = self.allowed.get().checked_sub(1) {
+                self.allowed.set(left);
+                return System.spawn(work);
+            }
+            let running = self
+                .runs
+                .lock()
+                .running
+                .iter()
+                .map(|child| child.id())
+                .collect();
+            self.registered.replace(running);
+            Err(io::Error::other("no thread is left"))
+        }
+    }
+
+    /// TST-17: a launch that the system gives no thread to wait with is an
+    /// error, and leaves no executable running past its limit.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+    #[test]
+    fn a_refused_thread_leaves_no_executable() {
+        // The one that reads what it prints, then the one that waits.
+        for allowed in [0, 1] {
+            let directory = tempfile::tempdir().unwrap();
+            let runs = TestRuns::default();
+            let threads = Refusing {
+                allowed: Cell::new(allowed),
+                runs: &runs,
+                registered: RefCell::default(),
+            };
+            let mut command = endless(directory.path());
+            let finished = finish_on(&threads, &mut command, Some(Duration::MAX), &runs);
+            assert_eq!(finished.unwrap_err().to_string(), "no thread is left");
+            assert!(runs.lock().running.is_empty());
+            let registered = threads.registered.take();
+            assert!(
+                matches!(registered[..], [id] if reaped(id)),
+                "{registered:?}"
+            );
+        }
+    }
+
+    /// Threads whose limit never passes, whatever the clock says. It tells
+    /// of the second one, which waits for the end, as that is about to.
+    struct Unlimited {
+        spawned: Cell<usize>,
+        armed: Sender<()>,
+    }
+
+    impl Threads for Unlimited {
+        fn spawn(&self, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+            self.spawned.set(self.spawned.get() + 1);
+            let armed = (self.spawned.get() == 2).then(|| self.armed.clone());
+            System.spawn(move || {
+                assert!(child_signal_blocked());
+                if let Some(armed) = armed {
+                    armed.send(()).unwrap();
+                }
+                work();
+            })
+        }
+
+        fn receive<T>(&self, sent: &Receiver<T>, _: Duration) -> Result<T, RecvTimeoutError> {
+            sent.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        }
+    }
+
+    /// Whether this thread has SIGCHLD blocked.
+    fn child_signal_blocked() -> bool {
+        SigSet::thread_get_mask().unwrap().contains(Signal::SIGCHLD)
+    }
+
+    /// Runs `body` with SIGCHLD blocked in every thread of its process, as
+    /// where a supervisor started `hgl` so. The signal goes to any thread
+    /// that takes it, so the test named `test` runs again in a process of
+    /// its own: that has the signals blocked that this thread has.
+    fn with_child_signal_blocked(test: &str, body: impl FnOnce()) {
+        if child_signal_blocked() {
+            return body();
+        }
+        // The test program names a test without the crate.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        again
+            .args(["--include-ignored", "--exact"])
+            .arg(format!("{module}::{test}"))
+            .stdout(Stdio::piped());
+        let before = SigSet::from(Signal::SIGCHLD)
+            .thread_swap_mask(SigmaskHow::SIG_BLOCK)
+            .unwrap();
+        let started = again.spawn();
+        before.thread_set_mask().unwrap();
+        let output = started.unwrap().wait_with_output().unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{printed}");
+        assert!(printed.contains("1 passed"), "{printed}");
+    }
+
+    /// An executable of `runs` that is held, and is waited for with a limit
+    /// that never passes.
+    struct Held {
+        id: u32,
+        /// A byte written here lets the executable end by itself.
+        release: File,
+        /// What [`finish_on`] gives, if it returns.
+        finished: Receiver<io::Result<(Output, bool)>>,
+    }
+
+    /// Launches one, and returns once the thread that waits for it does.
+    fn held(directory: &Path, runs: &TestRuns) -> Held {
+        let pipe = pipe(directory);
+        // Open for both, so that a byte written stays until it is read.
+        let release = File::options().read(true).write(true).open(&pipe).unwrap();
+        let mut command = Command::new("head");
+        command.args(["-c", "1"]).arg(pipe);
+        let (armed, waiting) = channel();
+        let (finish, finished) = channel();
+        let launched = runs.clone();
+        // Not a scope's: after a stop it does not return.
+        std::thread::spawn(move || {
+            let threads = Unlimited {
+                spawned: Cell::new(0),
+                armed,
+            };
+            let limit = Some(Duration::MAX);
+            let _ = finish.send(finish_on(&threads, &mut command, limit, &launched));
+        });
+        waiting.recv().expect("a thread waits for the executable");
+        let id = runs.lock().running[0].id();
+        Held {
+            id,
+            release,
+            finished,
+        }
+    }
+
+    /// TST-17, #3697: with SIGCHLD blocked, a limited executable that ends
+    /// is found to have ended, and not at its limit: that never passes.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+    #[test]
+    fn a_blocked_child_signal_does_not_hide_an_end() {
+        with_child_signal_blocked("a_blocked_child_signal_does_not_hide_an_end", || {
+            let directory = tempfile::tempdir().unwrap();
+            let runs = TestRuns::default();
+            let mut held = held(directory.path(), &runs);
+            held.release.write_all(b"\n").unwrap();
+            let (output, timed_out) = held.finished.recv().unwrap().unwrap();
+            assert!(output.status.success() && !timed_out, "{output:?}");
+            assert!(runs.lock().running.is_empty());
+            assert!(reaped(held.id));
+        });
+    }
+
+    /// TST-17, #3697: with SIGCHLD blocked, a stop ends and reaps a limited
+    /// executable before its limit: that never passes.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+    #[test]
+    fn a_blocked_child_signal_does_not_hold_up_a_stop() {
+        with_child_signal_blocked("a_blocked_child_signal_does_not_hold_up_a_stop", || {
+            let directory = tempfile::tempdir().unwrap();
+            let runs = TestRuns::default();
+            let held = held(directory.path(), &runs);
+            runs.request();
+            runs.end();
+            assert!(reaped(held.id));
+            // The launch gives no outcome of a test that was stopped.
+            assert!(held.finished.try_recv().is_err());
+        });
     }
 }

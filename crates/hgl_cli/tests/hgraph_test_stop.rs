@@ -14,7 +14,6 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use common::{stub_sdk, write};
-use nix::sys::signal::{SigSet, Signal};
 
 /// Supply the compiler macros, CMake reply and Ninja outputs the driver
 /// needs to build and then reuse a stamped workspace.
@@ -228,45 +227,6 @@ fn stopping_hgl_alone_reaps_running_tests() {
         assert_eq!(hosts.released(), "", "{signal} left tests running");
         lock.try_lock().unwrap();
     }
-}
-
-/// TST-17, #3697: a supervisor may start `hgl` with SIGCHLD blocked. A
-/// limited test that ends gives its place to the next, and a stop ends one
-/// that runs, without waiting for the limit of either.
-#[test]
-fn a_blocked_child_signal_holds_up_no_limited_test() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    tools(root);
-    // A new process has the signals blocked that its parent's thread has.
-    // Those of the thread of this test end with it.
-    SigSet::from(Signal::SIGCHLD).thread_block().unwrap();
-    // Of two jobs, `held` has one until it is released, so `next` starts
-    // only as `ends` is found to have ended. Were that at a limit, `held`,
-    // whose own is the shorter, would have been ended before. Both are short
-    // enough for that to fail here, and nothing waits for them otherwise.
-    write(
-        root,
-        "src/a.hgl",
-        "module a\n@timeout(40s)\nintegration_test ends { assert true }\n\
-        @timeout(30s)\nintegration_test held { assert true }\n\
-        test next { assert true }\n",
-    );
-    let (mut hosts, driver) = Hosts::spawn(root, &mut command(root));
-    hosts.started(&["a::ends", "a::held", "a::next"]);
-    assert_eq!(hosts.released(), "released a::held\n");
-    let output = driver.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-
-    write(
-        root,
-        "src/a.hgl",
-        "module a\n@timeout(1h)\nintegration_test held { assert true }\n",
-    );
-    let (mut hosts, driver) = Hosts::spawn(root, &mut command(root));
-    hosts.started(&["a::held"]);
-    stop(driver, "-TERM");
-    assert_eq!(hosts.released(), "");
 }
 
 /// TST-17: a test that reaches its limit fails, and the others keep their
