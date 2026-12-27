@@ -152,6 +152,42 @@ fn every_entry_is_a_native_candidate_of_core() {
     );
 }
 
+/// NATIVE-7, ERR-5: every Rust body is of one operation of lowering's list.
+/// The list calls an operation total only where a body is written for it, none
+/// raises, and no policy of its declaration lets it fail. The converse does
+/// not hold: another target's body can fail where none here does, as hgraph's
+/// `len` of a `str` checks its count.
+#[test]
+fn the_list_of_operations_says_which_bodies_raise() {
+    let (program, _) = analysed(&[]).unwrap_or_else(|said| panic!("{said}"));
+    let core = program.core().unwrap();
+    let operations = hgl_lower::operations::Operations::of(&program);
+    let mut bodies = 0;
+    for (index, item) in program.modules[core].declarations.iter().enumerate() {
+        let Some(operation) = operations.get(core, index) else {
+            continue;
+        };
+        let row = operation.get();
+        let written: Vec<_> = super::WRITTEN
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|native| {
+                (native.name, native.parameters, Some(native.result))
+                    == (row.name, row.parameters, row.result)
+            })
+            .collect();
+        bodies += written.len();
+        let source = program.source(item.at.file).unwrap();
+        let tokens = declaration_tokens(source.slice(item.span()));
+        let can_fail = written.is_empty()
+            || written.iter().any(|native| native.fails)
+            || tokens.windows(2).any(|part| part == [".", "fail"]);
+        assert!(row.fails || !can_fail, "{row:?}");
+    }
+    assert_eq!(bodies, super::WRITTEN.iter().map(|rows| rows.len()).sum());
+}
+
 /// FN-6, FN-11: the node of `x * y + 1`, whole. Each has every connection as an
 /// active input, and the literal as its `const`. A failure is at the call (ERR-17.5).
 #[test]

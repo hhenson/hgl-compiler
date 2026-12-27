@@ -827,6 +827,10 @@ analyser: partial
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
 - The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
 
+lowering: done
+
+- A node reading a nullable input directly keeps that input through loop expansion, so it can observe invalidation (ERR-12, CTRL-5, #3733).
+
 hgraph: partial
 
 - Emits result invalidation, including clearing collection results and reference

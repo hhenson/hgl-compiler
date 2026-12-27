@@ -26,7 +26,7 @@ mod wire;
 struct At<'p> {
     program: &'p Program,
     instances: Instances,
-    readers: crate::wire::readers::Readers,
+    readers: crate::wire::readers::Collector,
     body: &'p Body,
     bound: Vec<usize>,
     is_connection: Box<dyn Fn(usize) -> bool>,
@@ -70,7 +70,7 @@ impl<'p> At<'p> {
         );
         Self {
             program,
-            readers: crate::wire::readers::Readers::of(program, &instances),
+            readers: crate::wire::readers::Collector::default(),
             instances,
             body,
             bound,

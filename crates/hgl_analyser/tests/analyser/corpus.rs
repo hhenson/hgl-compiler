@@ -276,11 +276,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
     ),
     (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.captured_lifetimes",
-        "ERR-8: `capture{restart: false}`, which starts no new part (hgl_spec#645, #2929)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.composition_slices",
         "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",

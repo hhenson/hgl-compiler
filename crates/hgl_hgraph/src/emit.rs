@@ -72,7 +72,7 @@ mod lifting;
 mod lists;
 mod losses;
 mod mapping;
-mod names;
+pub(crate) mod names;
 mod natives;
 mod nodes;
 mod nullables;
@@ -130,6 +130,8 @@ pub(crate) struct Piece {
     /// nothing: an operator, or a native function, which the runtime
     /// library or its module's provider defines.
     pub(crate) text: String,
+    /// Whether this piece wires a fixed child for capture (ERR-8).
+    pub(crate) capture: bool,
     /// Whether the piece uses the Core value-formatting header.
     pub(crate) formatting: bool,
     /// Whether the piece uses the library's header of services (SVC-4 to
@@ -204,6 +206,7 @@ pub(crate) fn module(
         services,
         graphs,
         nodes: &lowered.nodes,
+        operations: &lowered.operations,
         sites: None,
         called: Vec::new(),
         test: None,
@@ -287,6 +290,8 @@ struct Emitter<'a> {
     graphs: &'a Graphs,
     /// Concrete written nodes including their reader variants (ERR-15).
     nodes: &'a hgl_lower::nodes::Nodes,
+    /// Which of core's operations each of its native functions is.
+    operations: &'a hgl_lower::operations::Operations,
     /// What the body being written calls of services, or what the entry's
     /// call of the run being written does (`services`).
     sites: Option<&'a Sites>,

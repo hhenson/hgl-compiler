@@ -358,9 +358,8 @@ test a_loss_while_held_back_is_over {
     ) == ["valid", _, _, "alarm"]
 }
 
-# ERR-8, END-4: `rate` fails at 1us, so the reader does not see what its input
-# did there. At 2us it still sees what the input loses, and no loss where the
-# input had nothing or had lost it at 1us.
+# ERR-8, END-4: `rate` fails at 1us. A loss alone cannot restart it.
+# A switch input tick does restart it, sampling the held zero again.
 fn rate(lots: i64) -> i64 { when { return 12 // lots } }
 fn report(total: i64, fault: error) -> i64 {
     when modified(fault) && valid(fault) {
@@ -380,11 +379,11 @@ fn watch_list(lots: i64, bids: list<i64>) -> i64 {
     let bill = capture(order_list, lots, bids)
     return report(bill.value, bill.error)
 }
-test list_arrived { assert eval watch_list([2,0], [_, delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(size_modified: 1)]) == [-2, -1, -2] }
+test list_arrived { assert eval watch_list([2,0], [_, delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(size_modified: 1)]) == [-2, -1, _] }
 test list_vacant { assert eval watch_list([2,0], [_, delta<list<i64>>(size_modified: 2), delta<list<i64>>(size_modified: 1)]) == [-2, -1, _] }
 test list_departed { assert eval watch_list([2,0], [delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(removed: {1,}), delta<list<i64>>(size_modified: 1)]) == [6, -1, _] }
-test list_arrived_withdrawn { assert eval watch_list([2,0], [_, delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(removed: {1,})]) == [-2, -1, -2] }
-test list_held_lost { assert eval watch_list([2,0], [[7], [8], delta<list<i64>>(removed: {0,})]) == [6, -1, -2] }
+test list_arrived_withdrawn { assert eval watch_list([2,0], [_, delta<list<i64>>(updated: {1: 7}), delta<list<i64>>(removed: {1,})]) == [-2, -1, _] }
+test list_held_lost { assert eval watch_list([2,0], [[7], [8], delta<list<i64>>(removed: {0,})]) == [6, -1, _] }
 
 fn pay_deep(rate_now: i64, bids: list<list<i64>>) -> i64 {
     when valid(rate_now) {
@@ -397,8 +396,8 @@ fn watch_deep(lots: i64, bids: list<list<i64>>) -> i64 {
     let bill = capture(order_deep, lots, bids)
     return report(bill.value, bill.error)
 }
-test deep_arrived { assert eval watch_deep([2,0], [_, delta<list<list<i64>>>(updated: {1: delta<list<i64>>(updated: {1: 7})}), delta<list<list<i64>>>(size_modified: 1)]) == [-2, -1, -2] }
-test deep_inner { assert eval watch_deep([2,0], [_, delta<list<list<i64>>>(updated: {1: delta<list<i64>>(updated: {1: 7})}), delta<list<list<i64>>>(updated: {1: delta<list<i64>>(size_modified: 1)})]) == [-2, -1, -2] }
+test deep_arrived { assert eval watch_deep([2,0], [_, delta<list<list<i64>>>(updated: {1: delta<list<i64>>(updated: {1: 7})}), delta<list<list<i64>>>(size_modified: 1)]) == [-2, -1, _] }
+test deep_inner { assert eval watch_deep([2,0], [_, delta<list<list<i64>>>(updated: {1: delta<list<i64>>(updated: {1: 7})}), delta<list<list<i64>>>(updated: {1: delta<list<i64>>(size_modified: 1)})]) == [-2, -1, _] }
 
 fn pay_struct(rate_now: i64, bids: Sides) -> i64 {
     when valid(rate_now) {
@@ -411,7 +410,7 @@ fn watch_struct(lots: i64, bids: Sides) -> i64 {
     let bill = capture(order_struct, lots, bids)
     return report(bill.value, bill.error)
 }
-test struct_arrived { assert eval watch_struct([2,0], [_, delta<Sides>(bid: delta<list<i64>>(updated: {1: 7})), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [-2, -1, -2] }
+test struct_arrived { assert eval watch_struct([2,0], [_, delta<Sides>(bid: delta<list<i64>>(updated: {1: 7})), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [-2, -1, _] }
 
 fn pay_key(rate_now: i64, bid: i64) -> i64 {
     when valid(rate_now) {
@@ -424,9 +423,9 @@ fn watch_entry(lots: i64, book: dict<i64, i64>, k: i64) -> i64 {
     return report(bill.value, bill.error)
 }
 fn order_entry(lots: i64, bid: i64) -> i64 => pay_key(rate(lots), bid)
-test entry_arrived { assert eval watch_entry([2,0], [{9: 9}, delta<dict<i64, i64>>(updated: {1: 7}), delta<dict<i64, i64>>(removed: {1,})], [1]) == [-2, -1, -2] }
+test entry_arrived { assert eval watch_entry([2,0], [{9: 9}, delta<dict<i64, i64>>(updated: {1: 7}), delta<dict<i64, i64>>(removed: {1,})], [1]) == [-2, -1, _] }
 test entry_vacant { assert eval watch_entry([2,0], [{9: 9}, delta<dict<i64, i64>>(updated: {2: 7}), delta<dict<i64, i64>>(removed: {2,})], [1]) == [-2, -1, _] }
-test entry_moved_away { assert eval watch_entry([2,0], [{9: 9}, delta<dict<i64, i64>>(updated: {1: 7})], [1,_,2]) == [-2, -1, -2] }
+test entry_moved_away { assert eval watch_entry([2,0], [{9: 9}, delta<dict<i64, i64>>(updated: {1: 7})], [1,_,2]) == [-2, -1, _] }
 test entry_departed { assert eval watch_entry([2,0], [{1: 9}, delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {2: 7})], [1]) == [6, -1, _] }
 
 fn order_switch(lots: i64, other: bool, a: i64, b: i64) -> i64 => pay_key(rate(lots), choose_2(other, a, b))
@@ -434,13 +433,13 @@ fn watch_switch(lots: i64, other: bool, a: i64, b: i64) -> i64 {
     let bill = capture(order_switch, lots, other, a, b)
     return report(bill.value, bill.error)
 }
-test switch_arrived { assert eval watch_switch([2,0], [false, _, true], [_, 7], [_, _, _, 9]) == [-2, -1, -2, 6] }
-test switch_vacant { assert eval watch_switch([2,0], [false, _, true], [_], [_, _, _, 9]) == [-2, -1, _, 6] }
-test switch_held { assert eval watch_switch([2,0], [false, _, true], [7], [_, _, _, 9]) == [6, -1, -2, 6] }
-test switch_departed { assert eval watch_switch([2,0], [false, true, false], [_, _, _, 9], [7]) == [-2, -1, _, 6] }
+test switch_arrived { assert eval watch_switch([2,0], [false, _, true], [_, 7], [_, _, _, 9]) == [-2, -1, -1, -1] }
+test switch_vacant { assert eval watch_switch([2,0], [false, _, true], [_], [_, _, _, 9]) == [-2, -1, -1, -1] }
+test switch_held { assert eval watch_switch([2,0], [false, _, true], [7], [_, _, _, 9]) == [6, -1, -1, -1] }
+test switch_departed { assert eval watch_switch([2,0], [false, true, false], [_, _, _, 9], [7]) == [-2, -1, -1, -1] }
 # The old bid publishes in the cycle the reader leaves it, so only what came
 # before tells that it held one.
-test switch_updated_while_leaving { assert eval watch_switch([2,0], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, -1, -2, 6] }
+test switch_updated_while_leaving { assert eval watch_switch([2,0], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, -1, -1, -1] }
 fn stay_switch(rate_now: i64, other: bool, a: i64, b: i64) -> i64 => pay_key(rate_now, choose_2(other, a, b))
 test switch_updated_while_leaving_unbroken { assert eval stay_switch([6], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, 6, -2, 6] }
 test switch_gained_while_leaving_unbroken { assert eval stay_switch([6], [false, _, true], [_, _, 8], [_, _, _, 9]) == [-2, _, _, 6] }
@@ -600,7 +599,7 @@ test struct_resize_leaves_the_alarm { assert eval sides_due([0, 1, 2]) == [1, 0,
 test struct_loss_before_the_alarm { assert eval sides_due([0, _, 1]) == [1, _, 0] }
 test rows_move_leaves_the_alarm { assert eval rows_due([false, _, true], [0, 1], [2]) == [1, 0, -3] }
 test rows_loss_before_the_alarm { assert eval rows_due([false, _, true], [0], [2]) == [1, _, 0] }
-# ERR-8: the same where the node missed the cycle before.
+# ERR-8: a resize without a value cannot restart an ended part.
 test struct_vacant { assert eval watch_struct([2,0], [_, delta<Sides>(bid: delta<list<i64>>(size_modified: 2)), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [-2, -1, _] }
 test struct_departed { assert eval watch_struct([2,0], [delta<Sides>(bid: delta<list<i64>>(updated: {1: 7})), delta<Sides>(bid: delta<list<i64>>(removed: {1,})), delta<Sides>(bid: delta<list<i64>>(size_modified: 1))]) == [6, -1, _] }
 # A list with no positions that is given some was empty, a value, or had none.
@@ -609,8 +608,8 @@ fn watch_step(lots: i64, step: i64) -> i64 => watch_list(lots, list_at(step))
 fn watch_sides(lots: i64, step: i64) -> i64 => watch_struct(lots, sides_at(step))
 test list_first_growth { assert eval watch_list([2,0], [_, _, delta<list<i64>>(size_modified: 2)]) == [-2, -1, _] }
 test list_cleared_then_grown { assert eval watch_step([2,0], [0, 3, 2]) == [6, -1, _] }
-test struct_empty_held { assert eval watch_sides([2,0], [0, 4, 2]) == [6, -1, -2] }
-test struct_empty_arrived { assert eval watch_sides([2,0], [_, 4, 2]) == [-2, -1, -2] }
+test struct_empty_held { assert eval watch_sides([2,0], [0, 4, 2]) == [6, -1, _] }
+test struct_empty_arrived { assert eval watch_sides([2,0], [_, 4, 2]) == [-2, -1, _] }
 # END-4, END-7: a fixed list of size zero holds a value and has no part.
 fn empties(xs: list<list<i64, 0>>) -> bool { when valid([]) { return valid(xs) } }
 fn checked_empties(xs: list<list<i64, 0>>, permit: i64) -> bool

@@ -13,7 +13,7 @@ use crate::print::Printer;
 use crate::reasons;
 use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement, TraceKind};
 use crate::selection::Step;
-use crate::wire::readers::Readers;
+use crate::wire::readers::Collector;
 use crate::wire::{Operand, Unwritten, Wire, Wired};
 
 const LIMITS: CallableLimits = CallableLimits {
@@ -128,7 +128,12 @@ fn an_eval_in_a_compound_assignment_has_one_plan() {
 fn a_replay_with_no_instance_is_refused_in_its_plan() {
     let program = program(&[("runs/m.hgl", FIXTURE)]);
     let (module, written) = test_of(&program, "written");
-    let runs = Runs::of(&program, &Instances::default(), &Readers::default(), PASSES);
+    let runs = Runs::of(
+        &program,
+        &Instances::default(),
+        &Collector::default(),
+        PASSES,
+    );
     let plan = runs
         .eval(module, written, evals(&program, written)[0])
         .expect("a plan")

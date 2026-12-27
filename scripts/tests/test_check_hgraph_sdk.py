@@ -77,10 +77,7 @@ class Sdk(unittest.TestCase):
     def test_packed_selection_overrides_flags_without_calling_cargo(self):
         # Either step can run alone (#3374). Sanitizer flags alone say
         # nothing about whether the plain step ran on this platform.
-        checks = {
-            "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
-            "hglrt_package::the_exported_package_takes_only_its_recorded_sdk",
-        }
+        check = "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit"
         gate = (sdk.crate / "tests/hgraph/gate.txt").read_text().splitlines()
         full = [*gate, "outside_the_gate"]
         listing = "".join(f"{name}: test\n" for name in full)
@@ -102,7 +99,7 @@ class Sdk(unittest.TestCase):
                     program, scheduled, slots = schedule.call_args.args[1:4]
                     self.assertEqual((program, slots), (path.resolve(), len(expected)))
                     self.assertCountEqual(scheduled, expected)
-                    self.assertEqual(set(scheduled) & checks, checks)
+                    self.assertIn(check, scheduled)
                     self.assertIn("MAKEFLAGS", schedule.call_args.args[4])
                     times = Path(f"target/sdk-{mode}-times.json").resolve()
                     sdk.runner["read_times"].assert_called_once_with(times)

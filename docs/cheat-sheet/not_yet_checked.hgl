@@ -30,14 +30,3 @@ const fn decades(value: f64) -> f64 => log{base: 10}(value)
 const fn root(value: f64) -> f64 => sqrt(value)
 # expect-error(name, "name.unknown")
 const fn last_day(day: date) -> date => end_of_month(day)
-
-fn beats(beat: signal) -> i64 {
-    when { return 1 }
-}
-# ERR-8: no new part after a failure.
-fn ended(value: i64) -> i64 {
-    # expect-error(name, "argument.unknown")
-    # expect-error(name, "argument.unknown")
-    let seen = capture{restart: false}(beats, value)
-    return seen.value
-}
