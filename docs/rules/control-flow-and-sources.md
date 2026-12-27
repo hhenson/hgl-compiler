@@ -99,6 +99,8 @@ hgl-rust: partial
 - A reader starts with no prior scalar value. A later walk at the same time
   can lose a value first seen then, including at stop before gather
   (`outside_history_starts_with_the_reader` and `loss_at_stop`, #3615).
+- A starting map member samples a valid outer window as modified,
+  with no delta or removed value even on a coincident tick (#3798).
 - Composite deltas on selection remain open (4e).
 
 ## CTRL-3
@@ -294,7 +296,7 @@ analyser: done
 lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
-- A hook’s statement `if` lowers each arm to its own block, dropping the tail value (#3296).
+- A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
 - In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. A block with neither is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
 

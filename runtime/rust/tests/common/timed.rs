@@ -21,6 +21,48 @@ const fn at(line: u32) -> Place {
     }
 }
 
+stored! {
+    /// Asks for a wake so long after each value it reads, 0 to cancel. It
+    /// gives 1 when it is woken.
+    pub struct Asks { wakes: Wakes }
+}
+impl Piece for Asks {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "asks",
+        at: AT,
+    };
+    type Consts = ();
+    type In = (i64,);
+    type Out = i64;
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(Asks {
+            wakes: Wakes::new(),
+        })
+    }
+    fn wakes(&mut self) -> Option<&mut Wakes> {
+        Some(&mut self.wakes)
+    }
+    fn run(
+        &mut self,
+        (): &(),
+        (after,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if after.modified() {
+            match after.value() {
+                Some(0) | None => self.wakes.clear(),
+                Some(after) => self.wakes.at(cx.now() + after),
+            }
+        }
+        if self.wakes.delivered() {
+            out.write(1);
+        }
+        Ok(())
+    }
+}
+
 /// The input lists of the tests. A node takes one by its index, as a `const`
 /// argument lies in the plan.
 #[derive(Clone, Copy)]
