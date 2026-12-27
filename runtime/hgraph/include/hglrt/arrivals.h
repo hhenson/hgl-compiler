@@ -662,12 +662,19 @@ class MergedNullable {
     explicit MergedNullable(bool) {}
     [[nodiscard]] bool takes(const Delta& change) const {
         if (!change.value.has_value()) {
-            return true;
+            return !needs_payload_;
         }
         const D& given = *change.value;
         const bool null = null_ && !there_;
-        if (null && !hglrt::detail::sets_part<T>(given)) {
+        const bool sets = hglrt::detail::sets_part<T>(given);
+        if (null && !sets) {
             return true;
+        }
+        // Keep an update that needs an existing payload ahead of later writes.
+        // Otherwise complementary partial updates can hide its failure (CSVC-11).
+        if (sets && (needs_payload_ ||
+                     (null && hglrt::detail::extent_of<T>(given) != hglrt::detail::delta_extent::whole))) {
+            return false;
         }
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
             // One that removes anything, at any depth, is not the whole tuple, and
@@ -691,12 +698,14 @@ class MergedNullable {
         if (!hglrt::detail::sets_part<T>(*change.value)) {
             return;
         }
+        if (!there_) {
+            needs_payload_ = hglrt::detail::extent_of<T>(*change.value) != hglrt::detail::delta_extent::whole;
+        }
         if constexpr (!AtEndpoint) {
             // A complete initialization replaces a nested null in the whole
             // value. Publishing that null separately could require a partial
             // initialization of an absent enclosing payload (TYPE-16).
-            if (null_ && !there_ &&
-                hglrt::detail::extent_of<T>(*change.value) == hglrt::detail::delta_extent::whole) {
+            if (null_ && !there_) {
                 null_ = false;
             }
         }
@@ -737,6 +746,7 @@ class MergedNullable {
     using Set = typename held_whole<T, D>::type;
 
     bool null_ = false;
+    bool needs_payload_ = false;
     /// Whether what was said since a null, or in all, gives the T a value.
     bool there_ = false;
     std::optional<Set> set_{};

@@ -185,6 +185,44 @@ TEST_CASE("CSVC-11, TIME-7: a nullable's delta that sets no part of it leaves wh
     CHECK(conflated<MaybeDeep>({cleared, empty}) == std::vector<MaybeDeepD>{cleared});
 }
 
+TEST_CASE("CSVC-11, TYPE-16: complementary partial deltas cannot initialize a null payload") {
+    using Schema = TS<Optional<t::Pair>>;
+    using D = Change<Schema>;
+    const std::vector<D> offers{D{}, PairD{.a = 1}, PairD{.b = 2}};
+    const auto changes = conflated<Schema>(offers);
+    REQUIRE(changes == offers);
+
+    auto& [in_order, merged] = sides<Schema>;
+    in_order = merged = {};
+    in_order.given = {{offers[0]}, {offers[1]}, {offers[2]}};
+    merged.given = {{}};
+    CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
+
+    in_order = merged = {};
+    in_order.given = {{}};
+    merged.given = {changes};
+    CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
+}
+
+TEST_CASE("CSVC-11, TYPE-16: partial offers keep omitted fields of an initialized nullable") {
+    using Schema = TS<Optional<t::Pair>>;
+    using D = Change<Schema>;
+    const D initial{PairD{.a = 1, .b = 2}};
+    const D first{PairD{.a = 3}};
+    const D second{PairD{.a = 4}};
+    auto& [in_order, merged] = sides<Schema>;
+    in_order = merged = {};
+    in_order.given = {{initial}, {first}, {second}};
+    const auto changes = conflated<Schema>({initial, first, second});
+    REQUIRE(changes == std::vector<D>{PairD{.a = 4, .b = 2}});
+    merged.given = {{}, {}, changes};
+    run_sides<Schema>();
+    REQUIRE(in_order.held.size() == 3);
+    REQUIRE(merged.held.size() == 3);
+    CHECK(in_order.held.back() == "(4 2)");
+    CHECK(merged.held.back() == in_order.held.back());
+}
+
 TEST_CASE("CSVC-11, TYPE-16: a complete nested initialization replaces a nested null in one offer") {
     using MaybeDeep = TS<Optional<t::Deep>>;
     using DeepD = Change<MaybeDeep>;
