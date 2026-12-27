@@ -848,6 +848,12 @@ fn with_math(x: i64) -> i64 {
 }
 fn calls_math(x: i64) -> i64 => with_math(x)
 test uses_math { eval calls_math([1]) }
+fn with_var(x: i64) -> i64 {
+    when {
+        var held = x
+        return held
+    }
+}
 ";
     let (output, said) = written(&[("m.hgl", source)]);
     assert_eq!(
@@ -855,13 +861,14 @@ test uses_math { eval calls_math([1]) }
         [
             "2: the type `i64?` of the input `maybe`",
             "5: a `ref` result",
-            "12: a `Typed` expression",
+            "12: a call in a node handler",
+            "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
     assert_eq!(
         report.unsupported_form.as_deref(),
-        Some("a `Typed` expression")
+        Some("a call in a node handler")
     );
     assert!(output.files.is_empty());
 }

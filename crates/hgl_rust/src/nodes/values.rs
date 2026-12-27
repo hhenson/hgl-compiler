@@ -158,6 +158,7 @@ impl Writer<'_> {
                     .unwrap_or_default();
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
             }
+            K::Call(_) => self.missing(at, "a call in a node handler"),
             K::Typed(_) => self.missing(at, "a `Typed` expression"),
             K::Take(..) | K::OrNull(_) => self.missing(at, "a result or child payload"),
         }
