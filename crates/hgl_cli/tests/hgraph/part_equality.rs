@@ -5,7 +5,6 @@
 //! selected for that type, a `compare_` or a more specific `eq_` where it
 //! has one".
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::process::Output;
 
@@ -1190,51 +1189,6 @@ fn a_callback_compares_a_part_by_its_declared_equality_on_the_sdk() {
     );
 }
 
-/// A module whose `Mixed` holds `fields`, with `Grade`'s and `Mark`'s
-/// `==` crossed (two `eq_` that tie, GEN-5) where `crossed` names them,
-/// and declared otherwise, whose `probe` gives `receiver` a lambda whose
-/// field loop runs `step` for each field (CTRL-12). `requires` adds to
-/// the `requires` of `same` and gives `twice` one, where not empty.
-/// A batched row has its own module and admits only its own `Grade` and
-/// `Mark` as the generic operand of a crossed candidate. That keeps the
-/// original ties within the row and avoids ties for mixed-row operands
-/// (UNIT-4, GEN-3, GEN-6).
-fn field_loop_module(
-    row: Option<&str>,
-    crossed: [bool; 2],
-    fields: &str,
-    (receiver, step): (&str, &str),
-    requires: [&str; 2],
-) -> String {
-    let (module, constraint) = match row {
-        Some(name) => (name.replace('-', "_"), " requires T in {Grade, Mark}"),
-        None => ("review".to_string(), ""),
-    };
-    let equality = |crossed: bool, name: &str| {
-        if crossed {
-            format!(
-                "impl const fn eq_<T>(lhs: T, rhs: {name}) -> bool{constraint} => true\n\
-                 impl const fn eq_<T>(lhs: {name}, rhs: T) -> bool{constraint} => false\n"
-            )
-        } else {
-            format!("impl const fn eq_(lhs: {name}, rhs: {name}) -> bool => lhs.rank == rhs.rank\n")
-        }
-    };
-    let [same, twice] = requires;
-    format!(
-        "module {module}\n\
-         struct Grade {{ rank: i64 }}\n\
-         struct Mark {{ rank: i64 }}\n\
-         {}{}\
-         const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool{same} => a == b\n\
-         const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool{twice} => f(a, a)\n\
-         {}",
-        equality(crossed[0], "Grade"),
-        equality(crossed[1], "Mark"),
-        field_loop_probe(fields, receiver, step),
-    )
-}
-
 /// `Mixed` holding `fields`, the receivers `reflected` and `fixed`, and
 /// a `probe` that gives `receiver` a lambda whose field loop runs `step`
 /// for each field (CTRL-12).
@@ -1254,7 +1208,7 @@ fn field_loop_probe(fields: &str, receiver: &str, step: &str) -> String {
     )
 }
 
-/// The field loop steps of [`field_loop_module`]: a direct anonymous call
+/// Field loop steps for same-named types in different modules: a direct anonymous call
 /// (FN-10), a `type(...)` query's operand (TYPE-18) in a folded guard
 /// (CTRL-16), and a call in the loop's body itself, its callback grouped
 /// `(same)` included.
@@ -1324,97 +1278,15 @@ fn check_and_emit(root: &Path) -> [(&'static str, Output); 2] {
 
 /// The part named in a structural equality error heading.
 fn reported_part(heading: &str) -> Option<&str> {
-    heading
-        .strip_prefix("error[operator/operator.no_candidate]")?
-        .split("its part of `")
-        .nth(1)?
-        .split('`')
-        .next()
+    part_name(heading.strip_prefix("error[operator/operator.no_candidate]")?)
 }
 
-/// A field-loop matrix row, with its own source and expected rejections.
-struct FieldLoopRow {
-    name: String,
-    source: String,
-    parts: &'static [&'static str],
-    requires_errors: usize,
-}
-
-/// Share the core load across a matrix and attribute each diagnostic to
-/// its row by the rendered source location.
-fn assert_field_loop_rows(root: &Path, rows: &[FieldLoopRow]) {
-    let paths: Vec<_> = rows
-        .iter()
-        .map(|row| write(root, &format!("src/{}.hgl", row.name), &row.source))
-        .collect();
-    for (command, output) in check_and_emit(root) {
-        let stderr = text(&output.stderr);
-        assert_eq!(
-            output.status.code(),
-            Some(1),
-            "{} {command}: {stderr}",
-            root.display()
-        );
-
-        let mut by_path: HashMap<_, Vec<_>> = HashMap::new();
-        for diagnostic in stderr.split("\n\n") {
-            let mut lines = diagnostic.lines();
-            let Some(heading) = lines.next() else {
-                continue;
-            };
-            if !heading.starts_with("error[") && !heading.starts_with("warning[") {
-                continue;
-            }
-            // The renderer prints a source header for each file in a
-            // diagnostic. Split from the end to allow colons in the path.
-            let mut locations = lines
-                .filter_map(|line| line.trim_start().strip_prefix("┌─ "))
-                .filter_map(|location| location.rsplitn(3, ':').nth(2));
-            let path = locations.next().unwrap_or_else(|| {
-                panic!("{command}: missing source location for {heading}\n{stderr}")
-            });
-            assert!(
-                locations.all(|related| related == path),
-                "{path} {command}: diagnostic crosses rows\n{diagnostic}"
-            );
-            by_path.entry(path).or_default().push(heading);
-        }
-        for (row, path) in rows.iter().zip(&paths) {
-            let headings = by_path.remove(path.as_str()).unwrap_or_default();
-            let parts: Vec<_> = headings
-                .iter()
-                .filter_map(|line| reported_part(line))
-                .collect();
-            let requires_errors = headings
-                .iter()
-                .filter(|line| line.starts_with("error[constraint/requires.unmet]"))
-                .count();
-            let tie_warnings = headings
-                .iter()
-                .filter(|line| line.starts_with("warning[operator.candidates_tie]"))
-                .count();
-            let name = &row.name;
-            assert_eq!(parts, row.parts, "{name} {command}: {headings:?}");
-            assert_eq!(
-                requires_errors, row.requires_errors,
-                "{name} {command}: {headings:?}"
-            );
-            assert_eq!(
-                tie_warnings,
-                2 * row.parts.len(),
-                "{name} {command}: each crossed part declares two tied candidates: {headings:?}"
-            );
-            assert_eq!(
-                headings.len(),
-                row.parts.len() + row.requires_errors + tie_warnings,
-                "{name} {command}: {headings:?}"
-            );
-        }
-        assert!(
-            by_path.is_empty(),
-            "{command}: errors outside the matrix: {by_path:?}"
-        );
-    }
+fn part_name(message: &str) -> Option<&str> {
+    message
+        .split_once("its part of `")?
+        .1
+        .split_once('`')
+        .map(|(name, _)| name)
 }
 
 /// The errors `stderr` reports, by their heading.
@@ -1425,133 +1297,79 @@ fn errors(stderr: &str) -> usize {
         .count()
 }
 
-/// OPS-2, FN-10, FN-17, CTRL-12: a field loop in a lambda compares
-/// `tuple<Grade, i64>` and `tuple<Mark, i64>` at one site. With both
-/// `==` crossed each part is reported, whichever field is declared
-/// first, for a reflected and a fixed receiver, by `hgl check` and
-/// `hgl emit`; with one declared, the other alone (#1786).
+/// OPS-2, CTRL-12, GEN-3, GEN-17: each field's reading is checked at
+/// its own site (#1786, #1789). TST-13 checks category, code, line and
+/// multiplicity for both commands. Only the part names and their order
+/// and the GEN-6 warnings need checks beyond the annotations.
 #[test]
 fn a_field_loop_reports_each_distinct_part_at_one_site() {
-    let root = scratch("part-equality-field-loop-distinct");
-    let mut rows = Vec::new();
-    for (order, fields, first) in [
+    for (order, fields, both) in [
         (
-            "gm",
-            "    a: tuple<Grade, i64>\n    b: tuple<Mark, i64>\n",
-            "Grade",
+            "forward",
+            include_str!("part_equality/forward.hgl"),
+            ["Grade", "Mark"],
         ),
         (
-            "mg",
-            "    b: tuple<Mark, i64>\n    a: tuple<Grade, i64>\n",
-            "Mark",
+            "reverse",
+            include_str!("part_equality/reverse.hgl"),
+            ["Mark", "Grade"],
         ),
     ] {
-        for receiver in ["reflected", "fixed"] {
-            for (form, step) in FIELD_LOOP_STEPS {
-                for (crossing, crossed) in [
-                    ("both", [true, true]),
-                    ("mark", [false, true]),
-                    ("grade", [true, false]),
-                ] {
-                    let name = format!("{order}-{receiver}-{form}-{crossing}");
-                    let source =
-                        field_loop_module(Some(&name), crossed, fields, (receiver, step), ["", ""]);
-                    let parts: &[_] = match crossing {
-                        "both" if first == "Grade" => &["Grade", "Mark"],
-                        "both" => &["Mark", "Grade"],
-                        "mark" => &["Mark"],
-                        _ => &["Grade"],
-                    };
-                    rows.push(FieldLoopRow {
-                        name,
-                        source,
-                        parts,
-                        requires_errors: 0,
-                    });
-                }
+        let root = scratch(&format!("part-equality-{order}"));
+        write(&root, "src/fields.hgl", fields);
+        write(
+            &root,
+            "src/comparisons.hgl",
+            include_str!("part_equality/comparisons.hgl"),
+        );
+        let source = argument(&root.join("src"));
+        let checked = hgl_in(&["check", "--json", &source], &[], &[]);
+        assert!(
+            checked.status.success(),
+            "{order}: {}{}",
+            text(&checked.stdout),
+            text(&checked.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        let entries = report["diagnostics"].as_array().unwrap();
+        let warnings: Vec<_> = entries
+            .iter()
+            .filter(|d| d["severity"] == "warning")
+            .map(|d| d["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(warnings, ["operator.candidates_tie"; 4], "{order}");
+        for receiver in ["fixed", "reflected"] {
+            for (test, expected) in [
+                ("both", both.repeat(4)),
+                ("mark", vec!["Mark"; 12]),
+                ("grade", vec!["Grade"; 4]),
+                ("repeated", vec!["Grade"; 4]),
+                ("pack", vec!["Grade"]),
+            ] {
+                let name = format!(" const fn {test}_{receiver}");
+                let parts: Vec<_> = entries
+                    .iter()
+                    .filter(|d| {
+                        d["code"] == "operator.no_candidate"
+                            && d["case"].as_str().unwrap().ends_with(&name)
+                    })
+                    .map(|d| part_name(d["message"].as_str().unwrap()).unwrap())
+                    .collect();
+                assert_eq!(parts, expected, "{order}{name}");
             }
         }
-    }
-    assert_field_loop_rows(&root, &rows);
-}
-
-/// GEN-3, OPS-2, FN-17, CTRL-12: in a field loop in a lambda, the
-/// reading for `tuple<Grade, i64>` is rejected by a `requires` that
-/// `tuple<Mark, i64>` meets, of `same` or of the `twice` given it, and
-/// `Mark`'s `==` is crossed. The `requires.unmet` and `Mark`'s part are
-/// each reported once, whichever field is declared first, for a
-/// reflected and a fixed receiver: one reading's rejection does not
-/// stand for another's (#1786).
-#[test]
-fn a_field_loop_reading_rejected_by_its_requires_leaves_another_checked() {
-    let root = scratch("part-equality-field-loop-rejected");
-    let mut rows = Vec::new();
-    let only_mark = " U in {tuple<Mark, i64>}";
-    for (order, fields) in [
-        ("gm", "    a: tuple<Grade, i64>\n    b: tuple<Mark, i64>\n"),
-        ("mg", "    b: tuple<Mark, i64>\n    a: tuple<Grade, i64>\n"),
-    ] {
-        for (rejecting, requires) in [
-            ("same", [format!(" &&{only_mark}"), String::new()]),
-            (
-                "twice",
-                [
-                    String::new(),
-                    format!(" requires{}", only_mark.replace('U', "V")),
-                ],
-            ),
-        ] {
-            for receiver in ["reflected", "fixed"] {
-                for (form, step) in FIELD_LOOP_STEPS {
-                    let name = format!("{order}-{rejecting}-{receiver}-{form}");
-                    let source = field_loop_module(
-                        Some(&name),
-                        [false, true],
-                        fields,
-                        (receiver, step),
-                        [&requires[0], &requires[1]],
-                    );
-                    rows.push(FieldLoopRow {
-                        name,
-                        source,
-                        parts: &["Mark"],
-                        requires_errors: 1,
-                    });
-                }
-            }
-        }
-    }
-    assert_field_loop_rows(&root, &rows);
-}
-
-/// OPS-2, CTRL-12, CTRL-16, TYPE-18: a field loop in a lambda compares
-/// `tuple<Grade, i64>` for two fields at one site. With `Grade`'s `==`
-/// crossed, the part is reported once there, for a fixed and a reflected
-/// receiver, by `hgl check` and `hgl emit`; with it declared, by
-/// neither, and the program is written (#1789), its direct anonymous
-/// call in a fixed receiver's lambda among them (FN-10, #1884).
-#[test]
-fn a_field_loop_reports_a_repeated_part_once_at_one_site() {
-    let root = scratch("part-equality-field-loop-repeated");
-    let fields = "    a: tuple<Grade, i64>\n    c: tuple<Grade, i64>\n";
-    for receiver in ["fixed", "reflected"] {
-        for (form, step) in FIELD_LOOP_STEPS {
-            for crossed in [true, false] {
-                let name = format!("{receiver}-{form}-{crossed}");
-                let module =
-                    field_loop_module(None, [crossed, false], fields, (receiver, step), ["", ""]);
-                for run in reported_parts(&root, &name, &[("review.hgl", &module)]) {
-                    let (command, stderr) = (run.command, &run.stderr);
-                    if crossed {
-                        assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
-                        assert_eq!(run.parts, ["Grade"], "{name} {command}: {stderr}");
-                        assert_eq!(errors(stderr), 1, "{name} {command}: {stderr}");
-                    } else {
-                        assert_eq!(run.code, Some(0), "{name} {command}: {stderr}");
-                    }
-                }
-            }
-        }
+        // FN-10, #1884: the two clean loops survive and must emit.
+        let out = argument(&root.join("out"));
+        let emitted = hgl_in(
+            &["emit", &source, "--target", "hgraph", "--out", &out],
+            &[],
+            &[],
+        );
+        assert!(
+            emitted.status.success(),
+            "{order}: {}",
+            text(&emitted.stderr)
+        );
     }
 }
 
@@ -1674,44 +1492,6 @@ fn a_restored_or_shifted_part_report_is_not_repeated() {
             let (command, stderr) = (run.command, &run.stderr);
             assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
             assert_eq!(run.parts, ["Grade"], "{name} {command}: {stderr}");
-        }
-    }
-}
-
-/// OPS-2, CTRL-12, FN-17, GEN-17: a field loop in a lambda gives
-/// `sample((item, item), same<tuple<Grade, i64>>)` for an `i64` field,
-/// whose pack rejects `same`, and a `tuple<Grade, i64>` field, which
-/// fits. Each reading keeps its own verdict: the pack's mismatch and the
-/// crossed `Grade` are each reported once, whichever field is declared
-/// first, for a reflected and a fixed receiver (#1786, Astra r18).
-#[test]
-fn a_field_loop_reading_rejected_by_its_pack_leaves_another_checked() {
-    let root = scratch("part-equality-field-loop-pack");
-    let head = "module review\n\
-                struct Grade { rank: i64 }\n\
-                impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
-                impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
-                const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b\n\
-                const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true\n";
-    let step = "hit = sample((item, item), same<tuple<Grade, i64>>) && hit";
-    for (order, fields) in [
-        ("ab", "    a: i64\n    b: tuple<Grade, i64>\n"),
-        ("ba", "    b: tuple<Grade, i64>\n    a: i64\n"),
-    ] {
-        for receiver in ["reflected", "fixed"] {
-            let name = format!("{order}-{receiver}");
-            let module = format!("{head}{}", field_loop_probe(fields, receiver, step));
-            for run in reported_parts(&root, &name, &[("review.hgl", &module)]) {
-                let (command, stderr) = (run.command, &run.stderr);
-                assert_eq!(run.code, Some(1), "{name} {command}: {stderr}");
-                assert_eq!(run.parts, ["Grade"], "{name} {command}: {stderr}");
-                assert_eq!(errors(stderr), 2, "{name} {command}: {stderr}");
-                assert_eq!(
-                    stderr.matches("error[type/type.mismatch]").count(),
-                    1,
-                    "{name} {command}: {stderr}"
-                );
-            }
         }
     }
 }

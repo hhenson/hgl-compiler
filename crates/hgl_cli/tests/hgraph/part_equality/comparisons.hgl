@@ -1,0 +1,255 @@
+module field_loops part comparisons
+
+# OPS-2, GEN-5, GEN-6. Grade and Mark each have two candidates that tie.
+struct Grade { rank: i64 }
+struct Mark { rank: i64 }
+struct Clear { rank: i64 }
+impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool requires T in {Grade, Mark} => true
+impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool requires T in {Grade, Mark} => false
+impl const fn eq_<T>(lhs: T, rhs: Mark) -> bool requires T in {Grade, Mark} => true
+impl const fn eq_<T>(lhs: Mark, rhs: T) -> bool requires T in {Grade, Mark} => false
+impl const fn eq_(lhs: Clear, rhs: Clear) -> bool => lhs.rank == rhs.rank
+
+const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
+const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)
+const key: str = "p"
+const fn reflected<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true
+
+# CTRL-12, FN-10, FN-17, CTRL-16, TYPE-18. Both parts at each site,
+# including a direct anonymous call, a folded guard and a grouped callback.
+const fn fixed_both(f: const fn(Pair<Grade, Mark>) -> bool, x: Pair<Grade, Mark>) -> bool => f(x)
+export const fn both_fixed(x: Pair<Grade, Mark>) -> bool => fixed_both(fn(p: Pair<Grade, Mark>) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(operator, "operator.no_candidate")
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
+    }
+    return hit
+}, x)
+
+export const fn both_reflected(x: Pair<Grade, Mark>) -> bool => reflected(fn(p: Pair<Grade, Mark>) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(operator, "operator.no_candidate")
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
+    }
+    return hit
+}, x)
+
+# GEN-3, OPS-2. Clear matches uniquely. A requirement on either the
+# callback or its receiver can reject Clear without hiding Mark's error.
+const fn same_mark<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && U in {tuple<Mark, i64>} => a == b
+const fn twice_mark<V>(f: const fn(V, V) -> bool, a: V) -> bool requires V in {tuple<Mark, i64>} => f(a, a)
+const fn fixed_mark(f: const fn(Pair<Clear, Mark>) -> bool, x: Pair<Clear, Mark>) -> bool => f(x)
+export const fn mark_fixed(x: Pair<Clear, Mark>) -> bool => fixed_mark(fn(p: Pair<Clear, Mark>) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
+
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same_mark, b))(item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same_mark, item)) == type(true) { hit = true }
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same_mark, item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same_mark), item) && hit
+
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice_mark(same, b))(item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice_mark(same, item)) == type(true) { hit = true }
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice_mark(same, item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice_mark((same), item) && hit
+    }
+    return hit
+}, x)
+
+export const fn mark_reflected(x: Pair<Clear, Mark>) -> bool => reflected(fn(p: Pair<Clear, Mark>) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
+
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same_mark, b))(item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same_mark, item)) == type(true) { hit = true }
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same_mark, item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same_mark), item) && hit
+
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice_mark(same, b))(item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice_mark(same, item)) == type(true) { hit = true }
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice_mark(same, item) && hit
+        # expect-error(constraint, "requires.unmet")
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice_mark((same), item) && hit
+    }
+    return hit
+}, x)
+
+# Only Grade is crossed.
+const fn fixed_grade(f: const fn(Pair<Grade, Clear>) -> bool, x: Pair<Grade, Clear>) -> bool => f(x)
+export const fn grade_fixed(x: Pair<Grade, Clear>) -> bool => fixed_grade(fn(p: Pair<Grade, Clear>) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
+    }
+    return hit
+}, x)
+
+export const fn grade_reflected(x: Pair<Grade, Clear>) -> bool => reflected(fn(p: Pair<Grade, Clear>) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
+    }
+    return hit
+}, x)
+
+# OPS-2, CTRL-12. A repeated part is reported once per site (#1789).
+const fn fixed_repeated(f: const fn(Pair<Grade, Grade>) -> bool, x: Pair<Grade, Grade>) -> bool => f(x)
+export const fn repeated_fixed(x: Pair<Grade, Grade>) -> bool => fixed_repeated(fn(p: Pair<Grade, Grade>) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
+    }
+    return hit
+}, x)
+
+export const fn repeated_reflected(x: Pair<Grade, Grade>) -> bool => reflected(fn(p: Pair<Grade, Grade>) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
+    }
+    return hit
+}, x)
+
+# FN-10. Unique equality must also reach the emitter (#1884).
+const fn fixed_clean(f: const fn(Pair<Clear, Clear>) -> bool, x: Pair<Clear, Clear>) -> bool => f(x)
+export const fn clean_fixed(x: Pair<Clear, Clear>) -> bool => fixed_clean(fn(p: Pair<Clear, Clear>) -> bool {
+    var hit = false
+    for k, item in p {
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        if type(twice(same, item)) == type(true) { hit = true }
+        hit = twice(same, item) && hit
+        hit = twice((same), item) && hit
+    }
+    return hit
+}, x)
+
+export const fn clean_reflected(x: Pair<Clear, Clear>) -> bool => reflected(fn(p: Pair<Clear, Clear>) -> bool {
+    var hit = false
+    for k, item in p {
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        if type(twice(same, item)) == type(true) { hit = true }
+        hit = twice(same, item) && hit
+        hit = twice((same), item) && hit
+    }
+    return hit
+}, x)
+
+# GEN-17. The pack mismatch for i64 leaves Grade's comparison checked.
+const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true
+const fn fixed_pack(f: const fn(Packed) -> bool, x: Packed) -> bool => f(x)
+export const fn pack_fixed(x: Packed) -> bool => fixed_pack(fn(p: Packed) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(type, "type.mismatch")
+        # expect-error(operator, "operator.no_candidate")
+        hit = sample((item, item), same<tuple<Grade, i64>>) && hit
+    }
+    return hit
+}, x)
+
+export const fn pack_reflected(x: Packed) -> bool => reflected(fn(p: Packed) -> bool {
+    var hit = false
+    for k, item in p {
+        # expect-error(type, "type.mismatch")
+        # expect-error(operator, "operator.no_candidate")
+        hit = sample((item, item), same<tuple<Grade, i64>>) && hit
+    }
+    return hit
+}, x)

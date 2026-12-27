@@ -5,16 +5,50 @@
 
 mod common;
 
-use common::cases::annotated_cases;
 use common::{argument, hgl, scratch, text, write};
 
-/// What `hgl test` prints when every rejection case that `files` annotate
-/// passes (hgl-compiler#2685).
-fn all_pass(files: &[&str]) -> String {
-    let files: Vec<_> = files.iter().map(std::path::PathBuf::from).collect();
-    let cases = annotated_cases(&files);
-    assert!(cases > 0, "no rejection case in {files:?}");
-    format!("rejection cases: {cases} passed, 0 failed\n")
+/// TST-12 to TST-15: match each fixture result to the runner's source
+/// inventory. These fixtures are outside the core gate's suites.
+fn check_rejections(root: &std::path::Path) {
+    use hgl_driver::case_outcome::Status;
+    use hgl_driver::case_results::CaseResult;
+    use hgl_driver::source::parse_program_as_written;
+    use hgl_driver::tree::SourcePath;
+    use hgl_runner::CaseKind;
+
+    let parsed =
+        parse_program_as_written(&[SourcePath::given(root.into())], Default::default(), true)
+            .unwrap();
+    let mut expected: std::collections::HashSet<_> =
+        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics)
+            .into_iter()
+            .filter(|(kind, _)| *kind == CaseKind::Rejection)
+            .collect();
+    assert!(!expected.is_empty(), "no rejections in {}", root.display());
+    let json = root.join("results.json");
+    let output = hgl(&[
+        "test",
+        &argument(root),
+        "--rejections-only",
+        "--results-json",
+        &argument(&json),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+    let rows: Vec<CaseResult> = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+    for row in rows {
+        assert_eq!(row.outcome, Status::Passed);
+        assert!(
+            expected.remove(&(row.kind, row.site.place)),
+            "unexpected or duplicate case {}",
+            row.site.name
+        );
+    }
+    assert!(expected.is_empty(), "missing rejections: {expected:?}");
 }
 
 /// A program of rejection cases that pass, with one test to run.
@@ -1036,18 +1070,7 @@ fn dependent_call_packs_reject_invalid_arguments() {
         "demo.packdepends_rejections.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_rejections.hgl"),
     );
-    let output = hgl(&["test", &declarations, &cases, "--rejections-only"]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.contains(&all_pass(&[&declarations, &cases])),
-        "{stdout}"
-    );
+    check_rejections(&root);
     // TST-13: `hgl check` meets the same annotations, and reports each
     // error they expect as expected (#1940).
     let checked = hgl(&["check", "--json", &declarations, &cases]);
@@ -1078,15 +1101,7 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
         "demo.range_rejections.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
     );
-    let output = hgl(&["test", &file, "--rejections-only"]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(stdout.contains(&all_pass(&[&file])), "{stdout}");
+    check_rejections(&root);
     let checked = hgl(&["check", "--json", &file]);
     assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stdout));
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
@@ -1111,20 +1126,12 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
 #[test]
 fn forwarded_packs_reject_invalid_arguments() {
     let root = scratch("forwarded-pack-rejections");
-    let file = write(
+    write(
         &root,
         "demo.forwarded_packs_rejections.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.forwarded_packs_rejections.hgl"),
     );
-    let output = hgl(&["test", &file, "--rejections-only"]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(stdout.contains(&all_pass(&[&file])), "{stdout}");
+    check_rejections(&root);
 }
 
 /// FN-17, FN-18 and GEN-17: reflected callbacks reject unknown
@@ -1133,20 +1140,12 @@ fn forwarded_packs_reject_invalid_arguments() {
 #[test]
 fn reflected_pack_followups_reject_invalid_calls() {
     let root = scratch("reflected-pack-followup-rejections");
-    let file = write(
+    write(
         &root,
         "demo.reflected_pack_followups.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.reflected_pack_followups.hgl"),
     );
-    let output = hgl(&["test", &file, "--rejections-only"]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(stdout.contains(&all_pass(&[&file])), "{stdout}");
+    check_rejections(&root);
 }
 
 /// GEN-17: a member lookup of a name missing from the bound pack reports
@@ -1176,18 +1175,10 @@ fn a_missing_reflected_pack_member_is_reported() {
 #[test]
 fn any_and_operator_law_rejections_are_checked() {
     let root = scratch("any_laws_rejections");
-    let file = write(
+    write(
         &root,
         "demo.any_laws.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.any_laws.hgl"),
     );
-    let output = hgl(&["test", &file, "--rejections-only"]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(stdout.contains(&all_pass(&[&file])), "{stdout}");
+    check_rejections(&root);
 }

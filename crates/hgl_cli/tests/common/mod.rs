@@ -9,8 +9,8 @@
 // every unused one would be a warning in that file's build.
 #![allow(dead_code)]
 
-pub mod cases;
 pub mod checked;
+pub mod markdown;
 pub mod rules;
 
 use std::fs;
