@@ -187,9 +187,10 @@ pub struct Obligation {
 /// named operator requirements its declaration states.
 #[derive(Debug, Clone, Default)]
 pub struct RequirementUses {
-    /// The requirements that state a use, whatever options either names, by
-    /// their positions among those of the declaration.
+    /// The requirements credited with a use, by their positions in the declaration.
     pub stated: std::collections::HashSet<usize>,
+    /// Requirements passed over because another requirement matched a use's options.
+    pub other_options: std::collections::HashSet<usize>,
     /// The uses of an operator of which it is known which requirements state
     /// them, or that none does: by the operator and where the first operand
     /// is written, or the operator's name where it is given as a function.
@@ -206,6 +207,7 @@ pub struct RequirementUses {
 #[derive(Debug, Clone)]
 enum RequirementUse {
     Stated(usize),
+    OtherOptions(usize),
     Judged(((usize, usize), Location)),
     Asked(usize),
 }
@@ -220,6 +222,13 @@ impl RequirementUses {
     pub fn state(&mut self, index: usize) {
         if self.stated.insert(index) {
             self.inserted.push(RequirementUse::Stated(index));
+        }
+    }
+
+    /// Record a requirement passed over in favor of an option match.
+    pub fn skip_options(&mut self, index: usize) {
+        if self.other_options.insert(index) {
+            self.inserted.push(RequirementUse::OtherOptions(index));
         }
     }
 
@@ -244,6 +253,9 @@ impl RequirementUses {
             match key {
                 RequirementUse::Stated(index) => {
                     self.stated.remove(&index);
+                }
+                RequirementUse::OtherOptions(index) => {
+                    self.other_options.remove(&index);
                 }
                 RequirementUse::Judged(site) => {
                     self.judged.remove(&site);

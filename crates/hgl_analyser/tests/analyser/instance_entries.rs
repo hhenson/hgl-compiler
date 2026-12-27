@@ -647,6 +647,50 @@ const fn wrong_struct<const N: Many<str, i64>>() -> bool => many<N>((1, \"a\"))
     );
 }
 
+/// GEN-10, GEN-13a, EXPR-5: a caller's pack may be open while the
+/// fixed positions of its forwarded constant already agree or disagree.
+#[test]
+fn a_forwarded_tuple_value_is_checked_at_fixed_pack_positions() {
+    let checked = findings(
+        "\
+const fn take<const M: tuple<i64, ...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+const fn good<const N: tuple<i64, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn bad<const N: tuple<str, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("3:") && checked[0].ends_with(" type/type.mismatch"),
+        "{checked:?}"
+    );
+}
+
+/// GEN-7, GEN-10, GEN-13a, EXPR-5: a value that depends only on the
+/// late tuple pack is held to the pack when the graph settles it.
+#[test]
+fn a_forwarded_tuple_value_is_checked_when_graph_replay_settles_its_pack() {
+    let source = |first| {
+        format!(
+            "\
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+const fn take<const M: tuple<...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+fn wrapper<T, const N: tuple<{first}, str>>(const input: T) -> bool {{
+    let chosen = if predicate(input) {{ 1 }}
+    return take<N>((chosen, \"x\"))
+}}
+fn run_it() -> bool => wrapper<i64, ({}, \"x\")>(1)
+",
+            if first == "i64" { "1" } else { "\"a\"" },
+        )
+    };
+    assert_eq!(findings(&source("i64")), [] as [&str; 0]);
+    let refused = findings(&source("str"));
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].ends_with(" type/type.mismatch"), "{refused:?}");
+}
+
 /// EXPR-5, GEN-13a, GEN-10: a slot of a struct's type is held the same
 /// way in a field, a parameter, a result, a local, a construction and a
 /// written generic argument (#1699).

@@ -93,28 +93,7 @@ fn an_unstated_law_equated_with_an_unresolved_parameter_leaves_both() {
             (pack.to_string(), "T", spread),
         ] {
             let source = format!("{declared}const fn outer{head} -> {result} => {call}\n");
-            let checked = module(&source);
-            let codes: Vec<_> = checked
-                .findings
-                .iter()
-                .map(|finding| finding.code.as_str())
-                .collect();
-            assert_eq!(
-                codes,
-                ["type/generic.unresolved"],
-                "{source}: {}",
-                checked.report
-            );
-            for part in [
-                "leaves `k`, `law` unresolved",
-                "`law` is left to its default, `associative(op)`",
-            ] {
-                assert!(
-                    checked.report.contains(part),
-                    "{source}: {}",
-                    checked.report
-                );
-            }
+            check_unresolved_law_and_dependent(&source, "`k`, `law`");
             // What gives either of the two a value settles both.
             let mut source = declared.clone();
             for (index, (written, requires)) in [
@@ -132,6 +111,83 @@ fn an_unstated_law_equated_with_an_unresolved_parameter_leaves_both() {
             let checked = module(&source);
             assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
         }
+    }
+}
+
+/// GEN-8, GEN-18b condition 5: a list or tuple does not give an
+/// unstated law a value, even if an equality reads it back out (#3128).
+#[test]
+fn an_unstated_law_leaves_a_compound_argument_unresolved() {
+    let plain = "(op: const fn(i64, i64) -> i64)";
+    let pack = "<...Ps>(op: const fn(i64, i64) -> i64, xs: ...{Ps})";
+    for (ty, value, entry) in [
+        ("list<bool>", "[law]", "k[0]"),
+        ("tuple<list<bool>, i64>", "([law], 1)", "k[0][0]"),
+    ] {
+        let reads_back = format!(" && law == {entry}");
+        for tail in ["", reads_back.as_str()] {
+            let declared = format!(
+                "const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+                 const fn f<const law: bool = associative(op), const k: {ty}, ...Ts>(op: const fn(i64, i64) -> i64, xs: ...{{Ts}}) -> i64 requires k == {value}{tail} => 1\n"
+            );
+            for (head, call) in [
+                (plain, "f(op)"),
+                (plain, "tell(f(op), 1)"),
+                (pack, "f(op, ...{for key in arg_keys(Ps): xs[key]})"),
+            ] {
+                let source = format!("{declared}const fn outer{head} -> i64 => {call}\n");
+                check_unresolved_law_and_dependent(&source, "`law`, `k`");
+            }
+            let call = "const fn outer(op: const fn(i64, i64) -> i64) -> i64 => f{law: true}(op)\n";
+            let checked = module(&format!("{declared}{call}"));
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+        }
+    }
+    let source = "const fn f<const law: bool = associative(op), const k: list<bool> = [law]>(op: const fn(i64, i64) -> i64) -> i64 => 1\n\
+                  const fn outer(op: const fn(i64, i64) -> i64) -> i64 => f(op)\n";
+    check_unresolved_law_and_dependent(source, "`law`, `k`");
+}
+
+/// GEN-8, GEN-10b, GEN-18b condition 5: reflecting a callback supplies
+/// `m` on the late read, but gives neither `law` nor `k` a value (#3128).
+#[test]
+fn a_callback_pack_leaves_an_unstated_law_and_its_dependent_unresolved() {
+    for tail in ["", " && law == [k][m]"] {
+        let source = format!(
+            "struct Box<const m: i64> {{ x: i64 }}\n\
+             const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+             const fn h(x: Box<0>) -> i64 => 1\n\
+             const fn f<const m: i64, const law: bool = associative(op), const k: bool, ...Ts>(op: const fn(i64, i64) -> i64, g: const fn(...{{Ts}}) -> i64) -> i64 requires any T in types(Ts) {{ T == Box<m> }} && k == [law][m]{tail} => 1\n\
+             const fn outer(op: const fn(i64, i64) -> i64) -> i64 => tell(f(op, h), 1)\n"
+        );
+        check_unresolved_law_and_dependent(&source, "`law`, `k`");
+    }
+}
+
+/// Checks the unresolved names in declaration order and the note for the law default.
+fn check_unresolved_law_and_dependent(source: &str, names: &str) {
+    let checked = module(source);
+    let codes: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["type/generic.unresolved"],
+        "{source}: {}",
+        checked.report
+    );
+    let unresolved = format!("leaves {names} unresolved");
+    for part in [
+        unresolved.as_str(),
+        "`law` is left to its default, `associative(op)`",
+    ] {
+        assert!(
+            checked.report.contains(part),
+            "{source}: {}",
+            checked.report
+        );
     }
 }
 
