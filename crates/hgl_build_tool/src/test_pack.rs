@@ -7,10 +7,10 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -320,12 +320,20 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
 // The second group must be able to send its result back to the main thread.
 type HarnessResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+// Unix shells report a signal as 128 plus its number.
+fn exit_code(status: ExitStatus) -> u8 {
+    let code = status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap());
+    u8::try_from(code).expect("Unix exit status")
+}
+
 fn test(
     tree: &Path,
     program: &Program,
     threads: usize,
     passes: Option<&Mutex<list_checks::Passes>>,
-) -> HarnessResult<bool> {
+) -> HarnessResult<u8> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
     command
@@ -352,10 +360,10 @@ fn test(
         Err(error) if children::stopped() => return Err(error.into()),
         Err(error) => {
             eprintln!("error: could not start {}: {error}", path.display());
-            return Ok(false);
+            return Ok(1);
         }
     };
-    let status = children::wait(child).map_err(|e| e.to_string())?;
+    let status = children::wait(child);
     let mut output = io::stdout().lock();
     writeln!(output, "{header}")?;
     log.rewind()?;
@@ -365,6 +373,12 @@ fn test(
     } else {
         io::copy(&mut log, &mut output)?;
     }
+    if children::stopped() {
+        writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
+        output.flush()?;
+        return Err("tests interrupted".into());
+    }
+    let status = status.map_err(|e| e.to_string())?;
     if !status.success() {
         writeln!(
             output,
@@ -373,10 +387,10 @@ fn test(
             program.crate_dir.display()
         )?;
     }
-    Ok(status.success())
+    Ok(exit_code(status))
 }
 
-fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Result<bool> {
+fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Result<u8> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
@@ -393,14 +407,17 @@ fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Resu
     if jobs == 0 {
         return Err("test thread count must be positive".into());
     }
-    let passed = groups(programs, jobs, |program, threads| {
+    let code = groups(programs, jobs, |program, threads| {
         test(tree, program, threads, passes.as_ref())
     })
     .map_err(|error| error as Box<dyn std::error::Error>)?;
     if let Some(passes) = passes {
-        return list_checks::finish_workspace(tree, passed, passes.into_inner().unwrap());
+        let passed = list_checks::finish_workspace(tree, code == 0, passes.into_inner().unwrap())?;
+        if code == 0 && !passed {
+            return Ok(1);
+        }
     }
-    Ok(passed)
+    Ok(code)
 }
 
 /// #3812: at six threads, the analyser and the rest of the workspace
@@ -409,15 +426,18 @@ fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Resu
 fn groups(
     programs: Vec<&Program>,
     jobs: usize,
-    run: impl Fn(&Program, usize) -> HarnessResult<bool> + Sync,
-) -> HarnessResult<bool> {
-    let group = |selected: &[&Program], threads| -> HarnessResult<bool> {
-        let mut passed = true;
+    run: impl Fn(&Program, usize) -> HarnessResult<u8> + Sync,
+) -> HarnessResult<u8> {
+    // Keep the first failure reported by either thread while finishing the queue.
+    let first = OnceLock::new();
+    let group = |selected: &[&Program], threads| -> HarnessResult<()> {
         for program in selected {
-            // Unlike &&, &= runs every test after a failure.
-            passed &= run(program, threads)?;
+            let code = run(program, threads)?;
+            if code != 0 {
+                let _ = first.set(code);
+            }
         }
-        Ok(passed)
+        Ok(())
     };
     let mut analyser = Vec::new();
     let mut rest = Vec::new();
@@ -431,22 +451,24 @@ fn groups(
             rest.push(program);
         }
     }
-    let passed = if jobs == 1 || analyser.is_empty() || rest.is_empty() {
-        group(&analyser, jobs)? & group(&rest, jobs)?
+    if jobs == 1 || analyser.is_empty() || rest.is_empty() {
+        group(&analyser, jobs)?;
+        group(&rest, jobs)?;
     } else {
         // The scoped thread borrows the list only until both groups finish.
-        std::thread::scope(|scope| -> HarnessResult<bool> {
+        std::thread::scope(|scope| {
             let other = scope.spawn(|| group(&rest, jobs / 2));
-            let first = group(&analyser, jobs - jobs / 2)?;
-            Ok(first & other.join().expect("workspace group panicked")?)
-        })?
-    };
-    Ok(passed & group(&exclusive, jobs)?)
+            group(&analyser, jobs - jobs / 2)?;
+            other.join().expect("workspace group panicked")
+        })?;
+    }
+    group(&exclusive, jobs)?;
+    Ok(first.into_inner().unwrap_or(0))
 }
 
 /// Run exactly the harnesses of the successful --no-run build, without
 /// building the tool separately or rediscovering stale binaries on disk.
-pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<bool> {
+pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
     let source = env::current_dir()?;
     let mut programs = Vec::new();
     let mut complete = false;
@@ -464,13 +486,18 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<bool> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let passed = run_programs(&source, programs.iter().collect(), false)?;
+    let code = run_programs(&source, programs.iter().collect(), false)?;
     let docs = children::spawn(
         Command::new("cargo")
             .args(["test", "--workspace", "--doc"])
             .args(args),
     )?;
-    Ok(children::wait(docs)?.success() && passed)
+    let status = children::wait(docs);
+    if children::stopped() {
+        eprintln!("error: workspace doctests interrupted by SIGTERM");
+    }
+    let docs = exit_code(status?);
+    Ok(if code == 0 { docs } else { code })
 }
 
 fn read_pack(tree: &Path) -> Result<Pack> {
@@ -479,7 +506,7 @@ fn read_pack(tree: &Path) -> Result<Pack> {
 
 /// Run the ordinary harnesses in a relocated workspace, then credit their
 /// exact passes to Linux's static list checks.
-pub(crate) fn workspace() -> Result<bool> {
+pub(crate) fn workspace() -> Result<u8> {
     let tree = env::current_dir()?;
     let pack = read_pack(&tree)?;
     run_programs(
@@ -490,7 +517,7 @@ pub(crate) fn workspace() -> Result<bool> {
 }
 
 /// Relocate the pack once, then run programs with libtest's fixed thread count.
-pub(crate) fn run(mode: PackCommand) -> Result<bool> {
+pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
     let pack = read_pack(&root.join("tree"))?;
@@ -581,12 +608,16 @@ fn fixed_groups_share_the_budget_and_keep_failures() {
             program("hgl_cli", "check"),
         ];
         let calls = std::sync::Mutex::new(Vec::new());
-        let passed = groups(programs.iter().collect(), jobs, |p, threads| {
+        let code = groups(programs.iter().collect(), jobs, |p, threads| {
             calls.lock().unwrap().push((p.label.clone(), threads));
-            Ok(p.label != "emit")
+            Ok(match p.label.as_str() {
+                "emit" => 101,
+                "check" => 137,
+                _ => 0,
+            })
         })
         .unwrap();
-        assert!(!passed);
+        assert_eq!(code, 101);
         let mut calls = calls.into_inner().unwrap();
         assert_eq!(calls.pop(), Some((deadline.into(), jobs)));
         calls.sort();

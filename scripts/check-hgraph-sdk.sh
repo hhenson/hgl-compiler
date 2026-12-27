@@ -89,55 +89,57 @@ run_logged() {
     return "$logged"
 }
 
-status=0
-logs=("$results/log")
-args=(--ignored --format=pretty --color=never)
-filters=(--test-threads="$cases")
+# With one test thread a child's output can split or join onto libtest's
+# "ok". Require the prefix, successful exit, summary and exact names.
+check_run() {
+    local log=$1 threads=$2
+    shift 2
+    CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / threads)) run_logged "$log" \
+        --ignored --format=pretty --color=never --test-threads="$threads" "$@" || return $?
+    awk -v threads="$threads" '
+        /^test result: ok\. [0-9]+ passed; 0 failed;/ {
+            summaries++
+            total = $4
+            next
+        }
+        /^test [^ ]+ \.\.\. / && (threads == 1 || / \.\.\. ok$/) {
+            print $2
+            passed++
+        }
+        END { if (summaries != 1 || !passed || total != passed) exit 1 }
+    ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
+}
+
 if [[ $mode = --gate ]]; then
-    [[ -s $gate ]] || { echo "missing or empty SDK gate list: $gate" >&2; exit 1; }
+    # Exact filters do not order libtest. Run the independent runtime
+    # builds as a separate batch, even with only one test thread (#3812).
+    runtime=${gate%/*}/runtime.txt
+    [[ -s $gate && -s $runtime ]] || { echo 'missing or empty SDK gate or runtime list' >&2; exit 1; }
     LC_ALL=C sort "$gate" > "$results/expected"
+    LC_ALL=C sort "$runtime" > "$results/first"
     LC_ALL=C sort -cu "$results/expected"
-    names=()
-    while IFS= read -r name || [[ -n $name ]]; do
-        names+=("$name")
-    done < "$gate"
-    # The first four cases build independent runtimes (shared, debug,
-    # private cache and standalone CMake). Give those builds the whole
-    # budget before the other cases queue on the shared cache lock (#3812).
-    if [[ $cases -gt 4 && ${#names[@]} -gt 4 ]]; then
-        logs+=("$results/runtime")
-        CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / 4)) run_logged "$results/runtime" \
-            "${args[@]}" --test-threads=4 --exact -- "${names[@]:0:4}" || status=$?
-        names=("${names[@]:4}")
-    fi
-    filters+=(--exact -- "${names[@]}")
+    LC_ALL=C sort -cu "$results/first"
+    LC_ALL=C comm -13 "$results/expected" "$results/first" > "$results/unknown"
+    [[ ! -s $results/unknown ]] || { echo 'runtime cases must belong to the SDK gate' >&2; exit 1; }
+    LC_ALL=C comm -23 "$results/expected" "$results/first" > "$results/rest"
+    status=0
+    for batch in first rest; do
+        [[ -s $results/$batch ]] || continue
+        names=()
+        while IFS= read -r name; do names+=("$name"); done < "$results/$batch"
+        threads=$cases
+        if [[ $batch = first && ${#names[@]} -lt $threads ]]; then threads=${#names[@]}; fi
+        check_run "$results/$batch.log" "$threads" --exact -- "${names[@]}" || status=$?
+    done
+    [[ $status -eq 0 ]] || exit "$status"
 else
     # Libtest ORs its filters. An empty substring lists every ignored test,
     # even if Cargo forwarded a positional filter.
     run_logged "$results/list" --list --ignored --format=terse --color=never ""
     sed -n 's/: test$//p' "$results/list" | LC_ALL=C sort > "$results/expected"
+    [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
+    LC_ALL=C sort -cu "$results/expected"
+    check_run "$results/log" "$cases"
 fi
-[[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
-
-run_logged "$results/log" "${args[@]}" "${filters[@]}" || status=$?
-[[ $status -eq 0 ]] || exit "$status"
-
-# With one test thread libtest prints the case's prefix before running it.
-# Child output can split the result or join onto its "ok". Use the prefix
-# with a successful exit, summary, and exact match to the expected names.
-for log in "${logs[@]}"; do
-    awk -v threads="$cases" '
-    /^test result: ok\. [0-9]+ passed; 0 failed;/ {
-        summaries++
-        total = $4
-        next
-    }
-    /^test [^ ]+ \.\.\. / && (threads == 1 || / \.\.\. ok$/) {
-        print $2
-        passed++
-    }
-    END { if (summaries != 1 || !passed || total != passed) exit 1 }
-' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; exit 1; }
-done
 LC_ALL=C sort "$results/passed" > "$results/sorted"
 diff -u "$results/expected" "$results/sorted"

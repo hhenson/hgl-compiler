@@ -147,16 +147,17 @@ Cargo workspace that excludes it. Use
 corpus and subprocess tests. Both leave the SDK tests and the check
 that needs a current issue list to their own jobs.
 
-On Linux and macOS, `RUST_TEST_THREADS=12 scripts/test-workspace.sh --locked --no-fail-fast`
+On Linux and macOS with `jq`, `RUST_TEST_THREADS=12 scripts/test-workspace.sh --locked --no-fail-fast`
 builds at optimisation level 1 and splits the threads between the analyser
 and the other crates. The smaller of `RUST_TEST_THREADS` and
-`CARGO_BUILD_JOBS` limits the total. The analyser's deadline checks run
+`CARGO_BUILD_JOBS` limits compilation and tests. The analyser's deadline checks run
 alone. Cargo runs the documentation tests last.
 
 With the hgraph SDK configured, `scripts/check-hgraph-sdk.sh 16 8`
-runs the cases in `crates/hgl_cli/tests/hgraph/gate.txt`. The first four
-build independent runtimes with four native jobs each. The rest run on
-eight test threads with two jobs each. Add `--full` for the nightly suite.
+runs the cases in `crates/hgl_cli/tests/hgraph/gate.txt`. The subset in
+`runtime.txt` builds independent runtimes first, sharing the native jobs
+among up to eight cases. The rest run on eight test threads with two
+jobs each. Add `--full` for the nightly suite.
 Sanitizer builds run the full suite automatically.
 
 ### Commands
