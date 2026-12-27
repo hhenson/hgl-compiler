@@ -171,6 +171,60 @@ fn outdented_fences_end_the_examples_section() {
     }
 }
 
+/// SDOC-3, SDOC-9: once an outdented fence ends `Examples:`, each later
+/// `hgl` opener warns too, until a heading or prose at the margin.
+#[test]
+fn every_hgl_fence_an_outdented_fence_displaces_warns() {
+    let fence = |margin: &str, info: &str| {
+        format!("{margin}~~~{info}\n{margin}assert false\n{margin}~~~\n")
+    };
+    for margin in ["", "  "] {
+        let hgl = fence(margin, "hgl");
+        let no_run = fence(margin, "hgl no-run");
+        let text = fence(margin, "text");
+        let indented = fence("    ", "hgl");
+        // The lines under `Examples:`, the fences that run, and the
+        // positions among all `hgl` openers of those that warn.
+        for (body, runs, warned) in [
+            (format!("{no_run}{hgl}"), 0, vec![0]),
+            (format!("{text}\n{hgl}"), 0, vec![0]),
+            (format!("{no_run}{text}{hgl}"), 0, vec![0]),
+            (format!("{hgl}{hgl}"), 0, vec![0, 1]),
+            (format!("{indented}{no_run}{hgl}"), 1, vec![1]),
+            // The section has ended, so its margin no longer helps.
+            (format!("{no_run}{indented}"), 0, vec![0]),
+            (format!("{no_run}\nProse.\n\n{hgl}"), 0, vec![]),
+            (format!("{no_run}\nReturns:\n    One.\n\n{hgl}"), 0, vec![]),
+            (format!("{no_run}\nExamples:\n{indented}"), 1, vec![]),
+            // An opener inside another fence is that fence's text.
+            (format!("{margin}~~~~text\n{hgl}{margin}~~~~\n"), 0, vec![]),
+        ] {
+            let input = format!(
+                "module demo.docs\n\n/**\nA marker.\n\nExamples:\n{body}*/\nconst marker: i64 = 1\n"
+            );
+            let openers: Vec<_> = input
+                .match_indices("~~~hgl\n")
+                .map(|(at, _)| at as u32)
+                .collect();
+            let (sources, file, root, mut diagnostics) = parse_file("docs.hgl", input);
+            let parsed = parse_examples(&sources, file, &root, Limits::DEFAULT, &mut diagnostics);
+            assert_eq!(parsed.len(), runs, "{body}");
+            let found: Vec<_> = diagnostics
+                .as_slice()
+                .iter()
+                .map(|warning| {
+                    assert_eq!(warning.severity, Severity::Warning);
+                    assert_eq!(warning.code, Code::Local("doc.example_indent"));
+                    assert_eq!(sources.file(file).slice(warning.primary.span), "~~~hgl");
+                    warning.primary.span.start
+                })
+                .collect();
+            let expected: Vec<_> = warned.iter().map(|&index| openers[index]).collect();
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+}
+
 #[test]
 fn malformed_example_is_reported_on_its_line_and_the_next_one_is_read() {
     let input = r#"module demo.docs

@@ -140,6 +140,8 @@ impl Line<'_> {
 pub struct Comment<'a> {
     lines: Vec<Line<'a>>,
     sections: Vec<Section<'a>>,
+    /// The `hgl` openers that an outdented fence took out of `Examples:`:
+    /// its own, and each later one before a heading or prose at the margin.
     outdented_examples: Vec<Span>,
 }
 
@@ -180,7 +182,10 @@ impl<'a> Comment<'a> {
             heading: None,
             lines: vec![lines[0]],
         }];
-        let mut outdented_examples = Vec::new();
+        // The runs of lines that outdented fences took out of an
+        // `Examples:` section, and whether the last run is still open.
+        let mut displaced: Vec<Vec<Line<'a>>> = Vec::new();
+        let mut displacing = false;
         for (&line, fence) in lines[1..].iter().zip(fence_lines(&normalized).skip(1)) {
             let current = sections.last_mut().expect("a comment has a summary");
             // SDOC-3, SDOC-9: a fence needs the section's four-space
@@ -190,6 +195,17 @@ impl<'a> Comment<'a> {
                 Some(FenceLine::Opening { .. }) => indent(line.text) < 4,
                 Some(FenceLine::Continuation) => false,
             };
+            if at_boundary {
+                if fence.is_none() {
+                    displacing = false;
+                } else if current.heading == Some("Examples:") {
+                    displacing = true;
+                    displaced.push(Vec::new());
+                }
+            }
+            if displacing && let Some(run) = displaced.last_mut() {
+                run.push(line);
+            }
             if at_boundary {
                 if fence.is_none()
                     && let Some(heading) = HEADINGS
@@ -204,14 +220,6 @@ impl<'a> Comment<'a> {
                     continue;
                 }
                 if current.heading.is_some() {
-                    if current.heading == Some("Examples:")
-                        && let Some(FenceLine::Opening { offset, hgl: true }) = fence
-                    {
-                        outdented_examples.push(Span::new(
-                            line.start + offset as u32,
-                            line.start + line.text.len() as u32,
-                        ));
-                    }
                     sections.push(Section {
                         heading: None,
                         lines: vec![line],
@@ -224,7 +232,7 @@ impl<'a> Comment<'a> {
         Comment {
             lines,
             sections,
-            outdented_examples,
+            outdented_examples: displaced.iter().flat_map(|run| hgl_openers(run)).collect(),
         }
     }
 
@@ -595,6 +603,24 @@ fn fence_lines(text: &str) -> impl Iterator<Item = Option<FenceLine>> {
         start = end + 1;
         fenced
     })
+}
+
+/// The span of each `hgl` fence opener in `lines`, read with a section's
+/// four-space margin removed, as they were while the section held them.
+fn hgl_openers(lines: &[Line<'_>]) -> Vec<Span> {
+    let text = joined(lines, |line| without_margin(line.text));
+    lines
+        .iter()
+        .map(|line| line.without_margin())
+        .zip(fence_lines(&text))
+        .filter_map(|(line, fence)| match fence {
+            Some(FenceLine::Opening { offset, hgl: true }) => Some(Span::new(
+                line.start + offset as u32,
+                line.start + line.text.len() as u32,
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 fn comment_lines(text: &str, start: u32) -> Vec<Line<'_>> {

@@ -27,7 +27,7 @@ docs: done
 parser: done
 
 - A fence opening outside the section's four-space margin starts unheaded prose. The parser keeps its body and closing line with that prose (#2302).
-- An outdented `hgl` opener that ends `Examples:` emits the local warning `doc.example_indent` (#2233, #2373).
+- An outdented fence that ends `Examples:` emits the local warning `doc.example_indent` at its `hgl` opener and at each later one, until a heading or prose at the margin (#2233, #2373, #3701).
 
 analyser: partial
 
