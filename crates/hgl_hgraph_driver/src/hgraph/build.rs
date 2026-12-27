@@ -365,7 +365,7 @@ pub(super) struct Workspace {
     /// The lock, let go when it is dropped.
     _lock: fs::File,
     /// The outer workspace stays locked while using its second inventory.
-    _outer: Option<fs::File>,
+    outer: Option<fs::File>,
     /// Revisit these roots if discovery or input identity validation fails.
     pub(super) roots: Vec<SourcePath>,
     /// Source identities shared by clean, stamp invalidation and generation.
@@ -408,7 +408,7 @@ impl Workspace {
             directory,
             cache: cache.to_owned(),
             _lock: lock,
-            _outer: None,
+            outer: None,
             roots: roots.to_vec(),
             inputs,
         })
@@ -454,15 +454,43 @@ impl Workspace {
             Err(error) => return Err(failed(error)),
         }
         let inner = lock(&directory)?;
+        let stamped = || super::PreviousBuild::read_dir(&directory).is_some();
+        if !super::clean::owns_workspace(&directory, stamped).map_err(failed)? {
+            for entry in fs::read_dir(&directory).map_err(failed)? {
+                if entry.map_err(failed)?.file_name() != LOCK {
+                    return Err(format!(
+                        "{} is not an HGL build directory",
+                        directory.display()
+                    ));
+                }
+            }
+        }
         let outer = self._lock.try_clone().map_err(failed)?;
-        Ok(Some(Self {
+        Ok(Some(self.inventory(directory, inner, Some(outer))))
+    }
+
+    /// Probe the mixed inventory from a locked production workspace. If
+    /// production is the child, reuse the outer lock we already hold.
+    pub(super) fn mixed(&self) -> Option<Self> {
+        match &self.outer {
+            Some(lock) => Some(self.inventory(
+                self.directory.parent()?.to_owned(),
+                lock.try_clone().ok()?,
+                None,
+            )),
+            None => self.other(true, false).ok().flatten(),
+        }
+    }
+
+    fn inventory(&self, directory: PathBuf, lock: fs::File, outer: Option<fs::File>) -> Self {
+        Self {
             directory,
             cache: self.cache.clone(),
-            _lock: inner,
-            _outer: Some(outer),
+            _lock: lock,
+            outer,
             roots: self.roots.clone(),
             inputs: self.inputs.clone(),
-        }))
+        }
     }
 
     /// Protect the complete discovery result before a clean, SDK error or
@@ -533,6 +561,7 @@ impl Workspace {
         // files that appeared since keying before checking the output paths.
         files.validate()?;
         self.check_outputs(output, plan)?;
+        self.mark_child()?;
         let units = translation_units(output, tests);
         hgl_driver::progress::begin_counted(Phase::Generating, units);
         for file in &output.files {
@@ -568,6 +597,26 @@ impl Workspace {
     /// The manifest Ninja uses for this workspace.
     pub(super) fn manifest(&self) -> PathBuf {
         self.directory.join("build.ninja")
+    }
+
+    /// A checked-only test or interrupted generation can leave files in
+    /// the child without ever publishing the complete Ninja manifest.
+    pub(super) fn mark_child(&self) -> Result<(), String> {
+        let manifest = self.manifest();
+        if self.outer.is_some()
+            && !manifest
+                .try_exists()
+                .map_err(|error| format!("{}: {error}", manifest.display()))?
+        {
+            self.inputs.check(&manifest, "build manifest")?;
+            self.empty_manifest()?;
+        }
+        Ok(())
+    }
+
+    /// Retain ownership of the child without publishing any build rules.
+    pub(super) fn empty_manifest(&self) -> Result<(), String> {
+        write_text(&self.manifest(), &format!("{MANIFEST_HEADER}\n"))
     }
 
     /// Checks the requested database against the sources on builds and
@@ -1251,7 +1300,19 @@ mod tests {
         assert!(workspace.other(true, true).is_err());
         fs::hard_link(root.join(super::LOCK), child.join(super::LOCK)).unwrap();
         assert!(workspace.other(true, true).is_err());
+        fs::remove_file(child.join(super::LOCK)).unwrap();
+        fs::write(child.join(super::LOCK), "").unwrap();
+        assert!(workspace.other(true, true).is_err());
         assert_eq!(fs::read(child.join("notes")).unwrap(), b"keep");
+        fs::remove_file(child.join("notes")).unwrap();
+        let other = workspace.other(true, true).unwrap().unwrap();
+        other.mark_child().unwrap();
+        drop(other);
+        fs::write(child.join("notes"), "keep").unwrap();
+        crate::hgraph::clean::workspace(&workspace, None).unwrap();
+        assert!(workspace.other(true, true).unwrap().is_some());
+        fs::write(child.join("build.ninja"), "handwritten").unwrap();
+        assert!(workspace.other(true, true).is_err());
     }
 
     /// #3476: stamp invalidation may run before a build plan exists.

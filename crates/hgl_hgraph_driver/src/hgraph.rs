@@ -298,34 +298,20 @@ impl BuildSession {
         })
     }
 
-    /// Check the second inventory for a run after an outer miss. On two
-    /// misses, rebuild only the production inventory. The same source and
-    /// toolchain key applies to both. Each stamp must pass its own checks,
-    /// including the rejection-owner restriction (TST-13, TST-14).
-    fn run_inventory(&mut self, key: &str) -> Result<Option<BuiltProgram>, String> {
-        let Some(production_needed) = self
-            .previous
-            .as_ref()
-            .and_then(PreviousBuild::includes_tests)
-        else {
-            return Ok(None);
-        };
-        let Some(other) = self
-            .workspace
-            .other(!production_needed, production_needed)?
-        else {
-            return Ok(None);
-        };
-        let other = other.protect(self.inputs.paths())?;
-        let previous = PreviousBuild::read(&other);
-        let outer = std::mem::replace(&mut self.workspace, other);
-        let original = std::mem::replace(&mut self.previous, previous);
+    /// A mixed build is optional for a run. If it cannot be opened or
+    /// verified (including rejection owners, TST-13, TST-14), keep the
+    /// locked production workspace for the rebuild.
+    fn run_inventory(&mut self, key: &str) -> Option<BuiltProgram> {
+        let other = self.workspace.mixed()?.protect(self.inputs.paths()).ok()?;
+        let previous = PreviousBuild::read(&other)?;
+        let production = std::mem::replace(&mut self.workspace, other);
+        let original = self.previous.replace(previous);
         let reused = self.reused(key, None);
-        if reused.is_none() && !production_needed {
-            self.workspace = outer;
+        if reused.is_none() {
+            self.workspace = production;
             self.previous = original;
         }
-        Ok(reused)
+        reused
     }
 
     /// Calls `then` with the built test executables, whose results files the
@@ -534,6 +520,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             && interrupt.check().is_ok()
             // Kept files are optional for cases checked without a native run.
             && session.workspace.check_generated(&output.files).is_ok()
+            && session.workspace.mark_child().is_ok()
         {
             let _ = write(&output.files, &session.workspace.directory);
         }

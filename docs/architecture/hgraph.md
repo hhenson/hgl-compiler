@@ -786,8 +786,11 @@ Tests can add generic instances to shared headers (GEN-2, TST-2).
 Keep the first inventory at the workspace root and the other under
 `.hgl-tests` or `.hgl-production`, each with its own generated files,
 Ninja state, objects, executables and stamps. Both take the outer lock
-first. A clean clears both, then builds the requested inventory at the
-root. A run tries both inventories before rebuilding production.
+first. A child containing more than its lock needs a recognized manifest
+or stamp. A clean clears both, leaves the child's manifest header for
+ownership and builds the requested inventory at the root. A run opens
+production first so an early failure withdraws its stamp. A verified
+mixed build can still supply the application on a production miss.
 
 The inventory records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.

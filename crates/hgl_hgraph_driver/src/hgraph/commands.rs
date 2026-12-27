@@ -112,10 +112,9 @@ impl<'a> BuildRequest<'a> {
     pub(super) fn lock(&self) -> Result<super::Workspace, String> {
         let workspace =
             super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)?;
-        // A clean retires both inventories. A run tries the outer one first
-        // because a verified mixed build may already hold the application.
+        // A clean retires both inventories. Select production for runs
+        // before discovery or SDK failure can withdraw the wrong stamp.
         if !self.clean
-            && !self.running
             && let Some(previous) = super::PreviousBuild::read(&workspace)
             && previous.includes_tests() == Some(!self.tests)
             && let Some(other) = workspace.other(self.tests, true)?
@@ -212,12 +211,10 @@ impl<'a> BuildRequest<'a> {
                 {
                     return Ok(BuildStart::Hit(session, built));
                 }
-                if self.running {
-                    match session.run_inventory(&key) {
-                        Ok(Some(built)) => return Ok(BuildStart::Hit(session, built)),
-                        Ok(None) => {}
-                        Err(reason) => return Ok(BuildStart::Miss(inputs, Err(reason))),
-                    }
+                if self.running
+                    && let Some(built) = session.run_inventory(&key)
+                {
+                    return Ok(BuildStart::Hit(session, built));
                 }
                 session.begin().map(|()| (session, key))
             }

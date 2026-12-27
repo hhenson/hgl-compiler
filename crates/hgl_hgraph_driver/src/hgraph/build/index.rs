@@ -13,7 +13,8 @@ use crate::hgraph::inputs::check_output;
 #[cfg(unix)]
 type Identity = (u64, u64);
 #[cfg(not(unix))]
-type Identity = same_file::Handle;
+// The two inventories share the same handle for each indexed input.
+type Identity = std::sync::Arc<same_file::Handle>;
 
 /// Use the same identities as the application result guard (#3456).
 /// Metadata works even for write-only Unix outputs.
@@ -25,7 +26,7 @@ fn identity(_: &Path, metadata: &fs::Metadata) -> io::Result<Identity> {
 
 #[cfg(not(unix))]
 fn identity(path: &Path, _: &fs::Metadata) -> io::Result<Identity> {
-    same_file::Handle::from_path(path)
+    same_file::Handle::from_path(path).map(std::sync::Arc::new)
 }
 
 fn file_identity(path: &Path) -> Result<Identity, String> {
