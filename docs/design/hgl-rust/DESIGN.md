@@ -278,7 +278,7 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   the hint after the body. So `delivered` holds in the node's own body and in no other walk of the same `now`.
   A time that is not after the cycle is dropped at the call, and what is pending stays (CAP-4).
 - A timer keeps its entry number. Replacing or cancelling a wake unlinks the old entry immediately
-  (CAP-4, CRUN-4, #3797). `Sched::next` still checks for stopped instances and retired members.
+  (CAP-4, CRUN-4, #3797). The queue also links hints by instance so retirement unlinks its pending hints before the next lookup (#3824).
 - Hints at one time share a doubly linked list. Only distinct times enter the indexed heap.
   Empty lists and entries return to free lists. See [the counts](DECISIONS.md#bounded-storage-3797).
 - T is one pure function of the driver (`Simulation`, `RealTime` with the clock's time, `Step`), the first live hint, the
@@ -288,8 +288,8 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 
 **As built (R1b.1, hgl-compiler#3037).**
 - **A host queues the hints of its members:** `(slot, generation, node)`. Its own wake is the first of them that still counts, so the run's
-  queue holds one hint for a `map`, at any number of members and any depth. A hint needs no path, a start registers nothing,
-  and what a member left behind goes with the host.
+  queue holds one hint for a `map`, at any number of members and any depth. Each queued hint joins its member's list, which the host
+  removes when the member stops or fails to start.
 - **`Flow::Waits`** is the fourth answer: the walk gives the node its due bit back and returns, the host does the same with the member,
   and the caller walks again at the same `now`. Only a test makes one, at random at any depth, and every cell must stay the same.
 - What a member reads from around counts from its start: `last_modified` is the later of the publication and the frame's
@@ -538,11 +538,10 @@ walk; the run fails as an engine fault that no `capture` takes, and every `stop`
 failed is not stopped; a failing `stop` does not end the stopping; the first failure is reported.
 As built (R1a.3, hgl-compiler#3026) the routine is **`Instance::end`**, for the end of a run, a failure and whoever
 holds one part. It takes neither `Sched` nor the holder, but only what the run is given (`Given`, section 8), as a `stop` may read
-the clock, log and use the store (2c.2, hgl-compiler#3163). That has no queue and names no instance, so it can touch no other instance and its work does not
-depend on how many there are. It clears the due set and calls the stops; values and stamps stay until the instance is
-dropped, and no reader is marked. After the end every driver gives `Next::End` and a cycle leaves the clock and
-result alone (CRUN-6). Its hints stay in the queue: they name the instance by a number that a run gives only
-once, find it ended, and go without a cycle when their time comes first. The first failure of a `stop` is returned
+the clock, log and use the store (2c.2, hgl-compiler#3163). The instance uses its own number to remove its pending hints
+from the shared queue without consulting the holder or any other instance. Dropping an instance also removes its hints.
+The stop hooks run with the last cycle's time, and values and stamps stay until the instance is dropped (CRUN-6).
+The first failure of a `stop` is returned
 apart from the failure before it (`Failures`). A panic has the code `engine.panic`, the engine's own. Under
 `panic = "abort"` the crate does not compile. Stop goes by
 structure [S]: each graph stops its nodes in reverse `seq`, a host its members at its place.

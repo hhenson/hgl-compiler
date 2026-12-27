@@ -345,10 +345,11 @@ fn ending(others: usize) -> (Counts, usize, usize) {
     };
     let before = sched.hints();
     let ((), end) = counted(|| held.instances[0].end(sched.given()).expect("it stops"));
-    assert_eq!((end, held.asked, sched.hints()), (NOTHING, 0, before));
+    assert_eq!((end, held.asked, sched.hints()), (NOTHING, 0, others));
     let (next, made) = counted(|| sched.next(&mut held, Driver::Simulation));
     // The others all wake there.
     assert_eq!(next, Next::Cycle(START + 1));
+    assert_eq!(held.asked, 1);
     (made, held.asked, before - sched.hints())
 }
 
@@ -1073,6 +1074,45 @@ fn text_shares_one_long_block_and_lends_the_layout() {
     let (first, made) = counted(|| view::<Vec<Str>>(&buffer).unwrap().iter().next());
     assert_eq!(made, NOTHING);
     assert_eq!(first, Some(s));
+}
+
+/// CRUN-4, CRUN-6. Retiring instances behind the first wake leaves no backlog
+/// for the next event after that wake is withdrawn (DESIGN §2).
+#[test]
+fn bounded_instance_timer_retirement() {
+    let n = if cfg!(miri) { 10 } else { 1000 };
+    let plan = |gap| {
+        let mut w = Wiring::new();
+        let ticks = w.node::<Ticking>(every(gap, 1), ());
+        w.result(ticks);
+        Arc::new(w.plan())
+    };
+    let root = plan(3 * n);
+    let short = plan(4 * n);
+    let mut sched = Sched::new(START, FOREVER);
+    let mut held = Held {
+        instances: vec![Instance::start(&root, START, &mut sched).unwrap()],
+        asked: 0,
+    };
+    let mut peak = 0;
+    for tick in 0..n {
+        let mut part = Instance::start(&short, START + 2 * tick + 1, &mut sched).unwrap();
+        peak = peak.max(sched.hints());
+        if tick % 2 == 0 {
+            part.end(sched.given()).unwrap();
+        }
+        drop(part);
+        assert_eq!(sched.hints(), 1);
+        assert_eq!(
+            sched.next(&mut held, Driver::Simulation),
+            Next::Cycle(START + 3 * n)
+        );
+    }
+    assert_eq!(peak, 2);
+    held.instances[0].end(sched.given()).unwrap();
+    held.asked = 0;
+    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
+    assert_eq!(held.asked, 0);
 }
 
 /// CAP-4, CRUN-4. Replacing one pending wake must not leave a backlog

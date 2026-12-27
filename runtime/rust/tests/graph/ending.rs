@@ -170,10 +170,9 @@ fn a_part_that_ends_stops_its_nodes() {
     assert_eq!(failed.phase, Phase::Run);
     assert!(held.0[0].end(sched.given()).is_err());
     assert_eq!(log(), ["break 1", "stop 3", "stop 2", "stop 1"]);
-    // It has wakes at 4 and 5, and none makes a cycle.
-    assert!(sched.hints() > 0);
-    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
+    // Ending removes the pending wakes at 4 and 5 immediately.
     assert_eq!(sched.hints(), 0);
+    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
     // A second end does nothing.
     assert_eq!((held.0[0].end(sched.given()), log().len()), (Ok(()), 0));
 }
@@ -298,8 +297,8 @@ fn a_node_that_fails_leaves_no_hint() {
     let mut sched = Sched::new(T0, T0 + 100);
     fail(&["start 1"]);
     assert!(Instance::start(&plan, T0, &mut sched).is_err());
-    // That of the ticks, which had started.
-    assert_eq!(sched.hints(), 1);
+    // The previously started ticks were stopped and their hint was removed.
+    assert_eq!(sched.hints(), 0);
 
     let mut wiring = Wiring::new();
     let x = wiring.node::<Ticking>(every(1, 1), ());

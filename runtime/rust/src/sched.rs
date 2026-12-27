@@ -7,9 +7,11 @@
 //! gives its time. Only where a node reads how long a cycle takes is the clock of the run
 //! read as each begins.
 
+use std::sync::Arc;
+
 use crate::failure::{Failure, Phase};
 use crate::given::Given;
-use crate::hints::{Hint, Hints};
+use crate::hints::{Hint, RunHints};
 use crate::instance::Instance;
 use crate::plan::Plan;
 use crate::views::{NEVER, Time};
@@ -120,7 +122,7 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
 /// What the instances of a run share: the time, the hints of all wakes, and what the run
 /// is given.
 pub struct Sched {
-    hints: Hints,
+    hints: Arc<RunHints>,
     /// How many instances have a number.
     numbered: u64,
     /// The first time that the next cycle may have.
@@ -145,7 +147,7 @@ impl Sched {
         assert!(start < FOREVER, "a graph starts before `forever`");
         assert!(end <= FOREVER, "a run ends before `forever`");
         Sched {
-            hints: Hints::new(),
+            hints: Arc::new(RunHints::new()),
             numbered: 0,
             earliest: start,
             end,
@@ -169,10 +171,9 @@ impl Sched {
         }
     }
 
-    /// How many hints it holds. A live timer holds at most one. A stopped
-    /// instance's hints may remain until they reach the front.
+    /// How many hints it holds. A live timer holds at most one.
     pub fn hints(&self) -> usize {
-        self.hints.len()
+        self.hints.lock().len()
     }
 
     /// The number of a new instance.
@@ -216,8 +217,8 @@ impl Sched {
 
     /// What the nodes of an instance use: the queue, for their wakes, and what the run is
     /// given.
-    pub(crate) fn shared(&mut self) -> (&mut Hints, &Given) {
-        (&mut self.hints, &self.given)
+    pub(crate) fn shared(&self) -> (&Arc<RunHints>, &Given) {
+        (&self.hints, &self.given)
     }
 
     /// What follows. The cycle before is over with this. It changes nothing that a program can see: hints that are
@@ -225,8 +226,21 @@ impl Sched {
     /// CRUN-4).
     pub fn next(&mut self, held: &mut impl Instances, driver: Driver) -> Next {
         self.began = None;
-        let hint = self.hints.first_wake(|at, hint| find(held, at, hint));
-        choose(driver, hint, self.earliest, self.end)
+        let first = loop {
+            // The holder can drop an instance, so call it outside the queue lock.
+            let candidate = self.hints.lock().first();
+            let Some((at, hint)) = candidate else {
+                break None;
+            };
+            if find(held, at, hint) == Found::Due {
+                break Some(at);
+            }
+            let mut hints = self.hints.lock();
+            if hints.first() == candidate {
+                hints.drop_first();
+            }
+        };
+        choose(driver, first, self.earliest, self.end)
     }
 
     /// CRUN-2, CRUN-3. The same exclusive ceiling applies to a direct walk.
@@ -249,8 +263,14 @@ impl Sched {
         self.earliest = now + 1;
         self.began = Some(now);
         self.given.begins(Phase::Run)?;
-        while let Some(hint) = self.hints.take_due(now, |at, hint| find(held, at, hint)) {
-            if let Some(instance) = held.instance(hint.instance) {
+        loop {
+            let due = self.hints.lock().pop_due(now);
+            let Some((at, hint)) = due else {
+                break;
+            };
+            if let Some(instance) = held.instance(hint.instance)
+                && instance.find(at, hint.node) == Found::Due
+            {
                 instance.add_due(hint.node);
             }
         }

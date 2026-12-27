@@ -3,6 +3,8 @@
 //! Only distinct deadlines enter the indexed heap shared with `pending`.
 //! Adding or removing a deadline costs logarithmic time (DESIGN §2).
 
+use std::sync::{Mutex, MutexGuard};
+
 use crate::numbers::ByNumber;
 use crate::pending::{Heap, Indexed, settle};
 use crate::sched::InstanceId;
@@ -20,14 +22,15 @@ pub(crate) struct Hint {
 /// No entry follows.
 const NONE: u32 = u32::MAX;
 
-/// A timer's stable place. Keeping the node beside the three links
-/// avoids the padding of a nested Hint (24 bytes per entry).
+/// A timer's stable place, linked by deadline and by owning instance.
 struct Entry {
     instance: InstanceId,
     node: u32,
     list: u32,
     prev: u32,
     next: u32,
+    owner_prev: u32,
+    owner_next: u32,
 }
 
 /// A list of hints at one time. When free, first links to the next free list.
@@ -46,6 +49,7 @@ impl Indexed for List {
 pub(crate) struct Hints {
     times: Heap,
     by_time: ByNumber<Time, u32>,
+    by_owner: ByNumber<InstanceId, u32>,
     lists: Vec<List>,
     free_list: u32,
     entries: Vec<Entry>,
@@ -54,7 +58,7 @@ pub(crate) struct Hints {
 }
 
 registered! {
-    [] Hints { Self { times, by_time, lists, free_list, entries, free, count } }
+    [] Hints { Self { times, by_time, by_owner, lists, free_list, entries, free, count } }
 }
 
 impl Hints {
@@ -62,6 +66,7 @@ impl Hints {
         Hints {
             times: Heap::new(),
             by_time: ByNumber::default(),
+            by_owner: ByNumber::default(),
             lists: Vec::new(),
             free_list: NONE,
             entries: Vec::new(),
@@ -81,6 +86,11 @@ impl Hints {
             .reserve(hints.saturating_sub(self.entries.len()));
         self.times.reserve(hints.saturating_sub(self.times.len()));
         self.lists.reserve(hints.saturating_sub(self.lists.len()));
+        if self.by_owner.is_empty() && self.by_owner.capacity() < frames {
+            drop(self.by_owner.drain());
+        }
+        self.by_owner
+            .reserve(frames.saturating_sub(self.by_owner.len()));
         // Replacing a start deadline on the first walk can leave a deleted
         // bucket. Budget both insertions only in the time index. Draining
         // an empty index recovers deleted buckets before reserve can grow it.
@@ -126,12 +136,15 @@ impl Hints {
         } else {
             self.entries[*first as usize].next
         };
+        let owner_next = self.by_owner.get(&hint.instance).copied().unwrap_or(NONE);
         let entry = Entry {
             instance: hint.instance,
             node: hint.node,
             list,
             prev: *first,
             next,
+            owner_prev: NONE,
+            owner_next,
         };
         let new = if self.free == NONE {
             let index = u32::try_from(self.entries.len())
@@ -145,6 +158,10 @@ impl Hints {
             self.free = std::mem::replace(&mut self.entries[new as usize], entry).next;
             new
         };
+        self.by_owner.insert(hint.instance, new);
+        if owner_next != NONE {
+            self.entries[owner_next as usize].owner_prev = new;
+        }
         self.count += 1;
         if *first == NONE {
             *first = new;
@@ -171,10 +188,33 @@ impl Hints {
         at.map(|time| self.push(time, hint))
     }
 
+    /// Unlinks only the hints of the instance that is retiring.
+    pub(crate) fn retire(&mut self, instance: InstanceId) {
+        while let Some(&index) = self.by_owner.get(&instance) {
+            self.remove(index);
+        }
+    }
+
     fn remove(&mut self, index: u32) {
         let Entry {
-            prev, next, list, ..
+            instance,
+            prev,
+            next,
+            list,
+            owner_prev,
+            owner_next,
+            ..
         } = self.entries[index as usize];
+        if owner_prev != NONE {
+            self.entries[owner_prev as usize].owner_next = owner_next;
+        } else if owner_next == NONE {
+            self.by_owner.remove(&instance);
+        } else {
+            self.by_owner.insert(instance, owner_next);
+        }
+        if owner_next != NONE {
+            self.entries[owner_next as usize].owner_prev = owner_prev;
+        }
         self.entries[index as usize].next = std::mem::replace(&mut self.free, index);
         self.count -= 1;
         let group = &mut self.lists[list as usize];
@@ -216,6 +256,16 @@ impl Hints {
         None
     }
 
+    /// Pops the earliest entry if its deadline is at or before now.
+    pub(crate) fn pop_due(&mut self, now: Time) -> Option<(Time, Hint)> {
+        let (at, hint) = self.first()?;
+        if at > now {
+            return None;
+        }
+        self.drop_first();
+        Some((at, hint))
+    }
+
     /// Takes a hint whose node wakes at or before now.
     #[inline]
     pub(crate) fn take_due(
@@ -223,10 +273,7 @@ impl Hints {
         now: Time,
         mut find: impl FnMut(Time, Hint) -> Found,
     ) -> Option<Hint> {
-        while let Some((at, hint)) = self.first()
-            && at <= now
-        {
-            self.drop_first();
+        while let Some((at, hint)) = self.pop_due(now) {
             if find(at, hint) == Found::Due {
                 return Some(hint);
             }
@@ -240,6 +287,20 @@ impl Hints {
         if let Some(&(_, list)) = self.times.first() {
             self.remove(self.lists[list as usize].first);
         }
+    }
+}
+
+/// The run queue can be reached by an instance ending without its scheduler.
+/// The lock is held only during queue operations.
+pub(crate) struct RunHints(Mutex<Hints>);
+
+impl RunHints {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(Hints::new()))
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Hints> {
+        self.0.lock().expect("the run's hint queue is intact")
     }
 }
 
@@ -331,6 +392,28 @@ mod tests {
         assert!(hints.times.is_empty() && hints.by_time.is_empty());
         assert!(hints.entries.len() <= ids.len());
         assert!(hints.lists.len() <= 11);
+    }
+
+    /// CRUN-4. Retirement reuses storage even with an earlier wake and
+    /// leaves the other owner's hints at shared deadlines intact.
+    #[test]
+    fn retiring_an_owner_reuses_entries() {
+        let mut hints = Hints::new();
+        let first = hints.push(10, hint(0));
+        hints.push(40, hint(1));
+        for generation in 2..1000 {
+            let instance = InstanceId(generation);
+            let retired = Hint { instance, node: 2 };
+            hints.push(40, retired);
+            hints.push(30, Hint { instance, node: 3 });
+            hints.retire(instance);
+            assert_eq!(hints.len(), 2);
+        }
+        assert_eq!(hints.entries.len(), 4);
+        assert_eq!(hints.lists.len(), 3);
+        assert_eq!(hints.update(Some(first), None, hint(0)), None);
+        assert_eq!(all(&mut hints), [(40, 1)]);
+        assert!(hints.by_owner.is_empty());
     }
 
     /// A hint that is added while those of its time are taken.

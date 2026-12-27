@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 
 use crate::activity::Activity;
 use crate::given::{Clock, Given};
-use crate::hints::{Hint, Hints};
+use crate::hints::{Hint, Hints, RunHints};
 use crate::log::Logger;
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
 use crate::plan::Plan;
@@ -78,6 +78,12 @@ impl Says {
     }
 }
 
+/// A hosted instance borrows its queue. A root instance shares it.
+enum HintQueue<'r> {
+    Host(&'r mut Hints),
+    Run(&'r RunHints),
+}
+
 /// The run, as the body of a node sees it.
 pub struct Cx<'r> {
     now: Time,
@@ -91,7 +97,7 @@ pub struct Cx<'r> {
     pub(crate) in_cycle: bool,
     /// The number of the graph's instance and the queue for its wakes, or
     /// `None` when it ends: then no wake can come any more.
-    run: Option<(InstanceId, &'r mut Hints)>,
+    run: Option<(InstanceId, HintQueue<'r>)>,
     /// The walk at this time, also passed to stop hooks after failure.
     pub(crate) walk: u64,
     /// Present only on a further walk at this time.
@@ -117,7 +123,21 @@ impl<'r> Cx<'r> {
     ) -> Self {
         Cx {
             in_cycle,
-            run: Some((instance, hints)),
+            run: Some((instance, HintQueue::Host(hints))),
+            ..Cx::ending(now)
+        }
+    }
+
+    /// For an instance of the run itself.
+    pub(crate) fn running(
+        now: Time,
+        instance: InstanceId,
+        hints: &'r RunHints,
+        in_cycle: bool,
+    ) -> Self {
+        Cx {
+            in_cycle,
+            run: Some((instance, HintQueue::Run(hints))),
             ..Cx::ending(now)
         }
     }
@@ -188,7 +208,13 @@ impl<'r> Cx<'r> {
             instance: *instance,
             node: self.node,
         };
-        hints.update(old, at, hint)
+        if old.is_none() && at.is_none() {
+            return None;
+        }
+        match hints {
+            HintQueue::Host(hints) => hints.update(old, at, hint),
+            HintQueue::Run(hints) => hints.lock().update(old, at, hint),
+        }
     }
 
     /// The time of the cycle, HGL's `clock.evaluation_time`. In `start` it is the
