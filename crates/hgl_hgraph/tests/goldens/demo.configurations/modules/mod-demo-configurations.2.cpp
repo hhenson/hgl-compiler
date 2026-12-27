@@ -228,7 +228,7 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>& by_hgl)
 {
     return [&]() {
-        // Keep signed zeros in opaque configurations distinct (NUM-2).
+        // Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).
         ::hgraph::Value scalars_{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_>::scalar_schema(), wiring_.realization_options())};
         {
             auto configured_ = scalars_.as_bundle().begin_mutation();
@@ -265,7 +265,7 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_part_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hglrt::list<::hgraph::Float>, ::hgraph::Int>& by_hgl)
 {
     return [&]() {
-        // Keep signed zeros in opaque configurations distinct (NUM-2).
+        // Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).
         ::hgraph::Value scalars_{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_>::scalar_schema(), wiring_.realization_options())};
         {
             auto configured_ = scalars_.as_bundle().begin_mutation();
@@ -582,7 +582,7 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> tagged_scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl& s_hgl)
 {
     return [&]() {
-        // Keep signed zeros in opaque configurations distinct (NUM-2).
+        // Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).
         ::hgraph::Value scalars_{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_>::scalar_schema(), wiring_.realization_options())};
         {
             auto configured_ = scalars_.as_bundle().begin_mutation();

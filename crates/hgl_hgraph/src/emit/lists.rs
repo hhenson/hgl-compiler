@@ -501,6 +501,7 @@ impl Emitter<'_> {
         };
         let namespace = runtime::NAMESPACE;
         let shape = shape(&base.ty)?;
+        let site = self.index_location(index);
         match shape {
             // IDX-2, EXPR-2: C++ leaves argument order open. Hold the
             // selector written first whenever evaluation can be observed.
@@ -524,12 +525,12 @@ impl Emitter<'_> {
                     (parent, key)
                 };
                 Some(format!(
-                    "[&]() {{ {first} {second} return ::{namespace}::child({held}, {at}); }}()"
+                    "[&]() {{ {first} {second} return ::{namespace}::child({held}, {at}{site}); }}()"
                 ))
             }
             Shape::Growing(_) | Shape::Fixed(..) => {
                 let index = self.expression(scope, index);
-                Some(format!("::{namespace}::child({parent}, {index})"))
+                Some(format!("::{namespace}::child({parent}, {index}{site})"))
             }
         }
     }

@@ -390,6 +390,7 @@ impl Builder<'_, '_> {
         let call = Call {
             callee: callee.clone(),
             site: value.at,
+            operation,
             inputs: inputs.into_iter().flatten().collect(),
             variant: None,
             instance: selected.map(|i| i.position),

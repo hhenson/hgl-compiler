@@ -260,7 +260,7 @@ impl ResultForm {
 #[derive(Clone)]
 pub(super) struct ResultForms {
     schema: String,
-    success: Option<Type>,
+    pub(super) success: Option<Type>,
     nullable: Option<Type>,
 }
 
@@ -870,7 +870,7 @@ impl Emitter<'_> {
             .map(|&local| parameters[local].clone())
             .collect();
         let core_site = placed.core_site(self);
-        if placed.caller && self.position.is_some() {
+        if (placed.caller || forms.is_some()) && self.position.is_some() {
             configs.push(Placed::CALLER.to_string());
             parameters.push(Placed::CALLER.to_string());
         }
@@ -1792,7 +1792,7 @@ impl Emitter<'_> {
                 split_given.push(counted(&split_port));
             }
         }
-        if node && placed.caller && self.position.is_some() {
+        if node && (placed.caller || form.is_some()) && self.position.is_some() {
             let site = "::hglrt::Caller{::hglrt::CallSite::current}".to_string();
             let arg = (Some("hgl.caller".to_string()), site.clone());
             wired_arguments.push(arg.clone());
@@ -1825,16 +1825,17 @@ impl Emitter<'_> {
             ""
         };
         let prototype = format!("{result} {}({})", placed.name, parameters.join(", "));
-        // Keep each opaque configuration containing an `f64` distinct.
-        let opaque_float = signature.parameters.iter().any(|parameter| {
-            parameter.constant && opaque_float_configuration(program, &parameter.ty)
-        });
+        // Keep opaque signed zeros and nested error provenance distinct.
+        let separate = signature
+            .parameters
+            .iter()
+            .any(|parameter| parameter.constant && unique_configuration(program, &parameter.ty));
         let finish_call = |arguments: &[(Option<String>, String)], raw_given: &[String]| {
             let called = match wired
                 .strip_prefix("::hgraph::wire<")
                 .and_then(|node| node.strip_suffix('>'))
             {
-                Some(node) if opaque_float => {
+                Some(node) if separate => {
                     let node_schema =
                         form.map_or(schema.as_deref(), |(forms, _)| Some(forms.schema.as_str()));
                     unique(node, node_schema, arguments)
@@ -1913,6 +1914,10 @@ impl Emitter<'_> {
                 continue;
             };
             let value = match form {
+                // ERR-17.3: a success projection reads the result at the call.
+                ResultForm::Value if self.position.is_some() => {
+                    format!("::hglrt::require_called_result({held}, caller_.value().where)")
+                }
                 ResultForm::Value => {
                     self.result_value(hgl_analyser::hir::Raise::CallNode, &held, at)
                 }
@@ -2044,6 +2049,16 @@ impl Emitter<'_> {
     }
 }
 
+/// ERR-4, ERR-17.7: `configured<error>` compares provenance, but
+/// containers use HGL equality, which ignores it. Keep them separate.
+pub(super) fn unique_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    opaque_float_configuration(program, ty)
+        || (!matches!(ty, Type::Error)
+            && contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+                matches!(leaf, Type::Error)
+            }))
+}
+
 /// True where a configuration of `ty` can hide an `f64` from hgraph's
 /// wiring comparison. hgraph distinguishes the signs of native Float zeros,
 /// directly and inside nominal bundles (`configuration::bundle`, hgraph#1834,
@@ -2051,7 +2066,7 @@ impl Emitter<'_> {
 /// (`configuration::native`, hgraph#2000). An atomic of hgraph's hides them:
 /// a list, a nullable of a scalar, and a `configured` value, whole or as a
 /// part of a native one.
-pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
+fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
     let inner = |part: &Type| opaque_float_configuration(program, part);
     let native = super::configuration::native(program, ty);
     match ty {
@@ -2134,33 +2149,44 @@ fn holds_abstract_in(
 /// tuple, a list, a set, a dictionary, an optional, a result, a delta, or
 /// a field of a struct, visiting each applied named type once (NUM-2, TYPE-6).
 fn holds_f64(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    let mut seen = Vec::new();
-    holds_f64_in(program, ty, &mut seen)
+    contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+        matches!(
+            leaf,
+            Type::Scalar(hgl_analyser::Scalar::F64 | hgl_analyser::Scalar::Any)
+        )
+    })
 }
 
-/// Recursive worker for [`holds_f64`], recording each expanded applied named
+/// Check nested configurations, recording each expanded applied named
 /// type in `seen`.
-fn holds_f64_in(program: &hgl_analyser::Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+fn contains_leaf(
+    program: &hgl_analyser::Program,
+    ty: &Type,
+    seen: &mut Vec<Type>,
+    matches_leaf: fn(&Type) -> bool,
+) -> bool {
     match ty {
-        // TYPE-8: an `any` value may hold an `f64`, whose zero sign hgraph
-        // cannot compare through `configured<hglrt::any>`.
-        Type::Scalar(hgl_analyser::Scalar::F64 | hgl_analyser::Scalar::Any) => true,
+        leaf if matches_leaf(leaf) => true,
         Type::Tuple(positions) => positions
             .iter()
-            .any(|part| holds_f64_in(program, part, seen)),
+            .any(|part| contains_leaf(program, part, seen, matches_leaf)),
         Type::List { element, .. }
         | Type::Set(element)
         | Type::Nullable(element)
         | Type::Delta(element)
         | Type::Atomic(element)
-        | Type::RollingWindow { value: element, .. } => holds_f64_in(program, element, seen),
+        | Type::RollingWindow { value: element, .. } => {
+            contains_leaf(program, element, seen, matches_leaf)
+        }
         Type::Dict { key, value } => {
-            holds_f64_in(program, key, seen) || holds_f64_in(program, value, seen)
+            contains_leaf(program, key, seen, matches_leaf)
+                || contains_leaf(program, value, seen, matches_leaf)
         }
         Type::Result { value, error } => {
-            holds_f64_in(program, value, seen) || holds_f64_in(program, error, seen)
+            contains_leaf(program, value, seen, matches_leaf)
+                || contains_leaf(program, error, seen, matches_leaf)
         }
-        // TYPE-3, NUM-2: an abstract struct may hold a descendant with `f64`.
+        // TYPE-3, NUM-2: an abstract struct may hold a descendant with a hidden leaf.
         Type::Named {
             module,
             declaration,
@@ -2176,7 +2202,7 @@ fn holds_f64_in(program: &hgl_analyser::Program, ty: &Type, seen: &mut Vec<Type>
             hgl_lower::types::fields_of(program, ty).is_some_and(|fields| {
                 fields
                     .iter()
-                    .any(|(_, field)| holds_f64_in(program, field, seen))
+                    .any(|(_, field)| contains_leaf(program, field, seen, matches_leaf))
             })
         }
         _ => false,
@@ -2199,7 +2225,7 @@ pub(super) fn unique(
 ) -> String {
     let wiring = super::graphs::WIRING;
     let mut text = format!(
-        "[&]() {{\n{INDENT}{INDENT}// Keep signed zeros in opaque configurations distinct (NUM-2).\n"
+        "[&]() {{\n{INDENT}{INDENT}// Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).\n"
     );
     text.push_str(&format!(
         "{INDENT}{INDENT}::hgraph::Value scalars_{{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<{node}>::scalar_schema(), {wiring}.realization_options())}};\n"

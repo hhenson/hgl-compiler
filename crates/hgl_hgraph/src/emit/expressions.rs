@@ -775,8 +775,13 @@ impl Emitter<'_> {
 
     /// ERR-17.3: an index can be on a different line from its base.
     pub(super) fn index_location(&mut self, index: &Expr) -> String {
+        self.location_argument(index.at)
+    }
+
+    /// An optional location for runtime operations with a default site.
+    pub(super) fn location_argument(&mut self, at: Location) -> String {
         if self.position.is_some() {
-            format!(", {}", self.source_location(index.at))
+            format!(", {}", self.source_location(at))
         } else {
             String::new()
         }

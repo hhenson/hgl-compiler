@@ -597,7 +597,18 @@ namespace w_
 // error_or(x: i64, const failure: error?) -> str (node), module demo.configurations, line 129
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> error_or_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::std::optional<::hglrt::error>& failure_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_>(wiring_, x_hgl, failure_hgl);
+    return [&]() {
+        // Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).
+        ::hgraph::Value scalars_{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_>::scalar_schema(), wiring_.realization_options())};
+        {
+            auto configured_ = scalars_.as_bundle().begin_mutation();
+            configured_["failure"].set(failure_hgl);
+        }
+        ::hgraph::NodeBuilder builder_;
+        builder_.implementation<::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_>();
+        const ::std::array<::hgraph::WiringPortRef, 1> inputs_{x_hgl.erased()};
+        return ::hgraph::Port<::hgraph::TS<::hgraph::Str>>{wiring_, wiring_.add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_), ::std::move(builder_), ::std::span<const ::hgraph::WiringPortRef>{inputs_}, ::std::move(scalars_))};
+    }();
 }
 }  // namespace w_
 
@@ -623,7 +634,18 @@ namespace w_
 // errors_first(x: i64, const failures: list<error>) -> str (node), module demo.configurations, line 136
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> errors_first_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, const ::hglrt::list<::hglrt::error>& failures_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_>(wiring_, x_hgl, failures_hgl);
+    return [&]() {
+        // Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).
+        ::hgraph::Value scalars_{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_>::scalar_schema(), wiring_.realization_options())};
+        {
+            auto configured_ = scalars_.as_bundle().begin_mutation();
+            configured_["failures"].set(failures_hgl);
+        }
+        ::hgraph::NodeBuilder builder_;
+        builder_.implementation<::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_>();
+        const ::std::array<::hgraph::WiringPortRef, 1> inputs_{x_hgl.erased()};
+        return ::hgraph::Port<::hgraph::TS<::hgraph::Str>>{wiring_, wiring_.add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_), ::std::move(builder_), ::std::span<const ::hgraph::WiringPortRef>{inputs_}, ::std::move(scalars_))};
+    }();
 }
 }  // namespace w_
 

@@ -899,7 +899,9 @@ fn stall_short_fill_and_overrun_are_terminal_errors() {
             assert_eq!(result, error);
         }
         assert_eq!(guarded[2], 0x5a);
-        assert_eq!(r.read(&[0; 2], &mut Counter::default()), error);
+        let failure = r.read(&[0; 2], &mut Counter::default()).unwrap_err();
+        assert_eq!(failure.offset, 0);
+        assert_eq!(failure.cause, Error::Malformed("codec progress"));
         assert!(r.finish().is_err());
         assert!(w.write(&mut [0; 3]).is_err());
     }
@@ -966,6 +968,22 @@ fn size_metadata_is_checked_before_and_during_writes() {
 }
 
 #[test]
+fn one_block_errors_keep_their_locations_after_the_reader_is_dropped() {
+    // #3614. A caller can retain just the error from a temporary reader.
+    let s = schema(Type::List(2, &Type::Bool));
+    let reject = |bytes: &[u8]| {
+        Reader::new(&s, Mode::Value)
+            .read(bytes, &mut Counter::default())
+            .unwrap_err()
+    };
+    let first = reject(&[1, 2, 1, 0, 0]);
+    let second = reject(&[1, 0, 1, 2, 0]);
+    assert_ne!(first, second);
+    assert_eq!(first.cause, second.cause);
+    assert_eq!((first.offset, second.offset), (1, 3));
+}
+
+#[test]
 fn rejected_bytes_have_absolute_offsets_at_every_split() {
     // #3614. Same Malformed("bool"), distinct locations even in a single read.
     use Type::*;
@@ -1020,7 +1038,9 @@ fn rejected_bytes_have_absolute_offsets_at_every_split() {
                 .read(&bytes[..split], &mut target)
                 .and_then(|_| r.read(&bytes[split..], &mut target))
                 .and_then(|_| r.finish());
-            assert_eq!(result, Err(expected.clone()));
+            let failure = result.unwrap_err();
+            assert_eq!(failure.cause, expected);
+            assert_eq!(failure.offset, offset, "{ty:?} at split {split}");
             assert!(r.finish().is_err());
             assert!(r.read(&[], &mut target).is_err());
             assert_eq!(r.error_offset(), Some(offset), "{ty:?} at split {split}");
@@ -1034,7 +1054,7 @@ fn check(s: &Schema<'_>, mode: Mode, bytes: &[u8], chunk: usize) -> Result<(), E
     for part in bytes.chunks(chunk) {
         r.read(part, &mut target)?;
     }
-    r.finish()
+    r.finish().map_err(Error::from)
 }
 
 #[test]
@@ -1158,8 +1178,8 @@ fn rejects_before_delivery(s: &Schema<'_>, bytes: &[u8], asked: u64, limit: u64)
             .read(&bytes[..split], &mut target)
             .and_then(|_| reader.read(&bytes[split..], &mut target));
         assert_eq!(
-            result,
-            Err(Error::TooLong { asked, limit }),
+            result.unwrap_err().cause,
+            Error::TooLong { asked, limit },
             "split {split}"
         );
         assert_eq!((target.bytes, target.custom), (0, 0), "split {split}");
@@ -1260,7 +1280,7 @@ fn seeded_schedules_cuts_loss_replay_and_late_bytes() {
             reader.reset(mode);
             reader.read(&bytes[..cut], &mut Counter::default()).unwrap();
             assert_eq!(reader.error_offset(), None);
-            assert_eq!(reader.finish(), Err(Error::Short));
+            assert_eq!(reader.finish().unwrap_err().cause, Error::Short);
             assert_eq!(reader.error_offset(), Some(cut));
         }
         for _ in 0..2 {
@@ -1349,7 +1369,7 @@ fn exact_key_boundary_and_restarts_do_not_lose_a_batch() {
     let mut r = Reader::new(&s, Mode::Value);
     let mut target = Counter::default();
     r.read(&first, &mut target).unwrap();
-    assert_eq!(r.finish(), Err(Error::Short));
+    assert_eq!(r.finish().unwrap_err().cause, Error::Short);
     assert!(r.read(&rest, &mut target).is_err());
     r.reset(Mode::Delta);
     r.read(&drain(&mut w, 1, || {}), &mut target).unwrap();

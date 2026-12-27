@@ -246,6 +246,14 @@ T require_result(result<T> held, std::source_location where = std::source_locati
     return *std::move(held);
 }
 
+/// ERR-17.3: the projection belongs to the call, even when a source
+/// publishes a pending yield. Failure preserves a captured place first.
+template <class T>
+T require_called_result(result<T> held, std::source_location caller) {
+    const CallSite site{caller};
+    return require_result(std::move(held), caller);
+}
+
 /// Take the nullable form of a result (ERR-15): null for a failure. A
 /// connection whose success is nullable already takes it too, and gives its
 /// success's null as null.

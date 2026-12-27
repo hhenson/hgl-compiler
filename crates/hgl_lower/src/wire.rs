@@ -212,6 +212,8 @@ pub struct Call {
     /// those of its body (SVC-13). It is the step's own place, but for a
     /// captured call, which is at the name it calls (ERR-17.3).
     pub site: Location,
+    /// ERR-17.3: the operator symbol, call name or captured callable.
+    pub operation: Location,
     /// The concrete position in Instances (GEN-2).
     pub instance: Option<usize>,
     /// Runtime inputs in parameter order.

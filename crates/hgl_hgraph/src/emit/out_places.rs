@@ -210,8 +210,8 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                 Type::List { size, .. } => {
                     let size = fixed_list_size(size.as_ref()).map(|size| &size.value);
                     let step = known_position(emitter, index, size);
+                    let at = emitter.source_location(index.at);
                     let index = held(emitter, scope, "index", index);
-                    let at = emitter.source_location(place.at);
                     let view = format!("::{lib}::out_position({view}, {index}, {at})");
                     let reach = reach.list(step, size.is_none(), &index, &at, lib);
                     Some(Part { view, reach })

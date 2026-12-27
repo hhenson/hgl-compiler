@@ -192,9 +192,10 @@ impl Emitter<'_> {
                 Some(format!("::{lib}::child<{position}>({parent})"))
             }
             Read::Position(index) | Read::Key(index) => {
+                let index_at = self.source_location(index.at);
                 let select = |parent: &str, position: &str| {
                     if matches!(read, Read::Position(_)) {
-                        format!("::{lib}::child({parent}, {position}, {where_})")
+                        format!("::{lib}::child({parent}, {position}, {index_at})")
                     } else {
                         format!("::{lib}::keyed_child({parent}, {position})")
                     }

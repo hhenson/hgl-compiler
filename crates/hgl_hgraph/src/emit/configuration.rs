@@ -284,6 +284,23 @@ mod tests {
         VISITS_LEFT.set(usize::MAX);
     }
 
+    /// ERR-4: scalar error configurations have their own comparison.
+    /// Even native tuple and list representations lose it when nested.
+    #[test]
+    fn nested_errors_keep_their_own_nodes() {
+        use super::super::nodes::unique_configuration;
+        let program = Program::default();
+        let unique = |ty| unique_configuration(&program, &ty);
+        assert!(!unique(Type::Error));
+        assert!(unique(tuple(Type::Error)));
+        assert!(unique(fixed(tuple(Type::Nullable(Box::new(Type::Error))))));
+        assert!(unique(Type::List {
+            element: Box::new(Type::Error),
+            size: None
+        }));
+        assert!(!unique(fixed(tuple(Type::Scalar(Scalar::I64)))));
+    }
+
     /// FN-1: a set in an unsized list or a nullable is a scalar the library
     /// names, opaque itself, and a tuple with that part is native.
     #[test]

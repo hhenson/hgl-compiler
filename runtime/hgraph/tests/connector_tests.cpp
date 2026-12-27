@@ -20,6 +20,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -1181,6 +1182,19 @@ TEST_CASE("CAP-9: a connector gives its adaptor the pool of its run, on any thre
         of_run.push_back(given.front());
     }
     CHECK_FALSE(of_run[0].same(of_run[1]));
+}
+
+TEST_CASE("ERR-17.5: runtime channel limits fail at the bind") {
+    const auto bind = std::source_location::current();
+    Settings settings{.names = {"a", "wire", "", bind}};
+    SUBCASE("arrival limit") { settings.max_pending = 0; }
+    SUBCASE("status limit") { settings.max_status_pending = 0; }
+    using Provider = Scripted<str, i64>;
+    Provider::Script script{};
+    Adaptors adaptors;
+    const auto failure = failure_of([&] { adaptors.bind<Provider>({&script}, settings); });
+    CHECK(failure.place.where.line() == bind.line());
+    CHECK(std::string_view{failure.place.where.file_name()} == bind.file_name());
 }
 
 TEST_CASE("CSVC-18: adaptors start in the order bound and stop in its reverse, whatever fails") {

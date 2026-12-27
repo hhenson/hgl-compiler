@@ -1351,7 +1351,8 @@ impl<'a> Printer<'a> {
                 emitter.anonymous_helper(function, &signature, Some((graph, used_split)))?
             }
         };
-        let call_text = emitter.located_call(wire.at, format!("{called}({})", written.join(", ")));
+        let call_text =
+            emitter.located_call(call.operation, format!("{called}({})", written.join(", ")));
         if used_split && !routes.forwarded.is_empty() {
             // CTRL-1, FN-16: the form returns the value and the designation.
             let held = Self::hold(emitter, scope, "routes", "auto", call_text);

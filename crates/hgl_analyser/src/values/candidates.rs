@@ -1526,7 +1526,7 @@ impl<'a> Typer<'a> {
         }
         let (admits, ties) = self.with_tie_frame(ties, |typer| {
             typer.admits_call(
-                (tried.candidate, taken),
+                (tried.candidate, tried.signature, taken),
                 (operator_declaration, public),
                 declared,
                 (given, bound, wanted),
@@ -2571,11 +2571,12 @@ impl<'a> Typer<'a> {
     /// as the call takes it, fits the call before its `requires` is told:
     /// its result fits the place and the operator's own requirement of
     /// it, each supplied argument fits its parameter, and each parameter
-    /// left out has a default or is nullable. [`Typer::admits_call`] asks
-    /// this first; a nested tie asks it of the call once read (#1886).
+    /// left out has a default or was declared nullable.
+    /// [`Typer::admits_call`] asks this first; a nested tie asks it of the
+    /// call once read (#1886).
     pub(super) fn fits_call(
         &mut self,
-        (module, candidate, signature): (usize, &Declaration, &Signature),
+        (module, candidate, written, signature): (usize, &Declaration, &Signature, &Signature),
         (operator, public): (&Declaration, &Signature),
         type_packs: &[hir::TypePackArgument],
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
@@ -2642,8 +2643,8 @@ impl<'a> Typer<'a> {
                 let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
                 count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
             } else {
-                // GEN-6 and UNIT-8: an omitted fixed argument must have
-                // a default or a nullable type.
+                // GEN-6f, GEN-6g, UNIT-8: only a parameter written as
+                // nullable supplies implicit null.
                 count != 0
                     || parameter.has_default
                     || wanted
@@ -2663,7 +2664,7 @@ impl<'a> Typer<'a> {
                                 || default_at(self.env.program, operator, public)
                                     .is_none_or(|default| !written_null(&default)))
                     })
-                    || matches!(parameter.ty, Type::Nullable(_))
+                    || matches!(written.parameters[index].ty, Type::Nullable(_))
             };
             if !admitted {
                 return false;
@@ -2680,7 +2681,7 @@ impl<'a> Typer<'a> {
     /// candidate's implicit result or nullable read admits it (GEN-16).
     fn admits_call(
         &mut self,
-        (candidate, taken): (&Declaration, &TakenCandidate<'_>),
+        (candidate, written, taken): (&Declaration, &Signature, &TakenCandidate<'_>),
         (operator, public): (&Declaration, &Signature),
         (module, declaration): (usize, usize),
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
@@ -2691,7 +2692,7 @@ impl<'a> Typer<'a> {
         let generics = taken.generics.as_slice();
         let type_packs = taken.type_packs.as_slice();
         if !self.fits_call(
-            (module, candidate, signature),
+            (module, candidate, written, signature),
             (operator, public),
             type_packs,
             (given, bound, wanted),

@@ -120,8 +120,9 @@ impl Emitter<'_> {
             return self.missing_reason(at, &reasons::STRUCT_FIELD);
         };
         self.note_native_type(*module, *declaration);
+        let site = self.source_location(at);
         format!(
-            "{}::p_::{}::{}({value})",
+            "{}::p_::{}::{}({value}, {site})",
             names::module_namespace(&declared.path),
             identifier(&declared.declarations[*declaration].name),
             identifier(&read.properties[member].name)
@@ -181,10 +182,11 @@ impl Emitter<'_> {
             };
             let name = identifier(&property.name);
             let given = applied(crossing, format!("{ty}::{name}(*value_.held)"));
-            let head = format!("{result} {name}(const {ty}& value_)");
+            // ERR-17.3: enter the read only after evaluating its base.
+            let head = format!("{result} {name}(const {ty}& value_, ::std::source_location site_)");
             prototypes.push_str(&format!("{head};\n"));
             bodies.push_str(&format!(
-                "{head}\n{{\n{}{INDENT}return {given};\n}}\n",
+                "{head}\n{{\n{INDENT}const ::hglrt::CallSite property_site_{{site_}};\n{}{INDENT}return {given};\n}}\n",
                 crossings(&made)
             ));
         }

@@ -349,6 +349,10 @@ impl Builder<'_, '_> {
         let call = Call {
             callee: callee.clone(),
             site: expr.at,
+            operation: held
+                .named
+                .or_else(|| super::binary_symbol(program, expr))
+                .unwrap_or(at),
             instance: instance.map(|item| item.position),
             inputs: inputs.into_iter().flatten().collect(),
             variant: variant.map(|(key, variant)| site.readers.register(key, variant)),

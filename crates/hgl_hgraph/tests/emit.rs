@@ -981,6 +981,8 @@ fn configurations_are_written() {
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_)",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts_hgl",
         // ERR-4: error configurations distinguish provenance.
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_)",
         "::hgraph::Scalar<\"failure\", ::hglrt::configured<::hglrt::error>> failure_hgl",
         "::hgraph::Scalar<\"failure\", ::std::optional<::hglrt::error>> failure_hgl",
         "::hgraph::Scalar<\"failures\", ::hglrt::list<::hglrt::error>> failures_hgl",

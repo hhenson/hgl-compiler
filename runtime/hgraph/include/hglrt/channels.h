@@ -54,7 +54,6 @@
 #include <mutex>
 #include <optional>
 #include <source_location>
-#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -124,6 +123,8 @@ class Instance {
     Instance(const Instance&) = delete;
     Instance& operator=(const Instance&) = delete;
     virtual ~Instance() = default;
+
+    [[nodiscard]] std::source_location bind_site() const { return settings_.names.bind; }
 
     // ---- The run ----
 
@@ -833,14 +834,16 @@ struct Take {
     }
     static void eval(hgraph::In<"wake", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
                      hgraph::Scalar<"channel", Handle<C>> channel, hgraph::Out<Output> out) {
+        const auto bind = channel.value().channel->bind_site();
+        const CallSite site{bind};
         if constexpr (F == Form::burst) {
             if (list<typename C::result_delta> taken = channel.value().channel->take_burst(); !taken.empty()) {
                 out.set(std::move(taken));
             }
         } else if constexpr (F == Form::conflate) {
-            publish_net(out, channel.value().channel->take_merged(), std::source_location::current());
+            publish_net(out, channel.value().channel->take_merged(), bind);
         } else if (const auto taken = channel.value().channel->take(); taken.has_value()) {
-            publish_as_form(out, *taken, std::source_location::current());
+            publish_as_form(out, *taken, bind);
         }
     }
     static void stop(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {

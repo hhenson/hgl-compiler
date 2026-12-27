@@ -666,11 +666,12 @@ impl Emitter<'_> {
                     })
                     .collect();
                 let held = names::temporary("position", self.temporary());
+                let site = self.index_location(index);
                 let index = self.expression(scope, index);
                 // EXPR-3: "An index outside a list ... fails where it is
                 // evaluated", as the child at it does (`hglrt::child`).
                 Some(format!(
-                    "{indent}const ::hgraph::Int {held} = ::{namespace}::designated_position({index}, {size});\n\
+                    "{indent}const ::hgraph::Int {held} = ::{namespace}::designated_position({index}, {size}{site});\n\
                      {admitted}{indent}{DESIGNATES} = {base} + {held};\n\
                      {indent}{OUT}.set(::{namespace}::designation_of({held}, {}));\n",
                     views.join(", ")

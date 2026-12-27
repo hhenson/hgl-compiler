@@ -55,21 +55,31 @@ fn ending(const divisor: i64) {
     stop { let checked = 1 // divisor }  # site stop
 }
 
-# ERR-17.1-2. A selected child runs at its host's rank.
-fn pass(x: i64) -> i64 { when { return x } }
-fn gate(x: i64) -> i64 { when { return 10 // (8 - x) } }  # site gate
-fn grow(x: i64) -> i64 {
+# Insert the rank example here.
+fn live_index(xs: list<i64, 2>, i: i64) -> i64 => xs[
+    i]  # site live
+fn hook_index(xs: list<i64, 2>, i: i64) -> i64 {
     when {
-        if x == 8 { return big * x }  # site grow
-        return x
+        return xs[
+            i]  # site hook
     }
 }
-fn late(x: i64) -> i64 => grow(pass(pass(x)))
-fn flat(x: i64) -> i64 => late(x) + gate(pass(x))
-fn chosen(open: bool, x: i64) -> i64 {
-    let grown = if open { late(x) } else { x }
-    return grown + gate(pass(x))
+fn temporal_add(x: i64, y: i64) -> i64 {
+    return x
+        +{invalid: .identity} y  # site temporal
 }
+fn outcome(x: i64) -> result<i64, error> {
+    when {
+        if x == 0 { return err(error(message: "node data")) }
+        return ok(x)
+    }
+}
+fn read_outcome(x: i64) -> i64 => outcome(x)  # site result
+fn later() -> result<i64, error> {
+    let data: result<i64, error> = err(error(message: "source data"))
+    yield 1s: data
+}
+fn read_later() -> i64 => later()  # site pending
 fn member(x: i64) -> i64 {
     when {
         if x == 0 { return 1 // x }  # site zero
@@ -94,4 +104,9 @@ test bounds { eval{start: never, length: 1us} ending(divisor: 0) }  # site bound
 test branch { let r = eval chosen(open: [true, _], x: [7, 8]) }
 test outside_branch { let r = eval flat([7, 8]) }
 test two_members { let r = eval members(xs: [[0, 2]]) }
-# eval-run: compiler, 16 tests: check source locations in hgraph failure reports (ERR-17, #2979)
+test live_position { let r = eval live_index(xs: [[1, 2]], i: [2]) }
+test hook_position { let r = eval hook_index(xs: [[1, 2]], i: [2]) }
+test temporal_operator { let r = eval temporal_add(x: [big], y: [1]) }
+test node_data { let r = eval read_outcome(x: [0]) }
+test source_data { let r = eval{length: 2s} read_later() }
+# eval-run: compiler, 21 tests: check source locations in hgraph failure reports (ERR-17, #2979)

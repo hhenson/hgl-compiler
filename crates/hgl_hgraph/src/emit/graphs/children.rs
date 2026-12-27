@@ -58,7 +58,7 @@ impl Printer<'_> {
             return emitter.missing_reason(at, &WIRE_CHILD);
         }
         let ns = runtime::NAMESPACE;
-        let (key, node, label) = match by {
+        let (key, node, label, key_at) = match by {
             Selector::Member {
                 index,
                 ty,
@@ -87,24 +87,29 @@ impl Printer<'_> {
                 if wire.sequenced {
                     port = Self::hold(emitter, scope, "list", "auto", port);
                 }
+                let site = emitter.index_location(&index.value);
                 let index = emitter.ordinary(scope, index);
-                return format!("::{ns}::atomic_element<{element}>({WIRING}, {port}, {index})");
+                return format!(
+                    "::{ns}::atomic_element<{element}>({WIRING}, {port}, {index}{site})"
+                );
             }
             Selector::At { index, save_parent } => {
                 let port = self.projection_parent(emitter, scope, of);
                 if wire.sequenced || *save_parent {
                     let held = Self::hold(emitter, scope, "list", "auto", port);
+                    let site = emitter.index_location(&index.value);
                     let index = emitter.ordinary(scope, index);
                     let at = Self::hold(emitter, scope, "index", "::hgraph::Int", index);
-                    let child = format!("::{ns}::element_port({held}, {at})");
+                    let child = format!("::{ns}::element_port({held}, {at}{site})");
                     // GEN-21e.3: the write back is at the same parent and key.
                     if *save_parent {
                         self.saved.save(held, Slot::Element(at));
                     }
                     return child;
                 }
+                let site = emitter.index_location(&index.value);
                 let index = emitter.ordinary(scope, index);
-                return format!("::{ns}::element_port({port}, {index})");
+                return format!("::{ns}::element_port({port}, {index}{site})");
             }
             Selector::Followed {
                 key,
@@ -118,13 +123,13 @@ impl Printer<'_> {
                     {
                         return emitter.missing_reason(*key_at, &reasons::LIVE_LIST_INDEX);
                     }
-                    (key, None, "list")
+                    (key, None, "list", *key_at)
                 }
                 Follow::Offset(index) => {
                     let Some(node) = emitter.selected_element(at, parent, index, *key_at) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "list")
+                    (key, Some(node), "list", *key_at)
                 }
                 Follow::Key => {
                     let node = match parent {
@@ -136,7 +141,7 @@ impl Printer<'_> {
                     let Some(node) = node else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "dictionary")
+                    (key, Some(node), "dictionary", *key_at)
                 }
             },
         };
@@ -152,7 +157,10 @@ impl Printer<'_> {
             Some((name, element)) => {
                 format!("::hgraph::wire<{name}>({WIRING}, {port}, {key}).as<{element}>()")
             }
-            None => format!("::{ns}::element_port({port}, {key})"),
+            None => {
+                let site = emitter.location_argument(key_at);
+                format!("::{ns}::element_port({port}, {key}{site})")
+            }
         }
     }
 

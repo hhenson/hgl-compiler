@@ -272,8 +272,14 @@ impl Emitter<'_> {
             self.in_context(&mut context, |emitter| {
                 written = emitter.publish_result(result, "value_", at, &INDENT.repeat(4));
             });
+            let caller =
+                if self.position.is_some() && forms.as_ref().is_some_and(|f| f.success.is_some()) {
+                    ", &caller_"
+                } else {
+                    ""
+                };
             format!(
-                "[&{OUT}, &{RESULT_OUT}, &{RESULT_FORM}]({payload} value_) {{\n{written}{INDENT}{INDENT}{INDENT}}}"
+                "[&{OUT}, &{RESULT_OUT}, &{RESULT_FORM}{caller}]({payload} value_) {{\n{written}{INDENT}{INDENT}{INDENT}}}"
             )
         } else if mixed {
             format!(
@@ -290,6 +296,10 @@ impl Emitter<'_> {
             views.push(Placed::CALLER.to_string());
         }
         let mut start = views.clone();
+        if !placed.caller && forms.is_some() && self.position.is_some() {
+            // Only eval needs the result projection's caller.
+            views.push(Placed::CALLER.to_string());
+        }
         start.push(state.clone());
         start.extend(hooked.start_parameters.iter().cloned());
         let mut eval: Vec<String> = views

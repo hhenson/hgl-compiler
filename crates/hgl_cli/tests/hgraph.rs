@@ -6,6 +6,9 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "../../hgl_analyser/tests/analyser/common/mod.rs"]
+mod spec_examples;
+
 #[path = "hgraph/absent_children.rs"]
 mod absent_children;
 #[path = "hgraph/active_losses.rs"]
@@ -1643,8 +1646,22 @@ fn first_failure_places_on_the_sdk() {
         return;
     }
     let root = scratch("failure-places");
-    let fixture = include_str!("fixtures/audit.failure_places.hgl");
-    let file = write(&root, "src/audit.failure_places.hgl", fixture);
+    // ERR-17.1-2: run the pinned rank example without catching the failures.
+    let example = spec_examples::example_modules()
+        .into_iter()
+        .find(|sample| {
+            sample
+                .text
+                .trim_start()
+                .starts_with("module examples.first_failure\n")
+        })
+        .expect("the first failure example")
+        .text;
+    let rank =
+        &example[example.find("fn pass(").unwrap()..example.find("test first_failure").unwrap()];
+    let fixture = include_str!("fixtures/audit.failure_places.hgl")
+        .replace("# Insert the rank example here.", rank);
+    let file = write(&root, "src/audit.failure_places.hgl", &fixture);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(
@@ -1664,7 +1681,11 @@ fn first_failure_places_on_the_sdk() {
     let place = |marker: &str| {
         let line = fixture
             .lines()
-            .position(|row| row.ends_with(&format!("# site {marker}")))
+            .position(|row| match marker {
+                "gate" => row.trim_start().starts_with("fn gate("),
+                "grow" => row.contains("return big * x"),
+                _ => row.ends_with(&format!("# site {marker}")),
+            })
             .unwrap()
             + 1;
         format!(", raised at {file}:{line}")
@@ -1687,6 +1708,11 @@ fn first_failure_places_on_the_sdk() {
         ("bounds", "run.bounds", "bounds"),
         ("branch", overflow, "grow"),
         ("outside_branch", zero, "gate"),
+        ("live_position", "value.index_out_of_range", "live"),
+        ("hook_position", "value.index_out_of_range", "hook"),
+        ("temporal_operator", overflow, "temporal"),
+        ("node_data", "node data", "result"),
+        ("source_data", "source data", "pending"),
     ] {
         let line = report(case);
         assert!(
