@@ -447,7 +447,9 @@ const fn relay(xs: ...f64) -> i64 => real<i64>(...xs)
 const fn rejected() -> i64 => relay(2.0)",
     );
     let summary = checked.summary();
-    let mismatched = summary.iter().any(|line| line.contains("type/type.mismatch"));
+    let mismatched = summary
+        .iter()
+        .any(|line| line.contains("type/type.mismatch"));
     assert!(mismatched, "{summary:?}");
 }
 
