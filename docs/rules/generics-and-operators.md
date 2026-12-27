@@ -129,7 +129,7 @@ hgraph: done
 
 analyser: partial
 
-- A settled spread after a forwarded callback supplies the callback's arguments. An ordinary operator input left empty and required by every candidate rejects the call with `operator.no_candidate` (EXPR-2, FN-18, #2931).
+- A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
 - In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
 - A function parameter's kind, `const fn(...)` beside `fn(...)`, does not make two candidates' parameter types differ, for written and generic types and for a reflected pack, `...{Ps}`, which is compared by the inputs the call gives it (GEN-5o, GEN-6j, FN-17b, #2513). Left: in a value function, a temporal function given to a lone value candidate reports `type.mismatch`, where GEN-6j has `operator.no_candidate` (#2627).
 - Under a membership, the analyser resolves queries in the requested result as well as the operands before selecting a candidate. The request can come from the context or an explicit output argument (GEN-7 D2, TYPE-18, #1836).

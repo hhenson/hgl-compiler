@@ -96,13 +96,6 @@ fn grow<T: Default>(array: &mut Vec<T>, length: usize) {
     array.resize_with(length, T::default);
 }
 
-/// A map can lose its last value while retaining keys (MAP-10). Its
-/// dictionary still carries the delta, including which step to stop.
-fn source<K: Key, T: Stored>(items: In<'_, Dict<K, T>>) -> Option<&Dict<K, T>> {
-    let dict = items.place()?.inside();
-    (items.valid() || dict.is_mapped()).then_some(dict)
-}
-
 /// RED-2. Only Empty permits the identity at the root.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Mark {
@@ -142,6 +135,24 @@ impl<F: ReduceStep> Steps<F> {
             self.live[i] = true;
         }
         &mut self.state[i]
+    }
+
+    /// CRUN-6. The graph sees one reduction record. Finish each live
+    /// step before resuming the first panic for the graph to report.
+    fn end<'a>(groups: impl IntoIterator<Item = &'a mut Self>) {
+        let mut first = Ok(());
+        for steps in groups {
+            for (live, step) in steps.live.iter_mut().zip(&mut steps.state) {
+                if std::mem::take(live) {
+                    // `and` runs every stop. `caught` makes later panic
+                    // payloads safe to drop when keeping the first.
+                    first = first.and(crate::failure::caught(|| step.stop()));
+                }
+            }
+        }
+        if let Err(panic) = first {
+            std::panic::resume_unwind(panic);
+        }
     }
 
     fn stop(&mut self, i: usize) {
@@ -332,7 +343,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Tre
     }
 }
 
-fn publish<T>(out: &mut Out<'_, T>, result: Option<T>) {
+fn publish<T: Stored>(out: &mut Out<'_, T>, result: Option<T>) {
     match result {
         Some(value) => out.write(value),
         None => out.invalidate(),
@@ -362,7 +373,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Pie
         out: &mut Out<'_, T>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let Some(dict) = source(items) else {
+        let Some(dict) = items.delta_source() else {
             if self.seen.take().is_some() {
                 self.clear();
             }
@@ -419,7 +430,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Pie
         _: In<'_, T>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        self.clear();
+        Steps::end(self.levels.iter_mut().map(|level| &mut level.steps));
         Ok(())
     }
 }
@@ -553,7 +564,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
     ) -> Result<(), Fault> {
         let seed = zero.value().and_then(|input| input.value);
         let seeded = zero.modified() && zero.value().is_some_and(|input| input.walk == cx.walk);
-        let Some(dict) = source(items) else {
+        let Some(dict) = items.delta_source() else {
             if self.seen.take().is_some() {
                 self.clear();
             }
@@ -605,7 +616,7 @@ impl<F: ReduceStep> Piece for Chain<F> {
         _: In<'_, F::Acc>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        self.clear();
+        Steps::end([&mut self.steps]);
         Ok(())
     }
 }

@@ -424,8 +424,8 @@ calls are nodes of the graph around it, with that graph's ranks (MAP-7). Test: p
 - `wiring.map(&MAP, Join::Inner, (prices,), |inner, (v,)| ..)` gives a `Wire<Dict<K, V>>`. `inner` is a `Wiring`: `inner.outer(wire)` takes a
   connection of the graph around, `inner.key()` the key. The members' plan is made with the host's record, when all around has its place.
 - What a member reads from around is a *port*: a wire, a rank and readers in the inner graph, no place and no record. One
-  that no used node reads goes (FN-3); one that only passive inputs read wakes no member (TIME-3),
-  and the host looks at none for it.
+  that no used node reads goes after its argument counts for the host's rank (TIME-2 item 3, FN-3).
+  A port that only passive inputs read wakes no member (TIME-3), and the host looks at none for it.
 - The host is a record of the engine's own and no `Piece`. Its turn is `gather` (who has which key, what is new for whom),
   `replace` (stop, then start), `walk_next` (one due member) and `finish` (generations, the host's next wake). The first two run
   once at one `now`, noted in the frame with all that a later step needs. `start_member` needs nothing of the others, and may be

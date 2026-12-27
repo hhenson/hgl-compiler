@@ -639,13 +639,13 @@ fn a_forwarding_call_reports_what_no_entry_can_reach() {
 /// arguments. It cannot fill a missing ordinary operator parameter.
 #[test]
 fn a_forwarded_operator_pack_cannot_supply_an_ordinary_input() {
-    let check = |call: &str, input_type: &str| {
+    let check = |call: &str, public_type: &str, candidate_type: &str| {
         module(&format!(
             r#"operator needs<R, ...Ps, ...As>(
-    f: const fn(...{{Ps}}) -> R, t: {input_type}, args: ...{{As for f}},
+    f: const fn(...{{Ps}}) -> R, t: {public_type}, args: ...{{As for f}},
 ) -> R
 impl const fn needs<R, ...Ps, ...As>(
-    f: const fn(...{{Ps}}) -> R, t: {input_type}, args: ...{{As for f}},
+    f: const fn(...{{Ps}}) -> R, t: {candidate_type}, args: ...{{As for f}},
 ) -> R => f(...args)
 const fn leaf(a: i64, b: i64) -> i64 => a - b
 const fn relay<R, ...Ps, ...As>(
@@ -654,22 +654,73 @@ const fn relay<R, ...Ps, ...As>(
 const fn used() -> i64 => relay(leaf, 5, 2)"#
         ))
     };
-    for call in ["needs(f, ...args)", "needs(f, 1, ...args)"] {
-        let checked = check(call, "i64");
+    for (call, public_type) in [
+        ("needs(f, ...args)", "i64"),
+        ("needs(f, 1, ...args)", "i64"),
+        ("needs(f, ...args)", "i64?"),
+    ] {
+        let checked = check(call, public_type, "i64");
         let [found] = checked.findings.as_slice() else {
             panic!("{call}: {}", checked.report);
         };
         assert_eq!(found.code, "operator/operator.no_candidate", "{call}");
         assert_eq!(found.rule, "GEN-5", "{call}");
-        assert!(checked.report.contains("`t`"), "{}", checked.report);
     }
     for (call, input_type) in [
         ("needs{t: 1}(f, ...args)", "i64"),
         ("needs(f, ...args)", "i64?"),
     ] {
-        let checked = check(call, input_type);
+        let checked = check(call, input_type, input_type);
         assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
     }
+}
+
+/// GEN-5, GEN-6, FN-18: an option the spread call supplies can rule out
+/// the only candidate that lets it omit an ordinary input.
+#[test]
+fn a_candidate_without_the_written_option_cannot_admit_an_omission() {
+    let checked = module(
+        r#"operator needs<R, ...Ps, ...As>(
+    f: const fn(...{Ps}) -> R, t: i64?, args: ...{As for f},
+) -> R
+impl const fn needs<R, ...Ps, ...As>(
+    f: const fn(...{Ps}) -> R, t: i64?, args: ...{As for f},
+) -> R => f(...args)
+impl const fn needs<R, ...Ps, ...As>{tag: i64}(
+    f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},
+) -> R => f(...args)
+const fn leaf(a: i64, b: i64) -> i64 => a - b
+const fn relay<R, ...Ps, ...As>(
+    f: const fn(...{Ps}) -> R, args: ...{As for f},
+) -> R => needs{tag: 1}(f, ...args)
+const fn used() -> i64 => relay(leaf, 5, 2)"#,
+    );
+    let [found] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(found.code, "operator/operator.no_candidate");
+    assert_eq!(found.rule, "GEN-5");
+}
+
+/// GEN-8, EXPR-5: a written type fixes the public input before checking
+/// whether the spread call can omit another input.
+#[test]
+fn a_spread_operator_call_checks_written_input_types_before_selection() {
+    let checked = module(
+        r#"operator needs<T, R, ...Ps, ...As>(
+    x: T, f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},
+) -> R
+impl const fn needs<T, R, ...Ps, ...As>(
+    x: T, f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},
+) -> R => f(...args)
+const fn leaf(a: i64, b: i64) -> i64 => a - b
+const fn relay<...Ts>(args: ...Ts) -> i64 => needs<i64>("wrong", leaf, ...args)
+const fn used() -> i64 => relay(5, 2)"#,
+    );
+    let [found] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(found.code, "type/type.mismatch");
 }
 
 /// EXPR-10, FN-18: the braces give a parameter the declaration writes
@@ -896,6 +947,87 @@ const fn called() -> i64 => {call}"#
         );
         if call.contains('{') {
             assert_eq!(codes.len(), 1, "{}", checked.report);
+        }
+    }
+}
+
+/// FN-8b, FN-14, FN-17c, FN-17e, MAP-2 (#3106): a dependent pack reads
+/// anonymous callbacks with the matched parameter's type and passes them on whole.
+#[test]
+fn a_dependent_pack_reads_anonymous_functions_in_context() {
+    let checked = module(
+        r#"const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn mapped<R>(f: const fn(i64) -> R, value: i64) -> R => f(value)
+const fn record(value: i64) { }
+const fn visited<R>(f: const fn(i64) -> R, value: i64) -> i64 {
+    f(value)
+    return value
+}
+const fn chained<T, R>(first: const fn(T) -> R, second: const fn(i64) -> T) -> R =>
+    first(second(1))
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => g(...args)
+const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => picked(g, ...args)
+const fn count_dependent_entries<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> i64 {
+    var count = 0
+    for arg in arg_keys(As) { count += 1 }
+    return count
+}
+operator pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+impl const fn pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => g(...args)
+
+const fn captured(n: i64) -> i64 => picked(apply, fn(x) => x + n, 2)
+fn composed(value: i64) -> i64 => picked(apply, fn(x) => x + 1, value)
+fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)
+fn mapped_list(items: list<i64, 3>) -> list<i64, 3> => map(applied, items, fn(x) => x + 1)
+test entries {
+    assert picked(apply, fn(x: i64) => x + 1, 2) == 3
+    assert picked(apply, value: 2, f: fn(x) => x + 1) == 3
+    assert outer(apply, (fn(x) => x + 1), 2) == 3
+    assert outer(apply, value: 2, f: fn(x: i64) => x + 1) == 3
+    assert pass(apply, fn(x) => x + 1, 2) == 3
+    assert pass(apply, value: 2, f: fn(x: i64) => x + 1) == 3
+    assert count_dependent_entries(apply, fn(x) => x + 1, 2) == 2
+    let inferred = picked(mapped, fn(x) => x + 1, 2)
+    assert inferred == 3
+    assert picked(visited, fn(x) => record(x), 2) == 2
+    let inferred_in_steps = picked(chained, fn(x) => x + 1, fn(x) => x + 1)
+    assert inferred_in_steps == 3
+}"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
+#[test]
+fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {
+    let declarations = r#"const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn target<...Fields>(x: i64, fields: ...{Fields}) -> i64 => x
+const fn named(f: const fn(price: i64) -> i64, value: i64) -> i64 => f(value)
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+operator pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+impl const fn pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+"#;
+    for wrapper in ["picked", "pass"] {
+        for (entries, code) in [
+            ("apply, fn(x: f64) => 1, 2", "type/type.mismatch"),
+            ("apply, fn(x) => \"a\", 2", "type/type.mismatch"),
+            ("apply, fn(x, y) => 1, 2", "type/type.mismatch"),
+            ("named, fn(x) => x + 1, 2", "type/type.mismatch"),
+            (
+                "apply, fn(x) => x + 1, fn(n: i64) => n",
+                "type/function.value",
+            ),
+            ("target, 2, extra: fn(n: i64) => n", "type/function.value"),
+            ("apply, fn(x) => missing_name, 2", "name/name.unknown"),
+        ] {
+            let checked = module(&format!(
+                "{declarations}const fn called() -> i64 => {wrapper}({entries})"
+            ));
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, code, "{}", checked.report);
         }
     }
 }
