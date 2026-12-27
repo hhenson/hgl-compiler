@@ -864,8 +864,9 @@ const fn first_name<...Ts{1:*}>(items: tuple<...Ts>) -> str
 const fn first_shape<...Ts>(items: ...Ts) -> Shape
     requires any T in types(Ts) { T is Shape } && each T in types(Ts) { T is Shape }
 => items[0]
+const FIRST: i64 = 0
 const fn first_equal<...Ts{1:*}>(items: tuple<...Ts>) -> Shape
-    requires Round == Ts[0]
+    requires Round == Ts[FIRST]
 => items[0]
 "#,
     );

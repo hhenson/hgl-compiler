@@ -34,6 +34,8 @@ pub(in crate::values) struct Made {
     /// What answers each requirement the callee states at this call
     /// (`hir::Answer`), with the call's generic arguments in place.
     pub(super) answers: Vec<hir::Answer>,
+    /// Callback laws established where the call was written (GEN-18).
+    pub(super) laws: Vec<LawAnswer>,
     /// The module whose test candidates are in scope while making this call.
     pub(super) test_candidates: Option<crate::TestCandidateScope>,
     /// For a call of an operation the enclosing declaration requires
@@ -89,7 +91,7 @@ use crate::INSTANCES;
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
     for body in module.statement_bodies() {
-        made_in(program, body, given);
+        made_in(program, None, body, given);
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -219,7 +221,7 @@ pub(in crate::values) fn instances_hold(
                 } else {
                     body
                 };
-                made_in(program, roots, &mut made);
+                made_in(program, Some((index, position)), roots, &mut made);
                 forwarding = values::has_forwarded_calls(body);
                 if has_generic_value_label(body) {
                     generic_value_labels.insert((index, position));
@@ -228,7 +230,7 @@ pub(in crate::values) fn instances_hold(
             let body_calls = made.len();
             let independent = source.body((index, position)).map(|body| {
                 let mut calls = Vec::new();
-                made_in(program, body, &mut calls);
+                made_in(program, Some((index, position)), body, &mut calls);
                 calls
                     .iter()
                     .map(|call| source_call_key(program, call))
@@ -844,6 +846,7 @@ pub(in crate::values) fn instances_hold(
                     type_packs: call.type_packs,
                     constants: call.constants,
                     forwarded: false,
+                    laws: Vec::new(),
                     answers: call.answers,
                     test_candidates: call.test_candidates,
                     at: call.at,
@@ -944,6 +947,7 @@ pub(in crate::values) fn instances_hold(
                     type_packs,
                     constants: call.constants.clone(),
                     forwarded,
+                    laws: call.laws.clone(),
                     answers,
                     test_candidates: call.test_candidates.or(made.test_candidates),
                     at: call.at,
@@ -1070,6 +1074,7 @@ pub(in crate::values) fn instances_hold(
                                 type_packs,
                                 constants,
                                 forwarded: false,
+                                laws: Vec::new(),
                                 answers,
                                 test_candidates: typer.env.test_candidates,
                                 at: call.at,
@@ -1091,6 +1096,7 @@ pub(in crate::values) fn instances_hold(
                 type_packs,
                 constants,
                 forwarded,
+                laws,
                 answers,
                 test_candidates,
                 at,
@@ -1138,7 +1144,13 @@ pub(in crate::values) fn instances_hold(
                             let reported = typer.results.diagnostics.len();
                             typer.check_forwarded_packs(root, callee, &generics, &type_packs);
                             if typer.results.diagnostics.len() == reported {
-                                typer.pack_requires_met(root, callee, &generics, &type_packs);
+                                typer.pack_requires_met_with_laws(
+                                    root,
+                                    callee,
+                                    &generics,
+                                    &type_packs,
+                                    &laws,
+                                );
                             }
                         } else {
                             typer.instance_met((call.outermost(), at), callee, &generics);
@@ -1188,6 +1200,7 @@ pub(in crate::values) fn instances_hold(
                             defaulted: Vec::new(),
                             constants,
                             answers,
+                            laws: Vec::new(),
                             test_candidates,
                             required: None,
                             at,
@@ -1973,6 +1986,7 @@ struct Resolved {
     type_packs: Vec<hir::TypePackArgument>,
     constants: ConstArguments,
     forwarded: bool,
+    laws: Vec<LawAnswer>,
     answers: Vec<hir::Answer>,
     test_candidates: Option<crate::TestCandidateScope>,
     at: Location,
@@ -2184,6 +2198,7 @@ pub(super) fn applied_in(
                 defaulted: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
+                laws: Vec::new(),
                 test_candidates,
                 required: None,
                 at,
@@ -2336,11 +2351,75 @@ pub(super) fn given_in(
     }
 }
 
-/// The calls of generic declarations `statements` make, at any depth.
-fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
+/// The calls a body makes at any depth, with its lexical callback laws.
+fn made_in(
+    program: &Program,
+    caller: Option<(usize, usize)>,
+    body: &hir::Body,
+    made: &mut Vec<Made>,
+) {
     crate::instance_set::walk_body_calls(body, &mut |expression| {
-        made_at(program, expression, made)
+        let first = made.len();
+        made_at(program, expression, made);
+        let ExprKind::Call { arguments, .. } = &expression.kind else {
+            return;
+        };
+        for call in &mut made[first..] {
+            if call
+                .type_packs
+                .iter()
+                .any(|pack| pack.forwarded_from.is_some())
+            {
+                call.laws = forwarded_call_laws(program, caller, call.callee, arguments);
+            }
+        }
     });
+}
+
+/// GEN-7, GEN-18: preserve the law known at a call before its forwarded
+/// pack has concrete keys. A formal supplies only what its caller states.
+fn forwarded_call_laws(
+    program: &Program,
+    caller: Option<(usize, usize)>,
+    callee: (usize, usize),
+    arguments: &[hir::Argument],
+) -> Vec<LawAnswer> {
+    let module = &program.modules[callee.0];
+    let Detail::Callable(signature) = &module.details[callee.1] else {
+        return Vec::new();
+    };
+    let Some(condition) = module.declarations[callee.1].requirement(program) else {
+        return Vec::new();
+    };
+    super::super::law_calls::verdicts(&condition, &|node| {
+        let (law, name) = crate::laws::query(module, (node.owner, node.body()), node.used)?;
+        let slot = crate::laws::parameter(signature, &name)?;
+        let answer = arguments
+            .iter()
+            .find(|argument| argument.parameter == Some(slot))
+            .and_then(|argument| {
+                let value = &argument.value;
+                if let ExprKind::StaticCallable(callback) = &value.kind
+                    && let Callee::Parameter { parameter, .. } = callback.as_ref()
+                {
+                    let (module, declaration) = caller?;
+                    let unit = &program.modules[module];
+                    let Detail::Callable(signature) = &unit.details[declaration] else {
+                        return None;
+                    };
+                    let owner = unit.declarations[declaration].typing_owner();
+                    return crate::laws::stated(
+                        unit,
+                        (owner, program.body_tree.owner(owner)),
+                        signature,
+                        *parameter,
+                        law,
+                    );
+                }
+                crate::laws::value(program, law, value)
+            });
+        Some(answer)
+    })
 }
 
 /// True where a generic graph deferred a tail `switch` return-coverage
@@ -2681,6 +2760,7 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
                 defaulted: defaulted.clone(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
+                laws: Vec::new(),
                 test_candidates: None,
                 required: None,
                 at: expression.at,
@@ -2733,6 +2813,7 @@ fn make_call(
                 defaulted: defaulted.clone(),
                 constants,
                 answers: requirements.clone(),
+                laws: Vec::new(),
                 test_candidates: callee.test_candidates(),
                 required: None,
                 at,
@@ -2749,6 +2830,7 @@ fn make_call(
             defaulted: Vec::new(),
             constants: ConstArguments::default(),
             answers: Vec::new(),
+            laws: Vec::new(),
             test_candidates: None,
             required: Some(*requirement),
             at,

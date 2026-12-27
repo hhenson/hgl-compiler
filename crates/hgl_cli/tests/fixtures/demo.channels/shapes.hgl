@@ -264,4 +264,25 @@ integration_test positions_of_a_list {
     assert texts(run{length: 30s} channels::listened()) == ["[low, high]", "[high]"]
 }
 
+# TYPE-7, SVC-30: a list of an empty enum reaches the provider, which replies
+# with an empty atomic set of the same enum.
+enum Empty {}
+channel empty_collections(send: list<Empty>) -> atomic<set<Empty>>
+export native adaptor empty_responder serves empty_collections
+fn empty_list() -> list<Empty> { yield 1ms: [] }
+fn empty_set_size(values: atomic<set<Empty>>) -> str {
+    when { return convert<str>(len(values)) }
+}
+adaptor exchanging_empty_collections serves channels::heard {
+    channels::heard = empty_set_size(empty_collections(empty_list()))
+}
+integration_test collections_of_an_empty_enum {
+    bind exchanging_empty_collections
+    bind empty_responder
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["0"]
+}
+
 # eval-run: compiler, 0 tests: Emitted conversions, at any depth, of what crosses between a call and a native provider, and its offers of deltas (SVC-30, TYPE-16, CSVC-20, #2483)

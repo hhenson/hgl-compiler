@@ -1306,6 +1306,7 @@ impl<'a> Typer<'a> {
                 defaulted: self.defaulted_of(callee),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
+                laws: Vec::new(),
                 test_candidates: self.env.test_candidates,
                 required: None,
                 at,
