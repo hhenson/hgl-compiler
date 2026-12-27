@@ -527,6 +527,7 @@ analyser: partial
 
 analyser: partial
 
+- A result payload reached through a struct-proved binding and given to a `var` parameter reports only `binding.immutable` (EXPR-34, FN-15, #3079). Tests: `is_values.rejected`.
 - An assignment to a place that is never assigned rejects with `binding.immutable`: a module `const`, a field of an `error`, a part of `out` of a `ref` result, and a compound assignment to that `out`. An assignment to `.value` or `.error` of a result, or the place given to a `var` parameter, is one `binding.immutable`, and not the guard's `result.required_variant` (#1282): through a nullable read, from a module constant, from a capture, when the place settles in a graph instance, and before the exact write-back type is checked. A read in the place's own index keeps its report. A compound assignment to `out` outside a `when` reports `out.lifecycle` once.
 - An element of a `str` or a `bytes`, and in a graph one of a window, is read-only: assigning it, compound or not, or giving it to a `var` parameter is `binding.immutable` (GEN-20b, #2935). Tests: `element_reads`.
 - Left: assignments bind `setitem_` and `setattr_` and select their candidates; a list write's option, a program candidate's read and write-back, and the places in composition.
