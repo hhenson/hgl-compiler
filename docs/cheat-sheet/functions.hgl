@@ -42,3 +42,18 @@ fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)
 test default_coordinates {
     assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
 }
+
+abstract struct Shape { name: str }
+abstract struct Flat : Shape { sides: i64 }
+struct Square : Flat {}
+struct Round : Shape {}
+
+operator kind<T>(value: T) -> str
+impl const fn kind(value: Shape) -> str => "shape"
+impl const fn kind(value: Flat) -> str => "flat"
+
+# GEN-41: the nearer parent wins when both candidates take a parent.
+test nearer_parent {
+    assert kind(Round(name: "a")) == "shape"
+    assert kind(Square(name: "b", sides: 4)) == "flat"
+}

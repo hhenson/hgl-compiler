@@ -1430,10 +1430,21 @@ impl<'a> Typer<'a> {
         at: Location,
         signature: &Signature,
         (arguments, packs): (
-            impl Iterator<Item = Option<&'g Argument>>,
+            impl Iterator<Item = Option<&'g Argument>> + Clone,
             &[hir::TypePackArgument],
         ),
     ) {
+        // Keep the other type slots symbolic so a rejection is attributed
+        // to this pack. Its member keys still need their resolved values.
+        let constants: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(arguments.clone())
+            .filter_map(|(generic, argument)| match argument {
+                Some(argument @ Argument::Constant(_)) => Some((generic.at, argument)),
+                _ => None,
+            })
+            .collect();
         let inputs = || signature.parameters.iter().map(|parameter| &parameter.ty);
         for (index, (generic, found)) in signature.generics.iter().zip(arguments).enumerate() {
             let pack = packs.iter().find(|pack| pack.parameter == index);
@@ -1454,7 +1465,7 @@ impl<'a> Typer<'a> {
                 } else if let Some(pack_types) = &pack_types {
                     // A bare variadic parameter spreads just as it does in a tuple.
                     pack_types
-                        .project_known(&Type::Tuple(vec![position.clone()]), &[], &[])
+                        .project_known(&Type::Tuple(vec![position.clone()]), &constants, &[])
                         .0
                 } else {
                     return false;

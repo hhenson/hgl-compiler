@@ -492,3 +492,40 @@ fn a_value_function_pack_requires_ordinary_types() {
         checked.report
     );
 }
+
+/// CTRL-10, EXPR-9: a nested conditional can supply the type of an
+/// empty sibling through its own nonempty arm.
+#[test]
+fn a_nested_conditional_supplies_an_empty_branch_type() {
+    let checked = module(concat!(
+        "const fn first(a: bool, b: bool) -> list<i64> {\n",
+        "    let xs = if a { [] } else { if b { [] } else { [1] } }\n",
+        "    return xs\n",
+        "}\n",
+        "const fn last(a: bool, b: bool) -> list<i64> {\n",
+        "    let xs = if a { if b { [] } else { [1] } } else { [] }\n",
+        "    return xs\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-1a, GEN-17: the call's constant key selects the reflected member
+/// that stands in the ordinary signature. The temporal callback can hold
+/// the atomic member itself.
+#[test]
+fn a_constant_key_selects_a_pack_member_in_an_ordinary_position() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "fn read_quote(quote: atomic<Quote>, count: i64) -> i64 => count\n",
+        "fn select<const K: str, ...Ps>(read: fn(...{Ps}) -> i64, apply: const fn(Ps[K]) -> i64) -> i64 => 1\n",
+        "fn accepted() -> i64 => select<\"count\">(read_quote, fn(x) => 1)\n",
+        "fn rejected() -> i64 => select<\"quote\">(read_quote, fn(x) => 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:25 type/type.not_ordinary FN-1"],
+        "{}",
+        checked.report
+    );
+}
