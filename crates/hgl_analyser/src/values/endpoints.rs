@@ -293,14 +293,18 @@ if only.sequence() && only.view().entries().next().is_none());
             )
         };
         // TIME-3: `valid()` and `modified()` select every temporal input.
-        // Report the call once in `start` if it selects any (TIME-5).
+        // Report the call once in `start` if it selects any (TIME-5). A
+        // pack that admits no entry gives no input to select (GEN-10c).
         if self.modes.hook() == Some(Hook::Start)
             && arguments.is_empty()
             && matches!(
                 operation,
                 EndpointOperation::Valid | EndpointOperation::Modified
             )
-            && let Some(&input) = self.temporal_inputs().first()
+            && let Some(input) = self
+                .temporal_inputs()
+                .into_iter()
+                .find(|&input| self.pack_cardinality(input).1 != Some(0))
         {
             let name = self.flow.locals()[input].name.clone();
             self.input_lifecycle(list.at(), &name);
