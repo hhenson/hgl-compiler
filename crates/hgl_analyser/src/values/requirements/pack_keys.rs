@@ -381,7 +381,8 @@ pub(super) fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> 
         (false, true) => left,
         _ => return None,
     };
-    if operand.operations().any(|part| part.bare_name() == Some(name)) {
+    let is_key = |part: SourceUse| part.bare_name() == Some(name);
+    if operand.operations().any(is_key) {
         return None;
     }
     Some((operand, present))
