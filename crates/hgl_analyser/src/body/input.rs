@@ -83,12 +83,13 @@ impl ParsedFile {
 }
 
 /// One silent parser result for the bundled core (UNIT-11). Only the green
-/// tree crosses threads. Each attachment has its own root and the same supplied id.
+/// tree and frozen data cross threads. Each attachment has its own syntax root.
 #[derive(Debug)]
 pub struct CoreInput {
     source: Arc<hgl_source::SourceFile>,
     parsed: hgl_parser::Parse,
     omit: Vec<Span>,
+    pub(super) built: OnceLock<super::build::BuiltFile>,
     verified: OnceLock<super::verify::Stats>,
 }
 
@@ -99,6 +100,7 @@ impl CoreInput {
             source: Arc::new(source),
             parsed,
             omit,
+            built: OnceLock::new(),
             verified: OnceLock::new(),
         }
     }
@@ -118,11 +120,16 @@ impl ParsedFile {
     /// True only for an unchanged attachment. A path or the supplied flag
     /// alone must never let a custom core skip verification.
     pub fn shares_core(&self) -> bool {
-        self.verification().is_some()
+        self.unchanged_core().is_some()
     }
 
     pub(super) fn verification(&self) -> Option<&OnceLock<super::verify::Stats>> {
-        let base = self.bundled.as_ref()?;
+        self.unchanged_core().map(|base| &base.verified)
+    }
+
+    /// Building and verifying must agree on which inputs are unchanged.
+    pub(super) fn unchanged_core(&self) -> Option<&CoreInput> {
+        let base = self.bundled.as_deref()?;
         (self.compiler_supplied
             && !self.rejection_owner
             && self.supplied_configuration.is_none()
@@ -132,7 +139,7 @@ impl ParsedFile {
             && self.root.parent().is_none()
             && std::ptr::eq(self.root.green(), base.parsed.syntax().green())
             && self.comparisons == base.parsed.comparisons)
-            .then_some(&base.verified)
+            .then_some(base)
     }
 }
 

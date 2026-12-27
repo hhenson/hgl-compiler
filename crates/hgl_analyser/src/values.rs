@@ -165,6 +165,7 @@ mod operands;
 mod pack_entries;
 // How many types a type pack has in the body of its declaration (GEN-10).
 mod pack_lengths;
+pub(crate) use pack_lengths::resolved_tuple_position;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
 // The call an operator gives once its candidate is known (GEN-5, GEN-7).
@@ -187,7 +188,7 @@ pub(crate) use node::republished;
 // Omitted configuration defaults in selected operator calls (GEN-6, UNIT-8).
 mod operator_defaults;
 pub(crate) use operator_defaults::{
-    fit_operator_default, fit_required_configuration, operator_default_answers,
+    applied_parameter, fit_operator_default, fit_required_configuration, operator_default_answers,
 };
 // A requirement whose candidates tie on a nullable operand (GEN-5, GEN-16).
 mod nullable_ties;

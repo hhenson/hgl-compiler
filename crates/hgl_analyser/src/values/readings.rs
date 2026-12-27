@@ -57,8 +57,8 @@
 //! What a reading changed decides where it may be used again. A reading
 //! that left typing unchanged (no report, result or flow change) is
 //! *pure* and can be reused wherever its context recurs, including a
-//! committed read. FMT-3 retry records travel with the HIR of a pure
-//! read. They are consumed only after typing.
+//! committed read. FMT-3 retry records, GEN-5 observations and warning
+//! facts (UNIT-12, ERR-10) travel with its HIR for use after typing.
 //! A reading that changed something serves only a trial that takes it
 //! back ([`Typer::take_back`]), which asks only for the value read and
 //! whether it was reported. A reading used again without its effects is
@@ -120,7 +120,7 @@ impl<'a> Typer<'a> {
             sinks: self.results.sinks(),
             solver,
             spent: self.spent,
-            reports: self.results.reports().map_or(0, super::Reports::len),
+            results: self.results.mark(),
             patterns: self.env.program.pattern_mark(),
             footprint: self.footprint(),
         })
@@ -138,8 +138,10 @@ impl<'a> Typer<'a> {
 
     fn footprint(&self) -> Footprint {
         Footprint {
-            // Observations are replayable, like FMT-3 patterns.
-            results: self.results.footprint(),
+            // A trial rolls both back. Replaying warning facts alone
+            // cannot restore the judgement or the pending part check.
+            requirement_uses: self.requirement_use_mark(),
+            deferred_bodies: self.deferred_bodies.len(),
             type_queries: self.type_query_locations.len(),
             immediate_calls: self
                 .anonymous_flow
@@ -177,10 +179,10 @@ impl<'a> Typer<'a> {
             && self.flow == context.flow
     }
 
-    /// True when nothing has changed since `context` was taken, but the
-    /// caches: the reading made since then is pure.
+    /// True when only caches and replayable observations have changed.
     pub(super) fn unchanged_since(&self, context: &Context<'a>) -> bool {
         self.footprint() == context.footprint
+            && self.results.unchanged_since(context.results)
             && Rc::ptr_eq(&self.env, &context.env)
             && self.modes == context.modes
             && self.results.sinks() == context.sinks
@@ -209,9 +211,7 @@ impl<'a> Typer<'a> {
         pure: bool,
     ) -> Option<(Read, bool)> {
         let found = self.kept_reading(at, expected, pure)?;
-        if let Some(reports) = self.results.reports() {
-            reports.replay(&found.reports);
-        }
+        self.results.replay(&found.observations);
         if !found.patterns.is_empty() {
             self.env
                 .program
@@ -230,8 +230,8 @@ impl<'a> Typer<'a> {
     }
 
     /// Keeps a reading made in `context`, which reported nothing where
-    /// `clean`; it is pure where nothing has changed since `context`
-    /// but the caches. One that spent the construct's allowance is not
+    /// `clean`. A pure reading keeps its observations for replay.
+    /// One that spent the construct's allowance is not
     /// kept: it read less than a reading with allowance would.
     pub(super) fn keep_reading(
         &mut self,
@@ -252,12 +252,11 @@ impl<'a> Typer<'a> {
             Box::default()
         };
         self.readings.by_node.entry(at).or_default().push(Reading {
-            reports: self
-                .results
-                .reports()
-                .filter(|_| pure)
-                .map(|reports| reports.since(context.reports))
-                .unwrap_or_default(),
+            observations: if pure {
+                self.results.observations_since(context.results)
+            } else {
+                Default::default()
+            },
             patterns,
             expected,
             context,

@@ -550,7 +550,7 @@ fn a_capture_is_read_through_two_connections() {
     else {
         panic!("`captured_value` begins with a `let`");
     };
-    let ExprKind::Capture(call) = &seen.kind else {
+    let ExprKind::Capture { call, .. } = &seen.kind else {
         panic!("the `let` holds a capture, and this is {:?}", seen.kind);
     };
     let ExprKind::Call { arguments, .. } = &call.kind else {
@@ -1359,7 +1359,7 @@ fn nested_capture_recovery_preserves_deferred_operator() {
     else {
         panic!("`composed` begins with a `let`");
     };
-    let ExprKind::Capture(op) = &seen.kind else {
+    let ExprKind::Capture { call: op, .. } = &seen.kind else {
         panic!("the `let` holds a capture");
     };
     let ExprKind::Call {

@@ -13,3 +13,26 @@ test a_function_written_in_place {
     assert reverse(3) == -3
     assert one_more(3) == 4
 }
+
+# GEN-6g, EXPR-5, FN-6: the omitted factors become a list<f64>.
+operator calibrated<T, C>(reading: T, factors: C = [1]) -> T
+impl const fn calibrated<U>(reading: U, factors: list<U>) -> U requires mul_(U, U) -> U {
+    var adjusted = reading
+    for factor in factors { adjusted = adjusted * factor }
+    return adjusted
+}
+
+fn measured(reading: f64) -> f64 => calibrated(reading)
+
+test inherited_factors {
+    assert eval measured(reading: [2.5]) == [2.5]
+    assert calibrated(2.5, [2.0]) == 5.0
+}
+
+# GEN-10d, UNIT-8: the point supplies the types of the omitted coordinates.
+const fn origin<...Ts>(point: tuple<...Ts>, const offset: tuple<...Ts> = (0, 0)) -> tuple<...Ts> => offset
+fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)
+
+test default_coordinates {
+    assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
+}
