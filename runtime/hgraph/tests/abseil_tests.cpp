@@ -1,6 +1,9 @@
 // Abseil's Cord as this library compiles it (third_party/abseil, hgl-compiler#2823), under the library's own
 // standard, warnings and sanitizers. `bytes`, which is over it, has its own tests (bytes_tests.cpp).
 #include <absl/strings/cord.h>
+#include <absl/strings/cord_buffer.h>
+
+#include <hglrt/bytes.h>
 
 #include <atomic>
 #include <cstddef>
@@ -57,5 +60,19 @@ TEST_CASE("a cord joins, cuts and compares blocks, and gives them back on the la
             CHECK(same);
         }
         CHECK(given_back.load() == blocks);
+    }
+}
+
+TEST_CASE("bytes copy a text that is given away where Abseil gives the copy one block, and keep a longer one") {
+    constexpr std::size_t most = absl::CordBuffer::kDefaultLimit;
+    for (const std::size_t size : {most, most + 1}) {
+        CAPTURE(size);
+        std::string text(size, 'a');
+        // No room is left over, for which a text of any length is copied.
+        REQUIRE(text.capacity() < 2 * size);
+        const char* const memory = text.data();
+        const hglrt::bytes given{std::move(text)};
+        REQUIRE(given.one_block().has_value());
+        CHECK((given.one_block()->data() == memory) == (size > most));
     }
 }

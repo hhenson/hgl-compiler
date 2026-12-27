@@ -223,8 +223,11 @@ impl BuildSession {
         }
         let found = Toolchain::from_hgraph(hgraph, debug, no_pch, interrupt);
         interrupt.check()?;
-        let toolchain = match found {
-            Ok(toolchain) => toolchain,
+        let (toolchain, toolchain_key) = match found.and_then(|toolchain| {
+            let key = toolchain.try_key(&workspace.cache)?;
+            Ok((toolchain, key))
+        }) {
+            Ok(pair) => pair,
             Err(reason) => {
                 PreviousBuild::invalidate(&workspace, previous.as_ref())?;
                 return Err(reason);
@@ -235,7 +238,6 @@ impl BuildSession {
             // left to what a debugger's integration reads.
             eprintln!("hgl: {}", toolchain.hgraph().said());
         }
-        let toolchain_key = toolchain.key();
         let jobs = chosen_jobs(jobs, std::env::var(build::JOBS).ok());
         Ok(Self {
             workspace,
@@ -385,7 +387,7 @@ impl BuildSession {
         // A reusable debug launch needs the sources from its line tables
         // as well as the executable.
         artifacts.extend(debug_sources);
-        if self.toolchain.key() != self.toolchain_key {
+        if self.toolchain.try_key(&self.workspace.cache)? != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
         self.files.validate()?;

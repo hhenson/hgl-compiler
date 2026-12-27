@@ -192,6 +192,8 @@ impl Program {
         // once the selected parameter supplies a concrete context.
         // GEN-7l: a default that names a generic value parameter is read
         // again too, since the argument can decide what a rule asks of it.
+        // EXPR-7: keep settled packs even when placing the default without
+        // a second reading. They supply the length for a tuple index.
         // GEN-16: a call that the declaration's `requires` answers keeps
         // that answer, which a second reading would select anew.
         let named = |given: &dyn Fn(&crate::GenericParameter) -> bool| -> Vec<Location> {
@@ -213,10 +215,18 @@ impl Program {
                     && use_.at.span.end <= at.span.end
             })
         };
+        let packs = named(&|generic| matches!(generic.kind, crate::GenericKind::Pack { .. }));
+        let settled = crate::values::default_arguments_settled(default, &own, generics, type_packs);
+        let names_packs = settled && default.names_generic_parameter(&packs);
         let reread = default.needs_contextual_specialization(&parameter.ty)
-            || (uses.is_empty() && default.names_generic_parameter(&values) || deferred())
-                && crate::values::default_arguments_settled(default, &own, generics, type_packs);
-        let type_packs = if reread { type_packs } else { &[] };
+            || settled
+                && (uses.is_empty() && (default.names_generic_parameter(&values) || names_packs)
+                    || deferred());
+        let type_packs = if reread || names_packs {
+            type_packs
+        } else {
+            &[]
+        };
         let reports = RefCell::new(Diagnostics::new());
         let requirements = if uses.is_empty() {
             Vec::new()
@@ -595,6 +605,11 @@ impl Program {
         // nothing and the read is the local's.
         let locals = &body.locals;
         walk_statements_mut(&mut body.statements, &mut |expression| {
+            // EXPR-7, GEN-13: the first walk visits an index before its
+            // operands. Only now has a generic position become a literal.
+            if let ExprKind::Index { base, index } = &mut expression.kind {
+                self.place_tuple_index(base, index);
+            }
             if let ExprKind::Narrowed(local) = expression.kind
                 && !matches!(&locals[local].ty, Type::Nullable(payload) if **payload == expression.ty)
             {
@@ -789,6 +804,28 @@ impl Program {
                 self.place_path(callee, instance, functions);
             }
             _ => {}
+        }
+    }
+
+    /// EXPR-7: normalize a negative constant tuple index once specialization
+    /// fixes the tuple's element count (including in defaults with `GEN-16`
+    /// required calls that are placed without rereading).
+    fn place_tuple_index(&self, base: &Expr, index: &mut Expr) {
+        let ExprKind::Literal(Value::Int(position)) = &mut index.kind else {
+            return;
+        };
+        if *position >= 0 {
+            return;
+        }
+        let payload = match &base.ty {
+            Type::Atomic(inner) => inner.as_ref(),
+            other => other,
+        };
+        if let Type::Tuple(elements) = payload
+            && let Some(resolved) =
+                crate::values::resolved_tuple_position(self, elements, *position)
+        {
+            *position = resolved;
         }
     }
 

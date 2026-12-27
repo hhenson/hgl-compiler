@@ -382,8 +382,6 @@ impl<'a> Typer<'a> {
         read: Option<Expr>,
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
-        let config = node.configured().then_some(node);
-        let mut read = read;
         let (Some(left), Some(right), Some((CoreName::Binary(operator), span))) = (
             node.operand(Operand::Left),
             node.operand(Operand::Right),
@@ -393,9 +391,44 @@ impl<'a> Typer<'a> {
         };
         let operator_at = Location::new(self.env.file, span);
         self.symbol_tokens.insert(node.at(), operator_at);
-        if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
-            return self.logic_link(node, (operator, operator_at), (read, left, right));
-        }
+        self.with_symbol_limit(operator_at, |typer| {
+            let operands = (read, left, right);
+            let token = (operator, operator_at);
+            if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
+                typer.logic_link(node, token, operands)
+            } else {
+                typer.read_nonlogical_link(node, token, operands, place)
+            }
+        })
+        .unwrap_or((ExprKind::Unread, Type::Unknown))
+    }
+
+    /// EXPR-20, GEN-10b: schema probes, nullable retries and final
+    /// selection belong to one link. Nested operands own separate limits.
+    fn with_symbol_limit<T>(
+        &mut self,
+        at: Location,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        self.with_witness_limit(at, |typer| {
+            let outer = typer.scoped_symbol.replace(at);
+            let result = read(typer);
+            typer.scoped_symbol = outer;
+            result
+        })
+    }
+
+    // EXPR-6: nested Boolean operands recurse through binary_link. Keep
+    // the large schema and comparison temporaries off that call stack.
+    #[inline(never)]
+    fn read_nonlogical_link(
+        &mut self,
+        node: &SourceUse,
+        (operator, operator_at): (BinaryOperator, Location),
+        (mut read, left, right): (Option<Expr>, SourceUse, SourceUse),
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let config = node.configured().then_some(node);
         // TST-4: "Harness comparison is intrinsic: compare presence,
         // exact present data, and shape/length; overload candidates
         // cannot change it."
@@ -698,7 +731,10 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let mark = self.mark();
-        let (kind, _) = self.call_symbol(boolean_symbol(form, at), identity, given);
+        let Some((kind, _)) = self.try_call_symbol(boolean_symbol(form, at), identity, given)
+        else {
+            return Some((ExprKind::Unread, Type::Unknown));
+        };
         if self.results.diagnostics.len() != mark.results.diagnostics {
             return None;
         }
@@ -1361,6 +1397,17 @@ impl<'a> Typer<'a> {
     /// Select a graph symbol once its operands have settled (GEN-5, GEN-7).
     /// Keep the operand HIR in written order and reuse the source selection.
     pub(super) fn settle_symbol(&mut self, kind: &ExprKind) -> Option<(ExprKind, Type)> {
+        let (ExprKind::DeferredNegation { at, .. } | ExprKind::DeferredBinary { at, .. }) = kind
+        else {
+            return None;
+        };
+        // GEN-10b: replay includes the pending configuration as well as
+        // selection. The call at this token must keep the same allowance.
+        self.with_symbol_limit(*at, |typer| typer.read_deferred_symbol(kind))
+            .unwrap_or(Some((ExprKind::Unread, Type::Unknown)))
+    }
+
+    fn read_deferred_symbol(&mut self, kind: &ExprKind) -> Option<(ExprKind, Type)> {
         match kind {
             ExprKind::DeferredNegation {
                 operator,
@@ -1539,7 +1586,9 @@ impl<'a> Typer<'a> {
             .filter(|operand| nullable(operand))
             .map(|operand| operand.value.at)
             .collect();
-        let (kind, ty) = self.call_symbol(symbol.clone(), identity, given);
+        let Some((kind, ty)) = self.try_call_symbol(symbol.clone(), identity, given) else {
+            return Some((ExprKind::Unread, Type::Unknown));
+        };
         // TYPE-14: the candidate takes each nullable operand whole, a
         // `T?` still; one that reads its payload is a payload comparison.
         let selected = matches!(
@@ -2081,6 +2130,34 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-20, GEN-10b: give the whole selection the same allowance as
+    /// the named call, including every candidate, retry and default.
+    fn call_symbol(
+        &mut self,
+        symbol: Symbol,
+        operator: OperatorRef,
+        given: Vec<Given>,
+    ) -> (ExprKind, Type) {
+        self.try_call_symbol(symbol, operator, given)
+            .unwrap_or((ExprKind::Unread, Type::Unknown))
+    }
+
+    // A speculative comparison or Boolean probe must keep exhaustion
+    // instead of rolling it back and falling through to an intrinsic.
+    fn try_call_symbol(
+        &mut self,
+        symbol: Symbol,
+        operator: OperatorRef,
+        given: Vec<Given>,
+    ) -> Option<(ExprKind, Type)> {
+        if self.scoped_symbol == Some(symbol.at) {
+            return Some(self.select_symbol(symbol, operator, given));
+        }
+        self.with_witness_limit(symbol.at, |typer| {
+            typer.select_symbol(symbol, operator, given)
+        })
+    }
+
     /// The call a symbol stands for: of `operator`, with `given`, the
     /// operands in their places and the configuration's entries by
     /// their names.
@@ -2090,7 +2167,7 @@ impl<'a> Typer<'a> {
     /// A symbol's operands select as the arguments of the call do. The
     /// type its place expects is not asked of the candidates: the
     /// result is checked against it where the symbol stands.
-    fn call_symbol(
+    fn select_symbol(
         &mut self,
         symbol: Symbol,
         operator: OperatorRef,

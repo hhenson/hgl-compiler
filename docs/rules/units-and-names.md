@@ -10,7 +10,7 @@ parser: done
 
 analyser: done
 
-- Assembles a module's files: one scope, one unnamed file, unique part names
+- Assembles a module's files with one scope, at most one unnamed file and unique part names. A file whose header path lacks an identifier between dots or after the last dot joins no module.
 
 hgraph: done
 
@@ -86,6 +86,7 @@ analyser: partial
 lowering: partial
 
 - Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
+- When lowering reads a generic declaration, `call_inputs::left_out` fits aggregate defaults to the selected input type (EXPR-5). A nullable candidate that refuses its operator's default keeps its own null (GEN-6g). A sequenced eval holds the fitted default (EXPR-2, #3175).
 - A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559).
 - Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
 
@@ -124,7 +125,7 @@ analyser: partial
 analyser: done
 
 - When the program has the module `core`, a name nothing nearer binds is its public declaration of that name
-- `hgl` supplies the pinned core's module to a program whose source roots hold none
+- `hgl` supplies the pinned core's module to a program whose source roots hold none. An incomplete path such as `module core .` leaves the bundled core available.
 - A name neither the program nor core binds is UNIT-10's to reject
 
 ## UNIT-12
@@ -198,7 +199,7 @@ analyser: done
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
 - Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`).
 - Limit: a module's constant or default has one value for the whole program. One that selects otherwise in two applications is `application.value`, a local code; check and build those applications one at a time (#2458).
-- Its path is no other file's: the first file of the path is the unit and each later one is reported (`application.duplicate_path`)
+- Its path is no other file's. The first file of the path is the unit and each later one is reported (`application.duplicate_path`). As in UNIT-1, an unfinished path claims no prefix.
 
 docs: done
 

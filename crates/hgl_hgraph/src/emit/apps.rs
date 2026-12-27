@@ -240,6 +240,9 @@ impl Emitter<'_> {
                     return;
                 }
             };
+            let Some(written) = self.constant_operand(value, written) else {
+                return;
+            };
             let Some(ty) = self.written_type(ty, at) else {
                 return;
             };

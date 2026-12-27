@@ -777,7 +777,7 @@ fn category_with_functions(
         | ExprKind::PresentChild(inner) => category(inner),
         // ERR-7: a capture is a temporal boundary, and what is read
         // of it a connection.
-        ExprKind::Capture(_)
+        ExprKind::Capture { .. }
         | ExprKind::Captured { .. }
         // SVC-10: an adaptor reads the collected keys and requests.
         | ExprKind::ServiceMember { .. }
@@ -996,8 +996,19 @@ pub(super) fn record_with(
                     if let Some(typer) = typer.as_deref_mut() {
                         // Inference and admission use the concrete locals
                         // of the graph, as ordinary call checking does.
-                        settling |= typer
-                            .with_graph_locals(locals, |typer| typer.settle_function_call(value));
+                        // GEN-10b: replay can be the first reading with
+                        // concrete pack entries and a witness search.
+                        match typer.with_witness_limit(value.at, |typer| {
+                            typer.with_graph_locals(locals, |typer| {
+                                typer.settle_function_call(value)
+                            })
+                        }) {
+                            Some(changed) => settling |= changed,
+                            None => {
+                                value.kind = ExprKind::Unread;
+                                value.ty = Type::Unknown;
+                            }
+                        }
                     }
                     return;
                 }
@@ -1012,8 +1023,12 @@ pub(super) fn record_with(
                         ) =>
                 {
                     if let Some(typer) = typer.as_deref_mut() {
-                        let selected =
-                            typer.with_graph_locals(locals, |typer| typer.settle_operator(value));
+                        let selected = typer
+                            .with_witness_limit(value.at, |typer| {
+                                typer
+                                    .with_graph_locals(locals, |typer| typer.settle_operator(value))
+                            })
+                            .unwrap_or(Some((ExprKind::Unread, Type::Unknown)));
                         if let Some((kind, ty)) = selected {
                             value.kind = kind;
                             value.ty = ty;
@@ -1542,7 +1557,7 @@ fn settled_type(
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
             | ExprKind::DeferredPresent(local) => capture_types.get(local)?.clone(),
-            ExprKind::Capture(call) => match captured_output(program, locals, call) {
+            ExprKind::Capture { call, .. } => match captured_output(program, locals, call) {
                 CapturedOutput::Of(ty) => ty,
                 CapturedOutput::None => return None,
             },
@@ -1879,7 +1894,7 @@ pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
 /// ERR-7: a `let` initialized by a capture names its boundary.
 pub(super) fn captured_binding(kind: LocalKind, value: &Expr) -> Option<&Expr> {
     match &value.kind {
-        ExprKind::Capture(call) if kind == LocalKind::Let => Some(call),
+        ExprKind::Capture { call, .. } if kind == LocalKind::Let => Some(call),
         _ => None,
     }
 }
