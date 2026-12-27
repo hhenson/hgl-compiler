@@ -27,6 +27,8 @@
 //!   (`views`).
 //! - [`memory`] holds the values of an instance and the records of a plan.
 //!
+//! - [`Wiring::capture`] stops a failed child, retains its outputs and
+//!   by default starts a fresh child on the next input publication.
 //! - [`Wiring::map`] is a node that holds a graph for each key (`host`). The
 //!   graphs of a run and those of a `map` start, walk and end alike (`graph`),
 //!   and `outer` is what the inner ones see of those around.
@@ -59,6 +61,7 @@ extern crate self as hgl_engine;
 mod activity;
 mod alarm;
 mod branch;
+mod capture;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 #[allow(unsafe_code, reason = "`stored!` writes it, in another crate unseen")]
@@ -106,11 +109,13 @@ pub mod types;
 mod views;
 mod wakes;
 mod wants;
+mod whole;
 pub mod window;
 mod wiring;
 
 pub use activity::Activity;
 pub use alarm::Alarm;
+pub use capture::{CaptureValue, CapturedError};
 pub use config::{Bounds, RunConfig};
 pub use failure::{Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};
@@ -131,6 +136,7 @@ pub use table::endpoint::{Dict, Key};
 pub use table::set::Set;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
+pub use wiring::Captured;
 pub use wiring::{BranchScalar, Cases};
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};
 pub use wiring::{ReduceStep, Reduction};

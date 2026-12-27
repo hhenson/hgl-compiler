@@ -182,3 +182,18 @@ export fn price_from_ticks(ticks: i64) -> f64 => convert<f64>(ticks) * 0.125
 test a_feed_quotes_whole_ticks {
     assert eval price_from_ticks(ticks: [800, _, 803]) == [100.0, _, 100.375]
 }
+
+# TYPE-3, TYPE-9: one feed carries both trades and indicative prices.
+abstract struct Mark { price: f64 }
+struct Trade : Mark { size: i64 }
+struct Indication : Mark { venue: str }
+
+fn marked_price(mark: atomic<Mark>) -> f64 {
+    when { return mark.price }
+}
+
+test trades_and_indications_share_a_feed {
+    let trade = Trade(price: 100.0, size: 50)
+    let quote = Indication(price: 100.5, venue: "XLON")
+    assert eval marked_price(mark: [trade, quote]) == [100.0, 100.5]
+}
