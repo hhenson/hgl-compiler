@@ -63,6 +63,10 @@ analyser: partial
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator; the other side is a trace of the same cells
 
+lowering: done
+
+- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality.
+
 hgraph: done
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
@@ -192,6 +196,10 @@ runner: planned
 analyser: done
 
 - `assert raises` takes one string literal whose value is an accepted code of the test's module (`test.raises_code`, ERR-16): an execution code of the catalogue, `value.index_out_of_range` among them, a code of its `errors` block, or one of a module it imports
+
+lowering: done
+
+- The test plan keeps the expected code and the block's statement order, including each copy of a field loop (CTRL-12).
 
 hgraph: done
 
