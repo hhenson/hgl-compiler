@@ -21,6 +21,7 @@ registered! {
 }
 
 impl Seen {
+    #[inline]
     fn replaced_by(self, current: Self) -> bool {
         self.table != 0 && self.table != current.table
     }
@@ -100,12 +101,13 @@ where
     }
 
     fn look(&self, at: u32) -> Look<'_, K> {
-        let state = self.word(at).state;
+        let slot = &self.slots[at];
+        let state = slot.word.state;
         Look {
-            key: self.key(at),
+            key: &slot.key,
             held: state & HELD != 0,
             valid: state & VALID != 0,
-            news: news(self.latest_state(at)),
+            news: news(self.latest_of(at, state)),
         }
     }
 

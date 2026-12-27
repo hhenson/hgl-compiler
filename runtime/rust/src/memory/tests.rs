@@ -22,7 +22,7 @@ use super::{
 };
 use crate::flow::{Flow, Job};
 use crate::hints::Hints;
-use crate::outer::{ABSENT, GONE, LEFT, Found, MOST_SPLITS, Splits, Up, tell};
+use crate::outer::{ABSENT, GONE, LEFT, MOST_SPLITS, Splits, Up, tell};
 use crate::table::endpoint::Dict;
 use crate::piece::Cx;
 use crate::replay::Cells;
@@ -842,7 +842,7 @@ fn a_node_reads_the_entry_of_its_key() {
     out(12, &|out| out.remove(8));
 
     let (host, _) = root.write().split(node);
-    let split = Found::of(host.input(dict.link(), 12)).dict;
+    let split = host.input(dict.link(), 12).place().map(|dict| dict as _);
     let splits = [split, None];
     let (leaf, ..) = self::host(0);
     // `valid` says in which dictionaries the entry had a value before.

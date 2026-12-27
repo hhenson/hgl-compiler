@@ -32,19 +32,23 @@ impl Default for Stamp {
 }
 
 impl Stamp {
+    #[inline]
     fn new(time: Time, held: bool) -> Self {
         Self((time << 1) | Time::from(!held))
     }
 
+    #[inline]
     pub(crate) fn time(self) -> Time {
         // A signed right shift keeps a loss negative, even with the bit set.
         self.0 >> 1
     }
 
+    #[inline]
     fn held(self) -> bool {
         self.0 & 1 == 0
     }
 
+    #[inline]
     pub(crate) fn held_before(self, now: Time) -> bool {
         if self.time().abs() == now {
             self.held()
@@ -55,6 +59,7 @@ impl Stamp {
 
     /// A later walk can even lose the first walk's publication. Carry the
     /// same history through both signs of the time (END-4, CTRL-13).
+    #[inline]
     pub(crate) fn changed(self, time: Time) -> Self {
         Self::new(time, self.held_before(time.abs()))
     }

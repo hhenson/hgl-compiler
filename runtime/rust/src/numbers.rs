@@ -29,6 +29,7 @@ impl Hasher for NumberHasher {
     }
 
     // An `i64` comes this way too.
+    #[inline]
     fn write_u64(&mut self, number: u64) {
         let mut hash = self.0 ^ number;
         hash = (hash ^ hash >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -36,10 +37,12 @@ impl Hasher for NumberHasher {
         self.0 = hash ^ hash >> 31;
     }
 
+    #[inline]
     fn write_u32(&mut self, number: u32) {
         self.write_u64(u64::from(number));
     }
 
+    #[inline]
     fn finish(&self) -> u64 {
         self.0
     }

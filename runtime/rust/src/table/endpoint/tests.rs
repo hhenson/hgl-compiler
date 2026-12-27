@@ -236,7 +236,7 @@ fn a_free_slot_is_not_looked_at() {
     let dict = place.inside();
     let all: Vec<_> = dict
         .looked_at(5, true)
-        .map(|(at, _)| dict.key(at))
+        .map(|(_, at, _)| dict.key(at))
         .collect();
     assert_eq!((all, slots(&place)), (vec![2], 2));
 }

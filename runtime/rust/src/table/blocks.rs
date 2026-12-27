@@ -26,6 +26,7 @@ impl<T> Default for Blocks<T> {
 }
 
 impl<T> Blocks<T> {
+    #[inline]
     pub(super) fn len(&self) -> u32 {
         self.len
     }
@@ -61,6 +62,7 @@ impl<T> Blocks<T> {
 }
 
 /// Directory entry zero starts at 64, entry one at 128, and so on.
+#[inline]
 fn place(at: u32) -> (usize, usize) {
     let bit = at.ilog2();
     ((bit - 6) as usize, (at - (1 << bit)) as usize)
@@ -69,6 +71,7 @@ fn place(at: u32) -> (usize, usize) {
 impl<T> Index<u32> for Blocks<T> {
     type Output = T;
 
+    #[inline]
     fn index(&self, at: u32) -> &T {
         if at < 64 {
             &self.first[at as usize]
@@ -80,6 +83,7 @@ impl<T> Index<u32> for Blocks<T> {
 }
 
 impl<T> IndexMut<u32> for Blocks<T> {
+    #[inline]
     fn index_mut(&mut self, at: u32) -> &mut T {
         if at < 64 {
             &mut self.first[at as usize]

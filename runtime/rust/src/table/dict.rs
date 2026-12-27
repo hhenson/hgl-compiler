@@ -204,8 +204,8 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     }
 
     fn put(&mut self, at: u32, value: V) {
-        self.table.slots[at].entry.put(value);
-        self.table.mark(at, 0, HELD | VALID | WRITTEN);
+        self.table.index.advance(&self.table.slots);
+        self.table.edit(at, 0, HELD | VALID | WRITTEN).put(value);
     }
 
     /// Publishes one entry in a dictionary that bars nothing (TIME-7).

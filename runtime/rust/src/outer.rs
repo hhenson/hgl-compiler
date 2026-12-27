@@ -93,32 +93,21 @@ pub(crate) const MOST_SPLITS: usize = 2;
 /// and past their count.
 pub(crate) type Splits<'c> = [Option<&'c dyn Divided>; MOST_SPLITS];
 
-/// A dictionary with keys of `K`, as a host finds it at its turn.
-pub(crate) struct Found<'c, K> {
-    /// The same one twice: for the host's members, and for the host. `None`
-    /// where it was an entry and has left.
-    pub(crate) dict: Option<&'c dyn Divided>,
-    pub(crate) keys: Option<&'c dyn Slots<K>>,
+/// The same, as the host that splits it finds it at its turn: with the keys, of
+/// `K`. It is one pointer, so that a turn copies nothing.
+pub(crate) trait Split<K>: Divided {
+    fn keys(&self) -> &dyn Slots<K>;
     /// Whether it ever had a value or a key.
-    pub(crate) begun: bool,
+    fn begun(&self) -> bool;
 }
 
-impl<'c, K: Key> Found<'c, K> {
-    /// The dictionary of an input.
-    pub(crate) fn of<V: Stored>(input: In<'c, Dict<K, V>>) -> Self {
-        let Some(place) = input.place() else {
-            return Found {
-                dict: None,
-                keys: None,
-                begun: false,
-            };
-        };
-        let dict = place.inside();
-        Found {
-            dict: Some(dict),
-            keys: Some(dict.slots()),
-            begun: place.stamp() != NEVER || dict.keys_at() != NEVER,
-        }
+impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
+    fn keys(&self) -> &dyn Slots<K> {
+        self.inside().slots()
+    }
+
+    fn begun(&self) -> bool {
+        self.stamp() != NEVER || self.inside().keys_at() != NEVER
     }
 }
 

@@ -33,7 +33,7 @@ use crate::memory::{
     Called, FrameMut, Layout, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
 use crate::outer::{
-    ABSENT, Found, GONE, LEFT, MOST_SPLITS, Parent, Source, Splits, Tell, Up, is_slot,
+    ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot,
     slot_at_stop,
 };
 use crate::piece::{Cx, NodeDesc};
@@ -284,11 +284,11 @@ fn find<K: Key>(
 }
 
 /// Finds a dictionary that a host splits, from what the host sees.
-pub(crate) type Find<K> = Box<dyn for<'c> Fn(&Lower<'c>, Time) -> Found<'c, K> + Send + Sync>;
+pub(crate) type Find<K> = Box<dyn for<'c> Fn(&Lower<'c>, Time) -> Option<&'c dyn Split<K>> + Send + Sync>;
 
 /// Makes the [`Find`] of a link.
 pub(crate) fn find_split<K: Key, V: Stored>(link: Link<Dict<K, V>>) -> Find<K> {
-    Box::new(move |lower, now| Found::of(lower.input(link, now)))
+    Box::new(move |lower, now| Some(lower.input(link, now).place()?))
 }
 
 /// A dictionary around that the members read by key.
@@ -333,8 +333,9 @@ struct Turn<'t, K> {
     walk: u64,
     now: Time,
     host: Lower<'t>,
-    /// The split dictionaries, as the host sees them and as the members do.
-    found: [Option<Found<'t, K>>; MOST_SPLITS],
+    /// The split dictionaries, as the host sees them and as the members do. One
+    /// that was an entry itself and has left is `None`.
+    found: [Option<&'t dyn Split<K>>; MOST_SPLITS],
     splits: Splits<'t>,
     /// The keys of the result, and the slots of the host.
     keys: &'t mut Table<K>,
@@ -347,7 +348,7 @@ struct Turn<'t, K> {
 impl<'t, K: Key> Turn<'t, K> {
     /// The keys of a split dictionary, where that is there.
     fn from(&self, split: usize) -> Option<&'t dyn Slots<K>> {
-        self.found[split].as_ref()?.keys
+        Some(self.found[split]?.keys())
     }
 
     /// CTRL-2, END-4. A member started on an earlier walk can already
@@ -402,10 +403,6 @@ impl<K: Key> Template<K> {
         Box::new(failure)
     }
 
-    fn found<'c>(&self, host: &Lower<'c>, now: Time) -> [Option<Found<'c, K>>; MOST_SPLITS] {
-        std::array::from_fn(|nth| self.splits.get(nth).map(|find| find(host, now)))
-    }
-
     /// A new turn begins a new evaluation, even at the same time.
     fn begin(&self, turn: &mut Turn<'_, K>) {
         let Turn { now, own, .. } = turn;
@@ -434,7 +431,7 @@ impl<K: Key> Template<K> {
                 continue;
             };
             let sources = (0..self.splits.len())
-                .filter_map(|split| found[split].as_ref()?.keys?.member(&key))
+                .filter_map(|split| found[split]?.keys().member(&key))
                 .count();
             if self.wants(sources as u8) {
                 let slot = turn.keys.reserve(key).0 as usize;
@@ -472,8 +469,7 @@ impl<K: Key> Template<K> {
 
     /// What one split dictionary touched.
     fn gather_split(&self, turn: &mut Turn<'_, K>, split: usize) {
-        let begun = turn.found[split].as_ref().is_some_and(|found| found.begun);
-        if begun && !turn.own.begun {
+        if !turn.own.begun && turn.found[split].is_some_and(|dict| dict.begun()) {
             turn.own.begun = true;
             turn.own.changed = true;
         }
@@ -517,19 +513,14 @@ impl<K: Key> Template<K> {
             valid,
             news,
         } = look;
-        let slot = match turn.keys.indexed(key) {
-            Some(slot) if !(held && turn.keys.retired(slot)) => slot,
-            _ if held => {
-                let (slot, old) = turn.keys.reserve(key.clone());
-                self.make_room(turn.own, slot);
-                if let Some(old) = old {
-                    self.follow(turn.own, old, slot);
-                }
-                slot
-            }
+        let Some((slot, old)) = turn.keys.follow(key, held) else {
             // It came and left again.
-            _ => return,
+            return;
         };
+        self.make_room(turn.own, slot);
+        if let Some(old) = old {
+            self.follow(turn.own, old, slot);
+        }
         let own = &mut *turn.own;
         let place = &mut own.slots[slot as usize * self.splits.len() + split];
         let had = is_slot(*place);
@@ -598,17 +589,6 @@ impl<K: Key> Template<K> {
         let members = slot as usize + 1;
         if own.members.len() < members {
             let splits = self.splits.len();
-            // G2. Stagger growth in whole slab blocks. When the result
-            // doubles from 8 to 16, give the wider list (two u32 slots)
-            // 9 blocks and the 5-byte members 10. After both double,
-            // 18 * 8 + 20 * 5 = 244, below the former 16 * (8 + 8) = 256.
-            if members > own.members.capacity() {
-                let block = crate::places::slots(crate::places::place(slot).0) as usize;
-                if own.members.len() == 8 * block {
-                    own.members.reserve_exact(2 * block);
-                    own.slots.reserve_exact(block * splits);
-                }
-            }
             own.members.resize(members, Member::default());
             if !self.sources.is_empty() {
                 own.unseen.resize(members * self.sources.len(), None);
@@ -660,7 +640,7 @@ impl<K: Key> Template<K> {
             ..
         } = &mut **own;
         for (nth, by_key) in self.by_key.iter().enumerate() {
-            let keys = (by_key.find)(host, *now).keys;
+            let keys = (by_key.find)(host, *now).map(|dict| dict.keys());
             let same = wants.there(nth, keys.is_some());
             let (replaced, touched) =
                 keys.map_or((false, &[][..]), |keys| seen[nth].gather(keys, *now));
@@ -1192,13 +1172,17 @@ impl<K: Key, V: Stored> Host<K, V> {
     ) -> Turn<'t, K> {
         let now = cx.now();
         let (keys, slab) = dict.members();
-        let found = self.template.found(&host, now);
+        let (mut found, mut splits): (_, Splits<'t>) = ([None; MOST_SPLITS], [None; MOST_SPLITS]);
+        for (split, find) in self.template.splits.iter().enumerate() {
+            found[split] = find(&host, now);
+            splits[split] = found[split].map(|dict| dict as _);
+        }
         Turn {
             walk: cx.walk,
             now,
             host,
-            splits: std::array::from_fn(|nth| found[nth].as_ref()?.dict),
             found,
+            splits,
             keys,
             slab,
             own,

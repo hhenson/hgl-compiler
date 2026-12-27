@@ -133,20 +133,19 @@ impl<K: Key, V: Stored> Dict<K, V> {
         matches!(self.store, Store::Members(..))
     }
 
-    /// The slots that a reader looks at in the cycle at `now`, each with its
-    /// marks: those touched in it, or, for one that is new to the dictionary,
-    /// all that hold a key.
-    fn looked_at(&self, now: Time, all: bool) -> impl Iterator<Item = (u32, u32)> {
-        let slots = 0..if all { self.slots().count() } else { 0 };
-        let touched = if all {
-            &[]
-        } else {
-            each!(self, table => table.touched_at(now))
-        };
-        let slots = slots.chain(touched.iter().copied());
-        slots
-            .map(|at| (at, each!(self, table => table.word(at).state)))
-            .filter(move |(_, state)| !all || state & HELD != 0)
+    /// The slots that a reader looks at in the cycle at `now`: those touched in
+    /// it, or, for one that is new to the dictionary, all.
+    fn looked_at(&self, now: Time, all: bool) -> LookedAt<'_, K, V> {
+        let touched: &[u32] = each!(self, table => table.touched_at(now));
+        LookedAt {
+            dict: Some(self),
+            all: 0..if all { self.slots().count() } else { 0 },
+            touched: if all { [].iter() } else { touched.iter() },
+        }
+    }
+
+    fn held(&self, at: u32) -> bool {
+        each!(self, table => table.held(at))
     }
 
     fn key(&self, at: u32) -> K {
@@ -154,13 +153,35 @@ impl<K: Key, V: Stored> Dict<K, V> {
     }
 }
 
-impl<K: Key, V: Stored> Divided for Dict<K, V> {
+/// Goes through these slots, each with its dictionary and its marks. Of all slots
+/// it gives those that hold a key.
+struct LookedAt<'c, K, V> {
+    dict: Option<&'c Dict<K, V>>,
+    all: std::ops::Range<u32>,
+    touched: std::slice::Iter<'c, u32>,
+}
+
+impl<'c, K: Key, V: Stored> Iterator for LookedAt<'c, K, V> {
+    type Item = (&'c Dict<K, V>, u32, u32);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let dict = self.dict?;
+        let marks = |at| each!(dict, table => table.word(at).state);
+        if let Some(at) = self.touched.next() {
+            return Some((dict, *at, marks(*at)));
+        }
+        let mut all = self.all.by_ref().map(|at| (dict, at, marks(at)));
+        all.find(|(.., state)| state & HELD != 0)
+    }
+}
+
+impl<K: Key, V: Stored> Divided for Stamped<Dict<K, V>> {
     fn held(&self, at: u32) -> bool {
-        each!(self, table => table.held(at))
+        self.inside().held(at)
     }
 
     fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)> {
-        self.place(at).map(|place| place as _)
+        self.inside().place(at).map(|place| place as _)
     }
 }
 
@@ -180,7 +201,8 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// Sets the entry of a key: `out[key] = value`.
     pub fn set(&mut self, key: K, value: V) {
         self.edit().set(key, value);
-        self.settle();
+        // What `settle` would find: one entry at least is valid, and it ticks.
+        self.publish();
     }
 
     /// Takes a key and its entry out, if it is there: `remove(out, key)`.
@@ -239,14 +261,18 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
         })
     }
 
-    /// The slots to look at, with their dictionary and their marks.
-    fn looked_at(self) -> impl Iterator<Item = (&'c Dict<K, V>, u32, u32)> {
+    /// The slots to look at. Without a dictionary there is none.
+    fn looked_at(self) -> LookedAt<'c, K, V> {
         let (now, all) = (self.now(), self.first_seen());
         let dict = self.place().map(Stamped::inside);
-        dict.into_iter().flat_map(move |dict| {
-            let slots = dict.looked_at(now, all);
-            slots.map(move |(at, state)| (dict, at, state))
-        })
+        dict.map_or(
+            LookedAt {
+                dict: None,
+                all: 0..0,
+                touched: [].iter(),
+            },
+            |dict| dict.looked_at(now, all),
+        )
     }
 
     /// The entry of a key, or `None` where the dictionary has not the key. An

@@ -346,9 +346,10 @@ fn bound_update_counts_split_reads() {
     let moved = (d.table.index.moves - before) as u64;
     assert_eq!(moved, 4);
     // Five overflow links on promotion, three already moved. Each move
-    // reads the pending bucket, a slot hash and the destination bucket.
+    // reads the pending bucket and the destination bucket. The two links read
+    // a slot hash too, and those of the inline members were read together.
     assert_eq!(index, 2 * moved + 2);
     assert_eq!(keys, 0);
-    assert_eq!(words, 17 + 3 + moved); // drain, resolve/edit/finish, split
+    assert_eq!(words, 17 + 3 + 2); // drain, resolve/edit/finish, links
     assert!(d.delta(2).unwrap().eq([Updated(&0, &42)]));
 }
