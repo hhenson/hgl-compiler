@@ -269,7 +269,10 @@ impl Typer<'_> {
                 .parent()
                 .and_then(|parent| parent.guard())
                 .is_some_and(|guard| guard.ungrouped().predicate() == Some(Predicate::Membership));
+            // CORE-11: the calls of a part no instance has read yet are asked for.
+            let observing = self.observes_every_call();
             if !admit
+                && !observing
                 && !part
                     .operations()
                     .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner))
@@ -308,7 +311,11 @@ impl Typer<'_> {
                         .cloned(),
                 );
             }
-            self.take_back(mark, false);
+            if admit {
+                self.take_back(mark, false);
+            } else {
+                self.take_back_observed(mark);
+            }
             if !admit {
                 // A read for test names does not spend the program's allowance (EXPR-5).
                 (self.rereads, self.spent) = allowance;

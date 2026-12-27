@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::selections as out;
+use crate::values::Written;
 use crate::values::forms::Taken;
 use crate::values::read_results::Event;
 use crate::values::reports::identity;
@@ -190,6 +191,9 @@ impl<'a> Typer<'a> {
             .map(|(position, slot)| {
                 let parameter = &declared.parameters[slot];
                 let public = public.parameters.get(position);
+                let same = public.is_some_and(|public| {
+                    public.ty == parameter.ty && !names_parameter(&public.ty)
+                });
                 let arguments: Vec<_> = given
                     .iter()
                     .zip(&chosen.bound)
@@ -198,7 +202,7 @@ impl<'a> Typer<'a> {
                             return None;
                         }
                         let expected = parameter_type(&chosen.taken, &chosen.type_packs, place)?;
-                        Some(self.argument_report(chosen, given, slot, argument, expected))
+                        Some(self.argument_report(chosen, given, (slot, same), argument, expected))
                     })
                     .collect();
                 let pack = parameter
@@ -253,7 +257,9 @@ impl<'a> Typer<'a> {
         &self,
         chosen: &Chosen,
         given: &[Given],
-        slot: usize,
+        // The candidate's parameter, and whether the operator itself
+        // declares it with the same concrete type.
+        (slot, same): (usize, bool),
         argument: &Given,
         expected: &Type,
     ) -> out::Argument {
@@ -359,6 +365,74 @@ impl<'a> Typer<'a> {
             taken: widening.map_or(out::Taken::Exact, out::Taken::Widened),
             reads,
             reading,
+            settled: !self.modes.graph() || self.category(value) != hir::ValueCategory::Unsettled,
+            as_it_is: self.taken_as_it_is(argument, expected, same),
+        }
+    }
+}
+
+impl Typer<'_> {
+    /// Whether `expected`, which takes `argument` with no widening and no
+    /// read, is the type it has on its own. A candidate for another could
+    /// outrank the one that takes it so: a list before a set (GEN-5g), an
+    /// `i64` before an `f64` in a literal (GEN-5h), the size a list has
+    /// (GEN-5n). Where the operator declares the type itself, `public`, its
+    /// collections are what brackets are read as for every candidate
+    /// (EXPR-9). Only [`crate::open_calls`] asks.
+    fn taken_as_it_is(&self, argument: &Given, expected: &Type, public: bool) -> bool {
+        let Some(node) = argument.operand(self.env.program) else {
+            return true;
+        };
+        if !self.observes_every_call() || matches!(expected, Type::Function(_)) {
+            return true;
+        }
+        if node.ungrouped().aggregate().is_none() {
+            let ty = argument.ty();
+            return !whole(ty) || ty == expected;
+        }
+        // A private reader: the literal's parts are read with nothing
+        // expected of them, and nothing of that stays.
+        let selecting = RefCell::default();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
+        reader.flow = self.flow.clone();
+        reader.modes = self.modes.clone();
+        reader.reads_alone_as(node, expected, public)
+    }
+
+    /// EXPR-8, EXPR-9: whether `node`, with nothing expected of it, is of
+    /// the type `ty`, or brackets of the collection `public` says. A part
+    /// that takes its type from its place, `null` or `.member`, is of any:
+    /// candidates for two of them tie.
+    fn reads_alone_as(&mut self, node: Written<'_>, ty: &Type, public: bool) -> bool {
+        use crate::body::terms::Aggregate::{Braces, Product, Sequence};
+        let node = node.ungrouped();
+        let Some(written) = node.aggregate() else {
+            if node.null() {
+                return true;
+            }
+            let value = self.read_source(&node.retain(), None);
+            return !whole(&value.ty) || value.ty == *ty;
+        };
+        // `zip` ends with the shorter: one part for an element, two for an
+        // entry `key: value`.
+        let mut parts = |node: Written<'_>, types: &[&Type]| {
+            node.entries()
+                .zip(types)
+                .all(|(part, ty)| self.reads_alone_as(part, ty, public))
+        };
+        match (written, ty) {
+            (Product, Type::Tuple(types)) => parts(node, &types.iter().collect::<Vec<_>>()),
+            (Sequence, Type::List { element, size }) if size.is_some() => node
+                .entries()
+                .all(|part| self.reads_alone_as(part, element, public)),
+            (Sequence | Braces, Type::Set(element)) if public || written == Braces => node
+                .entries()
+                .all(|part| self.reads_alone_as(part, element, public)),
+            (Sequence | Braces, Type::Dict { key, value }) if public || written == Braces => {
+                node.entries().all(|entry| parts(entry, &[key, value]))
+            }
+            _ => false,
         }
     }
 }

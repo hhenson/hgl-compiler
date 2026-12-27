@@ -195,6 +195,8 @@ mod nullable_ties;
 // What a condition proves (ERR-3, ERR-12, TIME-4).
 mod null_tests;
 // A call of an operator: its requested output, arguments and candidates (GEN-5, GEN-6).
+// The cases of a call that instances alone select, tried for CORE-11 (GEN-17, FN-19).
+mod open_cases;
 mod operators;
 // What `==` selects for each part a structural `==` compares (OPS-2).
 pub(crate) mod part_equalities;
@@ -427,6 +429,14 @@ pub(crate) fn check(
                 header.bind_required();
                 header.check_declaration_size_expressions();
                 header.check_configured_law_defaults();
+                if let Some(reports) = reports.filter(|reports| reports.every_call()) {
+                    defaults::observe_constants(
+                        (program, module, declaration),
+                        header_signature,
+                        found,
+                        reports,
+                    );
+                }
             }
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
@@ -587,6 +597,10 @@ pub(crate) fn check(
                     let facts = RefCell::new(Vec::new());
                     let mut typer =
                         Typer::bare(program, module, declaration, signature, found, diagnostics)
+                            .report_calls(
+                                reports.filter(|reports| reports.every_call()),
+                                Part::Body,
+                            )
                             .record_direct_anonymous(&direct);
                     typer.results.collect_instance_facts(&facts);
                     let lines = typer.expectations(module.phases.get(position).copied().flatten());

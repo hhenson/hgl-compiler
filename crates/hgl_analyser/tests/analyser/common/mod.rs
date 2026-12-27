@@ -54,6 +54,22 @@ pub fn with_core(
     parsed
 }
 
+/// [`with_core`] for a program of several files, each a name and its text,
+/// which parses. Core's files are marked as the compiler's own.
+pub fn files_with_core(
+    sources: &mut SourceMap,
+    files: &[(&str, &str)],
+    diagnostics: &mut Diagnostics,
+) -> Vec<ParsedFile> {
+    let mut parsed = inputs(sources, files, diagnostics);
+    parsed.extend(supplied_core(sources, diagnostics));
+    for file in &mut parsed[files.len()..] {
+        file.compiler_supplied = true;
+    }
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    parsed
+}
+
 fn inputs(
     sources: &mut SourceMap,
     files: &[(&str, &str)],

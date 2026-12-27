@@ -513,6 +513,9 @@ impl<'a> Typer<'a> {
         } else {
             self.operand(1, right)
         };
+        if let Some(identity) = identity.filter(|_| config.is_none()) {
+            self.report_key_comparison(node, (operator, operator_at), identity, (&left, &right));
+        }
         self.symbol(
             (operator, operator_at),
             identity,

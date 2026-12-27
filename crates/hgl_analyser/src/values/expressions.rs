@@ -1306,12 +1306,13 @@ impl<'a> Typer<'a> {
         let Some(operator) = self.selection.identity(program, name) else {
             return literal;
         };
-        if self.results.diagnostics.len() != reported
-            || self
-                .value_candidates(operator)
-                .iter()
-                .all(|&(module, ..)| module == operator.module)
-        {
+        // Only a program's candidate is ever called. CORE-11 asks whether
+        // one could be, so the call is then read to be observed.
+        let observed = self
+            .value_candidates(operator)
+            .iter()
+            .all(|&(module, ..)| module == operator.module);
+        if self.results.diagnostics.len() != reported || observed && !self.observes_every_call() {
             return literal;
         }
         let values: Vec<Expr> = match &literal.0 {
@@ -1336,6 +1337,14 @@ impl<'a> Typer<'a> {
             .map(|(position, (entry, value))| Given::read(position, entry, value))
             .collect();
         let place = expected.filter(|place| !open(place));
+        if observed {
+            let mark = self.mark();
+            let named = crate::selections::Form::Named;
+            self.report_site(operator, node.at(), node.at(), named, place);
+            self.call_of_literal(name, operator, given, node.at(), &literal.1, place);
+            self.take_back_observed(mark);
+            return literal;
+        }
         let (kind, ty) = self.call_of_literal(name, operator, given, node.at(), &literal.1, place);
         // GEN-7: a type of a generic declaration's own is known in an
         // instance, which selects its candidate again.

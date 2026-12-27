@@ -49,9 +49,10 @@ analyser: planned
 
 ## CORE-11
 
-analyser: planned
+analyser: partial
 
 - Calls inside Core bodies stay closed to outside declarations in four ways (single function, private operator, concrete Core candidate matching the operands, or an exported operator requested by `requires`), plus built-in bracket/dot accesses and hook child reads.
+- `hgl check --open-calls` lists each operator call of the bodies, defaults and header constants that is not shown to be closed: `open` where a program's candidate could be selected in its place, by the GEN-5 step that would prefer it, and `undecided` where the analyser cannot tell (#3721). It is no diagnostic and rejects nothing; core's gate reads it. A comparison that selects the branch of a pass is a constant (CTRL-16) and no call. Units: `open_calls`, `values/open_cases`. Tests: `open_calls`. Left: a call of a generic body whose operand's type or connection only an instance settles is `undecided`, but for the few listed cases of a membership, a pack key, a spread and a law's domains.
 
 ## NUM-1
 

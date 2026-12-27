@@ -156,7 +156,7 @@ status are unchanged.
 
 | Form | What |
 | --- | --- |
-| `auto` | The default: `json` where the command writes JSON to standard output (`check --json`, `build --format json`, `--debug-build`), else `live` where standard error is a terminal and `TERM` is not `dumb`, else `plain` |
+| `auto` | The default: `json` where the command writes JSON to standard output (`check --json`, `check --open-calls`, `build --format json`, `--debug-build`), else `live` where standard error is a terminal and `TERM` is not `dumb`, else `plain` |
 | `live` | One line drawn again in place as the phase advances; each finished phase's line stays. A running application's phase has a line of its own, since the application writes to the same terminal |
 | `plain` | A line when each phase ends, and one every ten seconds while a phase goes on, for an IDE's console or a CI log |
 | `json` | JSON events, one object per line |
@@ -355,6 +355,42 @@ second one of any run, end the run at once with no output.
 
 Not written: outside events in real time, and a view of the output
 while the run goes.
+
+## Calls a program could redirect
+
+`hgl check --open-calls ROOT...` is for a library whose own calls no program
+may redirect, as core's (CORE-11). It checks as `hgl check` does, with the same
+diagnostics on standard error and the same exit status, and writes one JSON
+object to standard output in place of the summary. A program with an error gets
+no list, and its status is 1. The list decides nothing: a library's gate fails
+where it is not empty.
+
+```json
+{"version": 1, "calls": [{
+  "finding": "open",
+  "reason": "the candidate is generic: one for these types alone outranks it (GEN-5n)",
+  "operator": "plus_one",
+  "location": {"file": "lib.hgl", "start": {"line": 3, "character": 41}, "end": {"line": 3, "character": 52}},
+  "operands": ["i64"],
+  "requested": "i64",
+  "candidate": {"file": "lib.hgl", "start": {"line": 2, "character": 14}, "end": {"line": 2, "character": 22}}
+}]}
+```
+
+- `finding` is `open`, where a program's candidate could be selected in place
+  of `candidate`, or `undecided`, where the analyser cannot tell. A closed
+  call is not listed. `reason` is for a reader, and its words may change.
+- Entries are in source order. Places are as in
+  [`check --json`](analyser.md), zero-based, with UTF-16
+  characters.
+- `operands` are the types given to `candidate`, in its parameters' order.
+  `requested` is the result type the place asks for. It and `candidate` are
+  `null`, and `operands` is empty, where there is none.
+- Asked are the calls of bodies, defaults, enum numbers and law identities of
+  every module but the core supplied with the compiler. Tests, documentation
+  examples and applications select for themselves and are not asked.
+- It conflicts with `--json` and `--modules`. It analyses the program a second
+  time, so the ordinary check is unchanged and costs nothing more.
 
 ## Finding source files
 

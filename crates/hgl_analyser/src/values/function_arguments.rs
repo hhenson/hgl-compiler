@@ -405,6 +405,7 @@ impl<'a> Typer<'a> {
             crate::selections::Form::Bare,
             template.result.as_ref(),
         );
+        self.report_bare_setting(operator, node.at(), token, template);
         // FN-17, GEN-7: the receiving template is evidence for the
         // selection. A generic input or result can change the winner.
         if self.results.reports().is_some() && !self.env.signature.generics.is_empty() {

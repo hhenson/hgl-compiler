@@ -24,6 +24,7 @@ use crate::hir::{Callee, Expr, ExprKind, Form};
 use crate::pack_types::MemberFault;
 use crate::program::{OperatorRef, Role};
 use crate::program_tables::{Given, Selecting};
+use crate::selections::Basis;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Parameter, Signature, Type,
 };
@@ -951,6 +952,7 @@ impl<'a> Typer<'a> {
             incomplete,
         }) = stated
         {
+            self.report_basis(name, Basis::Stated);
             // GEN-16h, condition 5: a requirement that names an option says
             // that the operator takes it.
             let configured = self.unnamed_configuration(operator, given, &named);
@@ -1230,6 +1232,13 @@ impl<'a> Typer<'a> {
                                 )
                             })
                         };
+                        let member = match &selected {
+                            AtInstance::Selected(chosen, given) if typer.observes_every_call() => {
+                                let chosen = std::slice::from_ref(&**chosen);
+                                Some(typer.report_outcome(operator, given, chosen, 0))
+                            }
+                            _ => None,
+                        };
                         let outcome = match selected {
                             // What a call is held to once its candidate is selected
                             // (`Typer::called`): a `var` parameter's place among them.
@@ -1251,6 +1260,9 @@ impl<'a> Typer<'a> {
                             AtInstance::Untold => Some(unsettled(typer)),
                         };
                         typer.take_back(mark, false);
+                        if let Some(member) = member {
+                            typer.report_member(name, member);
+                        }
                         outcome.map(|report| (combination.clone(), members, report))
                     })
                 });
@@ -1385,6 +1397,7 @@ impl<'a> Typer<'a> {
         // result type must recheck those consumers, just as a provisional
         // candidate's result does.
         record.result = Some(gives.clone());
+        self.report_basis(name, Basis::Listed);
         self.results.record_selection(record);
         Settled::Deferred(gives)
     }
@@ -1558,6 +1571,7 @@ impl<'a> Typer<'a> {
             operands,
             places,
         } = required;
+        self.report_basis(at, Basis::Stated);
         let public = match &self.env.program.modules[operator.module].details[operator.declaration]
         {
             Detail::Callable(public) => public,

@@ -27,6 +27,26 @@ pub struct Call {
     pub requested: Option<Requested>,
     /// The decision at selection, before subsequent call checks.
     pub outcome: Outcome,
+    /// What settles the call where no one candidate does. Only an
+    /// analysis for [`crate::open_calls`] fills it in, and `members`.
+    pub basis: Option<Basis>,
+    /// The decision for each of the cases of [`Basis::Listed`].
+    pub members: Vec<Outcome>,
+}
+
+/// What settles a call that is not decided once: most often one of a
+/// generic body, which each instance has its own of (GEN-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    /// The body's `requires` states the call (GEN-16).
+    Stated,
+    /// A comparison in the condition that selects the branch of a pass over
+    /// a pack: a constant expression, which calls no candidate (CTRL-16).
+    Constant,
+    /// The cases are few and known: the types of a membership (GEN-3), the
+    /// kinds of a pack key (GEN-17), the number of a spread's entries
+    /// (FN-19), or the domains of a law (GEN-9).
+    Listed,
 }
 
 /// A declaration's source identity, including its named test scope (TST-1).
@@ -72,6 +92,9 @@ pub enum Kind {
     Constant,
     /// Struct field defaults.
     Struct,
+    /// The numbers of an enum's members (TYPE-7), for
+    /// [`crate::open_calls`] alone.
+    Enum,
     /// The operator's own defaults (GEN-6).
     Operator,
 }
@@ -269,6 +292,11 @@ pub struct Argument {
     pub reads: Vec<Read>,
     /// Interpretation of a written collection or tuple.
     pub reading: Option<Reading>,
+    /// False where only an instance says whether it is a connection (FN-6).
+    pub settled: bool,
+    /// The parameter takes it as the type it has on its own: a literal
+    /// written out as the one EXPR-9 reads with nothing expected of it.
+    pub as_it_is: bool,
 }
 
 /// How a value fits after payload reads.

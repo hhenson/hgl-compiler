@@ -155,9 +155,42 @@ pub(super) fn open_shape(node: Written<'_>, expected: Option<&Type>) -> Option<T
 }
 
 impl Reports {
+    /// Makes the decision of each call observed since `start` one of the
+    /// cases of that call, which is read again for the others
+    /// ([`Basis::Listed`]).
+    pub(super) fn list_cases(&self, start: usize) {
+        let seen = self.since(start);
+        for (index, event) in seen.iter().enumerate() {
+            let Event::Site(site) = event else {
+                continue;
+            };
+            let at = site.operator_at;
+            // A later read of the same site stands (see `finish`).
+            let after = &seen[index + 1..];
+            if after
+                .iter()
+                .any(|event| matches!(event, Event::Site(site) if site.operator_at == at))
+            {
+                continue;
+            }
+            let decided = after.iter().rev().find_map(|event| match event {
+                Event::Decision(site, _, decision) if *site == at => Some(decision.1.clone()),
+                _ => None,
+            });
+            self.push(Event::Basis(at, Basis::Listed));
+            self.push(Event::Member(
+                at,
+                Rc::new(decided.unwrap_or_else(|| site.outcome.clone())),
+            ));
+        }
+    }
+
     /// Join each committed decision to its source site. The last reading
     /// stands where a graph settled the same operator more than once.
     pub(crate) fn finish(self, equalities: Option<&TestEqualities>) -> Vec<Call> {
+        let every_call = self.every_call();
+        let mut bases = HashMap::new();
+        let mut members: HashMap<Location, Vec<Outcome>> = HashMap::new();
         let mut scopes = HashMap::new();
         let mut records = Vec::<Call>::new();
         let mut sites = HashMap::new();
@@ -188,6 +221,15 @@ impl Reports {
                         }
                         (records[i].requested, records[i].outcome) = Rc::unwrap_or_clone(decision);
                     }
+                }
+                Event::Member(at, outcome) => {
+                    members
+                        .entry(at)
+                        .or_default()
+                        .push(Rc::unwrap_or_clone(outcome));
+                }
+                Event::Basis(at, basis) => {
+                    bases.insert(at, basis);
                 }
                 Event::PerInstance(at) => {
                     per_instance.insert(at);
@@ -271,7 +313,18 @@ impl Reports {
             }
         }
         records.extend(implied.into_values());
-        records.retain(|record| !per_instance.contains(&record.operator_at));
+        if every_call {
+            // An implied call has its own decision, and no basis.
+            for record in records
+                .iter_mut()
+                .filter(|record| record.origin == Origin::Written)
+            {
+                record.basis = bases.get(&record.operator_at).copied();
+                record.members = members.remove(&record.operator_at).unwrap_or_default();
+            }
+        } else {
+            records.retain(|record| !per_instance.contains(&record.operator_at));
+        }
         records.sort_by_key(|call| {
             (
                 call.call.file,
@@ -312,6 +365,8 @@ fn implied_comparison(
         setting: Setting::ValueBody,
         requested,
         outcome,
+        basis: None,
+        members: Vec::new(),
     }
 }
 
@@ -327,11 +382,112 @@ pub(super) fn identity(module: &Module, declaration: &Declaration) -> Identity {
 impl<'a> Typer<'a> {
     pub(super) fn report_calls(mut self, reports: Option<&'a Reports>, part: Part) -> Self {
         // GEN-6, GEN-7: independent defaults are decided once at their
-        // declaration. Generic bodies still await their instances.
-        if self.env.signature.generics.is_empty() || part == Part::Default {
+        // declaration. Generic bodies still await their instances, but
+        // for `crate::open_calls`, which asks of every instance at once.
+        if self.env.signature.generics.is_empty()
+            || part == Part::Default
+            || reports.is_some_and(Reports::every_call)
+        {
             self.results.observe(reports, part);
         }
         self
+    }
+
+    /// Whether [`crate::open_calls`] asks for every call of this read.
+    pub(super) fn observes_every_call(&self) -> bool {
+        self.results.reports().is_some_and(Reports::every_call)
+    }
+
+    /// GEN-7: how the generic body read here settles the call at `at`.
+    pub(super) fn report_basis(&self, at: Location, basis: Basis) {
+        if let Some(reports) = self.results.reports() {
+            reports.push(Event::Basis(at, basis));
+        }
+    }
+
+    /// The decision for one of the cases of a [`Basis::Listed`] call.
+    pub(super) fn report_member(&self, at: Location, outcome: Outcome) {
+        if let Some(reports) = self.results.reports() {
+            reports.push(Event::Member(at, Rc::new(outcome)));
+        }
+    }
+
+    /// Reads one case of the call at `at`, keeps what is decided for it and
+    /// takes the rest back.
+    pub(super) fn report_case(&mut self, at: Location, read: impl FnOnce(&mut Self)) {
+        let Some(reports) = self.results.reports() else {
+            return;
+        };
+        let mark = self.mark();
+        read(self);
+        let decided =
+            reports
+                .since(mark.results.reports)
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::Decision(site, _, decision) if *site == at => Some(decision.1.clone()),
+                    _ => None,
+                });
+        self.take_back(mark, false);
+        self.report_member(
+            at,
+            decided.unwrap_or(Outcome::NotJudged {
+                reason: "The inputs or output did not settle candidate selection.",
+            }),
+        );
+    }
+
+    /// [`Typer::take_back`], but the calls observed since `mark` stay where
+    /// [`crate::open_calls`] asks for them: no instance has read them yet.
+    pub(super) fn take_back_observed(&mut self, mark: super::typer::Mark) {
+        let seen = self
+            .results
+            .reports()
+            .filter(|reports| reports.every_call())
+            .map(|reports| (reports, reports.since(mark.results.reports)));
+        self.take_back(mark, false);
+        if let Some((reports, seen)) = seen {
+            reports.replay(&seen);
+        }
+    }
+
+    /// FN-17: an operator given as a function selects as a call in the
+    /// template's phase, whatever the phase of the body it is given in.
+    pub(super) fn report_bare_setting(
+        &self,
+        operator: OperatorRef,
+        call: Location,
+        at: Location,
+        template: &crate::FunctionType,
+    ) {
+        if let Some(reports) = self.results.reports()
+            && reports.every_call()
+        {
+            let result = template.result.as_ref();
+            let mut site = self.report_header(operator, call, at, Form::Bare, result);
+            site.setting = if template.value {
+                Setting::ValueBody
+            } else {
+                Setting::Composition
+            };
+            reports.push(Event::Site(Rc::new(site)));
+        }
+    }
+
+    /// `x += y` is the call of `+` (EXPR-6). The ordinary report has no site
+    /// for it.
+    pub(super) fn report_compound_site(
+        &self,
+        operator: Option<OperatorRef>,
+        call: Location,
+        at: Location,
+    ) {
+        if let Some(operator) = operator
+            && self.observes_every_call()
+        {
+            self.report_site(operator, call, at, Form::Binary, None);
+        }
     }
 
     /// UNIT-8, GEN-7: the lexical read erases a generic expectation.
@@ -398,6 +554,7 @@ impl<'a> Typer<'a> {
             match owner.kind {
                 DeclarationKind::Constant => Kind::Constant,
                 DeclarationKind::Struct => Kind::Struct,
+                DeclarationKind::Enum => Kind::Enum,
                 DeclarationKind::Operator => Kind::Operator,
                 kind if kind.candidate().is_some() => Kind::Candidate,
                 _ => Kind::Function,
@@ -537,6 +694,8 @@ impl<'a> Typer<'a> {
             outcome: Outcome::NotJudged {
                 reason: "The inputs or output did not settle candidate selection.",
             },
+            basis: None,
+            members: Vec::new(),
         }
     }
 }

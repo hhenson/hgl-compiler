@@ -13,7 +13,10 @@
 //! annotations are met (#1940, owner report 2026-12-19). `hgl test`
 //! selects cases the same way, through the same [`Discovery`].
 
-use hgl_analyser::{ParsedFile, Program, analyse, analyse_for_rejections, analyse_production};
+use hgl_analyser::open_calls::OpenCall;
+use hgl_analyser::{
+    ParsedFile, Program, analyse, analyse_for_rejections, analyse_open_calls, analyse_production,
+};
 use hgl_diagnostics::{Diagnostic, Diagnostics};
 use hgl_source::SourceMap;
 
@@ -181,6 +184,20 @@ pub fn surviving_program(
             analyse_production(&without_examples(&surviving_files), diagnostics)
         }
     }
+}
+
+/// The operator calls of the surviving program's bodies that another
+/// program could redirect (CORE-11, [`hgl_analyser::open_calls`]). The
+/// program is analysed once more to be asked, and what that reports is left
+/// out: [`check_program`] has reported it.
+pub fn open_calls(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    front_end: &Diagnostics,
+) -> Vec<OpenCall> {
+    let discovery = Discovery::of(sources, files, front_end);
+    let files = without_examples(&discovery.without(files, None));
+    analyse_open_calls(&files, &mut Diagnostics::new()).1
 }
 
 /// `files` with no documentation example: what a command that reads none
