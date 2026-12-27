@@ -1054,3 +1054,20 @@ fn literals_waiting_on_siblings_are_read_once_each() {
         }
     }
 }
+
+/// GEN-3c, GEN-10b, GEN-17: while an inline dictionary waits for its
+/// callback parameter, a negated sibling still rules out the first witness.
+#[test]
+fn reflected_literals_keep_the_other_witness_constraints() {
+    accepts(concat!(
+        "fn receive(a: str, b: i64, c: dict<str, i64>) -> i64 => b\n",
+        "operator choose<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n",
+        "impl fn choose<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n",
+        "    requires any T in types(Ps) { T == K } && !(K == str)\n",
+        "          && each k in arg_keys(As) { As[k] in {Ps[k], dict<str, Ps[k]>} } => 1\n",
+        "fn call(a: str, b: i64) -> i64 {\n",
+        "    let out = choose(receive, a, b, [\"bonus\": 5])\n",
+        "    return out\n",
+        "}\n",
+    ));
+}
