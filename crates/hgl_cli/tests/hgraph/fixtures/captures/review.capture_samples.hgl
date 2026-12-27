@@ -1,0 +1,87 @@
+module review.capture_samples
+
+# CTRL-2, ERR-8: a fresh attempt sees a held argument as modified.
+fn observe(held: i64, step: i64) -> i64 {
+    when modified(step) && valid([]) {
+        if step == 0 {
+            let failure: result<i64, error> = err(error(message: "refused"))
+            return failure
+        }
+        if modified(held) { return 10 + step }
+        return step
+    }
+}
+
+fn observe_graph(held: i64, step: i64) -> i64 => observe(held, step)
+fn branch(open: bool, held: i64, step: i64) -> i64 =>
+    if open { observe(held, step) } else { -1 }
+
+fn direct(held: i64, step: i64) -> i64 {
+    let seen = capture(observe, held, step)
+    return seen.value
+}
+
+fn through_graph(held: i64, step: i64) -> i64 {
+    let seen = capture(observe_graph, held, step)
+    return seen.value
+}
+
+fn observe_reference(ref held: i64, step: i64) -> bool {
+    when modified(step) && valid([]) {
+        if step == 0 {
+            let failure: result<bool, error> = err(error(message: "refused"))
+            return failure
+        }
+        return modified(held)
+    }
+}
+
+fn reference(held: i64, step: i64) -> bool {
+    let seen = capture(observe_reference, held, step)
+    return seen.value
+}
+
+test a_held_argument_ticks_once_at_restart {
+    assert eval direct([5], [0, _, 7, 8]) == [_, _, 17, 8]
+    assert eval through_graph([5], [0, _, 7, 8]) == [_, _, 17, 8]
+    assert eval direct([5, _, 6], [0, _, 7]) == [_, _, 17]
+    assert eval direct([_, _, _, 5], [0, _, 7, 8]) == [_, _, 7, 18]
+    assert eval branch([false, _, true], [5], [1, _, 7]) == [-1, _, 17]
+    assert eval reference([5], [0, _, 7, 8]) == [_, _, true, false]
+}
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+# CTRL-2, END-6, TIME-9: the sample is dated this cycle and includes
+# both fields, even if the upstream publication changed only one.
+fn changed(quote: Quote, step: i64) -> tuple<i64?, i64?, bool> {
+    when modified(step) && valid([]) {
+        if step == 0 {
+            let failure: result<tuple<i64?, i64?, bool>, error> = err(error(message: "refused"))
+            return failure
+        }
+        if modified(quote) {
+            let change = delta_value(quote)
+            return (change.bid, change.ask, last_modified(quote) == last_modified(step))
+        }
+        return (null, null, last_modified(quote) == last_modified(step))
+    }
+}
+
+fn changes(quote: Quote, step: i64) -> tuple<i64?, i64?, bool> {
+    let seen = capture(changed, quote, step)
+    return seen.value
+}
+
+test a_sample_has_a_whole_delta_and_the_restart_time {
+    assert eval changes([Quote(bid: 5, ask: 9)], [0, _, 1, 2]) ==
+        [_, _, (5, 9, true), (null, null, false)]
+    assert eval changes(
+        [Quote(bid: 5, ask: 9), _, delta<Quote>(bid: 6), delta<Quote>(bid: 7)],
+        [0, _, 1, 2],
+    ) == [_, _, (6, 9, true), (7, null, true)]
+}
+# eval-run: compiler, 2 tests: held value inputs, whole deltas and timestamps at capture restart (#3925)

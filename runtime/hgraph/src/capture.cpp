@@ -11,6 +11,7 @@
 #include <hgraph/runtime/nested_bindings.h>
 #include <hgraph/types/graph_wiring.h>
 #include <hgraph/types/metadata/type_registry.h>
+#include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <array>
 #include <map>
@@ -216,7 +217,47 @@ hgraph::NodeView selector_of(const hgraph::GraphView& live, hgraph::DateTime now
     return selector;
 }
 
+/// The live switch starts a try_except_ host, which binds its own child.
+/// Sample at the child's endpoint so a held value has a whole delta and the
+/// child's start time even when the upstream endpoint has an older timestamp.
+struct CaptureInput {
+    static void bind(const hgraph::NodeView& node, hgraph::DateTime now, hgraph::DateTime sample_at) {
+        static_cast<void>(hgraph::bind_forwarding_output_tree_to_input(
+            node.output(sample_at), node.input(now).indexed_child_at(0), false,
+            hgraph::ForwardingSourceMode::PreserveEndpoint));
+    }
+
+    static void start(const hgraph::NodeView& node, hgraph::DateTime now) {
+        const auto boundary = node.graph().as_nested().parent_node();
+        const auto selector = selector_of(boundary.graph(), now);
+        bind(node, now, Attempt::of(selector).initial ? hgraph::MIN_DT : now);
+    }
+
+    static void evaluate(const hgraph::NodeView& node, hgraph::DateTime now) {
+        bind(node, now, now);
+    }
+};
+
 } // namespace
+
+hgraph::WiringPortRef capture_input(hgraph::Wiring& wiring, hgraph::WiringPortRef input) {
+    const std::array inputs{std::move(input)};
+    hgraph::NodeTypeMetaData schema;
+    schema.display_name = "hgl.capture_input";
+    schema.node_kind = hgraph::NodeKind::Compute;
+    schema.input_schema = hgraph::TypeRegistry::instance().un_named_tsb({{"source", inputs[0].schema}});
+    schema.output_schema = inputs[0].schema;
+    schema.output_endpoint_schema = hgraph::forwarding_output_endpoint_schema(schema.output_schema);
+    schema.active_inputs = std::vector<std::size_t>{0};
+    schema.valid_inputs = std::vector<std::size_t>{};
+    hgraph::NodeTypeDescriptor descriptor;
+    descriptor.schema = std::move(schema);
+    descriptor.callbacks.start = &CaptureInput::start;
+    descriptor.callbacks.evaluate = &CaptureInput::evaluate;
+    return hgraph::graph_wiring_detail::add_concrete_node(
+        wiring, typeid(CaptureInput), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)),
+        inputs, hgraph::Value{});
+}
 
 void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();

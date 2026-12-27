@@ -193,6 +193,10 @@ hgraph: partial
   tick unless restart is disabled.
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
+- Ordinary inputs have forwarding endpoints in the captured part. A restart
+  samples each valid input there with a whole delta and the restart time
+  (CTRL-2, with the window exception). The capture samples fixture covers
+  direct and graph calls, held and simultaneous publications, and later deltas.
 - The caller supplies its designation as data across both boundaries. The
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies

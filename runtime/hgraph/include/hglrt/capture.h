@@ -83,6 +83,9 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
 /// The initial host, and the switch that owns subsequent attempts.
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor = false);
 
+/// CTRL-2: give the captured part its own sampling endpoint for a value input.
+hgraph::WiringPortRef capture_input(hgraph::Wiring& wiring, hgraph::WiringPortRef input);
+
 /// END-10: only a publication ticks. A valid empty designation is a
 /// publication too, while a withdrawal is not.
 template <class S>
@@ -158,8 +161,13 @@ struct CaptureArgument {
         return input;
     }
 
-    static decltype(auto) inside(hgraph::Wiring&, P& input) {
-        return std::forward<P>(input);
+    static decltype(auto) inside(hgraph::Wiring& wiring, P& input) {
+        if constexpr (is_port<std::remove_cvref_t<P>>) {
+            using Port = std::remove_cvref_t<P>;
+            return Port{wiring, capture_input(wiring, input.erased())};
+        } else {
+            return std::forward<P>(input);
+        }
     }
 };
 
