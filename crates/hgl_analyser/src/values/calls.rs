@@ -243,9 +243,7 @@ impl<'a> Typer<'a> {
         let Some(parent) = node.parent() else {
             return false;
         };
-        parent
-            .callee()
-            .is_some_and(|callee| callee.ungrouped() == *node)
+        parent.callee().is_some_and(|callee| callee == *node)
             || (parent.list_site().is_some()
                 && self
                     .call_entries(&parent)

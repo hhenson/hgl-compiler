@@ -1,0 +1,111 @@
+module demo.absent_children_in_a_call
+
+# eval-run: compiler, 7 tests: deferring child reads to the inlined call
+# ERR-14, TIME-1, TIME-9 (#2423)
+# The body of a direct call reads such a child where and when its own
+# statement does, and not before the call (FN-14).
+
+fn nullable(d: dict<str, f64>) -> f64? {
+    when all_valid(d) { return (fn() -> f64? { return d["a"] })() }
+}
+fn position(xs: list<f64>) -> f64? {
+    when all_valid(xs) { return (fn() -> f64? { return xs[3] })() }
+}
+fn is_absent(d: dict<str, f64>) -> bool {
+    when all_valid(d) { return (fn() -> bool { return d["a"] == null })() }
+}
+fn failure(d: dict<str, f64>) -> str? {
+    when all_valid(d) {
+        return (fn() -> str? {
+            let r: result<f64, error> = d["a"]
+            if is_err(r) { return r.error.code }
+            return "held"
+        })()
+    }
+}
+fn nested(d: dict<str, f64>) -> f64? {
+    when all_valid(d) {
+        return (fn() -> f64? { return (fn() -> f64? { return d["a"] })() })()
+    }
+}
+fn generic<T>(d: dict<str, T>) -> T? {
+    when all_valid(d) { return (fn() -> T? { return d["a"] })() }
+}
+fn untaken(d: dict<str, f64>, go: bool) -> f64 {
+    when all_valid(d) && valid(go) {
+        return (fn() -> f64 {
+            if go { return d["a"] }
+            return 0.0
+        })()
+    }
+}
+fn plain(d: dict<str, f64>) -> f64 {
+    when all_valid(d) { return (fn() -> f64 { return d["a"] })() }
+}
+fn guarded(d: dict<str, f64>) -> f64 {
+    when valid(d["a"]) { return (fn() -> f64 { return d["a"] })() }
+}
+
+test the_form_of_the_place {
+    assert eval nullable(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval position(xs: [[1.0]]) == [null]
+    assert eval is_absent(d: [["b": 1.0], ["a": 2.0]]) == [true, false]
+    assert eval failure(d: [["b": 1.0], ["a": 2.0]]) == ["value.unset_read", "held"]
+    assert eval nested(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+}
+test a_generic_hook {
+    assert eval generic(d: [["b": 1], ["a": 3]]) == [null, 3]
+}
+test a_branch_not_taken_reads_nothing {
+    assert eval untaken(d: [["b": 1.0]], go: [false]) == [0.0]
+}
+test a_held_or_guarded_child {
+    assert eval plain(d: [["a": 1.0]]) == [1.0]
+    assert eval guarded(d: [["b": 1.0], ["a": 2.0]]) == [_, 2.0]
+}
+test an_absent_child_read_for_its_value {
+    assert raises("value.unset_read") { eval plain(d: [["b": 1.0]]) }
+}
+
+const fn total(d: dict<str, f64>) -> f64 {
+    var sum = 0.0
+    for key, value in d { sum += value }
+    return sum
+}
+fn computed(d: dict<str, f64>, k: str) -> f64? {
+    when all_valid(d) && valid(k) { return (fn() -> f64? { return d[k] })() }
+}
+const fn applied(f: const fn() -> f64) -> f64 => f()
+fn both_given(d: dict<str, f64>) -> f64 {
+    when all_valid(d) {
+        return (fn() -> f64 {
+            let child = applied(fn() -> f64 {
+                let x: f64? = d["a"]
+                if x != null { return x }
+                return 10.0
+            })
+            let whole = applied(fn() -> f64 { return total(d) })
+            return child + whole + total(d)
+        })()
+    }
+}
+fn both(d: dict<str, f64>) -> f64 {
+    when all_valid(d) {
+        return (fn() -> f64 {
+            let child = (fn() -> f64 {
+                let x: f64? = d["a"]
+                if x != null { return x }
+                return 10.0
+            })()
+            let whole = (fn() -> f64 { return total(d) })()
+            return child + whole
+        })()
+    }
+}
+test a_key_known_when_it_runs {
+    assert eval computed(d: [["b": 1.0], ["a": 2.0]], k: ["a"]) == [null, 2.0]
+}
+test a_child_and_the_whole_in_calls_of_a_call {
+    assert eval both(d: [["b": 1.0], ["a": 2.0]]) == [11.0, 4.0]
+    assert eval both_given(d: [["b": 1.0], ["a": 2.0]]) == [12.0, 6.0]
+}

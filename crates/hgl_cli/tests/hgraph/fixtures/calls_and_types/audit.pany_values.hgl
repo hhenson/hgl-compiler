@@ -1,0 +1,201 @@
+module audit.pany_values
+
+# TYPE-1, TYPE-8, TYPE-14
+
+struct Holder {
+    v: any
+    o: any? = null
+}
+
+# TYPE-3, TYPE-8 (#2075). Holder has no generated HGL name.
+struct Box<T> { value: T }
+struct Label<...Ts> { id: i64 }
+struct Link {
+    next: Link? = null
+    payload: Holder
+}
+
+struct OptRow {
+    x: any?
+}
+
+struct CyclicA {
+    b: CyclicB? = null
+}
+
+struct CyclicB {
+    a: CyclicA? = null
+    f: f64 = 0.0
+}
+
+abstract struct Quote {
+    price: f64
+}
+
+struct Bid : Quote {}
+
+const fn same(p: any) -> bool => p == p
+const fn eq_any(a: any, b: any) -> bool => a == b
+const fn ne_any(a: any, b: any) -> bool => a != b
+const fn is_one(a: any) -> bool => a == 1
+const fn one_is(a: any) -> bool => 1 == a
+const fn is_missing(p: any? = null) -> bool => p == null
+const fn present_one() -> any? {
+    let x: any? = 1
+    return x
+}
+const fn any_is_null(p: any) -> bool => p == null
+const fn as_opt(p: any) -> any? => p
+const fn when_set(c: bool, p: any) -> any? => if c { p }
+const fn unless_set(c: bool, p: any) -> any? {
+    let x = if c { null } else { p }
+    return x
+}
+const fn rebind() -> bool {
+    var x: any = 1
+    let first = x == 1
+    x = "hi"
+    return first && x == "hi" && x != 1
+}
+const fn copy_isolation() -> bool {
+    var xs: list<i64> = [1, 2]
+    let boxed: any = xs
+    xs[0] = 99
+    return boxed == [1, 2] && boxed != xs
+}
+const fn bool_element_as_any() -> any {
+    var xs: list<bool> = [true]
+    let b: any = xs[0]
+    xs[0] = false
+    return b
+}
+const fn bool_element_as_opt() -> any? {
+    var xs: list<bool> = [true]
+    let b: any? = xs[0]
+    xs[0] = false
+    return b
+}
+const fn bool_proxy_is_materialized() -> bool {
+    let b = bool_element_as_any()
+    let ob = bool_element_as_opt()
+    return b == b && b == true && b != false && ob != null
+}
+const fn containers() -> bool {
+    let items: list<any> = [1, 1.0, "hi", true]
+    let entries: dict<str, any> = ["i": 1, "f": 1.0]
+    let pair: tuple<any, any> = (1, "hi")
+    let h = Holder(v: 1)
+    return items[0] == 1 && items[0] != items[1] && entries["i"] != entries["f"] && pair[0] == 1 && h.v == 1 && h.o == null
+}
+const fn unstable_set() -> set<any> => [1.0]
+const fn unstable_dict() -> dict<any, i64> => [1.0: 7]
+# TYPE-1, TYPE-8 (#2075). A boxed delta is checked as a key.
+const fn unstable_delta() -> set<any> {
+    let d = delta<dict<str, f64>>(updated: ["x": 0.0 / 0.0])
+    return [d]
+}
+const fn unstable_cyclic_set() -> set<any> => [CyclicA()]
+const fn unstable_empty_abstract_list() -> set<any> {
+    let xs: list<Quote> = []
+    return [xs]
+}
+const fn publish_any(p: any) -> delta<any?> => p
+const fn publish_any_opt(p: any) -> delta<any?>? => p
+const fn publish_opt_row(p: any) -> delta<OptRow> => delta<OptRow>(x: p)
+const fn delta_checks(p: any?) -> bool {
+    let a = publish_any(1)
+    let b = delta<any?>(value: 1)
+    let c = delta<any?>(value: null)
+    let d = delta<any?>(value: p)
+    let e = delta<any?>()
+    let f = delta<Holder>()
+    let g = delta<Holder>(v: 1)
+    let h = publish_any_opt(1)
+    let i = publish_opt_row(1)
+    let tv = convert<str>(type(e.value))
+    let tr = convert<str>(type(f.v))
+    return a == b && c != b && d == c && e.value == null && c.value == null && b.value != null && f.v == null && g.v != null && h != null && i.x != null && tv == "any?" && tr == "any?"
+}
+const fn take_set(s: set<any>, n: i64) -> i64 => n
+const fn take_dict(d: dict<any, i64>, n: i64) -> i64 => n
+const fn eq_set_item(p: any, items: list<any>) -> bool => {p,} == items[5]
+const fn eq_item_set(items: list<any>, p: any) -> bool => items[5] == {p,}
+const fn set_arg_fails_before_div(p: any) -> i64 => take_set([p], 1 // 0)
+const fn dict_arg_fails_before_div(p: any) -> i64 => take_dict([p: 1], 1 // 0)
+const fn stable_keys() -> bool {
+    let d: dict<any, i64> = [1: 10, "1": 20, true: 30]
+    return d[1] == 10 && d["1"] == 20 && d[true] == 30
+}
+const fn box_item(items: list<i64>, idx: i64) -> any => items[idx]
+const fn eval_order_fails_left_first() -> bool {
+    let items: list<i64> = [1]
+    return box_item(items, 5) == (1 // 0)
+}
+const fn type_of(p: any) -> str => convert<str>(type(p))
+const fn boxed_type_eq() -> bool {
+    let t: any = type(1)
+    return t == type(1) && t != type(1.0)
+}
+
+test issue_1296_programs {
+    assert same(1) == true
+    assert same(Box<Holder>(value: Holder(v: 7))) == true
+    assert same(Label<Holder>(id: 7)) == true
+    # TYPE-3, TYPE-6, TYPE-8. Link's payload is absent from these names.
+    assert same(Label<Link>(id: 7)) == true
+    assert same(Label<Link?>(id: 7)) == true
+    assert is_missing() == true
+    assert is_missing(1) == false
+    assert present_one() != null
+    assert any_is_null(1) == false
+    assert as_opt(1) != null
+}
+
+test issue_2073_programs {
+    assert when_set(true, 1) != null
+    assert when_set(false, 1) == null
+    assert unless_set(false, 1) != null
+    assert unless_set(true, 1) == null
+}
+
+test exact_type_and_equality {
+    assert eq_any(1, 1) == true
+    assert eq_any(1, 1.0) == false
+    assert ne_any(1, 1.0) == true
+    assert eq_any(1, true) == false
+    assert eq_any(0, 0.0) == false
+    assert eq_any("1", 1) == false
+    assert eq_any(0.0, -0.0) == true
+    assert eq_any(0.0 / 0.0, 0.0 / 0.0) == false
+    assert eq_any([1, 2], [1, 2]) == true
+    assert eq_any([1], [1.0]) == false
+    assert is_one(1) == true
+    assert is_one(1.0) == false
+    assert one_is(1) == true
+    assert one_is(1.0) == false
+    assert type_of(1) == "any"
+    assert boxed_type_eq() == true
+}
+
+test ownership_and_containers {
+    assert rebind() == true
+    assert copy_isolation() == true
+    assert bool_proxy_is_materialized() == true
+    assert containers() == true
+    assert stable_keys() == true
+    assert delta_checks(null) == true
+}
+
+test unstable_keys_fail {
+    let items: list<any> = []
+    assert raises("key.unstable") { let _s = unstable_set() }
+    assert raises("key.unstable") { let _d = unstable_dict() }
+    assert raises("key.unstable") { let _change = unstable_delta() }
+    assert raises("key.unstable") { let _c = unstable_cyclic_set() }
+    assert raises("key.unstable") { let _a = unstable_empty_abstract_list() }
+    assert raises("key.unstable") { let _b = eq_set_item(1.0, items) }
+    assert raises("value.index_out_of_range") { let _b = eq_item_set(items, 1.0) }
+    assert raises("key.unstable") { let _n = set_arg_fails_before_div(1.0) }
+    assert raises("key.unstable") { let _n = dict_arg_fails_before_div(1.0) }
+    assert raises("value.index_out_of_range") { let _b = eval_order_fails_left_first() }
+}

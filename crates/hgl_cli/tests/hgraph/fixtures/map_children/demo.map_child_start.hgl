@@ -1,0 +1,187 @@
+module demo.map_child_start
+
+# MAP-7, MAP-10, SET-1: each child starts with a key, even before it has a value.
+fn later(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+
+fn all_keys(d: dict<i64, i64>) -> set<i64> => keys(map(later, d))
+
+fn complete(d: dict<i64, i64>) -> bool {
+    when valid([]) { return all_valid(d) }
+}
+
+fn all_present(d: dict<i64, i64>) -> bool => complete(map(later, d))
+
+fn visit(x: i64, pulse: i64) -> i64 {
+    state visits: i64 = 0
+    when valid([]) {
+        visits += 1
+        if valid(x) { return visits * 100 + x }
+        return visits * 100
+    }
+}
+
+fn nested(d: dict<i64, i64>, pulse: i64) -> i64 =>
+    map(visit, map(later, d), pulse)[1]
+
+fn by_position(xs: list<i64>, pulse: i64) -> i64 =>
+    map(visit, map(later, xs), pulse)[0]
+
+fn fixed(xs: list<i64, 2>, pulse: i64) -> i64 =>
+    map(visit, map(later, xs), pulse)[0]
+
+fn delayed(x: i64) -> rolling_window<i64, 3> {
+    when { if x != 0 { return x } }
+}
+
+fn window_keys(d: dict<i64, i64>) -> set<i64> => keys(map(delayed, d))
+
+fn arrival(w: rolling_window<i64, 3>) -> i64? {
+    when modified(w) { return delta_value(w) }
+}
+
+fn selected(key: i64, d: dict<i64, i64>) -> i64? =>
+    arrival(map(delayed, d)[key])
+
+fn first(d: dict<i64, rolling_window<i64, 3>>) -> i64? {
+    when modified(d) {
+        for k, v in delta_value(d).updated { return v }
+        return null
+    }
+}
+
+fn parent(d: dict<i64, i64>) -> i64? => first(map(delayed, d))
+
+test keys_at_start {
+    assert eval all_keys(d: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [{1, 2}, _, _]
+}
+
+test ready_after_first_tick {
+    assert eval all_present(d: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [false, true, true]
+}
+
+test visit_at_start {
+    assert eval nested(d: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})], pulse: [10, 11, 12]) == [100, 204, 305]
+}
+
+test inserted {
+    assert eval all_keys(d: [{2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [{2,}, {1, 2}, _]
+}
+
+test later_child {
+    assert eval nested(d: [{2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})], pulse: [10, 11, 12]) == [_, 104, 205]
+}
+
+test position {
+    assert eval by_position(xs: [[0, 7], [4, 7], [5, 7]], pulse: [10, 11, 12]) == [100, 204, 305]
+}
+
+test fixed_position {
+    assert eval fixed(xs: [[0, 7], [4, 7], [5, 7]], pulse: [10, 11, 12]) == [100, 204, 305]
+}
+
+test window_member {
+    assert eval window_keys(d: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [{1, 2}, _, _]
+}
+
+test first_selection {
+    assert eval selected(key: [1], d: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [_, 4, 5]
+}
+
+test parent_arrival {
+    assert eval parent(d: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [7, 4, 5]
+}
+
+# MAP-5, MAP-7, MAP-8, MAP-10, SET-1. Use a missing split and a silent
+# callback. A later publication changes no membership.
+fn wait_for_both(x: i64, y: i64) -> i64 {
+    when { if x != 0 { return x + y } }
+}
+
+fn left_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map{join: .left}(wait_for_both, a, b))
+
+fn outer_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map{join: .outer}(wait_for_both, a, b))
+
+fn inner_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map{join: .inner}(wait_for_both, a, b))
+
+test left_wait {
+    assert eval left_keys(
+        a: [{1: 4, 2: 7}], b: [{2: 1, 3: 1}, delta<dict<i64, i64>>(updated: {1: 2})]
+    ) == [{1, 2}, _]
+}
+
+test outer_wait {
+    assert eval outer_keys(
+        a: [{1: 4, 2: 7}], b: [{2: 1, 3: 1}, delta<dict<i64, i64>>(updated: {1: 2})]
+    ) == [{1, 2, 3}, _]
+}
+
+test inner_wait {
+    assert eval inner_keys(
+        a: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4})], b: [{1: 2, 2: 1, 3: 1}]
+    ) == [{1, 2}, _]
+}
+
+fn echo(x: i64) -> i64 => x
+
+fn echo_keys(a: dict<i64, i64>) -> set<i64> =>
+    keys(map{keys: {1, 2}}(echo, a))
+
+test pass_through_before_first_input {
+    assert eval echo_keys(a: [{2: 7}, delta<dict<i64, i64>>(updated: {1: 4})]) == [{1, 2}, _]
+}
+
+# TIME-10, TYPE-11. A later new child that starts valid gives a sample.
+test late_reentry {
+    assert eval selected(key: [1], d: [
+        {1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}),
+        delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {1: 5}),
+        delta<dict<i64, i64>>(updated: {1: 6})
+    ]) == [_, 4, _, null, 6]
+}
+
+fn record_update(d: dict<i64, rolling_window<i64, 3>>) -> i64? {
+    when modified(d) {
+        for key, item in delta_value(d).updated { return item }
+        return null
+    }
+}
+
+fn read_delta(w: rolling_window<i64, 3>) -> i64? {
+    when modified(w) { return delta_value(w) }
+}
+
+fn later_later(x: i64) -> rolling_window<i64, 3> {
+    when { if x != 0 { return x } }
+}
+
+fn held(key: i64, ticks: dict<i64, i64>) -> i64? =>
+    read_delta(map(later_later, ticks)[key])
+
+fn held_const(ticks: dict<i64, i64>) -> i64? =>
+    read_delta(map(later_later, ticks)[1])
+
+fn changes(ticks: dict<i64, i64>) -> i64? =>
+    record_update(map(later_later, ticks))
+
+test same_member {
+    assert eval held(key: [1], ticks: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [_, 4, 5]
+}
+
+test same_const {
+    assert eval held_const(ticks: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [_, 4, 5]
+}
+
+test different_member {
+    assert eval held(key: [1], ticks: [{2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [_, null, 5]
+}
+
+test later_parent {
+    assert eval changes(ticks: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [7, 4, 5]
+}
+
+# eval-run: compiler, 19 tests: map slots before a child publishes (#2043)

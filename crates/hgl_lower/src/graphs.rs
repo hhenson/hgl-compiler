@@ -198,7 +198,33 @@ pub(crate) fn argument_arms<'s>(
     })
 }
 
-/// The value a statement evaluates, where [`argument_arms`] looks.
+/// CTRL-5, CTRL-10: put a returning connection block's consumer after
+/// its statements. Only a path that reaches the tail evaluates it.
+/// A discarded block already stands as a statement.
+pub(crate) fn block_arm(statement: &Stmt) -> Option<(Location, Vec<Stmt>)> {
+    if matches!(statement, Stmt::Expr(_)) {
+        return None;
+    }
+    let block = statement_value(statement)?;
+    let ExprKind::Block {
+        statements,
+        value: Some(tail),
+    } = &block.kind
+    else {
+        return None;
+    };
+    if !block.is_connection() || !temporal_return_in_block(statements, Some(tail)) {
+        return None;
+    }
+    let mut arm = statements.clone();
+    let mut value = (**tail).clone();
+    // TYPE-14: the consumer may take the whole block as nullable.
+    value.widened |= block.widened;
+    arm.push(with_argument(statement, &[], value));
+    Some((block.at, arm))
+}
+
+/// The value a statement evaluates, where [`argument_arms`] and [`block_arm`] look.
 fn statement_value(statement: &Stmt) -> Option<&Expr> {
     match statement {
         Stmt::Return {
@@ -338,19 +364,28 @@ fn with_argument(statement: &Stmt, path: &[usize], by: Expr) -> Stmt {
 
 /// CTRL-5, CTRL-14: a selection over a connection can return from inside this body.
 pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
+    temporal_return_in_block(body, None)
+}
+
+/// CTRL-5, CTRL-10: only a temporal exit needs a copy of the continuation.
+/// A wiring-time exit can return directly before the block's consumer.
+pub(crate) fn temporal_return_in_block(body: &[Stmt], tail: Option<&Expr>) -> bool {
     let mut found = false;
-    walk_statement_nodes(body, &mut |node| match node {
-        Node::Expression(expr) => found |= returning_temporal_if(expr),
-        Node::Statement(Stmt::Switch {
-            selector,
-            cases,
-            default,
-            ..
-        }) if selector.is_connection() => {
-            found |= cases.iter().any(|case| may_return(&case.body))
-                || default.as_deref().is_some_and(may_return);
-        }
-        _ => {}
+    walk_block_nodes_if(body, tail, &mut |node| {
+        found |= match node {
+            Node::Expression(expr) => returning_temporal_if(expr),
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            }) if selector.is_connection() => {
+                cases.iter().any(|case| may_return(&case.body))
+                    || default.as_deref().is_some_and(may_return)
+            }
+            _ => false,
+        };
+        !found
     });
     found
 }
@@ -364,6 +399,8 @@ pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
         Stmt::Declare {
             value: Some(value), ..
         } if returning_temporal_if(value) => true,
+        // CTRL-5, CTRL-10: the block's consumer continues in its arm.
+        _ if block_arm(statement).is_some() => true,
         // CTRL-5: an argument that returns is lowered as an `if` standing
         // as a statement.
         _ if argument_arms(program, statement).is_some() => true,
