@@ -273,7 +273,13 @@ fn run(mode: Mode) -> Result<bool> {
 }
 
 fn main() -> ExitCode {
-    match run(Arguments::parse().mode) {
+    let result = run(Arguments::parse().mode);
+    #[cfg(unix)]
+    if packed::children::stopped() {
+        // The packed schedulers report cancellation as 128 + SIGTERM.
+        return ExitCode::from(143);
+    }
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {

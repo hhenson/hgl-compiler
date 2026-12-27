@@ -32,6 +32,15 @@ pub(super) fn watch() -> Result<()> {
     Ok(())
 }
 
+/// Whether the packed step received a stop, even if a worker exited cleanly.
+pub(crate) fn stopped() -> bool {
+    GROUPS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|groups| groups.stopped)
+}
+
 /// Start a new group without a window in which a stop could miss it.
 pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
     let mut groups = GROUPS.lock().unwrap();
