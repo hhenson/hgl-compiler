@@ -7,7 +7,7 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `fn add_one(value: i64) -> i64 { return value + 1 }` | a struct `n_::add_one::impl_` with `static ::hgraph::Port<TS<Int>> compose(::hgraph::Wiring& wiring_, ::hgraph::Port<TS<Int>> value)`, which counts the graph (`ComposedGraph`) and calls its body, `body_`, and a wiring function `w_::add_one` that calls it |
+//! | `fn add_one(value: i64) -> i64 { return value + 1 }` | a struct `n_::add_one::impl_` with `static ::hgraph::Port<TS<Int>> compose(::hgraph::Wiring& wiring_, ::hgraph::Port<TS<Int>> value, std::source_location call_site_)`, which counts the graph (`ComposedGraph`) and calls its body, `body_`, and a wiring function `w_::add_one` that calls it |
 //! | A temporal parameter; a `const` one | an `hgraph::Port` of its temporal form; the value, as a value function takes it |
 //! | `let x = f(a)`, a connection | `const ::hgraph::Port<S> x = ...;` |
 //! | `return x` (FN-7) | `return x;`: the connection the graph gives |
@@ -57,6 +57,13 @@ const GRAPH_BODY: &str = "body_";
 /// eval's entry are given: hgraph's `Wiring`. No HGL name gives it
 /// (`names::identifier`).
 pub(super) const WIRING: &str = "wiring_";
+
+/// FN-3, RUN-4: the location supplied by the caller to both depth checks.
+pub(super) const CALL_SITE: &str = "call_site_";
+/// The parameter that carries the caller's diagnostic location.
+pub(super) const CALL_SITE_PARAMETER: &str = "::std::source_location call_site_";
+/// The location used by generated callers that have no HGL call site.
+pub(super) const CALL_SITE_DEFAULT: &str = " = ::std::source_location::current()";
 
 /// The struct of a graph's `*_refs_` form, beside its [`IMPLEMENTATION`]
 /// (FN-16).
@@ -285,6 +292,7 @@ impl Emitter<'_> {
             || qualified.clone(),
             |base| format!("{base}{SPLIT_IMPLEMENTATION}"),
         );
+        given.push(CALL_SITE.into());
         let composed = format!("{qualified}::compose({})", given.join(", "));
         // A graph has no `ref` result (FN-16), so a pair needs no view.
         let called = if routes.forwarded.is_empty() {
@@ -293,14 +301,15 @@ impl Emitter<'_> {
             composed
         };
         let prototype = format!(
-            "{result} {}({})",
+            "{result} {}({}, {CALL_SITE_PARAMETER}",
             names::split_refs_name(&placed.name),
             parameters.join(", ")
         );
-        let declaration = format!("// {shown}, with separate designations\n{prototype};\n");
+        let declaration =
+            format!("// {shown}, with separate designations\n{prototype}{CALL_SITE_DEFAULT});\n");
         let definition = self.debug_stamp(
             placed.at,
-            format!("// {shown}, with separate designations\n{prototype}\n{{\n{INDENT}{gives}{called};\n}}\n"),
+            format!("// {shown}, with separate designations\n{prototype})\n{{\n{INDENT}{gives}{called};\n}}\n"),
         );
         Some((
             nested(&placed.wiring, &declaration),
@@ -473,15 +482,17 @@ impl Emitter<'_> {
             text.push('\n');
         }
         // FN-3, RUN-4: the graph counts itself before anything it wires, at
-        // the line of its declaration. A function takes its whole frame as it
+        // the location of the call. A function takes its whole frame as it
         // is entered, so the body is a function of its own, never inlined:
         // the count is made while the body's frame is not yet taken. The body
         // checks the stack again with its frame taken, before its `expect`
         // lines and its wiring: what they call makes no check of its own.
+        parameters.push(CALL_SITE_PARAMETER.into());
+        given.push(CALL_SITE.into());
         let parameters = parameters.join(", ");
         let entry = format!(
-            "{INDENT}static {result} compose({parameters})\n{INDENT}{{\n\
-             {INDENT}{INDENT}const ::{}::ComposedGraph composed_{{\"{called}\"}};\n\
+            "{INDENT}static {result} compose({parameters}{CALL_SITE_DEFAULT})\n{INDENT}{{\n\
+             {INDENT}{INDENT}const ::{}::ComposedGraph composed_{{\"{called}\", {CALL_SITE}}};\n\
              {INDENT}{INDENT}return {GRAPH_BODY}({});\n{INDENT}}}\n\n",
             runtime::NAMESPACE,
             given.join(", ")
@@ -489,7 +500,7 @@ impl Emitter<'_> {
         text.push_str(&self.debug_stamp(at, entry));
         let opening = format!(
             "{INDENT}[[gnu::noinline]] static {result} {GRAPH_BODY}({parameters})\n{INDENT}{{\n\
-             {INDENT}{INDENT}::{}::check_graph_body();\n",
+             {INDENT}{INDENT}::{}::check_graph_body({CALL_SITE});\n",
             runtime::NAMESPACE
         );
         text.push_str(&self.debug_stamp(at, opening));
@@ -548,20 +559,22 @@ impl Emitter<'_> {
     /// NATIVE-7, GEN-2: select the provider spelling or the placed instance.
     /// An anonymous function has none before its arguments are printed
     /// ([`Printer::arguments`]).
-    fn called(&mut self, at: Location, call: &Call, form: ResultForm) -> Option<String> {
+    fn called(&mut self, at: Location, call: &Call, form: ResultForm) -> Option<(String, bool)> {
         let (module, declaration) = call.callee.declaration()?;
         let program = self.program;
         match program.modules[module].declarations[declaration].kind {
             DeclarationKind::Function(_) | DeclarationKind::Implementation(..) => {}
             // SVC-3a: a service given to a parameter that takes a
             // function is called there.
-            DeclarationKind::Interface(_) => return self.service_call(at, call),
+            DeclarationKind::Interface(_) => {
+                return self.service_call(at, call).map(|name| (name, false));
+            }
             _ => {
                 let name = self.native_wiring_name(module, declaration);
                 if name.is_none() {
                     self.refuse(at, &reasons::UNWIRED_CALL);
                 }
-                return name;
+                return name.map(|name| (name, false));
             }
         }
         let suffix = call
@@ -576,10 +589,14 @@ impl Emitter<'_> {
         if let Some(number) = call.variant {
             placed.add_input_variant(number);
         }
-        Some(format!(
-            "{}{}",
-            placed.wiring_qualified(program, module),
-            form.suffix()
+        let graph = program.modules[module].phases[declaration] == Some(Phase::Graph);
+        Some((
+            format!(
+                "{}{}",
+                placed.wiring_qualified(program, module),
+                form.suffix()
+            ),
+            graph,
         ))
     }
 
@@ -781,7 +798,7 @@ impl Emitter<'_> {
 /// What a call names in C++, as its arguments are about to be printed.
 enum Called<'a> {
     /// A wiring function that is written elsewhere.
-    Named(String),
+    Named { name: String, graph: bool },
     /// An anonymous function, written once the arguments are known (FN-17).
     Unwritten(&'a AnonymousFunction, &'a Lowering),
 }
@@ -1133,7 +1150,10 @@ impl<'a> Printer<'a> {
                         let graph = call.graph.as_deref();
                         Called::Unwritten(function, graph.expect("the call holds its graph"))
                     }
-                    _ => Called::Named(emitter.called(at, call, form)?),
+                    _ => {
+                        let (name, graph) = emitter.called(at, call, form)?;
+                        Called::Named { name, graph }
+                    }
                 };
                 return self.arguments(
                     emitter,
@@ -1354,17 +1374,23 @@ impl<'a> Printer<'a> {
         if used_split {
             written.extend(extra_refs.into_values());
         }
-        let called = match called {
-            Called::Named(called) if used_split => names::split_refs_name(&called),
-            Called::Named(called) => called,
+        let (called, graph) = match called {
+            Called::Named { name, graph } if used_split => (names::split_refs_name(&name), graph),
+            Called::Named { name, graph } => (name, graph),
             // FN-16, EXPR-7: the arguments decide which form of an anonymous
             // function its one call needs. Writing only that one keeps the
             // text of nested callbacks linear.
             Called::Unwritten(function, graph) => {
                 let signature = anonymous_signature(function);
-                emitter.anonymous_helper(function, &signature, Some((graph, used_split)))?
+                (
+                    emitter.anonymous_helper(function, &signature, Some((graph, used_split)))?,
+                    true,
+                )
             }
         };
+        if graph && emitter.position.is_some() {
+            written.push(emitter.source_location(call.site));
+        }
         let call_text = format!("{called}({})", written.join(", "));
         if used_split && !routes.forwarded.is_empty() {
             // CTRL-1, FN-16: the form returns the value and the designation.

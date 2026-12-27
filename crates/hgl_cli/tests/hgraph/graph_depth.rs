@@ -3,7 +3,7 @@
 //! on its stack. `runtime/hgraph/tests/composing_tests.cpp` checks the count.
 //!
 //! Each program that fails here is one `check` accepts, its recursion under an
-//! ordinary `if` or through a function given (hgl-compiler#2439).
+//! ordinary `if` or through an anonymous or passed function (hgl-compiler#2439).
 
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
@@ -19,6 +19,14 @@ fn twice(x: i64) -> i64 => nest(500, nest(500, x))
 
 fn under_if(x: i64) -> i64 {
     if true { under_if(x) } else { x }
+}
+
+fn either(const left: bool, x: i64) -> i64 {
+    if left {
+        either(left, x) // left recursive call
+    } else {
+        either(left, x) // right recursive call
+    }
 }
 
 fn ping(x: i64) -> i64 {
@@ -41,6 +49,8 @@ fn named(x: i64) -> i64 => invoke(named, x)
 
 fn passed(x: i64) -> i64 => invoke(fn(y) => passed(y), x)
 
+fn f(x: i64) -> i64 => (fn(y: i64) -> i64 => f(y))(x)
+
 fn captured(x: i64) -> i64 {
     let seen = capture(invoke, fn(y) => captured(y), x)
     return seen.value
@@ -60,20 +70,25 @@ test side_by_side { assert eval twice([3]) == [3] }
 test one_past { assert eval nest(512, x: [1]) == [1] }
 test never_ended { assert eval nest(-1, x: [1]) == [1] }
 test under_an_if { assert eval under_if([1]) == [1] }
+test by_left_branch { assert eval either(true, [1]) == [1] }
+test by_right_branch { assert eval either(false, [1]) == [1] }
 test through_another { assert eval ping([1]) == [1] }
 test over_a_list { assert eval each_item([[1, 2]]) == [[1, 2]] }
 test over_a_dictionary { assert eval each_key([{"a": 1}]) == [{"a": 1}] }
 test by_an_argument { assert eval named([1]) == [1] }
 test by_an_anonymous_function { assert eval passed([1]) == [1] }
+test by_a_direct_anonymous_call { assert eval f([1]) == [1] }
 test under_a_capture { assert eval captured([1]) == [1] }
 test in_a_selected_branch { assert eval selected([true], [1], 1) == [1] }
 "#;
 
 /// Each failing test of `GRAPHS`, and the graphs its failure says repeat.
-const FAILS: [(&str, &str); 10] = [
+const FAILS: [(&str, &str); 13] = [
     ("one_past", "`audit.graph_depth::nest`"),
     ("never_ended", "`audit.graph_depth::nest`"),
     ("under_an_if", "`audit.graph_depth::under_if`"),
+    ("by_left_branch", "`audit.graph_depth::either`"),
+    ("by_right_branch", "`audit.graph_depth::either`"),
     (
         "through_another",
         "`audit.graph_depth::ping`, `audit.graph_depth::pong`",
@@ -85,6 +100,7 @@ const FAILS: [(&str, &str); 10] = [
         "`audit.graph_depth::named`, `audit.graph_depth::invoke`",
     ),
     ("by_an_anonymous_function", "`audit.graph_depth::passed`"),
+    ("by_a_direct_anonymous_call", "`audit.graph_depth::f`"),
     ("under_a_capture", "`audit.graph_depth::captured`"),
     ("in_a_selected_branch", "`audit.graph_depth::selected`"),
 ];
@@ -100,7 +116,8 @@ fn reason<'a>(stdout: &'a str, name: &str) -> &'a str {
 }
 
 /// FN-3, RUN-4, ERR-8: each recursion fails its own test in construction with
-/// `graph.depth_limit`, which no capture takes, and the tests after it run.
+/// `graph.depth_limit` at the call that crosses the bound. Capture leaves the
+/// failure to the test host, and the tests after it run.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn graph_calls_past_the_bound_fail_without_a_crash_on_the_sdk() {
@@ -121,8 +138,23 @@ fn graph_calls_past_the_bound_fail_without_a_crash_on_the_sdk() {
             "{test}: {stdout}"
         );
     }
+    for (test, marker) in [
+        ("by_left_branch", "// left recursive call"),
+        ("by_right_branch", "// right recursive call"),
+    ] {
+        let line = GRAPHS
+            .lines()
+            .position(|row| row.ends_with(marker))
+            .unwrap()
+            + 1;
+        let reason = reason(&stdout, &format!("audit.graph_depth::{test}"));
+        assert!(
+            reason.ends_with(&format!("raised at {file}:{line}")),
+            "{test}: {stdout}"
+        );
+    }
     assert!(
-        stdout.ends_with("executable cases: 2 passed, 10 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 2 passed, 13 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -146,8 +178,15 @@ fn a_large_graph_that_never_ends_fails_without_a_crash_on_the_sdk() {
     let file = write(&root, "audit.large_graph.hgl", &source);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    let call_line = source
+        .lines()
+        .position(|row| row.contains("f(a299)"))
+        .unwrap()
+        + 1;
+    let reason = reason(&stdout, "audit.large_graph::never_ended");
     assert!(
-        reason(&stdout, "audit.large_graph::never_ended").contains("graph.depth_limit: "),
+        reason.contains("graph.depth_limit: ")
+            && reason.ends_with(&format!("raised at {file}:{call_line}")),
         "{stdout}"
     );
 }
