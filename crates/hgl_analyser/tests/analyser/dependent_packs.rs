@@ -862,3 +862,72 @@ const fn called() -> i64 => {call}"#
         }
     }
 }
+
+/// FN-8b, FN-14, FN-17c, FN-17e, MAP-2 (#3106): a dependent pack reads
+/// anonymous callbacks with the matched parameter's type and passes them on whole.
+#[test]
+fn a_dependent_pack_reads_anonymous_functions_in_context() {
+    let checked = module(
+        r#"const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn mapped<R>(f: const fn(i64) -> R, value: i64) -> R => f(value)
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => g(...args)
+const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => picked(g, ...args)
+const fn keys<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> i64 {
+    var count = 0
+    for arg in arg_keys(As) { count += 1 }
+    return count
+}
+operator pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+impl const fn pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => g(...args)
+
+const fn captured(n: i64) -> i64 => picked(apply, fn(x) => x + n, 2)
+fn composed(value: i64) -> i64 => picked(apply, fn(x) => x + 1, value)
+fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)
+fn mapped_list(items: list<i64, 3>) -> list<i64, 3> => map(applied, items, fn(x) => x + 1)
+test entries {
+    assert picked(apply, fn(x: i64) => x + 1, 2) == 3
+    assert picked(apply, value: 2, f: fn(x) => x + 1) == 3
+    assert outer(apply, (fn(x) => x + 1), 2) == 3
+    assert outer(apply, value: 2, f: fn(x: i64) => x + 1) == 3
+    assert pass(apply, fn(x) => x + 1, 2) == 3
+    assert pass(apply, value: 2, f: fn(x: i64) => x + 1) == 3
+    assert keys(apply, fn(x) => x + 1, 2) == 2
+    let inferred = picked(mapped, fn(x) => x + 1, 2)
+    assert inferred == 3
+}"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
+#[test]
+fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {
+    let declarations = r#"const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn named(f: const fn(price: i64) -> i64, value: i64) -> i64 => f(value)
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+operator pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+impl const fn pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+"#;
+    for wrapper in ["picked", "pass"] {
+        for (entries, code) in [
+            ("apply, fn(x: f64) => 1, 2", "type/type.mismatch"),
+            ("apply, fn(x) => \"a\", 2", "type/type.mismatch"),
+            ("apply, fn(x, y) => 1, 2", "type/type.mismatch"),
+            ("named, fn(x) => x + 1, 2", "type/type.mismatch"),
+            (
+                "apply, fn(x) => x + 1, fn(n: i64) => n",
+                "type/function.value",
+            ),
+            ("apply, fn(x) => missing_name, 2", "name/name.unknown"),
+        ] {
+            let checked = module(&format!(
+                "{declarations}const fn called() -> i64 => {wrapper}({entries})"
+            ));
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, code, "{}", checked.report);
+        }
+    }
+}

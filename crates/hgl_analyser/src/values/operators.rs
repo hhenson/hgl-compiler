@@ -851,9 +851,11 @@ impl<'a> Typer<'a> {
         else {
             return (self.unselected(given, Form::Named), Type::Unknown);
         };
-        // A function no matched parameter has read says nothing of the
-        // candidates: the call is not judged (ERR-9).
-        if given.iter().any(|given| self.forwarded_function(given)) {
+        // FN-17e, ERR-9: a candidate that completes a dependent callback
+        // also completes its pack entries. Otherwise an unread entry
+        // supplies no evidence for selection.
+        let pending_entry = given.iter().any(|given| self.forwarded_function(given));
+        if pending_entry && !given.iter().any(|given| given.dependent_callback.is_some()) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // GEN-7: "A generic body is checked under its stated
@@ -864,15 +866,17 @@ impl<'a> Typer<'a> {
         // Named public generics are already in `written_generics` (GEN-8).
         // One written is an option too, and so none of this: each instance
         // selects with it (GEN-7b, condition 5).
-        if let Some(result) = self.required(
-            operator,
-            &given.iter().collect::<Vec<_>>(),
-            (
-                output.requested.as_ref(),
-                replay.map_or(expected, |call| call.source_expected),
-            ),
-            output.written_generics.as_deref(),
-        ) {
+        if !pending_entry
+            && let Some(result) = self.required(
+                operator,
+                &given.iter().collect::<Vec<_>>(),
+                (
+                    output.requested.as_ref(),
+                    replay.map_or(expected, |call| call.source_expected),
+                ),
+                output.written_generics.as_deref(),
+            )
+        {
             // OPS-2: the call holds; its reflected callbacks are part
             // checked.
             self.check_reflected_public_callbacks(public, &given, None);
@@ -1681,6 +1685,13 @@ impl<'a> Typer<'a> {
                         retried: false,
                         spelled: None,
                     },
+                    None if node.ungrouped().lambda() => Given {
+                        node: Some(node.clone()),
+                        ..Given::witness(
+                            key.clone(),
+                            Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()),
+                        )
+                    },
                     None => self.give(key.clone(), node.clone()),
                 }
             }));
@@ -1689,6 +1700,12 @@ impl<'a> Typer<'a> {
         let supplied: Vec<_> = dependent_values
             .iter()
             .map(|given| (given.key.name(), &given.value))
+            .collect();
+        let anonymous_entries: Vec<_> = dependent_positions
+            .iter()
+            .map(|&index| &inputs[index])
+            .filter(|(_, node, ready)| ready.is_none() && node.ungrouped().lambda())
+            .map(|(_, node, _)| node)
             .collect();
         let excluded = dependent.map_or_else(Vec::new, |pack| pack_exclusions(pack, &map));
         let result_shapes = dependent
@@ -1877,6 +1894,7 @@ impl<'a> Typer<'a> {
                     let inputs = if dependent_function {
                         CallbackInputs {
                             supplied: Some(&supplied),
+                            anonymous_entries: &anonymous_entries,
                             excluded: &excluded,
                             evidence: evidence.as_ref(),
                             inferred: None,
@@ -1957,7 +1975,7 @@ impl<'a> Typer<'a> {
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     self.give_in(key, node.clone(), Some(schema))
                 } else if dependent_positions.contains(&position)
-                    && self.deferred_function(&node)
+                    && self.deferred_pack_function(&node)
                 {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
@@ -1965,7 +1983,7 @@ impl<'a> Typer<'a> {
                     Given {
                         constant: None,
                         key,
-                        value: self.unknown_operand(&node),
+                        value: Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()),
                         node: Some(node),
                         by_place: false,
                         by_function: false,
