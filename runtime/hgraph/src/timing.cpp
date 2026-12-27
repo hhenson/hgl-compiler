@@ -142,10 +142,18 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
     const auto* schema = input.schema();
     if (schema != nullptr && (schema->kind == hgraph::TSTypeKind::TSB ||
                               (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl()))) {
+        if (!data.valid()) {
+            return false;
+        }
+        const auto count = data.indexed_child_count();
+        if (count == 0) {
+            // With no child binding to walk, the composite's own clear
+            // records whether it lost a valid empty value (END-5).
+            return had_value(data, now, empty);
+        }
         // A struct or a fixed list can be made of parts, each with a binding
         // of its own.
         std::optional<bool> lost{false};
-        const auto count = data.valid() ? data.indexed_child_count() : 0;
         for (std::size_t index = 0; index < count; ++index) {
             const auto child = lost_in_cycle(input.indexed_child_at(index), empty);
             if (child == true) {

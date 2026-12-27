@@ -559,8 +559,8 @@ void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::
 
 /// Drops the positions of the growing `list` from `size` on, and clears them for
 /// the readers of a saved reference, as `withdraw_leaving` does an entry
-/// (TIME-10, END-10, SET-1, MAP-1). One that is an empty collection is dropped
-/// without that.
+/// (TIME-10, END-10, SET-1, MAP-1). A valid empty child keeps its value if
+/// given again before the writer's evaluation ends (TIME-7, END-5).
 void withdraw_tail(const hgraph::TSOutputView& list, std::size_t size);
 
 /// TIME-3, END-7, ERR-8: saves what was valid before changing a list.
