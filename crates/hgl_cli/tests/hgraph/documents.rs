@@ -83,6 +83,7 @@ sdk_tests! {
     the_2026_12_13_release_note_runs_as_shown: "docs/releases/2026.12.13.md";
     the_2026_12_14_release_note_runs_as_shown: "docs/releases/2026.12.14.md";
     the_2026_12_15_release_note_runs_as_shown: "docs/releases/2026.12.15.md";
+    the_2026_12_16_release_note_runs_as_shown: "docs/releases/2026.12.16.md";
     the_cheat_sheet_runs_as_shown: "docs/cheat-sheet.md";
 }
 
