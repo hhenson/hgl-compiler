@@ -18,7 +18,8 @@ fn scalar_sink_records_match_hgraph() {
         1,
     );
     let three = "test bench.sinks::three\neval 43\ncell 0 1\ncell 1 0\nended\npassed\n";
-    assert_eq!(made, expected + three);
+    let late = "test bench.sinks::late_fault\neval 50\ncell 0 0\ncell 1 -1\nbroke numeric.division_by_zero\nfailed 50\n";
+    assert_eq!(made, expected + three + late);
 }
 
 /// FN-3. A plan has one record for each retained node. A passive sink
@@ -28,13 +29,11 @@ fn scalar_sink_records_match_hgraph() {
 fn scalar_sink_plans_contain_only_live_nodes() {
     let directory = scratch();
     let mut output = Checked::from_source(directory.path(), SOURCE).output;
-    let main = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == MAIN)
-        .unwrap();
-    main.text = r#"
-use bench_sinks::{direct, kept, unused};
+    run_probe(
+        directory.path(),
+        &mut output,
+        r#"
+use bench_sinks::{direct, kept, three, unused};
 use hgl_engine::{Wire, Wiring};
 
 fn main() {
@@ -45,24 +44,21 @@ fn main() {
         wiring.result(result);
         assert_eq!(wiring.plan().nodes(), expected);
     }
-}
-"#
-    .into();
-    let program = output
-        .crates
-        .iter_mut()
-        .find(|made| made.name == hgl_rust::PROGRAM)
-        .unwrap();
-    program.uses.push("hgl_engine".into());
 
-    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
-    let built = workspace.build(&output, None).unwrap();
-    let ran = std::process::Command::new(built.executable)
-        .output()
-        .unwrap();
-    assert!(
-        ran.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ran.stderr)
+    for calls in [1, 2] {
+        let mut wiring = Wiring::new();
+        let x = wiring.replay(vec![(0, 1_i64)]);
+        let reading = wiring.replay(vec![(0, 1.5_f64)]);
+        let on = wiring.replay(vec![(0, true)]);
+        let result = three(&mut wiring, x, reading, on);
+        for _ in 1..calls {
+            three(&mut wiring, x, reading, on);
+        }
+        wiring.result(result);
+        // Three distinct replays and three passive sinks, even on a repeat.
+        assert_eq!(wiring.plan().nodes(), 6);
+    }
+}
+"#,
     );
 }

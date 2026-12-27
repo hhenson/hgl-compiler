@@ -166,3 +166,31 @@ test defaults {
         [Given::Replayed(_), Given::Replayed(_)]
     ));
 }
+
+/// GEN-21h, conditions 4 and 5: brackets wait for an end and a step whose type
+/// has no `?`, and the call by name takes the parameter's default or null
+/// (FN-11). So the two are two calls.
+#[test]
+fn brackets_wait_for_their_parts() {
+    let source = r#"module m
+fn brackets(xs: list<i64>, n: i64, k: i64) -> list<i64> => xs[:n:k]
+fn named(xs: list<i64>, n: i64, k: i64) -> list<i64> => slice(xs, end: n, step: k)
+fn nullable(xs: list<i64>, n: i64? = null) -> list<i64> => xs[:n]
+struct Mark { at: i64 }
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Mark = Mark(at: 7), begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => sequence.at
+fn defaulted(mark: Mark, k: i64) -> i64 => mark[::k]
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let lowered = lower(&program);
+    let left_out = |name: &str| -> Vec<bool> {
+        let lifted = lifted_graph(&lowered, name);
+        let admits = lifted.admits.iter().flatten();
+        admits.map(|admits| admits.fallback.is_some()).collect()
+    };
+    // Of the row, and of each part written.
+    assert_eq!(left_out("brackets"), [false, false, false]);
+    assert_eq!(left_out("named"), [false, true, true]);
+    assert_eq!(left_out("nullable"), [false, true]);
+    // What is sliced has its candidate's default (FN-11).
+    assert_eq!(left_out("defaulted"), [true, false]);
+}

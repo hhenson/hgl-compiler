@@ -885,7 +885,7 @@ export fn fixture_unused(input: i64) -> i64 => input
         ("sink_fixture.hgl", core),
         (
             "m.hgl",
-            "module m\nfn kept(x: i64) -> i64 {\n    fixture_keep(x)\n    return x\n}\n",
+            "module m\nfn kept(x: i64, flag: bool) -> i64 {\n    fixture_keep(x)\n    fixture_keep(flag)\n    return x\n}\n",
         ),
     ]);
     assert!(said.is_empty(), "{said:?}");
@@ -900,9 +900,28 @@ export fn fixture_unused(input: i64) -> i64 => input
         .iter()
         .find(|file| file.path == "crates/core_/src/lib.rs")
         .unwrap();
-    assert!(core_file.text.contains("pub fn fixture_keep_i64("));
-    assert!(core_file.text.contains("fn fixture_sink_i64("));
-    assert!(core_file.text.contains("struct Node_fixture_sink_i64"));
+    for suffix in ["i64", "bool"] {
+        assert!(
+            core_file
+                .text
+                .contains(&format!("pub fn fixture_keep_{suffix}("))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("fn fixture_sink_{suffix}("))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("struct Node_fixture_sink_{suffix}"))
+        );
+        assert!(
+            core_file
+                .text
+                .contains(&format!("crate::fixture_sink_{suffix}(wiring, input)"))
+        );
+    }
     assert!(core_file.text.contains("const PASSIVE: u64 = 0b1;"));
     assert!(core_file.text.contains("const SINK: bool = true;"));
     assert!(!core_file.text.contains("fn fixture_unused("));

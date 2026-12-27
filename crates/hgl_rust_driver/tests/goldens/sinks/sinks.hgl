@@ -30,7 +30,7 @@ export fn direct(x: i64) -> i64 {
     return x
 }
 
-fn three(x: i64, reading: f64, on: bool) -> i64 {
+export fn three(x: i64, reading: f64, on: bool) -> i64 {
     keep(x)
     keep(reading)
     keep(on)
@@ -42,4 +42,11 @@ test kept { eval kept([1, 0]) }
 test direct { eval direct([1, 0]) }
 test three { assert eval three([1, 0], [1.5, 2.5], [true, false]) == [1, 0] }
 
-# eval-run: golden, 4 tests: scalar instances and the FN-3 direct sink rule
+# CEVAL-4, CEVAL-6. The recorder of x runs before the rank-2 division.
+fn late(x: i64) -> i64 {
+    drop_it(12 // (x + 1))
+    return x
+}
+test late_fault { eval late([0, -1]) }
+
+# eval-run: golden, 5 tests: scalar instances and the FN-3 direct sink rule

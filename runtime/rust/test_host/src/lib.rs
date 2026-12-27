@@ -193,7 +193,7 @@ impl Running<'_> {
     /// It simulates the graph that `wire` wires from [`START`] until nothing
     /// is due before the exclusive end. `T` is the type of its result, and
     /// `()` where it has none. Panics where the result is of another type.
-    pub fn eval<T: Recorded>(
+    pub fn eval<T: Recorded + Clone>(
         &mut self,
         statement: usize,
         wire: impl FnOnce(&mut Wiring),
@@ -203,7 +203,7 @@ impl Running<'_> {
 
     /// CEVAL-1, TST-4: check the bounds before wiring and the trace only
     /// after a successful run. Record even a run whose assertion fails.
-    pub fn evaluate<T: Recorded>(
+    pub fn evaluate<T: Recorded + Clone>(
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
@@ -216,10 +216,9 @@ impl Running<'_> {
         let ended = simulation_bounds(config).and_then(|bounds| {
             let mut wiring = Wiring::new();
             wire(&mut wiring);
-            simulate_with(&Arc::new(wiring.plan()), bounds, |time, run, completed| {
-                // CEVAL-4: the test recorder runs after evaluation of the
-                // cycle. Earlier writes can still be visible on a failed run.
-                if completed && let Some(value) = publication::<T>(run) {
+            wiring.record_result::<T>();
+            simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
+                if let Some(value) = publication::<T>(run) {
                     if self.recording {
                         self.record("cell", &format!("{time} {}", value.text()));
                     }
@@ -257,8 +256,8 @@ impl Running<'_> {
 /// Simulates a graph from [`START`] until nothing is due before `latest_end`.
 /// After each cycle, even one that failed, `cycled` gets the time since
 /// the start and the run with its publications ([`published`]).
-pub fn simulate(plan: &Arc<Plan>, mut cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
-    simulate_with(plan, DEFAULT_BOUNDS, |time, run, _| cycled(time, run))
+pub fn simulate(plan: &Arc<Plan>, cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
+    simulate_with(plan, DEFAULT_BOUNDS, cycled)
 }
 
 /// ERR-17.5: a configuration fails at its eval, even when the record
@@ -279,13 +278,13 @@ fn single(first: Failure) -> Failures {
 fn simulate_with(
     plan: &Arc<Plan>,
     bounds: Bounds,
-    mut cycled: impl FnMut(Time, &Run, bool),
+    mut cycled: impl FnMut(Time, &Run),
 ) -> Result<(), Failures> {
     // CRUN-2, CRUN-3: even without a stated end, latest_end is exclusive.
     let mut run = Run::start(plan, bounds.start, bounds.end.min(FOREVER - 1))?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
         let done = run.cycle(now);
-        cycled(now - bounds.start, &run, done.is_ok());
+        cycled(now - bounds.start, &run);
         done?;
     }
     run.end().map_err(single)
