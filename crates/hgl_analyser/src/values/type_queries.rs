@@ -1384,6 +1384,7 @@ impl<'a> Typer<'a> {
         // The query, then each initializer replayed for it.
         let mut index = None;
         let mut roots = vec![(query.used, false)];
+        let read_type = |id| self.flow.local_read_type(id, |ty| self.omission_removed(ty));
         while let Some((root, in_initializer)) = roots.pop() {
             for reference in crate::body::walk::references(query.body(), root) {
                 let Some(Binding::Local { at, .. }) =
@@ -1392,9 +1393,7 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let declared = self.flow.declared().get(at).copied();
-                let read = declared.map(|id| {
-                    self.flow.local_read_type(id, |ty| self.omission_removed(ty))
-                });
+                let read = declared.map(read_type);
                 // ERR-12: a guard at the query may postdate the local whose
                 // initializer reads this binding. Replay reads it unrefined.
                 if in_initializer && read.as_ref().is_some_and(|(_, present)| *present) {
