@@ -612,6 +612,15 @@ impl FiniteDomains {
         Some(choices)
     }
 
+    /// GEN-3b.5: whether the bounds on one class have no type or constant in
+    /// common, so that no combination is left. [`Self::memberships`] lists only
+    /// ordinary parameters and does not tell this of a pack member.
+    pub(in crate::values) fn contradictory(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|domain| domain.choices.as_ref().is_some_and(Vec::is_empty))
+    }
+
     /// The finite alternatives of each ordinary parameter relevant to a trial.
     pub(in crate::values) fn memberships(&self) -> Vec<(Location, Vec<Argument>)> {
         self.parameter_memberships()

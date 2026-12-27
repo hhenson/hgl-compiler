@@ -324,30 +324,27 @@ impl Parser<'_> {
     /// member_suffix = ".", member_name ;
     /// ```
     ///
-    /// True when what was parsed is a bare function expression (FN-10).
     /// `IDENTIFIER, call_suffix`: a name and a call's arguments, and no
-    /// suffix more, as a statement. The cursor is at the name, with
-    /// its `(` after it.
+    /// suffix more, as a statement (UNIT-14). The cursor is at the name.
     pub(crate) fn named_call_stmt(&mut self) {
         self.start(ExprStmt);
         let mark = self.mark();
         self.start(NameExpr);
         self.bump();
         self.finish();
-        // LEX-27: a call's `(` touches what it calls.
-        self.attached(Bracket::Call);
-        self.arg_list(ArgMode::Call);
+        self.call_suffix();
         self.wrap(mark, CallExpr);
         self.finish();
     }
 
     /// EXPR-10: a named-entry brace before a call's parentheses is its
     /// configuration. In a control header the brace opens the body.
-    fn call_configuration_ahead(&self) -> bool {
-        if !self.at(LBrace)
-            || self.nl()
+    pub(super) fn call_configuration_at(&self, brace: usize) -> bool {
+        if self.nth(brace) != LBrace
+            || self.nl_at(brace)
             || self.context.no_brace
-            || !(self.nth(1) == RBrace || self.nth_member_name(1) && self.nth(2) == Colon)
+            || !(self.nth(brace + 1) == RBrace
+                || self.nth_member_name(brace + 1) && self.nth(brace + 2) == Colon)
         {
             return false;
         }
@@ -355,7 +352,7 @@ impl Parser<'_> {
         // struct following a constraint. Only the call has `(` after
         // the closing brace. Entries may themselves contain braces.
         let mut depth = 1;
-        for offset in 1.. {
+        for offset in brace + 1.. {
             match self.nth(offset) {
                 LBrace => depth += 1,
                 RBrace if depth == 1 => {
@@ -371,7 +368,7 @@ impl Parser<'_> {
 
     /// Reports the opening parenthesis as the token expected after configuration.
     fn call_suffix(&mut self) {
-        if self.call_configuration_ahead() {
+        if self.call_configuration_at(0) {
             self.configuration();
         }
         if self.at(LParen) && !self.nl() {
@@ -382,6 +379,7 @@ impl Parser<'_> {
         }
     }
 
+    /// True when what was parsed is a bare function expression (FN-10).
     fn postfix_expr(&mut self) -> bool {
         let mark = self.mark();
         let start = self.position;
@@ -397,7 +395,7 @@ impl Parser<'_> {
                 // their own (LEX-5); apart on the same line they are
                 // reported, and read.
                 LParen if self.suffix_at(0) => CallExpr,
-                LBrace if self.call_configuration_ahead() => CallExpr,
+                LBrace if self.call_configuration_at(0) => CallExpr,
                 LBracket if self.suffix_at(0) => IndexExpr,
                 // LEX-5: `.` cannot begin a statement, so it may start a
                 // line.
@@ -930,7 +928,7 @@ impl Parser<'_> {
         if self.errors != errors || !shape.closed {
             return Verdict::No;
         }
-        if self.call_configuration_ahead() {
+        if self.call_configuration_at(0) {
             // EXPR-10: these entries belong to a call. They cannot be
             // the right operand of a comparison.
             return Verdict::Yes;

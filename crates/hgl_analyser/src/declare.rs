@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
+use crate::body::terms::{Head, Primitive, Role as InputRole, Term};
 use crate::body::{
     BodyStore, Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
     TokenSite, WrittenForm,
@@ -106,13 +107,15 @@ pub(crate) fn declare(
     // UNIT-14: "Between its declarations and its run statement it may
     // set the run's store ... A module holds none of these." One that
     // stands elsewhere is reported, and sets nothing.
-    for store in walk.stores {
+    for item in walk.stores {
         let wrong = if !module.application {
             Some("stands in a module: an application sets its run's store")
-        } else if store.late {
+        } else if item.late {
             Some("follows the run statement: the store is set before the run")
-        } else if store.followed {
+        } else if item.followed {
             Some("stands before a declaration: the store is set after the declarations")
+        } else if !can_set_store(store.owner(item.statement.owner)) {
+            Some("cannot set the run's store: use `inject` and calls of `put`")
         } else {
             None
         };
@@ -120,11 +123,11 @@ pub(crate) fn declare(
             Some(why) => walk.diagnostics.emit(error(
                 Category::Phase,
                 codes::APPLICATION_STATEMENT,
-                store.statement.at,
+                item.statement.at,
                 format!("this statement {why}"),
                 "UNIT-14",
             )),
-            None => module.store.push(store.statement),
+            None => module.store.push(item.statement),
         }
     }
     // SVC-11 items 2 and 3: a `bind` stands where a store statement does,
@@ -486,6 +489,22 @@ struct WalkedRun {
 }
 
 impl Walk<'_> {
+    /// TST-1, SVC-2 item 7: declarations in both kinds of test are private.
+    fn check_test_export(&mut self, file: FileId, name: &TokenSite, export: Option<&TokenSite>) {
+        if let Some(export) = export {
+            self.diagnostics.emit(error(
+                Category::Module,
+                codes::TEST_EXPORT,
+                Location::new(file, export.span),
+                format!(
+                    "`{}` is declared for tests and cannot be exported",
+                    name.text
+                ),
+                "TST-1",
+            ));
+        }
+    }
+
     /// Records a named test and the declarations private to its block
     /// (TST-1): the owners its block holds, but those `left_out` says
     /// the caller left out.
@@ -508,9 +527,10 @@ impl Walk<'_> {
                 });
                 continue;
             }
-            let Some((name, kind, _)) = declaration(body) else {
+            let Some((name, kind, export)) = declaration(body) else {
                 continue;
             };
+            self.check_test_export(test.at.file, name, export);
             self.test_declarations.push(Declaration {
                 name: name.text.to_string(),
                 at: Location::new(test.at.file, name.span),
@@ -719,18 +739,7 @@ impl Walk<'_> {
         if in_test {
             // TST-1: a context contributes private helpers and
             // unexported types, and no operator implementation.
-            if let Some(export) = &export {
-                self.diagnostics.emit(error(
-                    Category::Module,
-                    codes::TEST_EXPORT,
-                    Location::new(file, export.span),
-                    format!(
-                        "`{}` is declared for tests and cannot be exported",
-                        name.text
-                    ),
-                    "TST-1",
-                ));
-            }
+            self.check_test_export(file, name, export);
             if matches!(kind, DeclarationKind::Implementation(..)) {
                 self.diagnostics.emit(error(
                     Category::Operator,
@@ -772,6 +781,30 @@ impl Walk<'_> {
             span: body.span(),
             owner: Some(owner),
         });
+    }
+}
+
+/// UNIT-14: a store statement is an `inject` or a call, whose grammar has
+/// no generic arguments. Core's `put` takes no configuration (CAP-6), but
+/// a value passed to it may itself contain a configured call. A gap is
+/// syntax the parser has reported.
+fn can_set_store(body: &OwnerBody) -> bool {
+    let Some(root) = body.root(Slot::Body) else {
+        return true;
+    };
+    match body.term(root.term) {
+        Term::Apply {
+            head: Head::Callable(_),
+            inputs,
+        } => !inputs
+            .iter()
+            .any(|input| matches!(input.role, InputRole::Generic | InputRole::Configuration(_))),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Capability),
+            ..
+        }
+        | Term::Gap { .. } => true,
+        _ => false,
     }
 }
 
