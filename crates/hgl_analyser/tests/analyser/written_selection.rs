@@ -315,7 +315,9 @@ const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
         panic!("expected an operator call");
     };
     let generics = match callee {
-        Callee::Candidate { operator_generics, .. } => operator_generics,
+        Callee::Candidate {
+            operator_generics, ..
+        } => operator_generics,
         _ => panic!("expected a selected operator candidate"),
     };
     let Argument::Constant(constant) = &generics[1] else {
