@@ -19,6 +19,12 @@ const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
 
 test whole { assert 7 // 2 == 3 }
 
+test private_type {
+    # expect-error(module, "test.export")
+    export struct Sample { value: i64 }
+    assert true
+}
+
 test scalar_traces {
     assert eval doubled(value: [7, _, 9]) == [14, _, 18]
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
