@@ -108,16 +108,18 @@ fn dependent_child_type(ty: &Type) -> bool {
     matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
 }
 
-/// GEN-7: a dot path can contain a field whose position and type are
-/// supplied by the instance. An atomic or nullable base has no children.
-fn dependent_projection(mut value: &Expr) -> bool {
-    while let ExprKind::DeferredMember { base, .. } = &value.kind {
-        if dependent_child_type(&base.ty) {
-            return true;
+/// GEN-7: a path through a dependent dot member awaits the instance,
+/// including any brackets that follow that member.
+pub(super) fn dependent_projection(mut value: &Expr) -> bool {
+    loop {
+        match &value.kind {
+            ExprKind::DeferredMember { base, .. } if dependent_child_type(&base.ty) => {
+                return true;
+            }
+            ExprKind::DeferredMember { base, .. } | ExprKind::Index { base, .. } => value = base,
+            _ => return false,
         }
-        value = base;
     }
-    false
 }
 
 /// A child of an entry of a pack of one type, as the declaration knows it
@@ -296,10 +298,16 @@ impl<'a> Typer<'a> {
             {
                 let (mut origin, at) =
                     self.projection_steps(base, dependent_child_type(&base.ty))?;
-                origin.parent = origin.steps.take();
+                let parent = origin.steps.take();
+                if parent.is_some() || !dependent_projection(value) {
+                    origin.parent = parent;
+                }
                 origin.may_be_absent = false;
                 Some((origin, at))
             }
+            // GEN-7: the instance checks the index and whether its base
+            // has temporal children. Preserve the known prefix.
+            ExprKind::Index { base, .. } if dependent_projection(base) => self.steps_of(base),
             // A window or atomic child is no collection (TIME-9, TYPE-9):
             // its value is read as its ordinary payload, and a position
             // of that payload is no temporal child.
@@ -717,7 +725,10 @@ impl<'a> Typer<'a> {
             }
             _ => self
                 .member_call(parent)
-                .is_some_and(|(_, name)| self.struct_member(ty, &name)),
+                .is_some_and(|(_, name)| {
+                    (dependent_child_type(ty) && matches!(name, MemberName::Field(_)))
+                        || self.struct_member(ty, &name)
+                }),
         }
     }
 
@@ -1672,6 +1683,25 @@ impl<'a> Typer<'a> {
     ) -> Vec<Fact> {
         if let Some(path) = self.tested_child(child) {
             return child_facts(operation, path);
+        }
+        // TIME-9, GEN-7: a guard on a dependent leaf can already
+        // prove its known ancestors valid. The leaf's all_valid fact
+        // must wait for specialization.
+        if dependent_projection(child)
+            && let Some((
+                ChildOrigin {
+                    input,
+                    entry,
+                    parent: Some(steps),
+                    ..
+                },
+                _,
+            )) = self.steps_of(child)
+        {
+            if entry.is_none() && steps.is_empty() {
+                return vec![Fact::Valid(input)];
+            }
+            return child_facts(EndpointOperation::Valid, ChildPath { input, entry, steps });
         }
         let Some(ChildOrigin {
             input: pack,

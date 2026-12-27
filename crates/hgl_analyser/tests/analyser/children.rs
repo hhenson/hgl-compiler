@@ -2011,3 +2011,40 @@ fn invalid(quote: Quote) -> i64 => sibling<Quote>(quote) #! phase/payload.unguar
 "#,
     )]);
 }
+
+/// GEN-7, GEN-19, TIME-1, TIME-9, FN-16: dependent child paths retain
+/// brackets, recognize constant member calls, and prove known ancestors.
+#[test]
+fn dependent_child_paths_keep_selectors_and_ancestor_guards() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book { quotes: list<Quote, 2> }
+struct Wrap<T> { item: T }
+
+fn indexed<T>(book: T) -> i64 requires T == Book {
+    when valid(book.quotes[0]) && valid(book.quotes[0].bid) && valid([]) {
+        return book.quotes[0].bid
+    }
+}
+fn indexed_ref<T>(ref book: T) -> ref Quote requires T == Book {
+    when { return book.quotes[0] }
+}
+fn named<T>(quote: T) -> i64 requires T == Quote {
+    when valid(quote.bid) && valid([]) { return getattr_(quote, "bid") }
+}
+fn ancestor<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid(w.item.bid) && valid([]) {
+        let change = delta_value(w.item)
+        return 1
+    }
+}
+
+fn read_index(book: Book) -> i64 => indexed<Book>(book)
+fn read_reference(book: Book) -> Quote => indexed_ref<Book>(book)
+fn read_named(quote: Quote) -> i64 => named<Quote>(quote)
+fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
+"#,
+    )]);
+}

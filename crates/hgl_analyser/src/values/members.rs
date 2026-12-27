@@ -629,6 +629,7 @@ impl<'a> Typer<'a> {
         else {
             if self.defer_dependent_member(whole, origin, at)
                 || matches!(base.kind, ExprKind::DeferredMember { .. })
+                || super::children::dependent_projection(&base)
             {
                 return (
                     ExprKind::DeferredMember {
