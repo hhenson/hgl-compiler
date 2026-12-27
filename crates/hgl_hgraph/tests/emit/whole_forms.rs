@@ -79,6 +79,12 @@ fn atomic_abstract_structs_emit_while_plain_abstract_stays_reported() {
     let low = "::hgl::m_hgl::m_::Low_hgl";
     let boxed = "::hgl::m_hgl::m_::Box_hgl";
     for expected in [
+        // TYPE-3, TYPE-9 (#3854): HGraph must see the actual ancestry.
+        format!("struct hgraph::value_schema_descriptor<{shape}>"),
+        "::hgraph::NominalBundle<\"m\", \"Shape\", true, ::hgraph::BundleParents<>".into(),
+        format!(
+            "::hgraph::NominalBundle<\"m\", \"Round\", false, ::hgraph::BundleParents<{shape}>"
+        ),
         format!("struct hglrt::type_named<{shape}>"),
         format!("struct hglrt::type_named<{low}>"),
         format!("static constexpr auto members = ::std::tuple{{&{shape}::name_hgl}};"),

@@ -31,6 +31,7 @@
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
+#include <hgraph/types/metadata/type_realization.h>
 #include <hgraph/types/native_bundle.h>
 #include <hgraph/types/value/value_builder.h>
 
@@ -46,13 +47,110 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
 
+// TYPE-3, TYPE-9: map the ordinary HGL class at the C++ boundary just as
+// nullables.h maps an optional. The endpoint and nested fields contain
+// HGraph's polymorphic bundle. Only an ordinary HGL read needs the C++
+// constructor corresponding to the active bundle schema.
+template <hglrt::abstract_value A>
+struct hgraph::native_value_detail::std_container<A> : std::true_type {};
+
+template <hglrt::abstract_value A>
+struct hgraph::native_value_detail::container<A> {
+    using Reader = A (*)(const ValueView&);
+
+    static auto& readers() {
+        static std::unordered_map<const ValueTypeMetaData*, Reader> constructors;
+        return constructors;
+    }
+
+    // The canonical exact binding has only the declared fields. An owning
+    // value needs the closed union of all registered descendants.
+    static void resolve(resolved_type& type) {
+        type.binding = value_type_for_wiring(type.schema);
+    }
+
+    static Value pack(const A& value) {
+        return Value{resolved<A>().binding, value.held_->bundle_().view()};
+    }
+
+    static A unpack(const ValueView& value) {
+        const auto leaf = value.concrete();
+        return readers().at(leaf.schema())(leaf);
+    }
+};
+
+// TYPE-9: a concrete aggregate can itself contain a polymorphic field.
+// Give BundleBuilder the owning layout with those fields realized too.
+template <hgraph::NativeBundleValue S>
+    requires hglrt::written_struct<S>
+struct hgraph::native_value_detail::container<S> {
+    static void resolve(resolved_type& type) {
+        type.binding = value_type_for_wiring(type.schema);
+    }
+};
+
 namespace hglrt {
 
+/// TYPE-3, TYPE-16: HGraph exposes the leaf on a TS read. Its delta and
+/// whole value are both that leaf, through the ordinary parent interface.
+template <abstract_value A>
+struct endpoint_read<hgraph::TS<A>> {
+    using delta_type = A;
+
+    template <class E>
+    static A atomic_value(const E& endpoint) {
+        using Mapping = hgraph::native_value_detail::container<A>;
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { view.base(); }) {
+            return Mapping::unpack(view.base().value());
+        } else {
+            return Mapping::unpack(view.value());
+        }
+    }
+
+    template <class E>
+    static A delta(const E& endpoint) {
+        return atomic_value(endpoint);
+    }
+};
+
 namespace detail {
+
+/// TYPE-3: instantiate one reader for each ordinary parent of a leaf,
+/// including through intermediate parents. Register the leaf with HGraph
+/// before graph realization, even if its first construction is in a hook.
+template <class S, class A>
+inline const bool bundle_reader = [] {
+    using Mapping = hgraph::native_value_detail::container<A>;
+    Mapping::readers().emplace(hgraph::scalar_descriptor<S>::value_meta(),
+                               +[](const hgraph::ValueView& leaf) -> A { return leaf.checked_as<S>(); });
+    return true;
+}();
+
+template <class S>
+void register_leaf() {
+    if constexpr (hgraph::NativeBundleValue<S>) {
+        []<class... A>(std::tuple<A...>*) {
+            (static_cast<void>(bundle_reader<S, A>), ...);
+        }(static_cast<typename parents<S>::type*>(nullptr));
+    }
+}
+
+/// Only structs with a bundle schema can cross the temporal boundary.
+/// Ordinary value code also has classes for unsupported temporal forms.
+template <class S>
+hgraph::Value leaf_bundle(const S& value) {
+    if constexpr (hgraph::NativeBundleValue<S>) {
+        return hgraph::Value{value};
+    } else {
+        throw std::logic_error("struct has no nominal bundle");
+    }
+}
 
 /// The fields of a bundle schema `S`: a struct's `NominalTSB` or a tuple's
 /// `UnNamedTSB`, each a `hgraph::Field` of its name and its schema.
@@ -1193,7 +1291,9 @@ struct AtomicParent {
     static void eval(hgraph::In<"value", hgraph::TS<Child>, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<hgraph::TS<Parent>> out) {
         if (fn_valid(input)) {
-            out.set(Parent(checked_value(input)));
+            // The SDK's nominal upcast copies directly between TS bindings.
+            // HGraph selects the leaf, including for a polymorphic source.
+            static_cast<void>(out.begin_mutation(out.evaluation_time()).copy_value_from(input.base().value()));
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -1209,6 +1309,7 @@ hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
     if constexpr (std::is_same_v<Child, Parent>) {
         return child;
     } else {
+        detail::register_leaf<Child>();
         return hgraph::wire<AtomicParent<Child, Parent>>(wiring, child);
     }
 }
@@ -2126,6 +2227,11 @@ void list_member_publish(const Output& output, const T& value) {
 
 namespace hgraph::static_schema_detail {
 
+/// TYPE-18: a field without a temporal form can still be carried as an
+/// ordinary scalar in a whole leaf. Its C++ member remains the original T.
+template <class T>
+inline constexpr bool native_field_matches<T, ::hglrt::configured<T>> = true;
+
 // hgraph matches a `native_bundle` member to its declared field by one
 // canonical spelling of each side (`canonical_scalar_schema`, hgraph 0.9.36):
 // a standard container and the schema marker it maps to compare equal. The
@@ -2188,6 +2294,18 @@ struct native_ts_field<std::tuple<T...>, ::hglrt::tuple_value<E...>> {
 } // namespace hgraph::static_schema_detail
 
 namespace hgraph::native_bundle_detail {
+
+/// TYPE-18: preserve an ordinary-only field in an atomic descendant (#3088).
+template <class T>
+struct field_access<T, ::hglrt::configured<T>> {
+    static void pack(BundleBuilder& builder, std::size_t index, const T& value) {
+        builder.set(index, Value{::hglrt::configured<T>{value}});
+    }
+
+    static T unbox(const ValueView& value) {
+        return value.checked_as<::hglrt::configured<T>>().held;
+    }
+};
 
 /// A keyed field across the whole-value boundary. The authored C++
 /// containers are converted by member, using the bundle field's schema.

@@ -47,6 +47,7 @@
 //! nullable's, a list's, a window's, a set's, a dictionary's or another of
 //! this family's, and a read of a part of `out`.
 
+use hgl_analyser::TypeValues;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
@@ -243,7 +244,7 @@ fn bundle_field(
             ..
         } => {
             // TYPE-3, TYPE-9: an abstract struct field is held as hgraph's
-            // registered atomic scalar of its class, so `atomic<Box>` works
+            // polymorphic nominal bundle, so `atomic<Box>` works
             // while a plain `Box` still declines a plain abstract field in
             // `Structs::schema`.
             if inherited(program, *module, *declaration) {
@@ -1155,6 +1156,7 @@ impl Emitter<'_> {
         if !bundle_generics(&read.generics) {
             return String::new();
         }
+        let is_abstract = self.abstract_structs.contains(&(self.module, index));
         let generic = !parameters.is_empty();
         let has_value_generics = read
             .generics
@@ -1169,17 +1171,25 @@ impl Emitter<'_> {
         };
         let mut fields = Vec::new();
         let mut checked = Vec::new();
+        let within = Declaring {
+            queries,
+            delta: false,
+        };
         for member in &read.members {
             let field = match &member.ty {
-                ty if generic => {
-                    let within = Declaring {
-                        queries,
-                        delta: false,
-                    };
-                    generic_field(program, ty, within)
-                }
+                // TYPE-18: a concrete leaf can carry ordinary-only fields
+                // through an atomic parent, without a delta of its own.
+                ty if !read.parents.is_empty() && program.holds_type_value(ty) == Ok(true) => None,
+                ty if generic => generic_field(program, ty, within),
                 ty => bundle_field(program, ty, 0, &mut checked),
             };
+            let field = field.or_else(|| {
+                if read.parents.is_empty() && !is_abstract {
+                    return None;
+                }
+                cpp_type_in(program, &member.ty, Some(within))
+                    .map(|ty| format!("::{ns}::configured<{ty}>"))
+            });
             let Some(field) = field else {
                 return String::new();
             };
@@ -1225,11 +1235,29 @@ impl Emitter<'_> {
                 .join(", ");
             (names::string(name), arguments)
         };
+        // TYPE-3: HGraph derives transitive ancestry from the immediate
+        // parents. Giving it every ancestor would shorten nominal distances.
+        let Some(parents) = read
+            .parents
+            .iter()
+            .map(|parent| cpp_type_in(program, parent, Some(within)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return String::new();
+        };
         let schema = format!(
-            "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<{arguments}>{}>",
+            "::hgraph::NominalBundle<{}, {local_name}, {is_abstract}, ::hgraph::BundleParents<{}>, ::hgraph::BundleArguments<{arguments}>{}>",
             names::string(namespace),
+            parents.join(", "),
             fields.concat()
         );
+        if is_abstract {
+            // TYPE-9: a native_bundle is a concrete aggregate. A parent
+            // describes a value schema only, including when used as a field.
+            return format!(
+                "{specialized}struct hgraph::value_schema_descriptor<{qualified}>\n    : ::hgraph::value_schema_descriptor<{schema}> {{}};\n"
+            );
+        }
         format!(
             "// TYPE-9: `{name}` as hgraph's nominal bundle, its fields as `fields` names them.\n\
              {specialized}struct hgraph::native_bundle<{qualified}>\n{{\n\

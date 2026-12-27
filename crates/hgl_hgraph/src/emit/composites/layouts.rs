@@ -1321,20 +1321,20 @@ impl Emitter<'_> {
             traits.push_str(&hash_of(&delta));
         }
         // TYPE-9: what hgraph needs to hold it as a temporal value
-        // (`structs`). An abstract struct has no nominal bundle of its own,
-        // but `type_named` lets hgraph register it as an atomic value and
-        // lets traces name it (TYPE-3, TYPE-9). TYPE-6: name even a struct
+        // (`structs`). An abstract struct declares a nominal parent, with
+        // the actual fields supplied by its leaf. TYPE-6: name even a struct
         // without a delta. Independently, result_or_null (ERR-15) needs
         // nullable_of to agree with the ordinary nullable representation.
-        if is_abstract {
-            traits.push_str(&self.type_named_traits(
-                index,
-                &qualified,
-                has_delta.then_some(delta.as_str()),
-                &specialized,
-                &parameters[..read.generics.len()],
-            ));
-        } else if has_delta {
+        // TYPE-18: a leaf with Type-valued fields has no delta of its
+        // own. It can still be published whole through a parent (#3088).
+        let whole_leaf = !has_delta
+            && !is_abstract
+            && !recursive_properties
+            && !ancestors.is_empty()
+            && ancestors
+                .iter()
+                .all(|parent| self::has_delta(program, parent));
+        if has_delta || whole_leaf {
             let bundle = self.bundle_traits(
                 index,
                 &qualified,
@@ -1345,35 +1345,22 @@ impl Emitter<'_> {
             // hgraph describes an atomic tuple position by position, so a
             // struct with no bundle is registered by its name there, as a
             // list is (values.h).
-            if bundle.is_empty() {
+            if bundle.is_empty() && !is_abstract {
                 traits.push_str(&named_scalar(&specialized, &qualified));
             }
             traits.push_str(&bundle);
-            // TYPE-3, TYPE-9, TST-4: named with a bundle or without one, by
-            // which an atomic collection of it is registered and a trace's
-            // mismatch says what it holds.
-            traits.push_str(&self.type_named_traits(
-                index,
-                &qualified,
-                Some(&delta),
-                &specialized,
-                &parameters[..read.generics.len()],
-            ));
-        } else {
-            // As for a self-holding struct, a value whose delta requires
-            // one is still a named scalar. TYPE-18 values only need the
-            // name for ordinary use through any or an abstract struct.
-            if recursive_properties {
-                traits.push_str(&named_scalar(&specialized, &qualified));
-            }
-            traits.push_str(&self.type_named_traits(
-                index,
-                &qualified,
-                None,
-                &specialized,
-                &parameters[..read.generics.len()],
-            ));
+        } else if recursive_properties && !is_abstract {
+            traits.push_str(&named_scalar(&specialized, &qualified));
         }
+        // TYPE-3, TYPE-9, TST-4: the name is also needed for a value
+        // without a bundle, for example when a trace mismatch prints it.
+        traits.push_str(&self.type_named_traits(
+            index,
+            &qualified,
+            has_delta.then_some(delta.as_str()),
+            &specialized,
+            &parameters[..read.generics.len()],
+        ));
         if self_holding {
             traits.push_str(&format!(
                 "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
@@ -1442,8 +1429,13 @@ fn abstract_class(
     parents: &[String],
 ) -> String {
     let ns = runtime::NAMESPACE;
-    let mut asked = String::new();
-    let mut answered = String::new();
+    // TYPE-3, TYPE-9: only the concrete S_ knows its aggregate type at
+    // the boundary between an ordinary value and HGraph's bundle.
+    let mut asked =
+        format!("{INDENT}{INDENT}[[nodiscard]] virtual ::hgraph::Value bundle_() const = 0;\n");
+    let mut answered = format!(
+        "{INDENT}{INDENT}[[nodiscard]] ::hgraph::Value bundle_() const override {{ return ::{ns}::detail::leaf_bundle(this->held_); }}\n"
+    );
     let mut read = String::new();
     for (member, ty, _) in members {
         asked.push_str(&format!(
@@ -1488,7 +1480,8 @@ fn abstract_class(
          {INDENT}{INDENT}using ::{ns}::held_as<of_, S_>::held_as;\n{answered}{INDENT}}};\n\n\
          {INDENT}{name}() = default;\n\
          {INDENT}template <class S_>\n{INDENT}{INDENT}requires ::{ns}::inherits<S_, {name}>\n\
-         {INDENT}{name}(S_ value_) : held_{{::std::make_shared<as_<S_>>(::std::move(value_))}}\n{INDENT}{{\n{INDENT}}}\n\n\
+         {INDENT}{name}(S_ value_) : held_{{::std::make_shared<as_<S_>>(::std::move(value_))}}\n{INDENT}{{\n\
+         {INDENT}{INDENT}::{ns}::detail::register_leaf<S_>();\n{INDENT}}}\n\n\
          {read}\
          {INDENT}friend bool operator==(const {name}& lhs_, const {name}& rhs_) {{ return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }}\n\n\
          {INDENT}::{ns}::shared_held<of_> held_;\n}};\n"
