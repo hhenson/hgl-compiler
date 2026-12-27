@@ -190,6 +190,9 @@ impl fn fold(y: atomic<Share>, g: const fn(i64, i64) -> i64) -> i64 requires ass
 dispatch either(x: atomic<Instrument>, f: const fn(i64, i64) -> i64) -> i64 requires associative(f) || commutative(f)
 impl fn either(y: atomic<Share>, g: const fn(i64, i64) -> i64) -> i64 requires associative(g) || commutative(g) => 1
 impl fn either(y: atomic<Option>, g: const fn(i64, i64) -> i64) -> i64 requires associative(g) => 2 #! operator/impl.parameter GEN-39b
+dispatch mixed<T>(x: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T) requires associative(f) || T == i64
+impl fn mixed<U>(y: atomic<Share>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || U == i64 {}
+impl fn mixed<U>(y: atomic<Option>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || U == str {} #! operator/impl.parameter GEN-39b
 impl fn fold(y: atomic<Option>, g: const fn(i64, i64) -> i64) -> i64 requires commutative(g) => 2 #! operator/impl.parameter GEN-39b
 "#
         ),
@@ -213,6 +216,26 @@ impl fn restricted(x: atomic<Child>) {} #! operator/impl.requires GEN-6
     )]);
 }
 
+/// GEN-39b.2, GEN-6b: each member of the set fixes A, even where B varies.
+#[test]
+fn a_selector_set_keeps_each_common_binding() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base<A, B> {
+    first: A
+    second: B
+}
+struct C : Base<i64, str> {}
+struct D : Base<i64, bool> {}
+dispatch d<A, B>(x: atomic<Base<A, B>>, a: A)
+impl fn d<U>(x: atomic<U>, a: i64) requires U in {C, D} {}
+impl fn d<U>(x: atomic<U>, a: bool) requires U in {C, D} {} #! operator/impl.parameter GEN-39b
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "a");
+}
+
 /// GEN-39b.6–7, GEN-17, GEN-23: compare options, packs and ordinary
 /// inputs after binding, keeping the location of a conflicting input.
 #[test]
@@ -228,10 +251,10 @@ dispatch same<T>(x: atomic<S>, a: T, b: T)
 impl fn same(x: atomic<C>, a: i64, b: str) {} #! operator/impl.parameter GEN-39b
 dispatch keyed<T, const k: T>(x: atomic<S>, a: T)
 impl fn keyed<const k: bool>(x: atomic<C>, a: i64) {} #! operator/impl.parameter GEN-39b
+dispatch optional<T, const k: T?>(x: atomic<S>, a: T)
+impl fn optional<U, const k: U>(x: atomic<C>, a: U) {} #! operator/impl.parameter GEN-39b
 dispatch many(x: atomic<S>, xs: ...i64)
 impl fn many(x: atomic<C>, xs: ...i64{1}) {} #! operator/impl.parameter GEN-39b
-dispatch callback<...Ps>(x: atomic<S>, f: const fn(...{Ps}) -> i64)
-impl fn callback<...Qs>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {}
 "#,
     )]);
     let names: Vec<_> = checked
@@ -239,5 +262,29 @@ impl fn callback<...Qs>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {}
         .iter()
         .map(|finding| finding.primary.as_str())
         .collect();
-    assert_eq!(names, ["b", "b", "k", "xs"]);
+    assert_eq!(names, ["b", "b", "k", "k", "xs"]);
+}
+
+/// GEN-10c, GEN-17b, GEN-39b.7: compare effective reflected widths and
+/// read the key of a sibling input in the candidate's own pack.
+#[test]
+fn reflected_packs_share_bounds_and_members() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct S { id: str }
+struct C : S {}
+dispatch callback<...Ps>(x: atomic<S>, f: const fn(...{Ps}) -> i64)
+impl fn callback<...Qs>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {}
+impl fn callback<...Qs{1}>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {} #! operator/impl.parameter GEN-39b
+dispatch one<...Ps{1}>(x: atomic<S>, f: const fn(...{Ps}) -> i64)
+impl fn one<...Qs>(x: atomic<C>, g: const fn(...{Qs}{1}) -> i64) {}
+dispatch fixed<...Ps>(x: atomic<S>, f: const fn(...{Ps}{1}) -> i64)
+impl fn fixed<...Qs{1}>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {}
+impl fn fixed<...Qs>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {}
+dispatch member<...Ps, const key: str = "item">(x: atomic<S>, f: const fn(...{Ps}) -> i64, a: Ps[key])
+impl fn member<...Qs, const key: str>(x: atomic<C>, g: const fn(...{Qs}) -> i64, a: Qs[key]) {}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "g");
 }

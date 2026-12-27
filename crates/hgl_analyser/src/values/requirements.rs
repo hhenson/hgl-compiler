@@ -52,7 +52,7 @@ pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
 pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
-pub(super) use stated::abstract_struct;
+pub(super) use stated::{abstract_struct, matching_condition};
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
 pub(crate) use unmatched::warn_unmatched;

@@ -295,6 +295,14 @@ pub(super) fn reflected_bounds(
     (minimum.max(lower), maximum.into_iter().chain(upper).min())
 }
 
+/// GEN-39b.7: a candidate must accept every width the dispatch admits.
+pub(super) fn covers_widths(
+    (min, max): (u64, Option<u64>),
+    (low, high): (u64, Option<u64>),
+) -> bool {
+    min <= low && max.is_none_or(|max| high.is_some_and(|high| high <= max))
+}
+
 /// The bounds a generic pack is declared with (GEN-10c).
 fn declared_bounds(generic: &GenericParameter) -> (u64, Option<u64>) {
     match generic.kind {

@@ -51,9 +51,9 @@ pub(crate) fn check_candidate_contracts(
                 continue;
             }
             let dispatch = declared.kind == DeclarationKind::Dispatch;
-            let parent = if dispatch {
-                match dispatch::candidate(program, index, candidate, signature, operator, public) {
-                    Ok(parent) => Some(parent),
+            let parents = if dispatch {
+                match dispatch::candidate(program, candidate, signature, public) {
+                    Ok(parents) => Some(parents),
                     Err(problem) => {
                         diagnostics
                             .emit(problem.with_related(declared.at, "the dispatch declaration"));
@@ -97,7 +97,7 @@ pub(crate) fn check_candidate_contracts(
                 );
                 continue;
             }
-            let mut parameters = match parameter_types(public, signature, role, parent.as_ref()) {
+            let mut parameters = match parameter_types(public, signature, role, parents.as_ref()) {
                 Ok(parameters) => parameters,
                 Err(at) => {
                     if dispatch {
@@ -131,8 +131,14 @@ pub(crate) fn check_candidate_contracts(
                 .map(|(parameter, argument)| (parameter.at, argument))
                 .collect();
             if dispatch
-                && let Some(problem) =
-                    dispatch::parameter_types(public, signature, &bindings, &parameters)
+                && let Some(problem) = dispatch::bound_inputs(
+                    program,
+                    (index, candidate, signature),
+                    operator,
+                    public,
+                    &bindings,
+                    &parameters,
+                )
             {
                 diagnostics.emit(problem.with_related(declared.at, "the dispatch declaration"));
                 continue;

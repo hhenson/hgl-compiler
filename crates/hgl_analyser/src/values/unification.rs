@@ -10,6 +10,16 @@ use crate::types::{
 use crate::{Program, hir};
 use hgl_diagnostics::Location;
 
+/// GEN-3, GEN-6: two readings fix the same argument only when equality
+/// is known, including the value of a constant argument.
+pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
+    match (one, two) {
+        (Argument::Type(one), Argument::Type(two)) => crate::declared::same_type(one, two),
+        (Argument::Constant(one), Argument::Constant(two)) => one.value.same(&two.value),
+        _ => Some(one == two),
+    }
+}
+
 /// Finds what generic parameters stand for from a field's type,
 /// `pattern`, and the type of the value the field is given, `actual`:
 /// `T` is `i64` when `list<T>` is given a `list<i64>`, and `N` is 2
@@ -23,6 +33,30 @@ pub(super) fn infer(
     found: &mut [Option<Argument>],
 ) {
     infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
+}
+
+/// GEN-39b.2: a selector set contributes only the bindings that every
+/// alternative gives. Base<i64, str> and Base<i64, bool> fix A in Base<A, B>.
+pub(super) fn infer_common(
+    pattern: &Type,
+    alternatives: &[Type],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    let Some((first, rest)) = alternatives.split_first() else {
+        return;
+    };
+    infer(pattern, first, generics, found);
+    for other in rest {
+        let mut reading = vec![None; generics.len()];
+        infer(pattern, other, generics, &mut reading);
+        for (shared, next) in found.iter_mut().zip(reading) {
+            if !matches!((&*shared, next), (Some(a), Some(b)) if same_argument(a, &b) == Some(true))
+            {
+                *shared = None;
+            }
+        }
+    }
 }
 
 /// What a requested output decides about the result's type (GEN-2).

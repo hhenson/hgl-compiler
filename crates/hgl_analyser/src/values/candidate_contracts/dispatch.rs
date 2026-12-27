@@ -1,18 +1,17 @@
 //! GEN-39 (GEN-39a, GEN-39b): the signature checks specific to dispatch. The surrounding
 //! GEN-6 pass checks the shared candidate contract before bodies are read.
 
-use crate::body::{
-    Slot,
-    terms::{Operand, Predicate},
-};
+use crate::body::{Slot, terms::Predicate};
 use crate::declared::{same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::types::{Argument, Detail, GenericKind, Parameter, Scalar, Signature, Type};
 use crate::values::candidates::ParameterTypes;
+use crate::values::dependent_packs::covers_widths;
 use crate::values::fit::parents_above;
 use crate::values::inference::pack_bounds;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
-use crate::values::requirements::{abstract_struct, conjoined_terms};
+use crate::values::requirements::{abstract_struct, conjoined_terms, matching_condition};
+use crate::values::written::same_operand;
 use crate::values::{SourceUse, law_calls};
 use crate::{codes, error, laws};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -87,7 +86,7 @@ fn bounded(
     candidate: &Declaration,
     parameter: Location,
     root: &Type,
-) -> Option<Type> {
+) -> Option<Vec<Type>> {
     let condition = candidate.written_condition(program)?;
     let mut bounds = Vec::new();
     conjoined_terms(
@@ -113,30 +112,25 @@ fn bounded(
         }
         let right = right.ungrouped();
         if bound.predicate() == Some(Predicate::Is) {
-            return child(right);
+            return child(right).map(|parent| vec![parent]);
         }
         if !right.constraint_set() {
             return None;
         }
-        let mut parents = right.parts().map(child);
-        let first = parents.next()??;
-        // A set with several applications does not decide a single
-        // binding. Still check every member is a strict descendant.
-        let mut common = true;
-        for parent in parents {
-            common &= same_type(&first, &parent?) == Some(true);
-        }
-        Some(if common { first } else { Type::Unknown })
+        // GEN-39b.2: all alternatives must be descendants. GEN-6 will
+        // infer each binding shared by their applied parents.
+        let parents = right.parts().map(child).collect::<Option<Vec<_>>>()?;
+        (!parents.is_empty()).then_some(parents)
     })
 }
 
 /// GEN-39b.1–5: the selector can narrow the root, but never replace the default.
-fn selector_parent(
+fn selector_parents(
     program: &Program,
     candidate: &Declaration,
     given: &Parameter,
     root: &Type,
-) -> Result<Type, Box<Diagnostic>> {
+) -> Result<Vec<Type>, Box<Diagnostic>> {
     let invalid = || {
         Box::new(parameter_error(
             given.at,
@@ -157,7 +151,7 @@ fn selector_parent(
         }
         ty => {
             if let Some(parent) = applied_parent(program, ty, root) {
-                return Ok(parent);
+                return Ok(vec![parent]);
             }
             if same_type(ty, root) == Some(false) {
                 return Err(invalid());
@@ -179,12 +173,10 @@ fn selector_parent(
 /// by slot, since a candidate may rename them (GEN-4c).
 pub(super) fn candidate(
     program: &Program,
-    module: usize,
     declared: &Declaration,
     signature: &Signature,
-    dispatch: OperatorRef,
     public: &Signature,
-) -> Result<(Location, Type), Box<Diagnostic>> {
+) -> Result<(Location, Vec<Type>), Box<Diagnostic>> {
     if declared.kind.role() == Some(Role::Value) {
         return Err(Box::new(error(
             Category::Operator,
@@ -200,7 +192,7 @@ pub(super) fn candidate(
     };
     let first = selector(signature)
         .ok_or_else(|| parameter_error(declared.at, "a dispatch candidate needs a selector"))?;
-    let parent = selector_parent(program, declared, first, root)?;
+    let parents = selector_parents(program, declared, first, root)?;
     for (index, option) in signature.generics.iter().enumerate() {
         if matches!(option.kind, GenericKind::Value(_))
             && declared
@@ -231,25 +223,28 @@ pub(super) fn candidate(
             "a candidate must take every dispatch parameter",
         )));
     }
-    if let Some(condition) = declared.written_condition(program) {
-        check_laws(
-            program, module, signature, dispatch, public, &slots, &condition,
-        )?;
-    }
-    Ok((first.at, Type::Atomic(Box::new(parent))))
+    let parents = parents
+        .into_iter()
+        .map(|ty| Type::Atomic(Box::new(ty)))
+        .collect();
+    Ok((first.at, parents))
 }
 
-/// GEN-39b.7: compare each conjunct as written before asking whether
-/// its individual laws are already guaranteed by the declaration.
-fn check_laws(
+/// GEN-39b.6–7: once the selector and inputs have fixed the bindings,
+/// check the types and the callback laws in the same scope.
+pub(super) fn bound_inputs(
     program: &Program,
-    module: usize,
-    signature: &Signature,
+    (module, declared, signature): (usize, &Declaration, &Signature),
     dispatch: OperatorRef,
     public: &Signature,
-    slots: &[Option<usize>],
-    condition: &SourceUse,
-) -> Result<(), Box<Diagnostic>> {
+    bindings: &[(Location, &Argument)],
+    parameters: &ParameterTypes<'_>,
+) -> Option<Diagnostic> {
+    if let Some(problem) = parameter_types(public, signature, bindings, parameters) {
+        return Some(problem);
+    }
+    let condition = declared.written_condition(program)?;
+    let slots: Vec<_> = public.candidate_parameters(signature).collect();
     let owner = &program.modules[dispatch.module];
     let target = &owner.declarations[dispatch.declaration];
     let id = target.typing_owner();
@@ -259,7 +254,7 @@ fn check_laws(
         conjoined_terms(&public_condition, &conjunct, &mut stated);
     }
     let mut asked = Vec::new();
-    conjoined_terms(condition, &conjunct, &mut asked);
+    conjoined_terms(&condition, &conjunct, &mut asked);
     let law_at = |call: &SourceUse, module: usize, signature: &Signature| {
         let (law, name) = laws::requirement(
             &program.modules[module],
@@ -268,7 +263,37 @@ fn check_laws(
         )?;
         Some((law, laws::parameter(signature, &name)?))
     };
+    let same_term = |a: &SourceUse, b: &SourceUse| {
+        let a = a.ungrouped();
+        let b = b.ungrouped();
+        if let (Some(given), Some(expected)) = (
+            program.written_of(a.owner, a.used),
+            program.written_of(b.owner, b.used),
+        ) {
+            return same_type(&given.ty, &substitute_within(&expected.ty, bindings)) == Some(true);
+        }
+        if let (Some(Binding::Local { at, .. }), Some(Binding::Local { at: other, .. })) = (
+            program.binding_of(a.owner, a.used),
+            program.binding_of(b.owner, b.used),
+        ) {
+            // GEN-39b.6: value options are shared by name, even when they
+            // have no value yet from which to infer a binding.
+            return signature.generics.iter().any(|p| {
+                p.at == *at
+                    && matches!(p.kind, GenericKind::Value(_))
+                    && public.generics.iter().any(|q| {
+                        q.at == *other
+                            && q.name == p.name
+                            && matches!(q.kind, GenericKind::Value(_))
+                    })
+            });
+        }
+        a.literal() && b.literal() && same_operand(a.view(), b.view())
+    };
     let corresponding = |a: &SourceUse, b: &SourceUse| {
+        if a.predicate() != Some(Predicate::Call) {
+            return same_term(a, b);
+        }
         let (Some((law, slot)), Some((other, position))) = (
             law_at(a, module, signature),
             law_at(b, dispatch.module, public),
@@ -277,10 +302,12 @@ fn check_laws(
         };
         law == other && slots[position] == Some(slot)
     };
+    // A disjunction may be repeated as a whole. Neither disjunct is
+    // a guarantee on its own (GEN-18).
     for part in asked {
         if stated
             .iter()
-            .any(|other| same_laws(&part, other, &corresponding))
+            .any(|other| matching_condition(&part, other, &corresponding, &same_term))
         {
             continue;
         }
@@ -300,42 +327,24 @@ fn check_laws(
                 law,
             ) != Some(wanted)
             {
-                return Err(Box::new(parameter_error(
+                return Some(parameter_error(
                     signature.parameters[slot].at,
                     "a candidate may only require a function law stated by the dispatch",
-                )));
+                ));
             }
         }
     }
-    Ok(())
+    None
 }
 
-/// GEN-18, GEN-39b.7: a disjunction of laws may be repeated as a whole.
-/// Neither disjunct is a guarantee on its own.
-fn same_laws(
-    left: &SourceUse,
-    right: &SourceUse,
-    corresponding: &dyn Fn(&SourceUse, &SourceUse) -> bool,
-) -> bool {
-    let (left, right) = (left.condition_term(), right.condition_term());
-    if left.predicate() != right.predicate() {
-        return false;
-    }
-    let matches = |side| {
-        left.operand(side)
-            .zip(right.operand(side))
-            .is_some_and(|(a, b)| same_laws(&a, &b, corresponding))
-    };
-    match left.predicate() {
-        Some(Predicate::Not) => matches(Operand::Sole),
-        Some(Predicate::And | Predicate::Or) => matches(Operand::Left) && matches(Operand::Right),
-        Some(Predicate::Call) => corresponding(&left, &right),
-        _ => false,
-    }
+/// GEN-39b.6–7: even an open type cannot lose its nullable wrapper.
+fn accepts(expected: &Type, given: &Type) -> bool {
+    same_type(expected, given) != Some(false)
+        && (!matches!(expected, Type::Nullable(_)) || matches!(given, Type::Nullable(_)))
 }
 
 /// GEN-6b, GEN-39b.7: use the same generic bindings as the result check.
-pub(super) fn parameter_types(
+fn parameter_types(
     public: &Signature,
     signature: &Signature,
     bindings: &[(Location, &Argument)],
@@ -349,8 +358,7 @@ pub(super) fn parameter_types(
             let GenericKind::Value(expected) = &parameter.kind else {
                 return false;
             };
-            parameter.name == option.name
-                && same_type(&substitute_within(expected, bindings), ty) != Some(false)
+            parameter.name == option.name && accepts(&substitute_within(expected, bindings), ty)
         });
         if !matches {
             return Some(parameter_error(
@@ -369,24 +377,23 @@ pub(super) fn parameter_types(
             continue;
         }
         let given = &signature.parameters[slot?];
-        let mut expected = substitute_within(&parameter.ty, bindings);
-        parameters.align_callback(&mut expected);
-        if parameter.pack.is_some() {
-            let (low, high) = pack_bounds(parameter, &public.generics, None);
-            let (min, max) = pack_bounds(given, &signature.generics, None);
-            if min > low || max.is_some_and(|max| high.is_none_or(|high| high > max)) {
-                return Some(parameter_error(
-                    given.at,
-                    "a candidate must accept every dispatch pack length",
-                ));
-            }
-        }
+        let expected =
+            parameters.dispatch_input(public, signature, bindings, &parameter.ty, &given.ty);
+        let Some(expected) = expected.filter(|_| {
+            parameter.pack.is_none()
+                || covers_widths(
+                    pack_bounds(given, &signature.generics, None),
+                    pack_bounds(parameter, &public.generics, None),
+                )
+        }) else {
+            return Some(parameter_error(
+                given.at,
+                "a candidate must accept every dispatch pack length",
+            ));
+        };
         if given.constant && !parameter.constant
             || matches!((&expected, &given.ty), (Type::Function(a), Type::Function(b)) if !a.value && b.value)
-            || (!matches!(given.ty, Type::Scalar(Scalar::Any))
-                && (same_type(&expected, &given.ty) == Some(false)
-                    || matches!(expected, Type::Nullable(_))
-                        && !matches!(given.ty, Type::Nullable(_))))
+            || (!matches!(given.ty, Type::Scalar(Scalar::Any)) && !accepts(&expected, &given.ty))
         {
             return Some(parameter_error(
                 given.at,
