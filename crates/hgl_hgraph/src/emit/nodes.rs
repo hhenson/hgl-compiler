@@ -2303,8 +2303,8 @@ fn ref_start_designation(
 /// Guard the first evaluation in the node's start cycle for a node with an
 /// active `ref` parameter (TIME-3, TIME-10, FN-20). Preserves genuine initial
 /// designations ([`REF_START_DESIGNATED`], including ordinary connections
-/// with no payload), active input ticks (including sampled inputs on branch
-/// entry), and due timers. Passive ticks alone do not qualify. Scoping to
+/// with no payload), active input wakes (including observed list designations
+/// and sampled inputs on branch entry), and due timers. Passive ticks alone do not qualify. Scoping to
 /// `START_TIME` keeps a delayed first evaluation (for example when
 /// node-wide validity blocked entry at start) from being suppressed, and
 /// clearing the flag immediately keeps later active withdrawals.
