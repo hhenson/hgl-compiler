@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, RwLock};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // Allocate even the 1 MiB case on the heap. Keeping N in the type lets
 // rustc emit fixed-size copies as it would for a generated value.
@@ -23,8 +23,8 @@ fn time(rounds: usize, mut publish: impl FnMut(usize)) -> f64 {
     start.elapsed().as_secs_f64() * 1e9 / rounds as f64
 }
 
-// D1. One output and a previous value per holder. Box<[u8]>::clone_from
-// reuses equal-sized storage. Rc::clone_from takes another counted share.
+// D1. One output and a previous value per holder. Retaining an inline
+// array copies its bytes. Rc::clone_from takes another counted share.
 fn local<T: Clone + AsRef<[u8]>>(
     mut output: T,
     readers: usize,
@@ -57,58 +57,91 @@ fn check(value: &[u8], changes: &[Vec<u8>; 2], version: usize) {
     assert!(tail.iter().all(|&b| b == 0));
 }
 
-// D2. Amortise synchronisation across independent outputs. The first
-// barrier starts a read. The second ends all borrows. Readers retain
-// their own values through the next write.
+// D2. Each reader keeps the old batch through the next write. Measure
+// inside each lock, outside the barriers. The parallel read phase costs
+// the longest reader's work, followed by the writer's work.
 fn across<T: Clone + AsRef<[u8]> + Send + Sync>(
     new: impl Fn() -> T,
     readers: usize,
     changes: &[Vec<u8>; 2],
     write: impl Fn(&mut T, &[u8]),
 ) -> f64 {
+    // The first write leaves a shared previous generation to release
+    // during the next read. Discard that first round before summarising.
+    const ROUNDS: usize = 32;
     let batch = (512 * 1024 / new().as_ref().len()).clamp(1, 1024);
-    let rounds = 12;
     let outputs = RwLock::new((0..batch).map(|_| new()).collect::<Vec<_>>());
     let phase = Barrier::new(readers + 1);
-    let ns = thread::scope(|scope| {
+    let mut work: [Duration; ROUNDS] = thread::scope(|scope| {
+        let mut workers = Vec::new();
         for _ in 0..readers {
-            let mut held: Vec<_> = (0..batch).map(|_| new()).collect();
+            // Arc readers begin with the publisher's blocks. No private
+            // allocations to free when the first batch arrives.
+            let mut held = outputs.read().unwrap().clone();
             let (outputs, phase) = (&outputs, &phase);
-            scope.spawn(move || {
-                phase.wait();
-                for _ in 0..rounds {
+            workers.push(scope.spawn(move || {
+                let mut reads = [Duration::ZERO; ROUNDS];
+                for elapsed in &mut reads {
                     phase.wait();
-                    held.clone_from_slice(&outputs.read().unwrap());
-                    phase.wait();
+                    let published = outputs.read().unwrap();
+                    let start = Instant::now();
+                    held.clone_from_slice(&published);
+                    *elapsed = start.elapsed();
+                    drop(published);
                     black_box(&held);
+                    phase.wait();
                 }
                 phase.wait();
                 for slot in held {
-                    check(slot.as_ref(), changes, rounds - 1);
+                    check(slot.as_ref(), changes, ROUNDS - 1);
                 }
-            });
+                reads
+            }));
         }
-        phase.wait();
-        let ns = time(rounds, |i| {
-            phase.wait();
-            phase.wait();
-            for output in outputs.write().unwrap().iter_mut() {
-                write(output, &changes[i]);
+        let mut writes = [Duration::ZERO; ROUNDS];
+        for (i, elapsed) in writes.iter_mut().enumerate() {
+            phase.wait(); // start the reads
+            phase.wait(); // all readers have retained the old batch
+            let mut published = outputs.write().unwrap();
+            let start = Instant::now();
+            for output in published.iter_mut() {
+                write(output, &changes[i % 2]);
             }
-        });
-        phase.wait();
-        ns / batch as f64
+            *elapsed = start.elapsed();
+        }
+        phase.wait(); // readers can check after the final write
+        let mut longest = [Duration::ZERO; ROUNDS];
+        for worker in workers {
+            for (peak, elapsed) in longest.iter_mut().zip(worker.join().unwrap()) {
+                *peak = (*peak).max(elapsed);
+            }
+        }
+        std::array::from_fn(|i| longest[i] + writes[i])
     });
     for output in outputs.into_inner().unwrap() {
-        check(output.as_ref(), changes, rounds);
+        check(output.as_ref(), changes, ROUNDS);
     }
-    ns
+    let measured = &mut work[1..];
+    measured.sort_unstable();
+    measured[measured.len() / 2].as_secs_f64() * 1e9 / batch as f64
 }
 
 // A complete replacement can skip copying the old bytes. For a patch,
 // make_mut preserves them by cloning the shared block before the write.
-fn retain(size: usize, n: usize, changed: usize, threaded: bool, share: bool) -> f64 {
+fn retain<const N: usize>(n: usize, changed: usize, threaded: bool, share: bool) -> f64 {
+    let size = N;
     let changes = [vec![1; changed], vec![2; changed]];
+    if !share && N <= 256 {
+        // A generated small value lives in its slot. Keep N visible to
+        // rustc and store each batch as a contiguous array of values.
+        let patch = |v: &mut [u8; N], bytes: &[u8]| v[..changed].copy_from_slice(bytes);
+        return if threaded {
+            across(|| [0; N], n, &changes, patch)
+        } else {
+            local([0; N], n, &changes, patch)
+        };
+    }
+    // For the larger buffers clone_from reuses equal-sized allocations.
     let empty = || vec![0; size].into_boxed_slice();
     let patch = |v: &mut Box<[u8]>, bytes: &[u8]| v[..changed].copy_from_slice(bytes);
     match (threaded, share) {
@@ -137,24 +170,32 @@ fn retain(size: usize, n: usize, changed: usize, threaded: bool, share: bool) ->
 }
 
 // D3. After selection, either fill one resolver field for all readers
-// or publish the candidate number. Each reader uses the first word.
+// or publish the candidate number. Both slots live on the heap. Each
+// reader uses the whole quote (up to 16 bytes), even in a larger record.
 // Hide the published slot from the optimiser between independent reads.
 fn reference<const N: usize>(readers: usize, link: bool) -> f64 {
     let source = [value::<N>(1), value::<N>(2)];
     let mut field = value::<N>(3);
-    let read = |v: &[u8; N]| black_box(*v.first_chunk::<8>().unwrap());
+    let mut at = Box::new(0usize);
+    let read = |v: &[u8; N]| {
+        if N == 8 {
+            black_box(*v.first_chunk::<8>().unwrap());
+        } else {
+            black_box(*v.first_chunk::<16>().unwrap());
+        }
+    };
     if link {
         time(100_000, |i| {
-            let at = black_box(i);
+            *black_box(&mut *at) = black_box(i);
             for _ in 0..readers {
-                read(&source[*black_box(&at)]);
+                read(&source[*black_box(&*at)]);
             }
         })
     } else {
         // Bound the amount copied per sample for large values.
         let rounds = (64 * 1024 * 1024 / N).min(100_000);
         time(rounds, |i| {
-            *field = *source[black_box(i)];
+            *black_box(&mut *field) = *source[black_box(i)];
             for _ in 0..readers {
                 read(black_box(&*field));
             }
@@ -177,19 +218,28 @@ fn compare(key: &str, prefer_copy: bool, measure: impl Fn(bool) -> f64) {
             *copy = measure(false);
         }
     }
+    // Count paired wins before sorting. A few scheduling stalls should
+    // not be enough to recommend revisiting a choice.
+    let slower = |copy: f64, other: f64| {
+        if prefer_copy {
+            copy > 1.2 * other
+        } else {
+            other > 1.2 * copy
+        }
+    };
+    let pairs = copies
+        .iter()
+        .zip(others)
+        .filter(|&(&a, b)| slower(a, b))
+        .count();
     let [copy, other] = [copies, others].map(|mut times| {
         times.sort_by(f64::total_cmp);
         times[3]
     });
-    let (chosen, alternative) = if prefer_copy {
-        (copy, other)
-    } else {
-        (other, copy)
-    };
-    let flag = if chosen > 1.2 * alternative {
-        " REVISIT"
-    } else {
-        ""
+    let flag = match (slower(copy, other), pairs) {
+        (true, 5..) => "REVISIT",
+        (true, _) | (false, 5..) => "MIXED",
+        _ => "-",
     };
     let prefix = format!("{key} ");
     let [mac, linux] = [
@@ -202,7 +252,7 @@ fn compare(key: &str, prefer_copy: bool, measure: impl Fn(bool) -> f64) {
             .find_map(|line| line.strip_prefix(&prefix))
             .unwrap_or_else(|| panic!("missing recorded measurement for {key}"))
     });
-    println!("{key} {copy:.2} {other:.2}    {mac}    {linux}{flag}");
+    println!("{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {mac}    {linux}");
 }
 
 fn matrix(load: &str) {
@@ -211,10 +261,10 @@ fn matrix(load: &str) {
             let case = format!("{load} {N} {n}");
             for changed in [1, N / 2, N] {
                 compare(&format!("D1 {case} {changed}"), true, |b| {
-                    retain(N, n, changed, false, b)
+                    retain::<N>(n, changed, false, b)
                 });
                 compare(&format!("D2 {case} {changed}"), true, |b| {
-                    retain(N, n, changed, true, b)
+                    retain::<N>(n, changed, true, b)
                 });
             }
             compare(&format!("D3 {case} -"), N <= 16, |b| reference::<N>(n, b));
@@ -235,7 +285,7 @@ fn main() {
     }
     println!("ns/publication, other = D1 Rc, D2 Arc, D3 link");
     println!(
-        "id load bytes readers changed copy other    macOS copy other    Linux (loaded) copy other"
+        "id load bytes readers changed current_copy current_other pairs current_flag    v1_macOS_copy other    v1_Linux_loaded_copy other"
     );
     matrix("idle");
 
