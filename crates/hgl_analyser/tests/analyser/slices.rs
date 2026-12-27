@@ -9,7 +9,7 @@ use hgl_analyser::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Node, Value, walk_statement_nodes,
 };
 
-use super::common::{Checked, body, check, marked, module};
+use super::common::{Checked, body, check, marked};
 
 /// Checks `text`, module `m`, against its marks.
 #[track_caller]
@@ -432,6 +432,35 @@ fn a_const_input(const row: tuple<i64, str>, const text: str) -> str => row[1:][
     );
 }
 
+/// GEN-21h, condition 4, GEN-19f: brackets wait for an end or a step that is a
+/// connection, of a program's own type too, and a lifted call of its candidate
+/// would not: `n` has the default null there (FN-11). The call by name is that
+/// lifted call. In a node, and with ends that are no connections, a slice is
+/// the call of the candidate.
+#[test]
+fn a_slice_of_a_programs_own_type_by_a_connection_waits_for_its_part() {
+    sliced(
+        r#"module m
+struct Track { points: list<f64> }
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track => sequence
+fn by_end(n: i64, const t: Track) -> Track => t[:n] #! local:type/slice.unsupported GEN-21
+fn by_begin(n: i64, const t: Track) -> Track => t[n:] #! local:type/slice.unsupported GEN-21
+fn by_step(k: i64, const t: Track) -> Track => t[::k] #! local:type/slice.unsupported GEN-21
+fn by_both(n: i64, k: i64, const t: Track) -> Track => t[:n:k] #! local:type/slice.unsupported GEN-21
+fn by_nullable(const t: Track, n: i64?) -> Track => t[:n] #! local:type/slice.unsupported GEN-21
+fn by_sum(n: i64, const t: Track) -> Track => t[:n + 1] #! local:type/slice.unsupported GEN-21
+fn connected(t: Track) -> Track => t[1:] #! local:type/slice.unsupported GEN-21
+fn in_an_instance<T>(n: i64, const t: T) -> T => t[:n]
+fn of_a_track(n: i64, const t: Track) -> Track => in_an_instance(n, t) #! local:type/slice.unsupported GEN-21
+fn named(n: i64, k: i64, const t: Track) -> Track => slice(t, end: n, step: k)
+fn configured(const n: i64, const t: Track) -> Track => t[:n]
+fn in_a_node(n: i64, const t: Track) -> Track {
+    when { return t[:n] }
+}
+"#,
+    );
+}
+
 /// The module of EXPR-35, with the two rejections it lists.
 #[test]
 fn the_specifications_module_is_read_as_it_says() {
@@ -622,7 +651,7 @@ fn unguarded(xs: list<i64, 3>) -> i64 {
     assert_eq!(candidate_calls(&checked, "unsized"), 2);
 }
 
-/// The same with the core this compiler has: a fixed-size slice calls nothing.
+/// The same with a core that declares no `slice`: a fixed-size slice calls nothing.
 #[test]
 fn a_fixed_list_slice_for_a_candidate_needs_no_operator_of_cores() {
     let checked = without_cores_slice(concat!(
@@ -824,19 +853,23 @@ const fn beside(xs: list<i64, 3>, ys: list<i64, 2>, c: bool) -> i64 => pick((if 
 const fn listed_beside(xs: list<i64, 3>, ys: list<i64, 2>) -> i64 => each_of([ys, xs[:2]])
 const fn grouped(xs: list<i64, 3>) -> i64 => pick(((xs[1:]), 0))
 "#;
-    let checked = module(text);
+    let checked = without_cores_slice(text);
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
-    let refused = module(&format!(
+    let refused = without_cores_slice(&format!(
         "{text}{}",
         "operator every(v: tuple<list<i64>, i64>) -> i64\n\
          impl const fn every(v: tuple<list<i64>, i64>) -> i64 => 1\n\
          const fn unsized(xs: list<i64, 3>) -> i64 => every((xs[:2], 0))\n\
          const fn fewer(xs: list<i64, 3>) -> i64 => pick((xs[2:], 0))\n"
     ));
-    // Where the candidate takes a `list<T>` the slice is one.
+    // Only the slice is refused where the candidate takes a `list<T>`.
     assert_eq!(
         refused.summary(),
-        ["m.hgl:24:44 operator/operator.no_candidate GEN-5"],
+        [
+            "m.hgl:23:53 local:type/slice.unsupported GEN-19",
+            "m.hgl:24:44 operator/operator.no_candidate GEN-5",
+            "m.hgl:24:50 local:type/slice.unsupported GEN-19",
+        ],
         "{}",
         refused.report
     );
@@ -888,7 +921,7 @@ const fn bad(xs: list<i64, 3>) -> i64 => fail(err(xs[1:]))
 const fn branch(xs: list<i64, 3>, c: bool) -> i64 => take(if c { ok(xs[:2]) } else { ok(xs[1:]) })
 const fn within(xs: list<i64, 3>) -> i64 => pair((ok(xs[:2]), 0))
 "#;
-    let checked = module(text);
+    let checked = without_cores_slice(text);
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
     for (name, positions) in [("good", [0, 1]), ("bad", [1, 2]), ("within", [0, 1])] {
         assert_eq!(taken(&checked, name), positions, "{name}");
@@ -951,7 +984,7 @@ const fn assigned(xs: list<i64, 3>) -> i64 {
     })[:2], y)
 }
 "#;
-    let checked = module(text);
+    let checked = without_cores_slice(text);
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
     for (name, positions) in [
         ("inferred", &[0, 1][..]),
@@ -1159,7 +1192,7 @@ const fn good_none<T>(x: T) -> T => x[::2]
 const fn good_null_ends<T>(x: T) -> T => x[null:null:-1]
 "#;
     sliced(&format!("module m\n{text}"));
-    let mismatches = module(text).summary();
+    let mismatches = without_cores_slice(text).summary();
     assert_eq!(mismatches.len(), 5, "{mismatches:?}");
 }
 
@@ -1168,7 +1201,7 @@ const fn good_null_ends<T>(x: T) -> T => x[null:null:-1]
 /// list where one is expected, needs no candidate of core's.
 #[test]
 fn a_slice_reads_a_result_and_a_nullable_in_either_order() {
-    let checked = module(
+    let checked = without_cores_slice(
         r#"
 const fn outer(x: result<tuple<i64, str>, error>?) -> tuple<str> => x[1:]
 const fn inner(x: result<tuple<i64, str>?, error>) -> tuple<str> => x[1:]

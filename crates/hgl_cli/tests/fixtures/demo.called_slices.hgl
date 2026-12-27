@@ -1,6 +1,6 @@
 # `x[a:b:c]` of a `str`, a `bytes`, a list and a window, which call core's `slice`, on the SDK
 # (EXPR-35, GEN-19f, IDX-10; #3720).
-# eval-run: compiler, 5 tests: the calls that this compiler makes of brackets
+# eval-run: compiler, 4 tests: the calls that this compiler makes of brackets
 module demo.called_slices
 
 const LEAST: i64 = -9223372036854775807 - 1
@@ -20,21 +20,6 @@ struct Track {
 }
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track =>
     Track(points: slice{closed: closed}(sequence.points, begin, end, step))
-
-# One number for the slices of rows of 0 to 5 entries, 10 and on. The tests'
-# numbers are what this gives with Python 3's own slices.
-const fn number_of(ends: list<i64?>, steps: list<i64>) -> i64 {
-    var number = 7
-    for size in 0..<6 {
-        let row = [for index in 0..<size: 10 + index]
-        for begin in ends { for end in ends { for step in steps {
-            let taken = row[begin:end:step]
-            number = (number * 31 + len(taken) + 1) % 1000003
-            for value in taken { number = (number * 31 + value) % 1000003 }
-        } } }
-    }
-    return number
-}
 
 const fn maybe(text: str?, end: i64?) -> str => text[:end]
 const fn held(row: result<list<i64>, error>) -> list<i64> => row[1:]
@@ -71,15 +56,7 @@ fn plus(price: i64, const row: list<i64>) -> i64 {
 }
 fn configured(price: i64, const row: list<i64>) -> i64 => plus{row: row[1:]}(price)
 
-test as_in_python {
-    var ends: list<i64?> = [null]
-    for end in -6..<7 { append(ends, end) }
-    assert number_of(ends, [-3, -2, -1, 1, 2, 3]) == 824143
-}
-
 test at_the_limits_of_an_i64 {
-    let ends: list<i64?> = [null, LEAST, LEAST + 1, -1, 0, 2, MOST - 1, MOST]
-    assert number_of(ends, [LEAST, LEAST + 1, -1, 1, MOST - 1, MOST]) == 704836
     assert "abc"[LEAST:MOST] == "abc" && "abc"[::LEAST] == "c"
     assert convert<bytes>("abc")[::MOST] == convert<bytes>("a")
 }

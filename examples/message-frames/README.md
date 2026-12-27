@@ -37,7 +37,7 @@ while len(rest) >= 5 {
 
 A slice takes what there is and fails for no end ([EXPR-35][expressions]),
 so a last piece that is cut short is shorter than its size. The slices
-share the octets of `read` ([TYPE-24][types]).
+can share the memory of `read` ([TYPE-24][types]).
 
 A piece has its slot, the size its header gives, and the octets that came:
 
@@ -84,8 +84,9 @@ $ hgl test . --target hgraph
 passed   executable  examples.message_frames::pieces_of_two_messages_are_mixed
 passed   executable  examples.message_frames::a_piece_that_is_not_whole_ends_the_reading
 passed   executable  examples.message_frames::a_read_is_cut_into_its_pieces
+passed   executable  examples.message_frames::a_size_counts_octets_and_not_characters
 rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+executable cases: 4 passed, 0 failed, 0 not run
 ```
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

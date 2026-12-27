@@ -380,6 +380,11 @@ test collections_in_value_code {
     assert has(book, "a")
     assert book + late == {"a": 1, "b": 3}
     assert book - late == {"a": 1}
+    let marks: set<i64> = {1, 2}
+    let gone: set<i64> = {2,}
+    assert marks + gone == {1, 2}
+    assert marks + 3 == {1, 2, 3}
+    assert marks - gone == {1,}
     var next = book
     remove(next, "a")
     assert next == {"b": 2}

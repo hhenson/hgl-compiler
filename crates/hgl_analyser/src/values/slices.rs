@@ -60,6 +60,12 @@ impl<'a> Typer<'a> {
                 return unread;
             }
             let given = self.slice_operands(&written, base);
+            // GEN-21h, condition 4: a lifted call would put a null or a step
+            // of 1 for one that has no value yet, where brackets wait.
+            if given.iter().any(|part| self.composes(&part.value)) {
+                self.unsupported_connection(node.at());
+                return unread;
+            }
             return self.call_of_slice(node.at(), given, Type::Unknown, expected);
         }
         let base = self.index_receiver(base);
