@@ -4,13 +4,17 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
+use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Block, Change, Constant, Flow, StatementKind, Taken, Tested, Value, ValueKind,
+    Block, Call, Change, Constant, Flow, Hold, Pass, Source, StatementKind, Taken, Target, Tested,
+    Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
+
+use crate::natives::{self, Native};
+use crate::program::place;
 
 use super::{Writer, indent, scalar_type};
 
@@ -53,6 +57,8 @@ impl Writer<'_> {
                         let name = &self.locals[*local];
                         let ty = repr.text();
                         let _ = writeln!(text, "{tab}let {name}: {ty} = {from};");
+                    } else if value.has_call_text() {
+                        self.decline(value.at, "a formatter with `Call.text`");
                     } else {
                         self.decline(statement.at, format_args!("the local type `{ty}`"));
                     }
@@ -160,7 +166,10 @@ impl Writer<'_> {
                     .unwrap_or_default();
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
             }
-            K::Call(_) => self.missing(at, "a call in a node handler"),
+            K::Call(call) => self.call(call, value, depth),
+            K::Typed(_) if value.has_call_text() => {
+                self.missing(at, "a formatter with `Call.text`")
+            }
             K::Typed(_) => self.missing(at, "a `Typed` expression"),
             K::Take(..) | K::OrNull(_) => self.missing(at, "a result or child payload"),
         };
@@ -170,6 +179,154 @@ impl Writer<'_> {
         } else {
             rust
         }
+    }
+
+    /// NATIVE-7, ERR-17.3. Choose the same operation body as a lifted call
+    /// and attach an escaping failure to this operation's source location.
+    fn call(&mut self, call: &Call, value: &Value, depth: usize) -> String {
+        let at = value.at;
+        let program = self.lowered.program;
+        let (module, declaration) = match &call.target {
+            Ok(Target::Anonymous(_)) => return self.missing(at, "a `Target::Anonymous` call"),
+            Err(open) => return self.missing(at, format_args!("an unresolved call ({open:?})")),
+            _ => call.declaration.expect("a resolved named call"),
+        };
+        let declared = &program.modules[module].declarations[declaration];
+        let name = &declared.name;
+        let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
+            unreachable!("a resolved call has a signature");
+        };
+        for argument in &call.arguments {
+            let form = match argument.pass {
+                Pass::Place { .. } => "Pass::Place",
+                Pass::CopyBack => "Pass::CopyBack",
+                Pass::Endpoint(_) => "Pass::Endpoint",
+                Pass::Entries => "Pass::Entries",
+                _ => continue,
+            };
+            return self.missing(at, format_args!("`{form}` in a call of `{name}`"));
+        }
+        if let Some((_, _, stop)) = &call.stop {
+            return self.missing(at, format_args!("the call of `{name}` ({stop:?})"));
+        }
+        // NUM-11. Check equality options before selecting the exact body.
+        if name == "eq_" {
+            for argument in &call.arguments {
+                let Some(parameter) = signature.parameters.get(argument.parameter) else {
+                    continue;
+                };
+                if parameter.configuration
+                    && natives::is_tolerance(&parameter.name)
+                    && !natives::zero_tolerance(argument.literal)
+                {
+                    return self.missing(
+                        at,
+                        format_args!("the operation `eq_` with a nondefault `{}`", parameter.name),
+                    );
+                }
+            }
+        }
+        let native = match call.target {
+            Ok(Target::Operation(id)) => match natives::resolve(id, signature, &call.generics) {
+                Ok((_, native)) => native,
+                Err(option) => {
+                    let suffix =
+                        option.map_or_else(String::new, |option| format!(" with {option}"));
+                    return self.missing(at, format_args!("the operation `{name}`{suffix}"));
+                }
+            },
+            _ if natives::boolean_equality(program, module, declaration, &call.generics) => {
+                &natives::BOOL_EQUAL
+            }
+            _ => {
+                if let Some(symbol) = call.symbol {
+                    return self.missing(
+                        at,
+                        format_args!("the `Target::Function` call of `{name}` (`{symbol}`)"),
+                    );
+                }
+                return self.missing(at, format_args!("the `Target::Function` call of `{name}`"));
+            }
+        };
+        if scalar_type(&value.ty).is_none() {
+            return self.missing(
+                at,
+                format_args!("the result type `{}` of `{name}`", value.ty),
+            );
+        }
+        self.operation(call, signature, native, at, depth)
+    }
+
+    /// EXPR-2, EXPR-13. Lowering chooses when to hold operands. Scalar
+    /// operands are Copy, so both ordered forms use the same Rust binding.
+    fn operation(
+        &mut self,
+        call: &Call,
+        signature: &hgl_analyser::Signature,
+        native: &Native,
+        at: Location,
+        depth: usize,
+    ) -> String {
+        let hold = call.hold(false) != Hold::No;
+        let mut before = String::new();
+        let mut values = vec![String::new(); call.arguments.len()];
+        let mut parameters = vec![String::new(); call.arguments.len()];
+        for (index, argument) in call.arguments.iter().enumerate() {
+            let parameter = &signature.parameters[argument.parameter];
+            let value = &argument.value;
+            if native.name == "eq_"
+                && parameter.configuration
+                && natives::is_tolerance(&parameter.name)
+            {
+                continue;
+            }
+            let ty = argument.fits.as_ref().unwrap_or(&argument.held);
+            let Some(repr @ Repr::Scalar(rust_ty)) = Repr::of(ty) else {
+                return self.missing(
+                    at,
+                    format_args!("the argument type `{ty}` of `{}`", native.name),
+                );
+            };
+            // A default belongs to another scope. Only scalar literals can
+            // be emitted here without borrowing that scope's bindings.
+            if matches!(argument.source, Source::Default(_))
+                && !matches!(value.kind, ValueKind::Literal(Constant::Written(_)))
+            {
+                return self.missing(at, format_args!("the default for `{}`", parameter.name));
+            }
+            let mut operand = self.fitted(value, Some(repr), depth);
+            if rust_ty == "f64" && scalar_type(&value.ty) == Some("i64") {
+                operand = format!("({operand} as f64)");
+            }
+            if hold {
+                let temporary = format!("temp{}", index + 3);
+                let _ = write!(before, "let {temporary}: {rust_ty} = {operand}; ");
+                operand = temporary;
+            }
+            parameters[index] = format!("{}: {rust_ty}", parameter.name);
+            values[index] = operand;
+        }
+        let ordered = |parts: &[String]| {
+            call.order
+                .iter()
+                .map(|&index| parts[index].as_str())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        self.piece.rules |= native.uses_rules();
+        self.piece.fails |= native.fails;
+        let body = native.rust;
+        let params = ordered(&parameters);
+        let values = ordered(&values);
+        // Call arguments evaluate outside the closure, so a return or
+        // failure from an operand still exits the surrounding node.
+        let mut result = format!("(|{params}| {{ {body} }})({values})");
+        if native.fails {
+            let at = place(self.lowered, self.node.of.declaration.0, at);
+            result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))?");
+        }
+        format!("{{ {before}{result} }}")
     }
 
     /// LEX-7, TYPE-1, TYPE-14. Write decoded literals with their Rust types.

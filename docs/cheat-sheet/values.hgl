@@ -336,6 +336,13 @@ test keys_with_parts {
 abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 
+# TYPE-3, TYPE-9
+fn current_area(shape: atomic<Shape>) -> f64 {
+    when { return shape.area }
+}
+
+fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
+
 const fn area_of(shape: Shape) -> f64 => shape.area
 const fn wider<T>(a: T, b: T) -> T requires T is Shape =>
     if a.area < area_of(b) { b } else { a }
@@ -344,6 +351,7 @@ test any_type_that_is_a_shape {
     let dot = Round(area: 0.75, radius: 0.5)
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
+    assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
 }
 
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }

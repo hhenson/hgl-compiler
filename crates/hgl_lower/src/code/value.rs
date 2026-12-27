@@ -28,6 +28,16 @@ pub struct Value {
     pub kind: ValueKind,
 }
 
+impl Value {
+    /// FMT-3, FMT-5. The typed leaf carries a checked formatter plan.
+    pub fn has_call_text(&self) -> bool {
+        matches!(
+            &self.kind,
+            ValueKind::Typed(expr) if matches!(expr.kind, ExprKind::Call { text: Some(_), .. })
+        )
+    }
+}
+
 /// An ordinary expression. Only unmoved forms retain a typed subtree.
 #[derive(Debug, Clone)]
 pub enum ValueKind {
@@ -118,6 +128,10 @@ impl Value {
             | K::Not(of)
             | K::And(of, _)
             | K::Or(of, _) => of.leaves(),
+            K::Call(call) => call
+                .arguments
+                .iter()
+                .any(|argument| argument.value.leaves()),
             K::If(arms, Flow::Returning(_)) => {
                 arms.cond.leaves()
                     || (arms.then.leaves() && arms.otherwise.as_ref().is_some_and(Self::leaves))
@@ -329,8 +343,13 @@ impl Values<'_> {
                 !block.statements.is_empty() || tail.as_ref().is_some_and(|v| v.changes)
             }
         };
+        let at = if matches!(kind, K::Call(_)) {
+            crate::wire::binary_symbol(self.program, expr).unwrap_or(expr.at)
+        } else {
+            expr.at
+        };
         Value {
-            at: expr.at,
+            at,
             null_only: null_only(expr),
             ty: expr.ty.clone(),
             fails: self.reads.may_fail_here(expr),
