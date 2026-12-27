@@ -36,6 +36,9 @@ pub(super) struct Shown {
     pub(super) lost: Runs,
     /// The places whose argument it shows outside any `delta`.
     pub(super) places: Places,
+    /// The numbers with which a symbolic key selects one member of the pack
+    /// outside any `delta` (GEN-17, TYPE-12).
+    pub(super) selected: Runs,
 }
 
 /// [`Shown`], of a type that may stand in the pattern of an expansion.
@@ -56,6 +59,9 @@ impl Shown {
         }
         for run in other.lost.iter() {
             new |= self.lost.add(run);
+        }
+        for run in other.selected.iter() {
+            new |= self.selected.add(run);
         }
         for area in other.places.iter() {
             new |= self.places.add(area);
@@ -89,6 +95,7 @@ impl Part {
                 found: self.shown.found.within(run),
                 lost: self.shown.lost.within(run),
                 places,
+                selected: self.shown.selected.within(run),
             },
             each: self.each.within(run),
         }
@@ -337,15 +344,21 @@ impl<'p> Fields<'p> {
                 }
             }
             Type::PackMember { pack, key, .. } => {
-                let ConstantValue::Int(index) = key.value else {
-                    return part;
-                };
                 let Some((slot, _)) = scope.shape.pack else {
                     return part;
                 };
                 if scope.shape.read.generics[slot].at == *pack {
-                    let own = scope.taken(slot);
                     let fixed = scope.fixed();
+                    let index = match key.value {
+                        ConstantValue::Int(index) => index,
+                        ConstantValue::Parameter { .. } => {
+                            part.shown.lost = Runs::of((fixed, fixed));
+                            part.shown.selected = Runs::of((fixed.saturating_add(1), END));
+                            return part;
+                        }
+                        _ => return part,
+                    };
+                    let own = scope.taken(slot);
                     if let Ok(index) = u64::try_from(index) {
                         let front = own.front.0.saturating_add(index);
                         part.shown.places.add(Area {
@@ -534,6 +547,7 @@ impl Given {
         let part = &self.part;
         part.shown.places.is_empty()
             && part.shown.found.iter().next().is_none()
+            && part.shown.selected.iter().next().is_none()
             && part.each.iter().next().is_none()
     }
 

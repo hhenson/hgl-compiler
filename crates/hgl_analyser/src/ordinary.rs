@@ -393,21 +393,22 @@ impl Walk<'_> {
                 by_position,
                 ..
             } => {
-                let (Some(pack_index), ConstantValue::Int(index)) = (self.pack(*pack), &key.value)
-                else {
+                let Some(pack_index) = self.pack(*pack) else {
                     return Goal::MET;
                 };
-                if *index >= 0 {
-                    u64::try_from(*index).map_or(Goal::MET, |index| {
-                        self.past(&Sum::default().with(Some(pack_index)), index)
-                    })
+                let length = Sum::default().with(Some(pack_index));
+                let index = match key.value {
+                    ConstantValue::Int(index) => index,
+                    // GEN-17b.5: even an unknown key needs a member.
+                    ConstantValue::Parameter { .. } => return self.past(&length, 0),
+                    _ => return Goal::MET,
+                };
+                if index >= 0 {
+                    self.past(&length, index.unsigned_abs())
                 } else if *by_position
                     || !crate::pack_types::pack_is_keyed_by_name(self.program, *pack)
                 {
-                    self.past(
-                        &Sum::default().with(Some(pack_index)),
-                        index.unsigned_abs() - 1,
-                    )
+                    self.past(&length, index.unsigned_abs() - 1)
                 } else {
                     Goal::MET
                 }
@@ -476,16 +477,45 @@ impl Walk<'_> {
         }
         if let Ask::Ordinary = ask {
             goals.extend(shown.found.iter().map(|run| self.avoids(&whole, run)));
+            let mut selected = Vec::new();
+            let selects = shown.selected.iter().next().is_some();
             for place in &places {
                 let Argument::Type(ty) = place.argument else {
                     continue;
                 };
                 let goal = self.element(ty, ask);
+                if selects
+                    && !goal.is_unmet()
+                    && let Some((slot, _)) = shape.pack
+                {
+                    // An ordinary argument is a possible member if its
+                    // segment reaches past the fixed parameters on both sides.
+                    let behind = read.generics.len() - slot - 1;
+                    let mut candidate = vec![
+                        goal.clone(),
+                        self.past(&place.front.with(place.pack), slot as u64),
+                        self.past(&place.back.with(place.pack), behind as u64),
+                    ];
+                    if let Some(pack) = place.pack {
+                        candidate.push(self.past(&Sum::default().with(Some(pack)), 0));
+                    }
+                    selected.push(Goal::all(candidate));
+                }
                 if !goal.is_met() {
                     let areas = shown.places.iter();
                     let hidden = areas.map(|area| self.hidden(place, &whole, area));
                     goals.push(Goal::any(vec![goal, Goal::all(hidden.collect())]));
                 }
+            }
+            if selects {
+                // The key selects one member, so an ordinary witness suffices
+                // here. The concrete instance still checks its actual key.
+                let ordinary_member = Goal::any(selected);
+                goals.extend(
+                    shown.selected.iter().map(|run| {
+                        Goal::any(vec![self.avoids(&whole, run), ordinary_member.clone()])
+                    }),
+                );
             }
         }
         Goal::all(goals)

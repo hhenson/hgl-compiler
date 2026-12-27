@@ -659,6 +659,28 @@ channel spread_first<...Ts{1}>(send: Twice<atomic<Pair>, ...Ts>?)
     );
 }
 
+/// GEN-17b.5, SVC-41, TYPE-12, TYPE-14: a symbolic key needs a member,
+/// and a nullable input can use a member that is ordinary.
+#[test]
+fn symbolic_pack_keys_need_a_selectable_member() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Padded<Head, const k: i64, ...Us, Tail> { value: Us[k] }
+struct TimedPick<const k: i64, ...Us> { value: delta<Us[k]> }
+channel member_param<const k: i64, ...Ts>(send: tuple<Ts[k], ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel win_param<const k: i64, ...Ts>(send: Ts[k]) -> tuple<...tuple<Ts, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel pick_beside<const k: i64, ...Ts>(send: tuple<Pick<k, ...Ts>, ...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel pick_fixed<const k: i64>(send: Pick<k, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel pick_pack<const k: i64, ...Ts>(send: Pick<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel padded<const k: i64, ...Ts>(send: Padded<i64, k, ...tuple<Ts, atomic<Pair>>, i64>?) #! local:type/channel.type SVC-41
+channel pick_mixed<const k: i64>(send: Pick<k, i64, atomic<Pair>>?)
+channel pick_spread_mixed<const k: i64, ...Ts>(send: Pick<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel pick_timed<const k: i64>(send: TimedPick<k, atomic<Pair>>?)
+channel member_ordinary<const k: i64, ...Ts>(send: Ts[k]?)
+"#,
+    );
+}
+
 /// GEN-10c, GEN-10d: lengths are found or ruled out exactly, however long.
 #[test]
 fn long_packs_are_judged_by_the_lengths_that_fit() {
