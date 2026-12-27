@@ -210,6 +210,7 @@ mod position_selection;
 mod provisional_types;
 mod quantifiers;
 mod read_flow;
+pub(crate) use read_flow::non_null_read;
 mod read_results;
 mod read_state;
 // Temporal inputs and `ref` endpoints a hook names (FN-16, TIME-5).
