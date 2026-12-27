@@ -60,6 +60,12 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
   `pub mod tests`, away from its functions. A connection with no name in HGL is `temp0`, `temp1` within its statement.
 - Rust compiles no call of a function that is not there: what reaches a form not written is left out with it, and a test says which.
 
+**As built (R2.7, hgl-compiler#3103).**
+- Each supported instance has a wiring function in its declaring module's crate, with its lowering suffix in the name.
+  Each node instance defines its own Rust piece type. The three supported type arguments are `i64`, `f64` and `bool`.
+  A type from a later module would require a reverse crate dependency, so the target declines the type by name.
+- A reference from emitted code brings in the functions it reaches in core. The generated core crate contains those functions.
+
 ## 4. Shared lowering and the node IR [D 7] [S]
 **Behaviour.** A move of a decision into lowering leaves the hgraph target's C++ byte for byte, temporary numbers
 included; a change of C++ text is a pull request of its own. Test: C++ goldens, `compare-emit.sh`, a falling count of

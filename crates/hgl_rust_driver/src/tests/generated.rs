@@ -11,6 +11,7 @@ use super::*;
 
 mod arithmetic;
 mod nodes;
+mod sinks;
 
 /// Names that Rust or the generated code has a use for, as functions,
 /// parameters, locals and tests; a function, a parameter and a local that
