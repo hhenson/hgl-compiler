@@ -706,3 +706,86 @@ fn stop_finds_a_new_split_before_gather() {
         ]
     );
 }
+
+stored! {
+    /// A native key whose hash can fail during an edit and again at stop.
+    #[derive(Clone, Default, PartialEq, Eq)]
+    pub struct Fragile { id: i64 }
+}
+hgl_engine::value_struct! { impl Fragile, 1, bench::keys::Fragile { id: i64 } }
+
+thread_local! {
+    static HASH_PANIC: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+impl std::hash::Hash for Fragile {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        if let Some(message) = HASH_PANIC.get() {
+            HASH_PANIC.set(Some("refresh"));
+            panic!("{message}");
+        }
+        self.id.hash(state);
+    }
+}
+
+node! {
+    /// Edit the same table after both members have started.
+    FragileBook, 70, {},
+    (step: i64) -> Dict<Fragile, i64>,
+    |_own, out, _cx| {
+        if step.value() == Some(&1) {
+            out.set(Fragile { id: 7 }, 7);
+            out.set(Fragile { id: 8 }, 8);
+        } else {
+            HASH_PANIC.set(Some("edit"));
+            out.set(Fragile { id: 7 }, 42);
+        }
+    }
+}
+
+node! {
+    /// Remember the member independently of the split available at stop.
+    Remember, 71, { id: i64 = 0 },
+    (v: i64) -> i64,
+    |own, out, _cx| {
+        own.id = *v.value().unwrap();
+        out.write(own.id);
+    }
+    const STOPS: bool = true;
+
+    fn stop(
+        &mut self,
+        (): &(),
+        _: (In<'_, i64>,),
+        _: In<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        say(format!("stop {}", self.id));
+        Ok(())
+    }
+}
+
+/// CRUN-6, MAP-7. A failing lookup at stop cannot skip either member.
+#[test]
+fn a_panicking_hash_during_refresh_still_stops_every_member() {
+    let mut wiring = Wiring::new();
+    let step = value(&mut wiring, vec![(1, 1), (2, 2)]);
+    let book = wiring.node::<FragileBook>((), (step,));
+    let made = wiring.map(MAP, Join::Inner, (book,), |inner, (v,)| {
+        inner.node::<Remember>((), (v,))
+    });
+    wiring.result(made);
+    said();
+    let failed =
+        crate::common::members::drive(wiring, |_| {}, |_, _: In<'_, Dict<Fragile, i64>>| {})
+            .unwrap_err();
+    HASH_PANIC.set(None);
+    let mut stopped = said();
+    stopped.sort();
+    assert_eq!(stopped, ["stop 7", "stop 8"]);
+    assert_eq!(failed.first.phase, Phase::Run);
+    assert_eq!(failed.first.panic.as_deref(), Some("edit"));
+    let stop = failed.stop.unwrap();
+    assert_eq!(stop.phase, Phase::Stop);
+    assert_eq!(stop.panic.as_deref(), Some("refresh"));
+}

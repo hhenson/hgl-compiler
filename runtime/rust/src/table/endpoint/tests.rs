@@ -386,3 +386,14 @@ fn invalidating_the_whole_retires_the_entries() {
     assert!(place.inside().named(saved).is_none());
     assert!(In::new(&place, 4).get(8).is_none());
 }
+
+/// END-4. A later walk of the same cycle cannot turn a whole loss into removals.
+#[test]
+fn an_invalid_dictionary_stays_without_deltas_on_a_second_walk() {
+    let mut place = Stamped::never(Dict::default());
+    at(&mut place, 1, &|out| out.set(7, 42));
+    at(&mut place, 2, &|out| out.invalidate());
+    let (_, updated, removed) = at(&mut place, 2, &|out| out.remove(99));
+    assert!(!In::new(&place, 2).valid());
+    assert_eq!((updated, removed), (vec![], vec![]));
+}
