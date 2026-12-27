@@ -222,6 +222,11 @@ impl Builder<'_, '_> {
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
                 let (taken, omitted) =
                     left_out_with_parameter(program, callee, original(index), parameter);
+                // GEN-21h, condition 4: brackets wait for an end and a step of
+                // a type with no `?`. Neither a default nor a null stands in.
+                let waits =
+                    *form == Form::Slice && !matches!(ty.omission_removed(), Type::Nullable(_));
+                let omitted = omitted.filter(|_| !waits);
                 let fallback = omitted.map(|omitted| match omitted {
                     LeftOut::Default(default) => default_operand(original(index), default),
                     LeftOut::Null => Operand::Null {},

@@ -904,7 +904,9 @@ impl<'a> Typer<'a> {
                     Some(&BOOL),
                 )
             }
-            Form::Named => unreachable!("a Boolean symbol has an operator token"),
+            Form::Named | Form::Slice => {
+                unreachable!("a Boolean symbol has an operator token")
+            }
         };
         let selected = matches!(
             kind,
@@ -1123,7 +1125,9 @@ impl<'a> Typer<'a> {
         let what = match form {
             Form::Binary(operator) => format!("an operand of `{}`", operator.symbol()),
             Form::Unary(operator) => format!("the operand of `{}`", operator.symbol()),
-            Form::Named => unreachable!("a Boolean symbol has an operator token"),
+            Form::Named | Form::Slice => {
+                unreachable!("a Boolean symbol has an operator token")
+            }
         };
         let reported = self.results.diagnostics.len();
         let given: Vec<_> = given
@@ -1160,7 +1164,9 @@ impl<'a> Typer<'a> {
                     operator,
                     operand: Box::new(first),
                 },
-                Form::Named => unreachable!("a Boolean symbol has an operator token"),
+                Form::Named | Form::Slice => {
+                    unreachable!("a Boolean symbol has an operator token")
+                }
             };
             return (kind, BOOL);
         }
@@ -2021,10 +2027,10 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let name = CoreName::Slice.identity();
         let Some(operator) = self.symbol_operator(name, at) else {
-            return (self.unselected(given, Form::Named), unjudged);
+            return (self.unselected(given, Form::Slice), unjudged);
         };
         let symbol = Symbol {
-            form: Form::Named,
+            form: Form::Slice,
             text: name,
             at,
             rule: "EXPR-35",
@@ -2541,7 +2547,9 @@ fn boolean_symbol(form: Form, at: Location) -> Symbol {
     let text = match form {
         Form::Binary(operator) => operator.symbol(),
         Form::Unary(operator) => operator.symbol(),
-        Form::Named => unreachable!("a Boolean symbol has an operator token"),
+        Form::Named | Form::Slice => {
+            unreachable!("a Boolean symbol has an operator token")
+        }
     };
     Symbol {
         form,

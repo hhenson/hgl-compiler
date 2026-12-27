@@ -160,6 +160,9 @@ fn last_of(sizes: list<i64>) -> list<i64> {
 fn name_of(row: tuple<i64, str>) -> str {
     when all_valid(row) { return row[1:][0] }
 }
+fn later_of(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
+fn newest_pair(prices: list<f64, 3>) -> list<f64, 2> => prices[-2:]
+fn first_few(sizes: list<i64>, count: i64) -> list<i64> => sizes[:count]
 
 test slices {
     assert after((1, "a", 2.0)) == ("a", 2.0)
@@ -173,6 +176,9 @@ test slices {
     assert with_both([0, 1, 2, 3, 4]) == [1, 2, 3]
     assert eval last_of(sizes: [[1, 2], [3]]) == [[2], [3]]
     assert eval name_of(row: [(1, "a"), (2, "b")]) == ["a", "b"]
+    assert eval later_of(row: [(1, "a", 2.0)]) == [("a", 2.0)]
+    assert eval newest_pair(prices: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
+    assert eval first_few(sizes: [[1, 2, 3], _], count: [_, 2]) == [_, [1, 2]]
 }
 
 struct Desk {

@@ -292,7 +292,7 @@ lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A hook’s statement `if` lowers each arm to its own block, dropping the tail value (#3296).
-- In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. The target refuses that one, and a block with neither is reported defensively (`WIRE_BLOCK`).
+- In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. A block with neither is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -302,6 +302,8 @@ hgraph: partial
   or a parameter default.
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
   statements before the statement that reads it (#1585).
+- In a graph, a block that gives a connection is its statements, written before
+  the statement that reads it, and then its tail (#3720). Tests: `demo.graph_slices`.
 - Left: one that returns is reported in the condition of a `while`, in an operand
   that runs only sometimes (EXPR-6), after an operand that acts, reads an
   endpoint or may fail (EXPR-2), and where it assigns a variable that an operand
