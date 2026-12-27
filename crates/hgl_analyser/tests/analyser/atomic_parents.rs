@@ -164,6 +164,84 @@ operator pick<A, B, C>(x: A, y: B, z: C) -> i64";
     }
 }
 
+/// GEN-5l.2, GEN-5e.3, GEN-41: opposing widenings in written tuple
+/// entries make the call ambiguous at R5.
+#[test]
+fn crossed_tuple_widenings_precede_parent_specificity() {
+    let checked = module(
+        "abstract struct Shape {}
+abstract struct Flat : Shape {}
+struct Square : Flat {}
+operator pick<T, P>(s: T, pair: P) -> i64
+impl const fn pick(s: Flat, pair: tuple<i64?, i64>) -> i64 => 1
+impl const fn pick(s: Shape, pair: tuple<i64, i64?>) -> i64 => 2
+const fn call(s: Square) -> i64 => pick(s, (1, 2))
+",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+}
+
+/// GEN-41 and TYPE-14: contextual literals with no struct to widen
+/// give neither candidate a nearer parent.
+#[test]
+fn parent_specificity_needs_an_actual_struct_to_widen() {
+    let checked = module(
+        "abstract struct Shape {}
+abstract struct Flat : Shape {}
+struct Square : Flat {}
+operator optional<T>(x: T) -> i64
+impl const fn optional(x: Flat?) -> i64 => 1
+impl const fn optional(x: Shape?) -> i64 => 2
+const fn nothing() -> i64 => optional(null)
+
+operator listed<T>(x: T) -> i64
+impl const fn listed(x: list<Flat>) -> i64 => 1
+impl const fn listed(x: list<Shape>) -> i64 => 2
+const fn empty() -> i64 => listed([])
+const fn with_element(x: Square) -> i64 => listed([x])
+",
+    );
+    let errors: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.starts_with("operator/"))
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        errors,
+        ["operator/operator.ambiguous", "operator/operator.ambiguous"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "with_element"), ["listed(list<Flat>)"]);
+}
+
+/// GEN-5e.4 and GEN-41: the fourth candidate outranks each generic
+/// parent candidate, whose preferences among themselves form a cycle.
+#[test]
+fn an_outright_r6_winner_survives_a_cycle_among_the_losers() {
+    let parents = "abstract struct Far<T> { far: T }
+abstract struct Near<T> : Far<T> {}
+abstract struct Other<T> { other: T }
+struct Leaf : Near<i64>, Other<i64> {}
+operator pick<T, A, B, C>(key: T, a: A, b: B, c: C) -> i64";
+    let cycle = "impl const fn pick<T>(key: T, a: Near<T>, b: Other<T>, c: Far<T>) -> i64 => 1
+impl const fn pick<T>(key: T, a: Far<T>, b: Near<T>, c: Other<T>) -> i64 => 2
+impl const fn pick<T>(key: T, a: Other<T>, b: Far<T>, c: Near<T>) -> i64 => 3";
+    let winner =
+        "impl const fn pick(key: i64, a: Near<i64>, b: Near<i64>, c: Near<i64>) -> i64 => 4";
+    let call = "const fn choose(x: Leaf) -> i64 => pick(1, x, x, x)";
+    for [first, second] in [[winner, cycle], [cycle, winner]] {
+        let checked = module(&[parents, first, second, call].join("\n"));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert_eq!(
+            selected(&checked, "choose"),
+            ["pick(i64, Near<i64>, Near<i64>, Near<i64>)"]
+        );
+    }
+}
+
 /// TYPE-3: "A struct is a value where an abstract struct it inherits from
 /// is expected, through any number of parents": the whole struct an atomic
 /// connection carries is one, at a node, a graph, a result, an annotated

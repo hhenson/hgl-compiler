@@ -23,7 +23,6 @@ use super::read_flow::StatedOf;
 use super::read_state::{
     ChildPath, DeferredProof, EntryKey, Step, WrittenStep, opposite_sign_possible_length,
 };
-use super::selection::Specific;
 use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
@@ -862,39 +861,6 @@ pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Opt
     told.then_some(false)
 }
 
-/// GEN-41: the relation between different abstract parents, compared
-/// with their generic arguments as bound at this call.
-pub(super) fn parent_order(program: &Program, left: &Type, right: &Type) -> Option<Specific> {
-    let abstract_parent = |ty: &Type| match ty {
-        Type::Named {
-            module,
-            declaration,
-            kind: NamedKind::Struct,
-            ..
-        } => {
-            let declared = &program.modules[*module].declarations[*declaration];
-            let body = program.body_tree.owner(declared.typing_owner());
-            body.declaration
-                .abstract_struct
-                .then_some((*module, *declaration))
-        }
-        _ => None,
-    };
-    if abstract_parent(left)? == abstract_parent(right)? {
-        return None;
-    }
-    Some(
-        match (
-            is_or_inherits(program, left, right),
-            is_or_inherits(program, right, left),
-        ) {
-            (Some(true), _) => Specific::More,
-            (_, Some(true)) => Specific::Less,
-            _ => Specific::Same,
-        },
-    )
-}
-
 /// GEN-7a: a branch with an unresolved selector can support the other
 /// branch's specific entry. Keep that constraint for the instance. A
 /// fixed entry cannot give the same proof for every possible selector.
@@ -1533,9 +1499,9 @@ pub(super) fn arithmetic(value: &Expr) -> Option<(BinaryOperator, &Expr, &Expr)>
     value.kind.binary().filter(|_| is_plain(&value.kind, 2))
 }
 
-/// True when two types are applications of one struct, whatever their
+/// True when two named types refer to one declaration, whatever their
 /// generic arguments.
-fn same_declaration(left: &Type, right: &Type) -> bool {
+pub(super) fn same_declaration(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (
             Type::Named {

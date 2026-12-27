@@ -696,10 +696,11 @@ passed   executable  examples.generic_stats::quotes_compare_by_their_own_equalit
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
+passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 rejection cases: 1 passed, 0 failed
-executable cases: 16 passed, 0 failed, 0 not run
+executable cases: 17 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

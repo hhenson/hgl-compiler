@@ -45,16 +45,22 @@ impl<'a> Typer<'a> {
                     match (wired(left), wired(right)) {
                         (None, Some(_)) => Specific::More,
                         (Some(_), None) => Specific::Less,
-                        (held_left, held_right) => match (
-                            widens(held_left.as_ref().unwrap_or(left)),
-                            widens(held_right.as_ref().unwrap_or(right)),
-                        ) {
-                            (Some(false), Some(true)) => Specific::More,
-                            (Some(true), Some(false)) => Specific::Less,
-                            _ if lifted(left, right) => Specific::More,
-                            _ if lifted(right, left) => Specific::Less,
-                            _ => Specific::Same,
-                        },
+                        (held_left, held_right) => {
+                            let left_payload = held_left.as_ref().unwrap_or(left);
+                            let right_payload = held_right.as_ref().unwrap_or(right);
+                            let outer =
+                                match widening_order(widens(left_payload), widens(right_payload)) {
+                                    Specific::Same if lifted(left, right) => Specific::More,
+                                    Specific::Same if lifted(right, left) => Specific::Less,
+                                    outer => outer,
+                                };
+                            outer.and(self.tuple_entry_match(
+                                &argument.value,
+                                left_payload,
+                                right_payload,
+                                widening && argument.explicit.is_none(),
+                            ))
+                        }
                     }
                 } else {
                     Specific::Same
@@ -62,6 +68,44 @@ impl<'a> Typer<'a> {
                 order.and(preference)
             },
         )
+    }
+
+    /// GEN-5l.2 and GEN-5e.3: compare the entries of a written tuple in
+    /// their own places. Opposite widenings remain incomparable at R5.
+    fn tuple_entry_match(
+        &self,
+        value: &Expr,
+        left: &Type,
+        right: &Type,
+        widening: bool,
+    ) -> Specific {
+        let (ExprKind::Tuple(entries), Some(Type::Tuple(left)), Some(Type::Tuple(right))) =
+            (&value.kind, not_null(Some(left)), not_null(Some(right)))
+        else {
+            return Specific::Same;
+        };
+        if entries.len() != left.len() || entries.len() != right.len() {
+            return Specific::Same;
+        }
+        entries
+            .iter()
+            .zip(left)
+            .zip(right)
+            .fold(Specific::Same, |order, ((entry, left), right)| {
+                let widens = |expected| {
+                    self.written_widening(entry, expected, widening)
+                        .or_else(|| {
+                            self.type_widening(
+                                &entry.ty,
+                                expected,
+                                widening && is_integer_literal(entry),
+                            )
+                        })
+                };
+                order
+                    .and(widening_order(widens(left), widens(right)))
+                    .and(self.tuple_entry_match(entry, left, right, widening))
+            })
     }
 
     /// True where `exact` takes an `atomic<S>` as its S, lifted, and
@@ -188,6 +232,15 @@ impl<'a> Typer<'a> {
             || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
+    }
+}
+
+/// GEN-5l: the exact place outranks a widening of the same operand.
+fn widening_order(left: Option<bool>, right: Option<bool>) -> Specific {
+    match (left, right) {
+        (Some(false), Some(true)) => Specific::More,
+        (Some(true), Some(false)) => Specific::Less,
+        _ => Specific::Same,
     }
 }
 

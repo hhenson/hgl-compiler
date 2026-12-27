@@ -6,10 +6,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
-use petgraph::{Direction::Incoming, algo::toposort, graph::DiGraph};
+use petgraph::{
+    Direction::{Incoming, Outgoing},
+    algo::toposort,
+    graph::DiGraph,
+};
 
 use crate::declared::{names_parameter, substitute_with_packs};
-use crate::hir::{TypePackArgument, ValueCategory};
+use crate::hir::{Expr, ExprKind, TypePackArgument, Value, ValueCategory};
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::type_facts::mentions_any;
 use crate::types::{
@@ -349,32 +353,10 @@ struct RankingType<'a> {
 
 impl<'a> RankingType<'a> {
     fn child(self, ty: &'a Type, index: usize) -> Self {
-        let child = |parent: &'a Type| match parent {
-            Type::Nullable(inner)
-            | Type::Set(inner)
-            | Type::Endpoint(inner)
-            | Type::Atomic(inner)
-            | Type::Delta(inner)
-            | Type::List { element: inner, .. }
-            | Type::RollingWindow { value: inner, .. } => Some(inner.as_ref()),
-            Type::Dict { key, value } => [key.as_ref(), value.as_ref()].get(index).copied(),
-            Type::Result { value, error } => [value.as_ref(), error.as_ref()].get(index).copied(),
-            // The inputs in order, then the result after the last input.
-            Type::Function(function) => match function.parameters.get(index) {
-                Some(input) => Some(input.ty()),
-                None if index == function.parameters.len() => function.result.as_ref(),
-                None => None,
-            },
-            Type::Named { arguments, .. } => match arguments.get(index)? {
-                Argument::Type(argument) => Some(argument),
-                Argument::Constant(_) | Argument::NoResult => None,
-            },
-            _ => None,
-        };
         Self {
             ty,
-            pattern: self.pattern.and_then(child),
-            taken: self.taken.and_then(child),
+            pattern: self.pattern.and_then(|pattern| type_part(pattern, index)),
+            taken: self.taken.and_then(|taken| type_part(taken, index)),
             ..self
         }
     }
@@ -474,6 +456,87 @@ impl<'a> RankingType<'a> {
     }
 }
 
+/// The component at `index` of a type used in a component-wise comparison.
+fn type_part(ty: &Type, index: usize) -> Option<&Type> {
+    match ty {
+        Type::Nullable(inner)
+        | Type::Set(inner)
+        | Type::Endpoint(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::List { element: inner, .. }
+        | Type::RollingWindow { value: inner, .. } => Some(inner),
+        Type::Tuple(elements) => elements.get(index),
+        Type::Dict { key, value } => [key.as_ref(), value.as_ref()].get(index).copied(),
+        Type::Result { value, error } => [value.as_ref(), error.as_ref()].get(index).copied(),
+        // The inputs in order, then the result after the last input.
+        Type::Function(function) => match function.parameters.get(index) {
+            Some(input) => Some(input.ty()),
+            None if index == function.parameters.len() => function.result.as_ref(),
+            None => None,
+        },
+        Type::Named { arguments, .. } => match arguments.get(index)? {
+            Argument::Type(argument) => Some(argument),
+            Argument::Constant(_) | Argument::NoResult => None,
+        },
+        _ => None,
+    }
+}
+
+/// The supplied type at this shape, following the payload through any
+/// lifting or result and nullable reads already admitted before R6.
+fn supplied_as<'a>(mut supplied: &'a Type, shape: &Type) -> Option<&'a Type> {
+    while std::mem::discriminant(supplied) != std::mem::discriminant(shape) {
+        supplied = match supplied {
+            Type::Nullable(inner) | Type::Atomic(inner) | Type::Result { value: inner, .. } => {
+                inner
+            }
+            _ => return None,
+        };
+    }
+    Some(supplied)
+}
+
+/// The original argument at a parameter or a written aggregate's entry.
+#[derive(Clone, Copy)]
+pub(super) struct Supplied<'a> {
+    ty: &'a Type,
+    value: Option<&'a Expr>,
+}
+
+impl<'a> Supplied<'a> {
+    /// GEN-41: a written null or empty collection supplies no struct to
+    /// widen, even when the call gives the literal a complete type.
+    pub(super) fn of(ty: &'a Type, value: &'a Expr) -> Option<Self> {
+        match &value.kind {
+            ExprKind::Literal(Value::Null) => return None,
+            ExprKind::Sequence(entries) if entries.is_empty() => return None,
+            ExprKind::Pairs(entries) if entries.is_empty() => return None,
+            _ => {}
+        }
+        Some(Self {
+            ty,
+            value: Some(value),
+        })
+    }
+
+    /// The type and any original expression at a component of the
+    /// supplied value. A collection needs an entry to witness a widening.
+    fn part(self, shape: &Type, index: usize) -> Option<Self> {
+        let ty = type_part(supplied_as(self.ty, shape)?, index)?;
+        match self.value.map(|value| &value.kind) {
+            Some(ExprKind::Tuple(entries)) => Self::of(ty, entries.get(index)?),
+            Some(ExprKind::Sequence(entries)) => {
+                entries.iter().find_map(|entry| Self::of(ty, entry))
+            }
+            Some(ExprKind::Pairs(entries)) => entries
+                .iter()
+                .find_map(|(key, value)| Self::of(ty, if index == 0 { key } else { value })),
+            _ => Some(Self { ty, value: None }),
+        }
+    }
+}
+
 /// GEN-41: rank abstract struct types after admission has supplied their
 /// generic arguments. Check whether each parent was written out before
 /// using the inheritance order.
@@ -481,6 +544,7 @@ fn parent_specificity(
     parent_order: &ParentOrder<'_>,
     left: RankingType<'_>,
     right: RankingType<'_>,
+    supplied: Option<Supplied<'_>>,
 ) -> Option<Specific> {
     let is_struct = |ty: &Type| {
         matches!(
@@ -504,7 +568,12 @@ fn parent_specificity(
         (left_type, right_type) if is_struct(left_type) && is_struct(right_type) => (left, right),
         _ => return None,
     };
-    let inherited = parent_order(left.taken?, right.taken?)?;
+    let left_taken = left.taken?;
+    let inherited = parent_order(
+        supplied_as(supplied?.ty, left_taken)?,
+        left_taken,
+        right.taken?,
+    )?;
     Some(match (mentions_any(left.ty), mentions_any(right.ty)) {
         (false, true) => Specific::More,
         (true, false) => Specific::Less,
@@ -512,9 +581,8 @@ fn parent_specificity(
     })
 }
 
-/// The relation between distinct abstract parents, supplied by operator
-/// selection. Other uses of structural specificity need no parent order.
-type ParentOrder<'a> = dyn Fn(&Type, &Type) -> Option<Specific> + 'a;
+/// The relation between two distinct abstract parents of the supplied type.
+type ParentOrder<'a> = dyn Fn(&Type, &Type, &Type) -> Option<Specific> + 'a;
 
 /// The type variables two candidates write in the same place, in the
 /// order [`specificity`] meets them; `None` for an element of a pack.
@@ -534,14 +602,24 @@ fn specificity(
     right: RankingType<'_>,
     occurrences: &Occurrences,
     parent_order: &ParentOrder<'_>,
+    supplied: Option<Supplied<'_>>,
 ) -> Specific {
     let all = |pairs: &mut dyn Iterator<Item = Specific>| pairs.fold(Specific::Same, Specific::and);
+    let supplied_part = |index| {
+        // Generic arguments and callback signatures describe their enclosing
+        // types. They are not supplied values that can widen to a parent.
+        if matches!(left.ty, Type::Named { .. } | Type::Function(_)) {
+            return None;
+        }
+        supplied?.part(left.ty, index)
+    };
     let compare = |l, r, index| {
         specificity(
             left.child(l, index),
             right.child(r, index),
             occurrences,
             parent_order,
+            supplied_part(index),
         )
     };
     // GEN-5, TYPE-16: a bare `W` is admitted where a `delta<atomic<W?>>`
@@ -558,12 +636,12 @@ fn specificity(
     if plain(right.ty)
         && let Some(twin) = left.atomic_twin()
     {
-        return specificity(twin, right, occurrences, parent_order);
+        return specificity(twin, right, occurrences, parent_order, supplied);
     }
     if plain(left.ty)
         && let Some(twin) = right.atomic_twin()
     {
-        return specificity(left, twin, occurrences, parent_order);
+        return specificity(left, twin, occurrences, parent_order, supplied);
     }
     match (left.ty, right.ty) {
         (Type::Parameter { at: l, .. }, Type::Parameter { at: r, .. }) => {
@@ -577,16 +655,29 @@ fn specificity(
         // TYPE-14: a `T` is given where a `T?` is expected, so one
         // candidate may take `i64` where another takes `T?`. They are
         // compared as the types under the `?`.
-        (Type::Nullable(inner), other) if !matches!(other, Type::Nullable(_)) => {
-            specificity(left.child(inner, 0), right, occurrences, parent_order)
-        }
-        (other, Type::Nullable(inner)) if !matches!(other, Type::Nullable(_)) => {
-            specificity(left, right.child(inner, 0), occurrences, parent_order)
-        }
-        (Type::Nullable(left), Type::Nullable(right))
-        | (Type::Set(left), Type::Set(right))
+        (Type::Nullable(inner), other) if !matches!(other, Type::Nullable(_)) => specificity(
+            left.child(inner, 0),
+            right,
+            occurrences,
+            parent_order,
+            supplied,
+        ),
+        (other, Type::Nullable(inner)) if !matches!(other, Type::Nullable(_)) => specificity(
+            left,
+            right.child(inner, 0),
+            occurrences,
+            parent_order,
+            supplied,
+        ),
+        (Type::Nullable(l), Type::Nullable(r)) | (Type::Atomic(l), Type::Atomic(r)) => specificity(
+            left.child(l, 0),
+            right.child(r, 0),
+            occurrences,
+            parent_order,
+            supplied,
+        ),
+        (Type::Set(left), Type::Set(right))
         | (Type::Endpoint(left), Type::Endpoint(right))
-        | (Type::Atomic(left), Type::Atomic(right))
         | (Type::Delta(left), Type::Delta(right))
         | (Type::RollingWindow { value: left, .. }, Type::RollingWindow { value: right, .. }) => {
             compare(left, right, 0)
@@ -626,7 +717,10 @@ fn specificity(
                 _ => all(&mut left
                     .tuple_children(left_elements)
                     .zip(right.tuple_children(right_elements))
-                    .map(|(left, right)| specificity(left, right, occurrences, parent_order))),
+                    .enumerate()
+                    .map(|(index, (left, right))| {
+                        specificity(left, right, occurrences, parent_order, supplied_part(index))
+                    })),
             }
         }
         (
@@ -718,7 +812,7 @@ fn specificity(
         // Two types with no variable in them: one type, where both
         // candidates admit the call.
         (left, right) if left == right => Specific::Same,
-        _ if let Some(order) = parent_specificity(parent_order, left, right) => order,
+        _ if let Some(order) = parent_specificity(parent_order, left, right, supplied) => order,
         // Of another shape. GEN-5: "Concrete types outrank variables".
         (left, right) => match (names_parameter(left), names_parameter(right)) {
             (false, true) => Specific::More,
@@ -745,7 +839,8 @@ fn retain_preferred<C>(selected: &mut Vec<C>, outranks: impl Fn(&C, &C) -> bool)
 }
 
 /// GEN-41, GEN-5e (hgl_spec#671): if R6 preferences form a circle over
-/// several parameters, all candidates entering R6 go on to the later steps.
+/// several parameters, all candidates entering R6 go on to the later steps
+/// unless one beats every other candidate (GEN-5e.4).
 fn retain_structurally_preferred<C>(selected: &mut Vec<C>, outranks: impl Fn(&C, &C) -> bool) {
     // A pair can only tie or prefer one candidate, so it needs no graph.
     if selected.len() < 3 {
@@ -763,6 +858,19 @@ fn retain_structurally_preferred<C>(selected: &mut Vec<C>, outranks: impl Fn(&C,
         }
     }
     if toposort(&preferences, None).is_err() {
+        // GEN-5e.4: a candidate that beats every other one wins even if
+        // the defeated candidates prefer each other in a circle.
+        if let Some(winner) = nodes.iter().position(|&node| {
+            preferences
+                .neighbors_directed(node, Incoming)
+                .next()
+                .is_none()
+                && preferences.neighbors_directed(node, Outgoing).count() == nodes.len() - 1
+        }) {
+            let winner = selected.swap_remove(winner);
+            selected.clear();
+            selected.push(winner);
+        }
         return;
     }
 
@@ -857,7 +965,8 @@ pub(super) fn alternative_specificity(
             pack_length: &worse_length,
         },
         &Occurrences::default(),
-        &|_, _| None,
+        &|_, _, _| None,
+        None,
     )
 }
 
@@ -894,11 +1003,12 @@ fn sharing(occurrences: &[(Option<Location>, Option<Location>)]) -> Specific {
 /// specific in one (GEN-5, GEN-12). Where they are as specific in every
 /// place, the one that repeats a variable where the other writes
 /// independent ones outranks it ([`sharing`], GEN-12b).
-pub(super) fn outranks(
+pub(super) fn outranks<'a>(
     (better, better_taken, better_packs): (&Signature, &Signature, &[TypePackArgument]),
     (worse, worse_taken, worse_packs): (&Signature, &Signature, &[TypePackArgument]),
     public: &Signature,
     parent_order: &ParentOrder<'_>,
+    supplied: impl Fn(usize, usize) -> Option<Supplied<'a>>,
 ) -> bool {
     let pack_weight = |packs: &[TypePackArgument]| {
         packs
@@ -954,6 +1064,7 @@ pub(super) fn outranks(
                 },
                 &occurrences,
                 parent_order,
+                supplied(better_index, worse_index),
             ))
         })
         .fold(Specific::Same, Specific::and);
