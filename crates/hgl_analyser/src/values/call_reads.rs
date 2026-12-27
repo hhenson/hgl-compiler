@@ -14,7 +14,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::calls::{function_pair, unread_call_kind};
 use super::expressions::ExpressionFit;
-use super::fit::{not_null, open, removes, whole};
+use super::fit::{not_null, removes, whole};
 use super::lifting::{join_categories, preferred_call_role};
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
@@ -355,6 +355,7 @@ impl<'a> Typer<'a> {
         else {
             return (ExprKind::Unread, Type::Unknown);
         };
+        // EXPR-1: grouping preserves the callee's declaration or language form.
         let direct = callee.ungrouped();
         if direct.lambda()
             && let Some(keyword) = direct.tokens().find(|token| token.is_fn()).cloned()
@@ -422,9 +423,9 @@ impl<'a> Typer<'a> {
         }
         // ERR-13: "as the callee of a call each is the form this
         // chapter defines, whatever else is in scope."
-        if callee.is_name()
-            && !callee.qualified()
-            && let Some(name) = callee.name()
+        if direct.is_name()
+            && !direct.qualified()
+            && let Some(name) = direct.name()
             && let Some(form) = self.result_form(
                 &name,
                 self.env.program.operand_use(node.owner, node.used),
@@ -434,18 +435,18 @@ impl<'a> Typer<'a> {
         {
             return form;
         }
-        let found = callee
+        let found = direct
             .is_name()
-            .then(|| callee.name())
+            .then(|| direct.name())
             .flatten()
-            .and_then(|name| self.named_declarations(&callee).map(|found| (name, found)));
+            .and_then(|name| self.named_declarations(&direct).map(|found| (name, found)));
         let Some((name, (module, declarations))) = found else {
             // TIME-9: "The operations on an endpoint are intrinsics of
             // the language". Nothing declares one, so its name is bound
             // to nothing; it is read in a node's hooks.
-            if callee.is_name()
-                && let Some(name) = callee.name()
-                && self.binding(&callee).is_none()
+            if direct.is_name()
+                && let Some(name) = direct.name()
+                && self.binding(&direct).is_none()
                 && let Some(operation) = self.hook_operation(name.text.as_ref())
             {
                 return self.endpoint(operation, &name, &list);
@@ -454,9 +455,9 @@ impl<'a> Typer<'a> {
             // the node's scheduler or alarm". Core declares no function
             // of the name: where no hook stands it is judged as the
             // selector it is.
-            if callee.is_name()
-                && let Some(name) = callee.name()
-                && self.binding(&callee).is_none()
+            if direct.is_name()
+                && let Some(name) = direct.name()
+                && self.binding(&direct).is_none()
                 && EndpointOperation::language_form(name.text.as_ref())
                     == Some(EndpointOperation::Scheduled)
             {
@@ -469,11 +470,12 @@ impl<'a> Typer<'a> {
             // parameters"): the call of what one gives,
             // `(fn(a) => fn(b) => a + b)(1)(2)`, and one
             // chosen by an `if` or taken from a list, `[fn() => x][0]()`.
-            let called = self.read_source(&callee, Some(&Type::Unknown));
+            // TYPE-14, EXPR-9: calling supplies no value type to a literal.
+            let called = self.read_source(&callee, None);
             // FN-7: "inference does not create a general callable value
-            // type". An anonymous function has no type here, and a value
-            // of a type is no function.
-            if !open(&called.ty) {
+            // type". A known value type, including `any`, cannot be called.
+            // An unknown type can come from a failed or deferred read.
+            if called.ty != Type::Unknown {
                 let mut report = error(
                     Category::Type,
                     codes::TYPE_MISMATCH,

@@ -7,6 +7,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 
 | Spelling | What it is | Why |
 | --- | --- | --- |
+| `(one_more)(3)` | A call with a grouped function name | It selects the same declaration as `one_more(3)` ([EXPR-1][expr], [FN-17][fn]) |
 | `map{join: .outer}(sum, bids, asks)` | An option: braces after the name | It sets how the call works and is no input ([EXPR-10][expr], [FN-18][fn]) |
 | `conflate(wire("go"))` | A form: it goes around the call | It changes how that call is received; `burst` is the other ([SVC-16][svc]) |
 | `wire.status` | A property: after a dot | It reads what is there already, and has no arguments ([SVC-17][svc]) |

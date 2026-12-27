@@ -11,6 +11,7 @@ parser: done
 analyser: done
 
 - A chained comparison is typed as written, `(a < b) < c`, not as a conjunction
+- Parentheses preserve the declaration selected by a named call (FN-17) and the node requirement for `scheduled()` (TIME-9).
 
 ## EXPR-2
 
