@@ -5,13 +5,21 @@ use std::fs;
 use super::{argument, hgl_in, scratch, text, write};
 
 const SOURCE: &str = include_str!("fixtures/full/places/demo.string_append.hgl");
+const OTHER_PLACES: &str =
+    include_str!("../../../../spec/hgl_core/tests/conformance/runtime/string_append.hgl");
 
 /// TYPE-1 and EXPR-3: the loop appends directly, and safe chains do not
 /// build any concatenation. Other places keep their selected operation.
 #[test]
 fn emits_a_string_append_without_concatenating_the_prefix() {
     let root = scratch("string-append-emit");
-    let source = write(&root, "demo.string_append.hgl", SOURCE);
+    // Drop Core's module header so both sets of appends emit into the same C++ file.
+    let (_, places) = OTHER_PLACES.split_once('\n').expect("Core module header");
+    let source = write(
+        &root,
+        "demo.string_append.hgl",
+        &format!("{SOURCE}\n{places}"),
+    );
     let out = root.join("out");
     let output = hgl_in(
         &[
