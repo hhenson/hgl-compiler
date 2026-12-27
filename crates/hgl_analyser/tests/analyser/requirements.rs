@@ -3912,6 +3912,34 @@ fn a_nullable_atomic_payload_can_meet_a_nullable_type() {
     }
 }
 
+/// GEN-7c, TYPE-9, TYPE-14: inferring A and B from the operands must
+/// preserve the possible overlap in both kinds of const call.
+#[test]
+fn inferred_nullable_atomic_arguments_do_not_prove_disjointness() {
+    let checked = module(concat!(
+        "const fn keep_fn<A, B>(a: A, b: B) -> i64 requires A != B? => 1\n",
+        "const fn outer_fn<U>(xs: atomic<U?>, n: i64?) -> i64 => keep_fn(n, xs)\n",
+        "operator keep_op<A, B>(a: A, b: B) -> i64\n",
+        "impl const fn keep_op<A, B>(a: A, b: B) -> i64 requires !(A in {B?, str}) => 1\n",
+        "const fn outer_op<U>(xs: atomic<U?>, n: i64?) -> i64 => keep_op(n, xs)\n",
+    ));
+    // FN-1 also rejects the atomic input in a value function. Check that
+    // the inferred call itself is rejected during declaration checking.
+    for (line, code) in [
+        ("m.hgl:3:", "constraint/requires.unmet"),
+        ("m.hgl:6:", "operator/operator.no_candidate"),
+    ] {
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.at.starts_with(line) && finding.code == code),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-3, GEN-7b, GEN-7c: a set member that names a parameter of the caller
 /// is ruled out for a known type that no instance makes it, `list<U>` for an
 /// `i64`, and is not told for one that an instance can (#3063).

@@ -30,3 +30,14 @@ const fn decades(value: f64) -> f64 => log{base: 10}(value)
 const fn root(value: f64) -> f64 => sqrt(value)
 # expect-error(name, "name.unknown")
 const fn last_day(day: date) -> date => end_of_month(day)
+
+# GEN-39a, LEX-10, TST-1 (#3844)
+test by_struct {
+    abstract struct Instrument { id: str }
+
+    # expect-error(parse, "syntax.expected_token")
+    # expect-error(parse, "syntax.expected_token")
+    # expect-error(name, "name.unknown")
+    # expect-error(name, "name.unknown")
+    dispatch label(what: atomic<Instrument>) -> str
+}

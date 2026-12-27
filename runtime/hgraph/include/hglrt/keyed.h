@@ -93,13 +93,17 @@ concept composite = detail::bundle<S> || detail::list_schema<S>::value;
 /// a size to shrink by among it (TYPE-16), so no hgraph value is made of one.
 template <class S>
 struct published_by_parts : std::bool_constant<composite<S>> {};
+// TYPE-3, TYPE-9: write each whole leaf to the entry's polymorphic TS.
+// A MapBuilder with the parent's exact binding loses the leaf's fields.
+template <abstract_value A>
+struct published_by_parts<hgraph::TS<A>> : std::true_type {};
 template <class K, class V>
 struct published_by_parts<hgraph::TSD<K, V>> : published_by_parts<V> {};
 
-/// hgraph's binding of the value schema `meta`, through which hgraph builds
-/// a value of it.
+/// TYPE-9: an atomic entry or its delta can contain an abstract field
+/// several levels down. Realize the map and its elements in the same graph.
 inline hgraph::ValueTypeRef binding_of(const hgraph::ValueTypeMetaData* meta) {
-    return hgraph::ValuePlanFactory::instance().type_for(meta);
+    return hgraph::value_type_for_wiring(meta);
 }
 
 /// The time-series schema hgraph has for `Schema`.
