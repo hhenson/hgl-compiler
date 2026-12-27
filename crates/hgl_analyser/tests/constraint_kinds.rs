@@ -179,3 +179,119 @@ fn set_members_settle_before_the_set_supplies_a_kind() {
         checked.report
     );
 }
+
+/// The names of the structs of `m` whose first parameter is a value.
+fn values_first(checked: &common::Checked) -> Vec<&str> {
+    let m = checked.program.module("m").unwrap();
+    m.declarations
+        .iter()
+        .zip(&m.details)
+        .filter_map(|(declaration, detail)| match detail {
+            Detail::Struct(structure) => {
+                matches!(structure.generics.first()?.kind, GenericKind::Value(_))
+                    .then_some(declaration.name.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// GEN-13a, GEN-13b: the type a constraint gives a value may be any
+/// written type, on either side, and is no matter of what a body tries
+/// for it (GEN-7c). One which admits `Type` leaves X unresolved.
+#[test]
+fn a_queried_type_of_any_form_settles_the_other_operand() {
+    let checked = module(concat!(
+        "struct Row { v: i64 }\n",
+        "struct Box<T> { v: T }\n",
+        "struct Listed<X, N> requires X == N && type(N) == list<i64> { v: i64 }\n",
+        "struct Reversed<X, N> requires X == N && list<i64> == type(N) { v: i64 }\n",
+        "struct Scalar<X, N> requires N == X && i64 == type(N) { v: i64 }\n",
+        "struct First<X, N> requires type(N) == tuple<i64, str> && X == N { v: i64 }\n",
+        "struct Mixed<X, N> requires X == N && type(N) in {dict<str, i64>, Row, i64?} { v: i64 }\n",
+        "struct Applied<X, N> requires X == N && type(N) == Box<i64> { v: i64 }\n",
+        "struct Within<X, N> requires X == N && i64 in {type(N)} { v: i64 }\n",
+        "struct Either<X, N> requires X == N && (type(N) == i64 || type(N) == set<i64>) { v: i64 }\n",
+        "struct Held<X, N> requires X == N && type(N) in {i64, Type} { v: i64 }\n",
+        "struct Maybe<X, N> requires X == N && (type(N) == i64 || N == N) { v: i64 }\n",
+        "struct Optional<X, N> requires X == N && Type? == type(N) { v: i64 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:13:14 type/generic.kind_unresolved GEN-13",
+            "m.hgl:14:17 type/generic.kind_unresolved GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        values_first(&checked),
+        [
+            "Listed", "Reversed", "Scalar", "First", "Mixed", "Applied", "Within", "Either"
+        ]
+    );
+}
+
+/// GEN-10, GEN-13a: a fixed slot keeps its declared type whatever number
+/// of types the pack beside it takes. A slot of `Type` still admits one.
+#[test]
+fn a_fixed_slot_beside_a_pack_says_what_its_argument_is() {
+    let checked = module(concat!(
+        "struct Slot<const K: i64, ...Ts> { v: i64 }\n",
+        "struct Last<...Ts, const K: i64> { v: i64 }\n",
+        "struct Tag<const K: Type, ...Ts> { v: i64 }\n",
+        "struct Of<const K: T, T> { v: i64 }\n",
+        "struct None<X, N> requires X == N { s: Slot<N> }\n",
+        "struct One<X, N> requires N == X { s: Slot<N, i64> }\n",
+        "struct Two<X, N> requires X == N { s: Slot<N, i64, str> }\n",
+        "struct After<X, N> requires X == N { s: Last<i64, str, N> }\n",
+        "struct Later<X, N> requires X == N { s: Of<N, i64> }\n",
+        "struct Open<X, N> requires X == N { s: Tag<N, i64, str> }\n",
+        "struct Bad<U> requires U == i64 { s: Slot<U, i64, str> }\n",
+        "struct Fine<U> requires i64 == U { s: Tag<U> }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:11:13 type/generic.kind_unresolved GEN-13",
+            "m.hgl:12:43 type/generic.kind_conflict GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        values_first(&checked),
+        [
+            "Slot", "Tag", "Of", "None", "One", "Two", "After", "Later", "Fine"
+        ]
+    );
+}
+
+/// GEN-13a, TYPE-18: a numeric set rules out the type that a `Type`
+/// default alone would admit, in either order and through a comparison.
+#[test]
+fn a_type_default_does_not_excuse_a_number_compared_with_types() {
+    let checked = module(concat!(
+        "const fn a<U>(x: Type = U) -> bool requires U in {1, 2} && U in {i64, f64} => true\n",
+        "const fn b<U>(x: Type = U) -> bool requires U in {i64, f64} && U in {1, 2} => true\n",
+        "const fn c<U, N>(x: Type = U) -> bool requires U == i64 && U == N && N == -1 => true\n",
+        "struct D<U> requires i64 == U && 1 == U { v: Type = U }\n",
+        "const fn e<U>(x: Type = U) -> bool requires U in {i64, f64} => true\n",
+        "const fn f<U>(x: Type = U) -> bool requires U in {1, 2} => true\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:60 type/generic.kind_conflict GEN-13",
+            "m.hgl:3:45 type/generic.kind_conflict GEN-13",
+            "m.hgl:4:48 type/generic.kind_conflict GEN-13",
+            // N is compared with -1 and with U, which i64 makes a type.
+            "m.hgl:4:70 type/generic.kind_conflict GEN-13",
+            "m.hgl:5:53 type/generic.kind_conflict GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}

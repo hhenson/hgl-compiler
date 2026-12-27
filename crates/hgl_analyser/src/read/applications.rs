@@ -1812,6 +1812,7 @@ impl Reader<'_> {
                 }
             }
         }
+        self.note_held(node, expected);
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
         let forwarded = expected
             .filter(|_| place.is_some())

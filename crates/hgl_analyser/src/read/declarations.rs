@@ -21,8 +21,8 @@ use crate::program::{
 };
 use crate::type_facts::plain_value_type;
 use crate::types::{
-    Argument, ConstantValue, Detail, Field, FunctionParameter, FunctionType, GenericKind,
-    GenericParameter, Pack, Parameter, Scalar, Signature, StructType, Type,
+    Detail, Field, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack, Parameter,
+    Scalar, Signature, StructType, Type,
 };
 use crate::{codes, error};
 
@@ -881,8 +881,16 @@ impl Reader<'_> {
     /// In `x: Type = type(U)`, U can have any ordinary type.
     fn note_default(&mut self, default: Use, ty: Option<&Type>) {
         self.note_values_in(default);
-        if ty.is_some_and(excludes_descriptor)
-            && let Some((declared, _)) = self.lone_generic(default)
+        self.note_held(default, ty);
+    }
+
+    /// GEN-13a, TYPE-18: `value` is a value of `expected`, the type a
+    /// default or a generic argument's slot declares. A lone parameter
+    /// there is no type itself, unless `expected` admits a descriptor.
+    pub(super) fn note_held(&mut self, value: Use, expected: Option<&Type>) {
+        if self.in_signature
+            && expected.is_some_and(excludes_descriptor)
+            && let Some((declared, _)) = self.lone_generic(value)
             && let Some(evidence) = self.evidence_of(declared)
         {
             evidence.non_type_value = true;
@@ -1019,55 +1027,114 @@ impl Reader<'_> {
             }
         }
         self.stated_types(clause);
-        self.value_slots();
+        for declared in self.no_descriptors(clause) {
+            if let Some(evidence) = self.evidence_of(declared) {
+                evidence.non_type_value = true;
+            }
+        }
         self.related_kinds(clause, &written);
         self.in_signature = before;
     }
 
-    /// GEN-13a, TYPE-18: the argument reader has recorded a value use.
-    /// A fixed slot declared with i64 rules out a descriptor, unlike Type.
-    fn value_slots(&mut self) {
-        for (key, application) in self.struct_applications.iter().rev() {
-            if key.owner() != self.owner {
-                break;
+    /// GEN-13b, TYPE-18: the parameters whose value is no type where the
+    /// condition `used` holds, `N` of `type(N) == list<i64>`. This says
+    /// only what kind a comparison with `N` gives (GEN-13a). The types a
+    /// body tries for `N` are [`Self::stated_types`]'s (GEN-7c).
+    fn no_descriptors(&self, used: Use) -> Vec<Location> {
+        let body = self.body();
+        let used = walk::ungrouped(body, used);
+        let Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(predicate)),
+            inputs,
+        } = body.term(used.term)
+        else {
+            return Vec::new();
+        };
+        let [left, right] = inputs.as_slice() else {
+            return Vec::new();
+        };
+        let (left, right) = (left.value, right.value);
+        let queried = |side: Use| {
+            self.queried_parameter(walk::ungrouped(body, side).term)
+                .map(|(declared, _)| declared)
+        };
+        let of = |query: Use, types: &[Use]| {
+            queried(query).filter(|_| types.iter().all(|ty| self.excludes_descriptors(*ty)))
+        };
+        match predicate {
+            Predicate::And => {
+                let mut both = self.no_descriptors(left);
+                both.extend(self.no_descriptors(right));
+                both
             }
-            let Type::Named {
-                module,
-                declaration,
-                arguments,
-                ..
-            } = &application.ty
-            else {
-                continue;
-            };
-            let Some((owner, body)) = self.body_of((*module, *declaration)) else {
-                continue;
-            };
-            let forms = generic_forms(body);
-            if forms.len() != arguments.len() {
-                continue;
+            // Only what each side says holds of the whole.
+            Predicate::Or => {
+                let mut either = self.no_descriptors(left);
+                let other = self.no_descriptors(right);
+                either.retain(|declared| other.contains(declared));
+                either
             }
-            let file = self.program.modules[*module].declarations[*declaration]
-                .at
-                .file;
-            for ((parameter, _, form), argument) in forms.into_iter().zip(arguments) {
-                if matches!(form, Form::Value)
-                    && let Argument::Constant(constant) = argument
-                    && let ConstantValue::Parameter { at, .. } = constant.value
-                    && let Some(index) = self.generics.iter().position(|g| g.at == at)
-                    && let Some(ty) = written_type(body, parameter.annotation)
-                    && crate::constant::written_type(
-                        (owner, body, ty),
-                        self.program,
-                        file,
-                        &self.constants,
+            Predicate::Equal => of(left, &[right])
+                .or_else(|| of(right, &[left]))
+                .into_iter()
+                .collect(),
+            Predicate::Membership => {
+                let members = match body.term(walk::own(body, right).term) {
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
+                        inputs,
+                    } => inputs.iter().map(|input| input.value).collect(),
+                    _ => vec![right],
+                };
+                // `i64 in {type(N)}` is an equality with its one member.
+                let reversed = match members.as_slice() {
+                    [member] => of(*member, &[left]),
+                    _ => None,
+                };
+                of(left, &members).or(reversed).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// TYPE-18: true where no value of the written type, or of the
+    /// category, `used` is a type. False where that is not known here.
+    fn excludes_descriptors(&self, used: Use) -> bool {
+        let body = self.body();
+        let used = walk::ungrouped(body, used);
+        if matches!(body.term(used.term), Term::Atom(Literal::Category(_))) {
+            return true;
+        }
+        match super::constructor_of(body, used) {
+            Some(TypeConstructor::Nullable) => {
+                super::type_input(body, used).is_some_and(|inner| self.excludes_descriptors(inner))
+            }
+            // Each of these can stand for its operand itself.
+            Some(
+                TypeConstructor::Atomic
+                | TypeConstructor::Delta
+                | TypeConstructor::StripNull
+                | TypeConstructor::PackMember
+                | TypeConstructor::Pack,
+            ) => false,
+            Some(_) => true,
+            // The reader of constants knows a scalar, an enum and `Type`;
+            // a struct and a native type are told by their declaration.
+            None => crate::constant::written_type(
+                (self.owner, body, used),
+                self.program,
+                self.file,
+                &self.constants,
+            )
+            .map_or_else(
+                || {
+                    matches!(
+                        self.declared_kind(used),
+                        Some(DeclarationKind::Struct | DeclarationKind::NativeType)
                     )
-                    .as_ref()
-                    .is_some_and(excludes_descriptor)
-                {
-                    self.evidence[index].non_type_value = true;
-                }
-            }
+                },
+                |ty| excludes_descriptor(&ty),
+            ),
         }
     }
 
@@ -1081,14 +1148,9 @@ impl Reader<'_> {
                 Some((reference.term, declared))
             })
             .collect();
-        // TYPE-10, GEN-13b: sizes are integers. stated_types contains
-        // only plain scalar and enum types, none of which can hold Type.
+        // TYPE-10: sizes are integers.
         for (generic, evidence) in self.generics.iter().zip(&mut self.evidence) {
-            evidence.non_type_value |= generic.inferred_list_size
-                || generic
-                    .stated_types
-                    .as_ref()
-                    .is_some_and(|types| !types.is_empty());
+            evidence.non_type_value |= generic.inferred_list_size;
         }
         let mut relations = Vec::new();
         for relation in written {
@@ -1141,24 +1203,39 @@ impl Reader<'_> {
         // GEN-3c, GEN-13a: propagate type evidence first, so a size
         // compared to a chain of types conflicts at the size alone.
         // Only a settled, homogeneous set supplies its subject's kind.
-        for kind in [Kind::Type, Kind::Value] {
-            loop {
-                let mut changed = false;
-                for (subject, members) in &relations {
-                    if !members.is_empty() && members.iter().all(|m| m.kind(&self.evidence) == kind)
-                    {
-                        changed |= subject.infer(kind, &mut self.evidence);
-                    }
-                    if subject.kind(&self.evidence) == kind {
-                        for member in members {
-                            changed |= member.infer(kind, &mut self.evidence);
-                        }
-                    }
+        // A value found last can still rule out a descriptor, and with
+        // it a type the first reading let stand beside a `Type` default:
+        // read again until neither kind says more.
+        loop {
+            let types = self.propagate(&relations, Kind::Type);
+            let values = self.propagate(&relations, Kind::Value);
+            if !types && !values {
+                break;
+            }
+        }
+    }
+
+    /// Carries `kind` through `relations`, each a subject and what it is
+    /// compared with, until it reaches no more parameters. True when it
+    /// reached one.
+    fn propagate(&mut self, relations: &[(Compared, Vec<Compared>)], kind: Kind) -> bool {
+        let mut reached = false;
+        loop {
+            let mut changed = false;
+            for (subject, members) in relations {
+                if !members.is_empty() && members.iter().all(|m| m.kind(&self.evidence) == kind) {
+                    changed |= subject.infer(kind, &mut self.evidence);
                 }
-                if !changed {
-                    break;
+                if subject.kind(&self.evidence) == kind {
+                    for member in members {
+                        changed |= member.infer(kind, &mut self.evidence);
+                    }
                 }
             }
+            if !changed {
+                return reached;
+            }
+            reached = true;
         }
     }
 
