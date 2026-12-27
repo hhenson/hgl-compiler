@@ -98,9 +98,17 @@ A member gets its own data by its key, from services. The owner: "These could be
 - **A test** binds adaptors to `terms_of` and `spot_of` (SVC-11). The mesh itself needs no `bind`.
 
 **What a subscription costs.** A tick reaches the member in its cycle (SVC-22). A new key reaches an adaptor one cycle later where the adaptor works
-its output out from its keys (SVC-23), and the value comes when the adaptor publishes it. With such services a price that is asked for at T has its member at T+1,
-the terms at T+2, and the quote of a share at T+3 at the earliest. A new chain whose links come from subscribed terms takes at least one cycle for
-each level.
+its output out from its keys (SVC-23), and the value comes when the adaptor publishes it. So three things have a time of their own: the key reaches the mesh, the
+member lives, and the member has a value. For a price that is asked for at T, without a member, and services whose output depends on their keys:
+
+| `terms_of` and `spot_of` | The member | Its first value |
+| --- | --- | --- |
+| Cold: no other client holds these keys | T+1 | T+3 at the earliest for a share: the terms at T+2, the quote at T+3 (run) |
+| Held by other clients, and valid | T+1 | T+1: the member samples the terms, and its arm the quote, in the cycle in which they join (SVC-37, item 3; run) |
+| A new chain of aliases | The first at T+1, each next one when the terms before it are there | One cycle more for each level with cold terms. All in line at T+1 where terms and quote are held (both run) |
+
+Run on the hgraph target, with a `subscribe` in place of the mesh and calls in one member for the chain. **A member that lives can still have no value.** Who asks for it
+then gets nothing at once, and the value in the cycle in which the member gets it (run).
 
 **What shows until then.** A price that needs all its parts has no value: `.alias`, `.carry`, `.option`. With `payoff` as a graph, a plain `fn`, an
 option below its strike would show 0.0 before it has a volatility, since only the other branch reads that (run). The basket above does not wait:
@@ -128,12 +136,17 @@ struct Option : Instrument {
     strike: i64
 }
 
+subscribe vol_of(id: str) -> f64
+
 mesh worth(what: atomic<Instrument>) -> f64
 
 impl fn worth(what: atomic<Share>) -> f64 => spot_of(what.id)
 
-impl fn worth(what: atomic<Option>) -> f64 => payoff(worth(what.on), vol_of(what.on.id), what.strike)
+impl fn worth(what: atomic<Option>) -> f64 => payoff(worth(what.on), vol_of(what.on.id), convert<f64>(what.strike))
 ```
+`payoff` and `spot_of` are those of `book`. The strike is an `i64` since a key holds no `f64` (below), and a value that has a type is converted by `convert` alone
+(EXPR-5).
+
 An operator chooses by the types that the call is written with. A call with an `atomic<Instrument>` finds none of these two today (`operator.no_candidate`, run).
 A mesh needs four things more:
 1. **When.** The steps of GEN-5 run as the member is built, with the type that its key has: `atomic<Option>`. The key of a member never changes, so once is
@@ -166,12 +179,14 @@ adaptor prices serves quotes {
     quotes = map(price, quotes.keys)
 }
 ```
+The table says when a reader reaches the member. A value is there only if the member has one by then ("What a subscription costs"):
+
 | | `price(id)` | `quotes(id)` |
 | --- | --- | --- |
 | Who shares the members | Everybody in the run, at any depth | The same |
 | A key that another client holds | At once | At once (SVC-37) |
 | A key whose member lives for another member only | At once | One cycle later: it is not in `quotes.keys` yet |
-| A new key | One cycle later | Two: the feedback of the service and that of the mesh (run, with a second `subscribe` in place of the mesh) |
+| A key without a member | One cycle later | Two: the feedback of the service and that of the mesh (run, with a second `subscribe` in place of the mesh) |
 | Another adaptor in its place, for a test or for another process | No | Yes, by a `bind`. The adaptor for another process is not written (#3527) |
 
 An implementation of `price` asks by `price`, never by `quotes`: the adaptor calls `price`, so that would be a circle of calls (SVC-39, item 4).
@@ -191,10 +206,11 @@ An implementation of `price` asks by `price`, never by `quotes`: the adaptor cal
 | SVC-39, item 4 | A mesh counts as an adaptor that calls what its implementations call. So an adaptor that serves `terms_of` and asks `price` is refused: the host would have no place, after `terms_of` and before who asks. Calls in line are the exception |
 | TIME-2 | Members are child graphs of a host in the run's graph. A feedback lies under each request |
 | FN-3 | A call of a mesh, in line or a request, is no call of a graph for `graph.recursive`: where a graph is declared, nobody knows which of the two it is. Instances without end are the bound's, and a circle between two instances is the question of "Two meshes" |
-| MAP-1 to MAP-4, MAP-9 | `map` over a `set`: a child for each member, which gets it as its argument. The argument that is split may be a set. A mesh whose parameter is named `key` leaves no place for it, as with a service (SVC-3a, item 2) |
+| MAP-1 to MAP-5, MAP-9 | `map` over a `set`: a child for each member, which gets it as its argument. The argument that is split may be a set. It gives the key set (MAP-5), as a split dictionary gives its keys: alone it is the key set, and beside others it takes part in the join. A given `keys` goes before it, as now. A mesh whose parameter is named `key` leaves no place for it, as with a service (SVC-3a, item 2) |
 
 The programs of this page were checked with the compiler 2026.12.14, which knows no `mesh`: with a `subscribe` for the declaration, a plain `fn` for each implementation,
-a dictionary for the set that `map` takes, and a count in place of `len`, which that build lacks, they pass.
+a dictionary for the set that `map` takes, and a count in place of `len`, which that build lacks, they pass. `per_lot` and `total_of` of section 2 are those of the
+issue. No other helper differs from the page's.
 
 ## 1. Shared members: the first requirement
 The owner, 25 December: "There are always shared nodes in these computations and we want an efficient means of computing this info."
@@ -229,11 +245,11 @@ computed". Outside is every call that stands in no implementation of this mesh: 
 
 - **What it is.** Who calls `price(k)` is a client that holds the key `k`. What the clients hold reaches the mesh through a feedback, in the next cycle, since every
   price depends on it (SVC-23, item 3).
-- **What the reader sees** is what a client of a `subscribe` sees (SVC-37): a member that lives is read at once, whoever asked for it, and for any other
-  key there is no value until its member is there.
+- **What the reader sees** is what a client of a `subscribe` sees (SVC-37): a member that lives is read at once, whoever asked for it, with its value if it
+  has one. For any other key there is no value until its member is there and has one.
 - **The mesh runs once a cycle, before all who request,** and no reader outside waits.
 
-Here each member has its value in the cycle in which it first runs:
+In this table and the next each member has its value in the cycle in which it first runs, so what it reads is there already:
 
 | In cycle T | The reader at T | In T+1 |
 | --- | --- | --- |
@@ -262,7 +278,8 @@ place of the mesh, so with its feedback):
 - A change in what is held gives a cycle of its own, one smallest step later (core's CSVC-5).
 
 ### Two meshes
-`price` may ask `curve`. That is a request like any other from outside: a new curve is there one cycle later. Two instances of one mesh are two meshes here.
+`price` may ask `curve`. That is a request like any other from outside: a curve that lives is read at once, and a new one has its member one cycle later.
+Two instances of one mesh are two meshes here.
 
 **Open with the owner: may `curve` ask `price` back?**
 
@@ -329,8 +346,8 @@ In the traces a member is a number. Its value is its own number and the values i
 | 10 | A member fails | An error that it returns lies under its key. A failure that nobody declared ends the run, or the part that a `capture` inside the member holds (below) | A failure ends the run (run). An error output for each member is listed as not supported (read) | As in a `map` (the owner). Run by the operator with a `map` in two levels |
 | 11 | A member stops and comes back two cycles later | A new member: `1:12* 2:12*`, no state from before | The same (run, test) | The same (run) |
 | 12 | A pause inside a `map` inside a `switch` inside a member, while keys enter and leave that `map` | Each inner member starts, stops and counts once | (test, without the key changes) | The same (run, at random) |
-| 13 | A member asks another mesh | One cycle later, as from outside | A name leads to the innermost mesh of that name (read) | So (the owner). Whether the other may ask back is open (section 1). Not run |
-| 14 | A reader outside asks for a key | A member that lives is read at once. If there is none it is made in the next cycle | Makes no member (read) | So (the owner). Run with a `subscribe` in place of the mesh |
+| 13 | A member asks another mesh | As from outside (14): at once where the asked member lives, else one cycle later | A name leads to the innermost mesh of that name (read) | So (the owner). Whether the other may ask back is open (section 1). Not run |
+| 14 | A reader outside asks for a key | A member that lives is read at once, with its value if it has one. If there is none it is made in the next cycle | Makes no member (read) | So (the owner). Run with a `subscribe` in place of the mesh |
 | 15 | What a collection shows | Only 4 is wanted, and it makes 1, 2 and 3 | All four (run), as MAP-10 has it: an entry for each live child | Only 4 (the owner): it is a `map` over the wanted keys |
 
 Three rules cover the table:
@@ -373,11 +390,11 @@ struct Terms {
 
 mesh price(id: str) -> result<i64, error>
 
-# per_lot gives `err` where there are no lots, and sum_of the first `err` of the two
+# per_lot gives `err` where there are no lots, and total_of the first `err` of the two
 impl fn price(id: str) -> result<i64, error> {
     let terms = terms_of(id)
     let own = per_lot(terms.total, terms.lots)
-    return if terms.base == "" { own } else { sum_of(own, price(terms.base)) }
+    return if terms.base == "" { own } else { total_of(own, price(terms.base)) }
 }
 ```
 This is a part of a program, with terms of its own shape. With no lots, the id has `err` for its price. What is based on it has the same `err` if its
@@ -660,9 +677,11 @@ of section 5, and the random runs. These shapes must be among them:
 - an adaptor that serves what a member needs and asks the mesh, which admission refuses; a service that only an implementation calls and nothing binds, once
   with the mesh called and once not;
 - a new member that subscribes, asked for from outside at T: it is made at T+1, and its key is in the adaptor's `keys` at T+1 where no output depends
-  on them, and at T+2 where one does (SVC-23, item 3);
-- a mesh behind a `subscribe`, after 6a: a new key at T+2, and one that lives at T+1 or at once, as the table in "In HGL" has it;
-- a chain of new members that learn their links from a `subscribe`: one level in a cycle, and no value before.
+  on them, and at T+2 where one does (SVC-23, item 3). A share then has its value at T+3 with cold services, and at T+1 where others hold its terms and its quote;
+- a member that lives and has no value yet, asked for from outside and from another mesh: no tick at once, and one when the value comes;
+- a mesh behind a `subscribe`, after 6a: the reader of a key without a member reaches it at T+2, and of one that lives at T+1 or at once, as the table in "In HGL" has it;
+- a chain of new members that learn their links from a `subscribe`: with cold terms one level in a cycle, and no value before; with terms and quote held, all in line
+  at T+1.
 
 Budgets: a tick that reaches 3 members costs the same at 1,000 and at 100,000 members but for the cache; the start costs per member no more
 than a `map`'s start and one more walk for each pause; `map` alone is not slower by any measurable amount.
