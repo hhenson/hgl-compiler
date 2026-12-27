@@ -27,6 +27,7 @@
 //!   parameters, what it gives, and each of its statements (#1657). An
 //!   anonymous function's graph follows the call that is made of it.
 //! * [`nodes`] follows the graphs with written nodes and their variants.
+//! * [`functions`] follows the nodes with the value functions (#3782).
 //! * A run's plan is a `run` line (its place, `sequenced`, its mode),
 //!   then its bounds, each input it gives as `in#i`, its call as a run,
 //!   and what it records.
@@ -71,7 +72,7 @@ mod nodes;
 mod services;
 mod tests;
 
-pub use nodes::nodes;
+pub use nodes::{functions, nodes};
 #[cfg(test)]
 pub(crate) use nodes::{node_actions, node_headers};
 

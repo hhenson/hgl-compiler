@@ -39,7 +39,7 @@ use hgl_lower::wire::{self, Call, Operand, Parts, Run, Wire, Wired};
 
 use super::Emitter;
 use super::anonymous::anonymous_signature;
-use super::expectations::{Guard, Raising};
+use super::expectations::Guard;
 use super::forms::Family;
 use super::keyed::holds_dictionary;
 use super::names;
@@ -435,7 +435,7 @@ impl Emitter<'_> {
                 expectations,
                 &guards,
                 &names,
-                Raising::Fails,
+                hgl_lower::code::Raises::Fails,
                 2,
                 &mut statements,
             );

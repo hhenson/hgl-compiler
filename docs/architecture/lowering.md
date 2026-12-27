@@ -181,6 +181,25 @@ and its inputs. With none it runs at start. Only infallible conversions
 belong to `Input::reads`. The failure watches for #2157, startup filter,
 loss records, designation and fixed-list observers stay in hgraph.
 
+## Value functions
+
+`Lowered::functions` holds one `code::Function` per value function with a
+body, HGL value candidate (GEN-4) and instance (GEN-2). It has the same
+value code as a hook. A `return` is `Give`, with its value or none (FN-7).
+Its parameters are ordinary values, so no read of one is checked.
+
+Each `expect` line is a `code::Check`: its condition, code and text as
+written (FN-20). The conditions number their locals apart from the body's.
+`raises` says whether a false one fails the call or is the function's own
+`err` (ERR-5). `propagates` says which contextual reads in the checks and
+the body end the function with its error.
+
+What has not moved is `Typed`: `var`, assignments, loops, `switch`, bare
+blocks and dropped values, as in a hook. `hgl dump-lowered` counts these
+statements and values after `=== functions`. The body of a function
+written in place stays typed in its call. The C++ writer prints both with
+the block writer of the hooks (#3782).
+
 ## Admission of a run's services
 
 Everything admission reads is known when a program is compiled, so

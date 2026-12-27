@@ -1,11 +1,15 @@
-//! Stable text of written nodes and their code after the graph dump (#3002, #3296).
+//! Stable text of written nodes and value functions and their code, after
+//! the graph dump (#3002, #3296, #3782).
 
 use std::fmt::Write;
 
 use super::{Printer, at};
 use crate::Lowered;
-use crate::code::{Block, Call, Change, Instance, Source, StatementKind, Target, Value, ValueKind};
-use crate::nodes::{Demand, Guard, Node, Role, Selects, Work};
+use crate::code::{
+    Block, Call, Change, Function, Instance, Raises, Source, StatementKind, Target, Value,
+    ValueKind,
+};
+use crate::nodes::{Demand, Guard, Local, Node, Role, Selects, Work};
 
 /// Print each node, optionally restricted to one module. Only non-default
 /// flags and nonempty lists appear (TIME-3, TIME-4, FN-20).
@@ -56,7 +60,92 @@ fn node_dump(lowered: &Lowered, only: Option<usize>, code: bool, values: bool) -
     out
 }
 
+/// Print each value function, optionally restricted to one module, after a
+/// count of the typed statements and values that remain in them (#3782).
+pub fn functions(lowered: &Lowered, only: Option<usize>) -> String {
+    let functions: Vec<_> = lowered
+        .functions
+        .iter()
+        .filter(|function| only.is_none_or(|module| module == function.of.declaration.0))
+        .collect();
+    let (mut statements, mut values) = (0, 0);
+    for remaining in functions.iter().map(|function| function.remaining()) {
+        statements += remaining.statements;
+        values += remaining.values;
+    }
+    let mut out = format!(
+        "=== functions {} typed statements {statements} values {values}\n",
+        functions.len()
+    );
+    let printer = Printer::new(lowered.program);
+    for function in functions {
+        let (module, declaration) = function.of.declaration;
+        let written = &lowered.program.modules[module].declarations[declaration];
+        let mut label = String::from("function");
+        if let Some(instance) = &function.of.instance {
+            let _ = write!(label, " of `{instance}`");
+        }
+        out.push_str(&hgl_analyser::dump_owner(
+            lowered.program,
+            module,
+            &label,
+            &written.name,
+            function.at,
+        ));
+        printer.function(&mut out, function);
+    }
+    out
+}
+
 impl Printer<'_> {
+    fn function(&self, out: &mut String, function: &Function) {
+        self.locals(out, "", &function.locals, function.parameters);
+        if let Some(result) = &function.result {
+            let _ = writeln!(out, "  gives {}", self.ty(result));
+        }
+        for (set, what) in [
+            (function.propagates.result, "a result's error"),
+            (function.propagates.nullable, "a null's error"),
+        ] {
+            if set {
+                let _ = writeln!(out, "  propagates {what}");
+            }
+        }
+        if !function.checks.is_empty() {
+            self.locals(out, "check ", &function.checked, function.parameters);
+        }
+        for check in &function.checks {
+            let _ = write!(
+                out,
+                "  expect {:?} raises {:?}{} {} holds ",
+                check.written,
+                check.code,
+                match function.raises {
+                    Raises::Fails => "",
+                    Raises::GivesErr => " as err",
+                },
+                at(check.at)
+            );
+            self.site(out, &check.holds, 6, true);
+        }
+        out.push_str("  body\n");
+        self.actions(out, &function.body, 4, true);
+    }
+
+    /// The first `parameters` of the locals are marked.
+    fn locals(&self, out: &mut String, of: &str, locals: &[Local], parameters: usize) {
+        for (id, local) in locals.iter().enumerate() {
+            let _ = write!(out, "  {of}{}#{id}: {}", local.name, self.ty(&local.ty));
+            if id < parameters {
+                out.push_str(" Parameter");
+            }
+            if local.role != Role::Plain {
+                let _ = write!(out, " {:?}", local.role);
+            }
+            out.push('\n');
+        }
+    }
+
     fn node(&self, out: &mut String, node: &Node, code: bool, values: bool) {
         for (id, local) in node.locals.iter().enumerate() {
             let _ = write!(out, "  {}#{id}: {}", local.name, self.ty(&local.ty));
@@ -187,6 +276,11 @@ impl Printer<'_> {
             match &statement.kind {
                 StatementKind::Typed(_) => out.push_str("typed\n"),
                 StatementKind::Leave => out.push_str("leave\n"),
+                StatementKind::Give(None) => out.push_str("give\n"),
+                StatementKind::Give(Some(value)) => {
+                    out.push_str("give ");
+                    self.site(out, value, indent + 2, values);
+                }
                 StatementKind::Publish {
                     to,
                     change: Change::Whole(value),

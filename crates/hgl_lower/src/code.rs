@@ -1,15 +1,17 @@
 //! Value code between analysis and the targets. Written node hooks use
-//! this tree first (#3296, #3556). Typed leaves keep only the forms
-//! that have no lowered operation yet.
+//! this tree first (#3296, #3556), then value functions (#3782). Typed
+//! leaves keep only the forms that have no lowered operation yet.
 
 mod bind;
 mod call;
+mod function;
 mod value;
 pub use bind::{Bind, Reads, by_value};
 pub use call::{
     Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
     Source, Stop, Target, entries_list,
 };
+pub use function::{Check, Function, FunctionId, Functions, Raises, Remaining};
 pub(crate) use value::tested_as;
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
@@ -39,7 +41,7 @@ pub struct Statement {
     pub kind: StatementKind,
 }
 
-/// Statements common to written hooks (TIME-5, TIME-7).
+/// Statements of written hooks (TIME-5, TIME-7) and value functions (FN-1).
 #[derive(Debug, Clone)]
 pub enum StatementKind {
     /// EXPR-3. Bind an immutable local.
@@ -62,6 +64,8 @@ pub enum StatementKind {
     },
     /// FN-7. Leave the hook, skipping later handlers.
     Leave,
+    /// FN-7, CTRL-5. End the value function with its result, or with none.
+    Give(Option<Value>),
     /// The remaining forms, including loops and endpoint bindings.
     Typed(Box<Stmt>),
 }
@@ -99,15 +103,26 @@ pub enum Change {
     Whole(Value),
 }
 
-/// The context shared by a concrete node's hooks.
+/// What a `return` does in the body being lowered (FN-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Returns {
+    /// It publishes a value, if any, and leaves the hook.
+    Publishes,
+    /// It gives the value function's result.
+    Gives,
+}
+
+/// The context shared by a concrete node's hooks, or of a value function.
 #[derive(Clone, Copy)]
 pub(crate) struct Lower<'a> {
     /// Declarations used by the copy rule.
     pub(crate) program: &'a Program,
     /// Inputs and output of this instance.
     pub(crate) signature: &'a Signature,
-    /// Typed owner of the hook locals.
+    /// Typed owner of the locals.
     pub(crate) body: &'a Body,
+    /// What its `return` does.
+    pub(crate) returns: Returns,
     /// Copy analysis shared by reader variants.
     pub(crate) copies: &'a Copies,
     /// TIME-3. The handler selected an empty list of inputs.
@@ -124,7 +139,9 @@ impl Reads for Lower<'_> {
     }
 
     fn input(&self, local: LocalId) -> bool {
-        is_input(&self.body.locals, Some(self.signature), local)
+        // FN-1. A value function's parameters are ordinary values.
+        self.returns == Returns::Publishes
+            && is_input(&self.body.locals, Some(self.signature), local)
     }
 
     fn checked(&self, local: LocalId) -> bool {
@@ -169,12 +186,13 @@ pub fn publication(
 }
 
 impl Lower<'_> {
-    /// Lower the statements of a hook in execution order.
+    /// Lower the statements of a hook or a value function in execution order.
     pub(crate) fn block(&self, statements: &[Stmt]) -> Block {
         let mut block = Block::default();
         for statement in statements {
             // FN-16. A designation remains typed until Change can express it.
-            if !self.signature.reference
+            if self.returns == Returns::Publishes
+                && !self.signature.reference
                 && let Some(actions) = publication(
                     statement,
                     &|id| is_out(&self.body.locals, id),
@@ -199,7 +217,13 @@ impl Lower<'_> {
                         value: self.values().value(value),
                     }
                 }
-                Stmt::Expr(expr) => self.dropped(expr),
+                Stmt::Expr(expr) => self
+                    .values()
+                    .dropped(expr)
+                    .unwrap_or_else(|| StatementKind::Typed(Box::new(statement.clone()))),
+                Stmt::Return { value, .. } if self.returns == Returns::Gives => {
+                    StatementKind::Give(value.as_ref().map(|value| self.values().value(value)))
+                }
                 Stmt::Return { value: None, .. } => StatementKind::Leave,
                 _ => StatementKind::Typed(Box::new(statement.clone())),
             };
@@ -208,10 +232,14 @@ impl Lower<'_> {
         }
         block
     }
+}
 
-    // CTRL-10. A branch's tail, including an else-if, runs in statement
-    // position. Borrow each arm so nested choices are traversed just once.
-    fn dropped(&self, expr: &Expr) -> StatementKind {
+impl Values<'_> {
+    /// CTRL-10. An `if` that stands as a statement, whose value is dropped.
+    /// `None` for any other expression. A branch's tail, including an
+    /// else-if, runs in statement position. Borrow each arm so nested
+    /// choices are traversed just once.
+    pub fn dropped(&self, expr: &Expr) -> Option<StatementKind> {
         let ExprKind::If {
             condition,
             then,
@@ -219,26 +247,28 @@ impl Lower<'_> {
             ..
         } = &expr.kind
         else {
-            return StatementKind::Typed(Box::new(Stmt::Expr(expr.clone())));
+            return None;
         };
         let arm = |expr| {
             let (statements, tail) = crate::graphs::parts(expr);
-            let mut block = self.block(statements);
+            let mut block = self.reads.value_block(statements, self.locals);
             if let Some(value) = tail {
                 block.statements.push(Statement {
                     at: value.at,
-                    kind: self.dropped(value),
+                    kind: self.dropped(value).unwrap_or_else(|| {
+                        StatementKind::Typed(Box::new(Stmt::Expr(value.clone())))
+                    }),
                 });
             }
             block
         };
-        StatementKind::If(Box::new(Choice {
-            cond: self.values().value(condition),
+        Some(StatementKind::If(Box::new(Choice {
+            cond: self.value(condition),
             then: arm(then),
             otherwise: otherwise.as_deref().map(arm),
             chained: otherwise
                 .as_ref()
                 .is_some_and(|arm| matches!(arm.kind, ExprKind::If { .. })),
-        }))
+        })))
     }
 }

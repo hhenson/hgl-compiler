@@ -26,10 +26,11 @@
 use hgl_analyser::hir::{Body, Expectations};
 use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::code::{Block, Function, Propagation, Reads};
 use hgl_lower::optimise::constant_with_bytes;
 
 use super::Emitter;
-use super::expectations::{Guard, Raising};
+use super::expectations::Guard;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
@@ -110,6 +111,10 @@ impl Emitter<'_> {
         let declaration = &program.modules[self.module].declarations[index];
         let (namespace, name) = names::placed(program, self.module, index, instance);
         let local_names = names::LocalNames::of(&body.locals);
+        let Some(lowered) = self.functions.get((self.module, index), instance) else {
+            self.refuse(declaration.at, &reasons::VALUE_FUNCTION_BODY);
+            return;
+        };
         let Some((prototype, head)) =
             self.head(&name, signature, body, &local_names, declaration.at)
         else {
@@ -136,9 +141,11 @@ impl Emitter<'_> {
                 &local_names,
                 signature.result.as_ref(),
                 declaration.at,
+                &lowered.body,
+                lowered.propagates,
                 guarded
                     .as_ref()
-                    .map(|(expectations, names)| (*expectations, names)),
+                    .map(|(expectations, names)| (*expectations, names, lowered)),
                 &mut text,
             )
             .is_none()
@@ -153,8 +160,9 @@ impl Emitter<'_> {
         self.piece.text = within(namespace.as_deref(), &format!("{comment}{text}"));
     }
 
-    /// Writes the statements of a value body, including its own ERR-5
-    /// failure propagation. The caller has already written the head.
+    /// Writes the statements of the body of a function written in place,
+    /// which its call holds as it is typed, including its own ERR-5 failure
+    /// propagation. The caller has already written the head.
     pub(super) fn value_body(
         &mut self,
         body: &Body,
@@ -163,40 +171,55 @@ impl Emitter<'_> {
         at: Location,
         text: &mut String,
     ) -> Option<()> {
-        self.guarded_value_body(body, local_names, result, at, None, text)
+        let typed = self.value_block(&body.statements, &body.locals);
+        let propagates = Propagation::of(&body.statements);
+        self.guarded_value_body(
+            body,
+            local_names,
+            result,
+            at,
+            &typed,
+            propagates,
+            None,
+            text,
+        )
     }
 
-    /// [`Emitter::value_body`], with the guards of the function's
-    /// `expect` lines, `guarded`, with the names of their locals, before
-    /// its statements (FN-20). A condition that raises a contextual
-    /// failure, a `result<T, error>` given where its T is expected,
-    /// returns it as the function's own (ERR-5), as the body's do: the
-    /// guards are inside the same catch.
+    /// Writes `block`, the statements of `body`, with the guards of the
+    /// function's `expect` lines, `guarded`, with the names of their locals,
+    /// before them (FN-20). A condition that raises a contextual failure, a
+    /// `result<T, error>` given where its T is expected, returns it as the
+    /// function's own (ERR-5), as the body's do: the guards are inside the
+    /// same catch, which `propagates` asks for.
+    #[allow(clippy::too_many_arguments)]
     fn guarded_value_body(
         &mut self,
         body: &Body,
         local_names: &names::LocalNames,
         result: Option<&Type>,
         at: Location,
-        guarded: Option<(&Expectations, &names::LocalNames)>,
+        block: &Block,
+        propagates: Propagation,
+        guarded: Option<(&Expectations, &names::LocalNames, &Function)>,
         text: &mut String,
     ) -> Option<()> {
         let mut scope = Scope::with_names(self.program, body, local_names.clone());
         scope.result = result.cloned();
-        let mut propagation = scope.propagation();
-        if let Some((expectations, _)) = guarded {
-            for line in &expectations.lines {
-                line.condition.walk(&mut |expr| propagation.observe(expr));
-            }
-        }
-        let raising = Raising::of(result);
         let guard = |emitter: &mut Self, depth: usize, text: &mut String| {
-            if let Some((expectations, names)) = guarded {
-                let guards: Vec<Guard> = expectations.lines.iter().map(Guard::always).collect();
-                emitter.guards(expectations, &guards, names, raising, depth, text);
+            if let Some((expectations, names, function)) = guarded {
+                let guards: Vec<Guard> = expectations
+                    .lines
+                    .iter()
+                    .zip(&function.checks)
+                    .map(|(line, check)| Guard {
+                        holds: Some(&check.holds),
+                        ..Guard::always(line)
+                    })
+                    .collect();
+                emitter.guards(expectations, &guards, names, function.raises, depth, text);
             }
         };
-        if (propagation.result || propagation.nullable)
+        if (propagates.result || propagates.nullable)
             && let Some(Type::Result { error, .. }) = result
         {
             let error = self.written_type(error, at)?;
@@ -205,13 +228,13 @@ impl Emitter<'_> {
             // error. Execution failures still leave it by their own route.
             text.push_str(&format!("{INDENT}try\n{INDENT}{{\n"));
             guard(self, 2, text);
-            self.statements(&mut scope, &body.statements, 2, text);
+            self.code_block(&mut scope, block, 2, text);
             text.push_str(&format!(
                 "{INDENT}}}\n{INDENT}catch (const ::{library}::return_error<{error}>& failure_)\n{INDENT}{{\n{INDENT}{INDENT}return ::std::unexpected(failure_.value);\n{INDENT}}}\n"
             ));
         } else {
             guard(self, 1, text);
-            self.statements(&mut scope, &body.statements, 1, text);
+            self.code_block(&mut scope, block, 1, text);
         }
         Some(())
     }

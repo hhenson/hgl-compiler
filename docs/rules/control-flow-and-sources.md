@@ -291,7 +291,7 @@ analyser: done
 lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
-- A hook’s statement `if` lowers each arm to its own block, dropping the tail value (#3296).
+- A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
 - In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. The target refuses that one, and a block with neither is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
 

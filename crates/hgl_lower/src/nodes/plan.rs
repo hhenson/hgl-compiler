@@ -12,7 +12,7 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use super::{Timer, guard_inputs, is_input, is_reference};
-use crate::code::{Block, Calls, Lower, Pending, Value};
+use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
@@ -421,6 +421,7 @@ impl Nodes {
                             signature,
                             body,
                             copies: &copies,
+                            returns: Returns::Publishes,
                             reads,
                             selected_empty: false,
                             calls: Calls {

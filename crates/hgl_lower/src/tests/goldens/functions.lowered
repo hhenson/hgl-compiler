@@ -1,0 +1,892 @@
+=== fixture functions/m.hgl
+=== instances 13
+--- core instance 0 `lt_` @s3:159579..159582 line 4182
+  suffix:
+    "i64"
+  key:
+    InstanceKey {
+      declaration: (0, 111),
+      generics: [Type(Whole("i64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate {
+          operator: (0, 38),
+          declaration: (0, 523),
+          generics: [Type(Whole("i64"))],
+          requirements: [],
+        },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "lhs",
+          at: @s3:159586..159589,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "rhs",
+          at: @s3:159594..159597,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Bool)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 1 `gt_` @s3:160479..160482 line 4200
+  suffix:
+    "f64"
+  key:
+    InstanceKey {
+      declaration: (0, 115),
+      generics: [Type(Whole("f64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate {
+          operator: (0, 38),
+          declaration: (0, 523),
+          generics: [Type(Whole("f64"))],
+          requirements: [],
+        },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "lhs",
+          at: @s3:160486..160489,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(F64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "rhs",
+          at: @s3:160494..160497,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(F64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Bool)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 2 `gt_` @s3:160479..160482 line 4200
+  suffix:
+    "i64"
+  key:
+    InstanceKey {
+      declaration: (0, 115),
+      generics: [Type(Whole("i64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate {
+          operator: (0, 38),
+          declaration: (0, 523),
+          generics: [Type(Whole("i64"))],
+          requirements: [],
+        },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "lhs",
+          at: @s3:160486..160489,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "rhs",
+          at: @s3:160494..160497,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Bool)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 3 `ge_` @s3:160838..160841 line 4206
+  suffix:
+    "i64"
+  key:
+    InstanceKey {
+      declaration: (0, 117),
+      generics: [Type(Whole("i64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate {
+          operator: (0, 38),
+          declaration: (0, 523),
+          generics: [Type(Whole("i64"))],
+          requirements: [],
+        },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "lhs",
+          at: @s3:160845..160848,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "rhs",
+          at: @s3:160853..160856,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Bool)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 4 `join` @s3:175969..175973 line 4548
+  suffix:
+    "arguments_1_0__list_str_"
+  key:
+    InstanceKey {
+      declaration: (0, 177),
+      generics: [],
+      packs: [],
+      functions: [],
+      pack_entries: Some([(1, Position(0), Whole("list<str>"))]),
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "separator",
+          at: @s3:175974..175983,
+          configuration: true,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: true,
+        },
+        Parameter {
+          name: "pack_1_0",
+          at: @s3:175996..176002,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: List { element: Scalar(Str), size: None },
+          pack: None,
+          pack_bounds: (1, Some(1)),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Str)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 5 `on_or_after` @s0:9230..9241 line 274
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 184),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:9245..9248,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:9256..9264,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 6 `on_or_before` @s0:9497..9509 line 284
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 185),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:9513..9516,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:9524..9532,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 7 `business_days_on` @s0:11623..11639 line 339
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 192),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:11643..11646,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @s0:11654..11659,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:11666..11674,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 8 `business_days_back` @s0:12063..12081 line 352
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 193),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:12085..12088,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @s0:12096..12101,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:12108..12116,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 9 `moved_on` @s0:12416..12424 line 364
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 194),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:12428..12431,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @s0:12439..12441,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:12450..12458,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 10 `moved_back` @s0:12738..12748 line 374
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 195),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:12752..12755,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @s0:12763..12765,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:12774..12782,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- m instance 11 `first_of` @0:1564..1572 line 63
+  suffix:
+    "i64"
+  key:
+    InstanceKey {
+      declaration: (1, 9),
+      generics: [Type(Whole("i64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "left",
+          at: @0:1576..1580,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "right",
+          at: @0:1585..1590,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(I64)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- m instance 12 `first_of` @0:1564..1572 line 63
+  suffix:
+    "str"
+  key:
+    InstanceKey {
+      declaration: (1, 9),
+      generics: [Type(Whole("str"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "left",
+          at: @0:1576..1580,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "right",
+          at: @0:1585..1590,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Str)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+=== readers
+=== runs 0
+=== graphs 0
+=== nodes 0
+=== functions 15 typed statements 3 values 7
+--- m function `twice` @0:160..165 line 12
+  x#0: i64 Parameter
+  gives i64
+  body
+    @0:184..189 give @0:184..189 i64 fails call core add_(i64, i64) hold No
+      to 0 Refer @0:184..185 i64 read #0
+      to 1 Refer @0:188..189 i64 read #0
+--- m function `larger` @0:199..205 line 13
+  a#0: i64 Parameter
+  b#1: i64 Parameter
+  gives i64
+  body
+    @0:235..256 if @0:238..243 bool fails call core.gt_ Made(3) hold No
+      to 0 Refer @0:238..239 i64 read #0
+      to 1 Refer @0:242..243 i64 read #1
+      @0:246..254 give @0:253..254 i64 read #0
+    @0:261..269 give @0:268..269 i64 read #1
+--- m function `noted` @0:361..366 line 19
+  order#0: m::Order Parameter
+  note#1: str
+  label#2: str
+  gives str
+  body
+    @0:398..402 let #1 Refer @0:405..415 str typed
+    @0:424..429 let #2 Own @0:432..442 str fails call core add_(str, str) hold No
+      to 0 Refer @0:432..436 str read #1
+      to 1 Value @0:439..442 str literal Written(Str("!"))
+    @0:447..459 give @0:454..459 str read #2
+--- m function `graded` @0:542..548 line 26
+  x#0: i64 Parameter
+  sign#1: str
+  kept#2: i64
+  short#3: str
+  gives str
+  body
+    @0:574..578 let #1 Own @0:581..617 str fails if Plain
+      @0:584..589 bool fails call core.lt_ Made(4) hold No
+        to 0 Refer @0:584..585 i64 read #0
+        to 1 Value @0:588..589 i64 literal Written(Int(0))
+      @0:590..601 str fails do Plain
+        @0:592..599 str literal Written(Str("minus"))
+      @0:607..617 str fails do Plain
+        @0:609..615 str literal Written(Str("plus"))
+    @0:626..630 let #2 Own @0:633..671 i64 fails changes if Returning(false)
+      @0:636..642 bool fails call core eq_(i64, i64, f64, f64) hold No
+        to 2 Refer @0:636..637 i64 read #0
+        to 3 Value @0:641..642 i64 literal Written(Int(0))
+        to 0 Value default @s20:8105..8108 f64 literal Written(Float(0.0))
+        to 1 Value default @s20:8121..8124 f64 literal Written(Float(0.0))
+      @0:643..660 Unknown fails changes do Returning(false)
+        @0:645..658 give @0:652..658 str literal Written(Str("none"))
+      @0:666..671 i64 fails do Plain
+        @0:668..669 i64 read #0
+    @0:676..831 if @0:679..689 bool fails call core.gt_ Made(3) hold No
+      to 0 Refer @0:679..683 i64 read #2
+      to 1 Value @0:686..689 i64 literal Written(Int(100))
+      @0:700..714 give @0:707..714 str literal Written(Str("large"))
+    else
+      @0:726..831 if @0:729..738 bool fails call core.gt_ Made(3) hold No
+        to 0 Refer @0:729..733 i64 read #2
+        to 1 Value @0:736..738 i64 literal Written(Int(10))
+        @0:749..760 give @0:756..760 str read #1
+      else
+        @0:786..791 let #3 Own @0:794..804 str fails call core add_(str, str) hold No
+          to 0 Refer @0:794..798 str read #1
+          to 1 Value @0:801..804 str literal Written(Str("."))
+        @0:813..825 give @0:820..825 str read #3
+--- m function `nothing` @0:863..870 line 40
+  x#0: i64 Parameter
+  body
+    @0:885..904 if @0:888..893 bool fails call core.gt_ Made(3) hold No
+      to 0 Refer @0:888..889 i64 read #0
+      to 1 Value @0:892..893 i64 literal Written(Int(0))
+      @0:896..902 give
+--- m function `priced` @0:993..999 line 45
+  order#0: m::Order Parameter
+  gives f64
+  check order#0: m::Order Parameter
+  check least#1: i64
+  expect "order.price > 0.0" raises "order.price" @0:1025..1070 holds @0:1032..1049 bool fails call core.gt_ Made(5) hold No
+      to 0 Refer @0:1032..1043 f64 typed
+      to 1 Value @0:1046..1049 f64 literal Written(Float(0.0))
+  expect "{ let least = 1\n        order.size >= least }" raises "order.price" @0:1075..1148 holds @0:1082..1127 bool fails changes do Statements
+      @0:1088..1093 let #1 Own @0:1096..1097 i64 literal Written(Int(1))
+      @0:1106..1125 bool fails call core.ge_ Made(6) hold No
+        to 0 Refer @0:1106..1116 i64 typed
+        to 1 Refer @0:1120..1125 i64 read #1
+  body
+    @0:1152..1169 give @0:1152..1169 f64 fails call core mul_(f64, f64) hold No
+      to 0 Refer @0:1152..1163 f64 typed
+      to 1 Value @0:1166..1169 f64 literal Written(Float(2.0))
+--- m function `tried` @0:1179..1184 line 50
+  order#0: m::Order Parameter
+  gives result<f64, error>
+  check order#0: m::Order Parameter
+  expect "order.price > 0.0" raises "order.price" as err @0:1225..1270 holds @0:1232..1249 bool fails call core.gt_ Made(5) hold No
+      to 0 Refer @0:1232..1243 f64 typed
+      to 1 Value @0:1246..1249 f64 literal Written(Float(0.0))
+  body
+    @0:1277..1299 give @0:1284..1299 result<f64, error> fails typed
+--- m function `doubled` @0:1375..1382 line 57
+  order#0: m::Order Parameter
+  price#1: f64
+  gives result<f64, error>
+  propagates a result's error
+  body
+    @0:1429..1434 let #1 Own @0:1442..1454 f64 fails take Result
+      @0:1442..1454 result<f64, error> fails call m.tried hold No
+        to 0 Refer @0:1448..1453 m::Order read #0
+    @0:1459..1481 give @0:1466..1481 result<f64, error> fails typed
+--- m function of `i64` `first_of` @0:1564..1572 line 63
+  left#0: i64 Parameter
+  right#1: i64 Parameter
+  kept#2: i64
+  gives i64
+  body
+    @0:1610..1614 let #2 Own @0:1617..1621 i64 read #0
+    @0:1626..1637 give @0:1633..1637 i64 read #2
+--- m function of `str` `first_of` @0:1564..1572 line 63
+  left#0: str Parameter
+  right#1: str Parameter
+  kept#2: str
+  gives str
+  body
+    @0:1610..1614 let #2 Refer @0:1617..1621 str read #0
+    @0:1626..1637 give @0:1633..1637 str read #2
+--- m function `uses` @0:1649..1653 line 67
+  gives i64
+  body
+    @0:1666..1704 give @0:1666..1704 i64 fails call core add_(i64, i64) hold InTurn
+      to 0 Value @0:1666..1680 i64 fails call m.first_of Made(7) hold No
+        to 0 Value @0:1675..1676 i64 literal Written(Int(1))
+        to 1 Value @0:1678..1679 i64 literal Written(Int(2))
+      to 1 Value @0:1683..1704 i64 fails call m.twice hold No
+        to 0 Value @0:1689..1703 i64 fails call m.first_of Made(7) hold No
+          to 0 Value @0:1698..1699 i64 literal Written(Int(3))
+          to 1 Value @0:1701..1702 i64 literal Written(Int(4))
+--- m function `named` @0:1714..1719 line 68
+  gives str
+  body
+    @0:1732..1750 give @0:1732..1750 str fails call m.first_of Made(8) hold No
+      to 0 Value @0:1741..1744 str literal Written(Str("a"))
+      to 1 Value @0:1746..1749 str literal Written(Str("b"))
+--- m function `add_` @0:1765..1769 line 69
+  lhs#0: m::Order Parameter
+  rhs#1: m::Order Parameter
+  gives m::Order
+  body
+    @0:1806..1809 give @0:1806..1809 m::Order read #0
+--- m function `summed` @0:1892..1898 line 72
+  items#0: list<i64> Parameter
+  total#1: i64
+  item#2: i64
+  gives i64
+  body
+    @0:1934..1939 typed
+    @0:1948..1983 typed
+    @0:1988..2000 give @0:1995..2000 i64 read #1
+--- m function `raised` @0:2012..2018 line 77
+  x#0: i64 Parameter
+  gives i64
+  body
+    @0:2044..2053 typed
+    @0:2058..2066 give @0:2065..2066 i64 read #0

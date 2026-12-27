@@ -31,7 +31,7 @@ use super::calls::changes;
 use super::expressions::reads_an_element;
 use super::names;
 use super::reasons;
-use hgl_lower::code::{Bind, Reads, Selection, Value, ValueKind};
+use hgl_lower::code::{Bind, Reads, Selection, StatementKind, Value, ValueKind};
 
 mod hooks;
 use super::values::INDENT;
@@ -279,17 +279,9 @@ impl Emitter<'_> {
         let indent = INDENT.repeat(depth);
         let body = scope.body;
         match statement {
-            Stmt::Return { value: None, .. } => text.push_str(&format!("{indent}return;\n")),
-            Stmt::Return {
-                value: Some(value), ..
-            } => {
-                if let Some(expected) = scope.result.clone()
-                    && !self.check_any_conversion(&expected, value)
-                {
-                    return;
-                }
-                let value = self.expression(scope, value);
-                text.push_str(&format!("{indent}return {value};\n"));
+            Stmt::Return { value, .. } => {
+                let value = value.as_ref().map(|value| self.values(scope).value(value));
+                self.give(scope, value.as_ref(), &indent, text);
             }
             // EXPR-3: `let` is immutable and `var` may be assigned.
             Stmt::Declare {
@@ -385,18 +377,8 @@ impl Emitter<'_> {
                 }
                 text.push_str(&format!("{indent}{written} = {value};\n"));
             }
-            // CTRL-10: an `if` that stands as a statement, whose
-            // branches' values are dropped.
-            Stmt::Expr(
-                value @ Expr {
-                    kind: ExprKind::If { .. },
-                    ..
-                },
-            ) => {
-                self.if_text(scope, WrittenIf(value), depth, text);
-            }
             // A block that stands as a statement: its statements, and its
-            // value dropped.
+            // value dropped (CTRL-5, CTRL-14).
             Stmt::Expr(
                 block @ Expr {
                     kind: ExprKind::Block { .. },
@@ -404,12 +386,18 @@ impl Emitter<'_> {
                 },
             ) => {
                 text.push_str(&format!("{indent}{{\n"));
-                self.branch(scope, block, depth + 1, text);
+                self.statements(scope, &alternative_statements(Some(block)), depth + 1, text);
                 text.push_str(&format!("{indent}}}\n"));
             }
             // A call stands as a statement as it is; any other value, and
             // a call's that gives one, is dropped.
             Stmt::Expr(value) => {
+                // CTRL-10: an `if` whose branches' values are dropped.
+                let lowered = self.values(scope).dropped(value);
+                if let Some(StatementKind::If(choice)) = &lowered {
+                    self.if_text(scope, choice.as_ref(), depth, text);
+                    return;
+                }
                 scope.statement_call = matches!(value.kind, ExprKind::Call { .. });
                 let written = self.expression(scope, value);
                 scope.statement_call = false;
@@ -578,6 +566,21 @@ impl Emitter<'_> {
         written
     }
 
+    /// FN-7: a value function's `return`, or one of a value lambda.
+    fn give(&mut self, scope: &mut Scope, value: Option<&Value>, indent: &str, text: &mut String) {
+        let Some(value) = value else {
+            text.push_str(&format!("{indent}return;\n"));
+            return;
+        };
+        if let Some(expected) = scope.result.clone()
+            && !self.accepts(&expected, value)
+        {
+            return;
+        }
+        let value = self.code_value(scope, value);
+        text.push_str(&format!("{indent}return {value};\n"));
+    }
+
     // EXPR-3. A mutable place has no immutable binding mode.
     fn declare(
         &mut self,
@@ -608,11 +611,6 @@ impl Emitter<'_> {
     fn code_condition(&mut self, scope: &mut Scope, condition: &Value) -> Option<String> {
         self.accepts(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
             .then(|| self.code_value(scope, condition))
-    }
-
-    fn if_condition(&mut self, scope: &mut Scope, condition: &Expr) -> Option<String> {
-        self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
-            .then(|| self.expression(scope, condition))
     }
 
     /// CTRL-10: C++'s `if` for one that stands as a statement.
@@ -757,21 +755,6 @@ impl Emitter<'_> {
         text.push_str(&format!("{indent}}}\n"));
     }
 
-    /// Writes the statements of `branch`, a block or the `if` of an
-    /// `else if`, `depth` levels in, its value dropped.
-    fn branch(&mut self, scope: &mut Scope, branch: &Expr, depth: usize, text: &mut String) {
-        if let ExprKind::Block {
-            statements,
-            value: None,
-        } = &branch.kind
-        {
-            self.statements(scope, statements, depth, text);
-        } else {
-            // CTRL-5, CTRL-14: the dropped tail is part of the same run.
-            self.statements(scope, &alternative_statements(Some(branch)), depth, text);
-        }
-    }
-
     /// CTRL-10. Each giving path returns from a value lambda or fills
     /// the optional held outside an expression that can return early.
     pub(super) fn settled(
@@ -829,13 +812,8 @@ impl Emitter<'_> {
                     if let Some((ty, name)) = held {
                         let value = emitter.code_value(scope, value);
                         text.push_str(&format!("{indent}{name}.emplace({ty}({value}));\n"));
-                    } else if scope
-                        .result
-                        .clone()
-                        .is_none_or(|ty| emitter.accepts(&ty, value))
-                    {
-                        let value = emitter.code_value(scope, value);
-                        text.push_str(&format!("{indent}return {value};\n"));
+                    } else {
+                        emitter.give(scope, Some(value), &indent, text);
                     }
                 });
                 self.push_stamped(scope, value.at, &whole, text);
@@ -854,7 +832,7 @@ impl Emitter<'_> {
         let ValueKind::Do(statements, last, _) = &value.kind else {
             return self.settled(scope, value, held, depth, text);
         };
-        self.hook_block(scope, statements, depth, text);
+        self.code_block(scope, statements, depth, text);
         if let Some(last) = last {
             self.settled(scope, last, held, depth, text);
         }
@@ -962,7 +940,7 @@ pub(super) enum Otherwise<A> {
 }
 
 /// An `if` that stands as a statement, as [`Emitter::if_text`] reads it:
-/// one of the typed tree, or one lowering gave (`control`).
+/// one of value code (`hooks`), or one of a graph's (`control`).
 pub(super) trait Alternatives<'i>: Copy {
     /// What one branch holds.
     type Arm: Copy;
@@ -982,55 +960,6 @@ pub(super) trait Alternatives<'i>: Copy {
         depth: usize,
         text: &mut String,
     );
-}
-
-/// An `if` of the typed tree, whose branches' values are dropped (CTRL-10).
-#[derive(Clone, Copy)]
-struct WrittenIf<'i>(&'i Expr);
-
-impl<'i> WrittenIf<'i> {
-    fn parts(self) -> (&'i Expr, &'i Expr, Option<&'i Expr>) {
-        match &self.0.kind {
-            ExprKind::If {
-                condition,
-                then,
-                otherwise,
-                ..
-            } => (condition, then, otherwise.as_deref()),
-            _ => unreachable!("made of an `if`"),
-        }
-    }
-}
-
-impl<'i> Alternatives<'i> for WrittenIf<'i> {
-    type Arm = &'i Expr;
-
-    fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
-        let (condition, ..) = self.parts();
-        emitter.if_condition(scope, condition)
-    }
-
-    fn then(self) -> &'i Expr {
-        self.parts().1
-    }
-
-    fn otherwise(self) -> Option<&'i Expr> {
-        self.parts().2
-    }
-
-    fn else_if(arm: &'i Expr) -> Option<Self> {
-        matches!(arm.kind, ExprKind::If { .. }).then_some(Self(arm))
-    }
-
-    fn write(
-        arm: &'i Expr,
-        emitter: &mut Emitter,
-        scope: &mut Scope,
-        depth: usize,
-        text: &mut String,
-    ) {
-        emitter.branch(scope, arm, depth, text);
-    }
 }
 
 /// CTRL-10. A direct else-if stays chained only in a hoisted choice.
