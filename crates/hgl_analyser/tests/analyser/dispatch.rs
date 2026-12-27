@@ -240,8 +240,8 @@ impl fn law<U, W>(x: atomic<U>, g: const fn(i64, i64) -> i64, a: W) requires U i
     assert_eq!(checked.findings[1].primary, "g");
 }
 
-/// GEN-6b, GEN-39b.2: check a repeated type within each parent before
-/// retaining the bindings that are common to the whole selector set.
+/// GEN-6b, GEN-39b.2: check a repeated type within each parent even
+/// when another binding differs between the alternatives.
 #[test]
 fn a_repeated_selector_argument_is_checked_in_each_parent() {
     let checked = marked(&[(
@@ -258,6 +258,29 @@ struct E : Base<i64, bool, str> {}
 dispatch d<A, B>(x: atomic<Base<A, A, B>>, a: A)
 impl fn d<U>(x: atomic<U>, a: i64) requires U in {C, D} {}
 impl fn d<U>(x: atomic<U>, a: i64) requires U in {C, E} {} #! operator/impl.parameter GEN-39b
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "x");
+}
+
+/// GEN-6b, GEN-39b.2: a sibling supplies N for each parent's N + 1.
+#[test]
+fn selector_parents_use_a_sibling_length() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base<A, B, T> {
+    first: A
+    second: B
+    third: T
+}
+struct C : Base<i64, i64, list<i64, 3>> {}
+struct D : Base<i64, i64, list<i64, 3>> {}
+struct E : Base<i64, i64, list<i64, 4>> {}
+struct F : Base<i64, i64, list<i64, 4>> {}
+dispatch d<A, const N: i64>(x: atomic<Base<A, A, list<i64, N + 1>>>, a: list<i64, N>)
+impl fn d<U>(x: atomic<U>, a: list<i64, 2>) requires U in {C, D} {}
+impl fn d<U>(x: atomic<U>, a: list<i64, 2>) requires U in {E, F} {} #! operator/impl.parameter GEN-39b
 "#,
     )]);
     assert_eq!(checked.findings[0].primary, "x");

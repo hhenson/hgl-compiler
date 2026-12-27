@@ -94,6 +94,7 @@ pub(in crate::values) fn parameter_types<'a>(
     let mut arguments = vec![None; public.generics.len()];
     let mut from_parameter = arguments.clone();
     let mut inputs = Vec::new();
+    let mut parents = Vec::new();
     let mut packs = HashMap::new();
     let mut tuple_pack = None;
     for (parameter, slot) in public
@@ -132,29 +133,22 @@ pub(in crate::values) fn parameter_types<'a>(
             infer(&parameter.ty, actual, &public.generics, &mut from_parameter);
             inputs.push((&parameter.ty, actual, given.at));
         } else {
-            // GEN-39b.2: check repeats in each applied parent before
-            // discarding the bindings that vary between alternatives.
+            // GEN-39b.2: only common bindings constrain the other inputs.
+            // Keep each parent's own reading for the GEN-6b check below.
             for (index, actual) in alternatives.iter().enumerate() {
                 let mut reading = vec![None; public.generics.len()];
                 infer(&parameter.ty, actual, &public.generics, &mut reading);
-                check_bindings(
-                    public,
-                    candidate,
-                    &packs,
-                    &reading,
-                    true,
-                    &[(&parameter.ty, actual, given.at)],
-                )?;
                 if index == 0 {
-                    from_parameter = reading;
+                    from_parameter.clone_from(&reading);
                 } else {
-                    for (shared, next) in from_parameter.iter_mut().zip(reading) {
-                        if !matches!((&*shared, next), (Some(a), Some(b)) if same_argument(a, &b) == Some(true))
+                    for (shared, next) in from_parameter.iter_mut().zip(&reading) {
+                        if !matches!((&*shared, next), (Some(a), Some(b)) if same_argument(a, b) == Some(true))
                         {
                             *shared = None;
                         }
                     }
                 }
+                parents.push(((&parameter.ty, actual, given.at), reading));
             }
         }
         for (known, next) in arguments.iter_mut().zip(&mut from_parameter) {
@@ -169,11 +163,27 @@ pub(in crate::values) fn parameter_types<'a>(
             }
         }
     }
+    // GEN-6b: a sibling can supply N in a parent's N + 1. Fill only
+    // missing slots so repeats still use this particular parent's types.
+    for (input, reading) in &parents {
+        let complete = reading
+            .iter()
+            .zip(&arguments)
+            .map(|(local, shared)| local.as_ref().or(shared.as_ref()));
+        check_bindings(
+            public,
+            candidate,
+            &packs,
+            complete,
+            true,
+            std::slice::from_ref(input),
+        )?;
+    }
     check_bindings(
         public,
         candidate,
         &packs,
-        &arguments,
+        arguments.iter().map(Option::as_ref),
         selector_parents.is_some(),
         &inputs,
     )?;
@@ -189,11 +199,11 @@ pub(in crate::values) fn parameter_types<'a>(
 
 /// GEN-6b: use the bindings of this reading for both repeated parameters
 /// and expressions that depend on another argument.
-fn check_bindings(
+fn check_bindings<'a>(
     public: &Signature,
     candidate: &Signature,
     packs: &HashMap<Location, &ReflectedPack>,
-    arguments: &[Option<Argument>],
+    arguments: impl Iterator<Item = Option<&'a Argument>>,
     dispatch: bool,
     inputs: &[(&Type, &Type, Location)],
 ) -> Result<(), Location> {
@@ -201,7 +211,7 @@ fn check_bindings(
         .generics
         .iter()
         .zip(arguments)
-        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+        .filter_map(|(generic, argument)| Some((generic.at, argument?)))
         .collect();
     let values: Vec<_> = bindings
         .iter()
