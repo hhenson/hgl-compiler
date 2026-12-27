@@ -54,30 +54,6 @@ fn a_failure_is_reported_at_its_statement() {
     );
 }
 
-/// EXPR-3, EXPR-7, GEN-21 and TYPE-16: list subscripts count from the end
-/// for value reads, assignments and fixed-list connections. Bounds still
-/// fail with their code, and a delta's positions are absolute.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn negative_list_indices_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("negative-list-indices");
-    let file = write(
-        &root,
-        "demo.negative_list_indices.hgl",
-        include_str!("../fixtures/demo.negative_list_indices.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
-    assert!(
-        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
 /// EXPR-7, GEN-21, TIME-1, TIME-10: a constant index below zero on a growing
 /// list connection follows the child counted from the list's current
 /// end: not valid while the list is empty, the last child as it grows
@@ -233,20 +209,4 @@ test before_the_list {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(stdout.contains("5 passed, 0 failed"), "{stdout}");
-}
-
-/// TIME-1 (#2221): a guarded child below a list is read alone.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn a_guarded_child_below_a_list_is_read_alone_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("list-child-guards");
-    let program = include_str!("../fixtures/demo.list_child_guards.hgl");
-    let file = write(&root, "list_child_guards.hgl", program);
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    let passed = "executable cases: 15 passed, 0 failed, 0 not run";
-    assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
 }

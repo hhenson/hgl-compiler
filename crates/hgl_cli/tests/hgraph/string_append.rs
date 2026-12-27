@@ -1,17 +1,13 @@
 //! String append plans through the ordinary emit and SDK drivers.
 
-#[cfg(feature = "nightly")]
 use std::fs;
 
-#[cfg(feature = "nightly")]
-use super::argument;
-use super::{hgl_in, scratch, sdk_named, text, write};
+use super::{argument, hgl_in, scratch, text, write};
 
-const SOURCE: &str = include_str!("../../../hgl_hgraph/tests/fixtures/demo.string_append.hgl");
+const SOURCE: &str = include_str!("fixtures/full/places/demo.string_append.hgl");
 
 /// TYPE-1 and EXPR-3: the loop appends directly, and safe chains do not
 /// build any concatenation. Other places keep their selected operation.
-#[cfg(feature = "nightly")]
 #[test]
 fn emits_a_string_append_without_concatenating_the_prefix() {
     let root = scratch("string-append-emit");
@@ -70,7 +66,6 @@ fn emits_a_string_append_without_concatenating_the_prefix() {
 /// first `)`), its body between the matching braces, and
 /// the function's text outside the loop. The bodies read here hold no
 /// brace inside a string literal, so counting braces finds the loop's end.
-#[cfg(feature = "nightly")]
 fn only_loop(function: &str) -> (&str, &str, String) {
     assert_eq!(function.matches("for (").count(), 1, "{function}");
     let at = function.find("for (").unwrap();
@@ -97,7 +92,6 @@ fn only_loop(function: &str) -> (&str, &str, String) {
 /// `collection_text_member`, whose mangled namespace is
 /// `collection_text_member_...` or, for a nullable member,
 /// `collection_1text_1member_...`.
-#[cfg(feature = "nightly")]
 fn converts_member(statement: &str, variable: &str) -> bool {
     statement
         .match_indices(&format!("({variable})"))
@@ -114,7 +108,6 @@ fn converts_member(statement: &str, variable: &str) -> bool {
 /// gather that appends an empty string per member from one that appends
 /// the member's conversion, and a join whose appends follow its loop from
 /// one whose appends are inside it.
-#[cfg(feature = "nightly")]
 #[test]
 fn the_append_checks_reject_an_empty_part_and_an_append_after_the_loop() {
     let gathered = "for (const auto& item_hgl : value_hgl) {\n\
@@ -136,7 +129,6 @@ fn the_append_checks_reject_an_empty_part_and_an_append_after_the_loop() {
 /// one traversal that appends, in place, each member's own conversion,
 /// with no text of its own; the join appends each piece to one buffer in
 /// place, inside its loop.
-#[cfg(feature = "nightly")]
 #[test]
 fn core_collection_conversions_append_in_place() {
     let root = scratch("collection-append-emit");
@@ -234,28 +226,4 @@ const fn render(a: list<i64>, b: list<i64, 2>, c: list<i64?>, d: list<i64?, 2>,
     assert!(body.contains("text_hgl.append(piece_hgl);"), "{body}");
     assert!(!outside.contains(".append("), "{joined}");
     assert!(!joined.contains("add__str_str"), "{joined}");
-}
-
-/// TYPE-1 and EXPR-3: in-place append preserves the result, including
-/// self-reads, saved aliases, RHS writes, and nested functions.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn string_append_runs_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("string-append-sdk");
-    let source = write(&root, "demo.string_append.hgl", SOURCE);
-    let output = hgl_in(&["test", &source, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
 }

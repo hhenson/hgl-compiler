@@ -1,0 +1,4 @@
+module q695.z
+
+# FMT-3, FMT-4, FMT-5, UNIT-13
+export const fn inner(text: str) -> str => text

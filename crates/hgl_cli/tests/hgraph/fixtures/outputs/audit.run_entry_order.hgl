@@ -1,0 +1,40 @@
+module audit.run_entry_order
+
+# eval-run: compiler, 5 tests: ordering native entry argument and bounds checks
+# CRUN-2, CRUN-3, EXPR-2, RUN-4
+
+fn one(const a: i64) { when {} }
+
+fn two(const a: i64, const b: i64) { when {} }
+
+test conflicting_bounds_come_before_an_argument_written {
+    let zero = 0
+    assert raises("run.end_and_length") {
+        eval{end: @2026-01-01T00:00:00Z, length: 2us} one(a: 1 // zero)
+    }
+}
+
+test conflicting_bounds_come_before_arguments_held {
+    let zero = 0
+    assert raises("run.end_and_length") {
+        eval{end: @2026-01-01T00:00:00Z, length: 2us} two(a: 1 // zero, b: 2 // zero)
+    }
+}
+
+test out_of_range_bounds_come_before_an_argument_written {
+    let zero = 0
+    assert raises("run.bounds") { eval{end: @2262-04-11T00:00:00Z} one(a: 1 // zero) }
+}
+
+test out_of_range_bounds_come_before_arguments_held {
+    let zero = 0
+    assert raises("run.bounds") { eval{end: forever} two(a: 1 // zero, b: 2 // zero) }
+}
+
+test an_argument_fails_the_run_within_its_bounds {
+    let zero = 0
+    assert raises("numeric.division_by_zero") { eval{length: 2us} one(a: 1 // zero) }
+    assert raises("numeric.division_by_zero") {
+        eval{length: 2us} two(a: 1 // zero, b: 2 // zero)
+    }
+}

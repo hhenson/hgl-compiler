@@ -761,7 +761,7 @@ fn structs_with_tuple_fields_are_temporal_values() {
     let emitted = emit_with(
         &[(
             "demo.tuple_fields.hgl",
-            include_str!("fixtures/demo.tuple_fields.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/types/demo.tuple_fields.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1137,7 +1137,9 @@ fn fixed_list_loop_wires_the_producer_once_before_both_positions() {
     let emitted = emit_with(
         &[(
             "audit.loop_nonlocal.hgl",
-            include_str!("fixtures/audit.loop_nonlocal.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.loop_nonlocal.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1323,7 +1325,9 @@ fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     let emitted = emit_with(
         &[(
             "audit.wiring_switch_in_temporal_arm.hgl",
-            include_str!("fixtures/audit.wiring_switch_in_temporal_arm.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.wiring_switch_in_temporal_arm.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1360,7 +1364,9 @@ fn a_covering_switch_is_written_as_a_loop_return_continuation() {
     let emitted = emit_with(
         &[(
             "audit.covered_switch_loop_return.hgl",
-            include_str!("fixtures/audit.covered_switch_loop_return.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.covered_switch_loop_return.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -2447,7 +2453,9 @@ fn a_field_assignment_rebinds_the_var() {
         &[
             (
                 "demo.rebind_place.hgl",
-                include_str!("fixtures/demo.rebind_place.hgl"),
+                include_str!(
+                    "../../hgl_cli/tests/hgraph/fixtures/full/places/demo.rebind_place.hgl"
+                ),
             ),
             (
                 "m.hgl",

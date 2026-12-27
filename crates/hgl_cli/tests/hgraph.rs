@@ -6,12 +6,6 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
-#[path = "hgraph/absent_children.rs"]
-mod absent_children;
-#[path = "hgraph/active_losses.rs"]
-mod active_losses;
-#[path = "hgraph/any_values.rs"]
-mod any_values;
 #[path = "hgraph/application_candidates.rs"]
 mod application_candidates;
 #[path = "hgraph/application_output.rs"]
@@ -33,48 +27,37 @@ mod branch_samples;
 mod build_reuse;
 #[path = "hgraph/captured_functions.rs"]
 mod captured_functions;
-#[path = "hgraph/captured_lists.rs"]
-mod captured_lists;
 #[path = "hgraph/channels.rs"]
 mod channels;
 #[path = "hgraph/checked_calls.rs"]
 mod checked_calls;
 #[path = "hgraph/child_sinks.rs"]
 mod child_sinks;
-#[path = "hgraph/collection_operations.rs"]
-mod collection_operations;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
 #[path = "hgraph/composite_entries.rs"]
 mod composite_entries;
-#[path = "hgraph/constant_parts.rs"]
-mod constant_parts;
 #[path = "hgraph/debug_tests.rs"]
 mod debug_tests;
 #[path = "hgraph/dict_runtime_keys.rs"]
 mod dict_runtime_keys;
-#[path = "hgraph/dictionary_selection.rs"]
-mod dictionary_selection;
 #[path = "hgraph/direct_calls.rs"]
 mod direct_calls;
 #[path = "hgraph/documents.rs"]
 mod documents;
 #[path = "hgraph/elements.rs"]
 mod elements;
-#[path = "hgraph/empty_tuples.rs"]
-mod empty_tuples;
 #[cfg(unix)]
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
 #[path = "hgraph/expect_guards.rs"]
 mod expect_guards;
-#[path = "hgraph/fixed_list_parameters.rs"]
-mod fixed_list_parameters;
+#[path = "hgraph/fixtures.rs"]
+mod fixtures;
 #[path = "hgraph/formatting.rs"]
 mod formatting;
-#[path = "hgraph/generic_equalities.rs"]
-mod generic_equalities;
+#[cfg(feature = "nightly")]
 #[path = "hgraph/generic_window_fields.rs"]
 mod generic_window_fields;
 #[path = "hgraph/graph_control.rs"]
@@ -83,27 +66,18 @@ mod graph_control;
 mod graph_depth;
 #[path = "hgraph/hgraph_0_9_36.rs"]
 mod hgraph_0_9_36;
+#[cfg(feature = "nightly")]
 #[path = "hgraph/instance_obligations.rs"]
 mod instance_obligations;
 #[cfg(unix)]
 #[path = "hgraph/jobs.rs"]
 mod jobs;
-#[path = "hgraph/key_wakes.rs"]
-mod key_wakes;
 #[path = "hgraph/keyed_fields.rs"]
 mod keyed_fields;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
-#[path = "hgraph/lifted_admission.rs"]
-mod lifted_admission;
-#[path = "hgraph/lifted_functions.rs"]
-mod lifted_functions;
-#[path = "hgraph/list_branch_entry.rs"]
-mod list_branch_entry;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
-#[path = "hgraph/list_whole_selection.rs"]
-mod list_whole_selection;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
 #[path = "hgraph/lost_children.rs"]
@@ -116,22 +90,13 @@ mod map_no_result;
 mod member_calls;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
-#[path = "hgraph/net_dictionary.rs"]
-mod net_dictionary;
-#[path = "hgraph/nullable_default.rs"]
-mod nullable_default;
 #[path = "hgraph/nullable_dict.rs"]
 mod nullable_dict;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
 #[path = "hgraph/octets.rs"]
 mod octets;
-#[path = "hgraph/optional_children.rs"]
-mod optional_children;
-#[path = "hgraph/own_tick.rs"]
-mod own_tick;
-#[path = "hgraph/own_validity.rs"]
-mod own_validity;
+#[cfg(feature = "nightly")]
 #[path = "hgraph/parent_order.rs"]
 mod parent_order;
 #[path = "hgraph/part_equality.rs"]
@@ -142,42 +107,22 @@ mod pools;
 mod progress;
 #[path = "hgraph/providers.rs"]
 mod providers;
-#[path = "hgraph/rebind_place.rs"]
-mod rebind_place;
 #[path = "hgraph/records.rs"]
 mod records;
-#[path = "hgraph/recursive_nullable.rs"]
-mod recursive_nullable;
-#[path = "hgraph/ref_start.rs"]
-mod ref_start;
-#[path = "hgraph/reference_children.rs"]
-mod reference_children;
+#[cfg(feature = "nightly")]
 #[path = "hgraph/reflected_packs.rs"]
 mod reflected_packs;
-#[path = "hgraph/requires_parent.rs"]
-mod requires_parent;
-#[path = "hgraph/result_marks.rs"]
-mod result_marks;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
 #[path = "hgraph/run_entry_order.rs"]
 mod run_entry_order;
 #[path = "hgraph/same_state.rs"]
 mod same_state;
-#[path = "hgraph/saved_entries.rs"]
-mod saved_entries;
 #[path = "hgraph/services.rs"]
 mod services;
-#[path = "hgraph/signal_inputs.rs"]
-mod signal_inputs;
-#[path = "hgraph/source_yields.rs"]
-mod source_yields;
-#[path = "hgraph/stop_activity.rs"]
-mod stop_activity;
+#[cfg(feature = "nightly")]
 #[path = "hgraph/string_append.rs"]
 mod string_append;
-#[path = "hgraph/struct_values.rs"]
-mod struct_values;
 #[path = "hgraph/supplied_configuration.rs"]
 mod supplied_configuration;
 #[path = "hgraph/temporal_forms.rs"]
@@ -186,30 +131,16 @@ mod temporal_forms;
 mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]
 mod tuple_fields;
-#[path = "hgraph/type_tests.rs"]
-mod type_tests;
-#[path = "hgraph/type_values.rs"]
-mod type_values;
-#[path = "hgraph/unbounded_source.rs"]
-mod unbounded_source;
 #[path = "hgraph/unbundled_structs.rs"]
 mod unbundled_structs;
 #[path = "hgraph/value_code_forms.rs"]
 mod value_code_forms;
-#[path = "hgraph/var_places.rs"]
-mod var_places;
-#[path = "hgraph/wake_guard.rs"]
-mod wake_guard;
 #[path = "hgraph/whole_forms.rs"]
 mod whole_forms;
 #[path = "hgraph/window_children.rs"]
 mod window_children;
 #[path = "hgraph/window_values.rs"]
 mod window_values;
-#[path = "hgraph/write_after_invalidate.rs"]
-mod write_after_invalidate;
-#[path = "hgraph/written_selection.rs"]
-mod written_selection;
 
 use std::fs;
 use std::path::Path;
