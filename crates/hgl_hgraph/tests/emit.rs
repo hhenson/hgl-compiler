@@ -191,10 +191,11 @@ adaptor listener serves heard {
     heard = if LIVE { first(1) } else { second(2) }
 }
 adaptor echo serves second { second = second.send }
+fn listened() -> i64 => heard()
 test t {
     bind listener
     bind echo
-    let seen = eval heard()
+    let seen = eval listened()
 }
 "#;
     module(text);
