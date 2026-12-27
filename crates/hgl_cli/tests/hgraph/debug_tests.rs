@@ -2,8 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-#[cfg(unix)]
-use std::process::Command;
 use std::process::Output;
 
 use serde_json::{Value, json};
