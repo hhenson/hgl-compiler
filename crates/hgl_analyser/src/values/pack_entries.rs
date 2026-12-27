@@ -410,7 +410,7 @@ impl<'a> Typer<'a> {
                     let value = self.read_source(&source, None);
                     let constant_zero = value.ty == Type::Scalar(Scalar::I64)
                         && matches!(
-                            self.read_present(source.view(), &value.ty),
+                            self.pack_pass_constant(&source, &value.ty, None),
                             Ok(ConstantValue::Int(0))
                         );
                     forwarded.push(ForwardedArgument {
