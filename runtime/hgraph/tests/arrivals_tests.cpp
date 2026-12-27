@@ -259,6 +259,32 @@ TEST_CASE("CSVC-11, TYPE-16i: a whole tuple does not hide a removal from a nulla
     CHECK(conflated<MaybeTuple>({null, removal}) == std::vector<MaybeTupleD>{null});
 }
 
+TEST_CASE("CSVC-11, TYPE-16i.4–5: invalid removals survive conflation for publication to report") {
+    const PairD bad_field{.removed_ = {str{"missing"}}};
+    const PairD given{.a = 1};
+    CHECK(conflated<PairTS>({bad_field, given}) == std::vector<PairD>{bad_field, given});
+
+    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePairD = Change<MaybePair>;
+    const MaybePairD null_pair{};
+    const MaybePairD remove_field{bad_field};
+    CHECK(conflated<MaybePair>({null_pair, remove_field}) == std::vector<MaybePairD>{null_pair, remove_field});
+
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeepD = Change<MaybeDeep>;
+    const MaybeDeepD null_deep{};
+    const MaybeDeepD remove_nested_field{t::d_::Deep{.pair = bad_field}};
+    CHECK(conflated<MaybeDeep>({null_deep, remove_nested_field}) ==
+          std::vector<MaybeDeepD>{null_deep, remove_nested_field});
+
+    using MaybeTuple = TS<Optional<std::tuple<i64, i64>>>;
+    using MaybeTupleD = Change<MaybeTuple>;
+    const MaybeTupleD null_tuple{};
+    const MaybeTupleD remove_position{MaybeTupleD::delta_type{{}, {2}}};
+    CHECK(conflated<MaybeTuple>({null_tuple, remove_position}) ==
+          std::vector<MaybeTupleD>{null_tuple, remove_position});
+}
+
 TEST_CASE("CSVC-11, TYPE-16i: the removal of what holds a nullable does not hide a removal from it") {
     using MaybePair = TS<Optional<t::Pair>>;
     const Change<MaybePair> removal{PairD{.removed_ = {str{"a"}}}};
@@ -336,6 +362,73 @@ TEST_CASE("CSVC-11, TYPE-16h: a removed list keeps its size where it had no valu
     }
     pending.begin_cycle();
     CHECK(pending.take() == std::vector<ListedD>{empty, removal});
+}
+
+TEST_CASE("CSVC-11, TYPE-16h.6: a list removal sees the value left by earlier offers") {
+    using Nested = Growing<Rows>;
+    using NestedD = Change<Nested>;
+    const NestedD size_only{.updated = {{0, RowsD{.size_modified = 2}}}};
+    const NestedD remove_row{.removed = {0}};
+    const NestedD update_row{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+    const std::vector<NestedD> offers{size_only, remove_row, update_row, remove_row};
+    CHECK(conflated<Nested>(offers) == offers);
+
+    using Listed = hgraph::UnNamedTSB<Field<"_0", Rows>, Field<"_1", Int>>;
+    using Fixed = TSL<Listed, 2>;
+    using FixedD = Change<Fixed>;
+    Change<Listed> clear_scalar;
+    clear_scalar.removed = {1};
+    const FixedD clear_field{.updated = {{0, clear_scalar}}};
+    const FixedD remove_tuple{.removed = {0}};
+    const std::vector<FixedD> nested_offers{clear_field, remove_tuple};
+    CHECK(conflated<Fixed>(nested_offers) == nested_offers);
+}
+
+TEST_CASE("CSVC-11, TYPE-16h.6: repeated removals of a row share one publication step") {
+    using Fixed = TSL<Rows, 1>;
+    using D = Change<Fixed>;
+    const D remove{.removed = {0}};
+    const D update{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+
+    Conflated<D, Fixed> pending;
+    for (int i = 0; i < 10'000; ++i) {
+        pending.push(D{remove});
+    }
+    pending.push(D{update});
+    for (int i = 0; i < 10'000; ++i) {
+        pending.push(D{remove});
+    }
+    pending.begin_cycle();
+    CHECK(pending.take() == std::vector<D>{remove, update, remove});
+}
+
+TEST_CASE("CSVC-11, TYPE-16h.6: alternating row removals share a step until an offer changes the list") {
+    using Fixed = TSL<Rows, 2>;
+    using D = Change<Fixed>;
+    const D first{.removed = {0}};
+    const D second{.removed = {1}};
+    const D both{.removed = {0, 1}};
+    const D update{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+    std::vector<D> offers;
+    for (int i = 0; i < 10'000; ++i) {
+        offers.push_back(i % 2 == 0 ? first : second);
+    }
+    offers.push_back(update);
+    offers.push_back(second);
+    offers.push_back(first);
+    CHECK(conflated<Fixed>(std::move(offers)) == std::vector<D>{both, update, both});
+
+    for (const D& malformed : {D{.removed = {-1}}, D{.removed = {2}}}) {
+        CHECK(conflated<Fixed>({first, malformed, second}) == std::vector<D>{first, malformed, second});
+    }
+
+    using Nested = Growing<Rows>;
+    using NestedD = Change<Nested>;
+    const NestedD remove_first{.removed = {0}};
+    const NestedD remove_second{.removed = {1}};
+    const NestedD shrink{.size_modified = 1};
+    CHECK(conflated<Nested>({remove_first, shrink, remove_second}) ==
+          std::vector<NestedD>{remove_first, shrink, remove_second});
 }
 
 TEST_CASE("CSVC-11, TYPE-16f: a delta that no list can take merges with none, and fails where it is published") {

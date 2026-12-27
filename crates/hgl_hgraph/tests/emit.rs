@@ -6892,7 +6892,7 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         // child the index counts from the current end, the list an input
         // it observes and the index a constant connection (FN-3).
         "::hgraph::In<\"list\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> list_",
-        "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>> index_",
+        "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> index_",
         "::hglrt::select_element(list_, index_, out_);",
         "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, (-1));",
         "::hgraph::wire<selected_00_>(wiring_, values_hgl, port_01_).as<::hgraph::TS<::hgraph::Int>>()",
