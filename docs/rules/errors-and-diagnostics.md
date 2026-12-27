@@ -406,8 +406,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Scalar arithmetic in written nodes reports the failing operator’s line.
-- A lifted scalar native reports the operator’s line. The first call in wiring can fail even when
+- Following a reference preserves the first failure by rank (TIME-2, #3796).
+- Reports a bounds failure at its `eval` (item 5). Preserves the first failure
+  and a later stop failure under `assert raises` (item 6).
+- Scalar arithmetic in written nodes and lifted calls reports the failing
+  operator’s line (ERR-17.3). The first lifted call in wiring can fail even when
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes, adaptors and lifted HGL bodies.
 - A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

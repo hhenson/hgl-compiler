@@ -873,6 +873,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- Whole dictionary invalidation retires the entries and their designations.
+  A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
 - Hand-wired windows start afresh after withdrawal, cancelling pending
   exits, including one due that cycle. Invalidation of window children remains open.
@@ -1045,7 +1047,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A writer can invalidate a dictionary entry alone. Invalidation of a part inside that entry remains open.
+- A writer can invalidate a whole dictionary or an entry alone. Invalidation of a part inside that entry remains open.
 
 ## ASG-1
 
@@ -1436,6 +1438,12 @@ hgraph: partial
   tags graph wiring failures with the construction phase and HGL raise site.
 - Left: Cleanup errors use the runtime's failure report.
 
+hgl-rust: partial
+
+- On shutdown, every live tree or ordered reduction step stops even if
+  another panics. The first panic names the reduction and stop phase
+  (#3796). Emitting reductions remains open.
+
 ## CRUN-7
 
 runner: planned
@@ -1582,6 +1590,12 @@ hgraph: partial
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
+
+hgl-rust: partial
+
+- Dictionary members see current splits in stop, including a key that
+  arrived before a failure prevented the host from running (TIME-5, #3796).
+  Split growing lists remain open.
 
 ## MAP-8
 

@@ -733,3 +733,102 @@ fn replacing_the_backing_dictionary_keeps_the_ordered_step() {
     gives::<i64>(w, &["1 12", "2 13"]);
     assert_eq!(counts(), (1, 1, 2));
 }
+
+/// A native panic payload whose destructor also panics.
+struct BadDrop;
+
+impl Drop for BadDrop {
+    fn drop(&mut self) {
+        panic!("discarded payload");
+    }
+}
+
+/// CRUN-6. Each start gets its own number so missing stops are observable.
+#[derive(Default)]
+struct PanickingStop<const BAD_DROP: bool>(usize);
+
+thread_local! {
+    static STOPPED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+impl<const BAD_DROP: bool> ReduceStep for PanickingStop<BAD_DROP> {
+    type Member = i64;
+    type Acc = i64;
+
+    fn start(&mut self) {
+        self.0 = STARTS.get() + 1;
+        STARTS.set(self.0);
+    }
+
+    fn stop(&mut self) {
+        let count = STOPPED.with_borrow_mut(|seen| {
+            seen.push(self.0);
+            seen.len()
+        });
+        if BAD_DROP {
+            match count {
+                1 => panic!("first"),
+                2 => std::panic::panic_any(BadDrop),
+                _ => return,
+            }
+        }
+        panic!("stop {}", self.0);
+    }
+
+    fn combine(&mut self, a: i64, b: &i64) -> Result<Reduction<i64>, Fault> {
+        Ok(Reduction::Value(a + b))
+    }
+}
+
+/// CRUN-6, RED-9. No order assumed between steps.
+fn check_stop_panic<const BAD_DROP: bool>(ordered: bool) {
+    use hgl_engine::{Failure, Phase};
+
+    STARTS.set(0);
+    let mut w = Wiring::new();
+    let entries = dict(&mut w, vec![(1, (0..4).map(|i| Set(i, i + 1)).collect())]);
+    let result = if ordered {
+        let seed = value(&mut w, vec![(1, 0)]);
+        w.reduce_ordered::<PanickingStop<BAD_DROP>>(entries, seed)
+    } else {
+        w.reduce::<PanickingStop<BAD_DROP>, _>(entries, None)
+    };
+    w.result(result);
+    let failed = drive(
+        w,
+        |_| {},
+        |_, result: In<'_, i64>| {
+            assert_eq!(result.value(), Some(&10));
+        },
+    )
+    .unwrap_err();
+    let mut stopped = STOPPED.take();
+    let expected = if ordered { 4 } else { 3 };
+    assert_eq!(STARTS.take(), expected);
+    assert_eq!(failed.first.code, Failure::PANIC);
+    assert_eq!(failed.first.phase, Phase::Stop);
+    let message = if BAD_DROP {
+        "first".to_owned()
+    } else {
+        format!("stop {}", stopped[0])
+    };
+    assert_eq!(failed.first.panic, Some(message));
+    stopped.sort_unstable();
+    assert_eq!(stopped, (1..=expected).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_panicking_step_still_stops_the_rest_of_the_tree() {
+    check_stop_panic::<false>(false);
+}
+
+#[test]
+fn a_panicking_step_still_stops_the_rest_of_the_chain() {
+    check_stop_panic::<false>(true);
+}
+
+/// CRUN-6. Discarding the second panic cannot prevent the third stop.
+#[test]
+fn a_panicking_payload_keeps_the_first_failure_and_stops_the_rest() {
+    check_stop_panic::<true>(false);
+}
