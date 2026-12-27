@@ -31,7 +31,7 @@ use super::slots::{Assigned, Slot, Takes};
 use super::unification::{expanded_pack, infer, tuple_pack_cardinality, type_pack};
 use super::{SourceUse, Typer, Written};
 use crate::body::terms::{Aggregate, Term};
-use crate::declared::mentions;
+use crate::declared::{mentions, substitute_with_packs, substitute_within};
 use crate::hir::{
     Callee, Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory,
 };
@@ -1686,6 +1686,66 @@ fn known_place(place: &Type, ty: &Type, given: (&[GenericParameter], &[Location]
         },
         _ => Type::Unknown,
     }
+}
+
+/// GEN-10, GEN-13: expand the call's packs before substituting fixed
+/// arguments. An undecided pack cannot supply a value parameter's type.
+pub(super) fn packed_value_pattern(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    packs: &[TypePackArgument],
+) -> Type {
+    let mut sequences = Vec::new();
+    for (index, generic) in generics.iter().enumerate() {
+        let at = generic.at;
+        if !matches!(generic.kind, GenericKind::Pack { .. })
+            || !(mentions(pattern, &[at])
+                || pattern.any_part(
+                    &|part| matches!(part, Type::Expansion { pack, .. } if *pack == at),
+                    &|_| false,
+                ))
+        {
+            continue;
+        }
+        let Some(pack) = packs.iter().find(|pack| {
+            pack.parameter == index && !pack.infer_from_arguments && pack.forwarded_from.is_none()
+        }) else {
+            return Type::Unknown;
+        };
+        sequences.push((at, pack.types.clone()));
+    }
+    if sequences.is_empty() {
+        pattern.clone()
+    } else {
+        with_written_packs(pattern, &[], &sequences)
+    }
+}
+
+/// A `ty` with the arguments of `map` in place, and each
+/// of `packs` expanded where a tuple or a struct names it (GEN-10d).
+pub(super) fn with_written_packs(
+    ty: &Type,
+    map: &[(Location, &Argument)],
+    packs: &[(Location, Vec<Type>)],
+) -> Type {
+    if packs.is_empty() {
+        return substitute_within(ty, map);
+    }
+    let weight = packs
+        .iter()
+        .flat_map(|(_, types)| types)
+        .map(crate::declared::weight)
+        .fold(1, usize::saturating_add);
+    substitute_with_packs(
+        ty,
+        map,
+        &|_, _, _| None,
+        &|at| {
+            let (_, types) = packs.iter().find(|(pack, _)| *pack == at)?;
+            Some(types.clone())
+        },
+        weight,
+    )
 }
 
 /// GEN-2b, GEN-10: `pattern` with each expanded pack that `bound` gives the

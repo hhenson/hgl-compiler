@@ -10,8 +10,8 @@ use super::held::holds_trace;
 use super::held::{atomic_in_ordinary, ordinary_place};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
-    bind_packs, contextual_inputs, forwards_caller_pack, is_pack, settled_packs, spreads_two_packs,
-    supplies_pack, waiting_for_part, without_packs,
+    bind_packs, contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern,
+    settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
 };
 use crate::body::TokenSite;
 use crate::declared::MemberTypes;
@@ -3435,7 +3435,7 @@ fn ready_values(
         .extract_if(.., |(index, _)| {
             matches!(&generics[*index].kind, GenericKind::Value(ty)
             if whole(&generic_value_place(
-                &super::inference::packed_value_pattern(ty, generics, packs), &own, found,
+                &packed_value_pattern(ty, generics, packs), &own, found,
             )))
         })
         .collect()

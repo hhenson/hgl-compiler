@@ -28,15 +28,15 @@ use super::fit::{
     display_sized_type, fixed_list_for_unsized, not_null, nullable, open, placed, whole,
 };
 use super::forms::Taken;
-use super::held::{publications, takes_ticks, trace_input_type, trace_pack_type};
+use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::quantifiers;
 use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
-    open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
-    without_partial_packs,
+    open_callback_inputs, open_pack, packed_value_pattern, partial_packs, reopen,
+    without_later_parts, without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
 use super::{Fact, Typer, Written};
@@ -73,39 +73,6 @@ pub(super) fn generic_value_place(
         .zip(found.iter().map(|value| value.as_ref().unwrap_or(&unknown)))
         .collect();
     placed(substitute_within(pattern, &map), own)
-}
-
-/// GEN-10, GEN-13: expand the call's packs before substituting fixed
-/// arguments. An undecided pack cannot supply a value parameter's type.
-pub(super) fn packed_value_pattern(
-    pattern: &Type,
-    generics: &[GenericParameter],
-    packs: &[hir::TypePackArgument],
-) -> Type {
-    let mut sequences = Vec::new();
-    for (index, generic) in generics.iter().enumerate() {
-        let at = generic.at;
-        if !matches!(generic.kind, GenericKind::Pack { .. })
-            || !(mentions(pattern, &[at])
-                || pattern.any_part(
-                    &|part| matches!(part, Type::Expansion { pack, .. } if *pack == at),
-                    &|_| false,
-                ))
-        {
-            continue;
-        }
-        let Some(pack) = packs.iter().find(|pack| {
-            pack.parameter == index && !pack.infer_from_arguments && pack.forwarded_from.is_none()
-        }) else {
-            return Type::Unknown;
-        };
-        sequences.push((at, pack.types.clone()));
-    }
-    if sequences.is_empty() {
-        pattern.clone()
-    } else {
-        super::requests::with_written_packs(pattern, &[], &sequences)
-    }
 }
 
 impl<'a> Typer<'a> {
@@ -2165,6 +2132,13 @@ impl<'a> Typer<'a> {
             places.generics,
             &learned.found,
         );
+        // TYPE-9, TST-5: known parts of a provisional constructor field
+        // shape an ordinary trace value while the other parts are inferred.
+        let read_as = if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
+            ordinary_place(self.env.program, &read_as)
+        } else {
+            Cow::Borrowed(read_as.as_ref())
+        };
         // TST-16: what a trace is where a `const fn` is given it
         // says what the parameter is, as any value's type does.
         let as_given = |value: hir::Expr| {
