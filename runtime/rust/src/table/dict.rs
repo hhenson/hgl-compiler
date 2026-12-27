@@ -193,10 +193,10 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
             .finish_with(|cell, valid| cell.publish(now, valid));
     }
 
-    fn slot(&mut self, key: K) -> u32 {
-        let (at, retired) = self.table.slot(key);
+    fn slot(&mut self, key: K, restoring: bool) -> u32 {
+        let (at, previous) = self.table.slot(key, restoring);
         let slots = &mut self.table.slots;
-        if let Some(old) = retired {
+        if let Some(old) = previous {
             // END-10. New identity on a rewalk, same cycle baseline. The value
             // that left stays in the old slot until the drain.
             let stamp = slots[old].entry.stamp();
@@ -212,7 +212,7 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
 
     /// Publishes one entry in a dictionary that bars nothing (TIME-7).
     pub(super) fn set(&mut self, key: K, value: V) {
-        let at = self.slot(key);
+        let at = self.slot(key, true);
         self.put(at, value);
     }
 
@@ -324,7 +324,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
     /// MAP-10. Start a member without publishing an entry value.
     pub fn enter(&mut self, key: K) -> Result<(), &'static str> {
         self.dict.table.check_write()?;
-        let at = self.dict.slot(key);
+        let at = self.dict.slot(key, true);
         self.dict.table.mark(at, 0, HELD);
         Ok(())
     }
@@ -332,8 +332,14 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
     /// TIME-7. Publish one entry. A removal permits a later write.
     pub fn set(&mut self, key: K, value: V) -> Result<(), &'static str> {
         self.dict.table.check_write()?;
-        let at = self.dict.slot(key);
-        self.publish(at, value)
+        // Reject a barred write before moving a removed entry.
+        if self.barred
+            && let Some(at) = self.dict.table.locate(&key, hash(&key))
+        {
+            self.dict.table.check_entry(at)?;
+        }
+        self.dict.set(key, value);
+        Ok(())
     }
 
     /// END-10, TIME-7. Update an already bound member without hashing.
@@ -343,16 +349,11 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
         let Some(at) = self.dict.table.resolve(id) else {
             return Ok(false);
         };
-        self.publish(at, value)?;
-        Ok(true)
-    }
-
-    fn publish(&mut self, at: u32, value: V) -> Result<(), &'static str> {
         if self.barred {
             self.dict.table.check_entry(at)?;
         }
         self.dict.put(at, value);
-        Ok(())
+        Ok(true)
     }
 
     /// END-5. Drop the key as well as its value, if present.
@@ -363,7 +364,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
     /// END-11, END-4. Invalidate only this child. Remember the barrier
     /// even for an absent key, without publishing or adding that key.
     pub fn invalidate_entry(&mut self, key: K) {
-        let at = self.dict.slot(key);
+        let at = self.dict.slot(key, false);
         let table = &mut self.dict.table;
         if table.held(at) {
             table.invalidate(at);

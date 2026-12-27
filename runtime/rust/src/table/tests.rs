@@ -592,7 +592,7 @@ fn a_slot_that_nothing_touched_can_move() {
 /// at the same time. Each move costs the same, however many there are, and the
 /// lists name each key once. Every third key moves twice.
 #[test]
-fn a_batch_that_returns_is_followed_in_one_pass() {
+fn a_batch_that_returns_updates_both_lists_in_linear_work() {
     for keys in [8_u32, 64, 512] {
         let mut t = Table::<i64>::default();
         t.begin(1);
@@ -619,8 +619,10 @@ fn a_batch_that_returns_is_followed_in_one_pass() {
             })
             .collect();
         assert_eq!(t.finish().keys, keys);
-        // Once in the cycle's list and twice in that of the walk.
-        assert_eq!(crate::trial::counts().touches, 3 * keys as usize);
+        // A cycle replacement and a finish per key. A second move
+        // replaces the slot in both lists.
+        let visits = 2 * keys + 2 * keys.div_ceil(3);
+        assert_eq!(crate::trial::counts().touches, visits as usize);
         assert_eq!(t.net(2), Net::default());
         assert_eq!(t.touched_at(2), there);
         assert_eq!(t.latest(2), there);
@@ -632,6 +634,57 @@ fn a_batch_that_returns_is_followed_in_one_pass() {
         there.extend((0..more).map(|key| t.enter(1_000 + i64::from(key)).unwrap()));
         there.sort_unstable();
         assert!(there.into_iter().eq(0..t.slots()));
+    }
+}
+
+/// END-10, TIME-7. Return one member per walk, in reverse order. No
+/// earlier removal or return should need another visit on each walk.
+#[test]
+fn separate_returns_visit_only_the_returning_members() {
+    for keys in [8_u32, 64, 512] {
+        let mut t = Table::<i64>::default();
+        t.begin(1);
+        for key in 0..keys {
+            let at = t.reserve(key.into());
+            t.join(at);
+            t.written(at).unwrap();
+        }
+        t.finish();
+        t.begin(2);
+        for at in 0..keys {
+            t.leave(at);
+        }
+        t.finish();
+
+        crate::trial::counts();
+        let mut current = vec![0; keys as usize];
+        for old in (0..keys).rev() {
+            t.begin(2);
+            let at = t.renew(old);
+            t.join(at);
+            t.written(at).unwrap();
+            current[old as usize] = at;
+            assert_eq!(
+                t.finish(),
+                Net {
+                    keys: 1,
+                    entries: 1
+                }
+            );
+            assert_eq!(t.latest(2), &[at]);
+            assert_eq!(t.net(2).keys, old);
+            assert_eq!(t.net(2).entries, keys);
+            assert_eq!(*t.key(old), i64::from(old));
+            assert!(!t.held(old));
+        }
+        assert_eq!(crate::trial::counts().touches, 2 * keys as usize);
+        assert_eq!(t.touched_at(2), current);
+        for (key, at) in current.into_iter().enumerate() {
+            assert_eq!(t.find(&(key as i64)), Some(at));
+        }
+        t.begin(3);
+        assert!(t.touched_at(3).is_empty());
+        assert!(t.latest(3).is_empty());
     }
 }
 

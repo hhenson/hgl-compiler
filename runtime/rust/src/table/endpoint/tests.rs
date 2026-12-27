@@ -195,6 +195,39 @@ fn a_rewalk_cannot_reuse_an_exhausted_slot() {
     assert_eq!(slots(&place), 3);
 }
 
+/// END-10. A later walk restores the key but the old target has ended.
+#[test]
+fn a_returning_key_leaves_its_old_value_until_the_next_cycle() {
+    let value = Arc::new(());
+    let mut place = Stamped::never(Dict::<i64, Box<Arc<()>>>::default());
+    Evaluation::new(&mut place, 1).set(1, Box::new(value.clone()));
+    let old = place.inside().slots().entry_id(0);
+    Evaluation::new(&mut place, 2).remove(1);
+    assert!(place.inside().named(old).is_none());
+    Evaluation::new(&mut place, 2).set(1, Box::default());
+    let dict = place.inside();
+    assert!(dict.named(old).is_none());
+    assert!(Arc::ptr_eq(dict.place(old.slot).unwrap().inside(), &value));
+    assert_eq!(Arc::strong_count(&value), 2);
+    Evaluation::new(&mut place, 3).remove(7);
+    assert_eq!(Arc::strong_count(&value), 1);
+}
+
+/// END-10. A removal undone before the evaluation ends keeps the target.
+#[test]
+fn restoration_in_one_evaluation_updates_the_same_target() {
+    let value = Arc::new(());
+    let mut place = Stamped::never(Dict::<i64, Box<Arc<()>>>::default());
+    Evaluation::new(&mut place, 1).set(1, Box::new(value.clone()));
+    let old = place.inside().slots().entry_id(0);
+    let mut out = Evaluation::new(&mut place, 2);
+    out.remove(1);
+    out.set(1, Box::default());
+    drop(out);
+    assert!(place.inside().named(old).is_some());
+    assert_eq!(Arc::strong_count(&value), 1);
+}
+
 /// END-10. Nothing is freed inside a cycle: the value that left stays where it
 /// was, also where the key has another slot by then.
 #[test]
