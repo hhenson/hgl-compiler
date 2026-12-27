@@ -5284,6 +5284,76 @@ pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Typ
     }
 }
 
+/// `actual`, the type `value` was read with where nothing was expected of
+/// it, with each list written out that `pattern` gives a sized place given
+/// the number of its entries for its size, at any depth of lists and tuples
+/// written out: `[1, 2, 3]` for a `list<T, N>` is a `list<i64, 3>`. TYPE-10
+/// and EXPR-9: "The annotation selects the collection type. So does the
+/// type of a parameter or a field, whether or not its element types are
+/// bound". A list that is not written there, a local's `list<i64>`, has no
+/// count to give, and stays as it is.
+pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    match (pattern, &value.kind, actual) {
+        (Type::Nullable(pattern), _, actual) => counted(pattern, value, actual),
+        (
+            Type::List {
+                element: pattern,
+                size,
+            },
+            hir::ExprKind::Sequence(entries),
+            Type::List {
+                element,
+                size: None,
+            },
+        ) => {
+            // The entries are of one type, which the first that is itself
+            // written out gives its sizes. The others are held to it when
+            // they are read again at the place's type.
+            let element = match entries.iter().find(|entry| {
+                matches!(
+                    entry.kind,
+                    hir::ExprKind::Sequence(_) | hir::ExprKind::Tuple(_)
+                )
+            }) {
+                Some(entry) => counted(pattern, entry, *element),
+                None => *element,
+            };
+            Type::list(
+                element,
+                size.as_ref().and_then(|_| entry_count(entries.len())),
+            )
+        }
+        // Entries that give no one type of their own, `[]` or two structs
+        // of one abstract, are counted all the same.
+        (Type::List { size: Some(_), .. }, hir::ExprKind::Sequence(entries), Type::Unknown) => {
+            Type::list(Type::Unknown, entry_count(entries.len()))
+        }
+        // CTRL-10: a block is its value, and an `if` its branches, each
+        // held to the place when it is read again.
+        (
+            _,
+            hir::ExprKind::Block {
+                value: Some(value), ..
+            },
+            actual,
+        )
+        | (_, hir::ExprKind::If { then: value, .. }, actual) => counted(pattern, value, actual),
+        (Type::Tuple(patterns), hir::ExprKind::Tuple(entries), Type::Tuple(actuals))
+            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
+        {
+            Type::Tuple(
+                patterns
+                    .iter()
+                    .zip(entries)
+                    .zip(actuals)
+                    .map(|((pattern, entry), actual)| counted(pattern, entry, actual))
+                    .collect(),
+            )
+        }
+        (_, _, actual) => actual,
+    }
+}
+
 /// The constant that stands for a generic value nothing has said
 /// anything of, in an output requested in part: it agrees with any, and
 /// decides nothing.
