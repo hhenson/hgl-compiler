@@ -36,7 +36,7 @@ use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
 use hgl_lower::types::read_with_children;
 
 use super::Emitter;
-use super::expectations::{Guard, Raising};
+use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
@@ -946,7 +946,7 @@ impl Emitter<'_> {
             }
             self.in_context(&mut context, |emitter| {
                 if let Some(hook) = &node.start {
-                    emitter.hook_block(&mut scope, &hook.code, 2, &mut written);
+                    emitter.code_block(&mut scope, &hook.code, 2, &mut written);
                 }
             });
             let closing = self.debug_end(at, at.span.end, format!("{INDENT}}}\n"));
@@ -1144,9 +1144,9 @@ impl Emitter<'_> {
                     }
                 }
                 guards.push(Guard {
-                    line,
                     admitted,
                     bound,
+                    ..Guard::always(line)
                 });
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
@@ -1271,7 +1271,7 @@ impl Emitter<'_> {
             let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
                 if let Some(hook) = &node.stop {
-                    emitter.hook_block(&mut scope, &hook.code, 2, &mut written);
+                    emitter.code_block(&mut scope, &hook.code, 2, &mut written);
                 }
             });
             let mut closing = format!("{INDENT}}}\n");
@@ -1365,7 +1365,7 @@ impl Emitter<'_> {
             .cloned()
             .collect();
         self.in_context(&mut guarded, |emitter| {
-            emitter.guards(expectations, guards, &names, Raising::Fails, 2, text);
+            emitter.guards(expectations, guards, &names, None, 2, text);
         });
     }
 
@@ -1542,7 +1542,7 @@ impl Emitter<'_> {
             if let Some(current) = emitter.temporal.as_mut() {
                 current.selected_empty = matches!(handler.header.selects, Selects::None);
             }
-            emitter.hook_block(&mut scope, &handler.header.body.code, 3, &mut written);
+            emitter.code_block(&mut scope, &handler.header.body.code, 3, &mut written);
             if let Some(current) = emitter.temporal.as_mut() {
                 current.selected_empty = false;
             }
@@ -2754,7 +2754,7 @@ impl Family for Nodes {
         {
             let indent = INDENT.repeat(depth);
             for action in actions {
-                if !emitter.hook_action(scope, &action, depth, &indent, text) {
+                if !emitter.code_action(scope, &action, depth, &indent, text) {
                     break;
                 }
             }

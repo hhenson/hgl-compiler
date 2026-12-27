@@ -251,6 +251,7 @@ fn outputs(name: &str, a: &Program, b: &Program, reports: &Diagnostics) {
         let mut text = hgl_lower::print::lowered(&lowered);
         text.push_str(&hgl_lower::print::graphs(&lowered, None));
         text.push_str(&hgl_lower::print::nodes(&lowered, None));
+        text.push_str(&hgl_lower::print::functions(&lowered, None));
         (ds, text)
     };
     let (left, first) = lower(a);

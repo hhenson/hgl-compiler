@@ -91,6 +91,7 @@ analyser: partial
 lowering: partial
 
 - Says where building a graph can fail before its nodes start, through the graphs it calls, and so which child is composed when it is selected (`hgl_lower::graphs`, `selection`).
+- Says of each value function which contextual reads in its `expect` lines and its body end it with its own error (`hgl_lower::code::Function::propagates`), and whether a false line does (`raises`, FN-20, #3782). Tested in the golden `functions` and `tests/check.rs`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

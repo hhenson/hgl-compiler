@@ -44,7 +44,7 @@ fn block_leaves(block: &Block) -> bool {
         .statements
         .iter()
         .any(|statement| match &statement.kind {
-            StatementKind::Leave => true,
+            StatementKind::Leave | StatementKind::Give(_) => true,
             StatementKind::Let { value, .. }
             | StatementKind::Publish {
                 change: Change::Whole(value),
@@ -124,6 +124,10 @@ impl Writer<'_> {
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
                     let _ = writeln!(text, "{tab}return Ok(());");
+                }
+                // FN-7. Only a value function gives a value.
+                StatementKind::Give(_) => {
+                    self.decline(statement.at, "a value function's `return` in a node");
                 }
                 StatementKind::Typed(_) => self.decline(statement.at, "a `Typed` statement"),
             }
