@@ -253,16 +253,8 @@ impl Typer<'_> {
         &self,
         template: &FunctionType,
     ) -> Option<Box<FunctionType>> {
-        let bindings: Vec<_> = template
-            .types()
-            .filter_map(|ty| {
-                let Type::Parameter { at, .. } = ty else {
-                    return None;
-                };
-                self.singleton_type_bound(ty)
-                    .map(|bound| (*at, Argument::Type(bound)))
-            })
-            .collect();
+        let bindings =
+            self.singleton_callback_bindings(|at| template.types().any(|ty| mentions(ty, &[at])));
         if bindings.is_empty() {
             return None;
         }
@@ -273,6 +265,28 @@ impl Typer<'_> {
             return None;
         };
         Some(projected)
+    }
+
+    /// GEN-7c: the caller's type parameters fixed to a single type and
+    /// used by this callback's signature or written arguments.
+    pub(super) fn singleton_callback_bindings(
+        &self,
+        used: impl Fn(hgl_diagnostics::Location) -> bool,
+    ) -> Vec<(hgl_diagnostics::Location, Argument)> {
+        self.env
+            .signature
+            .generics
+            .iter()
+            .filter(|parameter| used(parameter.at))
+            .filter_map(|parameter| {
+                let ty = Type::Parameter {
+                    name: parameter.name.clone(),
+                    at: parameter.at,
+                };
+                self.singleton_type_bound(&ty)
+                    .map(|bound| (parameter.at, Argument::Type(bound)))
+            })
+            .collect()
     }
 
     /// GEN-18b: the law of an operator call's argument. One that gives on a

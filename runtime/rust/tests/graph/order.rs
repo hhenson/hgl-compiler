@@ -95,3 +95,56 @@ fn time_does_not_go_back() {
     let mut run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
     let _ = run.cycle(4);
 }
+
+/// TIME-2, ERR-17. Two reference producers put the failing reader at
+/// rank 3. The three ordinary passes put its competitor at rank 4.
+#[test]
+fn following_a_reference_adds_no_rank() {
+    use crate::common::members::drive;
+    use crate::common::refs::{Relay, row};
+
+    let mut wiring = Wiring::new();
+    let source = row(&mut wiring, "1");
+    let mut followed = source;
+    for _ in 0..2 {
+        let relay = wiring.node::<Relay>((), (followed,));
+        followed = wiring.follow(relay);
+    }
+    let near = wiring.node::<Pass>(3, (followed,));
+    let deep = (10..=13).fold(source, |last, id| wiring.node::<Pass>(id, (last,)));
+    let result = wiring.node::<Join>(20, (near, deep));
+    wiring.result(result);
+    fail(&["run 3", "run 13"]);
+    let failed = drive(wiring, |_| {}, |_, _: hgl_engine::In<'_, i64>| {}).unwrap_err();
+    fail(&[]);
+    assert_eq!((failed.first.code, failed.first.at.line), (TOLD, 3));
+}
+
+/// TIME-2 item 3, ERR-17. Even an unread whole argument at rank 3
+/// puts the host after the competing failure at rank 2.
+#[test]
+fn an_unread_argument_counts_for_the_map_rank() {
+    use crate::common::members::{Act::Set, MAP, drive};
+    use crate::common::refs::{keyed, row};
+    use crate::nodes::Quiet;
+    use hgl_engine::{Dict, In};
+
+    let mut wiring = Wiring::new();
+    let d = keyed(&mut wiring, &[&[Set(7, 42)]]);
+    let source = row(&mut wiring, "1");
+    let one = wiring.node::<Pass>(1, (source,));
+    let late = wiring.node::<Pass>(2, (one,));
+    let late = wiring.node::<Pass>(3, (late,));
+    wiring.node::<Quiet>((), (late,));
+    let result = wiring.map(MAP, hgl_engine::Join::Inner, (d,), |inner, (v,)| {
+        let _unused = inner.outer(late);
+        inner.node::<Pass>(4, (v,))
+    });
+    wiring.result(result);
+    let before = wiring.node::<Pass>(5, (one,));
+    wiring.node::<Quiet>((), (before,));
+    fail(&["run 4", "run 5"]);
+    let failed = drive(wiring, |_| {}, |_, _: In<'_, Dict<i64, i64>>| {}).unwrap_err();
+    fail(&[]);
+    assert_eq!((failed.first.code, failed.first.at.line), (TOLD, 5));
+}

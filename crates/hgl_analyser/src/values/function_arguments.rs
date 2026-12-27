@@ -30,7 +30,7 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
-use super::unification::type_pack;
+use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
@@ -107,6 +107,7 @@ impl<'a> Typer<'a> {
             (
                 constrained.as_ref().unwrap_or(template),
                 given.as_ref().map(|read| read.given.as_slice()),
+                inputs.anonymous_entries,
             ),
         )?;
         let map = signature
@@ -440,12 +441,34 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let bindings = if node.reference() {
-            let bindings = self.reference_bindings(node, name, public)?;
+            let mut bindings = self.reference_bindings(node, name, public)?;
             self.report_bindings(
                 token,
                 &bindings.explicit.fixed,
                 bindings.explicit.pack.as_ref(),
             );
+            // GEN-7c, FN-17: a concrete template can use a written type
+            // argument fixed by the caller's requirements.
+            if !reflected
+                && template
+                    .types()
+                    .all(|ty| whole(ty) && !crate::declared::names_parameter(ty))
+            {
+                let fixed = &mut bindings.explicit.fixed;
+                let stated = self.singleton_callback_bindings(|at| {
+                    fixed.iter().flatten().any(
+                        |argument| matches!(argument, Argument::Type(ty) if mentions(ty, &[at])),
+                    )
+                });
+                if !stated.is_empty() {
+                    let map: Vec<_> = stated.iter().map(|(at, ty)| (*at, ty)).collect();
+                    for argument in fixed.iter_mut().flatten() {
+                        if let Argument::Type(ty) = argument {
+                            *ty = substitute_within(ty, &map);
+                        }
+                    }
+                }
+            }
             Some(bindings)
         } else {
             None
@@ -903,7 +926,7 @@ impl<'a> Typer<'a> {
             (node, name),
             (&module.declarations[operator.declaration], public),
             bindings,
-            (template, Some(given)),
+            (template, Some(given), &[]),
         )?;
         // GEN-8b: nothing else in the signature shows the types of a pack
         // that only the reference writes, so its slot keeps them.
@@ -971,7 +994,7 @@ impl<'a> Typer<'a> {
         (node, name): (&SourceUse, &TokenSite),
         (declared, signature): (&Declaration, &Signature),
         bindings: &ReferenceBindings<'a>,
-        (template, given): (&FunctionType, Option<&[Given]>),
+        (template, given, anonymous_entries): (&FunctionType, Option<&[Given]>, &[&SourceUse]),
     ) -> Option<ReferenceArguments> {
         let mut found = bindings.explicit.fixed.clone();
         // GEN-3, GEN-10: a later input can settle a pack that an earlier
@@ -983,6 +1006,30 @@ impl<'a> Typer<'a> {
             Some((&signature.parameters[index].ty, given.inference_type()))
         }));
         infer_equations(&equations, &signature.generics, &mut found);
+        let anonymous_slots: Vec<_> = given
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|argument| {
+                let source = anonymous_entries
+                    .iter()
+                    .find(|source| source.at() == argument.value.at)?;
+                Some((*source, callback_parameter(signature, &argument.key)?))
+            })
+            .collect();
+        if !anonymous_slots.is_empty() {
+            // GEN-3, FN-17c: a later lambda's result can provide an earlier
+            // lambda's input type. Repeat while a new generic is bound.
+            loop {
+                let unresolved = found.iter().filter(|value| value.is_none()).count();
+                for &(source, slot) in &anonymous_slots {
+                    self.infer_pack_function_result(source, signature, slot, &mut found);
+                }
+                let remaining = found.iter().filter(|value| value.is_none()).count();
+                if remaining == 0 || remaining == unresolved {
+                    break;
+                }
+            }
+        }
         // GEN-13: fit dependent public options once their type arguments
         // are resolved. An option the read pass already rejected needs
         // no further diagnostic (ERR-9).
@@ -1082,6 +1129,67 @@ impl<'a> Typer<'a> {
             type_packs,
             defaulted,
         })
+    }
+
+    /// FN-17c and FN-17e: the body of a dependent lambda can settle the
+    /// given function's result after its other inputs have supplied types.
+    /// The matched pack entry owns the committed body check.
+    fn infer_pack_function_result(
+        &mut self,
+        node: &SourceUse,
+        signature: &Signature,
+        slot: usize,
+        found: &mut [Option<Argument>],
+    ) {
+        let pattern = &signature.parameters[slot].ty;
+        let Type::Function(written) = pattern else {
+            return;
+        };
+        let unresolved: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(found.iter())
+            .filter(|(_, value)| value.is_none())
+            .map(|(generic, _)| generic.at)
+            .collect();
+        if !written
+            .result
+            .as_ref()
+            .is_some_and(|result| mentions(result, &unresolved))
+        {
+            return;
+        }
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(found.iter())
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let Type::Function(mut template) = substitute_within(pattern, &map) else {
+            return;
+        };
+        if !template
+            .ordinary_parameters()
+            .all(|input| whole(input.ty()) && !mentions(input.ty(), &unresolved))
+        {
+            return;
+        }
+        template.result = Some(Type::Unknown);
+        template.result_admits_none = true;
+        let mark = self.mark();
+        let value = self.function_argument(node, &template);
+        if self.take_back(mark, false) {
+            infer(pattern, &value.ty, &signature.generics, found);
+        } else if let Some(Type::Parameter { at, .. }) = &written.result
+            && let Some(index) = signature
+                .generics
+                .iter()
+                .position(|generic| generic.at == *at)
+            && found[index].is_none()
+        {
+            // ERR-9: let the final read report the lambda's own error.
+            found[index] = Some(Argument::Type(Type::Unknown));
+        }
     }
 
     /// FN-17 and FN-21: a parameter written by a function type is plain and
