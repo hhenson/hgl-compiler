@@ -19,6 +19,7 @@ use hgl_diagnostics::{Category, Location};
 use super::constants::INTEGER;
 use super::fit::{not_null, open};
 use super::forms::{atomic_payload, indexed_payload, is_row};
+use super::members::Projection;
 use super::pack_lengths::{exact_tuple_length, tuple_element};
 use super::slice_constants::{ConstantFor, Part};
 use super::slice_walks::Taken;
@@ -68,6 +69,10 @@ impl<'a> Typer<'a> {
             return self.call_of_slice(node.at(), given, Type::Unknown, expected);
         }
         let base = self.index_receiver(base);
+        if !self.slice_receiver(&base, written.node) {
+            self.read_parts(&written);
+            return unread;
+        }
         if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             return self.tuple_slice(base, &written);
         }
@@ -87,7 +92,7 @@ impl<'a> Typer<'a> {
             // Which elements it takes, and so whether it is fixed, is not known.
             return unread;
         }
-        if !stands || !self.lifts_row(&given) {
+        if !stands || !self.check_connection_read(&given[0].value, Projection::Slice) {
             return (ExprKind::Unread, ty);
         }
         // GEN-21h: the row's value is what is sliced, and the table above
@@ -168,6 +173,10 @@ impl<'a> Typer<'a> {
             None => base,
         };
         let base = self.index_receiver(base);
+        if !self.slice_receiver(&base, call) {
+            self.read_where(&written, |part| !before_row(&written, part));
+            return unread;
+        }
         // GEN-21h: the children of a connection of either are put together,
         // by the call as by the brackets.
         let taken = if !children {
@@ -191,6 +200,10 @@ impl<'a> Typer<'a> {
             });
         }
         let ty = row_slice(&base.ty);
+        if !self.check_connection_read(&base, Projection::Slice) {
+            self.read_where(&written, |part| !before_row(&written, part));
+            return unread;
+        }
         self.take_back(mark, false);
         match written.step.map(|step| self.constant_step(step)) {
             Some(Part::Rejected) => Some((ExprKind::Unread, ty)),
@@ -206,7 +219,7 @@ impl<'a> Typer<'a> {
         for (key, part) in keys(written) {
             let mut operand = self.operand(0, part.retain());
             operand.key = key;
-            if written.is_step(part) && !self.steps(&operand.value) {
+            if written.is_step(part) && !self.steps(&operand.value, written.node) {
                 return None;
             }
             given.push(operand);
@@ -251,7 +264,7 @@ impl<'a> Typer<'a> {
             let step = written.is_step(part);
             fits &= self.admits(if step { INTEGER } else { &nullable }, &value.ty);
             if step && fits {
-                fits = self.steps(&value);
+                fits = self.steps(&value, written.node);
             }
             let mut operand = Given::read(0, part.retain(), value);
             operand.key = key;
@@ -270,12 +283,16 @@ impl<'a> Typer<'a> {
 
     /// GEN-21h, condition 4: a connected step is an `i64`. One of `i64?` is
     /// reported, as a null has no step to be (ERR-12).
-    fn steps(&mut self, step: &Expr) -> bool {
+    fn steps(&mut self, step: &Expr, node: Written<'_>) -> bool {
         let from = match &step.kind {
             ExprKind::NullRead { value, .. } => value.as_ref(),
             _ => step,
         };
-        if !matches!(from.ty.omission_removed(), Type::Nullable(_)) || !self.composes(from) {
+        if !matches!(from.ty.omission_removed(), Type::Nullable(_)) {
+            return true;
+        }
+        self.defer_category(from, node);
+        if !self.composes(from) {
             return true;
         }
         self.results.diagnostics.emit(error(
@@ -664,30 +681,27 @@ impl<'a> Typer<'a> {
         stands
     }
 
-    /// GEN-21h, condition 3: "The lifted call takes no connection of a `T?` or
-    /// a `result`". Reports the row of `given` where it is read from one.
-    fn lifts_row(&mut self, given: &[Given]) -> bool {
-        let base = &given[0].value;
-        let from = match &base.kind {
-            ExprKind::NullRead { value, .. } => value,
-            ExprKind::Raised { result, .. } => result,
-            _ => return true,
-        };
-        if !self.composes(base) {
-            return true;
+    /// GEN-21h, condition 3: even an empty structural slice cannot
+    /// select through a result. Only the lifted call also rejects a T?.
+    fn slice_receiver(&mut self, base: &Expr, node: Written<'_>) -> bool {
+        if matches!(
+            base.kind,
+            ExprKind::NullRead { .. } | ExprKind::Raised { .. }
+        ) {
+            self.defer_category(base, node);
         }
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            base.at,
-            format!(
-                "this is a connection of `{}`, and a slice is taken of a `{}`: read it in a \
-                 node, which says what a null or a failure does",
-                from.ty, base.ty
-            ),
-            "GEN-21",
-        ));
-        false
+        self.check_connection_read(base, Projection::Children)
+    }
+
+    /// GEN-7j: the type may already be known while the operator giving
+    /// this row or step can still select a value or a temporal candidate.
+    fn defer_category(&self, value: &Expr, node: Written<'_>) {
+        if self.in_composition()
+            && self.category(value) == ValueCategory::Unsettled
+            && !self.env.generic_locations().is_empty()
+        {
+            self.defer_slice(node);
+        }
     }
 
     /// GEN-21h, the first two rows: the slice of a connection of a

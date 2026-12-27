@@ -7616,3 +7616,41 @@ fn a_settled_conditional_marks_the_branch_widened_to_it() {
     });
     assert_eq!(tails, [true]);
 }
+
+/// EXPR-1, GEN-5, GEN-7: replay a grouped operator once the type of
+/// the conditional settles. A valid instance must have a candidate.
+#[test]
+fn grouped_operators_settle_in_graph_instances() {
+    let checked = common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn good<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { 1 }
+    return ((add_))(chosen, 1)
+}
+fn bad<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { 1 }
+    return (add_)(chosen, true)
+}
+fn admitted() -> i64 => good(1)
+fn rejected() -> i64 => bad(1) #! operator/operator.no_candidate GEN-5
+"#,
+    )]);
+    let instance = instance_called_by(&checked, body(&checked, "admitted"));
+    assert!(matches!(
+        instance.statements.last(),
+        Some(Stmt::Return {
+            value: Some(Expr {
+                kind: ExprKind::Call {
+                    callee: Callee::Candidate { .. },
+                    ..
+                },
+                ..
+            }),
+            ..
+        })
+    ));
+}

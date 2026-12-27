@@ -418,3 +418,20 @@ fn the_order_of_two_constraints_says_nothing() {
         checked.report
     );
 }
+
+/// GEN-13a/b, TYPE-18, EXPR-5: any excludes Type descriptors in a
+/// type query, a parameter default and a forwarded value slot.
+#[test]
+fn any_settles_value_kind_evidence() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pick<X, N> requires X in {i64, N} && type(N) == any { v: i64 } #! type/generic.kind_unresolved GEN-13
+const fn bad_query<U>() -> i64 requires type(U) == any && U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
+const fn bad_default<U>(x: any = U) -> i64 requires U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
+struct AnySlot<const K: any> { v: i64 }
+struct BadSlot<U> requires U == i64 { s: AnySlot<U> } #! type/generic.kind_conflict GEN-13
+const fn optional<U>(x: any? = U) -> i64 requires U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
+"#,
+    )]);
+}

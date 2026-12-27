@@ -261,7 +261,8 @@ fn admits_descriptor(ty: &Type) -> Option<bool> {
         | Type::StripNull(inner)
         | Type::Atomic(inner)
         | Type::Delta(inner) => admits_descriptor(inner),
-        _ if crate::constant::unknown(ty) => None,
+        // GEN-13a, EXPR-5: `any` is settled and excludes descriptors.
+        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
         _ => Some(*ty == Type::TypeValue),
     }
 }

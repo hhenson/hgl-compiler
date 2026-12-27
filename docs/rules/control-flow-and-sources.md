@@ -42,10 +42,11 @@ lowering: partial
 hgraph: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
-  child on selection changes and leaves outside producers running. A temporal
-  `if` stops its child when the condition loses its value. When the condition
-  returns, the fresh child samples its held inputs. The SDK gate checks both
-  the restart and that an outputless branch stops in the loss cycle (#3524).
+  child on selection changes and leaves outside producers running. Losing the
+  condition or selector stops the child in that cycle, including a sink.
+  No case or default runs until a value returns. The fresh child samples
+  its held inputs even if the key is unchanged (`demo.branch_samples`,
+  #3524, #3834).
 - Captured inputs that flow to a reference input cross the parent `switch_` boundary
   as `::hgraph::REF<S>` so the original designation survives, including across nested
   forwarding graphs and sink branches (#2051). When the same input also requires a value
