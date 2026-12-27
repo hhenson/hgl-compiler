@@ -60,6 +60,9 @@ fn routed(side: Side, a: i64, b: i64) -> i64 {
     }
 }
 
+# CTRL-2: the switch loses its selector while the market is closed.
+fn market(open: bool, side: Side, a: i64, b: i64) -> i64 => routed(if open { side }, a, b)
+
 fn pick(x: i64, const key: i64) -> i64 {
     switch key {
         case 0: return x
@@ -86,6 +89,7 @@ test in_a_graph {
     assert eval gated(c: [true, false, _, true], a: [1, _, 3, _]) == [1, _, _, 3]
     assert eval gate_has_value(c: [true, false], a: [1, _]) == [true, false]
     assert eval routed(side: [Side.buy, Side.sell], a: [1, _], b: [7, _]) == [1, 7]
+    assert eval market([true, false, true], [Side.buy], [1, 2], [7]) == [1, _, 2]
     assert eval gated_return(open: [true, false], x: [1, 2]) == [_, 2]
     assert eval unmuted(muted: [true, false], x: [1, 2]) == [_, 2]
     assert eval live_flag(b: [true, false], a: [1, _], c: [7, _]) == [1, 7]
