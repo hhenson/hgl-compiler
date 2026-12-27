@@ -702,12 +702,13 @@ class MergedNullable {
             if constexpr (AtEndpoint && !hglrt::detail::is_tuple<T>::value) {
                 // Publish the first partial on its own to check that a payload
                 // exists. The remaining partials can share one merged delta.
-                first_partial_.emplace(std::move(change));
-                there_ = true;
-                return;
+                // Also merge it below so later offers see what it set or cleared.
+                first_partial_.emplace(change);
             } else {
                 needs_payload_ = true;
             }
+        } else if (first_partial_.has_value()) {
+            has_later_update_ = true;
         }
         if constexpr (!AtEndpoint) {
             // A complete initialization replaces a nested null in the whole
@@ -736,7 +737,7 @@ class MergedNullable {
             return Delta{};
         }
         if (first_partial_.has_value()) {
-            return std::move(first_partial_);
+            return has_later_update_ ? std::move(first_partial_) : std::nullopt;
         }
         if (auto first = set_->before(); first.has_value()) {
             return Delta{*std::move(first)};
@@ -745,11 +746,11 @@ class MergedNullable {
     }
     /// Of deltas that all set nothing, one that sets nothing.
     [[nodiscard]] Delta after() {
+        if (first_partial_.has_value() && !has_later_update_) {
+            return *std::move(first_partial_);
+        }
         if (set_.has_value()) {
             return Delta{set_->after()};
-        }
-        if (first_partial_.has_value()) {
-            return *std::move(first_partial_);
         }
         return null_ ? Delta{} : Delta{D{}};
     }
@@ -765,6 +766,7 @@ class MergedNullable {
     bool there_ = false;
     std::optional<Set> set_{};
     std::optional<Delta> first_partial_{};
+    bool has_later_update_ = false;
 };
 
 template <class T, class D>

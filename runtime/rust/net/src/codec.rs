@@ -48,7 +48,7 @@
 //! on the stack. The reader retains no input slices. Caller-owned source
 //! data, staged results and application codecs have their own budgets.
 //! Stage events until [Reader::finish] succeeds. Discard a failed message
-//! and inspect [Reader::error_offset] before resetting for the next one.
+//! and use [ReadError] to locate the failure, even after resetting the cursor.
 //! Delivery order and replay detection belong to the caller.
 
 // A safe extension can still index past its block. The cursor must be
@@ -61,7 +61,7 @@ mod schema;
 mod size;
 mod writer;
 
-pub use reader::Reader;
+pub use reader::{ReadError, Reader};
 pub use schema::{Difference, Schema, Type};
 pub use writer::{Entry, Source, Writer};
 

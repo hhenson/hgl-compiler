@@ -190,7 +190,7 @@ TEST_CASE("CSVC-11, TYPE-16: complementary partial deltas cannot initialize a nu
     using D = Change<Schema>;
     const std::vector<D> offers{D{}, PairD{.a = 1}, PairD{.b = 2}};
     const auto changes = conflated<Schema>(offers);
-    REQUIRE(changes == offers);
+    REQUIRE(changes == std::vector<D>{D{}, offers[1], PairD{.a = 1, .b = 2}});
 
     auto& [in_order, merged] = sides<Schema>;
     in_order = merged = {};
