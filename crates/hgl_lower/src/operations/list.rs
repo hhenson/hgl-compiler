@@ -196,6 +196,11 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Candidate, "convert", &["requestor_id"], Some("str")),
     Operation::new(Candidate, "convert", &["request_id"], Some("str")),
 
+    // <core>/native/slices.hgl
+    Operation::new(Function, "slice_str", &["str", "i64", "ClosedEnds", "i64?", "i64?"], Some("str")),
+    Operation::new(Function, "slice_bytes", &["bytes", "i64", "ClosedEnds", "i64?", "i64?"], Some("bytes")),
+    Operation::new(Function, "slice_walk", &["list<T>", "i64", "ClosedEnds", "i64?", "i64?"], Some("tuple<i64, i64>")).of(&["T"]),
+
     // <core>/native/tenors.hgl
     Operation::new(Candidate, "add_", &["tenor", "tenor"], Some("tenor")),
     Operation::new(Candidate, "sub_", &["tenor", "tenor"], Some("tenor")),
@@ -209,10 +214,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Function, "same_month", &["date", "date"], Some("bool")).total(),
     Operation::new(Function, "rolling_number", &["Rolling"], Some("i64")),
 
-    // CAP-2 (#2359), NUM-14 (hgl_core#745), and the natives of `slice` (EXPR-35, hgl_core#835).
+    // CAP-2 (#2359) and NUM-14 (hgl_core#745).
     Operation::new(Function, "log_message", &["Logger", "LogLevel", "str"], None).ahead(),
     Operation::new(Candidate, "sqrt", &["f64"], Some("f64")).ahead(),
-    Operation::new(Function, "slice_str", &["str", "i64", "ClosedEnds", "i64?", "i64?"], Some("str")).ahead(),
-    Operation::new(Function, "slice_bytes", &["bytes", "i64", "ClosedEnds", "i64?", "i64?"], Some("bytes")).ahead(),
-    Operation::new(Function, "slice_walk", &["list<T>", "i64", "ClosedEnds", "i64?", "i64?"], Some("tuple<i64, i64>")).of(&["T"]).ahead(),
 ];
