@@ -330,8 +330,8 @@ pub struct Calls<'a> {
 }
 
 impl<'a> Calls<'a> {
-    /// What the calls of a body with the copies `copies` are bound with, a
-    /// value function's or a node's.
+    /// Bind calls in a value function, node, default or test using the
+    /// body's copy analysis.
     pub(crate) fn of(
         instances: &'a Instances,
         operations: &'a Operations,
@@ -380,15 +380,7 @@ impl<'a> Values<'a> {
             locals: &body.locals,
             reads: &Settled,
             selected_empty: false,
-            calls: Calls {
-                instances,
-                operations,
-                copies,
-                pending,
-                recorder: false,
-                graph: false,
-                written: None,
-            },
+            calls: Calls::of(instances, operations, copies, pending),
         }
     }
 }
