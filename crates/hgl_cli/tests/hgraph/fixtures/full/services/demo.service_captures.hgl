@@ -1,0 +1,50 @@
+module demo.service_captures
+
+# eval-run: compiler, 4 tests: lowering callbacks inside an adaptor
+# SVC-9, FN-17
+
+subscribe scaled(key: i64) -> i64
+subscribe latest<T>(key: T) -> i64
+request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+
+const fn sizes<T>(keys: set<T>, seen: set<T>) -> dict<T, i64> {
+    var entries: dict<T, i64> = {:}
+    var held = 0
+    for key in keys { held += 10 }
+    for key in seen { entries[key] = held }
+    return entries
+}
+fn sized<T>(keys: set<T>, seen: set<T>) -> dict<T, i64> { when { return sizes(keys, seen) } }
+fn once<T>(f: fn(set<T>) -> dict<T, i64>, keys: set<T>) -> dict<T, i64> => f(keys)
+
+adaptor plain serves scaled { scaled = sized(scaled.keys, scaled.keys) }
+adaptor direct serves scaled {
+    scaled = once(fn(seen: set<i64>) => sized(scaled.keys, seen), scaled.keys)
+}
+adaptor nested serves scaled {
+    scaled = once(fn(a: set<i64>) => once(fn(b: set<i64>) => sized(scaled.keys, b), a), scaled.keys)
+}
+adaptor open<T> serves latest<T> {
+    latest = once(fn(seen: set<T>) => sized(latest.keys, seen), latest.keys)
+}
+
+fn read(k: i64) -> i64 => scaled(k)
+fn newest(k: str) -> i64 => latest(k)
+
+# SVC-23: the keys cross a feedback, with a function and without one.
+test in_no_function {
+    bind plain
+    assert eval read(k: [1]) == [_, 10]
+}
+test in_a_function {
+    bind direct
+    assert eval read(k: [1]) == [_, 10]
+}
+test in_a_function_of_a_function {
+    bind nested
+    assert eval read(k: [1]) == [_, 10]
+}
+test in_a_generic_adaptor {
+    bind open
+    assert eval newest(k: ["a"]) == [_, 10]
+}

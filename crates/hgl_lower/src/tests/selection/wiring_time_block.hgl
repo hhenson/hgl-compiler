@@ -39,3 +39,4 @@ test wiring_time_switch_fallthrough {
     assert eval guarded_switch([10, 20], [40, 50], true, false) == [11, 21]
     assert eval guarded_switch([10, 20], [40, 50], true, true) == [40, 50]
 }
+# eval-run: compiler, 2 tests: Regression for connection-block lowering with nested wiring-time guards (#3842)

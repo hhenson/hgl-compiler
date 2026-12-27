@@ -202,7 +202,8 @@ hgraph: partial
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
-  The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
+  The replacement assertions in `hgl_cli/tests/fixtures/probe.captured_function.hgl`
+  run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
   with no cycles. Deferred construction and HGL start and stop failures escape
   enclosing boundaries with their raise sites (ERR-17). Host exceptions
@@ -385,6 +386,7 @@ parser: done
 analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
+- GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
 
@@ -405,6 +407,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- Following a reference preserves the first failure by rank (TIME-2, #3796).
 - Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.
 - A shared lifted scalar native reports the first call in wiring, even when
   only a later result is read (ERR-17.5).

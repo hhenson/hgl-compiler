@@ -36,7 +36,7 @@ use hgl_diagnostics::Location;
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    composes_store, computed_while_built, configured, continued, may_return, named_in,
+    block_arm, composes_store, computed_while_built, configured, continued, may_return, named_in,
     nested_return, parts, returning_temporal_if, taken, temporal_return,
 };
 
@@ -334,6 +334,12 @@ pub(crate) fn statement(
     case_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> Option<Selected> {
+    // CTRL-5, CTRL-10: the block's tail supplies the original statement
+    // before the rest of the graph, in the same run as the returning branch.
+    if let Some((at, arm)) = block_arm(statement) {
+        let statements = continue_block(site.program, arm, rest, at);
+        return Some(Selected::Again(Box::new(statement_block(statements, at))));
+    }
     match statement {
         Stmt::For {
             names,
@@ -606,6 +612,9 @@ pub(crate) fn continuation_arms(
     statement: &Stmt,
     passes: &dyn Fn(&Stmt) -> bool,
 ) -> Option<Vec<Vec<Stmt>>> {
+    if let Some((_, arm)) = block_arm(statement) {
+        return Some(vec![arm]);
+    }
     // A loop left to stand for returning passes puts their returning
     // selections directly in the arm, as `nested_return` sees them once expanded.
     let nested = |arm: &Vec<Stmt>| nested_return(program, arm) || arm.iter().any(passes);
