@@ -551,6 +551,20 @@ impl<'a> Typer<'a> {
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
+        found: (usize, &[usize]),
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+    ) -> (ExprKind, Type) {
+        self.with_witness_limit(list.at(), |typer| {
+            typer.read_named_call(name, list, found, expected, generics)
+        })
+        .unwrap_or((ExprKind::Unread, Type::Unknown))
+    }
+
+    fn read_named_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
         (module, declarations): (usize, &[usize]),
         expected: Option<&Type>,
         generics: Option<&CallArguments>,

@@ -132,6 +132,8 @@ test mean_of_fixed_size_lists {
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
+    let single: list<f64, 1> = [1.0]
+    assert sample_width(single, trio) == 3 && sample_width(pair, single) == 2
 }
 
 test batch_totals_accept_missing_readings {
@@ -341,3 +343,7 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 test reverse_active_fills {
     assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }
+
+/** The width of the first batch that has more than one reading. */
+const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
+    requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
