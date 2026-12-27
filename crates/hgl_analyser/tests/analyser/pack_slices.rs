@@ -731,3 +731,44 @@ fn rejected(a: list<list<i64, 2>, 2>, b: list<list<i64, 2>, 2>) -> i64 => crosse
 "#,
     );
 }
+
+/// FN-19d, GEN-7a, TIME-1, TIME-4: a leading pack hides the type at `[1]`,
+/// but the other guard names the same tuple element from the end. Its
+/// nested lengths still have to agree with the read at declaration.
+#[test]
+fn sliced_guards_keep_the_shape_at_the_known_end_of_a_tuple() {
+    check(
+        r#"module m
+fn trailing<...Ts, const N: i64>(xs: ...tuple<...Ts, list<list<i64, N>, N>>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][1][1][2]) || valid(xs[1][-1][1][2]) {
+            return xs[1][-1][-2][-2] #! phase/payload.unguarded TIME-1
+        }
+    }
+}
+fn nested<...Ts, ...Us>(xs: ...tuple<...Ts, tuple<i64, ...Us, i64>>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][1][0]) || valid(xs[1][-1][0]) {
+            return xs[1][-1][-1] #! phase/payload.unguarded TIME-1
+        }
+    }
+}
+fn leading<...Ts, const N: i64>(xs: ...tuple<list<list<i64, N>, N>, ...Ts>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][-2][1][2]) || valid(xs[1][0][1][2]) {
+            return xs[1][0][-2][-2] #! phase/payload.unguarded TIME-1
+        }
+    }
+}
+fn same<...Ts, const N: i64>(xs: ...tuple<...Ts, list<list<i64, N>, N>>) -> i64 {
+    when valid([]) {
+        if valid(xs[1:][0][1][1][2]) || valid(xs[1][-1][1][2]) {
+            return xs[1][-1][-2][-1]
+        }
+    }
+}
+fn accepts(row: tuple<str, list<list<i64, 3>, 3>>) -> i64 => same(row, row)
+fn rejects(row: tuple<str, list<list<i64, 4>, 4>>) -> i64 => same(row, row) #! phase/payload.unguarded TIME-1
+"#,
+    );
+}

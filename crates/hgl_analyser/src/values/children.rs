@@ -1109,10 +1109,24 @@ impl<'a> Typer<'a> {
     /// The type of the child that `step` names in a collection of type `ty`.
     fn stepped_type(&self, ty: &Type, step: &Step) -> Option<Type> {
         match (ty, step) {
-            (
-                Type::Tuple(elements),
-                Step::Position(at) | Step::DependentPosition(at) | Step::BothEnds(at, _),
-            ) => super::pack_lengths::tuple_element(self.env.program, elements, *at),
+            (Type::Tuple(elements), Step::Position(at) | Step::DependentPosition(at)) => {
+                super::pack_lengths::tuple_element(self.env.program, elements, *at)
+            }
+            (Type::Tuple(elements), Step::BothEnds(front, back)) => {
+                // GEN-7a, TIME-4: the length constraint makes these one
+                // element. A leading pack can hide its shape from the
+                // front while the fixed suffix still gives it from the end.
+                let element =
+                    |at| super::pack_lengths::tuple_element(self.env.program, elements, at);
+                let front = element(*front);
+                match front {
+                    None
+                    | Some(Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown) => {
+                        element(*back).or(front)
+                    }
+                    _ => front,
+                }
+            }
             (Type::List { element: child, .. } | Type::Dict { value: child, .. }, _) => {
                 Some(child.as_ref().clone())
             }
