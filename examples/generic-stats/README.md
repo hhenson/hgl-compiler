@@ -692,6 +692,26 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+A set of abstract quotes checks the concrete quote when it is inserted.
+`SymbolQuote` can be a key. `PricedQuote` fails with `key.unstable`
+because its price is an `f64`. The set's type also warns that a known
+quote type can fail this check. [TYPE-1][types]
+
+```hgl
+/** The number of distinct quotes in a single-quote basket. */
+const fn quote_count(quote: MarketQuote) -> i64 {
+    let basket: set<MarketQuote> = {quote,}
+    return len(basket)
+}
+
+test keys_check_the_concrete_quote {
+    assert quote_count(SymbolQuote(symbol: "GBP")) == 1
+    assert raises("key.unstable") {
+        assert quote_count(PricedQuote(symbol: "GBP", price: 0.0)) == 1
+    }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -716,8 +736,9 @@ passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
+passed   executable  examples.generic_stats::keys_check_the_concrete_quote
 rejection cases: 1 passed, 0 failed
-executable cases: 17 passed, 0 failed, 0 not run
+executable cases: 18 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

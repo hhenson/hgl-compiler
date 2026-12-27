@@ -927,6 +927,15 @@ impl<'a> Typer<'a> {
         let Some((expected, place)) = index_operand(collection) else {
             return value;
         };
+        if matches!(atomic_payload(collection), Type::Dict { .. }) {
+            crate::key_types::check_key_value(
+                self.env.program,
+                expected,
+                &value,
+                "TYPE-1",
+                self.results.diagnostics,
+            );
+        }
         let received = received_type(&value.ty, |_| false);
         if matches!(atomic_payload(collection), Type::Dict { .. })
             && self.modes.graph()

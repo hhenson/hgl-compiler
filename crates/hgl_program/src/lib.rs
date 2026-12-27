@@ -411,6 +411,8 @@ pub mod codes {
     /// A set's element or a dictionary's key is `f64` or holds `f64` at any
     /// depth (TYPE-1).
     pub const KEY_UNSTABLE: &str = "key.unstable";
+    /// A key's abstract struct has a known descendant that holds `f64` (TYPE-1).
+    pub const KEY_UNSTABLE_STRUCT: &str = "key.unstable_struct";
     /// A cardinality's upper bound is below its lower (GEN-10).
     pub const PACK_CARDINALITY: &str = "pack.cardinality";
     /// A compile-time pack key names no member (GEN-17).

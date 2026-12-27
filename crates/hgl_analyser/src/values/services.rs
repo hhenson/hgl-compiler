@@ -667,6 +667,42 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// SVC-42: check a subscription argument's own type against its key place.
+    pub(super) fn check_subscription_key(
+        &mut self,
+        id: Id,
+        arguments: &[crate::hir::Argument],
+        generics: &[Argument],
+    ) {
+        let program = self.env.program;
+        if kind_of(program, id) != Some(InterfaceKind::Subscribe) {
+            return;
+        }
+        let Some(signature) = signature_of(program, id) else {
+            return;
+        };
+        let Some((argument, parameter)) = arguments.iter().find_map(|argument| {
+            let parameter = signature.parameters.get(argument.parameter?)?;
+            (!parameter.configuration).then_some((argument, parameter))
+        }) else {
+            return;
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        let expected = crate::declared::substitute_within(&parameter.ty, &map);
+        crate::key_types::check_key_value(
+            program,
+            &expected,
+            &argument.value,
+            "SVC-42",
+            self.results.diagnostics,
+        );
+    }
+
     /// [`Typer::omitted_timeout`] for a call given `arguments`.
     pub(super) fn call_timeout(
         &mut self,

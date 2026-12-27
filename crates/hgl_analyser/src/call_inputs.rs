@@ -777,9 +777,9 @@ pub fn applied_field_default<'p>(
 /// True where evaluating `value` may fail or do anything at all: any
 /// expression but a literal, a local, an enum's member, a field of one of
 /// those that is no native type's property (NATIVE-6), a tuple made of those,
-/// and an empty set or dictionary or one whose keys cannot hold an `any`
+/// and an empty set or dictionary or one whose keys have no dynamic parts
 /// (TYPE-1: runtime `key.unstable` validation makes non-empty sets and
-/// dictionaries with possible `any` keys fallible).
+/// dictionaries with dynamic key parts fallible).
 pub fn may_fail(value: &Expr) -> bool {
     match &value.kind {
         // LEX-12: a literal that names a zone is checked by the run's
@@ -791,14 +791,14 @@ pub fn may_fail(value: &Expr) -> bool {
         | ExprKind::EnumMember { .. } => false,
         ExprKind::Tuple(entries) => entries.iter().any(may_fail),
         // TYPE-1: inserting into a set or dictionary validates keys that may
-        // hold an `any` (`key.unstable`), so a non-empty literal of those may
+        // hold an `any` or abstract struct (`key.unstable`), so a non-empty literal of those may
         // fail even when every entry expression is a local or literal.
         ExprKind::Sequence(entries) => {
-            matches!(&value.ty, Type::Set(element) if !entries.is_empty() && may_hold_any_key(element))
+            matches!(&value.ty, Type::Set(element) if !entries.is_empty() && may_hold_dynamic_key(element))
                 || entries.iter().any(may_fail)
         }
         ExprKind::Pairs(entries) => {
-            matches!(&value.ty, Type::Dict { key, .. } if !entries.is_empty() && may_hold_any_key(key))
+            matches!(&value.ty, Type::Dict { key, .. } if !entries.is_empty() && may_hold_dynamic_key(key))
                 || entries
                     .iter()
                     .any(|(key, value)| may_fail(key) || may_fail(value))
@@ -824,10 +824,10 @@ pub fn reads_native(base: &Expr) -> bool {
     )
 }
 
-/// True where a set element or dictionary key of type `ty` may hold an `any`
+/// True where a set element or dictionary key of type `ty` may hold a dynamic part
 /// whose runtime key check can fail with `key.unstable` (TYPE-1). Without
 /// `Program`, named structs and unresolved types are treated conservatively.
-fn may_hold_any_key(ty: &Type) -> bool {
+fn may_hold_dynamic_key(ty: &Type) -> bool {
     ty.any_part(
         &|part| {
             matches!(

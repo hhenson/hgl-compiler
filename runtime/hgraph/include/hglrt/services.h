@@ -274,6 +274,10 @@ class KeyBook {
 
     /// `client` holds `key` from this cycle on, or none (CSVC-29).
     void hold(requestor_id client, const std::optional<K>& key, datetime now) {
+        // SVC-42: validate before comparing keys or changing membership.
+        if (key.has_value()) {
+            ::hglrt::detail::check_stable_key(*key, std::source_location::current());
+        }
         const auto held = held_.find(client.number);
         if (held != held_.end()) {
             if (key.has_value() && held->second == *key) {

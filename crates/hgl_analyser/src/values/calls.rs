@@ -1255,6 +1255,7 @@ impl<'a> Typer<'a> {
             (module, declaration),
             (&own, &resolved, &type_packs),
         );
+        self.check_subscription_key((module, declaration), &arguments, &resolved);
         self.call_timeout((at, (module, declaration)), &arguments, &resolved);
         let pack_types = PackTypes::new(generics, &type_packs);
         let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
@@ -1853,6 +1854,7 @@ impl<'a> Typer<'a> {
         self.check_settled_values(before, call.at, signature, (listed, arguments), &resolved);
         let callee = (*module, *declaration);
         self.instance_parts((call.at, &declared.name), callee, (&own, &resolved, &packs));
+        self.check_subscription_key(callee, arguments, &resolved);
         self.call_timeout((call.at, callee), arguments, &resolved);
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.

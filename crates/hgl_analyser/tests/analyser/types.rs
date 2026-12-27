@@ -1855,3 +1855,48 @@ fn an_inferred_or_substituted_key_is_never_nullable() {
     ));
     assert!(admitted.summary().is_empty(), "{}", admitted.report);
 }
+
+/// TYPE-1 and SVC-42 diagnose a concrete unstable descendant at a key use.
+#[test]
+fn abstract_key_places_check_the_type_before_widening() {
+    let checked = module(
+        r#"abstract struct Instrument { id: str }
+struct Terms { strike: f64 }
+struct Deal : Instrument { terms: Terms }
+subscribe marks(key: atomic<Instrument>) -> f64
+
+const fn insert(what: Deal) {
+    let basket: set<Instrument> = {what,}
+    let book: dict<Instrument, i64> = {what: 1}
+    let nested: set<tuple<str, Instrument>> = {("deal", what),}
+}
+const fn lookup(what: Deal, book: dict<Instrument, i64>) -> i64 => book[what]
+const fn edit(what: Deal) {
+    var book: dict<Instrument, i64> = {}
+    book[what] = 1
+}
+fn client(what: atomic<Deal>) -> f64 => marks(what)
+"#,
+    );
+    let failures: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "type/key.unstable")
+        .collect();
+    assert_eq!(failures.len(), 6, "{}", checked.report);
+    for failure in failures {
+        assert_eq!(failure.primary, "what");
+        assert!(failure.message.contains("Deal.terms"));
+    }
+    let warnings: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.ends_with("key.unstable_struct"))
+        .collect();
+    assert_eq!(warnings.len(), 6, "{}", checked.report);
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning.message.contains("Deal.terms"))
+    );
+}

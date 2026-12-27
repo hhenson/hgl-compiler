@@ -271,6 +271,196 @@ impl Program {
     }
 }
 
+/// TYPE-1: a key's concrete struct can be visible before it is widened.
+pub(crate) fn check_key_value(
+    program: &Program,
+    expected: &Type,
+    value: &crate::hir::Expr,
+    rule: &'static str,
+    diagnostics: &mut Diagnostics,
+) {
+    use crate::hir::ExprKind;
+
+    if let ExprKind::Widen(inner) = &value.kind {
+        check_key_value(program, expected, inner, rule, diagnostics);
+        return;
+    }
+    let expected = crate::services::value_type(expected);
+    let actual = crate::services::value_type(&value.ty);
+    let expected = match expected {
+        Type::Nullable(inner) => inner.as_ref(),
+        other => other,
+    };
+    if let (Type::Tuple(types), ExprKind::Tuple(entries)) = (expected, &value.kind) {
+        for (ty, entry) in types.iter().zip(entries) {
+            check_key_value(program, ty, entry, rule, diagnostics);
+        }
+        return;
+    }
+    let Some(field) = widened_float_field(program, expected, actual) else {
+        return;
+    };
+    let at = value.at;
+    if !diagnostics.as_slice().iter().any(|report| {
+        report.primary == at
+            && report.code == hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE)
+    }) {
+        diagnostics.emit(error(
+            Category::Type,
+            codes::KEY_UNSTABLE,
+            at,
+            format!("`{actual}` holds an `f64` in `{actual}.{field}` and cannot be used as a key"),
+            rule,
+        ));
+    }
+}
+
+/// Find the first field that makes the concrete structure unstable.
+fn float_field<'p>(program: &'p Program, ty: &Type) -> Option<&'p str> {
+    crate::call_inputs::fields_of(program, ty)?
+        .into_iter()
+        .find(|(_, ty)| matches!(program.holds_unstable_float(ty), Ok(true)))
+        .map(|(member, _)| member.name.as_str())
+}
+
+fn has_key_parent(program: &Program, ty: &Type, keys: &[Type]) -> bool {
+    let mut found = false;
+    crate::values::parents_above(program, ty, &mut |parent| {
+        found = parent.is_some_and(|parent| keys.contains(parent));
+        !found
+    });
+    found
+}
+
+fn widened_float_field<'p>(
+    program: &'p Program,
+    expected: &Type,
+    actual: &Type,
+) -> Option<&'p str> {
+    if expected == actual
+        || !matches!(
+            expected,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let field = float_field(program, actual)?;
+    has_key_parent(program, actual, std::slice::from_ref(expected)).then_some(field)
+}
+
+/// TYPE-1: warn once at a written key type if a known concrete descendant
+/// can carry an unstable field into one of its abstract parts.
+pub(crate) fn warn_unstable_struct(
+    program: &Program,
+    key: &Type,
+    at: Location,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut abstracts = Vec::new();
+    let mut seen = Vec::new();
+    let mut pending = vec![(key.clone(), Whole)];
+    while let Some((ty, usage)) = pending.pop() {
+        if seen.contains(&(ty.clone(), usage)) || seen.len() >= crate::INSTANCES {
+            continue;
+        }
+        if let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = &ty
+        {
+            let declared = &program.modules[*module].declarations[*declaration];
+            if program
+                .body_tree
+                .owner(declared.typing_owner())
+                .declaration
+                .abstract_struct
+            {
+                abstracts.push(ty.clone());
+            }
+            if let Some(fields) = program.field_types(&ty) {
+                pending.extend(fields.into_iter().map(|field| (field, usage)));
+            }
+        }
+        stored_parts(&ty, usage, |part, used| pending.push((part.clone(), used)));
+        seen.push((ty, usage));
+    }
+    if abstracts.is_empty() {
+        return;
+    }
+    let named = program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(module, unit)| {
+            unit.details
+                .iter()
+                .enumerate()
+                .filter_map(move |(declaration, detail)| {
+                    let Detail::Struct(read) = detail else {
+                        return None;
+                    };
+                    let declared = &unit.declarations[declaration];
+                    (read.generics.is_empty()).then(|| Type::Named {
+                        module,
+                        declaration,
+                        name: declared.name.clone(),
+                        kind: NamedKind::Struct,
+                        arguments: Vec::new(),
+                    })
+                })
+        });
+    let applied = program.modules.iter().flat_map(|unit| {
+        unit.struct_applications
+            .iter()
+            .map(|(_, written)| written.ty.clone())
+    });
+    for concrete in named.chain(applied) {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = &concrete
+        else {
+            continue;
+        };
+        let declared = &program.modules[*module].declarations[*declaration];
+        if declared.test_only
+            || program
+                .body_tree
+                .owner(declared.typing_owner())
+                .declaration
+                .abstract_struct
+            || !matches!(program.holds_unstable_float(&concrete), Ok(true))
+        {
+            continue;
+        }
+        let Some(field) = float_field(program, &concrete) else {
+            continue;
+        };
+        if !has_key_parent(program, &concrete, &abstracts) {
+            continue;
+        }
+        diagnostics.defer_warning(
+            Diagnostic::warning(
+                Category::Type,
+                hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE_STRUCT),
+                at,
+                format!(
+                    "`{concrete}` holds an `f64` in `{concrete}.{field}` and will fail as a key of type `{key}`"
+                ),
+            )
+            .with_rule("TYPE-1"),
+        );
+        break;
+    }
+}
+
 fn holds_or_report(
     program: &Program,
     ty: &Type,
@@ -436,6 +626,8 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
                 pending.push(key_diagnostic(input.at, &input.ty, input.dict));
+            } else {
+                warn_unstable_struct(program, &input.ty, input.at, diagnostics);
             }
         }
         let mut applications: Vec<&WrittenType> = module

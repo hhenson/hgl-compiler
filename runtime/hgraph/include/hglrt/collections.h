@@ -89,20 +89,24 @@ concept abstract_value = requires(const A& value) { value.held_->hash_(); };
 
 namespace detail {
 
-/// Fails with `key.unstable` where `key` holds an `any` that holds an `f64`
+/// Fails with `key.unstable` where an `any` or abstract struct in the key holds an `f64`
 /// (TYPE-1), at `where`, the call's own place (ERR-1). `key_hash` checks a key
 /// only where the container hashes it, which one with no entry need not do.
 template <class K>
 void check_stable_key(const K& key, std::source_location where) {
-    if (has_unstable_any(key)) {
-        fail(codes::key_unstable, "an `any` holding an `f64` cannot be a set element or dictionary key", where);
+    std::string field;
+    if (has_unstable_key(key, field)) {
+        fail(codes::key_unstable,
+             field.empty() ? "an `any` holding an `f64` cannot be a set element or dictionary key"
+                           : field + " holds an `f64` and cannot be part of a key",
+             where);
     }
 }
 
 } // namespace detail
 
 /// The hash of a key, alike for keys that are `==` (`hash_of`, values.h).
-/// An `any` holding an `f64` (at any depth) is rejected with `key.unstable`
+/// A dynamic part holding an `f64` (at any depth) is rejected with `key.unstable`
 /// (TYPE-1).
 struct key_hash {
     template <class T>
@@ -412,8 +416,8 @@ struct held_value {
     [[nodiscard]] virtual std::shared_ptr<held_value> copy_() const = 0;
     /// True when the concrete struct held contains an `f64` at any depth (TYPE-1).
     [[nodiscard]] virtual bool holds_f64_() const = 0;
-    /// True when the concrete struct held contains an `any` holding an `f64` (TYPE-1).
-    [[nodiscard]] virtual bool holds_unstable_any_() const = 0;
+    /// True when the concrete struct or its dynamic parts hold an `f64` (TYPE-1).
+    [[nodiscard]] virtual bool has_unstable_key_(std::string& field) const = 0;
     /// The held concrete struct as the language writes it (TYPE-3, TST-4).
     [[nodiscard]] virtual std::string text_() const = 0;
 };
@@ -440,7 +444,31 @@ struct held_as : Interface {
         return detail::combined(typeid(S).hash_code(), ::hglrt::hash_of(held_));
     }
     [[nodiscard]] bool holds_f64_() const final { return detail::value_holds_f64(held_); }
-    [[nodiscard]] bool holds_unstable_any_() const final { return detail::has_unstable_any(held_); }
+    [[nodiscard]] bool has_unstable_key_(std::string& field) const final {
+        if constexpr (detail::type_holds_f64<S>::value) {
+            if constexpr (requires { type_named<S>::name; }) {
+                const auto name = type_name<S>();
+                field = "`" + name + "`";
+                if constexpr (requires { fields<S>::members; type_named<S>::fields; }) {
+                    std::size_t index = 0;
+                    const auto find_field = [&](const auto member) {
+                        if constexpr (detail::type_holds_f64<std::remove_cvref_t<decltype(held_.*member)>>::value) {
+                            field += ", `" + name + "." + std::string{type_named<S>::fields[index]} + "`";
+                            return true;
+                        }
+                        ++index;
+                        return false;
+                    };
+                    std::apply([&](const auto... member) { return (find_field(member) || ...); },
+                               fields<S>::members);
+                }
+            } else {
+                field = "the concrete struct";
+            }
+            return true;
+        }
+        return detail::has_unstable_key(held_, field);
+    }
     [[nodiscard]] std::string text_() const final {
         if constexpr (detail::can_text<S>::value) {
             return ::hglrt::text_of(held_);

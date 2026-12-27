@@ -1206,7 +1206,7 @@ fn facts_met(
 
 /// Gives `visit` each struct that `ty` inherits from until it answers
 /// `false`, and `None` for parents that are not known.
-pub(super) fn parents_above(
+pub(crate) fn parents_above(
     program: &Program,
     ty: &Type,
     visit: &mut dyn FnMut(Option<&Type>) -> bool,

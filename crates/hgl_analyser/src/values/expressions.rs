@@ -1641,6 +1641,17 @@ impl<'a> Typer<'a> {
                 let key = read(&key, key_type, &mut key_null);
                 let value = read(&value, value_type, &mut value_null);
                 Some(if sides.is_some() {
+                    // GEN-7s: a written key type does not make its entries
+                    // an instance check when only the entry's type changes.
+                    if self.env.instance().is_empty() {
+                        crate::key_types::check_key_value(
+                            self.env.program,
+                            key_type,
+                            &key,
+                            "TYPE-1",
+                            self.results.diagnostics,
+                        );
+                    }
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
                     (
@@ -1828,6 +1839,15 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|item| {
                     let value = self.read_source_with_fit(item, Some(element), fit);
+                    if matches!(expected, Type::Set(_)) && self.env.instance().is_empty() {
+                        crate::key_types::check_key_value(
+                            self.env.program,
+                            element,
+                            &value,
+                            "TYPE-1",
+                            self.results.diagnostics,
+                        );
+                    }
                     self.fit_literal_part(value, element, "an element", fit)
                 })
                 .collect();

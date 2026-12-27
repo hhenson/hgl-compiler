@@ -1,6 +1,7 @@
 // Unit tests of sets, dictionaries, structs, abstract structs and their deltas
 // as values (collections.h), and the order of two values of an abstract struct
 // (parent_order.h).
+#include <hglrt/collection_operations.h>
 #include <hglrt/collections.h>
 #include <hglrt/parent_order.h>
 
@@ -123,6 +124,12 @@ struct hglrt::fields<Point> {
 template <>
 struct hglrt::fields<Round> {
     static constexpr auto members = std::tuple{&Round::id, &Round::radius};
+};
+template <>
+struct hglrt::type_named<Round> {
+    static constexpr std::string_view name = "Round";
+    static constexpr std::array<std::string_view, 2> fields{"id", "radius"};
+    static constexpr bool delta = false;
 };
 template <>
 struct hglrt::fields<Square> {
@@ -635,7 +642,8 @@ TEST_CASE("a value of an abstract struct holds a struct that inherits from it (T
     CHECK_FALSE(round == square);
     CHECK(hglrt::hash_of(round) == hglrt::hash_of(Shape{Round{1, 2.0}}));
     CHECK(hglrt::hash_of(Shape{Round{1, -0.0}}) == hglrt::hash_of(Shape{Round{1, 0.0}}));
-    hglrt::set<Shape> shapes{round, square, Shape{Round{1, 2.0}}};
+    const Shape marked = Marked{1, 2};
+    hglrt::set<Shape> shapes{marked, Shape{Marked{2, 2}}, Shape{Marked{1, 2}}};
     CHECK(shapes.size() == 2);
     // A copy holds the same struct.
     const Shape copied = round;
@@ -644,6 +652,27 @@ TEST_CASE("a value of an abstract struct holds a struct that inherits from it (T
     CHECK(converted.size() == 1);
     CHECK(converted[0].id() == 3);
     static_assert(!std::is_constructible_v<Shape, Point>);
+}
+
+TEST_CASE("abstract keys reject a concrete float field even in an empty collection (TYPE-1)") {
+    const Shape round = Round{1, 0.0};
+    const Shape marked = Marked{1, 2};
+    const hglrt::set<Shape> empty;
+    CHECK_FALSE(hglrt::has_set_T__T(empty, marked));
+    check_unstable([&] { static_cast<void>(hglrt::has_set_T__T(empty, round)); });
+    const auto construct = [&] { static_cast<void>(hglrt::set<Shape>{round}); };
+    CHECK_THROWS_AS(construct(), hglrt::Failure);
+
+    using Key = std::tuple<str, Shape>;
+    const Key key{"field", round};
+    const hglrt::dict<Key, i64> book;
+    try {
+        static_cast<void>(hglrt::entry_at(book, key));
+        FAIL_CHECK("expected key.unstable");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == hglrt::codes::key_unstable);
+        CHECK(failure.error().message.find("Round.radius") != std::string::npos);
+    }
 }
 
 TEST_CASE("two values of an abstract struct compare by the struct each holds (OPS-14)") {

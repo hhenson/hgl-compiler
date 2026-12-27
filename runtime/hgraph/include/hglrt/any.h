@@ -560,11 +560,11 @@ concept boxable = !std::same_as<U, any> && !is_optional<U>::value && !is_recursi
 template <class T>
 bool value_holds_f64(const T& value);
 
-/// True when `value` contains an `any` whose held value contains an `f64` at
-/// any depth (TYPE-1: `key.unstable` on set elements and dictionary keys).
-/// Direct `f64` values outside an `any` are not flagged here.
+/// Finds an `f64` held by an `any` or abstract struct in a key (TYPE-1).
+/// When the abstract struct's concrete type determines the failure, `field`
+/// names that struct and its first field that holds an `f64`.
 template <class T>
-bool has_unstable_any(const T& value);
+bool has_unstable_key(const T& value, std::string& field);
 
 } // namespace detail
 
@@ -778,20 +778,20 @@ bool value_holds_f64(const T& value) {
 }
 
 template <class T>
-bool has_unstable_any(const T& value) {
+bool has_unstable_key(const T& value, std::string& field) {
     if constexpr (std::same_as<T, any>) {
         return value.holds_f64();
     } else if constexpr (is_tuple<T>::value) {
-        return std::apply([](const auto&... part) { return (has_unstable_any(part) || ...); }, value);
+        return std::apply([&](const auto&... part) { return (has_unstable_key(part, field) || ...); }, value);
     } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
-        return value.has_value() && has_unstable_any(*value);
+        return value.has_value() && has_unstable_key(*value, field);
     } else if constexpr (is_nullable_delta<T>::value) {
-        return value.value.has_value() && has_unstable_any(*value.value);
+        return value.value.has_value() && has_unstable_key(*value.value, field);
     } else if constexpr (is_tuple_delta<T>::value) {
-        return has_unstable_any(value.updated);
+        return has_unstable_key(value.updated, field);
     } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
         for (const typename T::value_type& element : value) {
-            if (has_unstable_any(element)) {
+            if (has_unstable_key(element, field)) {
                 return true;
             }
         }
@@ -799,21 +799,21 @@ bool has_unstable_any(const T& value) {
     } else if constexpr (is_list_delta<T>::value) {
         for (const auto& [position, change] : value.updated) {
             static_cast<void>(position);
-            if (has_unstable_any(change)) {
+            if (has_unstable_key(change, field)) {
                 return true;
             }
         }
         return false;
     } else if constexpr (is_hgl_set<T>::value) {
         for (const auto& member : value) {
-            if (has_unstable_any(member)) {
+            if (has_unstable_key(member, field)) {
                 return true;
             }
         }
         return false;
     } else if constexpr (is_hgl_dict<T>::value) {
         for (const auto& [key, entry] : value) {
-            if (has_unstable_any(key) || has_unstable_any(entry)) {
+            if (has_unstable_key(key, field) || has_unstable_key(entry, field)) {
                 return true;
             }
         }
@@ -823,15 +823,15 @@ bool has_unstable_any(const T& value) {
             if constexpr (std::is_void_v<typename T::value_type>) {
                 return false;
             } else {
-                return has_unstable_any(*value);
+                return has_unstable_key(*value, field);
             }
         }
-        return has_unstable_any(value.error());
-    } else if constexpr (requires { value.held_->holds_unstable_any_(); }) {
-        return value.held_ != nullptr && value.held_->holds_unstable_any_();
+        return has_unstable_key(value.error(), field);
+    } else if constexpr (requires { value.held_->has_unstable_key_(field); }) {
+        return value.held_ != nullptr && value.held_->has_unstable_key_(field);
     } else if constexpr (requires { fields<T>::members; }) {
         return std::apply(
-            [&](const auto... member) { return (has_unstable_any(value.*member) || ...); },
+            [&](const auto... member) { return (has_unstable_key(value.*member, field) || ...); },
             fields<T>::members);
     } else {
         return false;
