@@ -2002,3 +2002,92 @@ fn pick_apart(a: i64, b: i64) -> i64 => pick<0>(a, b) #! phase/payload.unguarded
 "#,
     )]);
 }
+
+/// GEN-7, EXPR-7, TIME-1, TIME-9, FN-16: a dependent dot path can name
+/// an endpoint. A concrete constraint permits checking admission at declaration.
+#[test]
+fn dependent_dot_members_name_child_endpoints() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Book { quote: Quote }
+
+fn observed<T>(book: T) -> i64 requires T == Book {
+    when valid(book.quote.bid) && valid([]) {
+        let changed = modified(book.quote.bid)
+        let last = last_modified(book.quote.bid)
+        let change = delta_value(book.quote.bid)
+        return book.quote.bid
+    }
+}
+fn designated<T>(ref quote: T) -> ref i64 requires T in {Quote} {
+    when { return quote.bid }
+}
+fn sibling<T>(quote: T) -> i64 requires T == Quote {
+    when valid(quote.bid) && valid([]) { return quote.ask } #! phase/payload.unguarded TIME-1
+}
+fn unguarded<T>(quote: T) -> i64 requires T == Quote {
+    when valid([]) { return quote.bid } #! phase/payload.unguarded TIME-1
+}
+fn ref_payload<T>(ref quote: T) -> i64 requires T == Quote {
+    when { return quote.bid } #! phase/ref.read FN-16
+}
+fn atomic_property<T>(data: T) -> bool requires T in {bytes} {
+    when { return valid(data.is_contiguous) } #! phase/endpoint.argument TIME-9
+}
+
+struct Buffer { data: bytes }
+
+fn nested_atomic_property<T>(buffer: T) -> bool requires T == Buffer {
+    when { return valid(buffer.data.is_contiguous) } #! phase/endpoint.argument TIME-9
+}
+fn scalar_all_valid<T>(quote: T) -> bool requires T == Quote {
+    when { return all_valid(quote.bid) } #! phase/endpoint.argument TIME-9
+}
+
+fn observe(book: Book) -> i64 => observed<Book>(book)
+fn designate(quote: Quote) -> i64 => designated<Quote>(quote)
+"#,
+    )]);
+}
+
+/// GEN-7, GEN-19, TIME-1, TIME-9, FN-16: dependent child paths retain
+/// brackets, recognize constant member calls, and prove known ancestors.
+#[test]
+fn dependent_child_paths_keep_selectors_and_ancestor_guards() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book { quotes: list<Quote, 2> }
+struct Wrap<T> { item: T }
+
+fn indexed<T>(book: T) -> i64 requires T == Book {
+    when valid(book.quotes[0]) && valid(book.quotes[0].bid) && valid([]) {
+        return book.quotes[0].bid
+    }
+}
+fn indexed_ref<T>(ref book: T) -> ref Quote requires T == Book {
+    when { return book.quotes[0] }
+}
+fn named<T>(quote: T) -> i64 requires T == Quote {
+    when valid(quote.bid) && valid([]) { return getattr_(quote, "bid") }
+}
+fn ancestor<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid(w.item.bid) && valid([]) {
+        let change = delta_value(w.item)
+        return 1
+    }
+}
+
+fn read_index(book: Book) -> i64 => indexed<Book>(book)
+fn read_reference(book: Book) -> Quote => indexed_ref<Book>(book)
+fn read_named(quote: Quote) -> i64 => named<Quote>(quote)
+fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
+"#,
+    )]);
+}

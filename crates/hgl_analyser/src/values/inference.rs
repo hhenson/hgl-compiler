@@ -28,7 +28,7 @@ use super::fit::{
     display_sized_type, fixed_list_for_unsized, not_null, nullable, open, placed, whole,
 };
 use super::forms::Taken;
-use super::held::{publications, takes_ticks, trace_input_type, trace_pack_type};
+use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::quantifiers;
@@ -36,7 +36,7 @@ use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
     open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
-    without_partial_packs,
+    waiting_for_part, without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
 use super::{Fact, Typer, Written};
@@ -2130,6 +2130,13 @@ impl<'a> Typer<'a> {
             places.generics,
             &learned.found,
         );
+        // TYPE-9, TST-5: known parts of a provisional constructor field
+        // shape an ordinary trace value while the other parts are inferred.
+        let read_as = if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
+            ordinary_place(self.env.program, &read_as)
+        } else {
+            Cow::Borrowed(read_as.as_ref())
+        };
         // TST-16: what a trace is where a `const fn` is given it
         // says what the parameter is, as any value's type does.
         let as_given = |value: hir::Expr| {
@@ -2279,6 +2286,10 @@ impl<'a> Typer<'a> {
         learned
             .pending
             .extend(self.pending_packs((node, value), pattern, generics));
+        // GEN-2d.2: an instance-dependent value call can still supply a
+        // generic value through its result type. Its fallback must not
+        // constrain the result of the argument that can supply it.
+        let input_waits = !self.env.signature.generics.is_empty() && waiting_for_part(self, value);
         let before: Vec<bool> = learned.found.iter().map(Option::is_some).collect();
         infer(pattern, actual, generics, &mut learned.found);
         for (index, was) in before.into_iter().enumerate() {
@@ -2311,7 +2322,10 @@ impl<'a> Typer<'a> {
                 // this parameter, in declared order.
                 learned.found[index] = None;
             }
-            if unsettled
+            let default_can_wait = input_waits
+                && matches!(generic.kind, GenericKind::Value(_))
+                && places.defaults.get(index).is_some_and(Option::is_some);
+            if (unsettled || default_can_wait)
                 && learned.found[index].is_none()
                 && may_supply(node, pattern, generics, generic)
             {

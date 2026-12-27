@@ -14,6 +14,7 @@ use std::ops::Range;
 use hgl_engine::Time;
 use socket2::SockRef;
 
+mod admitted;
 #[cfg(any(target_os = "linux", test))]
 mod drain;
 #[allow(
@@ -24,6 +25,7 @@ mod kernel;
 mod readiness;
 mod turns;
 
+pub use admitted::Admitted;
 pub use turns::{Inbox, Loop, Report, Settings, Submit, Wake};
 
 /// The implementation to try, or the one actually running ([`Loop::kind`]).

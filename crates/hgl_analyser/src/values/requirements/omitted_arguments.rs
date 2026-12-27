@@ -103,7 +103,8 @@ impl Typer<'_> {
     /// default that it comes before, nor taken from one that is replaced.
     ///
     /// An argument still to settle may decide a parameter at one of `late`
-    /// (GEN-12): no type is bound to that one before it has.
+    /// (GEN-12): leave its type binding and its default open while reading
+    /// the pending argument.
     pub(in crate::values) fn settle_omitted(
         &self,
         declaration: &Declaration,
@@ -142,7 +143,10 @@ impl Typer<'_> {
         take_defaults(
             found,
             |index, found| {
-                if held.contains(&generics[index].at) {
+                let at = generics[index].at;
+                // GEN-2d.2: leave a pending input's value slot open
+                // while typing that input.
+                if held.contains(&at) || late.contains(&at) {
                     return None;
                 }
                 let argument = defaults

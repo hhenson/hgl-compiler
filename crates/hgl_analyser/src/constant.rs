@@ -71,7 +71,7 @@ use hgl_source::FileId;
 use hgl_value_rules as rules;
 
 use crate::body::terms::{
-    CoreName, Head, Input, Literal, Match, NameKey, Operand, Predicate, Primitive, Role,
+    Arm, CoreName, Head, Input, Literal, Match, NameKey, Operand, Predicate, Primitive, Role,
     TypeConstructor,
 };
 use crate::body::walk::{self, Edge, own};
@@ -752,6 +752,13 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     if at.missing() {
         return Err(Fault::Reported);
     }
+    if let Term::Select {
+        subject: None,
+        arms,
+    } = at.term()
+    {
+        return boolean_conditional(at, arms, scope);
+    }
     match at.form() {
         WrittenForm::Integer
         | WrittenForm::Float
@@ -845,7 +852,6 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::PackKeyMembership if !scope.type_packs.is_empty() => {
             pack_key_membership(at, scope)
         }
-        WrittenForm::If => boolean_conditional(at, scope),
         WrittenForm::Unary => unary(at, expected, scope),
         WrittenForm::Binary => binary(at, expected, scope),
         WrittenForm::Sequence => sequence(at, expected, scope),
@@ -866,11 +872,8 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
 /// Opposite Boolean literal branches preserve the guard or its negation.
 /// Keep that value symbolic so an equality can bind from a default
 /// before the caller's Boolean is given (GEN-2d.4, GEN-3c, GEN-7c).
-fn boolean_conditional(at: At<'_>, scope: &Scope) -> Result<Typed, Fault> {
-    let Term::Select { arms, .. } = at.term() else {
-        return Err(Fault::NotConstant);
-    };
-    let [yes, no] = arms.as_slice() else {
+fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed, Fault> {
+    let [yes, no] = arms else {
         return Err(Fault::NotConstant);
     };
     let (Match::Boolean(guard), Match::Default) = (&yes.test, &no.test) else {
