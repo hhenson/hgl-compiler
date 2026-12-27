@@ -27,8 +27,32 @@ fn listed_names_belong_to_a_suite_module() -> Result<()> {
         "\"an eval\" = [\"conformance.runtime::pending\"]\n[rejections]\n\"missing\" = [\"conformance.language.rejected::programs/bell.hgl::cold\"]\n",
     )?;
     assert!(listed_cases(&known).is_ok());
-    let old: KnownGaps = toml::from_str("\"an eval\" = [\"conformance::pending\"]\n")?;
-    assert!(listed_cases(&old).is_err());
+    for name in ["conformance::pending", "conformance.runtime"] {
+        let old: KnownGaps = toml::from_str(&format!("eval = [\"{name}\"]"))?;
+        assert!(listed_cases(&old).is_err(), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_lists_reject_duplicates_and_tables_the_target_cannot_use() -> Result<()> {
+    let name = "conformance.runtime::pending";
+    let valid = format!("eval = [\"{name}\"]\n");
+    for target in [CoreTarget::Hgraph, CoreTarget::HglRust] {
+        assert_eq!(
+            parse_pending_cases(target, &valid)?,
+            BTreeSet::from([name.to_owned()])
+        );
+        assert!(parse_pending_cases(target, &format!("{valid}call = [\"{name}\"]")).is_err());
+        assert!(parse_pending_cases(target, &format!("eval = [\"{name}\", \"{name}\"]")).is_err());
+    }
+    for table in ["rejections", "differences"] {
+        let listed = format!("[{table}]\nknown = [\"{name}\"]");
+        assert!(parse_pending_cases(CoreTarget::Hgraph, &listed)?.is_empty());
+        assert!(parse_pending_cases(CoreTarget::Hgraph, &format!("{valid}{listed}")).is_err());
+        assert!(parse_pending_cases(CoreTarget::HglRust, &listed).is_err());
+        assert!(parse_pending_cases(CoreTarget::HglRust, &format!("[{table}]")).is_err());
+    }
     Ok(())
 }
 
@@ -135,6 +159,20 @@ fn gaps_require_the_exact_failure_and_must_still_occur() -> Result<()> {
         cases[index].cause = Some(cause);
         assert!(!check(runtime, &cases, code, &Gaps::new())?.is_empty());
 
+        if let Some(wrong_table) = match table {
+            "rejections.x" => Some("differences.x"),
+            "differences.x" => Some("rejections.x"),
+            _ => None,
+        } {
+            let wrong = toml::from_str(&format!("{wrong_table} = [\"{key}\"]"))?;
+            let problems = check(runtime, &cases, code, &listed_cases(&wrong)?)?;
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.contains("unexpected") && p.contains(key))
+            );
+        }
+
         // A language root claiming a runtime case cannot use its gap or
         // hide a pass or omission when the runtime root is checked next.
         if cases[index].kind == CaseKind::Executable {
@@ -209,7 +247,7 @@ fn member_examples_survive_only_outside_rejected_items_in_their_file() -> Result
         true,
     )
     .unwrap();
-    let cases = hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    let cases = hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false);
     let at = |file: &str, line| {
         cases
             .iter()

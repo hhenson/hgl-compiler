@@ -16,7 +16,8 @@ fn an_atomic_argument_is_kept_in_the_schema_and_the_delta() {
             concat!(
                 "module demo.held\n",
                 "struct Order { q: i64 }\n",
-                "struct Box<T> { value: T }\n",
+                "abstract struct Base {}\n",
+                "struct Box<T> : Base { value: T }\n",
                 "fn whole(o: atomic<Order>) -> Box<atomic<Order>> {\n",
                 "    when { return Box<Order>(value: o) } }\n",
                 "fn change(o: atomic<Order>) -> Box<atomic<Order>> {\n",
@@ -43,9 +44,13 @@ fn an_atomic_argument_is_kept_in_the_schema_and_the_delta() {
     let argument = format!("::hglrt::applied_t<{order}, {order}>");
     let delta = format!("{of}d_::Box_hgl<{argument}>");
     let field = format!("::hgraph::Field<\"value\", ::hgraph::TS<{order}>>");
+    // TYPE-3, TYPE-9: held parents must project exactly the origin's parents.
+    let parent = format!(
+        "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{of}Base_hgl, ::hgraph::BundleParents<>>>"
+    );
     for expected in [
         format!(
-            "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<::hglrt::applied_t<{held}, {delta}>, ::hgraph::BundleParents<>, {field}>, {field}>"
+            "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<::hglrt::applied_t<{held}, {delta}>, ::hgraph::BundleParents<{parent}>, {field}>, {field}>"
         ),
         format!("::hgraph::NativeTSB<{held}>"),
         format!("{delta}{{"),

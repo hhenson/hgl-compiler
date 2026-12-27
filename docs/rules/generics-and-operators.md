@@ -61,6 +61,13 @@ hgraph: partial
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.
 
+hgl-rust: partial
+
+- Writes scalar temporal instances from lowering as separate functions in the
+  declaring module, with a piece type for each node instance. Calls and crate
+  dependencies name the concrete instance.
+- Left: other type arguments, callable specialization and lifted user value functions.
+
 ## GEN-3
 
 parser: done
@@ -138,7 +145,7 @@ analyser: partial
 - A fixed-length tuple pattern outranks a tuple pattern with a pack that admits it. The comparison also applies inside nested and nullable tuple types.
 - After the fewest result reads, a candidate that takes every `T?` operand whole outranks one that reads the T of one, before exact matches are compared. Two that each read one are not compared there, however many each reads (GEN-5k, #2327).
 - Exact parameter matches are compared before structural specificity (GEN-12). A candidate that widens fewer arguments in this comparison beats one that widens those same arguments and another. Opposite widenings leave the call ambiguous. Widenings include `T?`, `delta<V?>` (TYPE-16), an inherited parent struct, the nullable of one for a nullable struct (#1319), and `any`.
-- A tuple or collection written in the call participates in exact matching (GEN-5l, EXPR-8, EXPR-9). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
+- R5 compares written tuple and collection entries in their own places, including nested dictionary keys and values and contextual enum members (GEN-5l, EXPR-8, EXPR-9, TYPE-7). Opposing widenings leave the candidates incomparable (GEN-5e.3). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
 - An `if` or a block with a literal in it is compared by the one type of its branches' values (CTRL-10), a `.member` as its enum (TYPE-7), and an `atomic<S>` or window connection as the S or the list that lifting passes (GEN-5d, GEN-5l, #2328).
 - For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
 - Keeping the value of an anonymous callback body with no written result counts as an exact match (GEN-5m, FN-17). An inferred callback input `R` beats its nullable widening `R?`, including when both candidates take the supplying argument as `R?` (#879, `values.rs`).
@@ -327,6 +334,9 @@ hgraph: partial
 
 - C++ uses the analysed argument order, names and types when it writes each pack's
   parameters, including an empty capture.
+- For an atomic abstract struct, the analyser infers a leaf's pack from its
+  parent and checks its cardinality and repeated occurrences before HGraph
+  registers the leaf (GEN-10c.4, GEN-10d.3, TYPE-9, #3854).
 - Quantifier verdicts and bindings are settled in the analyser before C++ emission.
 - A struct with a type pack is a class template over a C++ parameter pack, and a tuple field that names the pack expands it, in its delta too; a concrete application names the pack's types in order, and a pack beside fixed parameters takes the rest (#1689). C++ takes the pack last, so the parameters declared after it stand before it in the template; the struct's name and its nominal schema keep the declared order (#2368).
 - Such a struct with no generic value has hgraph bundle traits, each of the pack's types a bundle argument (`bundle_value<Ts_>...`), so a concrete application is a temporal value (TYPE-9, #1815). An application with no type argument at all is named bare, `Tagged`, as the analyser writes it; a fixed argument stays beside an empty pack, `Fixed<i64>`.
@@ -374,7 +384,7 @@ analyser: partial
 - A const input that grows through a forwarded call, `grow(p + "x", ...args)`, makes a new forwarding instance at each call, and the walk reports `generic.instance_limit` at the initiating call past the same instance bound, or where its text passes the argument size (#706). A walk that has followed an instance for a call does not follow it again for that call, and a call where any walk meets the bound is reported once.
 - `type(N) in {i64, f64}` and `type(N) == i64` in a `requires` read `type(N)` as the query of TYPE-18 and make a plain `N` a value; at a call the ordinary type of the value `N` is given is held to the set (`requires.unmet`), and it gives `N` no value (`generic.unresolved`, GEN-8); on a type parameter it is a kind conflict. `type(N)` is the type `N` is declared with, `const N: list<i64>`, or else that of its value, a list, a tuple or a module's constant too (GEN-13b, `a_requires_reads_the_type_of_a_list_or_a_tuple`); of a value that has none, `[]` or `null`, it is not known, and the call is `requires.unmet`. Grouping the query changes no verdict: `(type(N)) in {i64}` is judged as `type(N)` is, for a resolved pack call, accepting `7` and reporting `requires.unmet` for `7.5` (partial, tested: `a_grouped_query_decides_pack_membership`; other groupings and other query forms are not checked).
 - Under GEN-13a, equality and membership carry kind evidence in either direction. A set determines its subject's kind only when its members agree, independent of constraint order (GEN-3c). A type compared with the name of a constant that holds none is reported at that name alone (`type.not_a_type`, UNIT-10). A comparison with itself (#1369), another unsettled parameter or a `Type` constant leaves a struct's otherwise unused parameter unresolved (`generic.kind_unresolved`).
-- A size, numeric default, negative number or enum member determines a value parameter. So does an argument for a value slot of a struct, with a pack of any length beside it. `type(N) == list<i64>`, written either way round, makes what N is compared with a value too (GEN-13b). `strip_null`, `atomic` and `delta` say what their operand does. Where the type of N is not told here, `type(N) == type(M)`, what N is compared with stays open and is not reported. A numeric default or `type(U) == i64` conflicts with `U in {i64, f64}` (`generic.kind_conflict`), and so does `U in {1, 2}` where U is the default of a `Type`. A value of `Type` or `Type?` may compare with `i64`, while `T in {Type}` makes T a type (TYPE-14, TYPE-18). Covered by `generic_arguments` and `constraint_kinds` (#3080).
+- A size, numeric default, negative number or enum member determines a value parameter. So does an argument for a value slot of a struct, with a pack of any length beside it. `type(N) == list<i64>`, written either way round, makes what N is compared with a value too (GEN-13b). `strip_null`, `atomic` and `delta` say what their operand does. Where the type of N is not told here, `type(N) == type(M)`, what N is compared with stays open and is not reported. `type(U) == any` excludes a descriptor for U. An `any` or `any?` destination for a default or forwarded argument can box a descriptor while U itself has type `Type` (GEN-5d, TYPE-8, TYPE-18, #3834). A numeric default or `type(U) == i64` conflicts with `U in {i64, f64}` (`generic.kind_conflict`), and so does `U in {1, 2}` where U is the default of a `Type`. A value of `Type` or `Type?` may compare with `i64`, while `T in {Type}` makes T a type (TYPE-14, TYPE-18). Covered by `generic_arguments` and `constraint_kinds` (#3080).
 - Left: a default that names anything else; the kind any other constraint gives; a call that supplies no type for a function's parameter its signature does not settle
 
 ## GEN-14
@@ -517,6 +527,7 @@ analyser: partial
 
 analyser: partial
 
+- A result payload reached through a struct-proved binding and given to a `var` parameter reports only `binding.immutable` (EXPR-34, FN-15, #3079). Tests: `is_values.rejected`.
 - An assignment to a place that is never assigned rejects with `binding.immutable`: a module `const`, a field of an `error`, a part of `out` of a `ref` result, and a compound assignment to that `out`. An assignment to `.value` or `.error` of a result, or the place given to a `var` parameter, is one `binding.immutable`, and not the guard's `result.required_variant` (#1282): through a nullable read, from a module constant, from a capture, when the place settles in a graph instance, and before the exact write-back type is checked. A read in the place's own index keeps its report. A compound assignment to `out` outside a `when` reports `out.lifecycle` once.
 - An element of a `str` or a `bytes`, and in a graph one of a window, is read-only: assigning it, compound or not, or giving it to a `var` parameter is `binding.immutable` (GEN-20b, #2935). Tests: `element_reads`.
 - Left: assignments bind `setitem_` and `setattr_` and select their candidates; a list write's option, a program candidate's read and write-back, and the places in composition.
@@ -528,7 +539,7 @@ analyser: partial
 - In composition and value code, bracket reads and assignments reject a constant index outside a fixed list or its atomic wrapper with `list.index` (EXPR-7, GEN-33). Growing lists and runtime indices keep their existing behaviour.
 - In composition, a connection of `atomic<K>` is a key of a `dict<K, V>`, read or written, as one of `K` is (GEN-21a, GEN-21e, #2393).
 - An element of a connection of a `str`, a `bytes` or a window is a lifted call, and its index may be a connection (GEN-21a, condition 7, #2935). Tests: `element_reads`, `demo.elements`.
-- A slice of a connection of a tuple or a fixed list, its ends known when the graph is built, is the children taken, put together: a tuple or a `list<T, M>` by constants, and a `list<T>` by core's `slice` of the positions otherwise. Any other slice with a connection in it is the lifted call of `slice`. Brackets are `Form::Slice`, and the call by name `Form::Named` (GEN-21h, #3720). A connection of a `T?` or a `result` given to the lifted call, and a step of `i64?`, are `type.mismatch`. Where an instance settles a part's category, the slice is read there (GEN-7). Units: `values/slices`. The empty slice of an atomic tuple waits for the tuple. A slice's parts are evaluated in written order (EXPR-2). Tests: `slices`, `demo.graph_slices`.
+- A slice of a connection of a tuple or a fixed list, its ends known when the graph is built, is the children taken, put together: a tuple or a `list<T, M>` by constants, and a `list<T>` by core's `slice` of the positions otherwise. Any other slice with a connection in it is the lifted call of `slice`. Brackets are `Form::Slice`, and the call by name `Form::Named` (GEN-21h, #3720). A connection of a `T?` or a `result` given to the lifted call, and a step of `i64?`, are `type.mismatch`. Only a nullable permits selection through to the children. A connected `result` rejects even for an empty tuple slice. Where an instance settles the category of a row or step, it rechecks these restrictions (GEN-7, #3834). Units: `values/slices`. The empty slice of an atomic tuple waits for the tuple. A slice's parts are evaluated in written order (EXPR-2). Tests: `slices`, `demo.graph_slices`.
 - Left: structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
 lowering: partial
@@ -697,9 +708,10 @@ analyser: unscheduled
 
 ## GEN-41
 
-analyser: planned
+analyser: done
 
-- Proposed: prefer the nearer parent at R6 of operator selection (GEN-5n, #3850).
+- At R6, prefer the nearer parent when both candidates take the supplied struct as a parent, including an atomic payload and parents with bound generic arguments. R5 exactness takes priority, including crossed widenings within written tuples and their nested collections. A fully written parent outranks a generic parent. Unrelated parents tie at their parameter. Tests: `atomic_parents`, `sheet.functions::nearer_parent`.
+- A candidate that outranks every other candidate wins even if the defeated candidates' preferences cycle. With no such winner, the three-way cycle of hgl_spec#671 reports `operator.ambiguous` in every declaration order. Test: `atomic_parents`.
 
 ## GEN-42
 

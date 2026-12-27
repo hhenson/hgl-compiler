@@ -30,17 +30,3 @@ const fn decades(value: f64) -> f64 => log{base: 10}(value)
 const fn root(value: f64) -> f64 => sqrt(value)
 # expect-error(name, "name.unknown")
 const fn last_day(day: date) -> date => end_of_month(day)
-
-# GEN-41 (#3850)
-test nearer_parent {
-    abstract struct Shape { name: str }
-    abstract struct Flat : Shape { sides: i64 }
-    struct Square : Flat {}
-
-    operator kind<T>(value: T) -> str
-    impl const fn kind(value: Shape) -> str => "shape"
-    impl const fn kind(value: Flat) -> str => "flat"
-
-    # expect-error(operator, "operator.ambiguous")
-    assert kind(Square(name: "b", sides: 4)) == "flat"
-}

@@ -438,15 +438,24 @@ const fn caller() {{ f("ok", {{ keep(true) }}) }} #! type/type.mismatch EXPR-5
     ));
 }
 
-/// GEN-7, CTRL-16: a rejection discovered while reading a selected
-/// branch cannot erase a fitting root call to the same instance.
+/// GEN-7, CTRL-16, ERR-10: a rejection discovered while reading a
+/// selected branch leaves the fitting root call's drop warning on
+/// the whole conditional.
 #[test]
 fn a_late_rejection_keeps_an_earlier_fitting_caller() {
     let relay = r#"const fn relay<U>(u: U) { if U is i64 { f("ok", true) } }
 const fn wrong() { relay(1) } #! type/type.mismatch EXPR-5
 "#;
-    lines(&format!("{FOLDED}{FITTING_CALL}{relay}"));
-    lines(&format!("{FOLDED}{relay}{FITTING_CALL}"));
+    for callers in [
+        format!("{FITTING_CALL}{relay}"),
+        format!("{relay}{FITTING_CALL}"),
+    ] {
+        let checked = lines(&format!("{FOLDED}{callers}"));
+        assert_eq!(
+            checked.findings[0].primary,
+            "if T is i64 { missing } else { 0 }"
+        );
+    }
     lines(&format!("{FOLDED}{relay}").replace(" #! warning/statement.no_effect ERR-10", ""));
 }
 

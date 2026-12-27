@@ -401,11 +401,13 @@ name = "hgl_build_tool"
 version = "2026.12.16"
 dependencies = [
  "clap",
+ "ctrlc",
  "hgl_driver",
  "hgl_engine",
  "hgl_runner",
  "hgl_test_host",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

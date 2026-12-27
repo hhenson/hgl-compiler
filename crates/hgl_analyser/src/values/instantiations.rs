@@ -66,19 +66,7 @@ fn materialize_module(
     if module.instantiation_checks.is_empty() {
         return Vec::new();
     }
-    let (written, calls) = tables(module);
-    let selecting = RefCell::new(Vec::new());
-    let found = super::Tables {
-        annotations: &written,
-        applications: &calls,
-        selecting: &selecting,
-    };
-    let empty = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
+    let readers = tables::BareReaders::new(program, module);
     let mut requests = Vec::new();
 
     // FN-4, GEN-8: the reader records the accepting roles of a
@@ -109,7 +97,7 @@ fn materialize_module(
             false,
         );
         let mut silent = Diagnostics::new();
-        let mut typer = Typer::bare(program, module, &stand_in, &empty, found, &mut silent);
+        let mut typer = readers.reader(&stand_in, &mut silent);
         // GEN-8, GEN-10b: one request includes every role, candidate
         // and retry. Do not publish a partial result on exhaustion.
         let before = faults.len();

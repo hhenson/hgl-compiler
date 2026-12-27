@@ -1,0 +1,27 @@
+module demo.configured
+
+fn beats(const every: duration) -> i64 {
+    cache count: i64 = 0
+    while count < 5 {
+        count += 1
+        yield every: count
+    }
+}
+
+const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
+    var count = 0
+    for tick in seen { count += 1 }
+    return count
+}
+
+integration_test configured {
+    inject run_config{length: 4s}
+    assert run_config.length == 4s
+    assert run_config.start == null
+    assert ticks(eval beats(every: 1s)) == 3
+    assert ticks(eval{length: 2s} beats(every: 1s)) == 1
+    let opening = @2026-01-05T09:30:00Z
+    let seen = eval{start: opening} beats(every: 1s)
+    assert seen == [1s: 1, 2s: 2, 3s: 3]
+}
+# eval-run: compiler, 0 tests: TST-17, RUN-6: the native integration test supplies the defaults of run_config to each eval

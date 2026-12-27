@@ -328,6 +328,67 @@ fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, Hash
     candidates
 }
 
+/// TYPE-3, GEN-2: infer a concrete struct from one of its ancestor
+/// patterns and the requested parent. A missing binding or an invalid
+/// application rules out this candidate without reporting a source error.
+pub fn infer_struct_from_parent(
+    program: &Program,
+    (unit, index): (usize, usize),
+    pattern: &Type,
+    parent: &Type,
+) -> Option<Type> {
+    use crate::{GenericKind, LayoutChecks};
+
+    let module = &program.modules[unit];
+    let declaration = &module.declarations[index];
+    let Detail::Struct(read) = module.details.get(index)? else {
+        return None;
+    };
+    let mut found = vec![None; read.generics.len()];
+    unification::infer(pattern, parent, &read.generics, &mut found);
+    let mut arguments = Vec::new();
+    for (parameter, argument) in read.generics.iter().zip(found) {
+        // GEN-10d.3: inference captures a pack as one tuple. Expand
+        // only those bindings, preserving ordinary tuple arguments.
+        match (&parameter.kind, argument?) {
+            (GenericKind::Pack { .. }, crate::Argument::Type(Type::Tuple(types))) => {
+                arguments.extend(types.into_iter().map(crate::Argument::Type));
+            }
+            (GenericKind::Pack { .. }, _) => return None,
+            (_, argument) => arguments.push(argument),
+        }
+    }
+    // Inference keeps the first complete binding. Every occurrence of
+    // a repeated parameter or pack must produce the requested parent.
+    if program.checked_struct_type(read, &arguments, pattern)? != *parent {
+        return None;
+    }
+    let ty = Type::Named {
+        module: unit,
+        declaration: index,
+        kind: crate::NamedKind::Struct,
+        name: declaration.name.clone(),
+        arguments,
+    };
+    // GEN-10c.4, TYPE-10, GEN-3: validate the inferred application
+    // before any later stage relies on its layout.
+    if !instance_types::valid_struct_counts(program, &ty)
+        || !sizes::valid_struct_sizes(program, &ty)
+    {
+        return None;
+    }
+    if declaration.written_condition(program).is_some() {
+        let mut silent = Diagnostics::new();
+        tables::BareReaders::new(program, module)
+            .reader(declaration, &mut silent)
+            .check_struct_applications(declaration.at, &ty);
+        if silent.has_errors() {
+            return None;
+        }
+    }
+    Some(ty)
+}
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,

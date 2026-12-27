@@ -111,13 +111,6 @@ impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
     }
 }
 
-/// A failure can end the graph before the host sees a replacement. Its old slot
-/// might now belong to another key or be out of range.
-pub(crate) fn slot_at_stop<K>(keys: &dyn Slots<K>, key: &K, valid: bool) -> u32 {
-    let gone = if valid { GONE } else { LEFT };
-    keys.member(key).unwrap_or(gone)
-}
-
 impl<'c> Lower<'c> {
     /// The view of the input that `link` names, here or further up. Panics if
     /// there is no such output, or not below the split of its frame.

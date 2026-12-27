@@ -13,9 +13,12 @@ mod core_target;
 mod file_length;
 mod launch;
 mod list_checks;
+mod packed;
 mod records;
 mod release;
 mod sdk_stamp;
+#[cfg(unix)]
+mod test_pack;
 
 use core_target::CoreTarget;
 
@@ -47,6 +50,30 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Run the workspace harnesses listed by Cargo on standard input, then doctests.
+    #[cfg(unix)]
+    TestWorkspace {
+        #[arg(last = true)]
+        cargo_options: Vec<OsString>,
+    },
+    /// Build Cargo test programs and archive them with their tracked sources.
+    #[cfg(unix)]
+    PackTests {
+        archive: PathBuf,
+        #[arg(last = true)]
+        cargo_options: Vec<OsString>,
+    },
+    /// Relocate an unpacked test archive and run a command from it.
+    #[cfg(unix)]
+    Packed {
+        #[command(subcommand)]
+        command: test_pack::PackCommand,
+    },
+    /// Run the packed workspace and account for Linux's static list checks.
+    #[cfg(unix)]
+    PackedWorkspace,
+    /// Run the plain SDK and Core checks in one relocated pack.
+    PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
@@ -172,8 +199,24 @@ enum Mode {
     RunDescribed { description: PathBuf },
 }
 
-fn run(mode: Mode) -> Result<bool> {
+fn check_status(passed: bool) -> u8 {
+    u8::from(!passed)
+}
+
+fn run(mode: Mode) -> Result<u8> {
     match mode {
+        #[cfg(unix)]
+        Mode::TestWorkspace { cargo_options } => return test_pack::cargo_workspace(&cargo_options),
+        #[cfg(unix)]
+        Mode::PackTests {
+            archive,
+            cargo_options,
+        } => test_pack::create(&archive, &cargo_options)?,
+        #[cfg(unix)]
+        Mode::Packed { command } => return test_pack::run(command),
+        #[cfg(unix)]
+        Mode::PackedWorkspace => return test_pack::workspace(),
+        Mode::PackedSdk { suite } => return packed::sdk(suite).map(check_status),
         Mode::CheckCore {
             hgl,
             core,
@@ -181,13 +224,14 @@ fn run(mode: Mode) -> Result<bool> {
             write_list,
             record,
         } => {
-            return core_gate::check(&hgl, &core, target, write_list, record.as_deref());
+            return core_gate::check(&hgl, &core, target, write_list, record.as_deref())
+                .map(check_status);
         }
         Mode::CompareRecords {
             left,
             right,
             accepted,
-        } => return records::check(&left, &right, accepted.as_deref()),
+        } => return records::check(&left, &right, accepted.as_deref()).map(check_status),
         Mode::CheckLists {
             pins,
             no_pins,
@@ -204,7 +248,7 @@ fn run(mode: Mode) -> Result<bool> {
                 Some(directory) => list_checks::Source::Built(directory),
                 None => list_checks::Source::Cargo(cargo_options),
             };
-            return list_checks::check(selection, &base, &source);
+            return list_checks::check(selection, &base, &source).map(check_status);
         }
         Mode::CheckFileLength {
             root,
@@ -213,10 +257,12 @@ fn run(mode: Mode) -> Result<bool> {
         } => {
             let limits = [max_source_lines, max_test_lines];
             let [source, test] = file_length::check(&root, limits)?;
-            return Ok(source <= max_source_lines && test <= max_test_lines);
+            return Ok(check_status(
+                source <= max_source_lines && test <= max_test_lines,
+            ));
         }
         Mode::CheckAnalyserLayers { base, table } => {
-            return analyser_layers::check(&table, &base);
+            return analyser_layers::check(&table, &base).map(check_status);
         }
         Mode::Version => println!("{}", release::version()?),
         Mode::NativeKey { target } => println!("{}", release::native_key(target)?),
@@ -262,13 +308,18 @@ fn run(mode: Mode) -> Result<bool> {
         Mode::LaunchCommand { description } => launch::command(&description)?,
         Mode::RunDescribed { description } => launch::run(&description)?,
     }
-    Ok(true)
+    Ok(0)
 }
 
 fn main() -> ExitCode {
-    match run(Arguments::parse().mode) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+    let result = run(Arguments::parse().mode);
+    #[cfg(unix)]
+    if packed::children::stopped() {
+        // The packed commands report cancellation as 128 + SIGTERM.
+        return ExitCode::from(143);
+    }
+    match result {
+        Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("hgl_build_tool: {error}");
             if error.is::<records::Unreadable>() {

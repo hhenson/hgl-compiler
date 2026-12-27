@@ -1,0 +1,9 @@
+module demo.named
+# UNIT-12, GEN-1: source names also used by generated C++ declarations
+struct value {
+    value: i64
+}
+test a_field_named_as_its_struct {
+    assert value(value: 1).value == 1
+    assert delta<value>(value: 2).value == 2
+}
