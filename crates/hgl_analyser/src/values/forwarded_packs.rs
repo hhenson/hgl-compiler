@@ -177,7 +177,10 @@ impl<'a> Typer<'a> {
             }
             return Some((kind, ty));
         }
-        let written = self.call_arguments(list).into_iter().map(|(_, value)| value);
+        let written = self
+            .call_arguments(list)
+            .into_iter()
+            .map(|(_, value)| value);
         self.name_tests(written, |typer, value| {
             typer.read_source(value, None);
         });

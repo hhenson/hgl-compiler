@@ -10,12 +10,11 @@ use crate::program_tables::Given;
 use crate::types::{Argument, Signature, Type};
 use crate::values::Typer;
 use crate::values::call_terms::CallKeys;
-use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::fit::{not_null, unsized_list};
 use crate::values::forms::{indexed_payload, is_row};
-use crate::values::slice_constants::Part;
 use crate::values::operands::SourceOperands;
+use crate::values::slice_constants::Part;
 use easy_ext::ext;
 
 /// Whether `ty` is a list of a fixed size, or a `T?` of one.
