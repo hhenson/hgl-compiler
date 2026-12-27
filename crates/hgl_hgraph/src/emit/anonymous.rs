@@ -3,12 +3,11 @@
 //! its ordinary arguments and captures reach the helper it calls.
 
 use hgl_analyser::Signature;
-use hgl_analyser::hir::{AnonymousFunction, Argument};
+use hgl_analyser::hir::AnonymousFunction;
 use hgl_lower::body::Lowering;
 
 use super::Emitter;
 use super::names;
-use super::statements::Scope;
 
 impl Emitter<'_> {
     /// Give an invoked function a private C++ helper in the current
@@ -87,12 +86,3 @@ impl Emitter<'_> {
 }
 
 pub(super) use hgl_lower::wire::anonymous_signature;
-
-/// Bind captures to the calling body's locals (FN-14).
-pub(super) fn anonymous_arguments(
-    scope: &Scope,
-    function: &AnonymousFunction,
-    arguments: &[Argument],
-) -> Option<Vec<Argument>> {
-    hgl_lower::wire::anonymous_arguments(&scope.body.locals, function, arguments)
-}

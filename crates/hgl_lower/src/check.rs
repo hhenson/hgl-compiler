@@ -1078,6 +1078,79 @@ fn question(
         })
 }
 
+// EXPR-2, EXPR-13, EXPR-18, FN-15, UNIT-8. The arguments written come first
+// and the defaults follow in parameter order, each for a parameter of its own.
+fn arguments(call: &crate::code::Call) -> Result<(), &'static str> {
+    use crate::code::{Pass, Source};
+    let given = &call.arguments;
+    let written = given
+        .iter()
+        .take_while(|argument| matches!(argument.source, Source::Written))
+        .count();
+    let (written, left_out) = given.split_at(written);
+    if left_out
+        .iter()
+        .any(|argument| matches!(argument.source, Source::Written))
+        || !left_out.is_sorted_by_key(|argument| argument.parameter)
+    {
+        return Err("default before an argument");
+    }
+    if call.target.is_err() && !given.is_empty() {
+        return Err("arguments of an open call");
+    }
+    let mut order = call.order.clone();
+    order.sort_unstable();
+    let taken = |index: usize| {
+        let parameter = given[index].parameter;
+        given[..index]
+            .iter()
+            .any(|other| other.parameter == parameter)
+    };
+    if call.stop.is_none() && (!order.into_iter().eq(0..given.len()) || (0..given.len()).any(taken))
+    {
+        return Err("argument given twice or to nothing");
+    }
+    let changed = |argument: &&crate::code::Argument| argument.pass.assigns();
+    if given.iter().any(|argument| {
+        changed(&argument)
+            && (!call.assigns
+                || !matches!(argument.source, Source::Written)
+                || argument.value.expression().is_none())
+    }) {
+        return Err("invalid place argument");
+    }
+    let copies = |pass| {
+        given
+            .iter()
+            .filter(move |argument| argument.pass == pass)
+            .count()
+    };
+    if copies(Pass::CopyBack) == 1
+        || (copies(Pass::Copy) > 0 && !given.iter().any(|argument| changed(&argument)))
+    {
+        return Err("copy without a shared place");
+    }
+    // EXPR-2: a later argument that runs statements can change an index.
+    if call.changing
+        && given
+            .iter()
+            .any(|argument| matches!(argument.pass, Pass::Place { indexed: false, .. }))
+    {
+        return Err("place index not held");
+    }
+    if given.iter().skip(1).any(|argument| argument.last)
+        || written
+            .first()
+            .is_some_and(|first| first.last && changed(&first))
+    {
+        return Err("invalid compound operand");
+    }
+    if given.iter().filter(|argument| argument.key).count() > 1 {
+        return Err("two store keys");
+    }
+    Ok(())
+}
+
 // EXPR-5, EXPR-6, TIME-9, ERR-12, CTRL-10. Check the closed forms
 // recursively without assuming a typed leaf has a fully resolved type.
 fn expression(
@@ -1229,6 +1302,12 @@ fn expression(
             if !valid_flow(*flow, exits, body.statements.is_empty()) {
                 return Err("invalid block flow");
             }
+        }
+        K::Call(call) => {
+            for argument in &call.arguments {
+                exits |= child(&argument.value)?;
+            }
+            arguments(call)?;
         }
         K::Typed(expr) => {
             exits = returning(Some(expr));

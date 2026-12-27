@@ -168,7 +168,8 @@ pub fn lower<'a>(
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
     let readers = Readers::of(program, &instances);
-    let nodes = nodes::Nodes::of(program, &instances, &readers);
+    let operations = operations::Operations::of(program);
+    let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     let mut runs = Runs::of(program, &instances, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
     graphs.mark_runs(program, &instances, &mut runs);
@@ -180,7 +181,7 @@ pub fn lower<'a>(
         services,
         graphs,
         nodes,
-        operations: operations::Operations::of(program),
+        operations,
     }
 }
 
