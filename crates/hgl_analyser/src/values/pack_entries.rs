@@ -254,7 +254,21 @@ impl<'a> Typer<'a> {
         let scope = Scope {
             program: self.env.program,
             file: self.env.file,
-            parameter: &|at| self.value_parameter(at),
+            // EXPR-7: an index such as `STEPS[k]` needs the type of the
+            // bound key even when its own use supplies no expected type.
+            parameter: &|at| {
+                self.value_parameter(at).or_else(|| {
+                    arguments.iter().find_map(|(binding, argument)| {
+                        if *binding == at
+                            && let Argument::Constant(constant) = argument
+                        {
+                            crate::constant::given_type(self.env.program, &constant.value)
+                        } else {
+                            None
+                        }
+                    })
+                })
+            },
             arguments: &arguments,
             type_packs: packs.bindings(),
             constants: &self.constants,

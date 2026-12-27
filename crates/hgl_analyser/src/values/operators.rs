@@ -13,7 +13,7 @@ use super::requests::{
     OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
 pub(super) use crate::program_tables::ReflectedCall;
-use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
@@ -904,9 +904,11 @@ impl<'a> Typer<'a> {
         else {
             return (self.unselected(given, Form::Named), Type::Unknown);
         };
-        // A function no matched parameter has read says nothing of the
-        // candidates: the call is not judged (ERR-9).
-        if given.iter().any(|given| self.forwarded_function(given)) {
+        // FN-17e, ERR-9: a candidate that completes a dependent callback
+        // also completes its pack entries. Otherwise an unread entry
+        // supplies no evidence for selection.
+        let pending_entry = given.iter().any(|given| self.forwarded_function(given));
+        if pending_entry && !given.iter().any(|given| given.dependent_callback.is_some()) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // GEN-7: "A generic body is checked under its stated
@@ -917,15 +919,17 @@ impl<'a> Typer<'a> {
         // Named public generics are already in `written_generics` (GEN-8).
         // One written is an option too, and so none of this: each instance
         // selects with it (GEN-7b, condition 5).
-        if let Some(result) = self.required(
-            operator,
-            &given.iter().collect::<Vec<_>>(),
-            (
-                output.requested.as_ref(),
-                replay.map_or(expected, |call| call.source_expected),
-            ),
-            output.written_generics.as_deref(),
-        ) {
+        if !pending_entry
+            && let Some(result) = self.required(
+                operator,
+                &given.iter().collect::<Vec<_>>(),
+                (
+                    output.requested.as_ref(),
+                    replay.map_or(expected, |call| call.source_expected),
+                ),
+                output.written_generics.as_deref(),
+            )
+        {
             // OPS-2: the call holds; its reflected callbacks are part
             // checked.
             self.check_reflected_public_callbacks(public, &given, None);
@@ -1714,34 +1718,20 @@ impl<'a> Typer<'a> {
                 (dependent.is_some() && captured).then_some(index)
             })
             .collect();
-        let mut dependent_values = Vec::new();
-        if context.is_some() && replay.is_none() && dependent.is_some() {
-            let mark = self.mark();
-            dependent_values.extend(dependent_positions.iter().map(|&index| {
-                let (key, node, ready) = &inputs[index];
-                match ready {
-                    Some(value) => Given {
-                        constant: None,
-                        key: key.clone(),
-                        node: Some(node.clone()),
-                        value: value.clone(),
-                        by_place: false,
-                        by_function: false,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback: None,
-                        explicit: None,
-                        retried: false,
-                        spelled: None,
-                    },
-                    None => self.give(key.clone(), node.clone()),
-                }
-            }));
-            self.take_back(mark, false);
-        }
+        let dependent_values = if context.is_some() && replay.is_none() && dependent.is_some() {
+            self.preview_dependent_operands(&inputs, &dependent_positions)
+        } else {
+            Vec::new()
+        };
         let supplied: Vec<_> = dependent_values
             .iter()
             .map(|given| (given.key.name(), &given.value))
+            .collect();
+        let anonymous_entries: Vec<_> = dependent_values
+            .iter()
+            .filter(|argument| self.forwarded_function(argument))
+            .filter_map(|argument| argument.node.as_ref())
+            .filter(|node| node.ungrouped().lambda())
             .collect();
         let excluded = dependent.map_or_else(Vec::new, |pack| pack_exclusions(pack, &map));
         let result_shapes = dependent
@@ -1930,6 +1920,7 @@ impl<'a> Typer<'a> {
                     let inputs = if dependent_function {
                         CallbackInputs {
                             supplied: Some(&supplied),
+                            anonymous_entries: &anonymous_entries,
                             excluded: &excluded,
                             evidence: evidence.as_ref(),
                             inferred: None,
@@ -2010,7 +2001,7 @@ impl<'a> Typer<'a> {
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     self.give_in(key, node.clone(), Some(schema))
                 } else if dependent_positions.contains(&position)
-                    && self.deferred_function(&node)
+                    && self.deferred_pack_function(&node)
                 {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
@@ -2018,7 +2009,7 @@ impl<'a> Typer<'a> {
                     Given {
                         constant: None,
                         key,
-                        value: self.unknown_operand(&node),
+                        value: Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()),
                         node: Some(node),
                         by_place: false,
                         by_function: false,
@@ -2034,6 +2025,35 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect()
+    }
+
+    /// FN-17e: preview the dependent pack's type evidence. A lambda waits
+    /// for the parameter it reaches to provide its function type.
+    fn preview_dependent_operands(
+        &mut self,
+        inputs: &[(Key, SourceUse, Option<Expr>)],
+        positions: &[usize],
+    ) -> Vec<Given> {
+        let mark = self.mark();
+        let values = positions
+            .iter()
+            .map(|&index| {
+                let (key, node, ready) = &inputs[index];
+                let value = match ready {
+                    Some(value) => value.clone(),
+                    None if node.ungrouped().lambda() => {
+                        Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at())
+                    }
+                    None => return self.give(key.clone(), node.clone()),
+                };
+                Given {
+                    node: Some(node.clone()),
+                    ..Given::witness(key.clone(), value)
+                }
+            })
+            .collect();
+        self.take_back(mark, false);
+        values
     }
 
     /// Reads the function `node` under the operator's own `template`, for

@@ -1,7 +1,7 @@
 //! Runs `hgl check` the way a user would.
 //!
 //! The programs are written by the tests when they run, into a scratch
-//! directory of their own each. The last test reads core's conformance
+//! directory of their own each. One test reads core's conformance
 //! cases from the pinned `spec/` directory.
 
 mod common;
@@ -9,7 +9,6 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::cases::{annotated_cases, sources_below};
 use common::{argument, hgl, scratch, text, write};
 
 /// UNIT-1: a program is every `.hgl` file under its source roots, and a
@@ -86,6 +85,84 @@ fn a_program_is_found_under_its_roots_and_listed() {
             "modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run\n",
         )
     );
+}
+
+/// UNIT-5: both locations belong to app, even when a different file's
+/// UTF-8 name is the lossy spelling of app's path.
+#[cfg(target_os = "linux")]
+#[test]
+fn check_distinguishes_non_utf8_source_path_from_literal_replacement_character() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::process::Command;
+
+    let root = scratch("non-utf8-path");
+    let ordinary = OsStr::new("pkg/app.hgl");
+    let invalid = OsStr::from_bytes(b"pkg/x\xff.hgl");
+    let explicit = OsStr::from_bytes(b"x\xff.hgl");
+    let invalid_label = format!("<non-UTF-8 path {invalid:?}>");
+    let escaped = format!("<non-UTF-8 path {explicit:?}>");
+    let alternate = format!("{escaped}>");
+    for (path, clean, label, roots) in [
+        (
+            ordinary,
+            "pkg/x�.hgl",
+            "pkg/app.hgl",
+            vec![OsStr::new("pkg")],
+        ),
+        (
+            invalid,
+            "pkg/x�.hgl",
+            invalid_label.as_str(),
+            vec![OsStr::new("pkg")],
+        ),
+        (
+            explicit,
+            escaped.as_str(),
+            alternate.as_str(),
+            vec![explicit, OsStr::new(&escaped)],
+        ),
+    ] {
+        write(&root, clean, "module lib\nfn scale() {}\n");
+        fs::write(
+            root.join(path),
+            "module app\nfn scale() {}\nfn scale() {}\n",
+        )
+        .unwrap();
+        let check = |mode| {
+            Command::new(env!("CARGO_BIN_EXE_hgl"))
+                .current_dir(&root)
+                .args(["check", "--progress", "off", mode])
+                .args(&roots)
+                .output()
+                .unwrap()
+        };
+        let listed = check("--modules");
+        assert_eq!(listed.status.code(), Some(1));
+        let modules = text(&listed.stdout);
+        assert!(
+            modules.contains(&format!("module app\n  file {label}\n")),
+            "{modules}"
+        );
+        assert!(
+            modules.contains(&format!("module lib\n  file {clean}\n")),
+            "{modules}"
+        );
+        let stderr = text(&listed.stderr);
+        assert!(!stderr.contains(&format!("{clean}:")), "{stderr}");
+        assert!(stderr.contains(&format!("{label}:3:")), "{stderr}");
+        assert!(stderr.contains("first declared here"), "{stderr}");
+
+        let json = check("--json");
+        assert_eq!(json.status.code(), Some(1));
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        let items = report["diagnostics"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{report}");
+        assert_eq!(items[0]["rule"], "UNIT-5");
+        assert_eq!(items[0]["primary"]["file"], label);
+        assert_eq!(items[0]["related"][0]["location"]["file"], label);
+        fs::remove_file(root.join(path)).unwrap();
+    }
 }
 
 /// UNIT-14: an application is a unit of its own. It is listed under
@@ -170,11 +247,8 @@ fn a_rejected_program_reports_each_error_and_exits_one() {
 #[test]
 fn a_warning_is_reported_and_does_not_reject() {
     let root = scratch("warned");
-    let file = write(
-        &root,
-        "a.hgl",
-        "module m\nfn dormant(a: f64) -> f64 {\n    when modified([]) { return a }\n}\n",
-    );
+    let function = "fn dormant(a: f64) -> f64 {\n    when modified([]) { return a }\n}\n";
+    let file = write(&root, "a.hgl", &format!("module m\n{function}"));
     let output = hgl(&["check", &argument(&root)]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -193,6 +267,27 @@ fn a_warning_is_reported_and_does_not_reject() {
     assert!(stderr.contains(&format!("{file}:3:10")), "{stderr}");
     assert!(stderr.contains("rule TIME-3"), "{stderr}");
     assert!(!stderr.contains("error["), "{stderr}");
+    // --modules must keep both locations and the plural warning total.
+    let second = function.replace("dormant", "idle");
+    write(&root, "a.hgl", &format!("module m\n{function}{second}"));
+    let output = hgl(&["check", "--modules", &argument(&root)]);
+    assert!(output.status.success());
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "checked 1 file in 1 module: no errors, 2 warnings"),
+        "{stdout}"
+    );
+    let stderr = text(&output.stderr);
+    assert_eq!(
+        stderr.matches("warning[node.no_activation]").count(),
+        2,
+        "{stderr}"
+    );
+    for line in [3, 6] {
+        assert!(stderr.contains(&format!("{file}:{line}:10")), "{stderr}");
+    }
 }
 
 /// UNIT-10: "A name that none of these binds rejects (`name.unknown`)":
@@ -319,216 +414,6 @@ fn the_limits_options_apply() {
     );
 }
 
-/// The declarations of core's rejection cases the compiler does not yet
-/// reject: the `[rejections]` of `crates/hgl_hgraph/ci/unsupported_cases.toml`,
-/// each listed under a reason that names the rule not yet built.
-fn unrejected() -> Vec<String> {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_hgraph/ci/unsupported_cases.toml");
-    let text = fs::read_to_string(path).expect("the list of unsupported cases");
-    text.lines()
-        .skip_while(|line| line.trim() != "[rejections]")
-        .skip(1)
-        .take_while(|line| !line.trim_start().starts_with('['))
-        .filter_map(|line| {
-            let name = line.trim().strip_prefix('"')?.strip_suffix("\",")?;
-            Some(name.rsplit_once("::")?.1.to_string())
-        })
-        .collect()
-}
-
-/// Expected warnings in Core's conformance packs (`#1572`), from the list
-/// shared with `hgl_analyser/tests/analyser/corpus.rs`.
-struct ExpectedWarning {
-    file: String,
-    declaration: String,
-    code: String,
-    count: usize,
-}
-
-fn expected_warnings() -> Vec<ExpectedWarning> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../hgl_analyser/tests/conformance_warnings.toml");
-    let text = fs::read_to_string(path).expect("the list of expected conformance warnings");
-    text.lines()
-        .filter_map(|line| {
-            let entry = line.trim().strip_prefix('"')?.strip_suffix("\",")?;
-            let mut parts = entry.split('|').map(str::trim);
-            let file = parts.next()?.to_string();
-            let declaration = parts.next()?.to_string();
-            let code = parts.next()?.to_string();
-            let count = parts.next()?.parse().expect("warning count");
-            assert!(parts.next().is_none(), "unexpected extra field in {entry}");
-            Some(ExpectedWarning {
-                file,
-                declaration,
-                code,
-                count,
-            })
-        })
-        .collect()
-}
-
-/// Splits `text` into lines at LF, CRLF, or lone CR (LEX-15).
-fn split_lines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' {
-            lines.push(&text[start..i]);
-            i += if bytes.get(i + 1) == Some(&b'\n') {
-                2
-            } else {
-                1
-            };
-            start = i;
-        } else if bytes[i] == b'\n' {
-            lines.push(&text[start..i]);
-            i += 1;
-            start = i;
-        } else {
-            i += 1;
-        }
-    }
-    if start < text.len() || lines.is_empty() {
-        lines.push(&text[start..]);
-    }
-    lines
-}
-
-/// Every 1-based line range of declarations or tests named `name` in `text`.
-fn declaration_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
-    let lines = split_lines(text);
-    let starts = |line: &str| {
-        // A declaration of the test scope is indented in its block.
-        let line = line.trim_start();
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        [
-            "fn ",
-            "const fn ",
-            "impl ",
-            "struct ",
-            "abstract struct ",
-            "enum ",
-            "native ",
-            "operator ",
-            "test ",
-        ]
-        .iter()
-        .any(|word| line.starts_with(word))
-    };
-    let matches_name = |line: &str| {
-        let Some((_, rest)) = line.split_once(&format!(" {name}")) else {
-            return false;
-        };
-        rest.is_empty()
-            || rest.starts_with('(')
-            || rest.starts_with('<')
-            || rest.starts_with('{')
-            || rest.starts_with(':')
-            || rest.starts_with(char::is_whitespace)
-    };
-    let mut ranges = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        if starts(lines[index]) && matches_name(lines[index]) {
-            let end = lines[index + 1..]
-                .iter()
-                .position(|line| starts(line) || line.starts_with("/**"))
-                .map_or(lines.len(), |after| index + 1 + after);
-            ranges.push(index + 1..end + 1);
-            index = end;
-        } else {
-            index += 1;
-        }
-    }
-    assert!(!ranges.is_empty(), "no declaration `{name}`");
-    ranges
-}
-
-/// Parses `(file_name, 1-based line, code)` from `hgl check` stderr warnings
-/// and verifies they match `conformance_warnings.toml` for `files`.
-fn check_pack_warnings(
-    module: &str,
-    directory: &str,
-    files: &[(String, String)],
-    stderr: &str,
-) -> usize {
-    assert!(!stderr.contains("error["), "{module}:\n{stderr}");
-    let mut found: Vec<(String, usize, String)> = Vec::new();
-    let mut pending_code: Option<String> = None;
-    for line in stderr.lines() {
-        if let Some(rest) = line.strip_prefix("warning[") {
-            let code = rest
-                .split_once(']')
-                .unwrap_or_else(|| panic!("{module}: malformed warning line: {line}"))
-                .0
-                .to_string();
-            assert!(
-                pending_code.is_none(),
-                "{module}: missing location for warning\n{stderr}"
-            );
-            pending_code = Some(code);
-        } else if let Some(loc) = line.trim_start().strip_prefix("┌─ ")
-            && let Some(code) = pending_code.take()
-        {
-            let (path, _rest) = loc.rsplit_once(':').unwrap();
-            let (path, line_str) = path.rsplit_once(':').unwrap();
-            let file_name = Path::new(path)
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .to_string();
-            let line_num: usize = line_str.parse().unwrap();
-            found.push((file_name, line_num, code));
-        }
-    }
-    assert!(
-        pending_code.is_none(),
-        "{module}: trailing warning without location\n{stderr}"
-    );
-
-    let mut expected_total = 0usize;
-    for entry in expected_warnings() {
-        let Some(relative) = entry.file.strip_prefix(&format!("{directory}/")) else {
-            continue;
-        };
-        if relative.contains('/') {
-            continue;
-        }
-        let Some((_, text)) = files.iter().find(|(name, _)| name == relative) else {
-            // Listed file is not in this pinned pack: skip (#1572).
-            continue;
-        };
-        let ranges = declaration_ranges(text, &entry.declaration);
-        let mut matched = 0usize;
-        found.retain(|(file_name, line_num, code)| {
-            let hits = file_name == relative
-                && code == &entry.code
-                && ranges.iter().any(|range| range.contains(line_num));
-            if hits {
-                matched += 1;
-                false
-            } else {
-                true
-            }
-        });
-        assert_eq!(
-            matched, entry.count,
-            "{module}: expected {} `{}` warning(s) in `{}` of `{}`, found {matched}\n{stderr}",
-            entry.count, entry.code, entry.declaration, entry.file
-        );
-        expected_total += entry.count;
-    }
-    assert!(
-        found.is_empty(),
-        "{module}: unexpected warnings: {found:?}\n{stderr}"
-    );
-    expected_total
-}
-
 /// The modules of core's conformance packs other than the language pack's
 /// rejected root, each with its directory under `tests/conformance/`, one
 /// of its parts and one of its tests.
@@ -553,53 +438,9 @@ const PACK_MODULES: [(&str, &str, &str, &str); 3] = [
     ),
 ];
 
-/// TST-12, TST-18: the count that the pack is held to is of cases, not of
-/// annotations: each item or file that owns one (hgl-compiler#2685).
-#[test]
-fn the_cases_of_a_source_are_counted_by_what_owns_them() {
-    let directory = scratch("counted_cases");
-    let source = |name: &str, text: &str| write(&directory, name, text);
-    source(
-        "items.hgl",
-        concat!(
-            "module m\n",
-            "# expect-error(type, \"type.mismatch\")\n",
-            "# expect-error(type, \"type.mismatch\")\n",
-            "const fn a() -> bool => 1\n",
-            "test {\n",
-            "    # expect-error(type, \"type.mismatch\")\n",
-            "    const fn b() -> bool => 1\n",
-            "    test c {\n",
-            "        # expect-error(type, \"type.mismatch\")\n",
-            "        assert 1\n",
-            "        # expect-error(type, \"type.mismatch\")\n",
-            "        assert 2\n",
-            "    }\n",
-            "}\n",
-            "# not one: expect-error\n",
-            "const fn d() -> bool => true\n",
-        ),
-    );
-    source(
-        "file.hgl",
-        concat!(
-            "# expect-error(name, \"module.duplicate_part\")\n",
-            "module m part p\n",
-            "# expect-error(type, \"type.mismatch\")\n",
-            "const fn e() -> bool => 1\n",
-        ),
-    );
-    // Three items of the first file, and the second file whole.
-    assert_eq!(annotated_cases(&sources_below(&directory)), 4);
-}
-
-/// UNIT-1, CONF-3: core's conformance packs are modules of named parts,
-/// each in its own directory: the language pack's accepted cases, the
-/// runtime cases and the real-time tier each assemble alone. The language
-/// pack's rejections, `conformance.language.rejected`, are a module of
-/// their own, which `hgl test` passes, each case rejected as its
-/// annotation says (TST-12, TST-14), but for those listed as not yet
-/// rejected (`unrejected`), each of which fails as no other does.
+/// UNIT-1, CONF-3: check the CLI listing of each accepted pack. The
+/// analyser's corpus tests check warnings and the core gate checks each
+/// rejection against its source position.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn each_conformance_pack_is_its_own_module() {
@@ -608,50 +449,23 @@ fn each_conformance_pack_is_its_own_module() {
         core.is_dir(),
         "no conformance cases; run `git submodule update --init`"
     );
-    let rejections = core.join("language").join("rejected");
-    let tested = hgl(&["test", &argument(&rejections), "--rejections-only"]);
-    assert_eq!(text(&tested.stderr), "");
-    let stdout = text(&tested.stdout);
-    let failed: Vec<String> = stdout
-        .lines()
-        .filter(|line| line.starts_with("FAILED"))
-        .filter_map(|line| line.rsplit_once(' ').map(|(_, name)| name.to_string()))
-        .collect();
-    let listed = unrejected();
-    assert_eq!(failed, listed, "{stdout}");
-    let code = if listed.is_empty() { 0 } else { 1 };
-    assert_eq!(tested.status.code(), Some(code), "{stdout}");
-    // Every case the pack annotates is run, whatever the pin holds.
-    let annotated = annotated_cases(&sources_below(&rejections));
-    assert!(annotated > 0, "the pack annotates no case");
-    assert!(
-        stdout.contains(&format!(
-            "rejection cases: {} passed, {} failed\n",
-            annotated - listed.len(),
-            listed.len()
-        )),
-        "{stdout}"
-    );
-
     for (module, directory, part, test) in PACK_MODULES {
         // The module's own files, as they are, and none from below them.
-        let source = directory
-            .split('/')
-            .fold(core.clone(), |path, step| path.join(step));
+        let source = core.join(directory);
         let cases = scratch(&module.replace('.', "_"));
-        let mut copied = Vec::new();
         for entry in fs::read_dir(&source).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|extension| extension == "hgl") {
-                let name = path.file_name().unwrap().to_str().unwrap().to_string();
-                let contents = fs::read_to_string(&path).unwrap();
-                write(&cases, &name, &contents);
-                copied.push((name, contents));
+                fs::copy(&path, cases.join(path.file_name().unwrap())).unwrap();
             }
         }
         let output = hgl(&["check", &argument(&cases), "--modules"]);
-        let warnings = check_pack_warnings(module, directory, &copied, &text(&output.stderr));
-        assert_eq!(output.status.code(), Some(0), "{module}");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{module}: {}",
+            text(&output.stderr)
+        );
         let stdout = text(&output.stdout);
         assert!(
             stdout.starts_with(&format!("module {module}\n")),
@@ -660,12 +474,7 @@ fn each_conformance_pack_is_its_own_module() {
         assert_eq!(stdout.matches("\nmodule ").count(), 0, "{stdout}");
         assert!(stdout.contains(&format!(" part {part}\n")), "{stdout}");
         assert!(stdout.contains(&format!("\n  test {test}\n")), "{stdout}");
-        let summary = match warnings {
-            0 => " in 1 module: no errors\n".to_string(),
-            1 => " in 1 module: no errors, 1 warning\n".to_string(),
-            n => format!(" in 1 module: no errors, {n} warnings\n"),
-        };
-        assert!(stdout.contains(&summary), "{stdout}");
+        assert!(stdout.contains(" in 1 module: no errors"), "{stdout}");
     }
 }
 

@@ -1,0 +1,8 @@
+module demo.lists part overflow
+
+const minimum: i64 = -9223372036854775808
+fn select(xs: list<i64>) -> i64 => xs[-minimum]
+test index_overflow {
+    assert raises("numeric.out_of_range") { eval select(xs: [[3]]) }
+}
+# eval-run: compiler, 1 test: NUM-1, NUM-2, GEN-21: emitted index negation overflows at composition

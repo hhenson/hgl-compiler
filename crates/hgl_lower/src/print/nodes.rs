@@ -349,7 +349,8 @@ impl Printer<'_> {
         let _ = writeln!(out, " hold {:?}", call.hold(false));
     }
 
-    fn site(&self, out: &mut String, value: &Value, indent: usize, values: bool) {
+    /// Print a value in a node or a test, indenting its operands.
+    pub(super) fn site(&self, out: &mut String, value: &Value, indent: usize, values: bool) {
         if !values {
             let _ = writeln!(out, "typed {}", at(value.at));
             return;

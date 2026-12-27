@@ -258,7 +258,7 @@ fn cmake_ninja(ninja: &Path, _: &Path) -> Result<PathBuf, String> {
 
 /// A version of what is made for a toolchain: raised when what this
 /// driver makes changes, so that what an older `hgl` made is not used.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 7;
 
 /// The family of compilers a platform builds the hgraph target with
 /// (`docs/hgraph-target.md`): GCC on Linux, Apple clang on macOS. Each way
@@ -373,30 +373,41 @@ impl Family {
         self == Family::Gcc
     }
 
+    /// Let the linker discard unused definitions even within one module
+    /// object (#3789). Mach-O already has symbol-level subdivisions.
+    /// RUN-1: the debugger needs addresses even for unwired functions.
+    fn section_flags(self, debug: bool) -> &'static [&'static str] {
+        match self {
+            Family::Gcc if !debug => &["-ffunction-sections", "-fdata-sections"],
+            Family::Gcc | Family::AppleClang => &[],
+        }
+    }
+
     /// The flags a link takes beyond those CMake describes.
-    fn link_flags(self, lld: bool) -> Vec<String> {
+    fn link_flags(self, lld: bool, debug: bool) -> Vec<String> {
         match self {
             // An `RPATH` of the program's, which the loader reads for
             // what it loads where that has no `RUNPATH` of its own, so
             // that an executable run by hand finds what it can.
             Family::Gcc => {
                 let mut flags = vec!["-Wl,--disable-new-dtags".to_string()];
+                if !debug {
+                    flags.push("-Wl,--gc-sections".to_string());
+                }
                 if lld {
                     flags.push("-fuse-ld=lld".to_string());
                 }
                 flags
             }
-            // None: macOS's loader resolves a library's `@rpath` through
-            // the run paths of every image on the way to it, the
-            // executable's among them, which CMake's `-rpath` flags give.
-            Family::AppleClang => Vec::new(),
+            Family::AppleClang if debug => Vec::new(),
+            Family::AppleClang => vec!["-Wl,-dead_strip".to_string()],
         }
     }
 
     /// The extension of a precompiled header beside the header, which
     /// `-include` of the header reads in its place: GCC's `.gch`,
     /// clang's `.pch`.
-    fn precompiled_extension(self) -> &'static str {
+    pub(super) fn precompiled_extension(self) -> &'static str {
         match self {
             Family::Gcc => "h.gch",
             Family::AppleClang => "h.pch",
@@ -628,6 +639,11 @@ impl Toolchain {
         }
     }
 
+    /// Which compiler can precompile generated headers for this build.
+    pub(super) fn pch_family(&self) -> Option<Family> {
+        (!self.no_pch).then_some(self.family)
+    }
+
     /// Ninja is needed on a build miss, after reuse has been considered.
     pub(super) fn ninja(&self) -> Result<&Path, String> {
         self.ninja.as_deref().ok_or_else(|| {
@@ -642,6 +658,11 @@ impl Toolchain {
     /// an `hgl` built with another is then made again.
     /// Refuse a partial scan before reuse and when checking a finished build.
     pub(super) fn try_key(&self, cache: &Path) -> Result<String, String> {
+        self.key_with_runtime(cache, hgl_hgraph::runtime::FILES)
+    }
+
+    /// The same SDK may serve different revisions of the embedded runtime.
+    fn key_with_runtime(&self, cache: &Path, runtime: &[(&str, &[u8])]) -> Result<String, String> {
         let mut hash = DefaultHasher::new();
         FORMAT.hash(&mut hash);
         self.hgraph.build.hash(&mut hash);
@@ -679,7 +700,7 @@ impl Toolchain {
         };
         sdk_headers(&self.hgraph.sdk.join("include"), root)?.hash(&mut hash);
         hash_dependency_libraries(&self.hgraph.deps.join("lib"), &mut hash);
-        hgl_hgraph::runtime::FILES.hash(&mut hash);
+        runtime.hash(&mut hash);
         Ok(format!("{:016x}", hash.finish()))
     }
 
@@ -905,9 +926,15 @@ impl Toolchain {
         .map_err(|reason| self.incomplete(reason))?;
         let target = probe_target(&build.join(".cmake/api/v1/reply"))?;
         let mut description = description_of(&target, self.family, &self.compiler)?;
+        description.compile.extend(
+            self.family
+                .section_flags(self.debug)
+                .iter()
+                .map(|flag| flag.to_string()),
+        );
         description
             .link
-            .extend(self.family.link_flags(self.lld.is_some()));
+            .extend(self.family.link_flags(self.lld.is_some(), self.debug));
         description.libraries = [
             runtime.join("lib"),
             self.hgraph.sdk.join("lib"),
@@ -1623,6 +1650,33 @@ mod tests {
 
     /// The suffix of a shared library on this platform.
     const SUFFIX: &str = std::env::consts::DLL_SUFFIX;
+
+    /// RUN-1: keep breakpoint addresses with either linker on Linux and on macOS.
+    #[test]
+    fn only_ordinary_builds_discard_unused_definitions() {
+        assert_eq!(
+            Family::Gcc.section_flags(false),
+            ["-ffunction-sections", "-fdata-sections"]
+        );
+        assert!(Family::Gcc.section_flags(true).is_empty());
+        for lld in [false, true] {
+            let mut ordinary = vec!["-Wl,--disable-new-dtags", "-Wl,--gc-sections"];
+            let mut debug = vec!["-Wl,--disable-new-dtags"];
+            if lld {
+                ordinary.push("-fuse-ld=lld");
+                debug.push("-fuse-ld=lld");
+            }
+            assert_eq!(Family::Gcc.link_flags(lld, false), ordinary);
+            assert_eq!(Family::Gcc.link_flags(lld, true), debug);
+        }
+        assert!(Family::AppleClang.section_flags(false).is_empty());
+        assert!(Family::AppleClang.section_flags(true).is_empty());
+        assert_eq!(
+            Family::AppleClang.link_flags(false, false),
+            ["-Wl,-dead_strip"]
+        );
+        assert!(Family::AppleClang.link_flags(false, true).is_empty());
+    }
 
     /// Lays out in `directory` an SDK in `hgraph-sdk`, stamped as an
     /// optimised build of `tag`, and a dependency prefix in `hgraph-deps`,
@@ -2685,6 +2739,41 @@ mod tests {
             debug,
             no_pch: false,
         }
+    }
+
+    #[test]
+    fn an_edited_runtime_misses_the_shared_installation() {
+        let cache = tempfile::tempdir().unwrap();
+        let root = cache.path();
+        let mut tool = toolchain(root, Build::Optimised, false);
+        tool.no_pch = true;
+        let key = tool.try_key(root).unwrap();
+        let mut files = hgl_hgraph::runtime::FILES.to_vec();
+        assert_eq!(key, tool.key_with_runtime(root, &files).unwrap());
+        let directory = super::toolchain_directory(root, &key);
+        fs::create_dir_all(&directory).unwrap();
+        let description = read_description(
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+        )
+        .unwrap();
+        description
+            .save(&directory.join(super::DESCRIPTION))
+            .unwrap();
+        assert_eq!(
+            tool.prepared(root, &tool.try_key(root).unwrap()),
+            Some(description)
+        );
+
+        // Change one byte of the actual embedded header, keeping its name and size.
+        let (_, header) = files
+            .iter_mut()
+            .find(|(path, _)| *path == "include/hglrt/hglrt.h")
+            .unwrap();
+        let mut edited = header.to_vec();
+        edited[0] ^= 1;
+        *header = &edited;
+        let changed = tool.key_with_runtime(root, &files).unwrap();
+        assert!(tool.prepared(root, &changed).is_none());
     }
 
     #[test]

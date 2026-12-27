@@ -66,7 +66,7 @@ use hgl_driver::checked::{self, CheckedProgram};
 use hgl_driver::replace::{self, Replacement};
 use hgl_driver::report::{count, print_empty_test_selection, print_report, report};
 use hgl_driver::source::{
-    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_program_as_written,
+    CORE_MODULE, Parsed, ProgramSources, discover_sources, parse_program, parse_program_as_written,
     parse_program_examples_apart, parse_sources, read_source,
 };
 use hgl_driver::target::{
@@ -797,6 +797,32 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
     report(&sources, diagnostics)
 }
 
+/// Reads check inputs with diagnostic names that preserve non-UTF-8 path bytes.
+fn check_sources(roots: &[SourcePath]) -> Result<ProgramSources, ExitCode> {
+    hgl_driver::progress::begin(hgl_driver::progress::Phase::Reading);
+    let paths = discover_sources(roots, |_, _, _| {})?;
+    let mut inputs = ProgramSources::read_paths(&paths)?;
+    if paths.iter().all(|source| source.path.to_str().is_some()) {
+        return Ok(inputs);
+    }
+    let mut names: std::collections::HashSet<_> = paths
+        .iter()
+        .filter_map(|source| source.path.to_str())
+        .map(str::to_owned)
+        .collect();
+    for (source, (name, _)) in paths.iter().zip(&mut inputs.files) {
+        if source.path.to_str().is_none() {
+            // OS string debug formatting escapes the original bytes and quotes the path.
+            let mut escaped = format!("<non-UTF-8 path {:?}>", source.path.as_os_str());
+            while !names.insert(escaped.clone()) {
+                escaped.push('>');
+            }
+            *name = escaped;
+        }
+    }
+    Ok(inputs)
+}
+
 /// `hgl check`: lexes and parses every source file of a program, analyses
 /// the program, and reports what is wrong with it.
 ///
@@ -821,6 +847,10 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
 /// nodes, sources, graphs and tests. The output says what is checked,
 /// and that no test is run.
 fn check(arguments: &CheckArgs) -> ExitCode {
+    let inputs = match check_sources(&arguments.project.roots) {
+        Ok(inputs) => inputs,
+        Err(status) => return status,
+    };
     let Parsed {
         sources,
         files: parsed,
@@ -828,7 +858,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         example_diagnostics,
         supplied,
         ..
-    } = match parse_program(&arguments.project.roots, arguments.limits.limits(), true) {
+    } = match parse_sources(&inputs, arguments.limits.limits(), None, true) {
         Ok(program) => program,
         Err(status) => return status,
     };

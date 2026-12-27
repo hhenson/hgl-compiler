@@ -291,7 +291,7 @@ fn instance(s: str) -> str => covered(s, 1)
             };
             let mut emitted = hgl_diagnostics::Diagnostics::new();
             hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
-            assert_eq!(emitted.len(), 1, "{emitted:?}");
+            assert_eq!(emitted.len(), 1, "computed step {step}: {emitted:?}");
             assert_eq!(
                 emitted.as_slice()[0].code.as_str(),
                 hgl_analyser::codes::SLICE_STEP
@@ -657,7 +657,7 @@ fn slice_forms(checked: &Checked, name: &str) -> Vec<Form> {
     forms
 }
 
-/// GEN-21h, condition 4, GEN-7j: a part of a known type can be a connection in
+/// GEN-21h, condition 4, GEN-7e: a part of a known type can be a connection in
 /// one instance and an ordinary value in another. Brackets are read again in
 /// each.
 #[test]
@@ -1631,6 +1631,69 @@ fn in_a_local(xs: list<i64, 3>, ends: ClosedEnds) -> list<i64> {
     return slice{closed: how}(xs, 0, 2) #! phase/connection.as_constant EXPR-14
 }
 fn configured(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> => slice{closed: ends}(xs, 0, 2)
+"#,
+    );
+}
+
+/// GEN-21h, TYPE-13, ERR-15: even a zero-child slice cannot discard a
+/// connection's failure. ERR-5 reports an incompatible failure just once.
+#[test]
+fn result_connections_have_no_slice_children() {
+    let checked = sliced(
+        r#"module m
+fn empty(x: result<tuple<i64>, error>) -> tuple<> => x[1:] #! type/type.mismatch GEN-21
+fn named(x: result<tuple<i64>, error>) -> tuple<> => slice(x, 1) #! type/type.mismatch GEN-21
+fn tail(x: result<list<i64, 3>, error>) -> list<i64, 2> => x[1:] #! type/type.mismatch GEN-21
+fn built(x: result<list<i64, 3>, error>, const n: i64) -> list<i64> => slice(x, n) #! type/type.mismatch GEN-21
+fn nested(x: result<str?, error>) -> str => x[1:] #! type/type.mismatch GEN-21
+fn wrong(x: result<str, str>) -> str => x[1:] #! type/result.propagation_type ERR-5
+fn lifted(x: str?) -> str => slice(x, 1) #! type/type.mismatch GEN-21
+fn children(x: list<i64, 3>?) -> list<i64, 2> => slice(x, 1)
+"#,
+    );
+    assert!(
+        checked
+            .report
+            .contains("connection of `result<str?, error>`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7e, GEN-21h, ERR-12: only the temporal instance reads connections.
+/// Test each operand alone so one deferral cannot mask a missed one.
+#[test]
+fn nullable_slice_operands_are_checked_when_their_category_settles() {
+    for (ty, value, slice, rule) in [
+        ("i64?", "1", r#""abc"[::other]"#, "ERR-12"),
+        ("str?", r#""abc""#, "other[1:]", "GEN-21"),
+        ("str?", r#""abc""#, "slice(other, 1)", "GEN-21"),
+    ] {
+        sliced(&format!(
+            r#"module m
+operator held<T>(value: T) -> {ty}
+impl const fn held(value: list<i64>) -> {ty} => {value}
+impl fn held(value: list<f64>) -> {ty} {{ when valid(value) {{ return {value} }} }}
+fn cut<T>() -> str requires held(list<T>) -> {ty} {{
+    let empty: list<T> = []
+    let other = held(empty)
+    return {slice}
+}}
+fn ordinary() -> str => cut<i64>()
+fn temporal() -> str => cut<f64>() #! type/type.mismatch {rule}
+"#
+        ));
+    }
+}
+
+/// EXPR-1, GEN-19f, GEN-5: the candidate supplies the fixed slice size.
+#[test]
+fn grouped_slice_callees_take_the_candidates_size() {
+    sliced(
+        r#"module m
+operator take(xs: list<i64, 2>) -> i64
+impl const fn take(xs: list<i64, 2>) -> i64 => xs[0]
+const fn head_of(xs: list<i64, 3>) -> i64 => take(((slice))(xs, 0, 2))
 "#,
     );
 }

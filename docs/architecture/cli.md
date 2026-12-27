@@ -257,8 +257,9 @@ nothing.
 ## Precompiled C++ header
 
 By default, `hgl build`, `hgl test --target hgraph` and `hgl run` precompile
-the runtime header once per toolchain. Use `--no-pch` to skip building and
-using it when a compiler cache such as ccache bypasses those compilations.
+the runtime header once per toolchain. A large build can also precompile
+the generated Core header once in the workspace. Use `--no-pch` to skip
+both when a compiler cache such as ccache bypasses those compilations.
 Set `HGL_NO_PCH=true` for the same effect across commands, including commands
 started by a test suite. Unset it or set it to `false` for the default.
 

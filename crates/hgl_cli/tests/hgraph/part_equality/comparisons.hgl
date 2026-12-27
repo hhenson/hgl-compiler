@@ -1,0 +1,24 @@
+module field_loops part comparisons
+
+# OPS-2, GEN-5, GEN-6. Grade and Mark each have two candidates that tie.
+struct Grade { rank: i64 }
+struct Mark { rank: i64 }
+struct Clear { rank: i64 }
+impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool requires T in {Grade, Mark} => true
+impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool requires T in {Grade, Mark} => false
+impl const fn eq_<T>(lhs: T, rhs: Mark) -> bool requires T in {Grade, Mark} => true
+impl const fn eq_<T>(lhs: Mark, rhs: T) -> bool requires T in {Grade, Mark} => false
+impl const fn eq_(lhs: Clear, rhs: Clear) -> bool => lhs.rank == rhs.rank
+
+const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
+const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)
+const key: str = "p"
+const fn reflected<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true
+
+# GEN-3, OPS-2. Clear matches uniquely. A requirement on either the
+# callback or its receiver can reject Clear without hiding Mark's error.
+const fn same_mark<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool && U in {tuple<Mark, i64>} => a == b
+const fn twice_mark<V>(f: const fn(V, V) -> bool, a: V) -> bool requires V in {tuple<Mark, i64>} => f(a, a)
+
+# GEN-17. The pack mismatch for i64 leaves Grade's comparison checked.
+const fn sample<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool => true

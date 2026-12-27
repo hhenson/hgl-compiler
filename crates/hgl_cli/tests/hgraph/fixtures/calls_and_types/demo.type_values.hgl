@@ -1,0 +1,45 @@
+module demo.type_values
+
+# TYPE-18: descriptor keys in collection literals written with brackets.
+test identity_and_keys {
+    let integer: Type = type(1)
+    let keys: set<Type> = [integer, type(2), type(1.0)]
+    let names: dict<Type, str> = [type(1): "integer", type(1.0): "real"]
+    assert integer == type(2)
+    assert integer != type(1.0)
+    assert keys == [type(1), type(1.0)]
+    assert names[integer] == "integer"
+    assert names[type(1.0)] == "real"
+}
+
+# FMT-5: enum constant identity is qualified, display spelling is its name.
+enum TextMode { on, off }
+struct Moded<const mode: TextMode> { value: i64 }
+struct Timed<const span: duration> { value: i64 }
+struct Scaled<const ratio: f64> { value: i64 }
+struct Two<const first: str, const second: str> { value: i64 }
+test canonical_generic_arguments {
+    assert convert<str>(type(Moded<TextMode.on>(value: 1))) == "Moded<TextMode.on>"
+    assert convert<str>(type(Timed<5m>(value: 1))) == "Timed<5m>"
+    assert convert<str>(type(Timed<300s>(value: 1))) == "Timed<5m>"
+    assert convert<str>(type(Timed<1s500ms>(value: 1))) == "Timed<1s500ms>"
+    assert convert<str>(type(Timed<-250ms>(value: 1))) == "Timed<-250ms>"
+    assert convert<str>(type(Timed<0s>(value: 1))) == "Timed<0s>"
+    assert convert<str>(type(Timed<1us>(value: 1))) == "Timed<1us>"
+    assert convert<str>(type(Timed<5m>(value: 1))) != convert<str>(type(Timed<6m>(value: 1)))
+    assert convert<str>(type(Timed<5m>(value: 1))) == format("Timed<{}>", 5m)
+    assert convert<str>(type(Scaled<1>(value: 1))) == "Scaled<1.0>"
+}
+
+# TYPE-18, FMT-5 (#1676): a local of a struct with `str` and `duration`
+# value arguments is written, and its type has the same text.
+test local_value_arguments {
+    let two = Two<"x, y", "z">(value: 1)
+    assert convert<str>(type(two)) == "Two<\"x, y\", \"z\">"
+    let timed = Timed<90m>(value: 1)
+    assert convert<str>(type(timed)) == "Timed<1h30m>"
+    assert type(two) == type(Two<"x, y", "z">(value: 2))
+    assert type(two) != type(Two<"x", "y, z">(value: 2))
+}
+
+# eval-run: compiler, 3 tests: type identities and generic arguments (#1676)
