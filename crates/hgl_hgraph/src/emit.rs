@@ -391,7 +391,9 @@ impl Emitter<'_> {
             DeclarationKind::NativeFunction(hgl_analyser::Role::Value) => {
                 self.native_function_declaration(index);
             }
-            DeclarationKind::Operator
+            // GEN-39e: calls need the dispatch plan (#3846, #3848).
+            DeclarationKind::Dispatch
+            | DeclarationKind::Operator
             | DeclarationKind::Interface(_)
             | DeclarationKind::NativeAdaptor
             | DeclarationKind::NativeAdaptorImplementation

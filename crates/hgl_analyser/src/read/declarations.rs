@@ -358,7 +358,11 @@ impl Reader<'_> {
         self.generic_parameters();
         let mut detail = match body.declaration.role {
             OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {
-                Detail::Callable(self.signature())
+                // GEN-39a/b: diagnose an invalid selector mode at its name.
+                let dispatch = declaration.kind == DeclarationKind::Dispatch
+                    || matches!(declaration.kind.candidate(), Some((_, Some(target)))
+                        if self.program.modules[target.module].declarations[target.declaration].kind == DeclarationKind::Dispatch);
+                Detail::Callable(self.signature(dispatch))
             }
             OwnerRole::Interface => Detail::Callable(self.interface(declaration)),
             OwnerRole::Adaptor | OwnerRole::NativeAdaptor => {
@@ -479,7 +483,7 @@ impl Reader<'_> {
 
     /// The parameters and result of a function, an operator or a native
     /// function.
-    fn signature(&mut self) -> Signature {
+    fn signature(&mut self, dispatch: bool) -> Signature {
         let body = self.body();
         let mut parameters = Vec::new();
         let mut dependent = Vec::new();
@@ -512,7 +516,13 @@ impl Reader<'_> {
                     Some(pack) => type_input(body, pack),
                     None => written_type(body, parameter.annotation),
                 }
-                .map_or(Type::Unknown, |written| self.outermost(written)),
+                .map_or(Type::Unknown, |written| {
+                    if dispatch && body.declaration.parameters.first() == Some(parameter) {
+                        self.read_once(written, Position::INPUT)
+                    } else {
+                        self.outermost(written)
+                    }
+                }),
             };
             let constant = parameter.passing == Passing::Const;
             let has_default = parameter.default.is_some();
@@ -555,7 +565,7 @@ impl Reader<'_> {
     /// written or not" (SVC-7 item 4, SVC-10 item 1), so each is read as
     /// a `const` parameter.
     fn fixed_signature(&mut self) -> Signature {
-        let mut signature = self.signature();
+        let mut signature = self.signature(false);
         for parameter in &mut signature.parameters {
             parameter.constant |= parameter.configuration;
         }

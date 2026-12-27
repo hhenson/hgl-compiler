@@ -11,6 +11,7 @@ mod channels;
 mod core;
 mod corpus;
 mod declared;
+mod dispatch;
 mod error_codes;
 mod errors;
 mod expectations;

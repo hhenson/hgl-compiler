@@ -277,15 +277,20 @@ struct MergedEntry {
 /// Of a struct or a tuple, D its delta and each M what its part's come to.
 template <class D, class... M>
 class MergedParts {
+    // The empty tuple's delta is `std::tuple<>` and has no removal property.
+    static constexpr bool has_removals = hglrt::struct_change<D> || hglrt::detail::is_tuple_delta<D>::value;
+
   public:
-    // A struct delta can name an unknown field even when every child takes any delta.
-    static constexpr bool takes_any = !hglrt::struct_change<D> && (M::takes_any && ...);
+    // TYPE-16i.4–5: the removal can be invalid even when every child takes any delta.
+    static constexpr bool takes_any = !has_removals && (M::takes_any && ...);
     static constexpr bool keeps_size = (M::keeps_size || ...);
 
     explicit MergedParts(bool fresh) : fresh_(fresh) {}
 
     /// Repeating the same nested list removals needs one publication (CSVC-11).
-    [[nodiscard]] static bool repeats_removals(const D& earlier, const D& later) {
+    [[nodiscard]] static bool repeats_removals(const D& earlier, const D& later)
+        requires has_removals
+    {
         if (hglrt::detail::removes_any(earlier) || hglrt::detail::removes_any(later)) {
             return false;
         }
@@ -305,7 +310,7 @@ class MergedParts {
     }
 
     [[nodiscard]] bool takes(const D& change) const {
-        if constexpr (hglrt::struct_change<D>) {
+        if constexpr (has_removals) {
             if (hglrt::detail::has_unknown_removed(change)) {
                 return false;
             }

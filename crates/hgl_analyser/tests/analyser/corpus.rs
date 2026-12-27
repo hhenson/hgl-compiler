@@ -158,33 +158,13 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.dispatch_basket",
-        "GEN-39g: dispatch on a basket entry (#3844, #3847)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.dispatch_covered",
-        "GEN-39d: coverage of the program’s structs (#3844, #3845)",
+        "GEN-39d: coverage of the program’s structs (#3845)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.dispatch_generic",
-        "GEN-39d: coverage per generic instance (#3844, #3845)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.dispatch_parts",
-        "GEN-39g: recursive dispatch on a part (#3844, #3847)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.dispatch_state",
-        "GEN-39e: dispatch with state (#3844)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.dispatch_worth",
-        "GEN-39a, GEN-39b: dispatch declaration and candidates (#3844)",
+        "GEN-39d: coverage per generic instance (#3845)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
