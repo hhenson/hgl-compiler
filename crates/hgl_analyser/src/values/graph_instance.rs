@@ -1087,12 +1087,17 @@ impl GraphDestinations {
                 field_value_type(expected)
             };
             let place = format!("the field `{}`", field.name);
-            if completed && let Some(read) = contextual_field_tail(typer, value, &field_expected) {
+            if completed
+                && let Some(read) = contextual_field_tail(typer, block_tail(value), &field_expected)
+            {
                 let fitted = typer.fit(read, &field_expected, &place);
                 resolve_contextual_tail(value, (fitted.kind, fitted.ty));
             } else if completed && whole(&value.ty) && value.ty != field_expected {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
+                if matches!(value.kind, ExprKind::Block { .. } | ExprKind::If { .. }) {
+                    replay_widened_keyed_tails(typer, value, &field_expected);
+                }
                 *value = typer.fit_parts(value.clone(), &field_expected, &place);
             } else {
                 self.fit(typer, value, &field_expected, &place, false);
@@ -1279,27 +1284,54 @@ impl GraphReturnCheck {
     }
 }
 
+/// GEN-1c, CTRL-10: a widened field supplies the schema of keyed literals
+/// at its value tails. Keep the condition and statements in place.
+fn replay_widened_keyed_tails(typer: &mut Typer<'_>, value: &mut Expr, expected: &Type) {
+    match &mut value.kind {
+        ExprKind::Block {
+            value: Some(tail), ..
+        } if whole(&value.ty) => {
+            replay_widened_keyed_tails(typer, tail, expected);
+        }
+        ExprKind::If {
+            then,
+            otherwise,
+            inference,
+            ..
+        } => {
+            if *inference != IfInference::Otherwise {
+                replay_widened_keyed_tails(typer, then, expected);
+            }
+            if *inference != IfInference::Then
+                && let Some(otherwise) = otherwise
+            {
+                replay_widened_keyed_tails(typer, otherwise, expected);
+            }
+        }
+        ExprKind::Construct { .. } => {
+            // TYPE-5, TYPE-14: a keyed literal takes the non-null schema.
+            // The ordinary constructor check rejects an abstract one (TYPE-3).
+            let schema = not_null(Some(expected)).unwrap_or(expected);
+            let provisional = not_null(Some(&value.ty)).unwrap_or(&value.ty);
+            if typer.widens(provisional, schema)
+                && let Some(node) = contextual_tail_use(typer, value).map(ungrouped)
+                && node.view().keyed()
+            {
+                typer.index_instance_locals();
+                let mut read = typer.expression(&node, Some(schema));
+                read.at = value.at;
+                *value = read;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// GEN-2 and CTRL-10: complete a field's contextual leaf without
 /// rereading statements that already have their own scope and flow.
-fn contextual_field_tail(typer: &mut Typer<'_>, value: &Expr, expected: &Type) -> Option<Expr> {
-    let tail = block_tail(value);
+fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) -> Option<Expr> {
     if whole(&tail.ty) {
-        // GEN-1c, TYPE-5: a keyed block tail takes the wider struct as
-        // its schema, so an abstract parent rejects here (TYPE-3).
-        if !matches!(value.kind, ExprKind::Block { .. })
-            || !matches!(tail.kind, ExprKind::Construct { .. })
-            || !typer.widens(&tail.ty, expected)
-        {
-            return None;
-        }
-        let node = ungrouped(contextual_tail_use(typer, tail)?);
-        if !node.view().keyed() {
-            return None;
-        }
-        typer.index_instance_locals();
-        let mut read = typer.expression(&node, Some(expected));
-        read.at = tail.at;
-        return Some(read);
+        return None;
     }
     if let ExprKind::Tagged { success, payload } = &tail.kind
         && let Some(result @ Type::Result { value, error }) = not_null(Some(expected))
@@ -1308,8 +1340,10 @@ fn contextual_field_tail(typer: &mut Typer<'_>, value: &Expr, expected: &Type) -
         // leaf can be read again, so its surrounding statements stay put.
         let (side, place) = tagged_side(*success, value, error);
         let mut value = (**payload).clone();
-        if let Some(read) = contextual_field_tail(typer, &value, side) {
+        if let Some(read) = contextual_field_tail(typer, block_tail(&value), side) {
             resolve_contextual_tail(&mut value, (read.kind, read.ty));
+        } else if matches!(value.kind, ExprKind::Block { .. }) {
+            replay_widened_keyed_tails(typer, &mut value, side);
         }
         let payload = Box::new(typer.fit(value, side, place));
         return Some(Expr {

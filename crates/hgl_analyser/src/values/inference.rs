@@ -3876,7 +3876,8 @@ impl<'a> Typer<'a> {
     /// which a keyed literal takes its fields from (TYPE-5). One that is
     /// another struct is read alone, for the wider one may take both. The
     /// graph instance reads it again in the place it then has. For a block
-    /// with statements the instance gives only the tail that place (CTRL-10).
+    /// with statements the instance fits its value there (CTRL-10), and
+    /// a keyed tail of a constructor field takes the settled struct's schema.
     /// `kept` is the reading of the argument already made.
     fn reopened_field(
         &mut self,
@@ -5312,19 +5313,14 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
 /// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
 /// What this says is held to the place when the value is read again there.
 fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
-    // The entries are of one type, as an `if`'s branches are, and the first
-    // that is written out as another collection says which each of them is.
-    fn each<'e>(pattern: &Type, mut entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
+    // Entries or branches share one type. An empty sequence can select
+    // a collection without supplying the shape of its nested entries.
+    fn each<'e>(pattern: &Type, entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
         let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
         if !pattern.any_part(&selects, &|_| false) {
             return ty;
         }
-        entries
-            .find_map(|entry| {
-                let entry = collected(pattern, entry, ty.clone());
-                (entry != ty).then_some(entry)
-            })
-            .unwrap_or(ty)
+        entries.fold(ty, |ty, entry| collected(pattern, entry, ty))
     }
     let dictionary = |key: Type, value: Type| Type::Dict {
         key: Box::new(key),
@@ -5348,24 +5344,32 @@ fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
             Type::List { element, size },
         ) => Type::list(each(pattern, entries.iter(), *element), size),
         // Pairs are read as a list's abbreviated tuples.
+        (Type::Dict { .. }, hir::ExprKind::Sequence(_), Type::List { element, size }) => {
+            match *element {
+                Type::Tuple(sides) if sides.len() == 2 => {
+                    let [first, second] =
+                        <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
+                    collected(pattern, value, dictionary(first, second))
+                }
+                element => Type::list(element, size),
+            }
+        }
         (
             Type::Dict { key, value },
             hir::ExprKind::Sequence(entries),
-            Type::List { element, size },
-        ) => match *element {
-            Type::Tuple(sides) if sides.len() == 2 => {
-                let pair = |side: usize| {
-                    entries.iter().filter_map(move |entry| match &entry.kind {
-                        hir::ExprKind::Tuple(sides) => sides.get(side),
-                        _ => None,
-                    })
-                };
-                let [first, second] =
-                    <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
-                dictionary(each(key, pair(0), first), each(value, pair(1), second))
-            }
-            element => Type::list(element, size),
-        },
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => {
+            let pair = |side: usize| {
+                entries.iter().filter_map(move |entry| match &entry.kind {
+                    hir::ExprKind::Tuple(sides) => sides.get(side),
+                    _ => None,
+                })
+            };
+            dictionary(each(key, pair(0), *first), each(value, pair(1), *second))
+        }
         (
             Type::Dict { key, value },
             hir::ExprKind::Pairs(entries),

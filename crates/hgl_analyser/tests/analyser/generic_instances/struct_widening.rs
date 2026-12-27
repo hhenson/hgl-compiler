@@ -139,18 +139,23 @@ struct Three<U> {{
     b: U
     c: U
 }}
+struct NullableThree<U> {{
+    a: U
+    b: U?
+    c: U
+}}
 const fn as_base() -> Base => Child(count: 2)
 const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
 const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
 
-fn wide<T>(const input: T) -> i64 {{
+fn wide<T>(const input: T, flag: bool) -> i64 {{
     let count = 7
     let chosen = if predicate(input) {{ {chosen} }}
     let made = {made}
     return 0
 }}
 
-fn widened() -> i64 => wide(1)"#
+fn widened(flag: bool) -> i64 => wide(1, flag)"#
         ));
         let codes: Vec<String> = checked
             .findings
@@ -263,6 +268,16 @@ fn widened() -> i64 => wide(1)"#
             "as_base()",
             "Three(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
             "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "NullableThree(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { {count: n} } else { {count: 4} } }, c: chosen)",
+            "type/struct.abstract type/struct.abstract",
         ),
         (
             "as_base()",

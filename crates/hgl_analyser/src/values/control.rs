@@ -25,7 +25,7 @@ use super::lifting::{
     while_connection,
 };
 use super::modes::{CapturePlace, Modes};
-use super::operands::takes_its_type;
+use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
@@ -656,7 +656,7 @@ impl<'a> Typer<'a> {
             Outcome::Value(ty) if !open(ty) => Some(ty.clone()),
             _ => None,
         };
-        let by_place = |branch: &SourceUse| branch_takes_its_type(branch);
+        let by_place = branch_needs_context;
         let (mut then, mut other) = match &otherwise {
             None => (self.branch(&then, expected, value_use, in_then, fit), None),
             Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
@@ -2325,21 +2325,10 @@ impl SourceUse {
     }
 }
 
-/// True when a branch's value takes its type from its place: `null` or
-/// `.member`, as the value of a block, of a branch of the `if` of an
-/// `else if`, or in parentheses.
+/// True when a branch's value is `null`, `.member` or another operand
+/// that needs its place (TYPE-7, TYPE-14, ERR-2).
 pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
-    let branch = &ungrouped(branch.clone());
-    match branch.term() {
-        Term::Region { .. } if branch.block() => branch
-            .tail()
-            .is_some_and(|value| branch_takes_its_type(&value)),
-        Term::Select { .. } if branch.conditional() => [true, false]
-            .into_iter()
-            .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_takes_its_type(&inner)),
-        _ => takes_its_type(branch),
-    }
+    branch_has_tail(branch, takes_its_type)
 }
 
 /// True when a branch's value, found as [`branch_takes_its_type`] finds
