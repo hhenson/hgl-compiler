@@ -65,6 +65,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | --- | --- | --- |
 | `adaptor desk{rate: i64} serves fee { fee = rate }` | An adaptor: its options, what it serves, and one graph that assigns it | [SVC-10][svc] |
 | `serves fee, price, approve` | Several, served by that one graph, which assigns each | [SVC-10][svc] |
+| `channel maybe<T>(send: atomic<T>?)`, `adaptor numbers serves maybe<i64> { }` | `maybe<i64>` sends an `i64?`. For a struct, `?` marks an omittable argument. The compiler rejects that instance | [SVC-41][svc], [TYPE-9][types], [TYPE-14][types] |
 | `channel venue(symbols: atomic<set<str>>) -> f64`, `native adaptor socket{host: str} serves venue` | A channel served in C++: no body here. It is sent a scalar, or a collection, a tuple or a struct of them, each as a C++ value. A token with an offer tells the C++ when the program is done with it ([example](../examples/venue-link/README.md)) | [SVC-30][svc] |
 | `channel book(symbols: atomic<set<str>>) -> dict<str, f64>` | Of a dictionary, a set, a list, a struct or a nullable, the C++ offers what changed. Offers that wait and change different keys, members, positions or fields arrive as one | [SVC-16][svc], [SVC-30][svc] |
 | `bind office{prices: ["VOD.L": 71]} at "venue.b"` | The adaptor for that `path`; without `at`, for calls with none | [SVC-11][svc] |
@@ -131,6 +132,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
 | `data.is_contiguous` | Of a `bytes`: its octets are in one block of memory, as a constant's are. No part of its value | [TYPE-24][types] |
+| `requires T in {bytes, Packed}`<br>`=> getattr_(x, "is_contiguous")` | The same read by name, where the types listed are `bytes` and structs that have the field | [GEN-19][gen], [TYPE-24][types] |
 | `day.year` | A part of a date; its run is **not yet** ([2499][i2499]) | [IDX-8][idx] |
 
 ## Branches
@@ -301,6 +303,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. Here the first matching key gives `n` its value, 0 for `first_key(7)` | `requires=` | [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
 | `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` is an input itself, not its value | a C++ node | [NATIVE-1][native], [TIME-9][time] |
+| `(fn() -> duration => age(price))()` | A hook lambda passes the endpoint to `age` even before the first price arrives. This example is checked only. The hgraph target requires a non-generic native function here | a callback | [FN-14][fn], [TIME-9][time], [TIME-1][time] |
 | `while left > 1 {` | In value code, a loop | `while` | [CTRL-12][ctrl] |
 | `2 <=> 3` | `CmpResult.less`, `.equivalent`, `.greater` or `.unordered`; the operator is `compare_` | `cmp_`, `CmpResult` | [EXPR-11][expr], [OPS-3][ops] |
 | `map(sub_, sizes, by)` | A symbol by its name: `add_`, `sub_`, `mul_`, `div_`, `floordiv_`, `mod_`, `neg_`, `eq_`, `ne_`, `lt_`, `le_`, `gt_`, `ge_`, `and_`, `or_`, `not_`, `getitem_`, `getattr_` | the same names | [EXPR-19][expr], [EXPR-20][expr] |
@@ -313,6 +316,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `sizes + more`, `sizes + 3`, `book + late`, `book - late` | Lists joined; an entry added at the end; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
 | `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
 | `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
+| `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | In value code, the list or the value itself | none | [MAP-11][map], [RED-8][map] |
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |

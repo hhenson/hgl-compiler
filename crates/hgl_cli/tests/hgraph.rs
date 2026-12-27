@@ -1179,20 +1179,19 @@ test mixed {
     assert!(report.contains("tenor.mixed_units"), "{report}");
 }
 
-/// A build that fails runs no executable it did not finish, even where
-/// an older one is there: after a run that passed, the place of the
-/// module's object is taken by a directory, so that `ninja` compiles it
-/// again and the compile cannot write it; the test is then not run,
-/// with the failure, where the old executable would have passed it.
+/// #3476, #3689: the output check rejects a directory at an object's
+/// path before writing the Ninja manifest or touching the directory.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn a_failed_build_runs_no_older_executable() {
+fn a_directory_at_an_object_path_stops_the_build() {
     if !sdk_named() {
         return;
     }
-    let root = scratch("failed_build");
+    let root = scratch("object_directory");
     let file = write(&root, "src/calc.hgl", CALC);
     let kept = root.join("build");
+    let object = kept.join("obj/modules/mod-demo-calc.o");
+    fs::create_dir_all(&object).unwrap();
     let arguments = [
         "test",
         &file,
@@ -1204,41 +1203,18 @@ fn a_failed_build_runs_no_older_executable() {
         "sums",
     ];
     let output = hgl_in(&arguments, &[], &[]);
-    assert_eq!(
-        text(&output.stdout).lines().next(),
-        Some("passed   executable  demo.calc::sums"),
-        "{}{}",
-        text(&output.stdout),
-        text(&output.stderr)
-    );
-    let executable = kept
-        .join("bin")
-        .join(format!("test-demo-calc{}", std::env::consts::EXE_SUFFIX));
-    assert!(executable.is_file());
-
-    block(&kept.join("obj").join("modules").join("mod-demo-calc.o"));
-    let output = hgl_in(&arguments, &[], &[]);
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(2), "{stdout}");
-    assert!(!kept.join(".hgl-built.json").exists());
-    let rows: Vec<&str> = stdout.lines().collect();
-    assert_eq!(rows[0], "not run  executable  demo.calc::sums", "{stdout}");
     assert!(
-        rows[1].contains("mod-demo-calc.o could not be removed"),
+        stdout.starts_with("not run  executable  demo.calc::sums\n"),
         "{stdout}"
     );
     assert!(
-        stdout.ends_with("executable cases: 0 passed, 0 failed, 1 not run\n"),
+        stdout.contains("mod-demo-calc.o is not a regular file"),
         "{stdout}"
     );
-}
-
-/// Puts a directory in the place of the object at `path`, so the builder
-/// cannot clear the unverified object and proceed with a rebuild.
-fn block(path: &Path) {
-    assert!(path.is_file(), "{} was built", path.display());
-    fs::remove_file(path).unwrap();
-    fs::create_dir(path).unwrap();
+    assert!(object.is_dir());
+    assert!(!kept.join("build.ninja").exists());
 }
 
 /// UNIT-1, FN-6, FN-17: both parts link and run their own callback

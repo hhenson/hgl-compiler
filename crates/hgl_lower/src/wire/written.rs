@@ -161,6 +161,6 @@ impl Builder<'_, '_> {
             category: value.category,
             widened: false,
         };
-        Some(self.lift(&call, &[], &[], Some(&value.ty), None))
+        Some(self.lift(&call, call.at, &[], &[], Some(&value.ty), None))
     }
 }

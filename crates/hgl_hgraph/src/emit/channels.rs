@@ -79,7 +79,7 @@ impl Emitter<'_> {
     /// What `call`, of a channel, is called as (SVC-13), as
     /// [`Emitter::service_call`] gives it for a service.
     pub(super) fn channel_call(&mut self, at: Location, call: &Call) -> Option<String> {
-        let wiring = ChannelWiring::of(self.program, self.sites, at, call)?;
+        let wiring = ChannelWiring::of(self.program, self.sites, call.site, call)?;
         let types = self.channel_types(&wiring.types, at)?;
         let site = match wiring.site {
             ChannelSite::Missing => {

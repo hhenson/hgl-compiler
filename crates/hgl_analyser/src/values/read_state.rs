@@ -17,7 +17,7 @@ use super::env::{Env, InstanceArguments};
 use super::modes::Modes;
 use super::operands::SourceUse;
 use super::read_flow::Flow;
-use super::read_results::{Event, ResultsMark, Sinks};
+use super::read_results::{Observations, ResultsMark, Sinks};
 use super::requirement_solver::{SolverContext, SolverFootprint, Tested};
 use super::selection::SelectionMark;
 use super::typer::{CapturedOutput, Fact};
@@ -860,8 +860,8 @@ pub(super) enum Read {
 
 /// One kept reading.
 pub(super) struct Reading<'a> {
-    // GEN-5 observations follow the HIR without making a pure read impure.
-    pub(super) reports: Box<[Event]>,
+    /// GEN-5, ERR-10: selection and warning facts follow the cached HIR.
+    pub(super) observations: Observations,
     pub(super) expected: Expected,
     pub(super) context: Context<'a>,
     pub(super) read: Read,
@@ -870,7 +870,7 @@ pub(super) struct Reading<'a> {
     pub(super) patterns: Box<[(PatternKey, PendingPattern)]>,
     /// True when it reported nothing.
     pub(super) clean: bool,
-    /// True when it left typing unchanged apart from its deferred calls.
+    /// True when it left typing unchanged and all observations can be replayed.
     pub(super) pure: bool,
 }
 
@@ -898,8 +898,8 @@ pub(super) struct Context<'a> {
     /// Whether the construct's allowance was spent: a reading made then
     /// reads less.
     pub(super) spent: bool,
-    /// First selection observation of this reading.
-    pub(super) reports: usize,
+    /// First observation and journal entry of this reading.
+    pub(super) results: ResultsMark,
     /// First deferred format call made by this reading.
     pub(super) patterns: usize,
     /// What the reading may change besides the flow: compared after it.
@@ -909,7 +909,10 @@ pub(super) struct Context<'a> {
 /// The counts and positions a reading that records something moves.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Footprint {
-    pub(super) results: ResultsMark,
+    /// GEN-16i: evidence of which requirements the body uses.
+    pub(super) requirement_uses: usize,
+    /// OPS-2: direct calls and type queries kept for a later part check.
+    pub(super) deferred_bodies: usize,
     pub(super) type_queries: usize,
     pub(super) immediate_calls: Option<usize>,
     pub(super) graph_immediate_values: Option<usize>,
