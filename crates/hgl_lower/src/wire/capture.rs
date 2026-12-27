@@ -28,7 +28,8 @@ pub struct Capture {
     pub inputs: Vec<CaptureInput>,
     /// The one call with its reads and omitted inputs.
     pub child: Graph,
-    /// The call's location, distinct from that of the boundary.
+    /// Where the callable is named, which is where the call fails (ERR-17.3),
+    /// distinct from the location of the boundary.
     pub at: Location,
 }
 
@@ -57,10 +58,13 @@ pub enum CaptureSource {
 }
 
 impl Builder<'_, '_> {
+    /// `value` is the boundary, `call` the call it holds, and `named` where
+    /// that call's callable is named.
     pub(super) fn capture(
         &mut self,
         value: &Expr,
         call: &Expr,
+        named: Location,
         restart: Option<&Expr>,
     ) -> Result<Operand, Unwritten> {
         let restart = restart.map(|option| self.ordinary(option));
@@ -227,6 +231,7 @@ impl Builder<'_, '_> {
                     call,
                     &Held {
                         given: &positions,
+                        named: Some(named),
                         ..Held::default()
                     },
                 )
@@ -258,7 +263,7 @@ impl Builder<'_, '_> {
             // the return of the capture graph, like any other child call.
             child.push(call.at, Wired::Alias { of: Ok(mapped) }, &call.ty, false)
         } else if lifted {
-            child.lift(call, &given, &[], result, None)?
+            child.lift(call, named, &given, &[], result, None)?
         } else {
             let positions: Vec<_> = given.iter().map(|(pos, _)| *pos).collect();
             child.call(
@@ -268,6 +273,7 @@ impl Builder<'_, '_> {
                     defaults: &[],
                     raw: &raw,
                     widened: &[],
+                    named: Some(named),
                 },
             )?
         };
@@ -286,7 +292,7 @@ impl Builder<'_, '_> {
         let child = Graph {
             captures: Rc::new(captures),
             body: vec![Statement {
-                at: call.at,
+                at: named,
                 steps: child.steps,
                 ends: false,
             }],
@@ -298,7 +304,7 @@ impl Builder<'_, '_> {
             origin,
             inputs,
             child,
-            at: call.at,
+            at: named,
         });
         Ok(self.push(
             value.at,

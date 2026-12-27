@@ -373,6 +373,7 @@ analyser: done
 lowering: partial
 
 - Hook values keep the source location of each operation, including a checked result or nullable read (ERR-17.3, #3556).
+- A captured call is at the name it calls, and its boundary at `capture` (ERR-17.3, ERR-17.7, #3381).
 - Left: attributing a failure to the call site (ERR-17.4) and reporting the first failure of a run.
 
 hgraph: partial

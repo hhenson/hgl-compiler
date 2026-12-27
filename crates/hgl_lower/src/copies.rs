@@ -685,7 +685,7 @@ pub(crate) fn call_assigns(
 /// out: each is read as a scope of its own.
 fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
     match &value.kind {
-        ExprKind::Capture(call, restart) => {
+        ExprKind::Capture { call, restart, .. } => {
             into.extend(restart.as_deref());
             into.push(call);
         }

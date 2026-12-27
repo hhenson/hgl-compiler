@@ -909,6 +909,10 @@ pub(super) struct Context<'a> {
 /// The counts and positions a reading that records something moves.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Footprint {
+    /// GEN-16i: evidence of which requirements the body uses.
+    pub(super) requirement_uses: usize,
+    /// OPS-2: direct calls and type queries kept for a later part check.
+    pub(super) deferred_bodies: usize,
     pub(super) type_queries: usize,
     pub(super) immediate_calls: Option<usize>,
     pub(super) graph_immediate_values: Option<usize>,

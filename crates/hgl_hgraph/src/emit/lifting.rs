@@ -415,6 +415,7 @@ impl Emitter<'_> {
                     parameters.push(format!("::hgraph::Scalar<{label}, {held}> {name}"));
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
+                    let configured = self.input_value(input, configured)?;
                     unique |= super::nodes::opaque_float_configuration(program, ty);
                     labels.push(Some(lifted_scope.local_names.label(&body.locals, id)));
                     super::configuration::given(
@@ -540,6 +541,7 @@ impl Emitter<'_> {
             let value = printer.operand(self, scope, option)?;
             outer.push(Printer::hold(self, scope, "restart", "bool", value));
         }
+        let constants = call.constant_inputs();
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
         // with. One the call also projects crosses on both routes.
@@ -568,6 +570,12 @@ impl Emitter<'_> {
                     "[[maybe_unused]] ::hgraph::Scalar<{label}, {held}> {name}"
                 ));
                 let configured = printer.supply(self, scope, &input.from);
+                let configured = match &input.from {
+                    Ok(value) if constants.contains(&index) => {
+                        self.constant_operand(value, configured)?
+                    }
+                    _ => configured,
+                };
                 let argument = super::configuration::given(
                     program,
                     ty,

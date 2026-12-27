@@ -1,9 +1,11 @@
 //! The metadata a built program needs to run. It contains source locations
 //! and checked rejection outcomes so reuse needs no parsed program.
 
+use std::collections::HashMap;
+
 use hgl_diagnostics::Category;
 use hgl_driver::cases::{Action, NativeTest, TestCase};
-use hgl_hgraph::Output;
+use hgl_hgraph::{Executable, Output, Test};
 use hgl_runner::{Case, CaseKind, Report};
 use hgl_source::SourceMap;
 use serde::{Deserialize, Serialize};
@@ -65,30 +67,37 @@ impl Program {
                 })
                 .collect(),
             tests: report.map(|report| {
+                // TST-15: index each qualified identity once. Keep the first
+                // match and list cases in the runner's order.
+                let mut tests = HashMap::with_capacity(output.tests.len());
+                for test in &output.tests {
+                    tests.entry(test.identity()).or_insert(test);
+                }
                 report
                     .cases
                     .iter()
-                    .map(|case| Self::case(case, output, sources))
+                    .map(|case| Self::case(case, &tests, &output.executables, sources))
                     .collect()
             }),
         }
     }
 
     /// What a build and a run need to know of `case`.
-    fn case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
+    fn case(
+        case: &Case,
+        tests: &HashMap<String, &Test>,
+        executables: &[Executable],
+        sources: &SourceMap,
+    ) -> TestCase {
         let action = match case.kind {
             CaseKind::Rejection => {
                 Action::Checked(CaseOutcome::from_runner(&case.outcome, sources))
             }
-            CaseKind::Executable => match output
-                .tests
-                .iter()
-                .find(|test| test.identity() == case.identity)
-            {
+            CaseKind::Executable => match tests.get(&case.identity) {
                 Some(test) => match test.executable {
                     Some(index) => Action::Run(NativeTest {
-                        module: output.executables[index].module.clone(),
-                        stem: output.executables[index].stem.clone(),
+                        module: executables[index].module.clone(),
+                        stem: executables[index].stem.clone(),
                         timeout: test.limit(),
                         statements: test
                             .statements()
@@ -121,5 +130,94 @@ impl Program {
             selection: case.selection,
             action,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Check the test inventory before a native build or run.
+
+    use std::time::Duration;
+
+    use hgl_diagnostics::Diagnostics;
+    use hgl_driver::source::{ProgramSources, parse_sources};
+
+    use super::*;
+
+    #[test]
+    fn each_case_uses_the_first_test_with_its_qualified_identity() {
+        // TST-15, TST-17: the same bare name has different limits and
+        // statement locations in the two modules.
+        let a = b"module a
+test check {
+    assert true
+}
+";
+        let b = b"module b
+@timeout(5s)
+integration_test check {
+    assert true
+    assert true
+}
+";
+        let inputs = ProgramSources {
+            files: vec![("a.hgl".into(), a.to_vec()), ("b.hgl".into(), b.to_vec())],
+            trees: Default::default(),
+        };
+        let parsed = parse_sources(&inputs, Default::default(), None, false).unwrap();
+        let mut prepared = hgl_runner::prepare_all(
+            &parsed.sources,
+            &parsed.files,
+            &parsed.diagnostics,
+            &Default::default(),
+        );
+        let program = prepared.program.unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let lowered = hgl_lower::lower(
+            &program,
+            hgl_hgraph::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut diagnostics,
+        );
+        let mut output = hgl_hgraph::transpile_for(&lowered, &|_| true, None, &mut diagnostics);
+        assert!(!diagnostics.has_errors());
+
+        // List cases in the opposite order. A later duplicate of b::check
+        // points to a different executable, limit and statement map.
+        output.tests.sort_by(|a, b| a.module.cmp(&b.module));
+        prepared
+            .report
+            .cases
+            .sort_by(|a, b| b.identity.cmp(&a.identity));
+        let mut duplicate = output.tests[0].clone();
+        duplicate.module = "b".into();
+        output.tests.push(duplicate);
+
+        let plan = Program::new(&output, Some(&prepared.report), &parsed.sources);
+        let cases = plan.tests.unwrap();
+        let [b, a] = cases.as_slice() else {
+            panic!("expected two cases");
+        };
+        assert_eq!(b.identity, "b::check");
+        assert_eq!(a.identity, "a::check");
+        let (Action::Run(b), Action::Run(a)) = (&b.action, &a.action) else {
+            panic!("expected both cases to run");
+        };
+        assert_eq!(b.module, "b");
+        assert_eq!(b.timeout, Some(Duration::from_secs(5)));
+        let lines = output.tests[1].statements();
+        assert_eq!(
+            b.statements,
+            [
+                (lines[0].0, "b.hgl:4:5".into()),
+                (lines[1].0, "b.hgl:5:5".into())
+            ]
+        );
+        assert_eq!(a.module, "a");
+        assert_eq!(a.timeout, None);
+        assert_eq!(
+            a.statements,
+            [(output.tests[0].statements()[0].0, "a.hgl:3:5".into())]
+        );
     }
 }

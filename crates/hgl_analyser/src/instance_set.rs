@@ -322,7 +322,7 @@ pub(crate) fn captures_function_parameter(body: &Body) -> bool {
     walk_statements(&body.statements, &mut |value| {
         found |= matches!(
             &value.kind,
-            ExprKind::Capture(call, _) if call.category == crate::hir::ValueCategory::Unsettled
+            ExprKind::Capture { call, .. } if call.category == crate::hir::ValueCategory::Unsettled
                 && matches!(&call.kind, ExprKind::Call {
                     callee: Callee::Parameter { .. },
                     ..

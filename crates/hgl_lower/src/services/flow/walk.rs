@@ -389,7 +389,7 @@ impl<'a> Flows<'a> {
                 ..
             } => self.branch(condition, Some(then), otherwise.as_deref(), path),
             ExprKind::Call { .. } => self.invoke(value, path),
-            ExprKind::Capture(call, _) => self.capture(call, path),
+            ExprKind::Capture { call, .. } => self.capture(call, path),
             ExprKind::Captured { capture, error } => {
                 self.expression(capture, path).part(usize::from(*error))
             }

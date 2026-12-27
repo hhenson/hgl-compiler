@@ -550,7 +550,7 @@ fn a_capture_is_read_through_two_connections() {
     else {
         panic!("`captured_value` begins with a `let`");
     };
-    let ExprKind::Capture(call, _) = &seen.kind else {
+    let ExprKind::Capture { call, .. } = &seen.kind else {
         panic!("the `let` holds a capture, and this is {:?}", seen.kind);
     };
     let ExprKind::Call { arguments, .. } = &call.kind else {
@@ -1359,7 +1359,7 @@ fn nested_capture_recovery_preserves_deferred_operator() {
     else {
         panic!("`composed` begins with a `let`");
     };
-    let ExprKind::Capture(op, _) = &seen.kind else {
+    let ExprKind::Capture { call: op, .. } = &seen.kind else {
         panic!("the `let` holds a capture");
     };
     let ExprKind::Call {
@@ -1661,6 +1661,24 @@ fn capture_restart_option() {
             assert!(reports[0].contains(code), "{}", checked.report);
         } else {
             assert_eq!(reports, NONE, "{}", checked.report);
+            // ERR-17.3: the option precedes the callable's own raise site.
+            let Stmt::Declare {
+                value: Some(seen), ..
+            } = &body(&checked, "watch").statements[0]
+            else {
+                panic!("expected the capture binding");
+            };
+            let ExprKind::Capture {
+                call,
+                named,
+                restart: Some(policy),
+            } = &seen.kind
+            else {
+                panic!("expected a capture with a restart option");
+            };
+            assert_eq!(call.at, seen.at);
+            assert!(policy.at.span.end <= named.span.start);
+            assert_eq!(named.span.end - named.span.start, 5); // share
         }
     }
 }

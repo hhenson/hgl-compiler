@@ -34,18 +34,20 @@ struct bytes::access {
 
 namespace {
 
-/// Up to this size Abseil copies octets into one block of its own, and past about twice of it into several.
-constexpr std::size_t copied_by_abseil = 2048;
+/// The most octets that Abseil copies into one block of its own: longer ones it cuts into several.
+constexpr std::size_t copied_by_abseil = absl::CordBuffer::kDefaultLimit;
 
 /// What part of a block is short: it is copied, and the block it is in is not kept for it, nor given on with it.
 constexpr std::size_t short_share = 8;
+/// What part of its memory a text has at least, to be kept and not copied.
+constexpr std::size_t filled_share = 2;
 /// The size of a full block of a value that `+=` writes: a buffer of the run's own pool.
 constexpr std::size_t full_block = pool_settings{}.buffer_size;
 /// The most octets that the last block, which `+=` still writes to, has. It is ordinary memory, a block of Abseil's,
 /// and what fills it is moved into a buffer of the pool.
 constexpr std::size_t open_most = absl::CordBuffer::MaximumPayload(full_block);
 /// The most octets that are copied where a longer value shares its blocks: a short part of a full block of Abseil's.
-constexpr std::size_t short_part = absl::CordBuffer::kDefaultLimit / short_share;
+constexpr std::size_t short_part = copied_by_abseil / short_share;
 
 /// Where this thread is in the making of a constant's value.
 constinit thread_local detail::constant_stage making = detail::constant_stage::none;
@@ -90,7 +92,7 @@ absl::Cord one_block_of(const absl::Cord& value) {
     if (value.TryFlat().has_value()) {
         return value;
     }
-    if (value.size() <= absl::CordBuffer::kDefaultLimit) {
+    if (value.size() <= copied_by_abseil) {
         absl::Cord one;
         append_block(one, value);
         return one;
@@ -166,7 +168,7 @@ bytes::bytes() noexcept { new (held_) absl::Cord(); }
 bytes::bytes(std::string_view octets) { new (held_) absl::Cord(block_of(octets)); }
 bytes::bytes(given, std::string&& octets) {
     // A text with much room left over is copied, so that the room is not kept.
-    if (octets.size() <= copied_by_abseil || octets.size() < octets.capacity() / 2) {
+    if (octets.size() <= copied_by_abseil || octets.size() < octets.capacity() / filled_share) {
         new (held_) absl::Cord(block_of(octets));
         return;
     }

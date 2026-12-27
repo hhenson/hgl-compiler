@@ -385,7 +385,7 @@ impl Builder<'_, '_> {
         let mut child = Builder::new(site);
         let result = has_result.then_some(&call.ty);
         let target = if lifted {
-            child.lift(&call, &given, &[], result, None)
+            child.lift(&call, call.at, &given, &[], result, None)
         } else {
             let positions: Vec<_> = (0..given.len()).collect();
             // MAP-2, TYPE-14: a member or a whole of T given for a `T?`.

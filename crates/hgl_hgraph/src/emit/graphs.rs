@@ -90,6 +90,25 @@ pub(super) struct HeldInputs<'a> {
 }
 
 impl Emitter<'_> {
+    /// FN-1, TYPE-24 (3, 5): evaluate a parameter-free constant argument
+    /// in one block, before any conversion to the parameter's type.
+    pub(super) fn constant_operand(&mut self, operand: &Operand, text: String) -> Option<String> {
+        if let Some((ty, at)) = operand.constant_configuration(self.program) {
+            let ty = self.written_type(ty, at)?;
+            return Some(super::values::in_one_block(&ty, &text));
+        }
+        Some(text)
+    }
+
+    /// FN-6: a lifted call also takes ordinary arguments as configuration.
+    /// Only a parameter marked `const` calls for FN-1 constant evaluation.
+    pub(super) fn input_value(&mut self, input: &wire::Input, text: String) -> Option<String> {
+        match &input.from {
+            Ok(operand) if input.constant.is_some() => self.constant_operand(operand, text),
+            _ => Some(text),
+        }
+    }
+
     /// Writes the graph `index`, or its instance `instance`, of
     /// `signature` and `body`, which `shown` describes.
     pub(super) fn graph(
@@ -1241,7 +1260,7 @@ impl<'a> Printer<'a> {
             let argument = routes.arguments.get(input.parameter);
             let Ports { value, reference } =
                 self.supply_with_demand(emitter, scope, &input.from, argument);
-            let mut text = if let Some(info) = routes.unchanged
+            let text = if let Some(info) = routes.unchanged
                 && info.param == input.parameter
             {
                 forwarded_ref = reference.map(|port| {
@@ -1292,6 +1311,7 @@ impl<'a> Printer<'a> {
             } else {
                 value
             };
+            let mut text = emitter.input_value(input, text)?;
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {
                     return Some(Ports::single(
