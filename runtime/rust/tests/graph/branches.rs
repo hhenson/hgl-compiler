@@ -377,7 +377,7 @@ fn map_stop_failure_on_flip() {
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].node, IF);
     assert_eq!(steps[1].node, crate::common::members::MAP);
-    assert!([1, 2].contains(&steps[1].key));
+    assert!(["1", "2"].contains(&&*steps[1].key));
     assert_eq!(log().iter().filter(|s| s.starts_with("stop 5 ")).count(), 2);
 }
 
@@ -419,7 +419,7 @@ fn switch_in_each_member() {
     let mut w = Wiring::new();
     let result = branches::in_map(&mut w);
     w.result(result);
-    let (cells, _) = ran::<Dict<i64>>(w, None);
+    let (cells, _) = ran::<Dict<i64, i64>>(w, None);
     assert_eq!(cells, ["0 {1: 1, 2: 7}", "1 {2: 1} -1", "2 {1: 8} -2"]);
 }
 

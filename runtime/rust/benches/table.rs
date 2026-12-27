@@ -3,17 +3,15 @@
 //! Add -- --large to exercise the old 24-bit slot boundary.
 //! Add --features table-reads to count accesses separately from timings.
 //! See table/README.md for before and after measurements.
-//! Table counts entry writes but keeps no payload. Both dictionaries and
-//! HashMap store i64 values. Report times, never gate on the wall clock.
+//! Table counts entry writes but keeps no payload. Dict and HashMap store
+//! i64 values. Report times, never gate on the wall clock.
 
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use hgl_engine::Dict as StandIn;
-use hgl_engine::memory::Stamped;
+use hgl_engine::table::Table;
 use hgl_engine::table::dict::Dict;
-use hgl_engine::table::{Table, dict_step};
 
 /// Count allocations without adding a dependency to the engine.
 #[path = "../alloc_count/src/lib.rs"]
@@ -92,11 +90,6 @@ fn times(size: i64) {
     let mut table = Table::default();
     let t = measure(size, |now, old, key| step(&mut table, now, old, key));
     black_box(table);
-    let mut old_dict = Stamped::never(StandIn::default());
-    let old = measure(size, |now, old, key| {
-        dict_step(&mut old_dict, now, old, key)
-    });
-    black_box(old_dict);
     let mut dict = Dict::default();
     let d = measure(size, |now, old, key| write(&mut dict, now, old, key));
     black_box(dict);
@@ -108,7 +101,7 @@ fn times(size: i64) {
         map.insert(key, now);
     });
     black_box(map);
-    println!("{size:>8}  {t:?}  {old:?}  {d:?}  {m:?}");
+    println!("{size:>8}  {t:?}  {d:?}  {m:?}");
 }
 
 fn worst_insert(name: &str, mut insert: impl FnMut(i64)) {
@@ -161,7 +154,7 @@ fn main() {
     if std::env::args().any(|arg| arg == "--bench") {
         updates::report();
         if !cfg!(feature = "table-reads") {
-            println!("members   Table / stand-in / Dict / HashMap, ns (update, change keys)");
+            println!("members   Table / Dict / HashMap, ns (update, change keys)");
             for size in [16, 1000, 100_000, 1_000_000] {
                 times(size);
             }

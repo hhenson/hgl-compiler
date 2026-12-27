@@ -1,13 +1,13 @@
-//! TIME-2, TIME-7. Run the same trace on both dictionary stores.
-//! Compare keys and publications, never the stores' slot numbers.
+//! TIME-2, TIME-7. Run the same trace on the output of a node and on the table's
+//! dictionary itself. Compare keys and publications, never the slot numbers.
 
 use super::{Dict, Updated};
-use crate::dict::{Fate, Seen};
 use crate::memory::Stamped;
-use crate::views::{In, News, Out, Time};
+use crate::table::slots::Seen;
+use crate::views::{Evaluation, In, News, Time};
 
 struct Stores {
-    old: Stamped<crate::Dict<i64>>,
+    output: Stamped<crate::Dict<i64, i64>>,
     new: Dict<i64, i64>,
 }
 
@@ -20,13 +20,13 @@ struct Reader {
 impl Stores {
     fn new() -> Self {
         Self {
-            old: Stamped::never(crate::Dict::default()),
+            output: Stamped::never(crate::Dict::default()),
             new: Dict::default(),
         }
     }
 
     fn set(&mut self, now: Time, key: i64, value: i64) {
-        Out::new(&mut self.old, now).set(key, value);
+        Evaluation::new(&mut self.output, now).set(key, value);
         self.new.evaluate(now, |out| out.set(key, value)).unwrap();
     }
 
@@ -38,7 +38,7 @@ impl Stores {
         replaced: bool,
         expected: &[(i64, Option<i64>)],
     ) {
-        let keys = &self.old.inside().keys;
+        let keys = self.output.inside().slots();
         let table = &self.new.table;
         assert_eq!(reader.old.replaced(keys), replaced);
         assert_eq!(reader.new.replaced(table), replaced);
@@ -46,9 +46,9 @@ impl Stores {
         let (new_replaced, new) = reader.new.gather(table, now);
         assert_eq!((old_replaced, new_replaced), (replaced, replaced));
         let old = old.iter().map(|&at| {
-            assert_eq!(keys.news(at), News::Value);
-            let key = keys.key(at);
-            let entry = In::new(&self.old, now).get(key);
+            assert_eq!(keys.look(at).news, News::Value);
+            let key = *keys.look(at).key;
+            let entry = In::new(&self.output, now).get(key);
             (key, entry.and_then(|value| value.value().copied()))
         });
         let changes = new.iter().map(|&at| {
@@ -63,7 +63,7 @@ impl Stores {
     }
 
     fn updates(&self, now: Time, expected: &[(i64, i64)]) {
-        let view = In::new(&self.old, now);
+        let view = In::new(&self.output, now);
         assert!(view.removed().next().is_none());
         let mut old: Vec<_> = view
             .updated()
@@ -101,7 +101,7 @@ fn gather_delivers_each_writer_revision_once() {
     }
     stores.updates(10, &[(1, 11), (2, 22)]);
 
-    stores.old.inside_mut().keys.begin(10, |_| Fate::Free);
+    Evaluation::new(&mut stores.output, 10).remove(3);
     stores.new.evaluate(10, |_| {});
     for reader in &mut readers {
         stores.check(reader, 10, false, &[]);
@@ -132,18 +132,18 @@ fn gather_keeps_renewal_separate_from_cycle_delta() {
     let mut reader = Reader::default();
     stores.set(9, 1, 11);
     stores.check(&mut reader, 9, false, &[(1, Some(11))]);
-    let keys = &stores.old.inside().keys;
-    let old = keys.id(keys.find(1).unwrap());
+    let keys = stores.output.inside().slots();
+    let old = keys.entry_id(keys.member(&1).unwrap());
     let new = stores.new.id(&1).unwrap();
 
-    Out::new(&mut stores.old, 10).remove(1);
+    Evaluation::new(&mut stores.output, 10).remove(1);
     stores.new.evaluate(10, |out| out.remove(&1));
     stores.check(&mut reader, 10, false, &[(1, None)]);
     stores.check(&mut reader, 10, false, &[]);
     stores.set(10, 1, 12);
     stores.check(&mut reader, 10, false, &[(1, Some(12))]);
     stores.check(&mut reader, 10, false, &[]);
-    assert!(stores.old.inside().named(old).is_none());
+    assert!(stores.output.inside().named(old).is_none());
     assert!(stores.new.table.resolve(new).is_none());
     stores.updates(10, &[(1, 12)]);
 }

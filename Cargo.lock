@@ -394,7 +394,9 @@ name = "hgl_build_tool"
 version = "2026.12.16"
 dependencies = [
  "clap",
+ "hgl_driver",
  "hgl_engine",
+ "hgl_runner",
  "hgl_test_host",
  "regex",
  "serde",
@@ -471,6 +473,7 @@ dependencies = [
  "nix",
  "same-file",
  "serde",
+ "serde_json",
  "shared_child",
  "tempfile",
  "walkdir",

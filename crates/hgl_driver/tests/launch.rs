@@ -23,7 +23,7 @@ mod executable;
 fn runnable(name: &str) -> TestCase {
     TestCase {
         identity: format!("demo::{name}"),
-        file: "demo.hgl".into(),
+        site: Default::default(),
         kind: CaseKind::Executable,
         selection: CaseSelection::Named { integration: false },
         action: Action::Run(NativeTest {
@@ -149,7 +149,7 @@ fn a_failed_spawn_keeps_the_requested_record() {
         for path in [&separate, &colliding] {
             let record = RecordFile::create(path, "fixture").unwrap();
             assert_eq!(
-                print_cases(&[&case], Ok(host), Some(record)),
+                print_cases(&[&case], Ok(host), Some(record), None),
                 ExitCode::from(EXIT_FAILED)
             );
             assert_eq!(
@@ -176,7 +176,7 @@ fn a_results_file_with_the_records_identity_is_kept() {
     );
     with_missing_executable(directory.path(), |host| {
         assert_eq!(
-            print_cases(&[&runnable("first")], Ok(host), Some(record)),
+            print_cases(&[&runnable("first")], Ok(host), Some(record), None),
             ExitCode::from(EXIT_FAILED)
         );
     });
@@ -212,7 +212,7 @@ fn a_final_record_write_error_keeps_exit_one() {
             let unrun = runnable("unrun");
             let record = record_at(Path::new(&record_path));
             assert_eq!(
-                print_cases(&[&rejected, &unrun], Ok(host), Some(record)),
+                print_cases(&[&rejected, &unrun], Ok(host), Some(record), None),
                 ExitCode::from(EXIT_REJECTED)
             );
         });

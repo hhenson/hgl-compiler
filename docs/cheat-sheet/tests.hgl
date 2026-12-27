@@ -17,6 +17,7 @@ const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
     return number
 }
 
+# The case report gives the module and test name separately (TST-15).
 test whole { assert 7 // 2 == 3 }
 
 /**

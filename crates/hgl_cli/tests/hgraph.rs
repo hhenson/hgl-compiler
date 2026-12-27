@@ -504,8 +504,16 @@ fn a_test_whose_run_fails_admission_is_not_run() {
 fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
     let root = scratch("no_sdk");
     let file = write(&root, "flags.hgl", FLAGS);
+    let json = root.join("results.json");
     let output = hgl_in(
-        &["test", &argument(&root), "--target", "hgraph"],
+        &[
+            "test",
+            &argument(&root),
+            "--target",
+            "hgraph",
+            "--results-json",
+            &argument(&json),
+        ],
         &[],
         &["HGL_HGRAPH_SDK", "HGL_HGRAPH_DEPS"],
     );
@@ -521,6 +529,14 @@ fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
              rejection cases: 0 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 2 not run\n"
         )
+    );
+
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+    assert_eq!(rows[0]["cause"], serde_json::Value::Null);
+    assert_eq!(
+        rows[1]["cause"]["unsupported"],
+        "a temporal value of `set<set<bool>>`"
     );
 
     // A variable that names a directory without what it should hold is

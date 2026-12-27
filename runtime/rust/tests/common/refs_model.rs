@@ -365,7 +365,7 @@ struct Sources {
     bid: Wire<i64>,
     flag: Wire<i64>,
     take: Wire<i64>,
-    d: Wire<Dict<i64>>,
+    d: Wire<Dict<i64, i64>>,
     /// What a reference around names.
     around: Wire<i64>,
 }
@@ -597,7 +597,7 @@ pub fn random_refs(seed: u64, steps: Time) {
     });
     wiring.result(made);
     said();
-    let ended = drive(wiring, |_| {}, |_, _: In<'_, Dict<Dict<i64>>>| {});
+    let ended = drive(wiring, |_| {}, |_, _: In<'_, Dict<i64, Dict<i64, i64>>>| {});
     assert_eq!(ended, Ok(()));
     let mut made = said();
     made.sort_unstable();

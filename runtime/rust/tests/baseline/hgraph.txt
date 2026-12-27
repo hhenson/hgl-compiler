@@ -576,6 +576,29 @@ eval 116
 cell 12 165823813
 ended
 passed
+test bench.keys::text_keys
+eval 38
+cell 0 delta<dict<str, i64>>(updated: ["north": 111, "south": 210], removed: []), holding ["north": 111, "south": 210]
+cell 1 delta<dict<str, i64>>(updated: ["a street with a name too long for the inline text": 310], removed: ["north"]), holding ["a street with a name too long for the inline text": 310, "south": 210]
+cell 3 delta<dict<str, i64>>(updated: ["a street with a name too long for the inline text": 520, "north": 411], removed: ["south"]), holding ["a street with a name too long for the inline text": 520, "north": 411]
+cell 5 delta<dict<str, i64>>(updated: ["": 610], removed: ["north"]), holding ["": 610, "a street with a name too long for the inline text": 520]
+ended
+passed
+test bench.keys::text_keys_joined
+eval 39
+cell 0 delta<dict<str, i64>>(updated: ["north": 101, "south": 250], removed: []), holding ["north": 101, "south": 250]
+cell 1 delta<dict<str, i64>>(updated: ["north": 71, "south": 200], removed: []), holding ["north": 71, "south": 200]
+cell 3 delta<dict<str, i64>>(updated: ["north": 471], removed: []), holding ["north": 471, "south": 200]
+cell 4 delta<dict<str, i64>>(updated: ["north": 401], removed: []), holding ["north": 401, "south": 200]
+ended
+passed
+test bench.keys::struct_keys
+eval 40
+cell 0 delta<dict<bench.keys::Desk, i64>>(updated: [bench.keys::Desk(city: "Bern", floor: 1): 1011, bench.keys::Desk(city: "Bern", floor: 2): 2021], removed: []), holding [bench.keys::Desk(city: "Bern", floor: 1): 1011, bench.keys::Desk(city: "Bern", floor: 2): 2021]
+cell 1 delta<dict<bench.keys::Desk, i64>>(updated: [bench.keys::Desk(city: "Rome", floor: 1): 3011], removed: [bench.keys::Desk(city: "Bern", floor: 1)]), holding [bench.keys::Desk(city: "Bern", floor: 2): 2021, bench.keys::Desk(city: "Rome", floor: 1): 3011]
+cell 3 delta<dict<bench.keys::Desk, i64>>(updated: [bench.keys::Desk(city: "Bern", floor: 1): 4011, bench.keys::Desk(city: "Bern", floor: 2): 5022], removed: [bench.keys::Desk(city: "Rome", floor: 1)]), holding [bench.keys::Desk(city: "Bern", floor: 1): 4011, bench.keys::Desk(city: "Bern", floor: 2): 5022]
+ended
+passed
 test bench.lifecycle::start_and_stop
 eval 31
 cell 0 7
