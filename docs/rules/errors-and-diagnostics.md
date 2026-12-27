@@ -196,7 +196,8 @@ hgraph: partial
 
 - The host stops the failed part before its next sibling runs (TIME-2).
   A selector in the enclosing graph starts a fresh part on the next input
-  tick unless restart is disabled.
+  tick unless restart is disabled. Two distinct live switch branches share
+  one compiled graph so consecutive input ticks can each start a fresh part.
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The
