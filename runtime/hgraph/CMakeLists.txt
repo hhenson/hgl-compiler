@@ -26,9 +26,9 @@
 # macOS, as the SDK's is (scripts/provision-hgraph-sdk.sh).
 #
 # What it gives: the shared library `libhglrt.so` (`libhglrt.dylib` on
-# macOS; target `hglrt`, also `hglrt::hglrt`), whose one header for
-# generated code is <hglrt/hglrt.h>, and a CMake package of it, in the
-# build tree and where it is installed.
+# macOS; target `hglrt`), whose one header for generated code is
+# <hglrt/hglrt.h>, in the build tree and where it is installed. It exports
+# no CMake package: `hgl` links the installed files.
 cmake_minimum_required(VERSION 3.25)
 
 project(hglrt VERSION 0.1.0 LANGUAGES CXX)
@@ -87,9 +87,6 @@ endif()
 include(cmake/hglrtPaths.cmake)
 _hglrt_real_path("${HGL_HGRAPH_SDK}" sdk_prefix)
 _hglrt_real_path("${HGL_HGRAPH_DEPS}" deps_prefix)
-# Where each prefix's headers are, which the CMake package holds them to.
-_hglrt_real_path("${sdk_prefix}/include" sdk_include)
-_hglrt_real_path("${deps_prefix}/include" deps_include)
 # Each package's prefix, kept whole beside its name: a prefix may hold `=`.
 set(hglrt_packages hgraph fmt spdlog simdjson)
 set(hglrt_prefix_hgraph "${sdk_prefix}")
@@ -184,13 +181,6 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     endforeach()
 endforeach()
 
-# What each target of hgraph's and its dependencies' imports here, which the
-# CMake package holds a consumer's imports to (hgl-compiler#1805).
-set(_hglrt_sdk "${sdk_prefix}")
-set(_hglrt_deps "${deps_prefix}")
-include(cmake/hglrtImports.cmake)
-_hglrt_record_imports(hglrt_recorded_imports)
-
 include(GNUInstallDirs)
 
 add_library(hglrt SHARED
@@ -198,6 +188,7 @@ add_library(hglrt SHARED
     src/buffer_pool.cpp
     src/bytes.cpp
     src/capabilities.cpp
+    src/capture.cpp
     src/channels.cpp
     src/checked.cpp
     src/collections.cpp
@@ -226,7 +217,6 @@ add_library(hglrt SHARED
     src/value_text.cpp
     src/windows.cpp
 )
-add_library(hglrt::hglrt ALIAS hglrt)
 # Abseil's Cord (hgl-compiler#2823), used by src/bytes.cpp alone and compiled with its compiler, standard and
 # sanitizers: a packaged one reports false errors in a sanitized program. sources.txt names the files that a Cord
 # needs, in a build without NDEBUG too, whose mutex looks for deadlocks.
@@ -257,10 +247,7 @@ target_link_libraries(hglrt PRIVATE Threads::Threads)
 if(APPLE)
     target_link_libraries(hglrt PRIVATE "-framework CoreFoundation")
 endif()
-target_include_directories(hglrt PUBLIC
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
-)
+target_include_directories(hglrt PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(hglrt PUBLIC cxx_std_23)
 # Only hgraph's runtime and wiring: `hgraph::core` would bring its standard
 # library, which generated code does not use (docs/hgraph-target.md).
@@ -306,28 +293,9 @@ if(HGLRT_SANITIZE)
     target_compile_options(hglrt_abseil PRIVATE ${HGLRT_SANITIZERS})
 endif()
 
-# The package of the library, for a build of generated code: from the build
-# tree, `-Dhglrt_DIR=<build>`; where it is installed, under its prefix.
-include(CMakePackageConfigHelpers)
-configure_package_config_file(cmake/hglrtConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfig.cmake"
-    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt"
-)
-configure_file(cmake/hglrtImports.cmake "${CMAKE_CURRENT_BINARY_DIR}/hglrtImports.cmake" COPYONLY)
-configure_file(cmake/hglrtPaths.cmake "${CMAKE_CURRENT_BINARY_DIR}/hglrtPaths.cmake" COPYONLY)
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/hglrtConfigVersion.cmake"
-    COMPATIBILITY ExactVersion
-)
-export(TARGETS hglrt NAMESPACE hglrt:: FILE "${CMAKE_CURRENT_BINARY_DIR}/hglrtTargets.cmake")
-install(TARGETS hglrt EXPORT hglrtTargets)
+# What `hgl` installs and links: the library and its headers.
+install(TARGETS hglrt)
 install(DIRECTORY include/ TYPE INCLUDE)
-install(EXPORT hglrtTargets NAMESPACE hglrt:: DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt")
-install(FILES
-    "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/hglrtConfigVersion.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/hglrtImports.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/hglrtPaths.cmake"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/hglrt"
-)
 
 include(CTest)
 if(BUILD_TESTING)

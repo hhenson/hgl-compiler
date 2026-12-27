@@ -52,8 +52,10 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
 pub(super) use hgl_lower::calls::{changes, may_fail};
+use hgl_lower::code::{Open, Target};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
+use hgl_lower::operations::provider_order;
 use hgl_lower::optimise::{constant_with_bytes, reads_no_parameter};
 use hgl_lower::types::{fixed_list_size, inherited, unwidened};
 
@@ -140,7 +142,8 @@ impl Emitter<'_> {
         if let Some(renderer) = hgl_analyser::formatting::renderer(self.program, callee) {
             return self.format_call(scope, callee, renderer, arguments, text, whole);
         }
-        if let Callee::Anonymous(function) = callee {
+        let target = Target::of(self.operations, callee);
+        if let Ok(Target::Anonymous(function)) = target {
             if !function.template.value {
                 return self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
             }
@@ -165,34 +168,16 @@ impl Emitter<'_> {
             );
         }
         let program = self.program;
-        let (module, declaration, generics) = match callee {
-            Callee::Function {
-                module,
-                declaration,
-                generics,
-                ..
-            }
-            | Callee::Candidate {
-                module,
-                declaration,
-                generics,
-                ..
-            } => (*module, *declaration, generics),
-            Callee::Required { .. } => {
-                return self.missing_reason(at, &reasons::REQUIRED_CALL);
-            }
-            Callee::Parameter { .. } => {
-                return self.missing_reason(at, &reasons::UNRESOLVED_FUNCTION_ARGUMENT);
-            }
-            Callee::Anonymous(_)
-            | Callee::DeferredOperator(_)
-            | Callee::DeferredPackCall
-            | Callee::DeferredValue
-            | Callee::UnreadWithConnection
-            | Callee::Unread => {
-                return self.missing_reason(at, &reasons::VALUE_CALL);
-            }
-        };
+        if let Err(open) = target {
+            let reason = match open {
+                Open::Required => &reasons::REQUIRED_CALL,
+                Open::Parameter => &reasons::UNRESOLVED_FUNCTION_ARGUMENT,
+                Open::Unread => &reasons::VALUE_CALL,
+            };
+            return self.missing_reason(at, reason);
+        }
+        let (module, declaration) = callee.declaration().expect("a resolved callee");
+        let generics = callee.generics();
         let declared = &program.modules[module].declarations[declaration];
         let Some(Detail::Callable(declared_signature)) =
             program.modules[module].details.get(declaration)
@@ -202,7 +187,7 @@ impl Emitter<'_> {
         // OPS-2: core's structural `==` of a value a part of which has an
         // equality the program declares compares that part by it
         // (`equality`): a lambda is called in the native's place.
-        let structural = match (declared.kind, generics.as_slice()) {
+        let structural = match (declared.kind, generics) {
             (
                 DeclarationKind::NativeCandidate(Role::Value, _),
                 [GenericArgument::Type(compared)],
@@ -253,8 +238,7 @@ impl Emitter<'_> {
                 }
                 DeclarationKind::NativeCandidate(Role::Value, operator) => {
                     let Some(name) = self.native_candidate(
-                        module,
-                        declaration,
+                        (module, declaration),
                         declared_signature,
                         operator,
                         generics,
@@ -290,13 +274,12 @@ impl Emitter<'_> {
                     }
                 }
                 DeclarationKind::NativeFunction(Role::Value) => {
-                    let (name, first) = names::native_function(declared);
-                    if !(self.provides)(&name) {
+                    let Some((name, first)) = self.provided(module, declaration) else {
                         return self.missing_reason(
                             at,
                             reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name, &""]),
                         );
-                    }
+                    };
                     let name = names::native(&name);
                     // TIME-9: the adapter deduces its view types from the borrows.
                     let name = if declared_signature
@@ -695,19 +678,8 @@ impl Emitter<'_> {
             let argument = |(slot, parameter): (usize, &hgl_analyser::Parameter)| {
                 (!matches!(parameter.ty, Type::Function(_))).then(|| given[slot].as_str())
             };
-            let ordered: Vec<_> = if native_candidate {
-                names::native_candidate_parameters(signature)
-                    .filter_map(argument)
-                    .collect()
-            } else {
-                signature
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .filter_map(argument)
-                    .collect()
-            };
-            ordered.join(", ")
+            let ordered = provider_order(signature, native_candidate);
+            ordered.filter_map(argument).collect::<Vec<_>>().join(", ")
         };
         let ordered: Vec<(usize, String, bool, Held)> =
             written.into_iter().chain(defaulted).collect();
@@ -804,6 +776,15 @@ impl Emitter<'_> {
         }
     }
 
+    /// The runtime library's name for the native `declaration` of `module`
+    /// with its leading template arguments, where it is core's and the library
+    /// has it (NATIVE-7).
+    fn provided(&self, module: usize, declaration: usize) -> Option<(String, Vec<String>)> {
+        let (name, first) = names::provider(self.program, self.operations, module, declaration)?;
+        let first = first.iter().map(ToString::to_string).collect();
+        (self.provides)(&name).then_some((name, first))
+    }
+
     /// The runtime library's function for the native candidate
     /// `declaration` of `module`, a candidate of `operator`, called with
     /// `generics` (NATIVE-7): its name, with the arguments of its
@@ -811,36 +792,26 @@ impl Emitter<'_> {
     /// arguments is not written yet, which is reported at `at`.
     fn native_candidate(
         &mut self,
-        module: usize,
-        declaration: usize,
+        (module, declaration): (usize, usize),
         signature: &Signature,
         operator: Option<OperatorRef>,
         generics: &[GenericArgument],
         at: Location,
     ) -> Option<String> {
         let program = self.program;
-        let declared = &program.modules[module].declarations[declaration];
-        let name = names::native_candidate(&declared.name, signature);
-        // ERR-6 and CAP-6: the native returns the whole result.
-        // A recorded HIR read applies the form independently of the lookup.
-        let name = match (name.as_str(), &signature.result) {
-            ("get_GlobalState_str", Some(Type::Result { .. })) => "get_store_result",
-            ("get_dict_K__T__K", Some(Type::Result { .. })) => "get_dict_result",
-            (name, _) => name,
-        };
         let types: Vec<String> = signature
             .parameters
             .iter()
             .map(|parameter| parameter.ty.to_string())
             .collect();
-        let shown = format!("{}({})", declared.name, types.join(", "));
-        if Some(module) != program.core() || !(self.provides)(name) {
+        let declared = &program.modules[module].declarations[declaration].name;
+        let shown = format!("{declared}({})", types.join(", "));
+        let Some((name, mut first)) = self.provided(module, declaration) else {
             self.refuse(at, reasons::with(&reasons::NATIVE_CANDIDATE, &[&shown]));
             return None;
-        }
+        };
         // OPS-4: candidates told apart by what they give take it first,
         // where they take the value alone.
-        let mut first = Vec::new();
         let told_apart = operator.is_some_and(|operator| told_apart_by_result(program, operator));
         if told_apart && signature.parameters.len() == 1 {
             let Some(gives) = given(signature) else {
@@ -859,7 +830,7 @@ impl Emitter<'_> {
                 first.push(gives);
             }
         }
-        self.templated(&names::native(name), &first, generics, at)
+        self.templated(&names::native(&name), &first, generics, at)
     }
 
     /// `name` with the arguments of its template: `first`, and then each

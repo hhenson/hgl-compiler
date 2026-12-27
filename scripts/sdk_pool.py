@@ -216,12 +216,9 @@ def discover(children, options, gate):
 
 
 def ordered(names, times):
-    # On a cold run start the known long runtime and package checks first.
-    long_cases = (
-        "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
-        "hglrt_package::the_exported_package_takes_only_its_recorded_sdk",
-    )
-    return sorted(names, key=lambda name: (-times.get(name, -1), name not in long_cases, name))
+    # On a cold run start the known long runtime check first.
+    long_case = "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit"
+    return sorted(names, key=lambda name: (-times.get(name, -1), name != long_case, name))
 
 
 def schedule(children, path, names, slots, env, fd):

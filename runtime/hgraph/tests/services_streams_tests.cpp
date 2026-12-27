@@ -3,6 +3,8 @@
 // in use, and the streams that cross into a child, whichever clients it composes.
 #include "service_children.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <algorithm>
 #include <array>
 #include <set>
@@ -280,12 +282,17 @@ TEST_CASE("a client from the start reads the feed's first value as its delta (SV
     CHECK(run_feed({_, 4, 5}, feeds({1})) == Ran{{"1: child 4, delta 4", "2: child 4 5, delta 5"}, 3});
 }
 
-TEST_CASE("a child whose first pass a capture ends still follows the feed (ERR-7, SVC-22)") {
+struct ReadFailure {
+    static constexpr auto name = "test::read_failure";
+    static void eval(hgraph::In<"failure", TS<hglrt::error>>, hgraph::DateTime now) { said(now, "failed"); }
+};
+
+TEST_CASE("each feed tick restarts the part and samples the failing argument (ERR-8, SVC-4)") {
     CHECK(run_feed({_, 4, 5}, [](Wiring& wiring) {
               const auto boundary = hglrt::capture<GuardedFeed>(wiring, replayed(wiring, Dense<i64>{9}));
-              hgraph::wire<Reads<TS<i64>>>(wiring, hglrt::captured_value(boundary));
+              hgraph::wire<ReadFailure>(wiring, hglrt::captured_error(boundary));
               return boundary.node();
-          }) == Ran{{"1: child 4, delta 4", "2: child 4 5, delta 5"}, 3});
+          }) == Ran{{"0: failed", "1: failed", "2: failed"}, 3});
 }
 
 /// Designates `one` while `pick` is 1, and `other` while it is 0.
@@ -325,8 +332,9 @@ TEST_CASE("a client in a child follows the output an adaptor designates (SVC-4, 
         });
     };
     CHECK(run({1}) == Ran{{"0: read 1", "2: read 20", "3: read 30", "5: read 40"}, 6});
-    // The pass that the change comes in ends before the client is reached.
-    CHECK(run({1, _, 9}) == Ran{{"0: read 1", "3: read 30", "5: read 40"}, 6});
+    // ERR-8: the feed alone restarts with the held 9, then a new
+    // argument restarts with the feed's held value.
+    CHECK(run({1, _, 9, _, 1}) == Ran{{"0: read 1", "4: read 30", "5: read 40"}, 6});
 }
 
 // ---- A child that an ordinary value leaves a client out of -----------------------------

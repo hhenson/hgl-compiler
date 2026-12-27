@@ -6,14 +6,16 @@
 //! once for all of its tests with no time limit, and once for each test with
 //! one (TST-17). What it writes to `RESULTS` is read by [`crate::results`].
 
+mod runs;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{ErrorKind, Read as _};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hgl_runner::{CaseKind, CaseSelection, Selection};
 
@@ -24,6 +26,9 @@ use crate::progress::{self, Phase};
 use crate::record::{RecordFile, TestRecord};
 use crate::report::print_outcomes;
 use crate::results::{Said, read_results_bytes};
+use runs::finish;
+
+pub use runs::TestRuns;
 
 /// A built program, as its tests are launched.
 pub struct Host<'a> {
@@ -89,7 +94,19 @@ pub fn print_cases(
     record: Option<RecordFile>,
     json: Option<&Path>,
 ) -> ExitCode {
-    let ran = collect_cases(cases, run, record.is_some(), record.as_ref());
+    print_cases_with_stop(cases, run, record, json, None)
+}
+
+/// Like [`print_cases`], with the command's interrupt handler able to stop
+/// all the executables it launches.
+pub fn print_cases_with_stop(
+    cases: &[&TestCase],
+    run: Result<&Host, &str>,
+    record: Option<RecordFile>,
+    json: Option<&Path>,
+    stop: Option<&TestRuns>,
+) -> ExitCode {
+    let ran = collect_cases(cases, run, record.is_some(), record.as_ref(), stop);
     let (outcomes, records): (Vec<_>, Vec<_>) = cases
         .iter()
         .zip(ran)
@@ -121,7 +138,7 @@ pub fn run_cases(
     run: Result<&Host, &str>,
     recording: bool,
 ) -> Vec<(CaseOutcome, TestRecord)> {
-    collect_cases(cases, run, recording, None)
+    collect_cases(cases, run, recording, None, None)
 }
 
 /// Runs the selected cases while protecting the caller's open record.
@@ -130,6 +147,7 @@ fn collect_cases(
     run: Result<&Host, &str>,
     recording: bool,
     record: Option<&RecordFile>,
+    stop: Option<&TestRuns>,
 ) -> Vec<(CaseOutcome, TestRecord)> {
     let mut recorded = BTreeMap::new();
     let mut outcomes: Vec<_> = cases
@@ -175,7 +193,7 @@ fn collect_cases(
         if runs > 0 {
             progress::begin_counted(Phase::Testing, runs);
         }
-        let launched = launch_all(host, &launches, recording, record);
+        let launched = launch_all(host, &launches, recording, record, stop);
         recorded.extend(launched.records);
         for (slot, outcome) in launched.outcomes {
             outcomes[slot] = outcome;
@@ -218,6 +236,7 @@ fn launch_all(
     launches: &[Launch],
     recording: bool,
     record: Option<&RecordFile>,
+    stop: Option<&TestRuns>,
 ) -> LaunchBatch {
     let threads = host
         .jobs
@@ -238,7 +257,7 @@ fn launch_all(
                         let Some(launch) = launches.get(taken) else {
                             break;
                         };
-                        let launched = launch_one(host, launch, taken, recording, record);
+                        let launched = launch_one(host, launch, taken, recording, record, stop);
                         // Only the cases that ran are counted, whether or
                         // not the launch started or ran to its end.
                         let ran = launched
@@ -286,6 +305,7 @@ fn launch_one(
     position: usize,
     recording: bool,
     record: Option<&RecordFile>,
+    stop: Option<&TestRuns>,
 ) -> LaunchBatch {
     let stem = launch.stem;
     let all = |reason: String| LaunchBatch {
@@ -342,7 +362,7 @@ fn launch_one(
         .args(recording.then_some("--record"))
         .arg(&results)
         .args(launch.tests.iter().map(|(_, identity, _)| identity));
-    let (finished, timed_out) = match finish(&mut command, launch.limit) {
+    let (finished, timed_out) = match finish(&mut command, launch.limit, stop) {
         Ok(finished) => finished,
         Err(error) => {
             return all(format!(
@@ -424,50 +444,6 @@ fn launch_one(
         records,
         written,
     }
-}
-
-/// Runs `command` to its end, and gives what it printed and how it
-/// ended; or, where `limit` is given and the run is still going when it
-/// passes, ends it and says so. Only this run's own process is ended.
-fn finish(
-    command: &mut Command,
-    limit: Option<Duration>,
-) -> std::io::Result<(std::process::Output, bool)> {
-    let Some(limit) = limit else {
-        return command.output().map(|output| (output, false));
-    };
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    // What it prints is read as it runs, so that it never waits on a
-    // full pipe.
-    let mut stderr = child.stderr.take().expect("piped above");
-    let reader = std::thread::spawn(move || {
-        let mut printed = Vec::new();
-        let _ = stderr.read_to_end(&mut printed);
-        printed
-    });
-    let deadline = Instant::now() + limit;
-    let (status, timed_out) = loop {
-        if let Some(status) = child.try_wait()? {
-            break (status, false);
-        }
-        if Instant::now() >= deadline {
-            // It may have ended by itself since.
-            let _ = child.kill();
-            break (child.wait()?, true);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let stderr = reader.join().unwrap_or_default();
-    let output = std::process::Output {
-        status,
-        stdout: Vec::new(),
-        stderr,
-    };
-    Ok((output, timed_out))
 }
 
 /// A time limit as a person reads it: `1m`, `90s`, `0.5s`.

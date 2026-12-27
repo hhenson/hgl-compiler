@@ -511,7 +511,7 @@ fn a_captured_anonymous_function_takes_its_captures() {
         .expect("`guarded` for the anonymous function");
     let body = &instance.body;
     let parameters = &instance.signature.parameters;
-    let readers = crate::wire::readers::Readers::of(&program, &instances);
+    let readers = crate::wire::readers::Collector::default();
     let bound: Vec<_> = (0..parameters.len()).collect();
     let site = crate::selection::Site {
         program: &program,

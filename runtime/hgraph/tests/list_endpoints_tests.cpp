@@ -4,6 +4,8 @@
 // in a list of the test's, which the test then reads.
 #include "list_nodes.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <hglrt/capture.h>
 
 #include <hgraph/runtime/lifecycle_observer.h>

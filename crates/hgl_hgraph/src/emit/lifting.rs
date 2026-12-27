@@ -518,12 +518,16 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let program = self.program;
         // FN-17: an anonymous function has no declaration, and no name.
+        let (producers, call) = capture.child.call();
         let mut callee_name = "fn";
         if let Some((module, declaration)) = capture.origin {
             let declared = &program.modules[module].declarations[declaration];
             if matches!(
                 declared.kind,
                 DeclarationKind::NativeCandidate(hgl_analyser::Role::Temporal, _)
+            ) && !matches!(
+                producers.last(),
+                Some(hgl_lower::selection::Step::KeyedMap(_))
             ) && self.native_wiring_name(module, declaration).is_none()
             {
                 return Some(self.missing_reason(at, &lower::CAPTURE_CALL));
@@ -532,7 +536,11 @@ impl Emitter<'_> {
         }
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         let mut outer = vec![WIRING.to_string()];
-        let (producers, call) = capture.child.call();
+        // ERR-8, EXPR-2: evaluate the option in the parent, before the arguments.
+        if let Some(option) = &capture.restart {
+            let value = printer.operand(self, scope, option)?;
+            outer.push(Printer::hold(self, scope, "restart", "bool", value));
+        }
         let constants = call.constant_inputs();
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
@@ -644,7 +652,13 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        let captured = format!("::{}::capture<{name}>", runtime::NAMESPACE);
+        self.piece.capture = true;
+        let boundary = if capture.restart.is_some() {
+            "capture_with_restart"
+        } else {
+            "capture"
+        };
+        let captured = format!("::{}::{boundary}<{name}>", runtime::NAMESPACE);
         let holds = self.holds(at, &[hgl_lower::services::ChildKind::Capture]);
         Some(holds.named(format!("{captured}({})", outer.join(", "))))
     }

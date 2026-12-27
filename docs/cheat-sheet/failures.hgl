@@ -28,13 +28,16 @@ fn failures(value: i64) -> error {
 
 test a_captured_failure {
     let negative = error(message: "negative input", code: "lots.negative")
-    assert eval values(value: [8, -1, _, 9]) == [1, _, _, 3]
+    assert eval values(value: [8, -1, _, 9]) == [1, _, _, 1]
     assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]
 }
 
-# hgraph keeps the captured part, a graph as a node: its `state` stays, and
-# `start` does not run again. On `hgl-rust` a new instance is to start instead,
-# so these values are hgraph's alone.
+# ERR-8: a fresh part starts only on a later input tick, unless disabled.
+fn ended(value: i64) -> i64 {
+    let seen = capture{restart: false}(attempt_number, value)
+    return seen.value
+}
+
 fn starts(value: i64) -> i64 {
     inject global_state
     start {
@@ -61,9 +64,10 @@ fn beside(value: i64) -> i64 {
 }
 
 test what_a_failure_leaves_on_hgraph {
-    assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 30]
-    assert eval starts_seen(value: [8, -1, _, 9]) == [1, _, _, 1]
-    assert eval beside(value: [8, -1, _, 9]) == [9, 0, _, 12]
+    assert eval ended(value: [8, -1, _, 9]) == [1]
+    assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 10]
+    assert eval starts_seen(value: [8, -1, _, 9]) == [1, _, _, 2]
+    assert eval beside(value: [8, -1, _, 9]) == [9, 0, _, 10]
 }
 
 # An `err` given back is a value of the node, and no failure of it.
@@ -117,13 +121,12 @@ fn guarded(value: i64) -> i64 {
 }
 fn each_member(book: dict<str, i64>) -> dict<str, i64> => map(guarded, book)
 
-fn attempts(book: dict<str, i64>) -> dict<str, i64> => map(attempt_number, book)
 fn whole_map(book: dict<str, i64>) -> error {
-    let seen = capture(attempts, book)
+    let seen = capture(map, attempt_number, book)
     return seen.error
 }
 fn whole_values(book: dict<str, i64>) -> dict<str, i64> {
-    let seen = capture(attempts, book)
+    let seen = capture(map, attempt_number, book)
     return seen.value
 }
 fn guarded_error(value: i64) -> error {
@@ -135,10 +138,10 @@ fn each_error(book: dict<str, i64>) -> dict<str, error> => map(guarded_error, bo
 test a_capture_and_a_map {
     let negative = error(message: "negative input", code: "lots.negative")
     assert eval each_member(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1, "b": 6]), delta<dict<str, i64>>(updated: ["a": 9])]) ==
-        [["a": 1, "b": 1], delta<dict<str, i64>>(updated: ["b": 2]), delta<dict<str, i64>>(updated: ["a": 3])]
+        [["a": 1, "b": 1], delta<dict<str, i64>>(updated: ["b": 2]), delta<dict<str, i64>>(updated: ["a": 1])]
     assert eval whole_map(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1]), _]) == [_, negative]
     assert eval whole_values(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1]), delta<dict<str, i64>>(updated: ["a": 9, "b": 6])]) ==
-        [["a": 1, "b": 1], _, delta<dict<str, i64>>(updated: ["a": 3, "b": 2])]
+        [["a": 1, "b": 1], _, delta<dict<str, i64>>(updated: ["a": 1, "b": 1])]
     assert eval each_error(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1])]) == [_, delta<dict<str, error>>(updated: ["a": negative])]
 }
 

@@ -685,6 +685,10 @@ pub(crate) fn call_assigns(
 /// out: each is read as a scope of its own.
 fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
     match &value.kind {
+        ExprKind::Capture { call, restart, .. } => {
+            into.extend(restart.as_deref());
+            into.push(call);
+        }
         ExprKind::If {
             condition,
             then,
@@ -712,7 +716,6 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::NullRead { value: inner, .. }
         | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner)
-        | ExprKind::Capture { call: inner, .. }
         | ExprKind::Captured { capture: inner, .. }
         | ExprKind::ChildEndpoint { child: inner, .. }
         | ExprKind::ChildEndpointOf(inner)

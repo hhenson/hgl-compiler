@@ -385,6 +385,8 @@ test a_set_stays_staged { assert eval sequenced(step: [1, 2]) == [[5], _] }
 /// linked to another SDK's since the last build is refused when the runtime
 /// links again; a versioned library's link in its own `lib` is selected
 /// with a build type, without one, and by a multi-config generator.
+/// A path is resolved as the system follows it: `..` after the link before
+/// it, and a leading `~` as part of a name (hgl-compiler#1847).
 /// Each SDK it configures from is a private copy, and the caller's SDK,
 /// named through a symlink, is left as it was. Ninja is the dependency
 /// prefix's, or else the one CMake finds (hgl-compiler#1775).
@@ -455,6 +457,48 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
                 .output()
                 .expect("CMake runs")
         };
+
+    // The resolver those checks use, given a source directory that is not
+    // where CMake is launched: a link's target `~current` is a name and not
+    // an absolute path, and a relative path is the source directory's, a
+    // leading `~` in it or not (hgl-compiler#1847).
+    let source = root.join("paths");
+    std::fs::create_dir_all(source.join("actual")).unwrap();
+    for (link, target) in [
+        ("~current", "actual"),
+        ("plain", "actual"),
+        ("to-tilde", "~current"),
+    ] {
+        std::os::unix::fs::symlink(target, source.join(link)).unwrap();
+    }
+    let source = std::fs::canonicalize(&source).unwrap();
+    let resolve = root.join("resolve.cmake");
+    std::fs::write(
+        &resolve,
+        "include(\"${PATHS}\")\nset(CMAKE_CURRENT_SOURCE_DIR \"${SOURCE}\")\n\
+         _hglrt_real_path(\"${GIVEN}\" resolved)\nmessage(\"${resolved}\")\n",
+    )
+    .unwrap();
+    let paths = crate::common::workspace().join("runtime/hgraph/cmake/hglrtPaths.cmake");
+    let absolute = source.join("to-tilde").display().to_string();
+    for given in [absolute.as_str(), "~current", "plain"] {
+        let output = std::process::Command::new(&cmake)
+            .current_dir(&root)
+            .arg(format!("-DPATHS={}", paths.display()))
+            .arg(format!("-DSOURCE={}", source.display()))
+            .arg(format!("-DGIVEN={given}"))
+            .arg("-P")
+            .arg(&resolve)
+            .output()
+            .expect("CMake runs");
+        assert!(output.status.success(), "{given}: {}", text(&output.stderr));
+        assert_eq!(
+            text(&output.stderr).trim_end(),
+            source.join("actual").display().to_string(),
+            "{given}"
+        );
+    }
+
     let tag = crate::common::HGRAPH_TAG;
     let commit = crate::common::HGRAPH_COMMIT;
     let other = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
@@ -833,6 +877,33 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
             "{name}"
         );
     }
+    // Refused too: a foreign library for a configuration listed in mixed
+    // case, which nothing maps to and CMake reads in upper case; and one
+    // reached by `lib/jump/..`, which is the foreign `lib` that `jump` leads
+    // into, though as text it is the checked SDK's own.
+    let runtime_file = format!("libhgraph_runtime{suffix}");
+    std::fs::create_dir(false_like.join("old/lib/below")).unwrap();
+    std::os::unix::fs::symlink("../old/lib/below", false_like.join("lib/jump")).unwrap();
+    for (name, property, location) in [
+        (
+            "mixed-case",
+            "APPEND PROPERTY IMPORTED_CONFIGURATIONS OtherCfg)\n\
+             set_property(TARGET hgraph::runtime PROPERTY IMPORTED_LOCATION_OTHERCFG",
+            false_like.join("old/lib").join(&runtime_file),
+        ),
+        (
+            "link-and-parent",
+            "PROPERTY IMPORTED_LOCATION_RELEASE",
+            false_like.join("lib/jump/..").join(&runtime_file),
+        ),
+    ] {
+        let given = format!(
+            "set_property(TARGET hgraph::runtime {property} \"{}\")\n",
+            location.display()
+        );
+        std::fs::write(&targets, original.clone() + &given).unwrap();
+        refused(name, &false_like, &[]);
+    }
     std::fs::write(&targets, &original).unwrap();
 
     // Built, then built again once its library is gone, the runtime links;
@@ -851,6 +922,28 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     std::fs::remove_file(&runtime).unwrap();
     let output = build();
     assert!(output.status.success(), "again: {}", text(&output.stdout));
+    // The script each link runs takes the SDK's own library, and refuses
+    // another SDK's that `lib/jump/..` leads to.
+    std::fs::create_dir(relinked.join("old/lib/below")).unwrap();
+    std::os::unix::fs::symlink("../old/lib/below", relinked.join("lib/jump")).unwrap();
+    for (directory, own) in [("lib", true), ("lib/jump/..", false)] {
+        let output = std::process::Command::new(&cmake)
+            .arg(format!(
+                "-DLIBRARIES={}",
+                relinked.join(directory).join(&runtime_file).display()
+            ))
+            .arg(format!("-DDIRECTORY={}", relinked.join("lib").display()))
+            .arg("-P")
+            .arg(root.join("build-relinked/hglrt-check-linked.cmake"))
+            .output()
+            .expect("CMake runs");
+        let said = text(&output.stderr);
+        assert_eq!(output.status.success(), own, "{directory}: {said}");
+        assert!(
+            own || said.contains("the runtime links"),
+            "{directory}: {said}"
+        );
+    }
     let library = relinked.join(format!("lib/libhgraph_runtime{suffix}"));
     std::fs::remove_file(&library).unwrap();
     std::os::unix::fs::symlink(format!("../old/lib/libhgraph_runtime{suffix}"), &library).unwrap();
@@ -958,7 +1051,7 @@ pub(super) fn private_file(root: &std::path::Path, path: &str) -> std::path::Pat
 /// `cp -a FROM INTO/`: `from`, which is not followed where it is a
 /// symlink, copied into the directory `into`.
 #[cfg(unix)]
-pub(super) fn copy(from: &std::path::Path, into: &std::path::Path) {
+fn copy(from: &std::path::Path, into: &std::path::Path) {
     let status = std::process::Command::new("cp")
         .arg("-a")
         .arg(from)

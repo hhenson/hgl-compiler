@@ -110,8 +110,8 @@ as a provider that is absent for that target, not a new HGL spelling.
 
 Today (NATIVE-4, NATIVE-7, LIB-10, LIB-11): `hgl prepare` writes one provider header per module
 under `native/<target>/`, and the source once; a build refuses a provider whose committed header
-is not what the declarations give; formats 1 to 3 stay valid. The hgraph target learns what
-`libhglrt` provides by scanning its headers for names followed by `(` (hgl_hgraph `runtime.rs`).
+is not what the declarations give; formats 1 to 3 stay valid. The hgraph target says what
+`libhglrt` provides of the list in `hgl_lower::operations`, and a test scans the headers for it (hgl_hgraph `runtime.rs`).
 
 *Proposed* for Rust, the same shape:
 

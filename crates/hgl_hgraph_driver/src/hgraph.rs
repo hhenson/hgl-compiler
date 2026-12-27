@@ -35,7 +35,9 @@ use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
 use build::{BuildPlan, COMPILE_COMMANDS, Interrupt, Workspace, write_if_changed};
 use hgl_driver::cases::{Action, TestCase};
-use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
+use hgl_driver::launch::{
+    Host, TestRuns, print_cases, print_cases_with_stop, select_tests, write_record,
+};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::target::PrepareArgs;
@@ -426,7 +428,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             return ExitCode::from(super::EXIT_FAILED);
         }
     };
-    let interrupt = match Interrupt::watch(None) {
+    let runs = TestRuns::default();
+    let interrupt = match Interrupt::watch_tests(runs.clone()) {
         Ok(interrupt) => interrupt,
         Err(reason) => return commands::build_error(reason),
     };
@@ -437,9 +440,9 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             let ready = interrupt.finish();
             return match ready {
                 Ok(()) => session.hosted(&built.description, |host| {
-                    show_tests(cases, selection, Ok(host), record, json)
+                    show_tests(cases, selection, Ok(host), record, json, &runs)
                 }),
-                Err(reason) => show_tests(cases, selection, Err(&reason), record, json),
+                Err(reason) => show_tests(cases, selection, Err(&reason), record, json, &runs),
             };
         }
         Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
@@ -508,7 +511,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     match session {
         Ok((session, key)) => match session.finish_build(&key, &written, &program, &interrupt) {
             Ok(description) => session.hosted(&description, |host| {
-                print_cases(&chosen, Ok(host), record, json)
+                print_cases_with_stop(&chosen, Ok(host), record, json, Some(&runs))
             }),
             Err(reason) => print_cases(&chosen, Err(&reason), record, json),
         },
@@ -522,13 +525,14 @@ fn show_tests(
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
     json: Option<&Path>,
+    runs: &TestRuns,
 ) -> ExitCode {
     match select_tests(cases, selection) {
         Ok(chosen) if chosen.is_empty() => {
             let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
             write_record(record, &[], shown)
         }
-        Ok(chosen) => print_cases(&chosen, run, record, json),
+        Ok(chosen) => print_cases_with_stop(&chosen, run, record, json, Some(runs)),
         Err(problems) => super::print_problems(&SourceMap::new(), &problems),
     }
 }
