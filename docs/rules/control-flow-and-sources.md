@@ -99,6 +99,8 @@ hgl-rust: partial
 - A reader starts with no prior scalar value. A later walk at the same time
   can lose a value first seen then, including at stop before gather
   (`outside_history_starts_with_the_reader` and `loss_at_stop`, #3615).
+- A starting map member samples a valid outer window as modified,
+  with no delta or removed value even on a coincident tick (#3798).
 - Composite deltas on selection remain open (4e).
 
 ## CTRL-3

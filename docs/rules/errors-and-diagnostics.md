@@ -343,6 +343,12 @@ hgraph: partial
   A sampled `publish` entry reads so too, at once and through a feedback
   (SVC-52, SVC-53).
 
+hgl-rust: partial
+
+- Checked reads of a hand-wired window report `value.unset_read` for a list
+  below the minimum, an absent arrival or an absent departure (#3798).
+  Generated reads remain open.
+
 ## ERR-15
 
 analyser: partial
