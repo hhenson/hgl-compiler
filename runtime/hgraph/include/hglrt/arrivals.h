@@ -691,6 +691,15 @@ class MergedNullable {
         if (!hglrt::detail::sets_part<T>(*change.value)) {
             return;
         }
+        if constexpr (!AtEndpoint) {
+            // A complete initialization replaces a nested null in the whole
+            // value. Publishing that null separately could require a partial
+            // initialization of an absent enclosing payload (TYPE-16).
+            if (null_ && !there_ &&
+                hglrt::detail::extent_of<T>(*change.value) == hglrt::detail::delta_extent::whole) {
+                null_ = false;
+            }
+        }
         there_ = true;
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
             if (hglrt::detail::extent_of<T>(*change.value) == hglrt::detail::delta_extent::whole) {

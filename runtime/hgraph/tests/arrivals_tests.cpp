@@ -185,6 +185,22 @@ TEST_CASE("CSVC-11, TIME-7: a nullable's delta that sets no part of it leaves wh
     CHECK(conflated<MaybeDeep>({cleared, empty}) == std::vector<MaybeDeepD>{cleared});
 }
 
+TEST_CASE("CSVC-11, TYPE-16: a complete nested initialization replaces a nested null in one offer") {
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using DeepD = Change<MaybeDeep>;
+    using PairChange = Change<TS<Optional<t::Pair>>>;
+    const auto offer = [](const PairChange& maybe) {
+        return DeepD{t::d_::Deep{
+            .pair = PairD{.a = 1, .b = 2},
+            .maybe = maybe,
+            .note = Change<TS<Optional<i64>>>{}}};
+    };
+    const DeepD with_null = offer(PairChange{});
+    const DeepD with_value = offer(PairChange{PairD{.a = 3, .b = 4}});
+    CHECK(conflated<MaybeDeep>({with_null, with_value}) == std::vector<DeepD>{with_value});
+    CHECK(conflated<MaybeDeep>({DeepD{}, with_null, with_value}) == std::vector<DeepD>{DeepD{}, with_value});
+}
+
 TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that has a value is a step of its own, which fails") {
     using MaybePair = TS<Optional<t::Pair>>;
     using MaybePairD = Change<MaybePair>;

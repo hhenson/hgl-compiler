@@ -24,8 +24,7 @@ steps = ["test-full", "sdk-full", "sdk-sanitize-full", "macos-sdk-full", "macos-
 # conformance packs are ignored there without `nightly`, so of a pull request's steps only
 # this one always runs them. The pins' checks run
 # the pinned cases, which `cargo test` leaves to `nightly`: a change of a pin or of a list
-# that follows it runs them. crates/hgl_build_tool holds the list of these paths, and a test
-# holds this step to it.
+# that follows it runs them. The build tool reads the paths from this step.
 [[step]]
 name = "check-lists"
 on = ["main", "pull-request", "workflow-dispatch"]

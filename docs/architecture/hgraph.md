@@ -914,7 +914,8 @@ change left `origin/main`: its totals may only fall.
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
 `nightly`. They run where what was committed, staged or edited since then
-touches `spec/` or a list those checks read, or with `--pins`. The analyser's
+touches `spec/` or a list those checks read, or with `--pins`. The tool takes
+these paths from the `check-lists-pins` step in `tests.toml`. The analyser's
 two checks of Core's conformance packs take seconds and run every time, so a
 change that adds or removes a warning there fails at once. A change of the
 compiler's sources does not select the pins' checks: a pending example that
@@ -1148,12 +1149,11 @@ locked commit (`HGRAPH_COMMIT`) and its files: an SDK already in `DIR`, a
 checkout and a staged commit of the tag at another commit are refused, and
 the files it builds, checked out or staged, must give `HGRAPH_SOURCE_TREE`,
 so a changed, added or removed file is refused before CMake runs.
-For a matching SDK, `hgl` passes both pins, `HGL_HGRAPH_TAG` and
-`HGL_HGRAPH_COMMIT`, to CMake even when the override is set. For a
-mismatch accepted by `HGL_HGRAPH_ALLOW_TAG_MISMATCH`, it omits both pins.
-The runtime's CMake checks the stamp when it has a supplied or locally
-resolved pin. It requires one line for each pinned field and one
-`arrow=off` line. It finds hgraph's package, fmt, spdlog and simdjson
+Before configuring the runtime, `hgl` checks both pins and `arrow=off`.
+It skips that check only for a mismatch accepted by
+`HGL_HGRAPH_ALLOW_TAG_MISMATCH`. The standalone CMake project checks
+`arrow=off` and each supplied or locally resolved pin
+(`HGL_HGRAPH_TAG` and `HGL_HGRAPH_COMMIT`). It finds hgraph's package, fmt, spdlog and simdjson
 only in each checked prefix's own `lib/cmake/NAME`: a package directory
 cached for another SDK, given, or of
 another SDK below the checked one is replaced by it. What is found is
@@ -1169,13 +1169,14 @@ since to another, even an older one, is refused.
 `DIR/hgl-sdk.txt` says the tag, its commit,
 `arrow=off`, the compiler and the prefix. A Debug stamp has one
 `build-type=Debug` line. A Release stamp omits the field entirely.
-Every reader of the stamp (`hgl`, the
-runtime CMake, the provisioner's reuse, packaging and the release audit)
-reads LF-separated lines and accepts a final line without LF. Any NUL or
-CR byte, including in CRLF, causes the whole stamp to be refused. Each
-field it reads must appear on exactly one line, counting blank values,
-and the reader compares the value as written. The
-`scripts/tests/sdk-stamps.txt` cases exercise these rules. The SDK is 14 MB (54 MB with Arrow), and
+The driver, audit, CMake, provisioning and packaging share
+`crates/hgl_build_tool/src/sdk_stamp.rs`. The reader accepts LF-separated
+lines with an optional final LF and rejects NUL and CR anywhere. Each
+requested field must occur once with its value exactly as written.
+Standalone CMake and shell builds use `rustc` to build the reader.
+Packed tests carry the executable. Installed `hgl` needs no Rust toolchain
+for this check.
+The SDK is 14 MB (54 MB with Arrow), and
 its runtime and wiring libraries need fmt and spdlog alone; it builds in
 28 to 33 s with 12 jobs here (77 s with Arrow). On a macOS machine (Apple
 Silicon, Apple clang 21) it is 12 MB and builds in 34 s with 12 jobs, 56 s
