@@ -252,6 +252,23 @@ impl Writer<'_> {
         if let Some((_, _, stop)) = &call.stop {
             return self.missing(at, format_args!("the call of `{name}` ({stop:?})"));
         }
+        // NUM-11. Check equality options before selecting the exact body.
+        for argument in &call.arguments {
+            let parameter = &signature.parameters[argument.parameter];
+            if name == "eq_"
+                && parameter.configuration
+                && natives::is_tolerance(&parameter.name)
+                && !matches!(
+                    argument.value.kind,
+                    ValueKind::Literal(Constant::Written(Literal::Float(0.0) | Literal::Int(0)))
+                )
+            {
+                return self.missing(
+                    at,
+                    format_args!("the operation `eq_` with a nondefault `{}`", parameter.name),
+                );
+            }
+        }
         let native = match call.target {
             Ok(Target::Operation(id)) => {
                 let policy = natives::policy(signature, &call.generics);
@@ -322,15 +339,6 @@ impl Writer<'_> {
                 && parameter.configuration
                 && natives::is_tolerance(&parameter.name)
             {
-                if !matches!(
-                    value.kind,
-                    ValueKind::Literal(Constant::Written(Literal::Float(0.0) | Literal::Int(0)))
-                ) {
-                    return self.missing(
-                        at,
-                        format_args!("the operation `eq_` with a nondefault `{}`", parameter.name),
-                    );
-                }
                 continue;
             }
             let ty = argument.fits.as_ref().unwrap_or(&argument.held);

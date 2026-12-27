@@ -102,8 +102,9 @@ hgraph: done
 hgl-rust: partial
 
 - Written nodes and lifted calls compare two `i64` values or two `f64` values
-  with the default zero tolerances. The target names an unsupported option
-  when declining nonzero tolerances. Mixed numeric equality, configured
+  with the default zero tolerances. The target checks the options before
+  selecting or sharing a body and names a nonzero option when declining it.
+  Mixed numeric equality, configured
   tolerances and `numeric.invalid_tolerance` emission remain open (#3274).
 
 ## NUM-5
@@ -641,11 +642,12 @@ analyser: done
 analyser: partial
 
 - A slice of a `str`, a `bytes`, a list or a window selects core's candidate of `slice`, and one of a tuple is written out (EXPR-35, GEN-19f). A call by name on connections waits as FN-11 says. Tests: `slices`, and core's `slices`.
-- Left: brackets in a graph (GEN-21h, #3720).
+- Brackets on connections wait for the parts written (GEN-21h, #3720).
+- Left: a slice of a connection of an `atomic<list<T, N>>` finds no candidate, as any call of a function of a `list<T>` with one does not (#2455).
 
 hgraph: done
 
-- Calls the natives of `slices.h` through core's candidates. Tests: `slices_tests.cpp`, `demo.called_slices`.
+- Calls the natives of `slices.h` through core's candidates. Tests: `slices_tests.cpp`, `demo.called_slices`, `demo.graph_slices`.
 
 ## TEN-1
 

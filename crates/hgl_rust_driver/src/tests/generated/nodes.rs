@@ -257,10 +257,12 @@ fn positional(x: i64) -> i64 {
              + (12 % x)
     }
 }
-fn named(x: i64) -> i64 {
+fn named(x: i64, y: i64, take: bool) -> i64 {
     when {
-        return add_(rhs: 12 // x, # named first
-                    lhs: 12 % x)
+        return if take {
+            sub_(rhs: 12 // x, # named first
+                 lhs: 9 // y)
+        } else { 7 }
     }
 }
 fn node_sum(x: i64, y: i64) -> i64 {
@@ -292,6 +294,7 @@ fn bool_equal(x: bool, y: bool) -> bool { when { return x == y } }
 fn lifted_equal(x: i64, y: i64) -> bool => x == y
 test traces {
     assert eval twice([1, _, 2]) == [7, _, 11]
+    assert eval named([0, 2], [0, 3], [false, true]) == [7, -3]
     assert eval over([1, 5]) == [1, 5]
     assert eval two_failures([1], [1]) == [13]
     assert eval real_equal([1.0, 2.0], [1.0, 3.0]) == [true, false]
@@ -302,7 +305,7 @@ test traces {
 }
 test graph_failure { eval two_failures([1, 0], [1, 0]) }
 test operand_failure { eval positional([0]) }
-test named_failure { eval named([0]) }
+test named_failure { eval named([0], [0], [true]) }
 test node_overflow { eval node_sum([9223372036854775807], [1]) }
 test lifted_overflow { eval lifted_sum([9223372036854775807], [1]) }
 test sub_overflow { eval sub([-9223372036854775808]) }

@@ -390,6 +390,30 @@ impl<'a> Writer<'a> {
         at: Location,
     ) -> String {
         let call = &lifted.call;
+        // NUM-11. Validate options before selecting or sharing a body.
+        for (parameter, input) in signature.parameters.iter().zip(&call.inputs) {
+            if name != "eq_" || !parameter.configuration || !natives::is_tolerance(&parameter.name)
+            {
+                continue;
+            }
+            let from = match &input.from {
+                Ok(from) => from,
+                Err(unwritten) => {
+                    self.refuse(unwritten);
+                    return String::new();
+                }
+            };
+            if !matches!(from.simple(), Some(Simple::Float(0.0) | Simple::Int(0))) {
+                self.decline(
+                    at,
+                    format!(
+                        "the lifted call of `{name}` with a nondefault `{}`",
+                        parameter.name
+                    ),
+                );
+                return String::new();
+            }
+        }
         let mut candidates = operation
             .into_iter()
             .flat_map(natives::candidates)
@@ -435,15 +459,6 @@ impl<'a> Writer<'a> {
                 }
             };
             if name == "eq_" && parameter.configuration && natives::is_tolerance(&parameter.name) {
-                if !matches!(from.simple(), Some(Simple::Float(0.0) | Simple::Int(0))) {
-                    self.decline(
-                        at,
-                        format!(
-                            "the lifted call of `{name}` with a nondefault `{}`",
-                            parameter.name
-                        ),
-                    );
-                }
                 continue;
             }
             let from = self.operand(from, at);

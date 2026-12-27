@@ -423,6 +423,10 @@ fn unsupported_calls_name_the_missing_type_or_candidate() {
             "a =={abs: 0.5} b",
             "the lifted call of `eq_` with a nondefault `abs`",
         ),
+        (
+            "eq_{abs: 0.01}(a, b)",
+            "the lifted call of `eq_` with a nondefault `abs`",
+        ),
         ("x > y && a > b", "the lifted call of `gt_`"),
     ];
     let mut source = String::from("module m\nconst Zero: ZeroPolicy = .nan\n");
