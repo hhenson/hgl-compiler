@@ -3,6 +3,9 @@
 //! tuple, a `str`, a `bytes`, a window or a dictionary (TYPE-7, EXPR-7,
 //! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
+use crate::declared::MemberTypes;
+use crate::values::deltas::DeltaProperties;
+use crate::values::written::OperandUses;
 use std::collections::HashSet;
 
 use super::Written;
@@ -339,11 +342,6 @@ fn member_base_shape(mut ty: &Type) -> &Type {
     ty
 }
 
-/// GEN-7: the instance supplies the shape of a type parameter or pack member.
-pub(super) fn dependent_member_type(ty: &Type) -> bool {
-    matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
-}
-
 impl Typer<'_> {
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
@@ -509,7 +507,10 @@ impl<'a> Typer<'a> {
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
         at: Location,
     ) -> bool {
-        if !dependent_member_type(member_base_shape(ty)) {
+        if !matches!(
+            member_base_shape(ty),
+            Type::Parameter { .. } | Type::PackMember { .. }
+        ) {
             return false;
         }
         if self.env.signature.generics.is_empty()

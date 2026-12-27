@@ -1,5 +1,6 @@
 //! Tests of what lowering makes of services (hgl-compiler#1997).
 
+use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{Callee, Expr, ExprKind, walk_statements};
 use hgl_analyser::{DeclarationKind, Program};
 

@@ -6,6 +6,8 @@
 //! call, construction, expression, and bounded GEN-7 instance passes in
 //! `values`.
 
+use crate::declared::MemberTypes;
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::body::{OwnerId, Site, Slot, TermKey};
@@ -55,6 +57,8 @@ fn stored_parts(ty: &Type, usage: FloatUse, mut visit: impl FnMut(&Type, FloatUs
     }
 }
 
+/// What floats a type stores.
+#[ext(StoredFloatReads)]
 impl StoredFloats {
     fn include(&mut self, other: Self) {
         self.has_float |= other.has_float;
@@ -117,6 +121,8 @@ impl StoredFloats {
     }
 }
 
+/// What floats each struct stores.
+#[ext(FloatStorageReads)]
 impl FloatStorage {
     fn new(program: &Program) -> Self {
         let mut storage = Self {
@@ -254,6 +260,8 @@ impl FloatStorage {
     }
 }
 
+/// Whether a key can hold a float that is not equal to itself.
+#[ext(UnstableFloats)]
 impl Program {
     /// True when `ty` is `f64` or an ordinary value type that holds `f64` at
     /// any depth (TYPE-1).

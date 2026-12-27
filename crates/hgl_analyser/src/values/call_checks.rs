@@ -6,6 +6,8 @@
 //! the typing pass ([`super`]).
 
 use super::arguments::CheckedArguments;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Location};
 
 use super::fit::{placed, whole};

@@ -6,6 +6,7 @@
 
 use super::{ConstraintKey, PackScope};
 use crate::body::terms::Predicate;
+use crate::constant::ConstantSubstitution;
 use crate::declared::{names_parameter, same_type};
 use crate::hir::TypePackArgument;
 use crate::types::{
@@ -13,6 +14,7 @@ use crate::types::{
 };
 use crate::values::SourceUse;
 use crate::values::fit::whole;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::Location;
 
 /// Whether the call supplies each generic parameter of the callee that

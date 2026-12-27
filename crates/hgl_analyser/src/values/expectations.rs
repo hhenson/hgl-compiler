@@ -10,6 +10,8 @@
 //! against the module's accepted codes (ERR-16). What a call of the
 //! declaration does with the lines is for the stages after this one.
 
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_lexer::literal::decode_string;
 

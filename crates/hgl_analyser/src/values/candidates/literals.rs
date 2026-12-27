@@ -4,6 +4,8 @@
 //! counts at R3 (GEN-5j).
 
 use super::*;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
 
 impl Admissions<'_> {

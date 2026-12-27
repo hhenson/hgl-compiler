@@ -8,6 +8,7 @@ use crate::hir::{
     Argument, Body, Callee, ExprKind, LocalId, NodeMut, PackInput, PackKey, Stmt,
     walk_statement_nodes_mut,
 };
+use crate::values::CallPackInputs;
 use crate::{Program, Signature, Type};
 use hgl_diagnostics::Location;
 

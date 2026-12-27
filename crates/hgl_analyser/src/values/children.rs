@@ -30,12 +30,14 @@ use crate::body::{
     walk::{self, Edge},
 };
 use crate::hir;
+use crate::layout_queries::LayoutChecks;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
 use super::member_calls::MemberName;
-use super::members::dependent_member_type;
 use super::read_state::{
     ChildOrigin, ChildPath, DeferredProof, EntryKey, Length, LengthConstraints, LengthTerm,
     LiftedChild, Step, WrittenStep, may_prefix,
@@ -101,11 +103,16 @@ pub(super) fn collection(ty: &Type) -> bool {
     )
 }
 
+/// GEN-7: only the instance can tell whether this type has a child.
+fn dependent_child_type(ty: &Type) -> bool {
+    matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+}
+
 /// GEN-7: a dot path can contain a field whose position and type are
 /// supplied by the instance. An atomic or nullable base has no children.
 fn dependent_projection(mut value: &Expr) -> bool {
     while let ExprKind::DeferredMember { base, .. } = &value.kind {
-        if dependent_member_type(&base.ty) {
+        if dependent_child_type(&base.ty) {
             return true;
         }
         value = base;
@@ -247,7 +254,7 @@ impl<'a> Typer<'a> {
                     Some(_) => self.packed_input_type(origin.input, None)?,
                     None => &self.flow.locals()[origin.input].ty,
                 };
-                (collection(ty) || (dependent && dependent_member_type(ty)))
+                (collection(ty) || (dependent && dependent_child_type(ty)))
                     .then_some((origin, value.at))
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
@@ -288,7 +295,7 @@ impl<'a> Typer<'a> {
                     && !self.reads_atomic(base) =>
             {
                 let (mut origin, at) =
-                    self.projection_steps(base, dependent_member_type(&base.ty))?;
+                    self.projection_steps(base, dependent_child_type(&base.ty))?;
                 origin.parent = origin.steps.take();
                 origin.may_be_absent = false;
                 Some((origin, at))
@@ -357,7 +364,7 @@ impl<'a> Typer<'a> {
             }
             _ => return None,
         };
-        (collection(ty) || (dependent && dependent_member_type(ty))).then(|| {
+        (collection(ty) || (dependent && dependent_child_type(ty))).then(|| {
             (
                 ChildOrigin {
                     input,
@@ -701,7 +708,7 @@ impl<'a> Typer<'a> {
             }
             // The member's name is the last token (LEX-9).
             Some(CoreName::GetAttr) => {
-                dependent_member_type(ty)
+                dependent_child_type(ty)
                     || walk::tokens(parent.body(), parent.used)
                         .last()
                         .is_some_and(|name| {

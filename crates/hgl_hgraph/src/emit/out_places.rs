@@ -15,6 +15,7 @@
 //! beside one it does not touch: `out[1] = 5` after `invalidate(out[0])`.
 //! What the C++ asks depends on what the program shows of the path ([`Reach`]).
 
+use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{Expr, ExprKind, Hook, Value};
 use hgl_analyser::{ConstantValue, NamedKind, Type};
 use hgl_diagnostics::Location;

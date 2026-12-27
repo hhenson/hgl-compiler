@@ -12,6 +12,7 @@
 //! default, retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
+use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
