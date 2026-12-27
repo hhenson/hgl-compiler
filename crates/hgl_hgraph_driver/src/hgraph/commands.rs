@@ -110,17 +110,22 @@ impl<'a> BuildRequest<'a> {
 
     /// Hold the same lock from discovery through cleanup and publication.
     pub(super) fn lock(&self) -> Result<super::Workspace, String> {
-        let workspace =
+        let mut workspace =
             super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)?;
-        // A clean retires both inventories. A run tries the outer one first
-        // because a verified mixed build may already hold the application.
+        // A clean retires both inventories. Select production for runs
+        // before discovery or SDK failure can withdraw the wrong stamp.
         if !self.clean
-            && !self.running
             && let Some(previous) = super::PreviousBuild::read(&workspace)
             && previous.includes_tests() == Some(!self.tests)
-            && let Some(other) = workspace.other(self.tests, true)?
         {
-            return Ok(other);
+            match workspace.other(self.tests, true) {
+                Ok(Some(other)) => return Ok(other),
+                Ok(None) => {}
+                // Keep the outer lock through verification. This mixed
+                // inventory can supply a hit but cannot be rebuilt by a run.
+                Err(reason) if self.running => workspace.production_error = Some(reason),
+                Err(reason) => return Err(reason),
+            }
         }
         Ok(workspace)
     }
@@ -139,7 +144,8 @@ impl<'a> BuildRequest<'a> {
             Ok(paths) => return Ok(paths),
             Err(status) => status,
         };
-        if let Some(workspace) = workspace {
+        if let Some(workspace) = workspace.filter(|workspace| workspace.production_error.is_none())
+        {
             super::PreviousBuild::withdraw_if_safe(workspace).map_err(build_error)?;
         }
         Err(status)
@@ -221,12 +227,13 @@ impl<'a> BuildRequest<'a> {
                 {
                     return Ok(BuildStart::Hit(session, built));
                 }
-                if self.running {
-                    match session.run_inventory(&key, request) {
-                        Ok(Some(built)) => return Ok(BuildStart::Hit(session, built)),
-                        Ok(None) => {}
-                        Err(reason) => return Ok(BuildStart::Miss(inputs, Err(reason))),
-                    }
+                if let Some(reason) = session.workspace.production_error {
+                    return Ok(BuildStart::Miss(inputs, Err(reason)));
+                }
+                if self.running
+                    && let Some(built) = session.run_inventory(&key, request)
+                {
+                    return Ok(BuildStart::Hit(session, built));
                 }
                 session.begin().map(|()| (session, key))
             }

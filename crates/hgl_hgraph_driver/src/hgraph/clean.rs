@@ -22,9 +22,20 @@ pub(super) fn workspace(
     for tests in [false, true] {
         if let Some(other) = workspace.other(tests, false)? {
             let inventory = PreviousBuild::read(&other);
-            removals(&other.directory, inventory.as_ref(), &other.inputs)
-                .and_then(|paths| remove_files(&paths))
-                .map_err(|error| format!("cannot clean {}: {error}", other.directory.display()))?;
+            let failed = |error| format!("cannot clean {}: {error}", other.directory.display());
+            let paths =
+                removals(&other.directory, inventory.as_ref(), &other.inputs).map_err(failed)?;
+            // Keep only the ownership header. Empty output directories and
+            // edited files may survive a clean, and a lock alone proves nothing.
+            let manifest = other.manifest();
+            if let Some((last, products)) = paths.split_last()
+                && last == &manifest
+            {
+                remove_files(products).map_err(failed)?;
+                other.empty_manifest()?;
+            } else {
+                remove_files(&paths).map_err(failed)?;
+            }
         }
     }
     workspace.inputs.validate()?;
@@ -68,7 +79,9 @@ fn object_stem<'a>(dir: &str, name: &'a str) -> Option<&'a str> {
 
 fn is_recorded_product_name(dir: &str, name: &str) -> bool {
     match dir {
-        "modules" => matches!(name, "mod-core.pch.h.pch" | "mod-core.pch.h.gch"),
+        "modules" => {
+            name != "mod-core.pch.h" && name.starts_with(super::build::CORE_PRODUCT_PREFIX)
+        }
         // Objects (`.o`) and any compiler side products (`-fdump-*`, `.dwo`,
         // `.gcno`, etc.) recorded in the workspace stamps; clean() still
         // requires an exact digest match in the stamps before deleting.
@@ -160,6 +173,18 @@ fn remove_files(paths: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
+/// A foreign manifest always wins over a stamp. Without a manifest,
+/// require a recognized stamp before treating a directory as ours.
+pub(super) fn owns_workspace(root: &Path, stamped: impl FnOnce() -> bool) -> io::Result<bool> {
+    let manifest = root.join("build.ninja");
+    Ok(match fs::symlink_metadata(&manifest) {
+        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => true,
+        Ok(_) => return Err(io::Error::other("build.ninja is not an HGL build manifest")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => stamped(),
+        Err(e) => return Err(e),
+    })
+}
+
 fn removals(
     root: &Path,
     previous: Option<&PreviousBuild>,
@@ -199,13 +224,7 @@ fn removals(
             _ => {}
         }
     }
-    let manifest = root.join("build.ninja");
-    let owned = match fs::symlink_metadata(&manifest) {
-        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => true,
-        Ok(_) => return Err(io::Error::other("build.ninja is not an HGL build manifest")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => previous.is_some(),
-        Err(e) => return Err(e),
-    };
+    let owned = owns_workspace(root, || previous.is_some())?;
     // A failed first build may leave its directory empty. A foreign workspace
     // with colliding files must never be adopted by a clean.
     if !owned {
@@ -294,7 +313,7 @@ fn removals(
     let mut markers = Vec::new();
     if owned {
         markers.extend(STAMP_FILES.into_iter().map(|p| root.join(p)));
-        markers.push(manifest);
+        markers.push(root.join("build.ninja"));
     }
 
     inputs.validate().map_err(io::Error::other)?;
