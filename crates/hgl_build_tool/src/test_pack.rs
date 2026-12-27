@@ -487,8 +487,32 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
         return Err("incomplete workspace test build".into());
     }
     let code = run_programs(&source, programs.iter().collect(), false)?;
-    let docs = cargo_doctests(args)?;
+    workspace_status(code, cargo_doctests(args))
+}
+
+// Setup and replay can fail even when Cargo itself returns no exit status.
+// Only cancellation takes precedence over an earlier harness failure.
+fn workspace_status(code: u8, doctests: Result<u8>) -> Result<u8> {
+    let docs = match doctests {
+        Ok(status) => status,
+        Err(error) if children::stopped() => return Err(error),
+        Err(error) => {
+            eprintln!("error: cargo test --workspace --doc: {error}");
+            1
+        }
+    };
     Ok(if code == 0 { docs } else { code })
+}
+
+#[test]
+fn doctest_setup_failure_keeps_the_first_failure() {
+    for (code, expected) in [(101, 101), (0, 1)] {
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(
+            workspace_status(code, Err(missing.into())).unwrap(),
+            expected
+        );
+    }
 }
 
 fn cargo_doctests(args: &[OsString]) -> Result<u8> {
@@ -500,14 +524,7 @@ fn cargo_doctests(args: &[OsString]) -> Result<u8> {
         .args(args)
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?);
-    let child = match children::spawn(&mut command) {
-        Ok(child) => child,
-        Err(error) if children::stopped() => return Err(error.into()),
-        Err(error) => {
-            eprintln!("error: could not start cargo test --workspace --doc: {error}");
-            return Ok(1);
-        }
-    };
+    let child = children::spawn(&mut command)?;
     let status = children::wait(child);
     replay_doctests(
         BufReader::new(log),
