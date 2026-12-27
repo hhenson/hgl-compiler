@@ -287,22 +287,14 @@ impl Instances {
         self.at(self.made.find_call(program, callee, arguments)?)
     }
 
-    /// [`Instances::find_call`], or the instance `selected` where the call
-    /// was selected before. The call of a lifted helper takes locals in the
-    /// place of the caller's arguments, whose constants decide the instance
-    /// (GEN-2, FN-6): lowering keeps its position in
-    /// [`Call::instance`](crate::wire::Call::instance).
-    pub fn called(
+    /// The position of [`Instances::find_call`]'s instance.
+    pub(crate) fn position(
         &self,
         program: &Program,
         callee: &Callee,
         arguments: &[Argument],
-        selected: Option<usize>,
-    ) -> Option<&Instance> {
-        match selected {
-            Some(position) => self.at(position),
-            None => self.find_call(program, callee, arguments),
-        }
+    ) -> Option<usize> {
+        self.made.find_call(program, callee, arguments)
     }
 
     /// The reason this missing instance exceeded the target's limits.

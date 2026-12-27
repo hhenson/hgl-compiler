@@ -12,9 +12,10 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use super::{Timer, guard_inputs, is_input, is_reference};
-use crate::code::{Block, Lower, Value};
+use crate::code::{Block, Calls, Lower, Pending, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
+use crate::operations::Operations;
 use crate::wire::{Read, ReadKind, Reading, readers::Readers};
 
 /// One concrete body and one way its inputs are read (GEN-2, ERR-15).
@@ -385,8 +386,14 @@ impl Nodes {
         &rest[..count]
     }
 
-    pub(crate) fn of(program: &Program, instances: &Instances, readers: &Readers) -> Self {
+    pub(crate) fn of(
+        program: &Program,
+        instances: &Instances,
+        readers: &Readers,
+        operations: &Operations,
+    ) -> Self {
         let mut nodes = Vec::new();
+        let pending = Pending::default();
         for (module, unit) in program.modules.iter().enumerate() {
             for (index, written) in unit.declarations.iter().enumerate() {
                 if unit.phases.get(index).copied().flatten() != Some(Phase::Node)
@@ -416,6 +423,15 @@ impl Nodes {
                             copies: &copies,
                             reads,
                             selected_empty: false,
+                            calls: Calls {
+                                instances,
+                                operations,
+                                copies: &copies,
+                                pending: &pending,
+                                recorder: crate::store::recorder(program, module, index),
+                                graph: false,
+                                written: None,
+                            },
                         };
                         let of = NodeId {
                             reads: number,

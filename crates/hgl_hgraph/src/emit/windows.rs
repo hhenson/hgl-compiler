@@ -28,6 +28,8 @@
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
+use hgl_diagnostics::Location;
+use hgl_lower::code::{Call, Endpoint, Pass};
 
 use hgl_lower::nodes::When;
 
@@ -245,6 +247,30 @@ impl Emitter<'_> {
         }
     }
 
+    /// Reports a call that is given the node's own staged window. TIME-9 gives
+    /// a native the endpoint itself; the detached view serves the direct window
+    /// observations implemented here.
+    pub(super) fn refuses_own_window(
+        &mut self,
+        scope: &Scope,
+        call: &Call,
+        at: Location,
+    ) -> Option<String> {
+        let given = |argument: &hgl_lower::code::Argument| match argument.pass {
+            Pass::Endpoint(lent) => match lent.of {
+                Endpoint::Whole(local) => own_window(self, &scope.body.locals, local),
+                _ => false,
+            },
+            _ => false,
+        };
+        call.arguments.iter().any(given).then(|| {
+            self.missing(
+                at,
+                "a native call that borrows a node's own window result in its `when`",
+            )
+        })
+    }
+
     /// The argument of a read that is not of the value, as `valid` (END-1).
     /// A node's staged window answers directly from its arrival.
     pub(super) fn metadata_view(
@@ -459,21 +485,6 @@ impl Family for Windows {
         value: &Expr,
     ) -> Option<String> {
         let locals = &scope.body.locals;
-        // TIME-9 gives a native the endpoint itself. The detached view
-        // serves the direct window observations implemented here.
-        if let ExprKind::Call { arguments, .. } = &value.kind
-            && arguments.iter().any(|argument| {
-                matches!(
-                    argument.value.kind,
-                    ExprKind::EndpointOf(local) if own_window(emitter, locals, local)
-                )
-            })
-        {
-            return Some(emitter.missing(
-                value.at,
-                "a native call that borrows a node's own window result in its `when`",
-            ));
-        }
         match &value.kind {
             // TYPE-11: a read of a window's value in a hook, as its
             // temporal form reads it. The read is typed as the `list<V>`
