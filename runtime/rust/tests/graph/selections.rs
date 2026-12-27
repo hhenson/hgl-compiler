@@ -1,10 +1,13 @@
 //! Hand-wired selections. Keys 1 and 2 stand for "a" and "b" as in refs.rs.
 //! Compare what the reader sees, including quiet cycles and losses.
 
+use std::sync::Arc;
+
 use hgl_engine::{Cx, Dict, Fault, Fields, In, Join, NodeDesc, Out, Piece, Wiring, stored};
 
+use crate::common::Alone;
 use crate::common::members::Act::{Clear, Remove, Set};
-use crate::common::members::{MAP, Random, drive, maybe};
+use crate::common::members::{MAP, Random, dict, drive, maybe, value};
 use crate::common::refs::{Activity, Entry, QuoteAt, RefModified, Sample, desc, keyed, row, shows};
 
 type Quote = Fields<i64, 2>;
@@ -27,6 +30,10 @@ node! {
             Some(5) => out.set(2, both()),
             Some(6) => out.set(1, bid()),
             Some(8) => out.set(1, Quote::new(cx, [None, None])),
+            Some(9) => {
+                out.set(1, both());
+                out.set(1, bid());
+            }
             _ => {}
         }
     }
@@ -96,6 +103,7 @@ node! {
         assert_eq!(delta(direct), delta(selected));
         for i in 0..2 {
             assert_eq!(direct.field(i).held_before(), selected.field(i).held_before());
+            assert_eq!(direct.field(i).lost(), selected.field(i).lost());
         }
         match step.value() {
             Some(1) => {
@@ -105,6 +113,17 @@ node! {
             Some(2) => assert_eq!(book.removed().collect::<Vec<_>>(), [1]),
             Some(3) => assert!(!book.modified()),
             Some(4) => assert!(!direct.field(0).held_before()),
+            Some(5) => {
+                assert!(!direct.field(1).lost());
+                assert!(!selected.field(1).lost());
+            }
+            Some(6) => {
+                for quote in [direct, selected] {
+                    assert!(quote.field(0).held_before());
+                    assert!(quote.field(1).lost());
+                    assert_eq!(delta(quote).removed, [1]);
+                }
+            }
             _ => {}
         }
         if selected.modified() {
@@ -115,18 +134,74 @@ node! {
     }
 }
 
-/// TIME-7, TIME-9, END-4. A whole write can remove just the ask, then
-/// the last field. Repeating the empty write is silent until recovery.
-#[test]
-fn direct_and_selected_readers_agree_across_replacement_and_loss() {
-    shows("1 2 -1 _ 1", |w| {
-        let step = row(w, "0 1 2 3 4");
-        let edit = row(w, "0 6 8 8 1");
+fn compare_writes(steps: &str, edits: &str, expected: &str) {
+    shows(expected, |w| {
+        let step = row(w, steps);
+        let edit = row(w, edits);
         let book = w.node::<Book>((), (edit,));
         let one = row(w, "1");
         let selected = w.select(book, one);
         w.node::<Compare>((), (step, book, selected))
     });
+}
+
+/// TIME-7, TIME-9, END-4. A whole write can remove just the ask, then
+/// the last field. Repeating the empty write is silent until recovery.
+#[test]
+fn direct_and_selected_readers_agree_across_replacement_and_loss() {
+    compare_writes("0 1 2 3 4", "0 6 8 8 1", "1 2 -1 _ 1");
+}
+
+/// TIME-7, END-5. An ask added and omitted within one evaluation
+/// never reached either reader, so neither observes a loss.
+#[test]
+fn an_intermediate_ask_does_not_leave_a_loss() {
+    compare_writes("0 5", "6 9", "2 2");
+}
+
+node! {
+    /// A member loses the entire quote and republishes just its bid.
+    Recover, 8, {}, (price: i64) -> Quote,
+    |_own, out, cx| {
+        match price.value() {
+            Some(1) => out.write(Quote::new(cx, [Some(1), Some(9)])),
+            Some(0) => out.write(Quote::default()),
+            Some(&price) => out.set_field(0, price),
+            None => {}
+        }
+    }
+}
+
+/// CTRL-13, TIME-2. The last two walks share a time. The recovery
+/// still removes the ask held before the first walk at that time.
+#[test]
+fn a_partial_recovery_keeps_the_pre_cycle_fields() {
+    let mut w = Wiring::new();
+    let prices = dict(
+        &mut w,
+        vec![
+            (1, vec![Set(1, 1)]),
+            (2, vec![Set(1, 0)]),
+            (3, vec![Set(1, 2)]),
+        ],
+    );
+    let book = w.map(MAP, Join::Inner, (prices,), |m, (v,)| {
+        m.node::<Recover>((), (v,))
+    });
+    let one = value(&mut w, vec![(1, 1)]);
+    let selected = w.select(book, one);
+    let step = value(&mut w, vec![(1, 0), (2, 0), (3, 6)]);
+    let result = w.node::<Compare>((), (step, book, selected));
+    w.result(result);
+    let mut run = Alone::start(&Arc::new(w.plan()), 9).unwrap();
+    run.wake(one.node());
+    for (now, expected) in [(10, 1), (11, -1), (11, 2)] {
+        run.wake(prices.node());
+        run.wake(step.node());
+        run.cycle(now).unwrap();
+        assert_eq!(run.result::<i64>().unwrap().value(), Some(&expected));
+    }
+    run.stop().unwrap();
 }
 
 /// TIME-10, CTRL-13, END-4. A model with no slots or stamps. A write of

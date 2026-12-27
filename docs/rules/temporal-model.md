@@ -67,6 +67,13 @@ hgraph: partial
 - Writes the feedbacks of the services an adaptor of HGL serves (SVC-23, SVC-24).
 - A `rolling_window` crosses a feedback as core's `CSVC-5` says (SVC-53).
 
+hgl-rust: partial
+
+- The engine follows a reference within its producer's rank, before its
+  readers (TIME-10, ERR-17, #3796).
+- A dictionary map counts even unread arguments for rank before dropping
+  unused ports (item 3, FN-3, #3796). Feedback is left.
+
 ## TIME-3
 
 analyser: partial
@@ -178,6 +185,11 @@ hgraph: partial
   SDK (#1794).
 - An endpoint query on a captured input in an anonymous function written in
   `stop` is written; `is_active` is `false` there too (#397).
+
+hgl-rust: partial
+
+- A hand-wired map member reads the current cycle's split inputs at stop
+  (MAP-7, #3796). Emitting these hooks remains open.
 
 ## TIME-6
 

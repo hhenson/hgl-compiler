@@ -99,7 +99,7 @@ unsafe impl<T: 'static> Part for Link<T> {}
 macro_rules! registered {
     ([$($of:tt)*] $name:ty {
         $(Self $(::$variant:ident)? $(($($at:ident),* $(,)?))? $({ $($field:ident),* $(,)? })?),* $(,)?
-    } $($method:item)*) => {
+    } $( $method:item )*) => {
         const _: () = {
             fn part<T: $crate::stored::Part>(_: &T) {}
 
@@ -123,7 +123,7 @@ macro_rules! registered {
         // SAFETY: the exhaustive match checks that every field is a `Part`.
         #[allow(unsafe_code, reason = "each field is checked")]
         unsafe impl<$($of)*> $crate::memory::Stored for $name {
-            $($method)*
+            $( $method )*
         }
     };
 }

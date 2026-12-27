@@ -65,6 +65,9 @@ registered! {
     fn keys_at(&self) -> Time {
         each!(self, table => table.keys_changed_at())
     }
+    fn invalidate_children(out: &mut Out<'_, Self>) {
+        out.edit().table.invalidate_all();
+    }
 }
 
 impl<K: Key, V> Default for Dict<K, V> {
@@ -126,11 +129,6 @@ impl<K: Key, V: Stored> Dict<K, V> {
     /// What lies at that entry, if it is still there (END-10).
     pub(crate) fn named(&self, entry: EntryId) -> Option<&Stamped<V>> {
         self.place(each!(self, table => table.resolve(entry))?)
-    }
-
-    /// Whether its entries are the results of a `map`'s members.
-    pub(crate) fn is_mapped(&self) -> bool {
-        matches!(self.store, Store::Members(..))
     }
 
     /// The slots that a reader looks at in the cycle at `now`: those touched in
@@ -230,7 +228,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             self.publish();
             News::Value
         } else if !valid && was {
-            self.invalidate();
+            self.lose_value();
             News::Value
         } else {
             self.take_back();
@@ -263,11 +261,18 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
         })
     }
 
+    /// END-4. A whole loss hides the delta on every walk of the cycle.
+    /// A map can lose its last value while retaining keys (MAP-10), so
+    /// readers and reductions still need its entry losses.
+    pub(crate) fn delta_source(self) -> Option<&'c Dict<K, V>> {
+        let dict = self.place()?.inside();
+        (self.valid() || matches!(dict.store, Store::Members(..))).then_some(dict)
+    }
+
     /// The slots to look at. Without a dictionary there is none.
     fn looked_at(self) -> LookedAt<'c, K, V> {
         let (now, all) = (self.now(), self.first_seen());
-        let dict = self.place().map(Stamped::inside);
-        dict.map_or(
+        self.delta_source().map_or(
             LookedAt {
                 dict: None,
                 all: 0..0,

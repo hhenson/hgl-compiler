@@ -14,6 +14,20 @@ pub type Time = i64;
 /// The time of what has not happened: core's `never`.
 pub const NEVER: Time = 0;
 
+/// TIME-7, END-5. Which evaluation a whole write belongs to. A node
+/// knows whether it wrote already. A dictionary can interleave edits of
+/// many entries, so each entry compares the table's evaluation number.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum Write {
+    /// First write to the output in this evaluation.
+    First,
+    /// Another write to this output in the same evaluation.
+    Again,
+    /// A write to a dictionary entry at this table revision.
+    Entry(u64),
+}
+
 /// CTRL-13. The low bit says the place was empty before the cycle of
 /// this change. Even FOREVER fits with a bit to spare.
 #[derive(Clone, Copy)]
@@ -386,9 +400,12 @@ impl<'c, T> Out<'c, T> {
     where
         T: Stored,
     {
-        let previous =
-            (self.valid() || self.place.stamp() == -self.now).then_some(self.place.inside());
-        if value.prepare_write(previous, self.now) {
+        let write = if self.changed() {
+            Write::Again
+        } else {
+            Write::First
+        };
+        if value.prepare_write(self.previous(), self.now, write) {
             self.publish();
         } else {
             self.invalidate();
@@ -402,7 +419,16 @@ impl<'c, T> Out<'c, T> {
     /// Takes the value away (END-4). Where the place was not valid before
     /// the evaluation, nothing has happened and it keeps its earlier stamp
     /// (END-5).
-    pub fn invalidate(&mut self) {
+    pub fn invalidate(&mut self)
+    where
+        T: Stored,
+    {
+        T::invalidate_children(self);
+        self.lose_value();
+    }
+
+    /// MAP-10. Losing the last valid member leaves the keys alone.
+    pub(crate) fn lose_value(&mut self) {
         if self.was_valid() {
             self.place.stamp = self.entry.changed(-self.now);
             self.changed = true;
@@ -426,6 +452,12 @@ impl<'c, T> Out<'c, T> {
     /// What lies there, valid or not. Only the engine sees it.
     pub(crate) fn inside(&mut self) -> &mut T {
         &mut self.place.value
+    }
+
+    /// CTRL-13. A loss on an earlier walk still carries this cycle's
+    /// history. An older loss has no children to carry forward.
+    pub(crate) fn previous(&self) -> Option<&T> {
+        (self.valid() || self.place.stamp() == -self.now).then_some(self.place.inside())
     }
 
     /// Whether it was valid before the evaluation.

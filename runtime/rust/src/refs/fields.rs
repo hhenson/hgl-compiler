@@ -4,6 +4,7 @@
 
 use crate::memory::{In, Out, Stamped, Stored};
 use crate::stored::registered;
+use crate::views::{Stamp, Write};
 use crate::{Cx, NEVER, Time};
 
 /// Values a resolver can deliver. Scalars are written whole. A record
@@ -28,20 +29,25 @@ impl<T: Stored + Copy + Default> Selected for T {
 /// a quote with independently valid bid and ask is a `Fields<i64, 2>`.
 pub struct Fields<T, const N: usize> {
     parts: [Stamped<T>; N],
+    // END-5. Each stamp already knows the cycle baseline. These stamps
+    // remember the start of this evaluation, which can be a later walk.
+    entry: [Stamp; N],
+    revision: u64,
 }
 
 registered! {
-    [T: Stored, const N: usize] Fields<T, N> { Self { parts } }
+    [T: Stored, const N: usize] Fields<T, N> { Self { parts, entry, revision } }
 
     // TIME-7, TIME-9, CTRL-13. Rebase every child, including an omitted
     // subtree whose history may be needed on another walk of this cycle.
-    fn prepare_write(&mut self, previous: Option<&Self>, now: Time) -> bool {
+    fn prepare_write(&mut self, previous: Option<&Self>, now: Time, write: Write) -> bool {
+        self.begin(previous, write);
         let mut valid = N == 0;
         for (i, part) in self.parts.iter_mut().enumerate() {
             let old = previous.map(|record| &record.parts[i]);
-            let before = old.map(|place| *place.history()).unwrap_or_default();
+            let before = self.entry[i];
             let present = part.stamp() > NEVER;
-            let holds = part.inside_mut().prepare_write(old.map(Stamped::inside), now);
+            let holds = part.inside_mut().prepare_write(old.map(Stamped::inside), now, write);
             *part.history_mut() = if present && holds {
                 valid = true;
                 before.changed(now)
@@ -59,7 +65,27 @@ impl<T: Default, const N: usize> Default for Fields<T, N> {
     fn default() -> Self {
         Self {
             parts: std::array::from_fn(|_| Stamped::never(T::default())),
+            entry: [Stamp::default(); N],
+            revision: 0,
         }
+    }
+}
+
+impl<T, const N: usize> Fields<T, N> {
+    fn begin(&mut self, previous: Option<&Self>, write: Write) {
+        let again = match write {
+            Write::First => false,
+            Write::Again => true,
+            Write::Entry(revision) => {
+                self.revision = revision;
+                previous.is_some_and(|old| old.revision == revision)
+            }
+        };
+        self.entry = match previous {
+            None => [Stamp::default(); N],
+            Some(old) if again => old.entry,
+            Some(old) => old.parts.each_ref().map(|part| *part.history()),
+        };
     }
 }
 
@@ -135,10 +161,18 @@ impl<T: Stored + Default, const N: usize> Out<'_, Fields<T, N>> {
     /// and their timestamps (TIME-7). A loss starts the next record empty.
     pub fn set_field(&mut self, index: usize, value: T) {
         let now = self.now();
-        if !self.valid() && !self.was_valid() {
-            *self.inside() = Fields::default();
+        if !self.valid() {
+            // CTRL-13. Clear any stale values but retain the stamps of
+            // children lost on a preceding walk at this same time.
+            let mut empty = Fields::default();
+            empty.prepare_write(self.previous(), now, Write::First);
+            *self.inside() = empty;
+        } else if !self.changed() {
+            let fields = self.inside();
+            fields.entry = fields.parts.each_ref().map(|part| *part.history());
         }
-        let mut child = Out::new(&mut self.inside().parts[index], now);
+        let fields = self.inside();
+        let mut child = Out::new(&mut fields.parts[index], now);
         child.write(value);
         let changed = child.changed();
         if !child.valid() && !self.inside().parts.iter().any(|p| p.stamp() > NEVER) {
@@ -212,6 +246,9 @@ mod tests {
                 let direct = In::new(&book, 2).child(1);
                 assert!(direct.field(0).held_before());
                 assert_eq!(direct.field(1).held_before(), held);
+                // The ask was visible on an earlier walk even if absent
+                // before the cycle. Only the latter controls removal.
+                assert!(direct.field(1).lost());
                 assert_eq!(direct.removed_fields().next(), held.then_some(1));
             }
         }
@@ -233,6 +270,7 @@ mod tests {
             Quote::deliver(&mut Out::new(&mut place, 3), Some(&bid), true);
 
             let here = In::new(&place, 3);
+            assert!(here.field(1).lost());
             assert_eq!(here.removed_fields().next(), held.then_some(1));
             assert_eq!(here.updated_fields().count(), 1);
             assert_eq!(here.field(0).value(), Some(&2));

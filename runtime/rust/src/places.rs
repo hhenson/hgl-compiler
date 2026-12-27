@@ -2,6 +2,7 @@
 //! [`Slab`](crate::memory::Slab) a slot lies in. It touches no memory, so it
 //! stands outside `memory`. So does the number that tells layouts apart.
 
+use std::any::type_name;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -20,6 +21,9 @@ impl LayoutId {
     }
 }
 
+/// The alignment of a block, the most that a value in it may need.
+pub(crate) const BLOCK_ALIGN: usize = 16;
+
 /// The most bytes a block may have: an offset is 32 bits.
 const BLOCK_LIMIT: u64 = 1 << 32;
 
@@ -30,6 +34,22 @@ pub(crate) fn after(used: u64, size: u64, align: usize) -> Option<(u32, u64)> {
     let end = at.checked_add(size).filter(|end| *end <= BLOCK_LIMIT)?;
     // It fails for a place of no bytes at 4 GiB.
     Some((u32::try_from(at).ok()?, end))
+}
+
+/// Where the next value in a frame begins and ends. Panics if its
+/// alignment or the resulting frame size exceeds the block limits.
+pub(crate) fn frame_place<T>(used: u64) -> (u32, u64) {
+    let (name, align) = (type_name::<T>(), align_of::<T>());
+    assert!(
+        align <= BLOCK_ALIGN,
+        "`{name}` needs {align} bytes of alignment, and a frame has {BLOCK_ALIGN}"
+    );
+    // A type of no size takes a byte: an offset names one value.
+    let size = (size_of::<T>() as u64).max(1);
+    let Some((at, end)) = after(used, size, align) else {
+        panic!("the layout passes 4 GiB with `{name}`, of {size} bytes");
+    };
+    (at, end)
 }
 
 /// How many slots a block of a slab has at most. The first blocks are smaller:
@@ -64,7 +84,20 @@ pub(crate) fn slots(block: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{place, slots};
+    use super::{frame_place, place, slots};
+
+    /// Even two zero-sized values get distinct offsets before the next
+    /// aligned value.
+    #[test]
+    fn empty_values_take_a_byte_each() {
+        #[repr(align(8))]
+        struct Aligned;
+
+        let (first, end) = frame_place::<()>(0);
+        let (second, end) = frame_place::<()>(end);
+        assert_eq!((first, second, end), (0, 1, 2));
+        assert_eq!(frame_place::<Aligned>(end), (8, 9));
+    }
 
     /// The slots lie one after the other, block after block.
     #[test]

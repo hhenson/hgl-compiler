@@ -219,7 +219,8 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     {
         let (at, previous) = self.slot(key, true);
         let old = &self.table.slots[previous.unwrap_or(at)].entry;
-        let valid = value.prepare_write(old.place().map(Stamped::inside), self.table.open);
+        let write = crate::views::Write::Entry(self.table.revision().1);
+        let valid = value.prepare_write(old.place().map(Stamped::inside), self.table.open, write);
         if valid {
             self.put(at, value);
         } else {

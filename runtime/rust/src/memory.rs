@@ -29,7 +29,6 @@
 //!
 //! Generated code sees [`Stored`] and the views of `views.rs`, and nothing else.
 
-use std::any::type_name;
 use std::marker::PhantomData;
 use std::mem::{MaybeUninit, needs_drop};
 use std::ptr::NonNull;
@@ -42,18 +41,15 @@ mod slab;
 #[cfg(test)]
 mod tests;
 
-pub use crate::views::{In, NEVER, Out, Stamped, Time};
+pub use crate::views::{In, NEVER, Out, Stamped, Time, Write};
 pub(crate) use link::{Link, Node};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
 use crate::outer::Up;
 pub(crate) use crate::places::LayoutId;
-use crate::places::after;
+use crate::places::{BLOCK_ALIGN, frame_place};
 pub use crate::wakes::Wakes;
-
-/// The alignment of a block, the most that a value in it may need.
-const BLOCK_ALIGN: usize = 16;
 
 /// What a use of an offset on a frame of another layout reports.
 const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of another";
@@ -74,7 +70,7 @@ const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of anoth
 pub unsafe trait Stored: 'static + Send + Sync {
     /// TIME-7, TIME-9. Carry child history into a whole write and report validity.
     #[doc(hidden)]
-    fn prepare_write(&mut self, _previous: Option<&Self>, _now: Time) -> bool
+    fn prepare_write(&mut self, _previous: Option<&Self>, _now: Time, _write: Write) -> bool
     where
         Self: Sized,
     {
@@ -85,6 +81,14 @@ pub unsafe trait Stored: 'static + Send + Sync {
     #[doc(hidden)]
     fn keys_at(&self) -> Time {
         NEVER
+    }
+
+    /// END-11. Retire any children on whole-output invalidation.
+    #[doc(hidden)]
+    fn invalidate_children(_out: &mut Out<'_, Self>)
+    where
+        Self: Sized,
+    {
     }
 }
 
@@ -180,16 +184,7 @@ impl Layout {
     /// Gives a `T` the next aligned place. Panics, and changes nothing, if `T`
     /// needs more alignment than a frame has or the layout would pass 4 GiB.
     pub(crate) fn place<T: Stored>(&mut self) -> Off<T> {
-        let (name, align) = (type_name::<T>(), align_of::<T>());
-        assert!(
-            align <= BLOCK_ALIGN,
-            "`{name}` needs {align} bytes of alignment, and a frame has {BLOCK_ALIGN}"
-        );
-        // A type of no size takes a byte: an offset names one value.
-        let size = (size_of::<T>() as u64).max(1);
-        let Some((at, end)) = after(self.size, size, align) else {
-            panic!("the layout passes 4 GiB with `{name}`, of {size} bytes");
-        };
+        let (at, end) = frame_place::<T>(self.size);
         self.size = end;
         self.places.push(at);
         self.drops.extend(Dropped::of::<T>(at));

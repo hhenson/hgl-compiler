@@ -291,6 +291,12 @@ impl Wiring {
         resolvers.push(ResolverOf { selects, at: None });
         let wire = self.add(kind, of_kind, [0; 2], |to| {
             edges.into_iter().for_each(|edge| to.add_edge(edge));
+            // TIME-2, TIME-10. A selection produces a designation itself.
+            // Following a ref just completes its producer. Wiring order
+            // puts this record after its inputs within their highest rank.
+            if !selects {
+                to.rank -= 1;
+            }
         });
         self.graph.refs.leads.insert(wire.node.index, candidates);
         wire
