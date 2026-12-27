@@ -888,6 +888,10 @@ analyser: partial
 hgraph: partial
 
 - Writes input activity control and suppresses silent no-change collection updates. A window result holds its last arrival until the handler's evaluation finishes (END-9).
+- A list's designation observer follows the input's activity. During evaluation,
+  the observer wake filter also admits publications and losses on other inputs
+  activated by a `when` handler (TIME-3, TIME-10). Input activity cannot be
+  changed in `start` (TIME-5).
 - A keyed map reports a cleared window and a departing key together in
   the parent delta's `removed` set (#2161).
 - A growing list position holding a valid empty child can be dropped and
