@@ -223,11 +223,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_exact_match",
-        "GEN-5l: an `if` with a literal and a `.member` (#2328), and the entries of a tuple written out (#2438)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_integer_literals",
         "GEN-5h: literals the candidates agree on or that stand in a tuple (#2329), and in a constructor (#2277)",
     ),
