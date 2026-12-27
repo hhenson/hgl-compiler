@@ -634,17 +634,8 @@ impl Program {
             {
                 expression.kind = ExprKind::Local(local);
             }
-            // TYPE-14, TYPE-11, TYPE-9: only now may V? mark omission.
-            // A hook reads the held value, just as for a concrete input.
-            // Keep the declared type for wiring and endpoint questions.
-            if node && let ExprKind::Local(local) = expression.kind {
-                let declared = &locals[local].ty;
-                let published = declared.omission_removed();
-                if published != declared
-                    && (expression.ty == *declared || expression.ty == *published)
-                {
-                    expression.ty = crate::values::held_type(self, published);
-                }
+            if node {
+                place_hook_read(self, locals, expression);
             }
         });
     }
@@ -1033,12 +1024,42 @@ impl Program {
         ty: &Type,
         at: Location,
     ) -> Option<ExprKind> {
-        // TYPE-14: "`T?` denotes an ordinary value that is either a T or
-        // null": a value of it other than null is a T.
-        let of = match ty {
-            Type::Nullable(inner) if !matches!(value, ConstantValue::Null) => inner.as_ref(),
-            other => other,
+        // UNIT-13: retain the declaration's type when reading a name,
+        // field or entry. TYPE-14, GEN-8: a payload becomes a nullable
+        // value at the generic parameter's type.
+        let read = match value {
+            ConstantValue::Named { .. }
+            | ConstantValue::Field(..)
+            | ConstantValue::Entry(..)
+            | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
+            _ => None,
         };
+        if let Type::Nullable(payload) = ty {
+            let inner = match read {
+                Some(read) if read.ty == *ty => return Some(read.kind),
+                Some(read) if read.ty == **payload => read,
+                Some(_) => return None,
+                None if matches!(value, ConstantValue::Null) => Expr {
+                    kind: ExprKind::Literal(Value::Null),
+                    ty: ty.clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+                None => Expr {
+                    kind: self.constant(value, payload, at)?,
+                    ty: (**payload).clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+            };
+            return Some(ExprKind::NullableValue(Box::new(inner)));
+        }
+        if let Some(read) = read {
+            return (read.ty == *ty).then_some(read.kind);
+        }
+        let of = ty;
         // A constant under `any`, an element of a `list<any>`, says its
         // own type: a member its enum, and a list's or a tuple's
         // elements are each an `any` in turn.
@@ -1130,16 +1151,6 @@ impl Program {
                     .map(|(value, of)| element(value, of))
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Tuple)
-            }
-            // UNIT-13: one held by its name is read from its declaration,
-            // and a field or an entry of one from what declares it. The read is of the
-            // declared type, so a `T` is no reading of a `T?` (TYPE-14).
-            ConstantValue::Named { .. }
-            | ConstantValue::Field(..)
-            | ConstantValue::Entry(..)
-            | ConstantValue::Octets { .. } => {
-                let read = self.declared_constant(value, at)?;
-                (read.ty == *ty).then_some(read.kind)
             }
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
@@ -1246,6 +1257,83 @@ impl Program {
             widened: false,
         };
         Some((key, entry))
+    }
+}
+
+/// TYPE-14: only the instance may know that an input's `?` marks omission.
+/// The walk visits a use before its operands, so adjust the enclosing read
+/// while its operand still has the generic body's projected type.
+fn place_hook_read(program: &Program, locals: &[Local], expression: &mut Expr) {
+    use crate::hir::BinaryOperator::{Equal, NotEqual};
+
+    let omitted = |value: &Expr| {
+        let local = value.local_read()?;
+        let declared = &locals[local].ty;
+        let published = declared.omission_removed();
+        (published != declared && (value.ty == *declared || value.ty == *published))
+            .then_some((local, published))
+    };
+    match &mut expression.kind {
+        // ERR-12: the implicit read of V? as V has no nullable layer
+        // to take. A nullable payload inside an atomic belongs to V.
+        ExprKind::NullRead { value, .. } => {
+            if let Some((local, published)) = omitted(value)
+                && expression.ty == *published
+            {
+                expression.kind = ExprKind::Local(local);
+                expression.ty = crate::values::held_type(program, published);
+            }
+        }
+        ExprKind::Binary {
+            operator: Equal | NotEqual,
+            left,
+            right,
+            ..
+        } => {
+            let tested = if matches!(left.kind, ExprKind::Literal(Value::Null)) {
+                right
+            } else if matches!(right.kind, ExprKind::Literal(Value::Null)) {
+                left
+            } else {
+                return;
+            };
+            let Some((_, published)) = omitted(tested) else {
+                return;
+            };
+            // ERR-14, ERR-15: as in compared_with_null, an incomplete
+            // window or collection gives null instead of raising.
+            let kind = match published {
+                Type::RollingWindow { .. } => ExprKind::CheckedWindow(tested.clone()),
+                Type::Dict { .. } | Type::List { size: None, .. } => {
+                    ExprKind::CheckedWhole(tested.clone())
+                }
+                _ => return,
+            };
+            let held = crate::values::held_type(program, published);
+            let result = Expr {
+                kind,
+                ty: Type::Result {
+                    value: Box::new(held.clone()),
+                    error: Box::new(Type::Error),
+                },
+                at: tested.at,
+                category: tested.category,
+                widened: false,
+            };
+            tested.kind = ExprKind::OrNull {
+                result: Box::new(result),
+                reader: false,
+            };
+            tested.ty = Type::Nullable(Box::new(held));
+        }
+        // TYPE-9, TYPE-11: keep the declaration for endpoint questions
+        // and wiring, but read the value held in the hook.
+        ExprKind::Local(_) => {
+            if let Some((_, published)) = omitted(expression) {
+                expression.ty = crate::values::held_type(program, published);
+            }
+        }
+        _ => {}
     }
 }
 

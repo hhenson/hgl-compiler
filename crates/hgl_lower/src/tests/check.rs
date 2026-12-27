@@ -619,22 +619,25 @@ fn the_debug_check_panics_on_a_broken_run() {
     check::debug_run(&Ok(run), &site, 0);
 }
 
+/// Lower a fixture under the limits chosen for its instances.
+fn lower_nodes(program: &Program, limits: CallableLimits) -> crate::nodes::Nodes {
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(program, limits, super::PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    lowered.nodes
+}
+
 fn checked_node(source: &str, name: &str) -> crate::nodes::Node {
     let program = program(&[("m.hgl", source)]);
-    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let lowered = crate::lower(
+    let nodes = lower_nodes(
         &program,
         CallableLimits {
             size: 128,
             depth: 16,
             growth: 16,
         },
-        super::PASSES,
-        &mut diagnostics,
     );
-    assert!(diagnostics.is_empty());
-    let node = lowered
-        .nodes
+    let node = nodes
         .iter()
         .find(|node| {
             let (module, index) = node.of.declaration;
@@ -1182,7 +1185,10 @@ fn hook_value_allows_open_takes() {
 #[test]
 fn hook_value_accepts_a_placed_nullable_constant() {
     use crate::code::{Constant, ValueKind as K};
-    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+    use hgl_analyser::{
+        Scalar, Type,
+        hir::{ExprKind, Value as Literal},
+    };
 
     let mut node = checked_node(
         "module m
@@ -1197,10 +1203,15 @@ fn use_pick(x: i64) -> i64? => pick<1>(x)
         value.ty,
         Type::Nullable(Box::new(Type::Scalar(Scalar::I64)))
     );
-    assert!(matches!(
-        value.kind,
-        K::Literal(Constant::Written(Literal::Int(1)))
-    ));
+    let K::Typed(placed) = &value.kind else {
+        panic!("expected a typed nullable value");
+    };
+    let ExprKind::NullableValue(payload) = &placed.kind else {
+        panic!("expected a materialized nullable value");
+    };
+    assert_eq!(placed.ty, value.ty);
+    assert_eq!(payload.ty, Type::Scalar(Scalar::I64));
+    assert!(matches!(payload.kind, ExprKind::Literal(Literal::Int(1))));
     breaks(&node, 0, "wrong literal type", |value| {
         value.kind = K::Literal(Constant::Written(Literal::Bool(true)));
     });
@@ -1400,7 +1411,7 @@ fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
     use crate::code::{Tested, ValueKind as K};
 
     for (ty, expected) in [
-        ("rolling_window<i64, 3, 2>", Tested::Present),
+        ("rolling_window<i64, 3, 2>", Tested::Optional),
         ("tuple<rolling_window<i64, 3, 2>, i64>", Tested::Present),
         ("atomic<list<i64>>", Tested::Present),
         ("tuple<atomic<list<i64>>, i64>", Tested::Present),
@@ -1426,6 +1437,23 @@ fn seen(x: {ty}) -> bool => present<{ty}>(x)
     }
 }
 
+/// TYPE-14, ERR-12: validity does not refine a nullable value. When
+/// V? marks omission, the hook needs no implicit nullable read of V.
+#[test]
+fn an_unrefined_atomic_input_has_no_nullable_take() {
+    use crate::code::ValueKind as K;
+    let mut node = checked_node(
+        r#"module m
+fn unwrap<V>(x: V?) -> V { when valid(x) { return x } }
+fn seen(x: atomic<list<i64>>) -> atomic<list<i64>> => unwrap<atomic<list<i64>>>(x)
+"#,
+        "unwrap",
+    );
+    let read = hook_value(&mut node, 0);
+    assert!(matches!(read.kind, K::Read(0)));
+    assert!(matches!(read.ty, hgl_analyser::Type::List { .. }));
+}
+
 /// RED-2, TYPE-14, ERR-12: the tree's optional zero is tested and then
 /// read under the proof, even for a tree with no positions.
 #[test]
@@ -1440,20 +1468,16 @@ fn empty_tree(items: list<tuple<atomic<list<i64>>, i64>, 0>, zero: tuple<atomic<
     reduce{associative: true}(take_last, items, zero)
 "#,
     )]);
-    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let lowered = crate::lower(
+    let nodes = lower_nodes(
         &program,
         CallableLimits {
             size: 200_000,
             depth: 512,
             growth: 64,
         },
-        super::PASSES,
-        &mut diagnostics,
     );
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    assert!(lowered.nodes.iter().next().is_some());
-    for node in lowered.nodes.iter() {
+    assert!(nodes.iter().next().is_some());
+    for node in nodes.iter() {
         assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
     }
 }

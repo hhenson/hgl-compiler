@@ -50,6 +50,15 @@ impl<'a> Typer<'a> {
         let base = self.projection_base(written.base);
         if self.awaits_instance(&base.ty) {
             // GEN-7j, condition 5: the instance says what is sliced.
+            if self.results.reports().is_some()
+                && let Some(operator) = self
+                    .selection
+                    .identity(self.env.program, CoreName::Slice.identity())
+            {
+                let at = node.at();
+                self.report_site(operator, at, at, crate::selections::Form::Named, expected);
+                self.report_per_instance(at);
+            }
             self.read_parts(&written);
             self.defer_slice(written.node);
             return (ExprKind::Unread, expected.cloned().unwrap_or(Type::Unknown));
@@ -117,6 +126,14 @@ impl<'a> Typer<'a> {
         let unread = Some((ExprKind::Unread, Type::Unknown));
         let public = self.projection_operator(CoreName::Slice, named)?;
         let written = self.slice_inputs(call, public)?;
+        let spreads = call.retain().spreads().next().is_some();
+        if spreads
+            && !self
+                .supplied(call)
+                .any(|(label, _)| label.is_some_and(|label| label.text.as_ref() == "step"))
+        {
+            return None;
+        }
         let mark = self.mark();
         let Some([sequence, result]) = self.written_types(call, callee, public, generics) else {
             return unread;
@@ -143,10 +160,14 @@ impl<'a> Typer<'a> {
         }
         // GEN-8: a value of another type than S, a tuple for a `str` among
         // them, is fitted to S by the operator, and S has the slices.
-        let children = matches!(
-            atomic_payload(sliced),
-            Type::Tuple(_) | Type::List { size: Some(_), .. }
-        );
+        // ERR-7 and FN-19: captures and spreads need ordinary candidate
+        // selection. Their explicitly named step can already be checked.
+        let children = !spreads
+            && !self.names_captured_call(call)
+            && matches!(
+                atomic_payload(sliced),
+                Type::Tuple(_) | Type::List { size: Some(_), .. }
+            );
         if children && !clean {
             // EXPR-3: a later reading of such a part comes after what the row
             // assigns, so the reports of this one stand.

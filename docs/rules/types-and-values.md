@@ -575,7 +575,7 @@ parser: done
 
 analyser: partial
 
-- A generic hook reads the held value when substitution makes an input's `?` mark omission. A null test still sees any nullable payload inside an atomic (#3723).
+- A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
@@ -599,6 +599,8 @@ hgraph: partial
   compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
+- Generic value arguments written as payload literals, null, or named payload
+  constants have the concrete nullable representation inside the instance (GEN-8).
 - A live map child can widen an input or a local node field from `T` to
   `T?` on entry. Its output has the declared nullable schema (FN-9, MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are

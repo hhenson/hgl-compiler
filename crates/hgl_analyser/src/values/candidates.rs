@@ -2641,7 +2641,10 @@ impl<'a> Typer<'a> {
                     _ => None,
                 }))
                 .filter(|ty| !matches!(ty, Type::Endpoint(_)))
-                .any(|ty| super::held::temporal_in_ordinary(self.env.program, ty))
+                .any(|ty| {
+                    super::held::connection_in_ordinary(self.env.program, ty)
+                        || super::held::struct_with_a_window(self.env.program, ty).is_some()
+                })
         {
             return false;
         }

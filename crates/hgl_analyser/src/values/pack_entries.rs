@@ -3,6 +3,7 @@
 //! each entry read or borrowed. `arguments` and `operators` place them.
 
 use super::Typer;
+use super::fit::not_null;
 use super::read_state::BoundPack;
 use crate::constant::{Fault, Scope};
 use crate::hir::{Expr, ExprKind, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory};
@@ -71,6 +72,8 @@ pub(super) struct ForwardedArgument {
     pub(super) source: SourceUse,
     /// The typed read of the entry in the enclosing instance.
     pub(super) value: Expr,
+    /// Whether the computed entry was a constant integer zero in its pass.
+    pub(super) constant_zero: bool,
 }
 
 impl<'a> Typer<'a> {
@@ -251,7 +254,21 @@ impl<'a> Typer<'a> {
         let scope = Scope {
             program: self.env.program,
             file: self.env.file,
-            parameter: &|at| self.value_parameter(at),
+            // EXPR-7: an index such as `STEPS[k]` needs the type of the
+            // bound key even when its own use supplies no expected type.
+            parameter: &|at| {
+                self.value_parameter(at).or_else(|| {
+                    arguments.iter().find_map(|(binding, argument)| {
+                        if *binding == at
+                            && let Argument::Constant(constant) = argument
+                        {
+                            crate::constant::given_type(self.env.program, &constant.value)
+                        } else {
+                            None
+                        }
+                    })
+                })
+            },
             arguments: &arguments,
             type_packs: packs.bindings(),
             constants: &self.constants,
@@ -327,6 +344,7 @@ impl<'a> Typer<'a> {
                     key: key.clone(),
                     input: None,
                     source: source.clone(),
+                    constant_zero: false,
                     value: Expr {
                         kind: ExprKind::Local(*entry),
                         ty: self.flow.locals()[*entry].ty.clone(),
@@ -368,6 +386,7 @@ impl<'a> Typer<'a> {
                     key,
                     input: carried,
                     source: source.clone(),
+                    constant_zero: false,
                     value,
                 });
             }
@@ -405,11 +424,19 @@ impl<'a> Typer<'a> {
                     );
                     self.report_pack_branch(&source);
                     let value = self.read_source(&source, None);
+                    // ERR-12: a present nullable integer can supply the step.
+                    let integer = Type::Scalar(Scalar::I64);
+                    let constant_zero = not_null(Some(&value.ty)) == Some(&integer)
+                        && matches!(
+                            self.pack_pass_constant(&source, &value.ty, None),
+                            Ok(ConstantValue::Int(0))
+                        );
                     forwarded.push(ForwardedArgument {
                         key,
                         input: None,
                         source,
                         value,
+                        constant_zero,
                     });
                     self.flow.leave_pack_pass(outer);
                     // TYPE-18: the next entry may give the same query a different type.

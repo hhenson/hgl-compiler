@@ -442,9 +442,16 @@ pub(crate) fn normalize_type_pack_members(
             pack,
             key,
             by_position,
+            sequence,
             ..
         } => {
             normalize_constant_pack_members(&mut key.value, lookup);
+            if let Some(sequence) = sequence {
+                for element in sequence {
+                    normalize_type_pack_members(element, lookup);
+                }
+                return;
+            }
             if let Some((keyed_by_name, fixed_len)) = lookup(*pack) {
                 if !keyed_by_name {
                     *by_position = false;
