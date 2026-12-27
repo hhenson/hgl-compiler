@@ -192,12 +192,23 @@ impl Context {
         }
     }
 
-    /// The C++ test of whether the input `local` of `body` published or lost
-    /// its value in this evaluation (TIME-3, END-4).
+    /// The C++ test of whether an input published, switched designation with
+    /// something to sample, or lost its value (TIME-3, TIME-10, END-4).
     pub(super) fn input_ticked(&self, body: &Body, local: usize) -> String {
         let library = runtime::NAMESPACE;
         let view = self.local_names.local(&body.locals, local);
-        if self.loses.contains(&local) {
+        if self.observed.contains(&local) {
+            let modified = format!(
+                "::{library}::fn_modified({view}, {}, {})",
+                names::input_observer(local),
+                names::input_held(local)
+            );
+            if self.loses.contains(&local) {
+                format!("({modified} || {}.lost())", names::input_loss(local))
+            } else {
+                modified
+            }
+        } else if self.loses.contains(&local) {
             format!("::{library}::ticked({view}, {})", names::input_loss(local))
         } else {
             format!("::{library}::ticked({view})")
@@ -701,7 +712,7 @@ impl Emitter<'_> {
             || filters_ref_start
             || designated.holds()
             || !watched.is_empty()
-            || observed.iter().any(|local| active.contains(local))
+            || observed.iter().any(|local| waking.contains(local))
         {
             context.loses = waking
                 .iter()
@@ -1031,6 +1042,9 @@ impl Emitter<'_> {
                 !states.is_empty(),
             ));
         }
+        // The observers are available to every wake guard in this evaluation.
+        written.push_str(&held_declarations(&observed, &indent));
+        context.observed = observed.clone();
         written.push_str(&super::scheduling::woken(
             &context,
             body,
@@ -1039,8 +1053,7 @@ impl Emitter<'_> {
         ));
         if filters_ref_start {
             written.push_str(&ref_start_filter(
-                &inputs,
-                &active,
+                &waking,
                 body,
                 &context,
                 context.timer.is_some(),
@@ -1060,27 +1073,13 @@ impl Emitter<'_> {
             &active,
             &also_woken,
         ));
-        written.push_str(&held_declarations(&observed, &indent));
-        written.push_str(&observer_wake_filter(
-            &observed,
-            &inputs,
-            &active,
-            &also_woken,
-            body,
-            &context,
-        ));
+        written.push_str(&observer_wake_filter(&waking, &also_woken, body, &context));
         // A node that follows a designation has asked already
         // (`designation_prologue`).
         if !watched.is_empty() || (runs_unasked && !context.loses.is_empty() && !designated.holds())
         {
             let mut wakes = also_woken.clone();
-            wakes.extend(waking.iter().map(|&local| {
-                if observed.contains(&local) {
-                    observed_woke(&context, body, local)
-                } else {
-                    context.input_woke(body, local)
-                }
-            }));
+            wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
             let woke = if wakes.is_empty() {
                 "false".to_string()
             } else {
@@ -1088,8 +1087,6 @@ impl Emitter<'_> {
             };
             written.push_str(&format!("{indent}if (!({woke})) return;\n"));
         }
-        // The observers are the evaluation's: `stop` holds none.
-        context.observed = observed.clone();
         context.bound_roots = hgl_lower::nodes::bound_roots(body);
         context.kind = Kind::Hook(Hook::When);
         // FN-20: "A line that reads an input is checked each time the
@@ -2040,7 +2037,7 @@ pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &T
     let native = super::configuration::native(program, ty);
     match ty {
         Type::Scalar(hgl_analyser::Scalar::F64) => false,
-        // TYPE-3, NUM-2: an abstract struct field is held as an opaque scalar
+        // TYPE-3, NUM-2: an abstract field may hold a descendant with f64
         // whose `==` treats `-0.0` and `0.0` as equal.
         Type::Named { .. } if super::configuration::bundle(program, ty) => {
             holds_abstract(program, ty)
@@ -2224,25 +2221,6 @@ pub(super) fn unique(
     text
 }
 
-/// The C++ test of whether the observed list `local` woke the node: it
-/// published, was given for another with something to sample, or lost its
-/// last value, while it is active (TIME-3, TIME-10).
-fn observed_woke(context: &Context, body: &Body, local: usize) -> String {
-    let library = runtime::NAMESPACE;
-    let name = context.local_names.local(&body.locals, local);
-    let modified = format!(
-        "::{library}::fn_modified({name}, {}, {})",
-        names::input_observer(local),
-        names::input_held(local)
-    );
-    let woke = if context.loses.contains(&local) {
-        format!("({modified} || {}.lost())", names::input_loss(local))
-    } else {
-        modified
-    };
-    format!("(::{library}::fn_is_active({name}) && {woke})")
-}
-
 /// The declarations, as `eval` is entered, that say which of the inputs
 /// `context.loses` lost its value in it (TIME-3, END-4).
 fn loss_watches(context: &Context, body: &Body) -> String {
@@ -2325,14 +2303,13 @@ fn ref_start_designation(
 /// Guard the first evaluation in the node's start cycle for a node with an
 /// active `ref` parameter (TIME-3, TIME-10, FN-20). Preserves genuine initial
 /// designations ([`REF_START_DESIGNATED`], including ordinary connections
-/// with no payload), active input ticks (including sampled inputs on branch
-/// entry), and due timers. Passive ticks alone do not qualify. Scoping to
+/// with no payload), active input wakes (including observed list designations
+/// and sampled inputs on branch entry), and due timers. Passive ticks alone do not qualify. Scoping to
 /// `START_TIME` keeps a delayed first evaluation (for example when
 /// node-wide validity blocked entry at start) from being suppressed, and
 /// clearing the flag immediately keeps later active withdrawals.
 fn ref_start_filter(
-    inputs: &[usize],
-    active: &[usize],
+    waking: &[usize],
     body: &Body,
     context: &Context,
     has_timer: bool,
@@ -2342,12 +2319,7 @@ fn ref_start_filter(
     if has_timer {
         wakes.push(super::scheduling::TIMER_WOKE.to_string());
     }
-    for &local in inputs {
-        if !active.contains(&local) {
-            continue;
-        }
-        wakes.push(context.input_woke(body, local));
-    }
+    wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
     let indent = INDENT.repeat(2);
     let inner = INDENT.repeat(3);
     let woke = wakes.join(" || ");
@@ -2377,36 +2349,27 @@ fn ref_start_filter(
     )
 }
 
-/// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
-/// read every one hgraph gives it.
-/// Leaves an evaluation that only an observer of `observed` woke and that no
+/// Leaves an evaluation that only a list observer woke and that no
 /// active input or `also_woken` event accounts for: the list was given
 /// another designation that it has nothing valid to sample from (TIME-3,
 /// TIME-9). Empty where no observer is active.
 fn observer_wake_filter(
-    observed: &[usize],
-    inputs: &[usize],
-    active: &[usize],
+    waking: &[usize],
     also_woken: &[String],
     body: &Body,
     context: &Context,
 ) -> String {
-    let observers: Vec<String> = observed
+    let observers: Vec<String> = context
+        .observed
         .iter()
-        .filter(|local| active.contains(local))
+        .filter(|local| waking.contains(local))
         .map(|&local| format!("{}.modified()", names::input_observer(local)))
         .collect();
     if observers.is_empty() {
         return String::new();
     }
     let mut wakes = also_woken.to_vec();
-    for &local in inputs.iter().filter(|local| active.contains(local)) {
-        if !observed.contains(&local) {
-            wakes.push(context.input_woke(body, local));
-            continue;
-        }
-        wakes.push(observed_woke(context, body, local));
-    }
+    wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
     let indent = INDENT.repeat(2);
     format!(
         "{indent}if (({}) && !({})) return;\n",
@@ -2433,6 +2396,8 @@ fn held_declarations(observed: &[usize], indent: &str) -> String {
     text
 }
 
+/// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
+/// read every one hgraph gives it.
 fn maybe_unused(parameters: &[String]) -> String {
     parameters
         .iter()

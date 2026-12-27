@@ -1114,7 +1114,8 @@ fn native_collection_callbacks_are_checked_for_service_bindings() {
     return a
 }
 fn entry(xs: dict<str, f64>) -> f64 =>
-    reduce{associative: true, commutative: true}(combine<f64>, xs, 0.0)
+    reduce{associative: true, commutative: true}(
+        fn(a: f64, b: f64) => combine<f64>(a, b), xs, 0.0)
 "#,
             r#"entry([["a": 1.0]])"#,
         ),

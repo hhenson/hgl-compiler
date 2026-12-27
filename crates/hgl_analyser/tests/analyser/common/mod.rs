@@ -1133,7 +1133,7 @@ pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
 
 /// Checks a complete module against its own `# expect-error` lines.
 #[track_caller]
-pub fn as_annotated(name: &str, text: &str) {
+pub fn as_annotated(name: &str, text: &str) -> Checked {
     let checked = check(&[(name, text)]);
     let mut found: Vec<_> = checked
         .findings
@@ -1148,4 +1148,5 @@ pub fn as_annotated(name: &str, text: &str) {
     let mut wanted = expected_rejections(text);
     wanted.sort();
     assert_eq!(found, wanted, "{}", checked.report);
+    checked
 }

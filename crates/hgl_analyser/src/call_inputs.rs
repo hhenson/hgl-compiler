@@ -18,7 +18,7 @@ use crate::hir::{
 };
 use crate::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, LocalKind,
-    Parameter, Program, Role, Type,
+    Parameter, Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -32,6 +32,44 @@ pub fn runtime_arguments(arguments: &[Argument]) -> impl Iterator<Item = (usize,
         .iter()
         .enumerate()
         .filter(|(_, argument)| !matches!(argument.value.kind, ExprKind::StaticCallable(_)))
+}
+
+/// Find the checked static callback of a native core map or reduce (CTRL-7).
+pub(crate) fn native_collection_callback<'a>(
+    program: &'a Program,
+    callee: &Callee,
+    arguments: &'a [Argument],
+    name: &str,
+) -> Option<(&'a Signature, &'a Expr, &'a Callee)> {
+    let (module, declaration) = callee.declaration()?;
+    if Some(module) != program.core() {
+        return None;
+    }
+    let owner = &program.modules[module];
+    let declared = &owner.declarations[declaration];
+    if declared.name != name
+        || !matches!(
+            declared.kind,
+            DeclarationKind::NativeCandidate(Role::Temporal, _)
+        )
+    {
+        return None;
+    }
+    let Detail::Callable(signature) = &owner.details[declaration] else {
+        return None;
+    };
+    let slot = signature
+        .parameters
+        .iter()
+        .position(|item| item.name == "f")?;
+    let callback = &arguments
+        .iter()
+        .find(|arg| arg.parameter == Some(slot))?
+        .value;
+    let ExprKind::StaticCallable(target) = &callback.kind else {
+        return None;
+    };
+    Some((signature, callback, target))
 }
 
 /// The selected growing-list ordered reduction and the call of its RED-5 combiner.
@@ -53,23 +91,8 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     else {
         return None;
     };
-    let (module, declaration) = callee.declaration()?;
-    if Some(module) != program.core() {
-        return None;
-    }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != "reduce"
-        || !matches!(
-            declared.kind,
-            DeclarationKind::NativeCandidate(Role::Temporal, _)
-        )
-    {
-        return None;
-    }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
+    let (signature, callback, target) =
+        native_collection_callback(program, callee, arguments, "reduce")?;
     let [_, items, zero] = signature.parameters.as_slice() else {
         return None;
     };
@@ -81,17 +104,14 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
             .iter()
             .position(|argument| argument.parameter == Some(slot))
     };
-    let callback = &arguments[argument(0)?].value;
-    let (ExprKind::StaticCallable(target), Type::Function(function)) =
-        (&callback.kind, &callback.ty)
-    else {
+    let Type::Function(function) = &callback.ty else {
         return None;
     };
     let [accumulator, member] = function.parameters.as_slice() else {
         return None;
     };
     let inputs = [argument(1)?, argument(2)?];
-    let lifted = match target.as_ref() {
+    let lifted = match target {
         Callee::Anonymous(function) => function.template.value,
         _ => {
             let (module, declaration) = target.declaration()?;
@@ -118,7 +138,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
         .collect();
     let combiner = Expr {
         kind: ExprKind::Call {
-            callee: (**target).clone(),
+            callee: target.clone(),
             arguments: parameters,
             form: Form::Named,
             text: None,
@@ -252,23 +272,8 @@ pub fn keyed_map_call<'e>(
         // native candidate and its dependent pack slots are recorded.
         return Some(Err(KeyedMapProblem::FunctionArgument(callback.value.at)));
     }
-    let (module, declaration) = callee.declaration()?;
-    if Some(module) != program.core() {
-        return None;
-    }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != "map"
-        || !matches!(
-            declared.kind,
-            DeclarationKind::NativeCandidate(Role::Temporal, _)
-        )
-    {
-        return None;
-    }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
+    let (signature, callback, target) =
+        native_collection_callback(program, callee, arguments, "map")?;
     let position = |name: &str| {
         signature
             .parameters
@@ -278,7 +283,6 @@ pub fn keyed_map_call<'e>(
     // MAP-1: only the keyed candidate has `keys`.
     let keys_parameter = position("keys");
     let join_parameter = position("join")?;
-    let callback_parameter = position("f")?;
     let pack_parameter = position("args")?;
     let selected = signature
         .generics
@@ -290,16 +294,10 @@ pub fn keyed_map_call<'e>(
     let ConstantValue::Str(key_name) = &selected.value else {
         return None;
     };
-    let callback = &arguments
-        .iter()
-        .find(|arg| arg.parameter == Some(callback_parameter))?
-        .value;
-    let (ExprKind::StaticCallable(target), Type::Function(function)) =
-        (&callback.kind, &callback.ty)
-    else {
+    let Type::Function(function) = &callback.ty else {
         return None;
     };
-    let lifted = match target.as_ref() {
+    let lifted = match target {
         Callee::Anonymous(function) => function.template.value,
         _ => {
             let (module, declaration) = target.declaration()?;
@@ -462,7 +460,7 @@ pub fn keyed_map_call<'e>(
     // SVC-3a items 2 and 3: each child's call is a client, with the
     // options the service was given with. The `timeout` is evaluated where
     // the service is given, as an argument of its own of the map's call.
-    let mut callee = (**target).clone();
+    let mut callee = target.clone();
     if let Some((module, declaration)) = target.declaration()
         && let Detail::Callable(own) = &program.modules[module].details[declaration]
     {

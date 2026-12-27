@@ -61,8 +61,8 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostics, Location};
 
 use crate::call_inputs::{
-    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out, ordered_list_reduction,
-    runtime_arguments,
+    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out, native_collection_callback,
+    ordered_list_reduction, runtime_arguments,
 };
 use crate::hir::{
     Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
@@ -726,11 +726,7 @@ impl Monomorphised {
             return Vec::new();
         };
         if let Callee::Anonymous(function) = callee {
-            let mut found = Vec::new();
-            walk_statements(&function.body.statements, &mut |value| {
-                found.extend(self.asks(program, layouts, value, expanding));
-            });
-            return found;
+            return self.asks_in_body(program, layouts, &function.body, expanding);
         }
         let (Callee::Function {
             module,
@@ -756,24 +752,16 @@ impl Monomorphised {
             found.extend(self.asks(program, layouts, &reduction.combiner, expanding));
         } else if let Some(Ok(map)) = keyed_map_call(program, value) {
             found.extend(self.asks(program, layouts, &map.callback, expanding));
-        } else {
-            let declared = &program.modules[*module].declarations[*declaration];
-            if Some(*module) == program.core()
-                && matches!(
-                    declared.kind,
-                    DeclarationKind::NativeCandidate(Role::Temporal, _)
-                )
-                && matches!(declared.name.as_str(), "map" | "reduce")
-                && let Some(slot) = signature
-                    .parameters
-                    .iter()
-                    .position(|parameter| parameter.name == "f")
-                && let Some(argument) = arguments.iter().find(|arg| arg.parameter == Some(slot))
-                && let ExprKind::StaticCallable(target) = &argument.value.kind
-            {
-                // CTRL-7, SVC-11: admission reads the given callback with
-                // no call arguments when lowering has no child adapter.
-                found.extend(self.call_request(program, target, &[], argument.value.at));
+        } else if let Some((_, callback, target)) =
+            native_collection_callback(program, callee, arguments, "map")
+                .or_else(|| native_collection_callback(program, callee, arguments, "reduce"))
+        {
+            // CTRL-7, SVC-11: admission reads the given callback with
+            // no call arguments when lowering has no child adapter.
+            if let Callee::Anonymous(function) = target {
+                found.extend(self.asks_in_body(program, layouts, &function.body, expanding));
+            } else {
+                found.extend(self.call_request(program, target, &[], callback.at));
             }
         }
         found.extend(self.call_request(program, callee, arguments, value.at));
@@ -828,6 +816,21 @@ impl Monomorphised {
                 }
             }
         }
+        found
+    }
+
+    /// Read an anonymous callback body under the current default expansion path.
+    fn asks_in_body(
+        &self,
+        program: &Program,
+        layouts: &mut LayoutApplications<'_>,
+        body: &Body,
+        expanding: &mut Vec<(usize, usize, usize)>,
+    ) -> Vec<Asked> {
+        let mut found = Vec::new();
+        walk_statements(&body.statements, &mut |value| {
+            found.extend(self.asks(program, layouts, value, expanding));
+        });
         found
     }
 

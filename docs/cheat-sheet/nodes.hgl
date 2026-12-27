@@ -6,6 +6,11 @@ export fn costed(price: i64, lots: i64) -> i64 {
     when modified(price) && valid(lots) { return price * lots }
 }
 
+# FN-7, NUM-2, ERR-17.3. Scalar arithmetic executes in the handler.
+fn amount_with_fee(price: i64, lots: i64) -> i64 {
+    when { return price * lots + 1 }
+}
+
 struct Quote { bid: i64 }
 
 # TIME-4, ERR-14. Naming the child leaves its payload unread until the guard holds.
@@ -16,10 +21,17 @@ fn first_bid<...Ts>(items: ...Ts) -> i64 {
     }
 }
 
+# GEN-7, TIME-1, TIME-9. A constraint lets the hook name a field endpoint.
+fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
+    when valid(q.bid) && valid([]) { return q.bid }
+}
+
 fn bid_of(q: Quote) -> i64 => first_bid(q)
+fn constrained_bid_of(q: Quote) -> i64 => constrained_bid<Quote>(q)
 
 test guarded_bid {
     assert eval bid_of(q: [Quote(bid: 7)]) == [7]
+    assert eval constrained_bid_of(q: [Quote(bid: 7)]) == [7]
 }
 
 fn told(price: i64) {
@@ -54,6 +66,7 @@ fn unread_capture(price: i64) -> i64 {
 }
 
 test wakes {
+    assert eval amount_with_fee([2, 3], [4, 5]) == [9, 16]
     assert eval costed(price: [2, _, 3], lots: [_, 5, _]) == [_, _, 15]
     assert eval priced(price: [2]) == [2]
 }
