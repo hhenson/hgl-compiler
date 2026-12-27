@@ -1,0 +1,38 @@
+module demo.inherited_packs
+
+# eval-run: compiler, 3 tests: representing inherited type packs
+# TYPE-3, TYPE-4, GEN-10
+
+abstract struct Base<...Ts, U> {
+    items: tuple<...Ts>
+    last: U
+}
+struct Child : Base<i64, str, f64> { }
+abstract struct Top<...Ts> { cells: tuple<...Ts> }
+abstract struct Mid<T, ...Ts> : Top<T, ...Ts> { first: T }
+struct Leaf<A, ...Us> : Mid<A, ...Us> { }
+
+const fn base(child: Child) -> Base<i64, str, f64> => child
+const fn top(leaf: Leaf<i64, str>) -> Top<i64, str> => leaf
+
+fn pass(child: Child) -> Child {
+    when all_valid(child) { return child }
+}
+
+test a_parents_pack {
+    let child = Child(items: (1, "a"), last: 1.5)
+    assert child.items[1] == "a"
+    assert base(child).last == 1.5
+    assert base(child) == base(Child(items: (1, "a"), last: 1.5))
+}
+
+test a_pack_passed_on {
+    let leaf = Leaf<i64, str>(cells: (1, "a"), first: 7)
+    assert leaf.first == 7
+    assert top(leaf).cells[1] == "a"
+}
+
+test a_node {
+    assert eval pass([Child(items: (1, "a"), last: 1.5)])
+        == [Child(items: (1, "a"), last: 1.5)]
+}

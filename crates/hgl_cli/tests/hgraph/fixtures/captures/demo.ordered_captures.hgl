@@ -1,0 +1,13 @@
+module demo.ordered_captures
+
+# eval-run: compiler, 1 test: native fold capture storage
+# FN-14, RED-5
+
+fn biased(values: list<i64>, scale: i64) -> i64 {
+    let bias = 1
+    return reduce(fn(acc: i64, member: i64) => acc + member * scale + bias, values, 0)
+}
+
+test a_fold_captures_a_connection_and_a_value {
+    assert eval biased(values: [[1, 2], _], scale: [2, 3]) == [8, 11]
+}

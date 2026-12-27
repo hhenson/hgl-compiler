@@ -21,9 +21,14 @@
 //! each key in the first cycle: once with the `map`, and once without it, for
 //! what the source, the check and a tick take in both.
 //!
+//! Then a mesh of chains, reporting start per member and a tick of three.
+//!
 //! Then the members that select from a dictionary around them, `d[k]`, with the
 //! nanoseconds of a cycle: with the `map` and without it, and the difference for
 //! each member that has something to do. `--keys N` is the most members and keys.
+//!
+//! Service times include the source and the map. Every member changes
+//! its subscription key or reads the same feed on every measured cycle.
 //!
 //! Then the nodes that wait: the nanoseconds of a cycle in which one member of
 //! 100,000, or of `--keys N`, is woken and waits again, and of a call that moves a
@@ -48,13 +53,15 @@ use common::selects::{Turn, chosen, churn};
 use common::waiting::{Alarmed, MOVES, Wait, Waiter, Waiting, waiting};
 use common::{Alone, Every, START, Ticking, Ticks, every};
 use hgl_engine::{
-    Cx, Driver, FOREVER, Fault, In, Join, Next, NodeDesc, Out, Piece, Place, Run, Wire, Wiring,
-    stored,
+    Cx, Driver, FOREVER, Fault, Feed, In, Join, Next, NodeDesc, Out, Piece, Place, Run, Wire,
+    Wiring, stored,
 };
 
 #[path = "../tests/common/mod.rs"]
 #[expect(dead_code, reason = "of the baseline programs this takes the nodes")]
 mod common;
+#[path = "graph/mesh.rs"]
+mod mesh;
 
 /// Writes the types of step, and `chain`, which wires one of each in a row.
 macro_rules! steps {
@@ -415,6 +422,38 @@ fn after(wiring: Wiring, before: i64, cycles: i64) -> f64 {
     time
 }
 
+/// SVC-4, CSVC-6. Report elapsed time only. The tick gate is in services/tests.
+fn services(keys: Option<i64>, rounds: i64) {
+    let n = keys.unwrap_or(10_000);
+    let cycles = (1_000_000 / n.max(1000)).max(1);
+    println!("\nservice\tmembers\tns/cycle");
+    for name in ["feed", "subscribe"] {
+        let times = (0..rounds).map(|_| {
+            let mut w = Wiring::new();
+            if name == "feed" {
+                let who = churn(&mut w, n, n, Turn::Quiet);
+                let feed = Feed::post(w.node::<Ticking>(every(1, i64::MAX), ()));
+                let result = w.map(Sink::DESC, Join::Inner, (who,), |child, _| {
+                    let price = feed.in_member(child).read();
+                    child.node::<common::refs::Item>((), (price,))
+                });
+                w.result(result);
+            } else {
+                let who = churn(&mut w, n, 2 * n, Turn::All);
+                let prices = churn(&mut w, 2 * n, 2 * n, Turn::Quiet);
+                let (_, keys) = w.subscription(prices, |w, service| {
+                    w.map(Sink::DESC, Join::Inner, (who,), |child, (key,)| {
+                        service.in_member(child).call(child, key)
+                    })
+                });
+                w.result(keys);
+            }
+            after(w, 2, cycles)
+        });
+        println!("{name}\t{n}\t{:.1}", times.fold(f64::INFINITY, f64::min));
+    }
+}
+
 /// The nanoseconds of a cycle in which a value ticks that `readers` have passivated.
 fn passive(readers: i64) -> f64 {
     let mut wiring = Wiring::new();
@@ -619,7 +658,9 @@ fn main() {
         println!("{name}\t{:.1}", times.fold(f64::INFINITY, f64::min));
     }
     maps(keys, rounds);
+    mesh::report(keys, rounds);
     selects(keys, rounds);
+    services(keys, rounds);
     waits(keys, rounds);
     passives(keys, rounds);
     given(rounds);

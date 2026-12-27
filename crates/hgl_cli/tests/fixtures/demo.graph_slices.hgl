@@ -24,7 +24,7 @@ fn bid_of(quote: Quote?) -> f64 => quote.bid
 fn present(value: str, pulse: i64) -> bool {
     when modified(pulse) && valid([]) { return valid(value) }
 }
-fn cell_present(row: tuple<i64, str>?, pulse: i64) -> bool => present(row[1], pulse)
+fn cell_present(pulse: i64, row: tuple<i64, str>?) -> bool => present(row[1], pulse)
 fn turned(quotes: list<Quote, 3>) -> list<Quote, 2> => quotes[::-2]
 fn second_bid(quotes: list<Quote, 3>) -> f64 => quotes[1:][0].bid
 fn whole(xs: list<i64, 3>) -> list<i64, 3> => xs[LEAST:MOST]
@@ -137,7 +137,7 @@ test children {
     assert eval cell(row: [null, (1, "a")]) == [_, "a"]
     assert eval packed_cell(row: [null, (1, "a")]) == [_, ("a",)]
     assert eval bid_of(quote: [null, Quote(bid: 1.0, ask: 2.0)]) == [_, 1.0]
-    assert eval cell_present(row: [null, (1, "a"), null, (2, "b")], pulse: [1, 2, 3, 4])
+    assert eval cell_present(pulse: [1, 2, 3, 4], row: [null, (1, "a"), null, (2, "b")])
         == [false, true, false, true]
     let quotes: list<Quote, 3> = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0), Quote(bid: 5.0, ask: 6.0)]
     assert eval turned(quotes: [quotes]) == [[Quote(bid: 5.0, ask: 6.0), Quote(bid: 1.0, ask: 2.0)]]

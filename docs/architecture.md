@@ -51,7 +51,7 @@ Rules for every stage:
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands) |
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-6 to LIB-10, LIB-12, FND-12). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
-| `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and runs workspace checks | implemented |
+| `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
 | formatter | Syntax tree to source text | planned |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
 | `hgl_lower` | Lowering and optimisation of the analysed program into one `Lowered` value | see [Lowering](architecture/lowering.md) |
@@ -182,6 +182,9 @@ no test depends on a file outside this repository.
 An established tool is preferred to hand-written code. A tool that cannot do
 the job the way the design needs is dropped.
 
+`scripts/test-workspace.sh` uses `jq` to find the runner executable in
+Cargo's JSON output, including when the build uses a custom target directory.
+
 | Crate | Used by | For |
 | --- | --- | --- |
 | `clap` | `hgl_net_tcp` trial, `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text, with `HGL_PROGRESS` read as `--progress` |
@@ -192,13 +195,13 @@ the job the way the design needs is dropped.
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
-| `ctrlc` | `hgl_hgraph_driver` | handles stops during preparation, native builds and application execution |
+| `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block a signal and check that a child was reaped |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
-| `rustix` | `hgl_net_tcp` | safe nonblocking connect, socket limits, readiness and process CPU time |
+| `rustix` | `hgl_net_tcp`, `hgl_build_tool` | safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
-| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; the cycles among the adaptors of a run (SVC-39) |
+| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39) |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
@@ -218,6 +221,9 @@ The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
 (once for each SDK) and, on Linux, `ld.lld` where it is on the `PATH`;
 see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
+
+The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
+with XZ compression. The offline tap test uses `zip` to make a bottle fixture.
 
 The hgraph target's runtime library, `runtime/hgraph`:
 

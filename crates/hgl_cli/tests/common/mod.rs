@@ -11,6 +11,7 @@
 
 pub mod cases;
 pub mod checked;
+pub mod markdown;
 pub mod rules;
 
 use std::fs;

@@ -1,0 +1,23 @@
+module demo.equality
+
+# GEN-2, GEN-3, GEN-7
+const fn pinned<const N: i64 = 4>() -> i64 requires N == 3 => N
+const fn fixed<T>() -> T requires T == i64 => 7
+const fn linked<const N: i64, const M: i64 = 3>() -> i64 requires N == M => N
+const fn sized<const N: i64 = 2>(items: list<i64, N>) -> i64 requires N == 3 => N
+const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M
+const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M
+const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M
+const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M
+test inferred { assert pinned() == 3 }
+test linked { assert linked() == 3 }
+test sized { assert sized([1, 2, 3]) == 3 }
+test dependent { assert dependent() == 3 }
+test sized_dependent { assert sized_dependent([1, 2, 3]) == 3 }
+test chained { assert chained([1, 2, 3]) == 3 }
+test pair { assert pair([1, 2, 3], [1, 2, 3]) == 3 }
+test bound {
+    let inferred = fixed()
+    assert type(inferred) == type(0)
+    assert inferred == 7
+}

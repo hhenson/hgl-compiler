@@ -3210,12 +3210,14 @@ impl Expr {
         conjuncts
     }
 
-    /// The root of a place: the expression its fields and indices are
-    /// of, `book` of `book.orders[0]`. An expression that is no field
-    /// and no index is its own root.
+    /// The root of a place, such as `book` in `book.orders[0]`.
+    /// A struct proof preserves the binding's place (EXPR-34, FN-15).
     pub fn place_root(&self) -> &Expr {
         let mut root = self;
-        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
+        while let ExprKind::Field { base, .. }
+        | ExprKind::Index { base, .. }
+        | ExprKind::ProvedStruct(base) = &root.kind
+        {
             root = base;
         }
         root

@@ -27,6 +27,7 @@ impl Seen {
     }
 
     /// Check for replacement without consuming this walk (END-10).
+    #[cfg(test)]
     pub(crate) fn replaced<K>(self, keys: &(impl Slots<K> + ?Sized)) -> bool {
         self.replaced_by(keys.stamp())
     }

@@ -1,0 +1,80 @@
+module demo.empty_tuples
+
+# EXPR-8, GEN-10
+
+struct Holder {
+    payload: tuple<>
+}
+
+struct Row<...Ts> { cells: tuple<str, ...Ts> }
+struct OptionalRow<...Ts> { cells: tuple<...Ts>? }
+
+const fn none() -> tuple<> => ()
+const fn one(x: tuple<>) -> tuple<> => x
+const fn identity<T>(value: T) -> T => value
+const fn echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value
+const fn forward<...Us>(value: tuple<...Us>) -> tuple<...Us> => echo(value)
+const fn count<...Ts>(values: ...Ts) -> i64 => 0
+const fn each_struct<...Ts>(value: tuple<...Ts>) -> bool requires each T in types(Ts) { T in struct } => true
+operator shown<T>(value: T) -> str
+impl const fn shown(value: tuple<>) -> str => "empty"
+impl const fn shown<...Ts>(value: tuple<...Ts>) -> str => "pack"
+
+test empty_tuple_values {
+    let u = ()
+    assert u == ()
+    assert none() == ()
+    assert one(()) == ()
+    assert identity(()) == ()
+    assert identity<tuple<>>(()) == ()
+    assert echo(()) == ()
+    assert forward(()) == ()
+    assert forward((1, "a")) == (1, "a")
+    assert count() == 0
+    assert count(()) == 0
+    let c = (())
+    assert c == ()
+    let b = (1,)
+    assert b == (1,)
+}
+
+test empty_tuples_in_values {
+    let xs: list<tuple<>> = [(), ()]
+    assert xs[0] == ()
+    let nested: tuple<tuple<>> = ((),)
+    assert nested[0] == ()
+    let by_key: dict<tuple<>, str> = [(): "u"]
+    assert by_key[()] == "u"
+    let holder = Holder(payload: ())
+    assert holder.payload == ()
+    let present: tuple<>? = ()
+    let absent: tuple<>? = null
+    assert present == ()
+    assert absent == null
+}
+
+test empty_tuple_candidates {
+    assert shown(()) == "empty"
+    assert shown((1, 2)) == "pack"
+    assert each_struct(())
+}
+
+test pack_struct_fields {
+    let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
+    assert row.cells[0] == "minor;"
+    assert row.cells[2] == 250
+    assert row.cells == ("minor;", "GBP", 250)
+    let moved = row
+    assert moved == row
+}
+
+test pack_struct_omitted_and_delta_properties {
+    let omitted = OptionalRow<i64>()
+    assert omitted.cells == null
+    let given = OptionalRow<i64, str>(cells: (1, "x"))
+    assert given.cells != null
+    let empty = delta<Row<str, i64>>()
+    assert empty.cells == null
+    let populated = delta<Row<str, i64>>(cells: ("a", "b", 3))
+    assert populated.cells != null
+}
