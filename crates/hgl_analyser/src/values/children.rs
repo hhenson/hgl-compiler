@@ -723,12 +723,10 @@ impl<'a> Typer<'a> {
                             self.struct_member(ty, &MemberName::Field(name.text.to_string()))
                         })
             }
-            _ => self
-                .member_call(parent)
-                .is_some_and(|(_, name)| {
-                    (dependent_child_type(ty) && matches!(name, MemberName::Field(_)))
-                        || self.struct_member(ty, &name)
-                }),
+            _ => self.member_call(parent).is_some_and(|(_, name)| {
+                (dependent_child_type(ty) && matches!(name, MemberName::Field(_)))
+                    || self.struct_member(ty, &name)
+            }),
         }
     }
 
@@ -1701,7 +1699,14 @@ impl<'a> Typer<'a> {
             if entry.is_none() && steps.is_empty() {
                 return vec![Fact::Valid(input)];
             }
-            return child_facts(EndpointOperation::Valid, ChildPath { input, entry, steps });
+            return child_facts(
+                EndpointOperation::Valid,
+                ChildPath {
+                    input,
+                    entry,
+                    steps,
+                },
+            );
         }
         let Some(ChildOrigin {
             input: pack,
