@@ -11,12 +11,13 @@
 //! such as `m_`, `t_`, `impl_`, `out_` and `wiring_`, end with `_`, a
 //! form [`identifier`] gives no HGL name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use hgl_analyser::hir::{Local, LocalId};
-use hgl_analyser::{Declaration, DeclarationKind, Detail, Parameter, Program, Signature, Test};
-use hgl_lower::operations::{Form, Operation};
+use hgl_analyser::{Declaration, DeclarationKind, Detail, Program, Test};
+use hgl_lower::operations::{Declared, Form, OPERATIONS, Operation, Operations};
 
 /// An HGL name (LEX-1: an ASCII letter or `_`, then letters, digits and
 /// `_`) as a C++ identifier.
@@ -231,53 +232,101 @@ fn mangled(ty: &str) -> String {
         .collect()
 }
 
-/// The runtime library's name for one of core's operations (NATIVE-7), with
-/// any leading template arguments that its declaration does not give.
+/// A native's name in the runtime library, with any leading template
+/// arguments that its declaration does not give.
+pub(crate) type Provider = (String, &'static [&'static str]);
+
+/// The runtime library's name for one of core's operations, as the pinned
+/// core declares it (NATIVE-7): the functions that bind to another operation
+/// are private there.
+pub(crate) fn operation(row: &Operation) -> Provider {
+    named(row.form, row.name, row.parameters, row.result, true)
+}
+
+/// True where `name` is the library's name for an operation of the list.
+pub(crate) fn listed(name: &str) -> bool {
+    // `LazyLock` works its value out the first time it is read, and
+    // keeps it for every read after.
+    static LISTED: LazyLock<HashSet<String>> =
+        LazyLock::new(|| OPERATIONS.iter().map(|row| operation(row).0).collect());
+    LISTED.contains(name)
+}
+
+/// The runtime library's name for the native function `declaration` of
+/// `module`, where it is core's. `None` for any other, and for one whose name
+/// the library has for an operation of the list with other types: a call of
+/// it would take what that one takes and gives (NATIVE-7).
 ///
-/// A candidate's is its name and then the types of its parameters, each after
-/// a `_`: `add_(i64, i64)` is `add__i64_i64`. A function's is `fn_` and its
-/// name. A private function of core binds to the operation it stands for,
-/// without selecting an HGL operator (GEN-5).
-pub(crate) fn operation(operation: &Operation) -> (String, &'static [&'static str]) {
-    let named = |name: &str| (name.to_string(), &[] as &[&str]);
-    match (operation.form, operation.name, operation.parameters) {
-        // IDX-4, ERR-6, CAP-6: these give the whole result, a successful
-        // null among them. A recorded read of one applies its form.
-        (Form::Candidate, "get", ["GlobalState", ..]) => named("get_store_result"),
-        (Form::Candidate, "get", ["dict<K, T>", ..]) | (Form::Function, "_dict_get", _) => {
-            named("get_dict_result")
-        }
-        (Form::Function, "_dict_keys", _) => named("keys_dict_K__V_"), // SET-1
-        (Form::Function, "_store_put", _) => named("put_GlobalState_str_V"), // CAP-6
-        // TEN-8, TYPE-7: read the declared number from the generated
-        // enum metadata. The provider deduces Rolling from the value.
-        (Form::Function, "rolling_number", _) => ("convert_E".into(), &["::hgraph::Int"]),
-        (Form::Function, name, _) => (native_function(name), &[]),
-        (form, name, parameters) => {
-            let types: Vec<_> = parameters.iter().map(|ty| mangled(ty)).collect();
-            let wiring = if form == Form::Wired { "wire_" } else { "" };
-            (format!("{wiring}{name}_{}", types.join("_")), &[])
-        }
+/// One that the list does not know is named all the same: a program can hold
+/// another core than the pinned one, and whether the runtime has the native
+/// is for `provides` to say.
+pub(super) fn provider(
+    program: &Program,
+    operations: &Operations,
+    module: usize,
+    declaration: usize,
+) -> Option<Provider> {
+    let written = program.modules[module].declarations.get(declaration)?;
+    let private = !written.exported && !written.test_only;
+    if let Some(id) = operations.get(module, declaration) {
+        let row = id.get();
+        return Some(named(
+            row.form,
+            row.name,
+            row.parameters,
+            row.result,
+            private,
+        ));
     }
+    let native = Declared::of(program, module, declaration)?;
+    let found = named(
+        native.form,
+        &native.name,
+        &native.parameters,
+        native.result.as_deref(),
+        private,
+    );
+    (!listed(&found.0)).then_some(found)
 }
 
-/// The runtime library's name for the native function `name` of core, where
-/// it binds to no other operation (NATIVE-7).
-pub(super) fn native_function(name: &str) -> String {
-    format!("fn_{name}")
-}
-
-/// The provider's argument order uses ordinary inputs first, then
-/// configuration. The source slot indices still identify the values and
-/// the emitter evaluates expressions in the written order (EXPR-13).
-pub(super) fn native_candidate_parameters(
-    signature: &Signature,
-) -> impl Iterator<Item = (usize, &Parameter)> {
-    let parameters = signature.parameters.iter().enumerate();
-    parameters
-        .clone()
-        .filter(|(_, parameter)| !parameter.configuration)
-        .chain(parameters.filter(|(_, parameter)| parameter.configuration))
+/// The library's name for a native of these types. A candidate's is its name
+/// and then the types of its parameters, each after a `_`: `add_(i64, i64)`
+/// is `add__i64_i64`. A function's is `fn_` and its name. A `private` one of
+/// core can bind to the operation that a candidate stands for, without
+/// selecting an HGL operator (GEN-5).
+fn named(
+    form: Form,
+    name: &str,
+    parameters: &[impl AsRef<str>],
+    result: Option<&str>,
+    private: bool,
+) -> Provider {
+    if form == Form::Function {
+        return match name {
+            // IDX-4, ERR-6: preserve the whole result, including a successful null.
+            "_dict_get" if private => ("get_dict_result".into(), &[]),
+            "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]), // SET-1
+            "_store_put" if private => ("put_GlobalState_str_V".into(), &[]), // CAP-6
+            // TEN-8, TYPE-7: read the declared number from the generated
+            // enum metadata. The provider deduces Rolling from the value.
+            "rolling_number" if private => ("convert_E".into(), &["::hgraph::Int"]),
+            _ => (format!("fn_{name}"), &[]),
+        };
+    }
+    let types: Vec<_> = parameters.iter().map(|ty| mangled(ty.as_ref())).collect();
+    let candidate = format!("{name}_{}", types.join("_"));
+    if form == Form::Wired {
+        return (format!("wire_{candidate}"), &[]);
+    }
+    // ERR-6 and CAP-6: the native returns the whole result.
+    // A recorded HIR read applies the form independently of the lookup.
+    let whole = result.is_some_and(|ty| ty.starts_with("result<"));
+    let name = match candidate.as_str() {
+        "get_GlobalState_str" if whole => "get_store_result".into(),
+        "get_dict_K__T__K" if whole => "get_dict_result".into(),
+        _ => candidate,
+    };
+    (name, &[])
 }
 
 /// A native as the generated code calls it, qualified from the global

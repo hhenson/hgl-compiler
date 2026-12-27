@@ -190,6 +190,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_hgraph",
         program: Program::Lib,
         tests: &[
+            "emit::names::tests::an_operation_is_named_by_what_it_takes",
             "emit::reasons::tests::catalogues_match_their_refusal_sites",
             "runtime::tests::the_common_header_declares_each_of_cores_enums_that_the_library_has",
             "runtime::tests::the_library_declares_each_operation_the_target_says_it_does",

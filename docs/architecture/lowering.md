@@ -64,9 +64,13 @@ A target says from `operations` which operations its runtime has
 (NATIVE-7). The hgraph target names each (`names::operation`) and keeps
 the few that the library has no function for (`runtime::provides`). Tests
 compare the list with the pinned core, the hgraph target's answer with
-the library's headers, and `fails` with the Rust bodies. After a pin of
-core that adds a native function, add its row. Until then a call of it is
-reported.
+the library's headers, and each Rust body that can fail with `fails`.
+After a pin of core that adds a native function, add its row.
+
+A program can hold another core than the pinned one. A native of it that
+has no row is asked for by the name its declaration gives
+(`names::provider`), and the library's headers answer. It is reported
+where that name is an operation's of the list with other types.
 
 The Rust graph writer uses typed local names and variable kinds. Its test
 writer reads the time, value and publication kind of `hir::Cell` and

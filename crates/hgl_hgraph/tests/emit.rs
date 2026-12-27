@@ -111,6 +111,8 @@ mod struct_names;
 mod struct_templates;
 #[path = "emit/trace_bindings.rs"]
 mod trace_bindings;
+#[path = "emit/unlisted_natives.rs"]
+mod unlisted_natives;
 #[path = "emit/whole_forms.rs"]
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]

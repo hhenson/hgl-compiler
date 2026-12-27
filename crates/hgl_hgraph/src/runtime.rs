@@ -8,15 +8,14 @@
 //! the library defines is said here ([`provides`]), against the list of
 //! `hgl_lower::operations`, so that a call of one it does not
 //! is reported, as any other form the target does not write yet. A test
-//! holds that to the library's headers. This
+//! holds that to the library's headers, which answer for a native that the
+//! list does not know. This
 //! is the bundled provider binding used by the hgraph target (NATIVE-4).
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use hgl_lower::operations::OPERATIONS;
-
-use crate::emit::names::operation;
+use crate::emit::names::listed;
 
 /// Every file of `runtime/hgraph`, as its path under that directory, with
 /// `/` between its parts, and its bytes, in the order of the paths.
@@ -75,19 +74,31 @@ const WITHOUT_FUNCTION: &[(&str, &str)] = &[
     ("wire_reduce_fn_L__R_____L_list_R__L", "reduction"),
 ];
 
-/// True where the library defines the function `name`: one of core's
-/// operations as `names::operation` names it (NATIVE-7).
+/// True where the library defines the function `name`, a native of core as
+/// `names::provider` names it (NATIVE-7).
+///
+/// The list answers for each of its operations. A program can hold another
+/// core than the pinned one, which declares natives that the list does not
+/// know, `lt_` of two `bytes` say: the library's headers answer for those.
 pub fn provides(name: &str) -> bool {
-    // `LazyLock` works its value out the first time it is read, and
-    // keeps it for every read after.
-    static PROVIDED: LazyLock<HashSet<String>> = LazyLock::new(|| {
-        OPERATIONS
-            .iter()
-            .map(|row| operation(row).0)
-            .filter(|name| WITHOUT_FUNCTION.iter().all(|(without, _)| name != without))
-            .collect()
-    });
-    available() && PROVIDED.contains(name)
+    static DECLARED: LazyLock<HashSet<String>> = LazyLock::new(declared);
+    if listed(name) {
+        available() && WITHOUT_FUNCTION.iter().all(|(without, _)| name != *without)
+    } else {
+        DECLARED.contains(name)
+    }
+}
+
+/// Each name under the library's `include/` that is followed by `(`. One that
+/// only a comment writes so is taken for a function too, and a call of it
+/// would then fail to compile.
+fn declared() -> HashSet<String> {
+    FILES
+        .iter()
+        .filter(|(path, _)| path.starts_with("include/"))
+        .filter_map(|(_, bytes)| std::str::from_utf8(bytes).ok())
+        .flat_map(called_names)
+        .collect()
 }
 
 /// True where the library declares the enum `name`, `enum class name`,
@@ -121,7 +132,6 @@ pub fn declares_enum(name: &str) -> bool {
 }
 
 /// Every name in `text` that a `(` follows, spaces between allowed.
-#[cfg(test)]
 fn called_names(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut names = Vec::new();
@@ -150,8 +160,9 @@ fn called_names(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILES, HEADER, OPERATIONS, WITHOUT_FUNCTION, called_names, declares_enum};
-    use super::{operation, provides};
+    use super::{FILES, HEADER, WITHOUT_FUNCTION, called_names, declares_enum, provides};
+    use crate::emit::names::operation;
+    use hgl_lower::operations::OPERATIONS;
     use std::collections::BTreeSet;
 
     /// The text of the library's header `name`, as `#include` writes it.
@@ -217,12 +228,7 @@ mod tests {
     /// declares (`sqrt`, NUM-14).
     #[test]
     fn the_library_declares_each_operation_the_target_says_it_does() {
-        let declared: BTreeSet<_> = FILES
-            .iter()
-            .filter(|(path, _)| path.starts_with("include/"))
-            .filter_map(|(_, bytes)| std::str::from_utf8(bytes).ok())
-            .flat_map(called_names)
-            .collect();
+        let declared = super::declared();
         let names: BTreeSet<_> = OPERATIONS.iter().map(|row| operation(row).0).collect();
         for name in &names {
             assert_eq!(provides(name), declared.contains(name), "{name}");
@@ -230,11 +236,16 @@ mod tests {
         for (name, _) in WITHOUT_FUNCTION {
             assert!(names.contains(*name), "no operation is named {name}");
         }
-        assert!(provides("sqrt_f64"));
+        assert!(provides("sqrt_f64") && provides("fn_log_message"));
+        // An older core declares these, which the pinned one writes in HGL.
+        for name in ["lt__bytes_bytes", "ge__i64_f64", "getitem__str_i64"] {
+            assert!(!names.contains(name) && provides(name), "{name}");
+        }
+        assert!(!provides("probe_i64"));
     }
 
     /// EXPR-35: core's `slice` (hgl_core#835) calls these private natives, each named `fn_` and its HGL name by
-    /// `names::operation`, and gives them its `ClosedEnds` whole.
+    /// `names::provider`, and gives them its `ClosedEnds` whole.
     #[test]
     fn the_natives_of_slice_are_provided_by_the_runtime_library() {
         for name in ["fn_slice_str", "fn_slice_bytes", "fn_slice_walk"] {

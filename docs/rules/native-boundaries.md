@@ -104,7 +104,8 @@ hgraph: partial
 
 - Emits a call of one of core's operations only when the target says that the library
   has it (`runtime::provides`), which a test holds to the library's headers. The target
-  reports a missing one and excludes code that reaches it.
+  reports a missing one, and one of another core that has the name of a listed operation
+  and other types, and excludes code that reaches it.
 - A provider's source is created with no definition, so an unimplemented function has
   no result to give.
 - A build refuses a provider whose committed header is not what the declarations give,

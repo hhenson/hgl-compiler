@@ -152,9 +152,11 @@ fn every_entry_is_a_native_candidate_of_core() {
     );
 }
 
-/// NATIVE-7, ERR-5: every Rust body is of one operation of lowering's list,
-/// and the list calls an operation total exactly where a body is written for
-/// it, none raises, and no policy of its declaration lets it fail.
+/// NATIVE-7, ERR-5: every Rust body is of one operation of lowering's list.
+/// The list calls an operation total only where a body is written for it, none
+/// raises, and no policy of its declaration lets it fail. The converse does
+/// not hold: another target's body can fail where none here does, as hgraph's
+/// `len` of a `str` checks its count.
 #[test]
 fn the_list_of_operations_says_which_bodies_raise() {
     let (program, _) = analysed(&[]).unwrap_or_else(|said| panic!("{said}"));
@@ -178,10 +180,10 @@ fn the_list_of_operations_says_which_bodies_raise() {
         bodies += written.len();
         let source = program.source(item.at.file).unwrap();
         let tokens = declaration_tokens(source.slice(item.span()));
-        let fails = written.is_empty()
+        let can_fail = written.is_empty()
             || written.iter().any(|native| native.fails)
             || tokens.windows(2).any(|part| part == [".", "fail"]);
-        assert_eq!(row.fails, fails, "{row:?}");
+        assert!(row.fails || !can_fail, "{row:?}");
     }
     assert_eq!(bodies, super::WRITTEN.iter().map(|rows| rows.len()).sum());
 }

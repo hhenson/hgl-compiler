@@ -12,7 +12,7 @@ use proc_macro2::{Spacing, TokenStream, TokenTree};
 /// count until that moves: its walk names every form, so the two of a test of
 /// a value (EXPR-34, #2779) are two more. The node and scheduling rows start at 169cb154 (#3002).
 const GRAPH_FORMS: &[(&str, usize, usize)] = &[
-    ("graphs.rs", 16, 1),
+    ("graphs.rs", 16, 0),
     ("graphs/children.rs", 0, 0),
     ("lifting.rs", 53, 1),
     ("references.rs", 9, 2),

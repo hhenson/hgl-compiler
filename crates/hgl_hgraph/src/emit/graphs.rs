@@ -25,12 +25,12 @@ mod children;
 
 pub(super) use children::Slot;
 
-use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, LocalId, ValueCategory};
-use hgl_analyser::{DeclarationKind, LocalKind, NamedKind, Signature, Type};
+use hgl_analyser::hir::{AnonymousFunction, Body, Expr, LocalId, ValueCategory};
+use hgl_analyser::{DeclarationKind, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
-use hgl_lower::operations::Form;
+use hgl_lower::code::Target;
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
@@ -593,11 +593,13 @@ impl Emitter<'_> {
     /// The wiring function supplied for a native temporal candidate of core.
     /// SET-1 wires the provider's dictionary membership projection this way.
     pub(super) fn native_wiring_name(&self, module: usize, index: usize) -> Option<String> {
-        let operation = self.operations.get(module, index)?.get();
-        if operation.form != Form::Wired {
+        if !matches!(
+            self.program.modules[module].declarations[index].kind,
+            DeclarationKind::NativeCandidate(Phase::Temporal, _)
+        ) {
             return None;
         }
-        let (name, _) = names::operation(operation);
+        let (name, _) = names::provider(self.program, self.operations, module, index)?;
         (self.provides)(&name).then(|| names::native(&name))
     }
 
@@ -1116,8 +1118,8 @@ impl<'a> Printer<'a> {
                 } else {
                     ResultForm::Whole
                 };
-                let called = match &call.callee {
-                    Callee::Anonymous(function) => {
+                let called = match Target::of(emitter.operations, &call.callee) {
+                    Ok(Target::Anonymous(function)) => {
                         let graph = call.graph.as_deref();
                         Called::Unwritten(function, graph.expect("the call holds its graph"))
                     }

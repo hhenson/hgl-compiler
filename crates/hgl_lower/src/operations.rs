@@ -14,7 +14,7 @@
 
 mod list;
 
-use hgl_analyser::{DeclarationKind, Detail, Program, Role, Signature};
+use hgl_analyser::{DeclarationKind, Detail, Parameter, Program, Role, Signature};
 use std::collections::HashMap;
 
 pub use list::OPERATIONS;
@@ -82,19 +82,21 @@ impl Operation {
         self
     }
 
-    /// Whether a call changes something outside its result: a place given to
-    /// a `var` parameter (FN-15), the store, a stream, a timer or an input's
+    /// Whether a call may change something outside its result: a place given
+    /// to a `var` parameter (FN-15), the store, a stream, a timer or an input's
     /// activity. A value operation that gives nothing is called for that alone.
+    /// A wired one runs the functions it is given, which can do any of these,
+    /// whether or not it gives a result (MAP-10).
     pub fn changes(&self) -> bool {
-        self.result.is_none() && self.form != Form::Wired
+        self.form == Form::Wired || self.result.is_none()
     }
 
     /// Whether core declares it with these types.
-    fn declares(&self, name: &str, form: Form, parameters: &[String], result: &str) -> bool {
-        self.name == name
-            && self.form == form
-            && self.parameters == parameters
-            && self.result.unwrap_or_default() == result
+    fn declares(&self, declared: &Declared) -> bool {
+        self.name == declared.name
+            && self.form == declared.form
+            && self.parameters == declared.parameters
+            && self.result == declared.result.as_deref()
     }
 }
 
@@ -123,17 +125,21 @@ pub struct Operations {
 
 impl Operations {
     /// Finds the row of each native function that `program`'s core declares.
-    /// One with no row is left out: the pinned core has none.
+    /// One with no row is left out ([`Declared::of`]): the pinned core has none.
     pub fn of(program: &Program) -> Self {
         let mut operations = Self::default();
         let mut taken = vec![false; OPERATIONS.len()];
-        for (module, declaration, form, signature) in natives(program) {
-            let name = &program.modules[module].declarations[declaration].name;
-            let parameters = parameters(signature);
-            let result = result(signature);
-            let row = OPERATIONS.iter().enumerate().position(|(index, row)| {
-                !taken[index] && row.declares(name, form, &parameters, &result)
-            });
+        let Some(module) = program.core() else {
+            return operations;
+        };
+        for declaration in 0..program.modules[module].declarations.len() {
+            let Some(declared) = Declared::of(program, module, declaration) else {
+                continue;
+            };
+            let row = OPERATIONS
+                .iter()
+                .enumerate()
+                .position(|(index, row)| !taken[index] && row.declares(&declared));
             if let Some(row) = row {
                 taken[row] = true;
                 let id = OperationId(row);
@@ -149,42 +155,71 @@ impl Operations {
     }
 }
 
-/// The native functions of core, in the order declared, and the form of each.
-fn natives(program: &Program) -> impl Iterator<Item = (usize, usize, Form, &Signature)> {
-    program.core().into_iter().flat_map(|module| {
-        let core = &program.modules[module];
-        let declared = core.declarations.iter().zip(&core.details).enumerate();
-        declared.filter_map(move |(index, (declaration, detail))| {
-            let form = match declaration.kind {
-                DeclarationKind::NativeFunction(Role::Value) => Form::Function,
-                DeclarationKind::NativeCandidate(Role::Value, _) => Form::Candidate,
-                DeclarationKind::NativeCandidate(Role::Temporal, _) => Form::Wired,
-                _ => return None,
-            };
-            let Detail::Callable(signature) = detail else {
-                return None;
-            };
-            Some((module, index, form, signature))
+/// A native function that core declares, as a row would have it. A target
+/// names one with no row by it: another core than the pinned one can declare
+/// a native that the list does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declared {
+    /// The name core declares.
+    pub name: String,
+    /// How a program reaches it.
+    pub form: Form,
+    /// The parameter types, in the order of [`Operation::parameters`].
+    pub parameters: Vec<String>,
+    /// The result type.
+    pub result: Option<String>,
+}
+
+impl Declared {
+    /// `declaration` of `module`, where it is a native function of core that
+    /// value code calls or a graph wires.
+    pub fn of(program: &Program, module: usize, declaration: usize) -> Option<Self> {
+        if program.core() != Some(module) {
+            return None;
+        }
+        let unit = &program.modules[module];
+        let declared = &unit.declarations[declaration];
+        let Detail::Callable(signature) = unit.details.get(declaration)? else {
+            return None;
+        };
+        Some(Self {
+            name: declared.name.clone(),
+            form: form(declared.kind)?,
+            parameters: parameters(signature),
+            result: signature.result.as_ref().map(ToString::to_string),
         })
-    })
+    }
+}
+
+/// The form of a native function's declaration. `None` for any other
+/// declaration, and for one that no operation is: a temporal native that is
+/// no candidate, and an implementation part (NATIVE-2).
+fn form(kind: DeclarationKind) -> Option<Form> {
+    match kind {
+        DeclarationKind::NativeFunction(Role::Value) => Some(Form::Function),
+        DeclarationKind::NativeCandidate(Role::Value, _) => Some(Form::Candidate),
+        DeclarationKind::NativeCandidate(Role::Temporal, _) => Some(Form::Wired),
+        _ => None,
+    }
+}
+
+/// The parameters of a native candidate in the order a provider takes them:
+/// the ordinary ones, then those of the configuration braces (FN-18). Each
+/// comes with its slot in the signature, by which a call's values are kept in
+/// the written order (EXPR-13).
+pub fn provider_order(signature: &Signature) -> impl Iterator<Item = (usize, &Parameter)> {
+    let parameters = signature.parameters.iter().enumerate();
+    parameters
+        .clone()
+        .filter(|(_, parameter)| !parameter.configuration)
+        .chain(parameters.filter(|(_, parameter)| parameter.configuration))
 }
 
 /// The types of a signature's parameters as a row has them.
 fn parameters(signature: &Signature) -> Vec<String> {
-    let given = |configuration| {
-        let parameters = signature.parameters.iter();
-        parameters.filter(move |parameter| parameter.configuration == configuration)
-    };
-    given(false)
-        .chain(given(true))
-        .map(|parameter| parameter.ty.to_string())
+    provider_order(signature)
+        .map(|(_, parameter)| parameter.ty.to_string())
         .collect()
-}
-
-/// The type a signature gives as a row has it, empty for none.
-fn result(signature: &Signature) -> String {
-    let result = signature.result.as_ref();
-    result.map(ToString::to_string).unwrap_or_default()
 }
 
 #[cfg(test)]
