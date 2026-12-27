@@ -148,9 +148,11 @@ mod list_extent;
 mod inference;
 // One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).
 mod shared_packs;
-// Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
+// Per-program implementation choices and coverage (GEN-39c, GEN-39d).
+pub(crate) mod dispatch;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
+// Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
 pub(crate) use instantiations::{branches_left_out, materialize as materialize_instantiations};
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).

@@ -33,7 +33,7 @@ use super::fit::{placed, whole};
 use super::inference::{
     defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
 };
-use super::operands::generic_default;
+use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::unification::infer;
 use super::{Typer, tables};
@@ -745,6 +745,45 @@ fn infer_requested(
     }
 }
 
+/// GEN-39c.1: match the fully supplied public signature with one
+/// application of the selector's struct. The ordinary GEN-6 binder also
+/// checks result-only arguments and options shared by name.
+pub(super) fn dispatch_arguments(
+    typer: &mut Typer<'_>,
+    implementation: Implementation<'_>,
+    target: (usize, usize),
+    arguments: &[Argument],
+    selector: usize,
+    applied: &Type,
+) -> Option<Vec<Argument>> {
+    let ((candidate, signature), (dispatch, public)) = implementation;
+    let mut request = Requested::new(typer, (dispatch, public), arguments, dispatch.at).ok()?;
+    request.parameters[selector] = Type::Atomic(Box::new(applied.clone()));
+    let bound = bind_candidate_generics(typer, implementation, &request)?;
+    if bound.failed.is_some() {
+        return None;
+    }
+    // GEN-39b.7: each law the candidate asks for is already guaranteed
+    // by the declaration. It cannot depend on the particular callback.
+    if let Some(condition) = candidate.requirement(typer.env.program) {
+        let laws = super::law_calls::wanted(&condition)
+            .into_iter()
+            .filter_map(|(call, wanted)| {
+                typer
+                    .law_answer(target, signature, &call, &|_, _, _| Some(wanted))
+                    .map(|answer| (call.site(), answer))
+            })
+            .collect::<Vec<_>>();
+        if !matches!(
+            typer.requires_told_with_laws(target, &bound.generics, &[], None, &laws),
+            Some((_, Some(true), _))
+        ) {
+            return None;
+        }
+    }
+    Some(bound.generics)
+}
+
 /// Binds every generic parameter of the candidate from the operator's requested
 /// parameter/result types and named value generics, returning `None` if any
 /// candidate parameter stays open or if the candidate's signature does not
@@ -790,19 +829,27 @@ fn bind_candidate_generics(
     }
 
     // 3. Infer candidate generic parameters from matching public parameters.
-    let pairs: Vec<(usize, usize)> = public
-        .parameters
-        .iter()
-        .enumerate()
-        .filter_map(|(pub_index, pub_param)| {
-            let cand_index = cand_sig
-                .parameters
-                .iter()
-                .position(|cand_param| cand_param.name == pub_param.name)
-                .or_else(|| (pub_index < cand_sig.parameters.len()).then_some(pub_index))?;
-            Some((pub_index, cand_index))
-        })
-        .collect();
+    let pairs: Vec<(usize, usize)> = if operator.kind == DeclarationKind::Dispatch {
+        public
+            .candidate_parameters(cand_sig)
+            .enumerate()
+            .filter_map(|(index, slot)| Some((index, slot?)))
+            .collect()
+    } else {
+        public
+            .parameters
+            .iter()
+            .enumerate()
+            .filter_map(|(pub_index, pub_param)| {
+                let cand_index = cand_sig
+                    .parameters
+                    .iter()
+                    .position(|cand_param| cand_param.name == pub_param.name)
+                    .or_else(|| (pub_index < cand_sig.parameters.len()).then_some(pub_index))?;
+                Some((pub_index, cand_index))
+            })
+            .collect()
+    };
     if pairs.len() != public.parameters.len() {
         return None;
     }

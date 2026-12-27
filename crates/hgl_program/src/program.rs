@@ -192,6 +192,7 @@ impl Program {
             float_key_storage: _,
             runtime_store_key_owners: _,
             // Not written through a shared reference.
+            dispatch_tables: _,
             has_dependent_type_queries: _,
             deferred_type_fits: _,
             callback_phase_bodies: _,
@@ -243,9 +244,34 @@ impl Program {
     }
 }
 
+/// GEN-39c: the implementation selected for a concrete struct. The
+/// dispatch's own declaration denotes its default block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchTarget {
+    /// Module and declaration of the implementation.
+    pub declaration: (usize, usize),
+    /// Bindings of the implementation, including those from the selector.
+    pub generics: Vec<Argument>,
+}
+
+/// GEN-39c/d: one choice table per program and dispatch application.
+#[derive(Debug, Clone)]
+pub struct DispatchTable {
+    /// The application or tested module and, for a test, its position.
+    pub program: (usize, Option<usize>),
+    /// The public declaration and the generic arguments of this call.
+    pub dispatch: DispatchTarget,
+    /// Concrete descendants and their unique implementations.
+    pub choices: Vec<(Type, DispatchTarget)>,
+    /// The block for an unknown struct, if the dispatch declares one.
+    pub default: Option<DispatchTarget>,
+}
+
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// GEN-39c/d: choices reached from application, test and adaptor roots.
+    pub dispatch_tables: Vec<DispatchTable>,
     /// GEN-10b: allowance for the current call's witness searches.
     /// Type-only callback probes also read the program by shared reference.
     pub witness_paths: std::cell::Cell<Option<usize>>,
