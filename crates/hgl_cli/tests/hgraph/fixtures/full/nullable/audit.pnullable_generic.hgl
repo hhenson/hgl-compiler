@@ -1,0 +1,17 @@
+module audit.pnullable_generic
+
+# eval-run: compiler, 1 test: specializing a lifted nullable input
+# FN-11, UNIT-8
+const fn gen<T>(a: i64, b: T) -> str => format("{}:{}", a, b)
+operator tell<T>(a: i64, b: T) -> str
+impl const fn tell<T>(a: i64, b: T) -> str => format("{}:{}", a, b)
+fn inferred(x: i64, y: i64?) -> str => gen(x, y)
+fn written(x: i64, y: i64) -> str => gen<i64?>(x, y)
+fn candidate(x: i64, y: i64?) -> str => tell(x, y)
+fn plain(x: i64, y: i64) -> str => gen(x, y)
+test absent {
+    assert eval inferred(x: [1, 2, 3], y: [_, null, 3]) == ["1:null", "2:null", "3:3"]
+    assert eval written(x: [1, 2], y: [_, 2]) == ["1:null", "2:2"]
+    assert eval candidate(x: [1, 2, 3], y: [_, null, 3]) == ["1:null", "2:null", "3:3"]
+    assert eval plain(x: [1, 2], y: [_, 2]) == [_, "2:2"]
+}

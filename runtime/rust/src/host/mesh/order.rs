@@ -22,11 +22,27 @@ pub(super) struct Links {
     pub(super) readers: BTreeSet<(u32, usize)>,
     /// All members of a circle name its leader. Only the leader has the list.
     pub(super) leader: Option<u32>,
-    pub(super) group: Vec<u32>,
+    pub(super) group: Box<[u32]>,
     queued: bool,
 }
 
+pub(super) fn wake_readers(links: &mut [Links], i: usize, due: &mut Ranked) {
+    let readers = std::mem::take(&mut links[i].readers);
+    for &(r, _) in &readers {
+        links[r as usize].queue(r, due);
+    }
+    links[i].readers = readers;
+}
+
 impl Links {
+    pub(super) fn members<'a>(&'a self, root: &'a u32) -> &'a [u32] {
+        if self.leader.is_some() {
+            &self.group
+        } else {
+            std::slice::from_ref(root)
+        }
+    }
+
     pub(super) fn queue(&mut self, slot: u32, due: &mut Ranked) {
         if !self.queued {
             self.queued = true;
@@ -88,10 +104,12 @@ pub(super) fn reorder(links: &mut [Links], changed: &[u32], wake: &mut Vec<u32>)
                 wake.push(s);
             }
             link.leader = leader;
-            link.group.clear();
-        }
-        if circle {
-            links[root as usize].group.extend_from_slice(&component);
+            // A former leader must not retain the old circle's allocation.
+            link.group = if leader == Some(s) {
+                component.as_slice().into()
+            } else {
+                Box::default()
+            };
         }
         let rank = component
             .iter()

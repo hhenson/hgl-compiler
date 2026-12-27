@@ -88,6 +88,8 @@ pub(super) struct Steps {
     /// What the dry run found, or `None` where it failed: the totals are
     /// then unknown, which is not the same as none.
     planned: Option<Planned>,
+    /// The latest completion ordinal Ninja reported, across both kinds.
+    last_finished: usize,
     /// Compiles that have ended, failed or not: the phase's count.
     ended: usize,
     /// Compiles known to have succeeded: the units compiled.
@@ -163,6 +165,7 @@ impl Steps {
     fn new(planned: Option<Planned>, objects: usize) -> Self {
         Self {
             planned,
+            last_finished: 0,
             ended: 0,
             compiled: 0,
             failed: 0,
@@ -186,6 +189,13 @@ impl Steps {
         let Some(line) = Line::read(text) else {
             return text.to_string();
         };
+        let printed = format!("[{}/{}] {}", line.finished, line.total, line.description);
+        // Ninja's completion ordinal increases across compiles and links.
+        // Echoed status text must neither move progress nor confirm a compile.
+        if line.finished <= self.last_finished {
+            return printed;
+        }
+        self.last_finished = line.finished;
         self.confirm();
         match line.kind() {
             Some(Kind::Compile) => {
@@ -198,7 +208,7 @@ impl Steps {
         // Ninja prints a step's status line before it stops counting the
         // step as running.
         self.show(line.running.saturating_sub(1));
-        format!("[{}/{}] {}", line.finished, line.total, line.description)
+        printed
     }
 
     /// Counts the compile still to be confirmed as compiled: no
@@ -295,14 +305,20 @@ mod tests {
     #[test]
     fn linking_begins_as_the_last_compile_ends_before_the_link_does() {
         let mut steps = steps(2, 1);
-        steps.line("[hgl 1/3 1] compile modules/a.cpp");
-        assert!(!steps.linking);
+        let first = "[hgl 1/3 1] compile modules/a.cpp";
+        steps.line(first);
+        assert_eq!(steps.line(first), "[1/3] compile modules/a.cpp");
+        assert_eq!((steps.ended, steps.compiled, steps.linking), (1, 0, false));
         steps.line("[hgl 2/3 1] compile entries/main.cpp");
         assert_eq!((steps.ended, steps.linking, steps.linked), (2, true, 0));
         // Its success is known once the next line is not `FAILED:`.
         assert_eq!(steps.compiled, 1);
-        steps.line("[hgl 3/3 0] link bin/main");
-        assert_eq!((steps.compiled, steps.linked), (2, 1));
+        let last = "[hgl 3/3 0] link bin/main";
+        steps.line(last);
+        steps.line(last);
+        steps.line(first);
+        steps.confirm();
+        assert_eq!((steps.ended, steps.compiled, steps.linked), (2, 2, 1));
     }
 
     /// Where the last compile fails, linking has begun as it ended; Ninja
@@ -319,6 +335,18 @@ mod tests {
             (steps.ended, steps.compiled, steps.failed, steps.linked),
             (2, 1, 1, 0)
         );
+    }
+
+    #[test]
+    fn a_replayed_status_does_not_turn_a_failed_compile_into_a_success() {
+        let mut steps = steps(1, 0);
+        let compile = "[hgl 1/1 1] compile modules/a.cpp";
+        steps.line(compile);
+        steps.line(compile);
+        steps.line("FAILED: [code=1] obj/modules/a.o");
+        steps.line(compile);
+        steps.confirm();
+        assert_eq!((steps.ended, steps.compiled, steps.failed), (1, 0, 1));
     }
 
     /// Ninja counts the step a status line reports among those running.

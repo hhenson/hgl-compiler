@@ -129,6 +129,7 @@ fn diamond_in_one_turn_and_one_tick_per_reader() {
         host.cycle(1, &feed, []),
         Counts {
             starts: 4,
+            hold_visits: 0,
             selections: 4,
             computations: 4,
             stops: 0,
@@ -150,6 +151,7 @@ fn diamond_in_one_turn_and_one_tick_per_reader() {
         host.cycle(4, &feed, [Tick(Price(0)), Select(Price(0))]),
         Counts {
             stops: 1,
+            hold_visits: 2,
             ..Counts::default()
         }
     );
@@ -436,6 +438,7 @@ fn a_steady_key_keeps_its_stamp_as_readers_trade_places() {
         Counts {
             computations: 2,
             selections: 2,
+            hold_visits: 1,
             ..Counts::default()
         }
     );
@@ -494,4 +497,63 @@ fn a_deep_chain_reverses_and_retires_without_recursing() {
     assert_eq!(shown(&host, Price(0)), (Some(Ok(n as i64)), 2));
     host.release(Price(0));
     assert_eq!(host.cycle(3, &feed, []).stops, n);
+}
+
+#[test]
+fn a_new_internal_error_updates_a_hidden_result_before_repair() {
+    // The self read costs one. The second input changes from +5 to -1
+    // while the risk is still showing the same circle error (mesh.md §2).
+    let mut host = Mesh::<Book>::default();
+    let mut feed = [sum(10, &[Risk(0), Price(1)]), sum(5, &[]), Terms::default()];
+    host.request(Risk(0));
+    host.cycle(1, &feed, []);
+    assert_eq!(host.frame(host.index[&Risk(0)]).own, Some(Ok(14)));
+    feed[1].reads.push(Risk(0));
+    assert_eq!(host.cycle(2, &feed, [Select(Price(1))]).computations, 2);
+    assert_eq!(shown(&host, Risk(0)), (Some(Err(Error::RiskCircle)), 1));
+    feed[0].reads = vec![Price(2)];
+    feed[0].hold = true;
+    host.cycle(3, &feed, [Select(Risk(0))]);
+    assert_eq!(shown(&host, Risk(0)), (Some(Ok(8)), 3));
+}
+
+fn ring(n: usize) -> (Mesh<Book>, Vec<Terms>) {
+    let mut host = Mesh::<Book>::default();
+    let mut feed = Vec::new();
+    for i in 0..n {
+        host.request(Price(i));
+        feed.push(sum(1, &[Price((i + 1) % n)]));
+    }
+    host.cycle(1, &feed, []);
+    (host, feed)
+}
+
+#[test]
+fn releasing_all_but_one_client_visits_a_ring_once_per_pass() {
+    let n = if cfg!(miri) { 12 } else { 4096 };
+    let (mut host, feed) = ring(n);
+    for i in 0..n - 1 {
+        host.release(Price(i));
+    }
+    let counts = host.cycle(2, &feed, []);
+    assert_eq!(counts.hold_visits, 2 * n);
+    assert_eq!((counts.stops, counts.computations), (0, 0));
+    host.release(Price(n - 1));
+    let counts = host.cycle(3, &feed, []);
+    assert_eq!((counts.hold_visits, counts.stops), (2 * n, n));
+}
+
+#[test]
+fn rotating_the_leader_keeps_only_one_ring_allocation() {
+    let n = if cfg!(miri) { 6 } else { 64 };
+    let (mut host, mut feed) = ring(n);
+    for i in 0..n {
+        feed[i].reads.push(Price(i));
+        host.cycle(i as Time + 2, &feed, [Select(Price(i))]);
+        let root = host.index[&Price(i)];
+        assert_eq!(host.links[root as usize].leader, Some(root));
+        // A boxed slice owns exactly its length in slots.
+        let slots: usize = host.links.iter().map(|link| link.group.len()).sum();
+        assert_eq!(slots, n);
+    }
 }

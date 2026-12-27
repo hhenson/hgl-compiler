@@ -11,6 +11,35 @@ use super::*;
 
 mod arithmetic;
 mod nodes;
+mod sinks;
+
+/// Builds and runs a native probe over emitted graph functions.
+fn run_probe(directory: &Path, output: &mut Output, source: &str) {
+    let main = output
+        .files
+        .iter_mut()
+        .find(|file| file.path == MAIN)
+        .unwrap();
+    main.text = source.into();
+    let program = output
+        .crates
+        .iter_mut()
+        .find(|made| made.name == hgl_rust::PROGRAM)
+        .unwrap();
+    program.uses.push("hgl_engine".into());
+
+    let workspace = Workspace::open(Some(directory), &[]).unwrap();
+    let built = workspace.build(output, None).unwrap();
+    let ran = std::process::Command::new(built.executable)
+        .output()
+        .unwrap();
+    println!("{}", String::from_utf8_lossy(&ran.stdout));
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+}
 
 /// Names that Rust or the generated code has a use for, as functions,
 /// parameters, locals and tests; a function, a parameter and a local that

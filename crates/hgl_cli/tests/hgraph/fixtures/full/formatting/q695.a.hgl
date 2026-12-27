@@ -1,0 +1,5 @@
+module q695.a
+
+# FMT-3, FMT-4, FMT-5, UNIT-13
+use q695.z::{inner}
+export const fn pattern(text: str) -> str => inner(text)

@@ -12,7 +12,7 @@
 
 mod order;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
 use super::MemberOrder;
 use crate::{NEVER, Time};
@@ -88,12 +88,14 @@ pub struct Counts {
     pub selections: usize,
     /// Computations run, including those with a hidden result.
     pub computations: usize,
+    /// Members visited to count external holds before and after selection.
+    pub hold_visits: usize,
 }
 
 struct Frame<M: Member> {
     key: M::Key,
     clients: usize,
-    transition: bool,
+    repairing: bool,
     suspended: bool,
     reselect: bool,
     own: Option<Result<M::Value, M::Error>>,
@@ -115,19 +117,20 @@ impl<M: Member> Frame<M> {
 
     // Install every new error before the first internal read. On repair
     // ranks ensure the member runs before any reader sees its own value.
-    fn prepare(&mut self, now: Time, circle: bool) {
+    fn prepare(&mut self, now: Time, circle: bool) -> bool {
         if circle && self.circle.is_none() {
             self.circle = Some(M::circle(self.key));
             self.stamp = now;
-            self.transition = true;
-        } else if !circle && self.circle.is_some() {
-            self.circle = None;
-            self.transition = true;
+            return true;
         }
+        if !circle && self.circle.take().is_some() {
+            self.repairing = true;
+        }
+        false
     }
 
     fn publish(&mut self, now: Time, output: Output<M::Value, M::Error>) -> bool {
-        let changed = std::mem::take(&mut self.transition);
+        let changed = std::mem::take(&mut self.repairing);
         let held = changed || self.own.is_some();
         let tick = matches!(output, Output::Publish(_));
         match output {
@@ -136,7 +139,8 @@ impl<M: Member> Frame<M> {
             Output::Publish(value) => self.own = Some(value),
         }
         if self.circle.is_some() {
-            return changed;
+            // The visible error was published in prepare, before any walk.
+            return false;
         }
         if self.own.is_none() {
             if !held {
@@ -233,7 +237,11 @@ impl<M: Member> Mesh<M> {
                 self.check.push(s);
             }
         }
-        self.suspend();
+        // Client releases arrive before source ticks. Keep the old links
+        // intact so an inline ask can resume the subgraph in this turn.
+        for s in self.abandoned(&mut counts) {
+            self.frames[s as usize].as_mut().unwrap().suspended = true;
+        }
         for change in changes {
             let (Change::Tick(key) | Change::Select(key)) = change;
             if let Some(&s) = self.index.get(&key) {
@@ -247,8 +255,14 @@ impl<M: Member> Mesh<M> {
         self.retire(&mut counts);
         for s in self.wake.drain(..) {
             if let Some(frame) = &mut self.frames[s as usize] {
-                frame.prepare(now, self.links[s as usize].leader.is_some());
-                self.links[s as usize].queue(s, &mut self.due);
+                let i = s as usize;
+                if frame.prepare(now, self.links[i].leader.is_some()) {
+                    // Even a reader already on this circle needs the new
+                    // input for its hidden result. Queue before any member
+                    // runs so this cannot wake a member a second time.
+                    order::wake_readers(&mut self.links, i, &mut self.due);
+                }
+                self.links[i].queue(s, &mut self.due);
             }
         }
         while let Some(s) = self.due.next_member() {
@@ -274,7 +288,7 @@ impl<M: Member> Mesh<M> {
         self.frames[s as usize] = Some(Frame {
             key,
             clients: 0,
-            transition: false,
+            repairing: false,
             suspended: false,
             reselect: false,
             own: None,
@@ -335,23 +349,6 @@ impl<M: Member> Mesh<M> {
         order::reorder(&mut self.links, &changed, &mut self.wake);
     }
 
-    // A client release arrives before source ticks. Set the abandoned
-    // subgraph aside before even selecting there. Keep its links intact
-    // so a new inline ask can restore it with its state in this turn.
-    fn suspend(&mut self) {
-        let mut pending = self.check.clone();
-        let mut group = Vec::new();
-        while let Some(s) = pending.pop() {
-            if self.frame(s).suspended || !self.unheld(s, &mut group, true) {
-                continue;
-            }
-            for &t in &group {
-                self.frames[t as usize].as_mut().unwrap().suspended = true;
-                pending.extend_from_slice(&self.links[t as usize].inputs);
-            }
-        }
-    }
-
     fn resume(&mut self, s: u32) {
         if !self.frame(s).suspended {
             return;
@@ -370,48 +367,71 @@ impl<M: Member> Mesh<M> {
         }
     }
 
-    // A circle lives as a unit. Internal edges never hold it. In the
-    // preliminary pass readers set aside no longer count. In the final
-    // pass every remaining edge counts until its reader is removed.
-    fn unheld(&self, s: u32, group: &mut Vec<u32>, preliminary: bool) -> bool {
-        group.clear();
-        let leader = self.links[s as usize].leader;
-        if let Some(root) = leader {
-            group.extend_from_slice(&self.links[root as usize].group);
+    fn outside_holds(&self, s: u32) -> usize {
+        let link = &self.links[s as usize];
+        let readers = if let Some(root) = link.leader {
+            link.readers
+                .iter()
+                .filter(|&&(r, _)| self.links[r as usize].leader != Some(root))
+                .count()
         } else {
-            group.push(s);
-        }
-        group.iter().all(|&t| {
-            self.frame(t).clients == 0
-                && self.links[t as usize].readers.iter().all(|&(r, _)| {
-                    (leader.is_some() && self.links[r as usize].leader == leader)
-                        || (preliminary && self.frame(r).suspended)
-                })
-        })
+            link.readers.len()
+        };
+        readers + usize::from(self.frame(s).clients != 0)
     }
 
-    // Retire only after all handovers. Each removed edge can make one
-    // more component unneeded.
-    fn retire(&mut self, counts: &mut Counts) {
-        let mut group = Vec::new();
-        while let Some(s) = self.check.pop() {
-            if self.frames[s as usize].is_none() || !self.unheld(s, &mut group, false) {
+    // Simulate releases against an immutable graph. Count each component's
+    // outside holds once per pass, after applying all client and edge edits.
+    // A check only seeds the search. Each edge from a component found to be
+    // abandoned then subtracts one hold, even if several target one member.
+    fn abandoned(&self, counts: &mut Counts) -> Vec<u32> {
+        let mut pending: Vec<_> = self.check.iter().map(|&s| (s, false)).collect();
+        let mut remaining = HashMap::new();
+        let mut abandoned = Vec::new();
+        while let Some((s, released)) = pending.pop() {
+            let root = self.links[s as usize].leader.unwrap_or(s);
+            let group = self.links[root as usize].members(&root);
+            let holds = match remaining.entry(root) {
+                // A second seed reports no new loss of an outside edge.
+                Entry::Occupied(_) if !released => continue,
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    counts.hold_visits += group.len();
+                    entry.insert(group.iter().map(|&t| self.outside_holds(t)).sum::<usize>())
+                }
+            };
+            if released {
+                *holds -= 1;
+            }
+            if *holds != 0 {
                 continue;
             }
-            for &t in &group {
-                let i = t as usize;
-                let frame = self.frames[i].take().unwrap();
-                self.index.remove(&frame.key);
-                self.states[i] = None;
-                let links = std::mem::take(&mut self.links[i]);
-                for (place, input) in links.inputs.into_iter().enumerate() {
-                    self.links[input as usize].readers.remove(&(t, place));
-                    self.check.push(input);
+            abandoned.extend_from_slice(group);
+            for &t in group {
+                for &input in &self.links[t as usize].inputs {
+                    if self.links[input as usize].leader != Some(root) {
+                        pending.push((input, true));
+                    }
                 }
-                self.free.push(t);
-                counts.stops += 1;
             }
         }
+        abandoned
+    }
+
+    fn retire(&mut self, counts: &mut Counts) {
+        for t in self.abandoned(counts) {
+            let i = t as usize;
+            let frame = self.frames[i].take().unwrap();
+            self.index.remove(&frame.key);
+            self.states[i] = None;
+            let links = std::mem::take(&mut self.links[i]);
+            for (place, input) in links.inputs.into_iter().enumerate() {
+                self.links[input as usize].readers.remove(&(t, place));
+            }
+            self.free.push(t);
+            counts.stops += 1;
+        }
+        self.check.clear();
     }
 
     // A separate state column lets the computation borrow every result in
@@ -419,7 +439,6 @@ impl<M: Member> Mesh<M> {
     fn compute(&mut self, s: u32, feed: &M::Feed) {
         let i = s as usize;
         self.links[i].taken();
-        let leader = self.links[i].leader;
         let inputs = self.links[i]
             .inputs
             .iter()
@@ -429,14 +448,7 @@ impl<M: Member> Mesh<M> {
         let output = state.compute(self.now, key, feed, inputs);
         let frame = self.frames[i].as_mut().unwrap();
         if frame.publish(self.now, output) {
-            let readers = std::mem::take(&mut self.links[i].readers);
-            for &(r, _) in &readers {
-                let reader = &mut self.links[r as usize];
-                if leader.is_none() || reader.leader != leader {
-                    reader.queue(r, &mut self.due);
-                }
-            }
-            self.links[i].readers = readers;
+            order::wake_readers(&mut self.links, i, &mut self.due);
         }
     }
 }
