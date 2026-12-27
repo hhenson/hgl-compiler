@@ -62,15 +62,13 @@ impl<'a> Typer<'a> {
             let given = self.slice_operands(&written, base);
             // GEN-21h, condition 4: a lifted call would put a null or a step
             // of 1 for one that has no value yet, where brackets wait.
-            if given.iter().any(|part| self.composes(&part.value)) {
-                self.unsupported_connection(node.at());
+            if self.slices_connection(written.node, given.iter().map(|part| &part.value)) {
                 return unread;
             }
             return self.call_of_slice(node.at(), given, Type::Unknown, expected);
         }
         let base = self.index_receiver(base);
-        if self.composes(&base) {
-            self.unsupported_connection(node.at());
+        if self.slices_connection(written.node, [&base]) {
             return unread;
         }
         if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
@@ -211,19 +209,16 @@ impl<'a> Typer<'a> {
         };
         let nullable = Type::Nullable(Box::new(INTEGER.clone()));
         let mut given = vec![Given::read(0, written.base.retain(), base)];
-        let mut connected = false;
         let mut fits = true;
         for (key, part) in keys(written) {
             let step = written.is_step(part);
             let value = self.read_part(part, step);
-            connected |= self.composes(&value);
             fits &= self.admits(if step { INTEGER } else { &nullable }, &value.ty);
             let mut operand = Given::read(0, part.retain(), value);
             operand.key = key;
             given.push(operand);
         }
-        if connected {
-            self.unsupported_connection(written.node.at());
+        if self.slices_connection(written.node, given.iter().map(|part| &part.value)) {
             return None;
         }
         if !fits {
@@ -521,6 +516,28 @@ impl<'a> Typer<'a> {
             ));
         }
         stands
+    }
+
+    /// Whether one of `parts` of the slice `node`, written in brackets in a
+    /// graph, is a connection, which is reported. Where only an instance says
+    /// whether one is, the slice is read again there (GEN-7j, condition 5).
+    fn slices_connection<'e>(
+        &mut self,
+        node: Written<'_>,
+        parts: impl IntoIterator<Item = &'e Expr>,
+    ) -> bool {
+        let mut connected = false;
+        let mut open = false;
+        for part in parts {
+            connected |= self.composes(part);
+            open |= self.in_composition() && self.category(part) == ValueCategory::Unsettled;
+        }
+        if connected {
+            self.unsupported_connection(node.at());
+        } else if open && !self.env.generic_locations().is_empty() {
+            self.defer_slice(node);
+        }
+        connected
     }
 
     /// GEN-21h, which this compiler does not implement yet (#2936).

@@ -461,6 +461,57 @@ fn in_a_node(n: i64, const t: Track) -> Track {
     );
 }
 
+/// GEN-21h, condition 4, GEN-7j: a part of a known type can be a connection in
+/// one instance and an ordinary value in another. Brackets are read again in
+/// each, and refused where one is a connection. The call by name is not.
+#[test]
+fn a_slice_by_a_part_whose_category_an_instance_settles_is_read_there() {
+    let source = |result: &str, row: &str, slice: &str, temporal: &str| {
+        format!(
+            r#"module m
+struct Track {{ points: list<f64> }}
+impl const fn slice{{closed: ClosedEnds = .begin}}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track => sequence
+operator pick<T>(value: T, late: bool) -> i64
+impl const fn pick(value: list<i64>, late: bool) -> i64 => 1
+impl fn pick(value: list<f64>, late: bool) -> i64 {{ when valid(late) {{ if late {{ return 1 }} }} }}
+operator held<T>(value: T) -> {result}
+impl const fn held(value: list<i64>) -> {result} => {row}
+impl fn held(value: list<f64>) -> {result} {{ when valid(value) {{ return {row} }} }}
+
+fn cut<T>() -> {result} requires pick(list<T>, bool) -> i64 && held(list<T>) -> {result} {{
+    let empty: list<T> = []
+    let row: {result} = {row}
+    let other = held(empty)
+    let n = pick(empty, false)
+    let k = pick(empty, true)
+    return {slice}
+}}
+
+fn ordinary() -> {result} => cut<i64>()
+fn temporal() -> {result} => cut<f64>(){temporal}
+"#
+        )
+    };
+    let refused = " #! local:type/slice.unsupported GEN-21";
+    for (result, row) in [
+        ("Track", "Track(points: [1.0])"),
+        ("list<i64>", "[1, 2]"),
+        ("str", "\"ab\""),
+    ] {
+        for slice in [
+            "row[:n:k]",
+            "row[n:]",
+            "row[::k]",
+            "row[:n + 1]",
+            "other[1:]",
+        ] {
+            sliced(&source(result, row, slice, refused));
+        }
+        sliced(&source(result, row, "slice(row, end: n, step: k)", ""));
+        sliced(&source(result, row, "row[1:]", ""));
+    }
+}
+
 /// The module of EXPR-35, with the two rejections it lists.
 #[test]
 fn the_specifications_module_is_read_as_it_says() {
