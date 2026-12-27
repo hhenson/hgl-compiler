@@ -491,20 +491,23 @@ fn a_tuple_decides_the_pack_of_an_argument_without_a_type() {
     );
 }
 
-/// GEN-10b: so does an argument given to a pack that no tuple captures.
+/// GEN-2d, GEN-10b, TYPE-10: probe the pack before placing the sized
+/// argument, whether or not the size parameter declares a default.
 #[test]
 fn a_pack_written_out_binds_before_a_default() {
-    assert_locals(
-        concat!(
-            "const fn beside<const N: i64 = 3, ...Ts>(first: dict<str, list<f64, N>>, values: ...Ts) -> Size<N>\n",
-            "    requires any T in types(Ts) { T == list<i64, N> } => Size<N>(v: 1)\n",
-            "const fn f(xs: list<i64, 5>) -> i64 {\n",
-            "    let a = beside({\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs)\n",
-            "    return 1\n",
-            "}\n",
-        ),
-        &["xs: list<i64, 5>", "a: Size<5>"],
-    );
+    for suffix in ["", " = 3"] {
+        assert_locals(
+            &format!(
+                "const fn beside<const N: i64{suffix}, ...Ts>(first: dict<str, list<f64, N>>, values: ...Ts) -> Size<N>\n\
+                 requires any T in types(Ts) {{ T == list<i64, N> }} => Size<N>(v: 1)\n\
+                 const fn f(xs: list<i64, 5>) -> i64 {{\n\
+                     let a = beside({{\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}}, xs)\n\
+                     return 1\n\
+                 }}\n"
+            ),
+            &["xs: list<i64, 5>", "a: Size<5>"],
+        );
+    }
 }
 
 /// GEN-10b, FN-8: so does an endpoint given to one.
@@ -559,5 +562,654 @@ fn a_trace_given_to_a_const_fns_pack_binds_as_its_publications() {
             "}\n",
         ),
         &["m.hgl:16:12 constraint/requires.unmet GEN-3"],
+    );
+}
+
+/// GEN-10b.5: all three first entries win even though the product has
+/// 4096 assignments. A search cutoff used to leave C unresolved.
+#[test]
+fn independent_witnesses_each_choose_the_first_pack_entry() {
+    for (count, extra, expected) in [
+        (
+            16,
+            "",
+            "chosen: tuple<list<Size<1>>, list<Size<1>>, list<Size<1>>>",
+        ),
+        // Only the group for B needs to skip its first offer.
+        (
+            7,
+            " && B != Size<1>",
+            "chosen: tuple<list<Size<1>>, list<Size<2>>, list<Size<1>>>",
+        ),
+    ] {
+        let arguments = (1..=count)
+            .map(|size| format!("Size<{size}>(v: 1)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_locals(
+            &format!(
+                "const fn pick<A, B, C, ...Ts>(xs: ...Ts) -> tuple<list<A>, list<B>, list<C>>\n\
+             requires any X in types(Ts) {{ X == A }} && any Y in types(Ts) {{ Y == B }} && any Z in types(Ts) {{ Z == C }}{extra} => ([], [], [])\n\
+             const fn f() -> i64 {{\n\
+                 let chosen = pick({arguments})\n\
+                 return 1\n\
+             }}\n"
+            ),
+            &[expected],
+        );
+    }
+}
+
+/// GEN-3c.3, GEN-10b.1, GEN-16: a named operator must admit the trial
+/// before the pack entry can win by its position.
+#[test]
+fn a_named_requirement_rules_out_an_earlier_witness() {
+    assert_locals(
+        concat!(
+            "operator supported(x: i64) -> i64\n",
+            "impl const fn supported(x: i64) -> i64 => x\n",
+            // GEN-16i: this requirement only filters the witness trials.
+            "@suppress_warning(\"requires.unused\")\n",
+            "const fn pick<K, ...Ts>(xs: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T == list<K> } && supported(K) -> K => []\n",
+            "const fn f(names: list<str>, sizes: list<i64>) -> i64 {\n",
+            "    let chosen = pick(names, sizes)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &["names: list<str>", "sizes: list<i64>", "chosen: list<i64>"],
+    );
+}
+
+/// EXPR-9, GEN-10b, ERR-9: resolving the place of a dictionary during
+/// inference must not report its duplicate key again at placement.
+#[test]
+fn a_dictionary_with_a_pack_witness_reports_a_duplicate_key_once() {
+    assert_reports(
+        concat!(
+            "const fn entries<K, V, ...Ts>(values: dict<K, V>, rest: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T == V } => 1\n",
+            "const fn again() -> i64 => entries([\"a\": 1, \"a\": 2], 1)\n",
+        ),
+        &["m.hgl:9:45 type/dict.duplicate_key EXPR-9"],
+    );
+}
+
+/// GEN-2d, GEN-10b, GEN-17: callback-reflected packs and packs with a
+/// contextual sibling bind before defaults are placed, so `[]` is typed with
+/// the `any`-bound size in HIR rather than a withdrawn default (#3171).
+#[test]
+fn reflected_and_partially_contextual_packs_place_under_any_bound_generics() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        concat!(
+            "const fn take_xs(xs: list<i64, 5>) -> i64 => 1\n",
+            "const fn take_two(xs: list<i64, 5>, opt: i64?) -> i64 => 1\n",
+            "const fn beside_cb<const N: i64 = 3, ...Ps>(\n",
+            "    g: const fn(...{Ps}) -> i64,\n",
+            "    first: dict<str, list<f64, N>>,\n",
+            ") -> dict<str, list<f64, N>>\n",
+            "    requires any T in types(Ps) { T == list<i64, N> } => first\n",
+            "const fn beside_cb_i64<const N: i64 = 3, ...Ps>(\n",
+            "    g: const fn(...{Ps}) -> i64,\n",
+            "    first: dict<str, list<f64, N>>,\n",
+            ") -> i64\n",
+            "    requires any T in types(Ps) { T == list<i64, N> } => N\n",
+            "const fn beside_tuple<const N: i64 = 3, ...Ts>(\n",
+            "    tag: tuple<...Ts>,\n",
+            "    first: dict<str, list<f64, N>>,\n",
+            "    values: ...Ts,\n",
+            ") -> dict<str, list<f64, N>>\n",
+            "    requires any T in types(Ts) { T == list<i64, N> } => first\n",
+            "const fn f(xs: list<i64, 5>, opt: i64?) -> i64 {\n",
+            "    let a = beside_cb(take_xs, {\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n",
+            "    let b = beside_tuple((xs, opt), {\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs, null)\n",
+            "    let c: i64 = beside_cb_i64(take_xs, [])\n",
+            "    return c\n",
+            "}\n",
+        )
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "f"),
+        &[
+            "xs: list<i64, 5>",
+            "opt: i64?",
+            "a: dict<str, list<f64, 5>>",
+            "b: dict<str, list<f64, 5>>",
+            "c: i64",
+        ]
+    );
+    let unit = &checked.modules()[0];
+    let f_index = unit
+        .declarations
+        .iter()
+        .position(|d| d.name == "f")
+        .expect("f declaration");
+    let body = unit.bodies[f_index].as_ref().expect("f body");
+    let hgl_analyser::hir::Stmt::Declare {
+        value: Some(call_expr),
+        ..
+    } = &body.statements[2]
+    else {
+        panic!("expected `let c = beside_cb(take_xs, [])`");
+    };
+    let hgl_analyser::hir::ExprKind::Call { arguments, .. } = &call_expr.kind else {
+        panic!("expected Call for `beside_cb`");
+    };
+    assert_eq!(
+        arguments[1].value.ty.to_string(),
+        "dict<str, list<f64, 5>>",
+        "empty literal argument must carry the `any`-bound size 5 in HIR, not premature default 3"
+    );
+
+    assert_reports(
+        concat!(
+            "const fn beside_null<const N: i64 = 3, ...Ts>(\n",
+            "    first: dict<str, list<f64, N>>,\n",
+            "    values: ...Ts,\n",
+            ") -> dict<str, list<f64, N>>\n",
+            "    requires any T in types(Ts) { T == list<i64, N> } => first\n",
+            "const fn bad(xs: list<i64, 5>) -> dict<str, list<f64, 5>> =>\n",
+            "    beside_null({\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs, null)\n",
+        ),
+        &["m.hgl:13:5 type/generic.unresolved GEN-8"],
+    );
+}
+
+/// GEN-3c, GEN-10b: a positive `any` binds only a witness with which every
+/// sibling conjunct holds, in either `&&` order (#3171, #2415).
+#[test]
+fn an_any_takes_a_witness_that_satisfies_every_conjunct_in_either_order() {
+    assert_locals(
+        concat!(
+            "struct Two {\n",
+            "    a: list<i64, 3>\n",
+            "    b: list<i64, 5>\n",
+            "}\n",
+            "const fn pick_a<S, const N: i64 = 9>(s: S) -> Size<N>\n",
+            "    requires any T in field_types(S) { T == list<i64, N> } && N == 5 => Size<N>(v: 1)\n",
+            "const fn pick_b<S, const N: i64 = 9>(s: S) -> Size<N>\n",
+            "    requires N == 5 && any T in field_types(S) { T == list<i64, N> } => Size<N>(v: 1)\n",
+            "const fn pick_ne_a<S, const N: i64 = 9>(s: S) -> Size<N>\n",
+            "    requires any T in field_types(S) { T == list<i64, N> } && N != 3 => Size<N>(v: 1)\n",
+            "const fn pick_ne_b<S, const N: i64 = 9>(s: S) -> Size<N>\n",
+            "    requires N != 3 && any T in field_types(S) { T == list<i64, N> } => Size<N>(v: 1)\n",
+            "const fn whole_key<K, ...Ts>(items: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T == list<K> } && K == i64 => []\n",
+            "const fn key_whole<K, ...Ts>(items: ...Ts) -> list<K>\n",
+            "    requires K == i64 && any T in types(Ts) { T == list<K> } => []\n",
+            "const fn stamp_a<K, ...Xs>(entries: ...Xs) -> list<K>\n",
+            "    requires any X in types(Xs) { X in {dict<K, str>, dict<i64, K>} } && K == str => []\n",
+            "const fn stamp_b<K, ...Xs>(entries: ...Xs) -> list<K>\n",
+            "    requires K == str && any X in types(Xs) { X in {dict<K, str>, dict<i64, K>} } => []\n",
+            "const fn stamp_set_a<K, ...Xs>(entries: ...Xs) -> list<K>\n",
+            "    requires any X in types(Xs) { X in {dict<K, str>, dict<i64, K>} } && K in {str, f64} => []\n",
+            "const fn stamp_set_b<K, ...Xs>(entries: ...Xs) -> list<K>\n",
+            "    requires K in {str, f64} && any X in types(Xs) { X in {dict<K, str>, dict<i64, K>} } => []\n",
+            "const fn f(two: Two, names: list<str>, sizes: list<i64>, manifest: dict<i64, str>, routes: dict<str, str>) -> i64 {\n",
+            "    let a = pick_a(two)\n",
+            "    let b = pick_b(two)\n",
+            "    let ga = pick_ne_a(two)\n",
+            "    let gb = pick_ne_b(two)\n",
+            "    let wk = whole_key(names, sizes)\n",
+            "    let kw = key_whole(names, sizes)\n",
+            "    let sa = stamp_a(false, manifest, routes)\n",
+            "    let sb = stamp_b(false, manifest, routes)\n",
+            "    let ssa = stamp_set_a(false, manifest, routes)\n",
+            "    let ssb = stamp_set_b(false, manifest, routes)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &[
+            "two: Two",
+            "names: list<str>",
+            "sizes: list<i64>",
+            "manifest: dict<i64, str>",
+            "routes: dict<str, str>",
+            "a: Size<5>",
+            "b: Size<5>",
+            "ga: Size<5>",
+            "gb: Size<5>",
+            "wk: list<i64>",
+            "kw: list<i64>",
+            "sa: list<str>",
+            "sb: list<str>",
+            "ssa: list<str>",
+            "ssb: list<str>",
+        ],
+    );
+
+    assert_reports(
+        concat!(
+            "const fn real_set_a<K, ...Ts>(items: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T == list<K> } && K in {f64, bool} => []\n",
+            "const fn real_set_b<K, ...Ts>(items: ...Ts) -> list<K>\n",
+            "    requires K in {f64, bool} && any T in types(Ts) { T == list<K> } => []\n",
+            "const fn bad(names: list<str>, sizes: list<i64>) -> i64 {\n",
+            "    let a = real_set_a(names, sizes)\n",
+            "    let b = real_set_b(names, sizes)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &[
+            "m.hgl:12:13 constraint/requires.unmet GEN-3",
+            "m.hgl:13:13 constraint/requires.unmet GEN-3",
+        ],
+    );
+}
+
+/// GEN-3c, GEN-10b condition 5: multiple `any` conjuncts select the binding
+/// ranked first by every `any`, and leave disagreeing generics unresolved.
+#[test]
+fn multiple_anys_agree_or_leave_disagreeing_generics_unresolved() {
+    assert_locals(
+        concat!(
+            "const fn paired_a<K, ...Ts>(items: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T == list<K> } && any U in types(Ts) { U == dict<K, str> } => []\n",
+            "const fn paired_b<K, ...Ts>(items: ...Ts) -> list<K>\n",
+            "    requires any U in types(Ts) { U == dict<K, str> } && any T in types(Ts) { T == list<K> } => []\n",
+            "const fn joined<K, J, ...Ts>(items: ...Ts) -> tuple<K, J>\n",
+            "    requires any T in types(Ts) { T == list<K> } && any U in types(Ts) { U == set<J> } && K == J\n",
+            "{\n",
+            "    let ks: list<K> = []\n",
+            "    let js: list<J> = []\n",
+            "    return (ks[0], js[0])\n",
+            "}\n",
+            "const fn halves_a<K, J, ...Ts>(items: ...Ts) -> tuple<list<K>, list<J>>\n",
+            "    requires any T in types(Ts) { T == list<K> } && any U in types(Ts) { U == set<J> } => ([], [])\n",
+            "const fn halves_b<K, J, ...Ts>(items: ...Ts) -> tuple<list<K>, list<J>>\n",
+            "    requires any U in types(Ts) { U == set<J> } && any T in types(Ts) { T == list<K> } => ([], [])\n",
+            "const fn f(\n",
+            "    names: list<str>,\n",
+            "    sizes: list<i64>,\n",
+            "    manifest: dict<i64, str>,\n",
+            "    routes: dict<str, str>,\n",
+            "    wholes: set<i64>,\n",
+            "    texts: set<str>,\n",
+            ") -> i64 {\n",
+            "    let p1 = paired_a(names, sizes, manifest)\n",
+            "    let p2 = paired_b(names, sizes, manifest)\n",
+            "    let p3 = paired_a(names, sizes, routes, manifest)\n",
+            "    let p4 = paired_b(names, sizes, routes, manifest)\n",
+            "    let p5 = paired_a<str>(names, sizes, manifest, routes)\n",
+            "    let j1 = joined<str, str>(names, sizes, wholes, texts)\n",
+            "    let j2 = joined(names, sizes, texts, wholes)\n",
+            "    let h1 = halves_a(names, sizes, wholes, texts)\n",
+            "    let h2 = halves_b(names, sizes, wholes, texts)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &[
+            "names: list<str>",
+            "sizes: list<i64>",
+            "manifest: dict<i64, str>",
+            "routes: dict<str, str>",
+            "wholes: set<i64>",
+            "texts: set<str>",
+            "p1: list<i64>",
+            "p2: list<i64>",
+            "p3: list<str>",
+            "p4: list<str>",
+            "p5: list<str>",
+            "j1: tuple<str, str>",
+            "j2: tuple<str, str>",
+            "h1: tuple<list<str>, list<i64>>",
+            "h2: tuple<list<str>, list<i64>>",
+        ],
+    );
+
+    assert_reports(
+        concat!(
+            "const fn paired_a<K, ...Ts>(items: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T == list<K> } && any U in types(Ts) { U == dict<K, str> } => []\n",
+            "const fn paired_b<K, ...Ts>(items: ...Ts) -> list<K>\n",
+            "    requires any U in types(Ts) { U == dict<K, str> } && any T in types(Ts) { T == list<K> } => []\n",
+            "const fn joined_a<K, J, ...Ts>(items: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T == list<K> } && any U in types(Ts) { U == set<J> } && K == J => 1\n",
+            "const fn joined_b<K, J, ...Ts>(items: ...Ts) -> i64\n",
+            "    requires any U in types(Ts) { U == set<J> } && any T in types(Ts) { T == list<K> } && K == J => 1\n",
+            "const fn bad(\n",
+            "    names: list<str>,\n",
+            "    sizes: list<i64>,\n",
+            "    manifest: dict<i64, str>,\n",
+            "    routes: dict<str, str>,\n",
+            "    wholes: set<i64>,\n",
+            "    texts: set<str>,\n",
+            ") -> i64 {\n",
+            "    let a = paired_a(names, sizes, manifest, routes)\n",
+            "    let b = paired_b(names, sizes, manifest, routes)\n",
+            "    let c = joined_a(names, sizes, wholes, texts)\n",
+            "    let d = joined_b(names, sizes, wholes, texts)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &[
+            "m.hgl:23:13 type/generic.unresolved GEN-8",
+            "m.hgl:24:13 type/generic.unresolved GEN-8",
+            "m.hgl:25:13 type/generic.unresolved GEN-8",
+            "m.hgl:26:13 type/generic.unresolved GEN-8",
+        ],
+    );
+}
+
+/// GEN-2d, GEN-3c, GEN-6e, GEN-6f, GEN-8: operator declarations, operator
+/// candidates, and `instantiate` requests settle `requires` equalities from
+/// known generic parameters before defaults, take out-of-order defaults to a
+/// fixed point, and re-run `requires` after defaults, while preserving GEN-6e
+/// constant option discriminators on candidates (#3171).
+#[test]
+fn operator_candidates_and_instantiate_requests_settle_omitted_generics() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        concat!(
+            "operator op_order<T>(x: T) -> Size<5>\n",
+            "impl const fn op_order<T, const M: i64 = N, const N: i64 = 5>(x: T) -> Size<M> => Size<M>(v: 1)\n",
+            "operator op_param_eq<T, const A: i64 = 3>(x: T) -> Size<3>\n",
+            "impl const fn op_param_eq<T, const A: i64 = 3, const N: i64 = 4>(x: T) -> Size<N> requires N == A => Size<N>(v: 1)\n",
+            "operator op_type_eq<S>(x: S) -> Size<5>\n",
+            "impl const fn op_type_eq<S, const N: i64 = 4>(x: S) -> Size<N> requires S == list<i64, N> => Size<N>(v: 1)\n",
+            "operator op_after<T>(x: T) -> Size<4>\n",
+            "impl const fn op_after<T, const N: i64 = 3, const M: i64>(x: T) -> Size<M> requires M == N + 1 => Size<M>(v: 1)\n",
+            "operator pub_eq<T, const N: i64 = 4>(x: T) -> Size<N> requires N == 3\n",
+            "impl const fn pub_eq<T, const N: i64>(x: T) -> Size<N> => Size<N>(v: 1)\n",
+            "operator pub_order<T, const M: i64 = N, const N: i64 = 5>(x: T) -> Size<M>\n",
+            "impl const fn pub_order<T, const M: i64, const N: i64>(x: T) -> Size<M> => Size<M>(v: 1)\n",
+            "operator pub_after<T, const N: i64 = 3, const M: i64>(x: T) -> Size<M> requires M == N + 1\n",
+            "impl const fn pub_after<T, const N: i64, const M: i64>(x: T) -> Size<M> => Size<M>(v: 1)\n",
+            "instantiate op_order<i64>, op_param_eq<i64>, op_after<i64>, pub_eq<i64>, pub_order<i64>, pub_after<i64>\n",
+            "const fn f(xs: list<i64, 5>) -> i64 {\n",
+            "    let a = op_order(1)\n",
+            "    let b = op_param_eq(1)\n",
+            "    let bt = op_type_eq(xs)\n",
+            "    let c = op_after(1)\n",
+            "    let pe = pub_eq(1)\n",
+            "    let d = pub_order(1)\n",
+            "    let e = pub_after(1)\n",
+            "    return 1\n",
+            "}\n",
+        )
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "f"),
+        &[
+            "xs: list<i64, 5>",
+            "a: Size<5>",
+            "b: Size<3>",
+            "bt: Size<5>",
+            "c: Size<4>",
+            "pe: Size<3>",
+            "d: Size<5>",
+            "e: Size<4>",
+        ]
+    );
+    let materialized: Vec<Vec<String>> = checked.modules()[0]
+        .instantiation_requests
+        .iter()
+        .map(|req| {
+            req.generics
+                .iter()
+                .map(|arg| match arg {
+                    hgl_analyser::Argument::Constant(c) => format!("{:?}", c.value),
+                    hgl_analyser::Argument::Type(ty) => ty.to_string(),
+                    hgl_analyser::Argument::NoResult => "none".to_string(),
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        materialized,
+        vec![
+            vec!["i64", "Int(5)", "Int(5)"],
+            vec!["i64", "Int(3)", "Int(3)"],
+            vec!["i64", "Int(3)", "Int(4)"],
+            vec!["i64", "Int(3)"],
+            vec!["i64", "Int(5)", "Int(5)"],
+            vec!["i64", "Int(3)", "Int(4)"],
+        ]
+    );
+
+    // GEN-6e, GEN-6f: a candidate-only generic value option compared with a
+    // standalone constant (`requires N == 3`) discriminates by the option's
+    // value/default rather than overriding `N = 4` when omitted.
+    assert_reports(
+        concat!(
+            "operator op_opt(x: i64) -> i64\n",
+            "impl const fn op_opt<const N: i64 = 4>(x: i64) -> i64 requires N == 3 => N\n",
+            "const fn bad() -> i64 => op_opt(1)\n",
+        ),
+        &["m.hgl:9:26 operator/operator.no_candidate GEN-5"],
+    );
+}
+
+/// GEN-2, GEN-7: recursive calls pass the enclosing size on as data,
+/// even when it shares the declaration site of the omitted parameter.
+#[test]
+fn recursive_arguments_supply_their_own_size() {
+    assert_reports(
+        concat!(
+            "const fn count<const N: i64>(xs: list<i64, N>, finished: bool) -> i64 {\n",
+            "    if finished { return N }\n",
+            "    return count(xs, true)\n",
+            "}\n",
+            "const fn size_of<const N: i64 = 3>(xs: Size<N>, finished: bool) -> i64 {\n",
+            "    if finished { return N }\n",
+            "    return size_of(xs, true)\n",
+            "}\n",
+            "const fn use_sizes(xs: list<i64, 5>, s: Size<5>) -> i64 => count(xs, false) + size_of(s, false)\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-10b.2: a plain alternative prevents this membership from binding K,
+/// even when the first pack entry fits the alternative that names it.
+#[test]
+fn a_plain_alternative_leaves_the_witness_unresolved() {
+    assert_reports(
+        concat!(
+            "const fn pick<K, ...Ts>(values: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T in {i64, list<K>} } => []\n",
+            "const fn f(names: list<str>) -> i64 {\n",
+            "    let chosen = pick(names, 1)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &["m.hgl:10:18 type/generic.unresolved GEN-8"],
+    );
+}
+
+/// GEN-10b.2,5: where both alternatives name K, the first matching
+/// entry decides, then the first matching alternative of that entry.
+#[test]
+fn a_witness_is_ranked_without_extending_it() {
+    assert_locals(
+        concat!(
+            "const fn pick<K, ...Ts>(values: ...Ts) -> list<K>\n",
+            "    requires any T in types(Ts) { T in {list<K>, K} } => []\n",
+            "const fn f(names: list<str>) -> i64 {\n",
+            "    let chosen = pick(names, 1)\n",
+            "    let reversed = pick(1, names)\n",
+            "    return 1\n",
+            "}\n",
+        ),
+        &[
+            "names: list<str>",
+            "chosen: list<str>",
+            "reversed: list<i64>",
+        ],
+    );
+}
+
+/// GEN-2d.2, GEN-2d.7: a failed public default is still required by an
+/// instantiate request when the result and the candidate omit it.
+#[test]
+fn a_public_equality_does_not_replace_a_failed_default() {
+    assert_reports(
+        concat!(
+            "operator choose<T, const a: i64 = 0, const b: i64 = 10 // a>(x: T) -> T requires b == a + 1\n",
+            "impl const fn choose<T>(x: T) -> T => x\n",
+            "instantiate choose<i64>\n",
+        ),
+        &["m.hgl:9:13 type/generic.argument_constant GEN-8"],
+    );
+}
+
+/// GEN-10b, TYPE-10: null leaves the pack incomplete. The field of size
+/// five still gives the dictionary its place before the pack is rejected.
+#[test]
+fn an_incomplete_pack_does_not_prune_a_field_witness() {
+    assert_reports(
+        concat!(
+            "struct Two {\n    a: list<i64, 3>\n    b: list<i64, 5>\n}\n",
+            "const fn take<S, const N: i64 = 3, ...Ts>(s: S, d: dict<str, list<f64, N>>, xs: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T == list<i64, N> }\n",
+            "          && any U in field_types(S) { U == list<i64, N> } && N != 3 => N\n",
+            "const fn bad(s: Two, xs: list<i64, 3>) -> i64 =>\n",
+            "    take(s, {\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs, null)\n",
+        ),
+        &["m.hgl:15:5 type/generic.unresolved GEN-8"],
+    );
+}
+
+/// GEN-2d, GEN-13, EXPR-5: both defaults must carry the converted value
+/// in HIR, including the one that reads a later parameter.
+#[test]
+fn a_forward_default_copies_the_fitted_constant() {
+    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
+    use hgl_analyser::{Argument, ConstantValue};
+    let checked = module(concat!(
+        "const fn copy<T, const M: T = N, const N: T = 2>(x: T) -> T => M\n",
+        "const fn caller() -> f64 => copy(1.0)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let mut seen = false;
+    walk_statements(&common::body(&checked, "caller").statements, &mut |expr| {
+        if let ExprKind::Call {
+            callee: Callee::Function { generics, .. },
+            ..
+        } = &expr.kind
+        {
+            let [_, Argument::Constant(m), Argument::Constant(n)] = generics.as_slice() else {
+                panic!("expected two defaults: {generics:?}");
+            };
+            assert!(matches!(m.value, ConstantValue::Float(2.0)));
+            assert!(matches!(n.value, ConstantValue::Float(2.0)));
+            seen = true;
+        }
+    });
+    assert!(seen);
+}
+
+/// GEN-3c, GEN-10b.3: a skipped strip_null alternative could hold if K
+/// were supplied. Refuting the set witness does not refute the requirement.
+#[test]
+fn a_skipped_membership_alternative_leaves_the_generic_open() {
+    assert_reports(
+        concat!(
+            "const fn pick<K, ...Ts>(values: ...Ts) -> i64\n",
+            "    requires any T in types(Ts) { T in {list<strip_null(K)>, set<K>} } && K in {f64?, bool?} => 1\n",
+            "const fn f(nums: list<f64>, names: set<str>) -> i64 {\n",
+            "    let given = pick<f64?>(nums, names)\n",
+            "    let missing = pick(nums, names)\n",
+            "    return given\n",
+            "}\n",
+        ),
+        &["m.hgl:11:19 type/generic.unresolved GEN-8"],
+    );
+}
+
+/// GEN-3c, GEN-10b.1, GEN-17a: key zero loses to the common list size.
+#[test]
+fn keys_and_types_offer_the_same_slot() {
+    assert_locals(
+        "const fn pick<const N: i64, ...Ts>(xs: ...Ts) -> Size<N>
+            requires any T in types(Ts) { T == list<i64, N> } && any p in arg_keys(Ts) { N == p } => Size<N>(v: 1)
+         const fn reverse<const N: i64, ...Ts>(xs: ...Ts) -> Size<N>
+            requires any p in arg_keys(Ts) { N == p } && any T in types(Ts) { T == list<i64, N> } => Size<N>(v: 1)
+         const fn f(xs: list<i64, 1>) -> i64 {
+             let a = pick(xs, 7)
+             let b = reverse(xs, 7)
+             return 1
+         }",
+        &["xs: list<i64, 1>", "a: Size<1>", "b: Size<1>"],
+    );
+}
+
+/// GEN-10b.5: a filter on A does not require enumerating 16^8 tuples.
+#[test]
+fn independent_witnesses_with_a_filter() {
+    let arguments = (1..=16)
+        .map(|n| format!("Size<{n}>(v: 1)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let conditions = ('A'..='H')
+        .map(|name| format!("any X in types(Ts) {{ X == {name} }}"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    // The second filter connects all eight slots. Their first ranks
+    // still agree, so no later combination can win (GEN-10b.5).
+    for extra in ["", " && (A == B || C == D || E == F || G == H)"] {
+        assert_locals(
+            &format!(
+                "const fn pick<A, B, C, D, E, F, G, H, ...Ts>(xs: ...Ts) -> tuple<list<A>, list<H>>
+            requires {conditions} && !(A == Size<17>){extra} => ([], [])
+         const fn f() -> i64 {{
+             let a = pick({arguments})
+             return 1
+         }}"
+            ),
+            &["a: tuple<list<Size<1>>, list<Size<1>>>"],
+        );
+    }
+}
+
+/// GEN-8d, GEN-5: the reflected pack binds N before its default.
+/// Admission must use that same value for the public guard.
+#[test]
+fn a_public_default_waits_for_callback_reflection() {
+    for guard in ["", " && !(N == 3)"] {
+        assert_locals(
+            &format!("operator width<...Ps, const N: i64 = 3>(callback: const fn(...{{Ps}}) -> i64) -> i64
+                requires any T in types(Ps) {{ T == list<i64, N> }}{guard}
+             impl const fn width<...Ps, const N: i64>(callback: const fn(...{{Ps}}) -> i64) -> i64
+                requires any T in types(Ps) {{ T == list<i64, N> }} => N
+             const fn five(xs: list<i64, 5>) -> i64 => 1
+             const fn f() -> i64 {{
+                 let a = width(five)
+                 return a
+             }}"),
+            &["a: i64"],
+        );
+    }
+}
+
+/// GEN-2d, GEN-3c: candidate c completes public d on the second exchange.
+#[test]
+fn instantiate_alternates_public_and_candidate_equalities() {
+    let checked = module(
+        "operator step<T, const a: i64 = 1, const b: i64, const c: i64, const d: i64>(x: T) -> i64
+            requires b == a + 1 && d == c + 1
+         impl const fn step<T, const a: i64, const b: i64, const c: i64, const d: i64>(x: T) -> i64
+            requires c == b + 1 => d
+         instantiate step<i64>",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let requests = &checked.modules()[0].instantiation_requests;
+    assert_eq!(requests.len(), 1);
+    assert!(
+        matches!(&requests[0].generics[4], hgl_analyser::Argument::Constant(c) if matches!(c.value, hgl_analyser::ConstantValue::Int(4)))
+    );
+}
+
+/// GEN-3c.3, GEN-10b.5: keys prefer 1 and types prefer 2. Neither wins.
+#[test]
+fn keys_and_types_can_rank_witnesses_differently() {
+    assert_reports(
+        "const fn pick<const N: i64, ...Ts>(xs: ...Ts) -> i64
+            requires any T in types(Ts) { T == list<i64, N> } && any p in arg_keys(Ts) { N == p } => N
+         const fn f(x: list<i64, 2>, y: list<i64, 1>) -> i64 => pick(x, y, 7)",
+        &["m.hgl:9:65 type/generic.unresolved GEN-8"],
     );
 }

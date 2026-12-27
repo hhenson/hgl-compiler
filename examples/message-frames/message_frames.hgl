@@ -1,0 +1,34 @@
+module examples.message_frames
+
+/** A part of the message in one slot: the size its header gives, and the octets that have come. */
+export struct Piece {
+    slot: i64
+    size: i64
+    octets: bytes
+}
+
+/** The message of each slot, from the pieces before the first that is not whole. */
+export const fn assembled(pieces: list<Piece>, slots: i64) -> list<bytes> {
+    var messages = [for slot in 0..<slots: convert<bytes>("")]
+    for piece in pieces {
+        messages[piece.slot] += if len(piece.octets) < piece.size {
+            return messages
+        } else {
+            piece.octets
+        }
+    }
+    return messages
+}
+
+const fn piece(slot: i64, size: i64, text: str) -> Piece =>
+    Piece(slot: slot, size: size, octets: convert<bytes>(text))
+
+test pieces_of_two_messages_are_mixed {
+    let read = [piece(0, 3, "BUY"), piece(1, 4, "SELL"), piece(0, 4, " 100")]
+    assert assembled(read, 2) == [convert<bytes>("BUY 100"), convert<bytes>("SELL")]
+}
+
+test a_piece_that_is_not_whole_ends_the_reading {
+    let read = [piece(0, 3, "BUY"), piece(1, 4, "SE"), piece(0, 4, " 100")]
+    assert assembled(read, 2) == [convert<bytes>("BUY"), convert<bytes>("")]
+}

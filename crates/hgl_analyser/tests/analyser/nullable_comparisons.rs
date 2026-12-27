@@ -1973,6 +1973,40 @@ fn a_kept_reflected_lambda_checks_its_direct_calls() {
     }
 }
 
+/// CTRL-16, FN-17, OPS-2: only the instance reads the reflected lambda.
+/// The operator trial must leave the direct call's part check to the
+/// committed callback.
+#[test]
+fn a_reflected_instance_checks_a_direct_call_inside_an_operator_callback() {
+    let body = r#"const fn twice<V>(f: const fn(V, V) -> bool, a: V) -> bool => f(a, a)
+const key: str = "a"
+const fn keep<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[key]) -> bool => true
+operator visit(f: const fn(tuple<Grade, i64>) -> bool, x: tuple<Grade, i64>) -> bool
+impl const fn visit(f: const fn(tuple<Grade, i64>) -> bool, x: tuple<Grade, i64>) -> bool => f(x)
+const fn probe<T>(t: T, x: tuple<Grade, i64>) -> bool {
+    if T is i64 {
+        return keep(fn(a: tuple<Grade, i64>) => visit(fn(v) =>
+            (fn(b: tuple<Grade, i64>) => twice(same, b))(v), a), x)
+    }
+    return false
+}
+const fn run_probe(x: tuple<Grade, i64>) -> bool => probe(1, x)
+"#;
+    let control = module(&format!("{}{body}", callback_grade(false)));
+    assert_eq!(control.summary(), NONE, "{}", control.report);
+    let crossed = module(&format!("{}{body}", callback_grade(true)));
+    assert_eq!(
+        crossed.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:20:53 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        crossed.report
+    );
+}
+
 /// CTRL-12, FN-10, FN-17, OPS-2: a direct anonymous call in a struct
 /// field loop is read once for each field, each with that field's type;
 /// in a lambda kept against a reflected template each of those readings

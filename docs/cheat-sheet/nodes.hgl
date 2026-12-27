@@ -5,6 +5,23 @@ module sheet.nodes
 export fn costed(price: i64, lots: i64) -> i64 {
     when modified(price) && valid(lots) { return price * lots }
 }
+
+struct Quote { bid: i64 }
+
+# TIME-4, ERR-14. Naming the child leaves its payload unread until the guard holds.
+fn first_bid<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        let c = items[0].bid
+        if valid(c) { return c }
+    }
+}
+
+fn bid_of(q: Quote) -> i64 => first_bid(q)
+
+test guarded_bid {
+    assert eval bid_of(q: [Quote(bid: 7)]) == [7]
+}
+
 fn told(price: i64) {
     when { write("priced\n", .err, flush: true) }
 }

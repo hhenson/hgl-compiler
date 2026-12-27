@@ -712,7 +712,7 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::NullRead { value: inner, .. }
         | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner)
-        | ExprKind::Capture(inner)
+        | ExprKind::Capture { call: inner, .. }
         | ExprKind::Captured { capture: inner, .. }
         | ExprKind::ChildEndpoint { child: inner, .. }
         | ExprKind::ChildEndpointOf(inner)

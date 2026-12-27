@@ -594,7 +594,11 @@ impl<'a> Typer<'a> {
         }
         self.check_capture_phase(&call, self.category(&call), Some(callee.text.as_ref()));
         self.retain_read(super::Read::Capture, at, application);
-        (ExprKind::Capture(Box::new(call)), Type::Unknown)
+        let kind = ExprKind::Capture {
+            call: Box::new(call),
+            named: callable.at(),
+        };
+        (kind, Type::Unknown)
     }
 
     /// ERR-7: capture cannot cover a call that does only wiring-time work.
@@ -648,7 +652,7 @@ impl<'a> Typer<'a> {
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
             | ExprKind::DeferredPresent(local) => self.flow.captures().get(local).cloned(),
-            ExprKind::Capture(call) => {
+            ExprKind::Capture { call, .. } => {
                 Some(captured_output(self.env.program, self.flow.locals(), call))
             }
             _ => None,
@@ -662,7 +666,7 @@ impl<'a> Typer<'a> {
         if self.capture_of(value).is_none() {
             return;
         }
-        let call = matches!(value.kind, ExprKind::Capture(_));
+        let call = matches!(value.kind, ExprKind::Capture { .. });
         let stands = holding.is_some_and(|place| match place {
             CapturePlace::Call(at) => call && at == value.at,
             CapturePlace::Projected(at) => at == value.at,

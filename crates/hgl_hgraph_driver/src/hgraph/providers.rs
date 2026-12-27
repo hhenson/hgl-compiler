@@ -122,23 +122,24 @@ impl Files {
 
     fn scan(roots: BTreeSet<PathBuf>, toolchain: Option<PathBuf>) -> Result<Self, String> {
         let mut scanned = ScannedFiles::default();
-        let mut outputs = BuildOutputs {
-            // The cache prefix can be a symlink. Resolve it without giving a
-            // symlink at the entry itself ownership of its target.
-            selected_toolchain: toolchain.as_ref().and_then(|entry| {
-                let parent = fs::canonicalize(entry.parent()?).ok()?;
-                Some(parent.join(entry.file_name()?))
-            }),
-            ..BuildOutputs::default()
-        };
+        let mut outputs = BuildOutputs::default();
+        // Resolve the cache prefix for sibling ownership checks (#2543).
+        // A symlink at the selected entry itself must not own its target.
+        if let Some(entry) = &toolchain
+            && let Some(parent) = entry.parent()
+            && let Ok(root) = fs::canonicalize(parent)
+        {
+            outputs.selected_toolchain = entry.file_name().map(|name| root.join(name));
+            outputs.toolchains_root = Some(root);
+        }
         for root in roots.iter().filter(|root| root.is_dir()) {
-            // `"../a.hpp"` is found from where the directory is, which a link
-            // on the way to it may move with every file under it as it was.
-            let real = fs::canonicalize(root).map_err(|error| unseen(root, &error))?;
-            scanned
-                .digests
-                .insert(root.clone(), format!("the directory {}", location(&real)));
-            read_directory(root, &mut Vec::new(), &mut scanned, &mut outputs)?;
+            read_directory(
+                root,
+                &mut Vec::new(),
+                &mut scanned,
+                &mut outputs,
+                "a provider's files",
+            )?;
         }
         scanned
             .inputs
@@ -176,9 +177,40 @@ impl Files {
     }
 }
 
+/// SDK includes use the same input identities and output ownership as
+/// providers. The toolchain key is still being computed, so there is no
+/// selected cache entry yet (#2543).
+pub(super) fn sdk_headers(
+    root: &Path,
+    toolchains_root: Option<PathBuf>,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let mut scanned = ScannedFiles::default();
+    if !fs::symlink_metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        read_directory(
+            root,
+            &mut Vec::new(),
+            &mut scanned,
+            &mut BuildOutputs {
+                toolchains_root,
+                ..BuildOutputs::default()
+            },
+            "SDK headers",
+        )?;
+    }
+    Ok(scanned.digests)
+}
+
 /// Directories one inside the other, from the first to the second, by their
 /// own paths with no link in them.
 type Inside = (PathBuf, PathBuf);
+
+/// A link above a root can lead back to it by ordinary descent too.
+/// Only prune the current path, so each sibling alias is still scanned.
+fn active(through: &[Inside], target: &Path) -> bool {
+    through
+        .iter()
+        .any(|(from, to)| target.starts_with(from) && to.starts_with(target))
+}
 
 /// Scans what is under `directory`, which may be a link. `through`
 /// is how it was reached: the directories passed before each link on the way.
@@ -192,10 +224,26 @@ fn read_directory(
     through: &mut Vec<Inside>,
     scanned: &mut ScannedFiles,
     outputs: &mut BuildOutputs,
+    what: &str,
 ) -> Result<(), String> {
+    // An unlistable directory may hold files the compiler finds by name.
+    let unseen = |path: &Path, error: &dyn std::fmt::Display| {
+        format!(
+            "{} may hold {what} and cannot be read: {error}",
+            path.display()
+        )
+    };
     let real = |path: &Path| fs::canonicalize(path).map_err(|error| unseen(path, &error));
     let first = real(directory)?;
-    for entry in WalkDir::new(directory) {
+    if through.is_empty() {
+        // A relative include can change when a link moves the whole root.
+        scanned.digests.insert(
+            directory.to_owned(),
+            format!("the directory {}", location(&first)),
+        );
+    }
+    let mut walk = WalkDir::new(directory).into_iter();
+    while let Some(entry) = walk.next() {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -216,11 +264,18 @@ fn read_directory(
         };
         let path = entry.path();
         // The directory itself comes first.
-        if entry.depth() == 0 || entry.file_type().is_dir() {
+        if entry.depth() == 0 {
             continue;
         }
         // No link is followed below `directory`, so this is its own path.
-        if outputs.contains(&first.join(path.strip_prefix(directory).unwrap_or(path))) {
+        let resolved = first.join(path.strip_prefix(directory).unwrap_or(path));
+        if entry.file_type().is_dir() {
+            if active(through, &resolved) {
+                walk.skip_current_dir();
+            }
+            continue;
+        }
+        if outputs.contains(&resolved) {
             continue;
         }
         let kind = if entry.path_is_symlink() {
@@ -240,12 +295,8 @@ fn read_directory(
         let digest = if kind.is_dir() {
             let target = real(path)?;
             through.push((first.clone(), real(path.parent().unwrap_or(directory))?));
-            // A directory on the way here is being read already.
-            let read = through
-                .iter()
-                .any(|(from, to)| target.starts_with(from) && to.starts_with(&target));
-            if !read {
-                read_directory(path, through, scanned, outputs)?;
+            if !active(through, &target) {
+                read_directory(path, through, scanned, outputs, what)?;
             }
             through.pop();
             // `link/../a.hpp` is found from where the link leads, which the
@@ -288,10 +339,12 @@ fn location(path: &Path) -> blake3::Hash {
     blake3::hash(path.as_os_str().as_encoded_bytes())
 }
 
-/// Ownership evidence read once per locked directory during a provider scan.
+/// Ownership evidence read once per locked directory during an input scan.
 #[derive(Default)]
 struct BuildOutputs {
     selected_toolchain: Option<PathBuf>,
+    /// The configured cache's resolved `toolchains` directory, if present.
+    toolchains_root: Option<PathBuf>,
     toolchains: HashMap<PathBuf, bool>,
     stamps: HashMap<PathBuf, Option<PreviousBuild>>,
 }
@@ -321,7 +374,9 @@ impl BuildOutputs {
                 if *self
                     .toolchains
                     .entry(directory.to_path_buf())
-                    .or_insert_with(|| sdk::owns_toolchain(directory))
+                    .or_insert_with(|| {
+                        sdk::owns_toolchain(directory, self.toolchains_root.as_deref())
+                    })
                 {
                     return true;
                 }
@@ -343,15 +398,6 @@ impl BuildOutputs {
                 })
             })
     }
-}
-
-/// Why a build stops at `path`: a directory that is there and is not listed
-/// may hold files the compiler finds by name.
-fn unseen(path: &Path, error: &dyn std::fmt::Display) -> String {
-    format!(
-        "{} may hold a provider's files and cannot be read: {error}",
-        path.display()
-    )
 }
 
 /// Whether `error` says a path leads to nothing, or to nothing this user
@@ -1236,6 +1282,61 @@ mod tests {
 
         assert!(!without_selection.unchanged().unwrap());
         assert!(selected.unchanged().unwrap());
+    }
+
+    /// NATIVE-7, #2543: another build can prepare a sibling toolchain
+    /// between the provider scan and validation, visible through two aliases.
+    #[cfg(unix)]
+    #[test]
+    fn linked_cache_siblings_keep_provider_inputs_stable() {
+        use std::os::unix::fs::symlink;
+
+        let project = tempdir().unwrap();
+        let root = project.path().join("native/hgraph");
+        let cache = project.path().join("cache");
+        let store = project.path().join("store");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&cache).unwrap();
+        fs::create_dir(&store).unwrap();
+        symlink("../..", root.join("up")).unwrap();
+        symlink("../store", cache.join("toolchains")).unwrap();
+        let locked = |key: &str| {
+            let entry = store.join(key);
+            fs::create_dir(&entry).unwrap();
+            fs::write(entry.join(LOCK), "").unwrap();
+            entry
+        };
+        let header = locked("1111111111111111").join("config.h");
+        fs::write(&header, "first").unwrap();
+        let selected = sdk::toolchain_directory(&cache, "2222222222222222");
+        let scan = || Files::scan(BTreeSet::from([root.clone()]), Some(selected.clone())).unwrap();
+        let cold = scan();
+
+        let marked = locked("3333333333333333");
+        fs::write(
+            marked.join(".hgl-toolchain"),
+            "HGL hgraph toolchain cache\n",
+        )
+        .unwrap();
+        fs::write(marked.join("runtime.a"), "in progress").unwrap();
+        cold.validate().unwrap();
+        let prepared = locked("4444444444444444");
+        fs::write(
+            prepared.join("description.json"),
+            r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
+        )
+        .unwrap();
+        cold.validate().unwrap();
+
+        let warm = scan();
+        let paths: Vec<_> = warm.input_paths().map(|input| &input.path).collect();
+        let expected = ["up/cache/toolchains", "up/store"]
+            .map(|alias| root.join(alias).join("1111111111111111/config.h"));
+        assert_eq!(paths, expected.each_ref());
+        fs::write(marked.join("runtime.a"), "finished").unwrap();
+        warm.validate().unwrap();
+        fs::write(header, "second").unwrap();
+        assert!(warm.validate().is_err());
     }
 
     /// NATIVE-7, #3477: generation rechecks the snapshot after toolchain

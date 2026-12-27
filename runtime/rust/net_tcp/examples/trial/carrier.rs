@@ -1,5 +1,5 @@
 //! Adapt the trial traffic to a single confirmed session (#3546).
-use super::traffic::{DELTA, IMAGE, ORDER, PIECE, Traffic};
+use super::traffic::{DELTA, IMAGE, MS, ORDER, PIECE, Traffic, size};
 use hgl_net::{
     ChannelId, Time,
     link::Attempt,
@@ -14,6 +14,9 @@ pub(super) struct Protocol {
     pub attempt: Attempt,
     pub epoch: Instant,
     pub traffic: Traffic,
+    // One ready_urgent per order, even if controls get several turns first.
+    pub order_queued: bool,
+    pub order_open: bool,
 }
 
 pub(super) fn invalid(e: hgl_net::Error) -> io::Error {
@@ -25,6 +28,15 @@ impl Protocol {
         while let Some(event) = self.session.poll() {
             match event {
                 Event::Live(..) => {
+                    // #3652, hgl_std#134 §4. Model one slot turning over per
+                    // scheduled millisecond. TCP need not meet this target.
+                    let slots = mux::UrgentSlots {
+                        drain: MS,
+                        ..Default::default()
+                    };
+                    self.session
+                        .admit_urgent(slots, 1, MS, size(ORDER)?)
+                        .map_err(invalid)?;
                     if self.traffic.caller {
                         for id in [ORDER, DELTA, IMAGE] {
                             assert_eq!(self.session.open(now).map_err(invalid)?, id);
@@ -38,7 +50,7 @@ impl Protocol {
     }
 
     pub fn timer(&mut self) -> io::Result<Instant> {
-        let now = Time(self.epoch.elapsed());
+        let now = Time(self.traffic.now() - self.epoch);
         if self.session.deadline().is_some_and(|t| t <= now) {
             self.session.tick(now, 0).map_err(invalid)?;
             self.events(now)?;
@@ -56,7 +68,7 @@ impl Endpoint for Protocol {
             probe.next_read();
         }
         while !input.is_empty() {
-            let now = Time(self.epoch.elapsed());
+            let now = Time(self.traffic.now() - self.epoch);
             let mut taken = None;
             let mut result = Ok(());
             let n = self
@@ -68,7 +80,9 @@ impl Endpoint for Protocol {
                             taken = Some((id, bytes.len()));
                         }
                     }
-                    mux::Event::Credit(IMAGE) => self.traffic.image_credit(),
+                    mux::Event::Accepted(ORDER) | mux::Event::Opened(ORDER) => {
+                        self.order_open = true
+                    }
                     mux::Event::Credit(ORDER) if self.traffic.caller && self.traffic.warmed() => {
                         if let Some(probe) = &mut self.traffic.probe
                             && !probe.echo_first
@@ -101,7 +115,7 @@ impl Endpoint for Protocol {
         if self.traffic.waiting_for_finish() {
             return Ok(0);
         }
-        let now = Instant::now();
+        let now = self.traffic.now();
         let t = Time(now - self.epoch);
         if self.session.live().is_some() {
             if self.traffic.release >= PIECE {
@@ -109,7 +123,16 @@ impl Endpoint for Protocol {
                     .taken(t, IMAGE, std::mem::take(&mut self.traffic.release))
                     .map_err(invalid)?;
             }
-            for id in [ORDER, DELTA, IMAGE] {
+            if self.order_open && !self.order_queued && self.traffic.wants(ORDER, now) {
+                match self.session.ready_urgent(t, ORDER) {
+                    Ok(()) => self.order_queued = true,
+                    // The channel is open and idle. Credit may still be
+                    // short, e.g. after many suppressed orders in flight.
+                    Err(hgl_net::Error::Unexpected("urgent channel unavailable")) => {}
+                    Err(e) => return Err(invalid(e)),
+                }
+            }
+            for id in [DELTA, IMAGE] {
                 if self.traffic.wants(id, now) {
                     self.session.ready(t, id).map_err(invalid)?;
                 }
@@ -119,6 +142,9 @@ impl Endpoint for Protocol {
         let n = self
             .session
             .prepare(t, self.attempt, block, |id: ChannelId, out| {
+                if id == ORDER {
+                    self.order_queued = false;
+                }
                 let deferred = self.traffic.defer_credit(id);
                 let fill = self.traffic.fill(id, out);
                 if deferred {
@@ -135,7 +161,7 @@ impl Endpoint for Protocol {
     }
 
     fn sent(&mut self, bytes: usize) -> io::Result<()> {
-        let now = Time(self.epoch.elapsed());
+        let now = Time(self.traffic.now() - self.epoch);
         self.session
             .written(now, self.attempt, bytes)
             .map_err(invalid)?;
@@ -173,7 +199,6 @@ impl Endpoint for Plain {
                 if self.traffic.caller || self.slots >= self.traffic.image_window {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                self.traffic.image_credit();
                 self.slots += 1;
                 input = &input[1..];
                 continue;
@@ -206,7 +231,7 @@ impl Endpoint for Plain {
             block[0] = 0;
             return Ok(1);
         }
-        let now = Instant::now();
+        let now = self.traffic.now();
         for id in [ORDER, DELTA, IMAGE] {
             if self.traffic.wants(id, now) {
                 if id == IMAGE {
@@ -245,6 +270,6 @@ impl Trial for Plain {
         &mut self.traffic
     }
     fn deadline(&mut self) -> io::Result<Instant> {
-        Ok(Instant::now() + std::time::Duration::from_secs(1))
+        Ok(self.traffic.now() + std::time::Duration::from_secs(1))
     }
 }

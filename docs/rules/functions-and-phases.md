@@ -15,6 +15,15 @@ analyser: partial
 - A constant, generic value parameter, or enclosing `const` parameter can be read by field or at a constant index in a constant expression. An admitted read can serve as the base of the next read.
 - A candidate must keep its operator's `const` parameter mark (`impl.parameter`). Calls in bodies follow FN-3 and FN-4.
 
+lowering: done
+
+- Graph and lifted inputs and the arguments held for a run retain the parameter's `const` mark, including on defaults (FN-6, EXPR-2). A `capture` or `map` parent reads that mark by the child's input position (ERR-7, MAP-1).
+
+hgraph: partial
+
+- During composition a constant expression that reads no parameter and supplies a `const` argument is evaluated with each `bytes` in one block (TYPE-24, #3005). This includes a default converted from a fixed list and a scalar native call that leaves out an argument. Tested by `constant_arguments`.
+- Value calls and hooks use the same runtime scope (`bytes_in_blocks`). A fixed-list default converted to an unsized list in a value call still misses it (#3005).
+
 ## FN-2
 
 analyser: done
@@ -58,11 +67,10 @@ hgraph: partial
   (TYPE-9, #2374). A candidate that takes the value as a V outranks one that has it
   wired; two that wire it rank by what their atomics hold.
 - A graph may call itself where a value ends the calls. Wiring counts the graphs wired one
-  inside another, a child composed later as deep as the graph around it, and fails with
+  inside another, a child composed later as deep as the graph around it, and fails with the catalogued
   `graph.depth_limit` past 512 calls, or where half of the thread's stack is used
   (#2383), checked before each graph's body takes its frame, the outermost's too (#2518),
-  and again at the start of a nested graph's body (#2538). The pinned catalogue has no row for
-  the code yet.
+  and again at the start of a nested graph's body (#2538).
 - A result-bearing child-hosting operator (`if`, `switch`, `capture`, `map`, `reduce`) whose
   child has `holds_sink` receives one passive no-output reader (`hglrt::keep`) in its
   enclosing graph so its sinks and kept child results run even when nothing reads the host's
@@ -113,6 +121,7 @@ analyser: partial
 lowering: partial
 
 - Turns a value helper over connections into a lifted step: its connections are the node's inputs and the rest its configuration (`hgl_lower::wire::lifting`).
+- Omitted configuration uses the selected parameter type, including for an empty list inherited from an operator and a tuple whose entries come from a bound type pack (GEN-6g, GEN-10d, UNIT-8, #3175).
 - Left: a lifted call lowering cannot wire is reported (`LIFT_CALL`).
 
 hgraph: partial
@@ -300,6 +309,7 @@ analyser: done
 
 - What an anonymous function may use from around it
 - An enclosing `var` parameter follows the same capture rule as a `var` local (`name.captured`). An anonymous function may read a `let` holding the parameter's value.
+- A value lambda in a hook captures a direct input as an endpoint when it passes it to an `endpoint<T>` parameter, including when a guard also asks about that input (TIME-9, #3190).
 - A call's callee is read as any expression is, so an anonymous function chosen by an `if` or taken from a list reads the node's inputs where it is written (TIME-1)
 - An endpoint operation in one is judged where the function is written, in a hook, an initialiser, a source, a value function, a graph or a test (TIME-9). `scheduled()` in one is always `scheduled.outside_node` (FN-9); the guards of TIME-4 and the phases of TIME-5 hold in it as around it
 

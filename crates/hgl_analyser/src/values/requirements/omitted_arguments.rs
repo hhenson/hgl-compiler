@@ -7,7 +7,7 @@ use crate::body::terms::Predicate;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::Declaration;
-use crate::types::{Argument, Constant, GenericKind, GenericParameter, Type};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
 use crate::values::inference::defaulted_argument;
 use crate::values::{SourceUse, Typer, quantifiers};
 use hgl_diagnostics::Location;
@@ -23,33 +23,6 @@ pub(in crate::values) struct Omitted {
     pub(in crate::values) fallback: Vec<bool>,
     /// It is the parameter's own default.
     pub(in crate::values) defaulted: Vec<bool>,
-}
-
-/// GEN-2d.3,5: a default can name a later parameter. Resolve each
-/// available default once. A cycle leaves its slots unresolved.
-/// Returns whether any slot was filled.
-pub(in crate::values) fn resolve_option_defaults(
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-    mut resolve: impl FnMut(usize, &GenericParameter, &[Option<Argument>]) -> Option<Argument>,
-) -> bool {
-    let mut taken = false;
-    loop {
-        let mut changed = false;
-        for (index, generic) in generics.iter().enumerate() {
-            if found[index].is_none()
-                && matches!(generic.kind, GenericKind::Value(_))
-                && let Some(value) = resolve(index, generic, found)
-            {
-                found[index] = Some(value);
-                changed = true;
-            }
-        }
-        if !changed {
-            return taken;
-        }
-        taken = true;
-    }
 }
 
 impl Omitted {
@@ -68,6 +41,49 @@ impl Omitted {
                 *value = None;
             }
         }
+    }
+}
+
+/// GEN-2d: take defaults whose diagnostics are judged separately.
+pub(in crate::values) fn take_defaults(
+    found: &mut [Option<Argument>],
+    mut read: impl FnMut(usize, &[Option<Argument>]) -> Option<Argument>,
+    bind: impl FnMut(&mut [Option<Argument>]),
+) {
+    let read =
+        |index, state: &[Option<Argument>]| Ok::<_, std::convert::Infallible>(read(index, state));
+    let _ = try_take_defaults(found, read, bind);
+}
+
+/// GEN-2d: fill all reachable defaults before rebinding requirements.
+/// A pass can only fill empty slots, so even forward references and
+/// cycles terminate. The caller decides which slots to reserve or reject.
+pub(in crate::values) fn try_take_defaults<E>(
+    found: &mut [Option<Argument>],
+    mut read: impl FnMut(usize, &[Option<Argument>]) -> Result<Option<Argument>, E>,
+    mut bind: impl FnMut(&mut [Option<Argument>]),
+) -> Result<(), E> {
+    loop {
+        let mut taken = false;
+        loop {
+            let mut changed = false;
+            for index in 0..found.len() {
+                if found[index].is_none()
+                    && let Some(argument) = read(index, found)?
+                {
+                    found[index] = Some(argument);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+            taken = true;
+        }
+        if !taken {
+            return Ok(());
+        }
+        bind(found);
     }
 }
 
@@ -92,12 +108,25 @@ impl Typer<'_> {
         (defaults, late): (&[Option<Constant>], &HashSet<Location>),
         found: &mut [Option<Argument>],
     ) -> Omitted {
-        let held: Vec<Location> = generics
+        let mut held: Vec<Location> = generics
             .iter()
             .filter(|generic| !matches!(generic.kind, GenericKind::Value(_)))
             .map(|generic| generic.at)
             .filter(|at| late.contains(at))
             .collect();
+        if self.modes.graph() && !self.env.signature.generics.is_empty() {
+            for at in quantifiers::pending_pack_generics(
+                self.env.program,
+                declaration,
+                generics,
+                packs,
+                found,
+            ) {
+                if !held.contains(&at) {
+                    held.push(at);
+                }
+            }
+        }
         let bind = |found: &mut [Option<Argument>]| {
             self.bind_unheld(declaration, generics, (packs, &held), found);
         };
@@ -106,18 +135,23 @@ impl Typer<'_> {
         let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         let mut defaulted = vec![false; generics.len()];
-        // A default may name one declared later, so all that can be worked
-        // out are taken before the `requires` reads any.
-        while resolve_option_defaults(generics, found, |index, _, found| {
-            let default = defaults.get(index)?.as_ref()?;
-            let argument =
-                defaulted_argument(self.env.program, default.clone(), index, &own, found)?;
-            defaulted[index] = true;
-            Some(argument)
-        }) {
-            // GEN-3c: an equality may in turn unlock another default.
-            bind(found);
-        }
+        take_defaults(
+            found,
+            |index, found| {
+                if held.contains(&generics[index].at) {
+                    return None;
+                }
+                let argument = defaults
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .and_then(|default| {
+                        defaulted_argument(self.env.program, default.clone(), index, &own, found)
+                    });
+                defaulted[index] = argument.is_some();
+                argument
+            },
+            bind,
+        );
         let resolved = (known.iter().zip(&*found))
             .map(|(known, found)| !known && found.is_some())
             .collect();
@@ -144,173 +178,336 @@ impl Typer<'_> {
         self.bind_unheld(declaration, generics, (packs, &[]), found);
     }
 
-    /// [`Typer::bind_by_requirement`], but for the types at `held`.
-    fn bind_unheld(
+    /// A type equality may supply a value and vice versa. Close both before
+    /// choosing a witness and after each offer (GEN-3c).
+    fn close_equalities(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        held: &[Location],
+        state: &mut [Option<Argument>],
+    ) {
+        loop {
+            let before = state.iter().filter(|argument| argument.is_some()).count();
+            quantifiers::bind_type_equalities(
+                self.env.program,
+                declaration,
+                generics,
+                packs,
+                held,
+                state,
+            );
+            self.generic_value_equalities(declaration, generics, held, state);
+            if state.iter().filter(|argument| argument.is_some()).count() == before {
+                break;
+            }
+        }
+    }
+
+    /// [`Typer::bind_by_requirement`], leaving any parameter at `held`
+    /// untouched (GEN-3c, GEN-10b, GEN-12).
+    pub(in crate::values) fn bind_unheld(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
         (packs, held): (&[hir::TypePackArgument], &[Location]),
         found: &mut [Option<Argument>],
     ) {
-        let unresolved = |found: &[Option<Argument>]| {
-            let missing = found.iter().filter(|argument| argument.is_none());
-            missing.count()
-        };
-        loop {
-            let before = unresolved(found);
-            if before == 0 {
-                break;
-            }
-            quantifiers::bind_except(self.env.program, declaration, generics, packs, held, found);
-            self.generic_value_equalities(declaration, generics, packs, found);
-            if unresolved(found) == before {
-                break;
-            }
-        }
+        self.offered_requirement_bindings(declaration, generics, (packs, held), packs, found);
     }
 
-    /// Binds generic value parameters from the positive conjunctive
-    /// equalities of values of `declaration`, `N == M + 1`, revisiting them
-    /// until no more can be resolved (GEN-3c).
-    pub(in crate::values) fn generic_value_equalities(
+    /// MAP-2, GEN-17: a contextual literal can supply a witness, but its
+    /// provisional type cannot refute an `each` before fit_pack_literals.
+    /// Check all conjuncts with the other entries, then admission checks
+    /// the same condition with the fitted literals.
+    pub(in crate::values) fn bind_before_literal_fit(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
         packs: &[hir::TypePackArgument],
+        contextual: &[(usize, usize)],
         found: &mut [Option<Argument>],
     ) {
-        self.bind_value_conjuncts(declaration, generics, packs, found, true);
+        let mut known = packs.to_vec();
+        for &(parameter, position) in contextual {
+            if let Some(ty) = known
+                .iter_mut()
+                .find(|pack| pack.parameter == parameter)
+                .and_then(|pack| pack.types.get_mut(position))
+            {
+                *ty = Type::Unknown;
+            }
+        }
+        self.offered_requirement_bindings(declaration, generics, (packs, &[]), &known, found);
     }
 
-    /// GEN-3c.3: return whether a nonempty view offered only refuted
-    /// bindings. This distinguishes an unmet requirement from a missing
-    /// input without leaving a failed trial in the call.
-    pub(super) fn bind_value_conjuncts(
+    /// GEN-3c.3: settle a call or a private diagnostic trial. Return
+    /// true only when a complete set of offers was refuted. A contextual
+    /// literal can offer its provisional type, but only fitted entries
+    /// in `known` can disprove a trial.
+    pub(super) fn offered_requirement_bindings(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
-        packs: &[hir::TypePackArgument],
+        (packs, held): (&[hir::TypePackArgument], &[Location]),
+        known: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
-        witnesses: bool,
     ) -> bool {
-        let Some(condition) = declaration.written_condition(self.env.program) else {
+        let program = self.env.program;
+        let Some(condition) = declaration.written_condition(program) else {
             return false;
         };
-        let mut conjuncts = Vec::new();
-        quantifiers::positive(&condition, &mut conjuncts);
-        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        let target =
-            std::cell::LazyCell::new(|| super::declaration_index(self.env.program, declaration));
-        let has_plain = conjuncts.iter().any(|part| part.relation());
-        let compound = condition.condition_term().predicate() == Some(Predicate::And);
-        let parameter = |operand: &SourceUse| self.value_parameter_slot(generics, operand);
-        loop {
-            let mut changed = false;
-            let mut exhausted = false;
-            for conjunct in &conjuncts {
-                let body = conjunct.iteration_body();
-                if !witnesses && body.is_some() {
-                    continue;
-                }
-                let relation = body.as_ref().unwrap_or(conjunct).condition_term();
-                if relation.predicate() != Some(Predicate::Equal) {
-                    continue;
-                }
-                let Some((ref left, ref right)) = relation.predicate_pair() else {
-                    continue;
-                };
-                let open = |index: &usize| found[*index].is_none();
-                let (index, constant) =
-                    match (parameter(left).filter(open), parameter(right).filter(open)) {
-                        (Some(index), None) => (index, right),
-                        (None, Some(index)) => (index, left),
-                        _ => continue,
-                    };
-                let GenericKind::Value(ty) = &generics[index].kind else {
-                    continue;
-                };
-                let resolved: Vec<Argument> = found
-                    .iter()
-                    .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
-                    .collect();
-                let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
-                let expected = substitute_within(ty, &map);
-                // GEN-10b.1, GEN-15a: each key offers a value in view order.
-                // The rest of the condition can still rule that value out.
-                let evaluate = |keys: &[(Location, &Argument)]| {
-                    self.instance_value_with_keys(
-                        constant.view(),
-                        &expected,
-                        (generics, &resolved),
-                        keys,
-                    )
-                    .ok()
-                    .filter(|value| crate::constant::worked_out(value) && !value.names_one_of(&own))
-                    .map(|value| {
-                        Argument::Constant(Constant {
-                            text: constant.text().trim().to_string(),
-                            value,
-                        })
-                    })
-                };
-                let value = if let Some(domain) = conjunct.iteration_domain() {
-                    let Some(name) = conjunct.quantifier_name() else {
-                        continue;
-                    };
-                    let at = Location::new(declaration.at.file, name.span);
-                    let Some(elements) = quantifiers::view_elements(
-                        self.env.program,
-                        domain,
-                        &name.text,
-                        generics,
-                        packs,
-                        found,
-                    ) else {
-                        continue;
-                    };
-                    let mut all_refuted = !elements.is_empty();
-                    let chosen = elements.iter().find_map(|element| {
-                        let Some(offer) = evaluate(&[(at, element)]) else {
-                            all_refuted = false;
-                            return None;
-                        };
-                        if compound && let Some(callee) = *target {
-                            let mut trial = found.to_vec();
-                            trial[index] = Some(offer.clone());
-                            // A plain equality may depend on this key. Close
-                            // those alone so the trial never tries itself.
-                            if has_plain {
-                                self.bind_value_conjuncts(
-                                    declaration,
-                                    generics,
-                                    packs,
-                                    &mut trial,
-                                    false,
-                                );
-                            }
-                            if self.condition_holds_for_binding(
-                                callee, &condition, generics, packs, &trial,
-                            ) == Some(false)
-                            {
-                                return None;
-                            }
-                        }
-                        Some(offer)
-                    });
-                    exhausted |= chosen.is_none() && all_refuted;
-                    chosen
-                } else {
-                    evaluate(&[])
-                };
-                let Some(value) = value else {
-                    continue;
-                };
-                found[index] = Some(value);
-                changed = true;
+        let close = |state: &mut [Option<Argument>]| {
+            self.close_equalities(declaration, generics, packs, held, state);
+        };
+        close(found);
+        if !generics.iter().zip(&*found).any(|(generic, value)| {
+            !matches!(generic.kind, GenericKind::Pack { .. }) && value.is_none()
+        }) {
+            return false;
+        }
+        let target = std::cell::LazyCell::new(|| super::declaration_index(program, declaration));
+        let search = quantifiers::Witnesses {
+            program,
+            declaration,
+            generics,
+            packs,
+            held,
+            typer: Some(self),
+        };
+        search.settle(&condition, found, &close, &|term, state| {
+            let Some(callee) = *target else { return false };
+            let holds = |trial: &[Option<Argument>]| {
+                self.condition_holds_for_binding(callee, term, generics, known, trial)
+            };
+            match holds(state) {
+                Some(verdict) => !verdict,
+                None => self
+                    .trial_defaults(declaration, generics, held, state, &close)
+                    .is_some_and(|trial| holds(&trial) == Some(false)),
             }
-            if !changed {
-                return exhausted;
+        })
+    }
+
+    /// GEN-2d.2–4, GEN-3c.3: an otherwise open sibling can rule out
+    /// this witness once it takes its default. Test only known defaults
+    /// in a private copy. Actual default selection and diagnostics stay
+    /// with the caller, after the witnesses agree.
+    fn trial_defaults(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        held: &[Location],
+        state: &[Option<Argument>],
+        close: &dyn Fn(&mut [Option<Argument>]),
+    ) -> Option<Vec<Option<Argument>>> {
+        let program = self.env.program;
+        let any = quantifiers::positive_anys(program, declaration);
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let mut trial = state.to_vec();
+        let mut taken = false;
+        take_defaults(
+            &mut trial,
+            |index, found| {
+                let generic = &generics[index];
+                let GenericKind::Value(ty) = &generic.kind else {
+                    return None;
+                };
+                if held.contains(&generic.at) {
+                    return None;
+                }
+                let default =
+                    crate::values::operands::generic_default(program, declaration, generic)?;
+                // A pending view can still bind this slot before a default.
+                if any
+                    .iter()
+                    .any(|term| self.witness_can_supply_value(term, generics, index))
+                {
+                    return None;
+                }
+                let place = crate::values::inference::generic_value_place(ty, &own, found);
+                if !crate::values::fit::whole(&place) || crate::type_facts::mentions_any(&place) {
+                    return None;
+                }
+                let read = self.read_default(&default, ty, (&own, found));
+                let argument = defaulted_argument(program, read.constant, index, &own, found)?;
+                let Argument::Constant(value) = &argument else {
+                    return None;
+                };
+                value.value.known_after_substitution(&|_| None)?;
+                taken = true;
+                Some(argument)
+            },
+            close,
+        );
+        taken.then_some(trial)
+    }
+
+    /// GEN-2d, GEN-3c: reserve a default only for a position that
+    /// inference can fill. A computed extent reads its operands, and an
+    /// equality that needs the same slot on both sides only tests it.
+    pub(in crate::values) fn witness_can_supply_value(
+        &self,
+        term: &SourceUse,
+        generics: &[GenericParameter],
+        index: usize,
+    ) -> bool {
+        let Some(body) = term.iteration_body().map(|body| body.condition_term()) else {
+            return false;
+        };
+        let Some((left, right)) = body.predicate_pair() else {
+            return false;
+        };
+        let program = self.env.program;
+        let at = generics[index].at;
+        let pattern = |node: &SourceUse| {
+            program
+                .written_of(node.owner, node.used)
+                .is_some_and(|written| crate::values::unification::value_position(&written.ty, at))
+        };
+        if body.predicate() == Some(Predicate::Membership) {
+            return quantifiers::every_alternative_names(program, &right, at)
+                && right.parts().any(|part| pattern(&part));
+        }
+        let supplies = |lhs: &SourceUse, rhs: &SourceUse| {
+            (self.value_parameter_slot(generics, lhs) == Some(index) || pattern(lhs))
+                && self.value_parameter_slot(generics, rhs) != Some(index)
+                && !rhs.generic_reads(program).any(|read| read == at)
+        };
+        supplies(&left, &right) || supplies(&right, &left)
+    }
+
+    /// GEN-3c: close only plain equalities here. Quantified equalities
+    /// must compete with every other offer before a slot can be filled.
+    fn generic_value_equalities(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        held: &[Location],
+        found: &mut [Option<Argument>],
+    ) {
+        let Some(condition) = declaration.written_condition(self.env.program) else {
+            return;
+        };
+        let mut terms = Vec::new();
+        quantifiers::positive(&condition, &mut terms);
+        for term in &terms {
+            if term.relation()
+                && let Some((slot, Some(value))) =
+                    self.value_equality(declaration, generics, term, found, &[])
+                && found[slot].is_none()
+                && !held.contains(&generics[slot].at)
+            {
+                // GEN-3c.4, GEN-10b.1, UNIT-13: either sign passes the
+                // equality. Let the first fitting type supply the identity
+                // and check this conjunct as a filter on its offer.
+                if let Argument::Constant(constant) = &value
+                    && quantifiers::contains_float_zero(&constant.value)
+                    && terms.iter().any(|other| {
+                        quantifiers::type_witness_mentions(
+                            self.env.program,
+                            other,
+                            generics[slot].at,
+                        ) && self.witness_can_supply_value(other, generics, slot)
+                    })
+                {
+                    continue;
+                }
+                found[slot] = Some(value);
             }
         }
+    }
+
+    /// GEN-3c, GEN-10b.1: the slot tested by a value equality and the
+    /// value offered, if its other side can already be evaluated. Include
+    /// filled slots so a completed witness can be ranked by the same test.
+    pub(in crate::values) fn value_equality(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        relation: &SourceUse,
+        found: &[Option<Argument>],
+        keys: &[(Location, &Argument)],
+    ) -> Option<(usize, Option<Argument>)> {
+        if relation.predicate() != Some(Predicate::Equal) {
+            return None;
+        }
+        let (left, right) = relation.predicate_pair()?;
+        let parameter = |operand: &SourceUse| self.value_parameter_slot(generics, operand);
+        let (index, constant) = match (parameter(&left), parameter(&right)) {
+            (Some(i), Some(j)) if found[i].is_none() && found[j].is_none() => return None,
+            (_, Some(j)) if found[j].is_none() => (j, left),
+            (Some(i), _) if found[i].is_none() || !keys.is_empty() => (i, right),
+            (None, Some(j)) if !keys.is_empty() => (j, left),
+            _ => return None,
+        };
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        // GEN-6e, GEN-6f: a standalone candidate option comparison
+        // selects a candidate. It does not supply an omitted option.
+        if keys.is_empty()
+            && (declaration.kind.candidate().is_some()
+                || matches!(
+                    declaration.kind,
+                    crate::program::DeclarationKind::NativeCandidateImplementation(..)
+                ))
+            && !constant
+                .generic_reads(self.env.program)
+                .any(|at| own.contains(&at))
+        {
+            return None;
+        }
+        let GenericKind::Value(ty) = &generics[index].kind else {
+            return None;
+        };
+        let mut resolved = super::solving::trial_arguments(generics, found);
+        // GEN-3c.3: retain open references inside lists and tuples.
+        // An unknown placeholder would hide the dependency from value_offer.
+        for ((generic, bound), argument) in generics.iter().zip(found).zip(&mut resolved) {
+            if bound.is_none()
+                && let Argument::Constant(value) = argument
+            {
+                value.value = ConstantValue::Parameter {
+                    at: generic.at,
+                    name: generic.name.clone(),
+                };
+            }
+        }
+        let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
+        let expected = substitute_within(ty, &map);
+        let value = self.value_offer(&constant, &expected, (generics, &resolved), &own, keys);
+        Some((index, value))
+    }
+
+    /// GEN-3c, GEN-10b.1: evaluate the opposite side of an equality in
+    /// the scope of this witness. Only a known value can bind the slot.
+    fn value_offer(
+        &self,
+        constant: &SourceUse,
+        expected: &Type,
+        bindings: (&[GenericParameter], &[Argument]),
+        own: &[Location],
+        keys: &[(Location, &Argument)],
+    ) -> Option<Argument> {
+        // GEN-7c.2, GEN-17a: even a pending pack has keys.
+        // Wait for the declared value type before binding one.
+        if let [(_, Argument::Constant(_))] = keys
+            && (!crate::values::fit::whole(expected) || crate::type_facts::mentions_any(expected))
+        {
+            return None;
+        }
+        self.instance_value_with_keys(constant.view(), expected, bindings, keys)
+            .ok()
+            .filter(|value| {
+                !matches!(value, crate::types::ConstantValue::Unknown)
+                    && crate::constant::worked_out(value)
+                    && !value.names_one_of(own)
+            })
+            .map(|value| {
+                Argument::Constant(Constant {
+                    text: constant.text().trim().to_string(),
+                    value,
+                })
+            })
     }
 }

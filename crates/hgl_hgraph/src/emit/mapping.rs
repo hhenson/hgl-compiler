@@ -301,8 +301,18 @@ impl Emitter<'_> {
                 (&argument.binding.from, ty, held, position)
             })
             .chain(captures);
+        let constants = callback.1.constant_inputs();
         for (from, ty, held, position) in sources {
             let Ports { value, reference } = printer.crossing(self, scope, from, &routes, position);
+            let value = match from {
+                Ok(operand) if constants.contains(&position) => {
+                    let Some(written) = self.constant_operand(operand, value) else {
+                        return "0".to_string();
+                    };
+                    written
+                }
+                _ => value,
+            };
             scope.before.push(format!("const {ty} {held} = {value};"));
             if routes.needs_dual_route(position) {
                 let reference = reference.unwrap_or(held);

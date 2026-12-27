@@ -147,7 +147,7 @@ impl GraphDestinations {
             {
                 unsettled_indices.insert(value.at);
             }
-            if let ExprKind::Capture(call) = &value.kind
+            if let ExprKind::Capture { call, .. } = &value.kind
                 && call.category == ValueCategory::Unsettled
             {
                 captures.insert(call.at);
@@ -344,7 +344,7 @@ impl GraphDestinations {
         });
         if !self.captures.is_empty() || !self.unsettled_arguments.is_empty() {
             hir::walk_statements(&body.statements, &mut |value| match &value.kind {
-                ExprKind::Capture(call) if self.captures.contains(&call.at) => {
+                ExprKind::Capture { call, .. } if self.captures.contains(&call.at) => {
                     typer.check_capture_phase(call, call.category, None);
                 }
                 kind @ ExprKind::Call { .. } if !self.unsettled_arguments.is_empty() => {
