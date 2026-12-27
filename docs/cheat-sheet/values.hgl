@@ -54,8 +54,12 @@ test brackets_say_the_types {
 # EXPR-9, GEN-2: the nonempty branch supplies the nested collection types.
 const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
 
+const fn maybe_levels(empty: bool) -> bool =>
+    accepts_levels(if empty { [] } else { ["bid": [1, 2]] })
+
 test empty_brackets_beside_nested_collections {
-    assert accepts_levels(if false { [] } else { ["bid": [1, 2]] })
+    assert maybe_levels(true)
+    assert maybe_levels(false)
 }
 
 # GEN-1a, TYPE-16: a window publishes a single arrival as its delta.

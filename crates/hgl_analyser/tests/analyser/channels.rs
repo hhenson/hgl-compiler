@@ -659,6 +659,76 @@ channel spread_first<...Ts{1}>(send: Twice<atomic<Pair>, ...Ts>?)
     );
 }
 
+/// GEN-17b.5, SVC-41, TYPE-12, TYPE-14: a symbolic key needs a member,
+/// and a nullable input can use a member that is ordinary.
+#[test]
+fn symbolic_pack_keys_need_a_selectable_member() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Padded<Head, const k: i64, ...Us, Tail> { value: Us[k]
+ padding: delta<tuple<Head, Tail>> }
+struct TimedPick<const k: i64, ...Us> { value: delta<Us[k]> }
+channel member_param<const k: i64, ...Ts>(send: tuple<Ts[k], ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel win_param<const k: i64, ...Ts>(send: Ts[k]) -> tuple<...tuple<Ts, rolling_window<i64, 2>>> #! local:type/channel.type SVC-41
+channel pick_beside<const k: i64, ...Ts>(send: tuple<Pick<k, ...Ts>, ...tuple<Ts, rolling_window<i64, 2>>>) #! local:type/channel.type SVC-41
+channel pick_fixed<const k: i64>(send: Pick<k, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel pick_pack<const k: i64, ...Ts>(send: Pick<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel padded<const k: i64, ...Ts>(send: Padded<i64, k, ...tuple<Ts, atomic<Pair>>, i64>?) #! local:type/channel.type SVC-41
+channel pick_mixed<const k: i64>(send: Pick<k, i64, atomic<Pair>>?)
+channel pick_spread_mixed<const k: i64, ...Ts>(send: Pick<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel pick_timed<const k: i64>(send: TimedPick<k, atomic<Pair>>?)
+channel member_ordinary<const k: i64, ...Ts>(send: Ts[k]?)
+"#,
+    );
+}
+
+/// GEN-17a, GEN-17b, TYPE-12, SVC-41: fields use the same key through
+/// forwarding, and each use counts from the appropriate end of its pack.
+#[test]
+fn symbolic_pack_keys_follow_forwarding_and_agree() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Wrap<const k: i64, ...Us> { inner: Pick<k, ...Us> }
+struct AtomicPrefix<const k: i64, ...Us> { inner: Pick<k, atomic<Pair>, ...Us> }
+struct Hold<T> { value: T }
+struct TimedHold<T> { value: delta<T> }
+struct HeldPrefix<const k: i64, ...Us> { inner: Pick<k, Hold<atomic<Pair>>, ...Us> }
+struct TimedPrefix<const k: i64, ...Us> { inner: Pick<k, TimedHold<atomic<Pair>>, ...Us> }
+struct Prefix<const k: i64, ...Us> { inner: Pick<k, i64, ...Us> }
+channel nested<const k: i64>(send: Wrap<k, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_spread<const k: i64, ...Ts>(send: Wrap<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel nested_bad<const k: i64>(send: AtomicPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_good<const k: i64>(send: AtomicPrefix<k, i64>?)
+channel nested_held<const k: i64>(send: HeldPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_timed<const k: i64>(send: TimedPrefix<k, atomic<Pair>>?)
+channel nested_prefix<const k: i64>(send: Prefix<k, atomic<Pair>, atomic<Pair>>?)
+channel shared<const k: i64>(send: tuple<Pick<k, i64, atomic<Pair>>, Pick<k, atomic<Pair>, i64>>?) #! local:type/channel.type SVC-41
+channel shared_nested<const k: i64>(send: tuple<Wrap<k, i64, atomic<Pair>>, Pick<k, atomic<Pair>, i64>>?) #! local:type/channel.type SVC-41
+channel shared_end<const k: i64>(send: tuple<Pick<k, atomic<Pair>, i64>, Pick<k, atomic<Pair>, atomic<Pair>, i64>>?)
+channel independent<const k: i64, const j: i64>(send: tuple<Pick<k, i64, atomic<Pair>>, Pick<j, atomic<Pair>, i64>>?)
+"#,
+    );
+}
+
+/// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
+#[test]
+fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
+    let pack = |ordinary_at| {
+        let mut arguments = ["atomic<Pair>"; 17];
+        arguments[ordinary_at] = "i64";
+        arguments.join(", ")
+    };
+    let first = pack(1);
+    let second = pack(2);
+    let last = pack(16);
+    channels(&format!(
+        r#"struct Pick<const k: i64, ...Us> {{ value: Us[k] }}
+channel conflict<const k: i64>(send: tuple<Pick<k, {first}>, Pick<k, {second}>>?) #! local:type/channel.type SVC-41
+channel shared_last<const k: i64>(send: tuple<Pick<k, {last}>, Pick<k, {last}>>?)
+"#
+    ));
+}
+
 /// GEN-10c, GEN-10d: lengths are found or ruled out exactly, however long.
 #[test]
 fn long_packs_are_judged_by_the_lengths_that_fit() {

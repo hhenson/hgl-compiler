@@ -475,22 +475,20 @@ fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
 
-/// GEN-1a, FN-1, TYPE-12: type pack entries and nullable callback
-/// signatures also stand in ordinary positions.
+/// GEN-1a, FN-1, TYPE-12: type pack entries in a value function stand
+/// in ordinary positions.
 #[test]
-fn a_pack_and_a_wrapped_callback_require_ordinary_types() {
+fn a_value_function_pack_requires_ordinary_types() {
     let checked = module(concat!(
         "struct Quote { bid: f64 }\n",
         "const fn kept_pack<...Ts>(xs: ...Ts) -> tuple<...Ts> => xs\n",
-        "fn opt_fn<T>(f: (const fn(T) -> T)?, x: T) -> T => x\n",
+        "const fn good() -> tuple<i64, str> => kept_pack<i64, str>(1, \"bid\")\n",
         "fn bad_pack(q: atomic<Quote>) -> tuple<atomic<Quote>> => kept_pack<atomic<Quote>>(q)\n",
-        "fn bad_opt(w: rolling_window<f64, 5>) -> rolling_window<f64, 5> => opt_fn(fn(v) => v, w)\n",
     ));
-    let summary = checked.summary();
-    let ordinary_errors: Vec<_> = summary
-        .iter()
-        .filter(|line| line.ends_with("type/type.not_ordinary FN-1"))
-        .filter_map(|line| line.split(':').nth(1))
-        .collect();
-    assert_eq!(ordinary_errors, ["5", "6"], "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:58 type/type.not_ordinary FN-1"],
+        "{}",
+        checked.report
+    );
 }

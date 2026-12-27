@@ -1465,11 +1465,7 @@ impl<'a> Typer<'a> {
                 inputs().chain(&signature.result).any(unfit)
             } else {
                 inputs().any(|input| {
-                    input.any_part_within(
-                        &|part| matches!(part, Type::Function(f) if f.value && f.types().any(unfit)),
-                        &|_| false,
-                        &|part| !matches!(part, Type::Endpoint(_) | Type::Delta(_)),
-                    )
+                    matches!(input, Type::Function(function) if function.value && function.types().any(unfit))
                 })
             };
             if !rejected {

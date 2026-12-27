@@ -2326,8 +2326,8 @@ impl SourceUse {
 }
 
 /// True when a branch's value takes its type from its place: `null` or
-/// `.member`, as the value of a block, of a branch of the `if` of an
-/// `else if`, or in parentheses.
+/// `.member` or empty brackets, as the value of a block, of a branch
+/// of the `if` of an `else if`, or in parentheses (CTRL-10, EXPR-9).
 pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
     let branch = &ungrouped(branch.clone());
     match branch.term() {
@@ -2338,7 +2338,7 @@ pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
             .into_iter()
             .filter_map(|yes| branch.branch(yes))
             .any(|inner| branch_takes_its_type(&inner)),
-        _ => takes_its_type(branch),
+        _ => takes_its_type(branch) || (branch.sequence() && branch.empty_collection()),
     }
 }
 

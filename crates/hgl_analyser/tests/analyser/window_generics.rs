@@ -151,7 +151,7 @@ fn an_endpoints_generic_may_stand_for_a_window() {
 #[test]
 fn a_generic_window_can_supply_a_delta() {
     let checked = module(concat!(
-        "struct Only<T> { value: i64, change: delta<T> }\n",
+        "struct Only<T> { value: i64\n    change: delta<T> }\n",
         "const fn published<T>(change: delta<T>) -> delta<T> => change\n",
         "const fn only<T>(x: Only<T>?) -> i64 => 1\n",
         "fn nested() -> i64 => only<rolling_window<f64, 5>>(null)\n",

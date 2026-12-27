@@ -169,3 +169,55 @@ fn assertions_on_the_sdk() {
         fs::read_to_string(root.join("hgraph.txt")).unwrap()
     );
 }
+
+/// TIME-2, ERR-17. The HGraph counterparts of the hand-wired engine
+/// regressions in runtime/rust/tests/graph (#3796).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn engine_order_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("engine_order");
+    let file = write(
+        &root,
+        "probe.engine_order.hgl",
+        include_str!("../fixtures/probe.engine_order.hgl"),
+    );
+    let kept = root.join("build");
+    let record = root.join("record.txt");
+    let output = hgl_in(
+        &[
+            "test",
+            &file,
+            "--target",
+            "hgraph",
+            "--keep",
+            &argument(&kept),
+            "--record",
+            &argument(&record),
+        ],
+        &[],
+        &[],
+    );
+    let made = fs::read_to_string(record).unwrap_or_default();
+    assert!(
+        output.status.success(),
+        "{}{}{made}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+    assert!(made.contains("broke order.near\n"), "{made}");
+
+    // MAP-7, TIME-5. Stop observations are outside the result trace.
+    let split = super::formatting::run_test_case(
+        &kept,
+        &root.join("results"),
+        "probe.engine_order",
+        "split_at_stop",
+    );
+    assert!(split.status.success(), "{}", text(&split.stderr));
+    // HGraph #2151 misses the first arrival. The Rust engine checks
+    // MAP-7's 42 in map_ends::stop_finds_a_new_split_before_gather.
+    assert_eq!(text(&split.stdout), "run 7\nstop absent\n");
+}
