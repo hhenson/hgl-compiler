@@ -774,6 +774,31 @@ pub(super) fn takes_its_type(node: &SourceUse) -> bool {
     node.needs_place()
 }
 
+/// CTRL-10, EXPR-9: empty brackets can also take their type from a sibling.
+pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
+    branch_has_tail(branch, |tail| {
+        takes_its_type(tail) || (tail.sequence() && tail.empty_collection())
+    })
+}
+
+/// Looks through grouping, blocks and conditional branches to their values.
+pub(super) fn branch_has_tail(
+    branch: &SourceUse,
+    test: impl Fn(&SourceUse) -> bool + Copy,
+) -> bool {
+    let branch = &ungrouped(branch.clone());
+    match branch.term() {
+        Term::Region { .. } if branch.block() => branch
+            .tail()
+            .is_some_and(|value| branch_has_tail(&value, test)),
+        Term::Select { .. } if branch.conditional() => [true, false]
+            .into_iter()
+            .filter_map(|yes| branch.branch(yes))
+            .any(|inner| branch_has_tail(&inner, test)),
+        _ => test(branch),
+    }
+}
+
 /// The text a call retains for its constant argument.
 pub(super) fn constant_text(node: &SourceUse) -> String {
     node.text().trim().to_owned()

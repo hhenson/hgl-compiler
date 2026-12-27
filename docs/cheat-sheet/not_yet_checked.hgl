@@ -30,3 +30,28 @@ const fn decades(value: f64) -> f64 => log{base: 10}(value)
 const fn root(value: f64) -> f64 => sqrt(value)
 # expect-error(name, "name.unknown")
 const fn last_day(day: date) -> date => end_of_month(day)
+
+# GEN-39a, LEX-10, TST-1 (#3844)
+test by_struct {
+    abstract struct Instrument { id: str }
+
+    # expect-error(parse, "syntax.expected_token")
+    # expect-error(parse, "syntax.expected_token")
+    # expect-error(name, "name.unknown")
+    # expect-error(name, "name.unknown")
+    dispatch label(what: atomic<Instrument>) -> str
+}
+
+# GEN-41 (#3850)
+test nearer_parent {
+    abstract struct Shape { name: str }
+    abstract struct Flat : Shape { sides: i64 }
+    struct Square : Flat {}
+
+    operator kind<T>(value: T) -> str
+    impl const fn kind(value: Shape) -> str => "shape"
+    impl const fn kind(value: Flat) -> str => "flat"
+
+    # expect-error(operator, "operator.ambiguous")
+    assert kind(Square(name: "b", sides: 4)) == "flat"
+}

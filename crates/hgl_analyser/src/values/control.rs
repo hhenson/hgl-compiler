@@ -25,7 +25,7 @@ use super::lifting::{
     while_connection,
 };
 use super::modes::{CapturePlace, Modes};
-use super::operands::takes_its_type;
+use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
@@ -2329,28 +2329,6 @@ impl SourceUse {
 /// that needs its place (TYPE-7, TYPE-14, ERR-2).
 pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
     branch_has_tail(branch, takes_its_type)
-}
-
-/// CTRL-10, EXPR-9: empty brackets can also take their type from a sibling.
-pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
-    branch_has_tail(branch, |tail| {
-        takes_its_type(tail) || (tail.sequence() && tail.empty_collection())
-    })
-}
-
-/// Looks through grouping, blocks and conditional branches to their values.
-fn branch_has_tail(branch: &SourceUse, test: impl Fn(&SourceUse) -> bool + Copy) -> bool {
-    let branch = &ungrouped(branch.clone());
-    match branch.term() {
-        Term::Region { .. } if branch.block() => branch
-            .tail()
-            .is_some_and(|value| branch_has_tail(&value, test)),
-        Term::Select { .. } if branch.conditional() => [true, false]
-            .into_iter()
-            .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_has_tail(&inner, test)),
-        _ => test(branch),
-    }
 }
 
 /// True when a branch's value, found as [`branch_takes_its_type`] finds

@@ -35,15 +35,13 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Location};
 
-use super::control::{
-    Outcome, ValueUse, branch_is_null, branch_needs_context, branch_takes_its_type,
-};
+use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
 use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
     is_integer_literal, not_null, nullable, open, whole,
 };
 use super::held::{held_type, ordinary_place};
-use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
+use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
 use super::{Fact, Typer};
 use crate::hir::{
@@ -1287,7 +1285,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// EXPR-33: a set with an entry that is a connection, and a dictionary
+    /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary
     /// with a key that is one, are calls of core's `make_set_` and
     /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
     /// which hold for it. Where core's own candidate is selected it stays
