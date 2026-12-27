@@ -1748,6 +1748,16 @@ fn once(key: bool) -> i64 {
     for item in 0..<128 { if key { return item } }
     return 0
 }
+fn wiring_exit(x: i64, key: bool, const outer: bool, const gate: bool) -> i64 {
+    if outer {
+        let z = {
+            if gate { return x }
+            x
+        }
+    }
+    for i in 0..<65 { if key { return i } }
+    return x
+}
 fn sixty_four(key: bool, other: bool) -> i64 {
     for item in 0..<64 { if key { if other { return item } } }
     return 0
@@ -1797,6 +1807,8 @@ fn exposed(key: bool, other: bool) -> i64 {
     let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
     assert!(expand("seven").is_ok());
     assert!(expand("once").is_ok());
+    // CTRL-10 (#3833): the wiring-time return does not copy the 65 passes.
+    assert!(expand("wiring_exit").is_ok());
     // `mixed`: 8 + 121 original passes exceed 128 at the second loop, but
     // the first already writes 255 copies, so it is the one reported.
     // `nested`: `tail` is expanded first and leaves 6 passes, so `inner` is

@@ -26,9 +26,9 @@ use crate::emit::{
     test_namespace,
 };
 use crate::{
-    Application, Executable, File, GENERATED_HEADER, Native, Output, Test, Unit, application_path,
-    entry_path, header_name, header_path, path_stem, provider_check_path, provider_stem, runtime,
-    test_stem, types_header_name, types_header_path,
+    Application, Entries, Executable, File, GENERATED_HEADER, Native, Output, Test, Unit,
+    application_path, entry_path, header_name, header_path, path_stem, provider_check_path,
+    provider_stem, runtime, test_stem, types_header_name, types_header_path,
 };
 
 /// What blocks each piece of one module: the first form each needs that
@@ -53,8 +53,10 @@ pub(crate) fn output(
     program: &Program,
     written: &[Written],
     natives: Natives,
-    include_tests: bool,
+    entries: Entries<'_>,
+    debugger: bool,
 ) -> (Output, Vec<Diagnostic>) {
+    let include_tests = matches!(entries, Entries::All | Entries::Named(_));
     let core = program.core();
     // What each piece a declaration or an instance is written as
     // reaches: the declaration's own, and the instance's.
@@ -180,6 +182,7 @@ pub(crate) fn output(
     let mut files = Vec::new();
     let mut units = Vec::new();
     let mut units_of = BTreeMap::new();
+    let mut placement = Placement::default();
     let mut dependencies = BTreeMap::new();
     let mut providers = Vec::new();
     let mut provider_of = BTreeMap::new();
@@ -205,12 +208,12 @@ pub(crate) fn output(
         let path = &declared.path;
         // A type's declaration is in the header alone; each other piece
         // that is clear has its definition in the unit.
-        let defined: Vec<(usize, bool, &Piece)> = module
+        let defined: Vec<(Used, bool, &Piece)> = module
             .declarations
             .iter()
             .zip(&blocks[index].declarations)
             .enumerate()
-            .map(|(of, (piece, blocked))| (of, test_only(&(index, of, None)), piece, blocked))
+            .map(|(of, (piece, blocked))| ((index, of, None), piece, blocked))
             .chain(
                 module
                     .instances
@@ -218,12 +221,11 @@ pub(crate) fn output(
                     .zip(&blocks[index].instances)
                     .filter_map(|((of, suffix, piece), blocked)| {
                         let used = (index, *of, Some(suffix.clone()));
-                        reached
-                            .contains(&used)
-                            .then(|| (*of, test_only(&used), piece, blocked))
+                        reached.contains(&used).then_some((used, piece, blocked))
                     }),
             )
-            .filter(|(_, test_only, piece, blocked)| {
+            .map(|(used, piece, blocked)| (test_only(&used), used, piece, blocked))
+            .filter(|(test_only, _, piece, blocked)| {
                 (include_tests || !test_only)
                     && blocked.is_none()
                     && !(piece.text.is_empty()
@@ -231,7 +233,7 @@ pub(crate) fn output(
                         && piece.declaration.is_empty()
                         && piece.layout.is_none())
             })
-            .map(|(of, test_only, piece, _)| (declared.declarations[of].file, test_only, piece))
+            .map(|(test_only, used, piece, _)| (used, test_only, piece))
             .collect();
         let tests: Vec<(usize, &Piece)> = module
             .tests
@@ -334,7 +336,8 @@ pub(crate) fn output(
         // Keep the includes and namespace of a single-file module
         // byte-for-byte, but never count headers as pieces to split.
         let mut header_only = BTreeMap::<bool, Vec<&Piece>>::new();
-        for (file, test_only, piece) in defined {
+        for (used, test_only, piece) in defined {
+            let file = declared.declarations[used.1].file;
             if piece.text.is_empty() {
                 if declared.files.len() == 1 {
                     header_only.entry(test_only).or_default().push(piece);
@@ -345,7 +348,7 @@ pub(crate) fn output(
                 .entry((test_only, file))
                 .or_default()
                 .definitions
-                .push(piece);
+                .push((used, piece));
         }
         for (test, piece) in tests {
             let file = declared.tests[test].file;
@@ -424,7 +427,10 @@ pub(crate) fn output(
                     &mut test_lines[index],
                 )
             };
-            for file in content.files(&stem, render) {
+            for (file, chunk) in content.files(&stem, render) {
+                if matches!(entries, Entries::Named(_) | Entries::Application(_)) {
+                    placement.record(index, units.len(), chunk);
+                }
                 units_of
                     .entry(owner)
                     .or_insert_with(Vec::new)
@@ -434,6 +440,8 @@ pub(crate) fn output(
                     test_only: tests_only,
                     source: file.path.clone(),
                     header: module_header.clone(),
+                    includes_core: core
+                        .is_some_and(|core| core == index || included.contains(&core)),
                 });
                 files.push(file);
             }
@@ -444,6 +452,11 @@ pub(crate) fn output(
     // The providers an executable links: its units' modules' own, and those
     // the units call.
     let linked = |owners: &BTreeSet<UnitOwner>| -> Vec<usize> {
+        // RUN-1, NATIVE-7: a debug link keeps even unwired definitions.
+        // Supply every provider so their native references resolve.
+        if debugger {
+            return (0..providers.len()).collect();
+        }
         let modules: BTreeSet<usize> = owners
             .iter()
             .flat_map(|owner| {
@@ -457,9 +470,8 @@ pub(crate) fn output(
             .collect()
     };
 
-    // One executable for each module with a runnable test, linked from
-    // its module's units and their transitive dependencies. The linker takes
-    // each unit whole, so every function needs what it calls.
+    // One executable for each module with a runnable test. Full entries
+    // link whole modules. A named entry can narrow this to its definitions.
     let mut executables = Vec::new();
     let mut tests = Vec::new();
     for (index, module) in written.iter().enumerate().filter(|_| include_tests) {
@@ -500,16 +512,40 @@ pub(crate) fn output(
             },
         ];
         let owners = link_owners(roots.to_vec(), &dependencies);
+        // TST-15: narrow registration without losing the full inventory
+        // and statement maps above, even for tests sharing an object.
+        let mut registered = clear;
+        let mut linked_units = link_units(&owners, &units_of);
+        if let Entries::Named(names) = entries {
+            let selected: Vec<_> = registered
+                .iter()
+                .copied()
+                .filter(|(test, _)| {
+                    names.contains(&format!(
+                        "{}::{}",
+                        declared.path, declared.tests[*test].name
+                    ))
+                })
+                .collect();
+            if !selected.is_empty() {
+                linked_units = placement.link(
+                    selected
+                        .iter()
+                        .map(|(test, piece)| (placement.tests[&(index, *test)], *piece)),
+                );
+                registered = selected;
+            }
+        }
         let source = entry_path(&declared.path);
         files.push(File {
             path: source.clone(),
-            text: entry(program, index, &clear),
+            text: entry(program, index, &registered),
         });
         executables.push(Executable {
             module: declared.path.clone(),
             source,
             stem: test_stem(&declared.path),
-            units: link_units(&owners, &units_of),
+            units: linked_units,
             providers: linked(&owners),
         });
     }
@@ -519,9 +555,9 @@ pub(crate) fn output(
     // linked from, as a module's tests' are.
     let mut applications = Vec::new();
     for (index, module) in written.iter().enumerate() {
-        if module.application.is_none() {
+        let Some(run) = &module.application else {
             continue;
-        }
+        };
         let declared = &program.modules[index];
         let blocked = blocks[index].application.clone();
         let mut application = Application {
@@ -545,7 +581,12 @@ pub(crate) fn output(
                 }],
                 &dependencies,
             );
-            application.units = link_units(&owners, &units_of);
+            application.units = match entries {
+                Entries::Application(path) if path == declared.path => {
+                    placement.link([(placement.applications[&index], run)])
+                }
+                _ => link_units(&owners, &units_of),
+            };
             application.providers = linked(&owners);
         }
         applications.push(application);
@@ -609,7 +650,7 @@ struct UnitOwner {
 /// Each kind of piece written into one translation unit.
 #[derive(Default)]
 struct UnitPieces<'a> {
-    definitions: Vec<&'a Piece>,
+    definitions: Vec<(Used, &'a Piece)>,
     tests: Vec<(usize, &'a Piece)>,
     application: Option<&'a Piece>,
 }
@@ -618,7 +659,7 @@ impl<'a> UnitPieces<'a> {
     /// Measure the complete file, including its own #line restores.
     /// Render each half anew for local test lines. The stack visits
     /// the left half first so file numbers follow the piece order.
-    fn files(self, stem: &str, mut render: impl FnMut(&Self) -> String) -> Vec<File> {
+    fn files(self, stem: &str, mut render: impl FnMut(&Self) -> String) -> Vec<(File, Self)> {
         let mut files = Vec::new();
         let mut pending = vec![self];
         while let Some(mut chunk) = pending.pop() {
@@ -634,7 +675,7 @@ impl<'a> UnitPieces<'a> {
                 pending.push(rest);
                 pending.push(chunk);
             } else {
-                files.push(File { path, text });
+                files.push((File { path, text }, chunk));
             }
         }
         files
@@ -660,16 +701,65 @@ impl<'a> UnitPieces<'a> {
     fn pieces(&self) -> impl Iterator<Item = &'a Piece> + '_ {
         self.definitions
             .iter()
-            .copied()
+            .map(|(_, piece)| *piece)
             .chain(self.tests.iter().map(|(_, piece)| *piece))
             .chain(self.application)
     }
 }
 
-fn follow_uses<'a>(
+/// #3790: only the final split tells us which object holds a definition.
+/// Keep generic instances separate even when they share a declaration
+/// (GEN-2), and distinguish test roots from declarations (TST-2).
+#[derive(Default)]
+struct Placement<'a> {
+    definitions: BTreeMap<Used, (usize, &'a Piece)>,
+    tests: BTreeMap<(usize, usize), usize>,
+    applications: BTreeMap<usize, usize>,
+}
+
+impl<'a> Placement<'a> {
+    fn record(&mut self, module: usize, unit: usize, chunk: UnitPieces<'a>) {
+        for (used, piece) in chunk.definitions {
+            self.definitions.insert(used, (unit, piece));
+        }
+        for (test, _) in chunk.tests {
+            self.tests.insert((module, test), unit);
+        }
+        if chunk.application.is_some() {
+            self.applications.insert(module, unit);
+        }
+    }
+
+    /// Follow calls from definitions, never from their neighbours in a
+    /// shared object. The linker discards those unused sections (#3789).
+    fn link(&self, roots: impl IntoIterator<Item = (usize, &'a Piece)>) -> Vec<usize> {
+        let mut units = BTreeSet::new();
+        let mut pending = Vec::new();
+        for (unit, piece) in roots {
+            units.insert(unit);
+            pending.extend(piece.reach.uses.iter().cloned());
+        }
+        // TST-1, GEN-2: a test-specific instance replaces the ordinary
+        // body for this call. Only that exact definition is needed.
+        let mut reached = BTreeSet::new();
+        follow_uses(pending, &mut reached, |used| {
+            self.definitions.get(used).map(|(_, piece)| &piece.reach)
+        });
+        units.extend(
+            reached
+                .iter()
+                .filter_map(|used| self.definitions.get(used).map(|(unit, _)| *unit)),
+        );
+        units.into_iter().collect()
+    }
+}
+
+/// The lookup returns both declaration and instance for the full inventory,
+/// or just the placed definition for a selected link.
+fn follow_uses<'a, R: IntoIterator<Item = &'a Reach>>(
     mut pending: Vec<Used>,
     reached: &mut BTreeSet<Used>,
-    pieces: impl Fn(&Used) -> Vec<&'a Reach>,
+    pieces: impl Fn(&Used) -> R,
 ) {
     while let Some(used) = pending.pop() {
         if !reached.contains(&used) {
@@ -809,7 +899,7 @@ fn unit_text(
         let namespace = module_namespace(path);
         let declared = namespace.trim_start_matches("::");
         unit.push_str(&format!("\nnamespace {declared}\n{{\n"));
-        for piece in &content.definitions {
+        for (_, piece) in &content.definitions {
             unit.push('\n');
             unit.push_str(&piece.text);
             restore_after(&mut unit, &piece.text);

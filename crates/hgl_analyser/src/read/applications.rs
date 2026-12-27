@@ -12,7 +12,7 @@ use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
 use crate::{codes, error, local_error};
 
-use super::declarations::{Form, Kind, generic_forms};
+use super::declarations::{DescriptorUse, Form, Kind, generic_forms};
 use super::lengths::{Range as Beside, Stretch, Tries, Undecided, some_lengths_fit};
 use super::scan::{GenericList, generic_list};
 use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
@@ -2039,7 +2039,11 @@ impl Reader<'_> {
         };
         let written = written_type(body, parameter.annotation)?;
         let declaration = &self.program.modules[module].declarations[index];
-        self.written_admits((owner, body, written), declaration.at.file)
+        self.written_admits(
+            (owner, body, written),
+            declaration.at.file,
+            DescriptorUse::Destination,
+        )
     }
 
     /// The generic parameters of `target`, by where each is declared.

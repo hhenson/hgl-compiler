@@ -7,7 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_analyser::{DeclarationKind, Program, Role};
+use hgl_analyser::{DeclarationKind, Role};
+use hgl_lower::Lowered;
+use hgl_lower::instances::Instance;
 
 use crate::{PROGRAM, runtime};
 
@@ -134,26 +136,59 @@ pub(crate) struct ProgramNames {
     pub(crate) crates: Vec<String>,
     /// The function of each temporal function, by its module and its place
     /// there. Empty for any other declaration.
-    pub(crate) functions: Vec<Vec<String>>,
+    functions: Vec<Vec<String>>,
+    /// The name allocated for each lowered instance, by its position.
+    instances: HashMap<usize, String>,
 }
 
 impl ProgramNames {
-    pub(crate) fn of(program: &Program) -> Self {
-        let functions = program.modules.iter().map(|module| {
-            let mut names = Names::default();
-            // The helpers of a named test come last, and two tests may have
-            // one of the same name (TST-1).
-            let functions = module.declarations.iter().map(|declared| {
-                match declared.kind == DeclarationKind::Function(Role::Temporal) {
-                    true => names.give(&declared.name),
-                    false => String::new(),
+    pub(crate) fn of(lowered: &Lowered) -> Self {
+        let program = lowered.program;
+        let mut instances = HashMap::new();
+        let functions = program
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(index, module)| {
+                let mut names = Names::default();
+                let functions: Vec<_> = module
+                    .declarations
+                    .iter()
+                    .map(|declared| {
+                        match declared.kind == DeclarationKind::Function(Role::Temporal) {
+                            true => names.give(&declared.name),
+                            false => String::new(),
+                        }
+                    })
+                    .collect();
+                // Reserve every declared name before naming GEN-2 instances.
+                for (declaration, function) in functions.iter().enumerate() {
+                    if !function.is_empty() {
+                        for instance in lowered.instances.declared(index, declaration) {
+                            let name = names.give(&format!("{function}_{}", instance.suffix));
+                            instances.insert(instance.position(), name);
+                        }
+                    }
                 }
-            });
-            functions.collect()
-        });
+                functions
+            })
+            .collect();
         Self {
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
-            functions: functions.collect(),
+            functions,
+            instances,
+        }
+    }
+
+    /// The wiring function of a declaration or its concrete instance.
+    pub(crate) fn function(
+        &self,
+        (module, declaration): (usize, usize),
+        instance: Option<&Instance>,
+    ) -> &str {
+        match instance {
+            Some(instance) => &self.instances[&instance.position()],
+            None => &self.functions[module][declaration],
         }
     }
 }

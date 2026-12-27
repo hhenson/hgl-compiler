@@ -379,7 +379,7 @@ fn deeply_nested_abstract_atomic_generic_emits_without_depth_cutoff() {
 /// with no delta. A nullable field can need a leaf never constructed.
 #[test]
 fn whole_leaves_are_described_independently_of_delta_and_construction() {
-    let source = include_str!("../../../hgl_cli/tests/fixtures/demo.abstract_boundaries.hgl");
+    let source = include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.abstract_boundaries.hgl");
     let emitted = super::emit_with(
         &[("demo.abstract_boundaries.hgl", source)],
         &hgl_hgraph::runtime::provides,
