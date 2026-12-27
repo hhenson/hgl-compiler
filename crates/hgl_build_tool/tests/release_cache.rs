@@ -4,24 +4,67 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The build tool under test.
+fn tool() -> PathBuf {
+    // Packed tests carry the tool one directory above the test programs.
+    let program = std::env::current_exe().unwrap();
+    let packed = program.parent().unwrap().join("../hgl_build_tool");
+    if packed.is_file() {
+        packed
+    } else {
+        env!("CARGO_BIN_EXE_hgl_build_tool").into()
+    }
+}
+
+/// #3706: the audit's path walk is shared, and lies outside the build
+/// tool's own sources. Every other input is the checkout's.
+#[test]
+fn native_key_tracks_the_shared_path_resolver() {
+    let scratch = tempfile::tempdir().unwrap();
+    let copy = scratch.path();
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::create_dir(copy.join("crates")).unwrap();
+    for entry in fs::read_dir(&checkout).unwrap() {
+        let name = entry.unwrap().file_name();
+        if name != "crates" {
+            symlink(checkout.join(&name), copy.join(name)).unwrap();
+        }
+    }
+    symlink(
+        checkout.join("crates/hgl_build_tool"),
+        copy.join("crates/hgl_build_tool"),
+    )
+    .unwrap();
+    let resolver = copy.join("crates/resolve_path.rs");
+    let source = fs::read_to_string(checkout.join("crates/resolve_path.rs")).unwrap();
+    // A missing probe is no error for this target, so no toolchain is needed.
+    let key = |text: &str| {
+        fs::write(&resolver, text).unwrap();
+        let output = Command::new(tool())
+            .current_dir(copy)
+            .args(["native-key", "--target", "aarch64-apple-darwin"])
+            .env_remove("CMAKE_TOOLCHAIN_FILE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    let original = key(&source);
+    assert_eq!(key(&source), original);
+    assert_ne!(key(&format!("{source}// edited\n")), original);
+}
 
 #[test]
 fn package_restores_only_the_snapshot_that_was_built() {
     let scratch = tempfile::tempdir().unwrap();
-    // Packed tests carry the tool one directory above the test programs.
-    let program = std::env::current_exe().unwrap();
-    let packed = program.parent().unwrap().join("../hgl_build_tool");
-    let tool = if packed.is_file() {
-        packed
-    } else {
-        env!("CARGO_BIN_EXE_hgl_build_tool").into()
-    };
     let output = Command::new("/bin/bash")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .args(["-c", include_str!("release_cache.sh"), "release_cache.sh"])
-        .arg(tool)
+        .arg(tool())
         .arg(scratch.path().canonicalize().unwrap())
         .output()
         .unwrap();

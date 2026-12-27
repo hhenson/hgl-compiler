@@ -38,6 +38,8 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         "scripts/provision-hgraph-sdk.sh",
         "scripts/package-release.sh",
         "crates/hgl_build_tool/Cargo.toml",
+        // The audit's path walk, which `hgl prepare` shares.
+        "crates/resolve_path.rs",
     ];
     let environment = ["CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS"];
     let platform: &[&str] = match target {

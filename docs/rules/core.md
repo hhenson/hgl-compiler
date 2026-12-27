@@ -859,6 +859,10 @@ hgraph: partial
 - Writes input activity control and suppresses silent no-change collection updates. A window result holds its last arrival until the handler's evaluation finishes (END-9).
 - A keyed map reports a cleared window and a departing key together in
   the parent delta's `removed` set (#2161).
+- A growing list position holding a valid empty child can be dropped and
+  restored by a whole write or delta in one evaluation without a child tick.
+  A final drop or a gap clears it (TIME-7, TYPE-16, #3196).
+  Tests: `list_endpoints_tests.cpp`.
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
@@ -976,10 +980,12 @@ hgraph: partial
 - A reader observes the designated input, fixed-list or growing-list child, tuple or struct
   field, or dictionary entry, of an input that is a `ref` parameter or not, through the
   reference port, including changes caused by rebinding or removing the target.
-- An entry or a position that leaves its collection is cleared first, with all it holds, by the writer of
-  the dictionary, growing list or map result (`detail::withdraw_leaving`). An active ordinary reader of a saved reference
+- The writer clears an entry or position that leaves its dictionary, growing list or map result,
+  including a valid empty position at the end of the writer's evaluation (`detail::withdraw_leaving`,
+  `detail::withdraw_tail`, #3196). An active ordinary reader of a saved reference
   is woken once and sees no value or time; the reference is not written, so a `ref` follower stays quiet
-  (END-4, TIME-10, hgl_core#690, #2342). Left: a collection that a node of hgraph's own writes.
+  (END-4, TIME-10, hgl_core#690, #2342). This includes the keys of a dropped empty dictionary.
+  Tests: `saved_entries`. Left: a collection that a node of hgraph's own writes.
 - A keyed map's `ref` reader observes a change of the selected entry's designation.
   Writing a value to the same entry leaves that reader quiet (MAP-2, #2061).
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes

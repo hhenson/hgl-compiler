@@ -24,6 +24,11 @@ docs: done
 
 ## SDOC-3
 
+parser: done
+
+- A fence opening outside the section's four-space margin starts unheaded prose. The parser keeps its body and closing line with that prose (#2302).
+- An outdented fence that ends `Examples:` emits the local warning `doc.example_indent` at its `hgl` opener and at each later one, until a heading or prose at the margin (#2233, #2373, #3701).
+
 analyser: partial
 
 - A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation (SDOC-1)
@@ -81,17 +86,20 @@ docs: done
 
 ## SDOC-8
 
-docs: done
+docs: partial
 
 - HTML links a code span found in its comment's scope to the named declaration, when present in the site
 - A code span stays plain code when a parameter of the documented declaration hides its name or import qualifier (UNIT-10, UNIT-12).
+- A named test's comment and its declarations' comments link to names in that test's scope, including fields reached through their owner (TST-1, #2302).
 - Declaration links use the declared name, with a suffix for repeated names. Module filenames use the module name, including when the name needs a shorter filename.
+- Left: a code span naming both declarations of an FN-4 pair has no links (#2373).
 
 ## SDOC-9
 
 parser: done
 
 - An `hgl` fence in Examples is parsed as a named test at its source location
+- An outdented `hgl` fence after `Examples:` is shown only, including a fence in a Markdown quote (#2302)
 
 analyser: done
 

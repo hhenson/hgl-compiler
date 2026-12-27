@@ -6295,6 +6295,7 @@ fn a_bare_pack_in_a_condition_is_no_type() {
 /// generic value parameter where it is written, as one compared by `==` is.
 #[test]
 fn a_constant_after_not_equal_is_of_the_parameters_type() {
+    let mut cases = Vec::new();
     for (condition, code) in [
         ("mode {} .nothing", "name/member.unknown"),
         ("mode {} 1", "type/type.mismatch"),
@@ -6310,17 +6311,47 @@ fn a_constant_after_not_equal_is_of_the_parameters_type() {
             "operator f<const mode: Mode, const n: i64>(v: i64) -> i64\n\
              impl const fn f<const mode: Mode, const n: i64>(v: i64) -> i64 requires {} => 1",
         ] {
-            let [equal, unequal] = ["==", "!="].map(|relation| {
+            // Each declaration has its own private module on the original first line.
+            let pair = [("equal", "=="), ("unequal", "!=")].map(|(name, relation)| {
+                let name = format!("{name}_{}", cases.len());
                 let condition = condition.replace("{}", relation);
                 let declaration = declaration.replace("{}", &condition);
-                module(&format!("enum Mode {{ slow, fast }}\n{declaration}\n"))
+                let source = format!("module {name}\nenum Mode {{ slow, fast }}\n{declaration}\n");
+                (format!("{name}.hgl"), source)
             });
-            assert_eq!(unequal.summary(), equal.summary(), "{}", unequal.report);
-            let codes: Vec<_> = unequal.findings.iter().map(|f| f.code.as_str()).collect();
-            let expected: Vec<_> = [code].into_iter().filter(|code| !code.is_empty()).collect();
-            assert_eq!(codes, expected, "{condition}\n{}", unequal.report);
+            cases.push((pair, code));
         }
     }
+    let files: Vec<_> = cases
+        .iter()
+        .flat_map(|(pair, _)| pair)
+        .map(|(name, source)| (name.as_str(), source.as_str()))
+        .collect();
+    let checked = check(&files);
+    // Group by file, retaining the rest of each summary in diagnostic order.
+    let mut summaries = std::collections::BTreeMap::new();
+    for finding in &checked.findings {
+        let (file, position) = finding.at.split_once(':').expect("file:line:column");
+        summaries.entry(file).or_insert_with(Vec::new).push((
+            position,
+            finding.code.as_str(),
+            finding.rule,
+        ));
+    }
+    for (pair, code) in cases {
+        let [equal, unequal] = pair
+            .each_ref()
+            .map(|(name, _)| summaries.remove(name.as_str()).unwrap_or_default());
+        let source = &pair[1].1;
+        assert_eq!(unequal, equal, "{source}");
+        let codes: Vec<_> = unequal.iter().map(|&(_, code, _)| code).collect();
+        let expected: Vec<_> = [code].into_iter().filter(|code| !code.is_empty()).collect();
+        assert_eq!(codes, expected, "{source}");
+    }
+    assert!(
+        summaries.is_empty(),
+        "unexpected diagnostics: {summaries:?}"
+    );
 }
 
 /// GEN-10: only recovery inside the argument list changes view arity.

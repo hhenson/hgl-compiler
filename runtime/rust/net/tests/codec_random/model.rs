@@ -1,22 +1,12 @@
 //! Seeded test data and an independent whole-message encoder for #3610.
 //! Only the Source adapter is used by the production writer.
 
+pub(super) use super::random::Random;
 use hgl_net::Error;
 use hgl_net::codec::*;
 use std::any::Any;
 
-pub(super) struct Random(pub(super) u64);
-
 impl Random {
-    pub(super) fn bits(&mut self) -> u64 {
-        // SplitMix64 also disperses neighbouring seeds on their first draw.
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut x = self.0;
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        x ^ (x >> 31)
-    }
-
     pub(super) fn below(&mut self, limit: usize) -> usize {
         self.bits() as usize % limit
     }

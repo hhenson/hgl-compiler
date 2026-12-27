@@ -31,7 +31,7 @@ pub fn read_source(path: &Path) -> Result<Vec<u8>, ExitCode> {
     })
 }
 
-/// The source files of a program: each root that is a file, and every
+/// The source files of a program: each explicit file root, and every
 /// `.hgl` file under each root that is a directory.
 ///
 /// The compiler finds a module by the `module` line of its files, so the
@@ -47,11 +47,19 @@ fn find_sources(roots: &[SourcePath]) -> Result<Vec<SourcePath>, ExitCode> {
 /// visitor gets the written path, canonical identity and first path used
 /// for that source, so a path selector can match an alternate spelling.
 /// Each source has the tree of the root that reached it; of several, the
-/// tree that holds the file most closely.
+/// tree that holds the file most closely. Every root is checked before the
+/// first is read (LIB-6).
 pub fn discover_sources(
     roots: &[SourcePath],
     mut visit: impl FnMut(&Path, &Path, &Path),
 ) -> Result<Vec<SourcePath>, ExitCode> {
+    for root in roots {
+        root.check_root().map_err(|reason| {
+            progress::end();
+            eprintln!("hgl: {reason}");
+            ExitCode::from(EXIT_FAILED)
+        })?;
+    }
     let mut found: Vec<SourcePath> = Vec::new();
     // A file reached twice, through two roots or a link, is read once.
     // `canonicalize` gives a file's one true path, whatever path led to it.

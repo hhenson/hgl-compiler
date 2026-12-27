@@ -926,6 +926,17 @@ impl Module {
             .map(|&index| &self.declarations[index])
     }
 
+    /// The declarations `name` is bound to in the named test's own scope
+    /// (TST-1, FN-4). `test` is its position in [`Module::tests`].
+    pub fn lookup_in_test(&self, test: usize, name: &str) -> impl Iterator<Item = &Declaration> {
+        self.tests
+            .get(test)
+            .and_then(|test| test.scope.get(name))
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.declarations[index])
+    }
+
     /// Where the path of an application is written, in the line that
     /// heads its file (UNIT-14). `None` for a module.
     pub fn application_at(&self) -> Option<Location> {

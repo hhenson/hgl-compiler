@@ -111,10 +111,14 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         &mut warnings,
     )
     .map_err(failure)?;
-    args.directory = Some(project.directory().to_path_buf());
+    // LIB-6: report unknown keys even if a selected directory fails to resolve.
     for warning in warnings {
         eprintln!("hgl: {warning}");
     }
+    // Source discovery resolves the roots, after the lock, cache and compiler
+    // checks above (LIB-10 to LIB-13). A build does so under its workspace's
+    // lock, so that a root that fails withdraws the previous build.
+    args.directory = Some(project.directory().to_path_buf());
     if !project.dependencies.contains_key("std") && !project.test_dependencies.contains_key("std") {
         hgl_driver::report::install_hint(missing_std);
     }
@@ -258,6 +262,7 @@ fn source_roots(manifest: &Manifest, tree: &Arc<Tree>) -> Result<Vec<SourcePath>
 fn tree(manifest: &Manifest, kind: TreeKind, release: Option<String>) -> Arc<Tree> {
     Arc::new(Tree {
         directory: manifest.directory().to_path_buf(),
+        manifest: manifest.file.clone(),
         library: manifest.library.as_ref().map(|table| table.name.clone()),
         release,
         kind,
@@ -389,6 +394,7 @@ mod tests {
                     path: directory.join(source).join("m.hgl"),
                     tree: Some(Arc::new(Tree {
                         directory: directory.clone(),
+                        manifest: directory.join(MANIFEST_FILE),
                         library: Some(name.to_string()),
                         release: (*kind == TreeKind::Fetched).then(|| COMMIT.to_string()),
                         kind: *kind,

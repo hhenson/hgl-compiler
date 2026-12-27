@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
@@ -12,6 +12,9 @@ use regex::bytes::Regex;
 use walkdir::WalkDir;
 
 use crate::{Result, output};
+
+#[path = "../../../../resolve_path.rs"]
+mod resolve_path;
 
 const METADATA: [&str; 9] = [
     "cmake", "conf", "ini", "json", "pc", "toml", "txt", "yaml", "yml",
@@ -41,35 +44,7 @@ static ELF_DEBUG: LazyLock<Regex> =
 
 /// Resolve links in the existing part of a path, allowing a missing tail.
 pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
-    fn follow(path: &Path, links: usize) -> io::Result<PathBuf> {
-        let mut resolved = PathBuf::new();
-        for component in path.components() {
-            match component {
-                Component::ParentDir => {
-                    resolved.pop();
-                }
-                Component::CurDir => {}
-                Component::Normal(name) => {
-                    resolved.push(name);
-                    if let Ok(target) = fs::read_link(&resolved) {
-                        if links == 40 {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "too many symlinks",
-                            ));
-                        }
-                        resolved.pop();
-                        resolved = follow(&resolved.join(target), links + 1)?;
-                    }
-                }
-                other => resolved.push(other.as_os_str()),
-            }
-        }
-        Ok(resolved)
-    }
-
-    let path = std::path::absolute(path)?;
-    follow(&path, 0)
+    resolve_path::resolve_path(path, |part| Ok(part.read_link().ok()))
 }
 
 /// Read ELF debug sections after decompression, as the debugger does.
