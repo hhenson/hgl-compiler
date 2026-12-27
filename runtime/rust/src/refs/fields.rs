@@ -32,11 +32,13 @@ pub struct Fields<T, const N: usize> {
     // END-5. Each stamp already knows the cycle baseline. These stamps
     // remember the start of this evaluation, which can be a later walk.
     entry: [Stamp; N],
+    // A partial write starts an evaluation only for the child it touches.
+    written: [bool; N],
     revision: u64,
 }
 
 registered! {
-    [T: Stored, const N: usize] Fields<T, N> { Self { parts, entry, revision } }
+    [T: Stored, const N: usize] Fields<T, N> { Self { parts, entry, written, revision } }
 
     // TIME-7, TIME-9, CTRL-13. Rebase every child, including an omitted
     // subtree whose history may be needed on another walk of this cycle.
@@ -45,20 +47,40 @@ registered! {
         let mut valid = N == 0;
         for (i, part) in self.parts.iter_mut().enumerate() {
             let old = previous.map(|record| &record.parts[i]);
-            let before = self.entry[i];
-            let present = part.stamp() > NEVER;
-            let holds = part.inside_mut().prepare_write(old.map(Stamped::inside), now, write);
-            *part.history_mut() = if present && holds {
-                valid = true;
-                before.changed(now)
-            } else if before.time() > NEVER {
-                before.changed(-now)
-            } else {
-                before
+            let child_write = match write {
+                Write::Again => previous.map_or(Write::First, |record| record.child_write(i)),
+                _ => write,
             };
+            let present = part.stamp() > NEVER;
+            valid |= prepare_part(part, present, old, self.entry[i], now, child_write);
         }
+        self.written.fill(true);
         valid
     }
+}
+
+/// TIME-7, END-5. Whole and partial writes use the same evaluation
+/// baseline, even when the field itself contains another record.
+fn prepare_part<T: Stored>(
+    part: &mut Stamped<T>,
+    present: bool,
+    old: Option<&Stamped<T>>,
+    before: Stamp,
+    now: Time,
+    write: Write,
+) -> bool {
+    // Visit omitted subtrees too, to retain their pre-cycle history.
+    let holds = part
+        .inside_mut()
+        .prepare_write(old.map(Stamped::inside), now, write);
+    *part.history_mut() = if present && holds {
+        before.changed(now)
+    } else if before.time() > NEVER {
+        before.changed(-now)
+    } else {
+        before
+    };
+    present && holds
 }
 
 impl<T: Default, const N: usize> Default for Fields<T, N> {
@@ -66,12 +88,21 @@ impl<T: Default, const N: usize> Default for Fields<T, N> {
         Self {
             parts: std::array::from_fn(|_| Stamped::never(T::default())),
             entry: [Stamp::default(); N],
+            written: [false; N],
             revision: 0,
         }
     }
 }
 
 impl<T, const N: usize> Fields<T, N> {
+    fn child_write(&self, index: usize) -> Write {
+        if self.written[index] {
+            Write::Again
+        } else {
+            Write::First
+        }
+    }
+
     fn begin(&mut self, previous: Option<&Self>, write: Write) {
         let again = match write {
             Write::First => false,
@@ -161,24 +192,45 @@ impl<T: Stored + Default, const N: usize> Out<'_, Fields<T, N>> {
     /// and their timestamps (TIME-7). A loss starts the next record empty.
     pub fn set_field(&mut self, index: usize, value: T) {
         let now = self.now();
-        if !self.valid() {
-            // CTRL-13. Clear any stale values but retain the stamps of
-            // children lost on a preceding walk at this same time.
-            let mut empty = Fields::default();
-            empty.prepare_write(self.previous(), now, Write::First);
-            *self.inside() = empty;
-        } else if !self.changed() {
-            let fields = self.inside();
-            fields.entry = fields.parts.each_ref().map(|part| *part.history());
+        if !self.changed() {
+            if !self.valid() {
+                // CTRL-13. Discard stale values but keep the child history
+                // of a loss on an earlier walk at the same time.
+                let mut empty = Fields::default();
+                empty.prepare_write(self.previous(), now, Write::First);
+                *self.inside() = empty;
+            } else {
+                let fields = self.inside();
+                fields.entry = fields.parts.each_ref().map(|part| *part.history());
+                fields.written.fill(false);
+            }
         }
         let fields = self.inside();
-        let mut child = Out::new(&mut fields.parts[index], now);
-        child.write(value);
-        let changed = child.changed();
-        if !child.valid() && !self.inside().parts.iter().any(|p| p.stamp() > NEVER) {
+        let write = fields.child_write(index);
+        let mut next = Stamped::never(value);
+        let before = fields.entry[index];
+        let valid = prepare_part(
+            &mut next,
+            true,
+            Some(&fields.parts[index]),
+            before,
+            now,
+            write,
+        );
+        fields.parts[index] = next;
+        fields.written[index] = true;
+        if !valid && !fields.parts.iter().any(|p| p.stamp() > NEVER) {
             self.invalidate();
-        } else if changed {
+        } else if valid
+            || (0..N).any(|i| {
+                fields.written[i]
+                    && (fields.parts[i].stamp() > NEVER || fields.entry[i].time() > NEVER)
+            })
+        {
             self.publish();
+        } else {
+            // END-5. Only transient fields were written.
+            self.take_back();
         }
     }
 }

@@ -33,6 +33,9 @@
 //! - [`Ref`] is a result that names an endpoint, and [`Wiring::follow`] what
 //!   leads its readers there (`refs`). A member of a `map` that follows a key of
 //!   a dictionary around it wakes for that key alone (`wants`).
+//! - [`Feed`] and [`Wiring::subscription`] link service clients to an
+//!   adaptor. A subscription gathers one set of keys across the root and
+//!   its members, with [`Wiring::feedback_subscription`] for a delayed input.
 //! - [`Source`] drives a source body from one [`Yield`] to the next.
 //! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
 //!   of a list, each at its time (`replay`). A test gives its traces so.
@@ -90,6 +93,7 @@ mod replay;
 mod run;
 mod sched;
 mod scheduler;
+mod services;
 mod source;
 mod store;
 #[allow(unsafe_code, reason = "establishes which types may lie in a frame")]
@@ -110,7 +114,7 @@ pub use alarm::Alarm;
 pub use config::{Bounds, RunConfig};
 pub use failure::{Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};
-pub use host::Join;
+pub use host::{Join, mesh};
 pub use instance::Instance;
 pub use log::{Level, LogRecord, Logger, Said};
 pub use memory::{Stored, Wakes};
@@ -120,9 +124,11 @@ pub use refs::{Fields, Keyed, Named, Ref, Selected};
 pub use run::{ClockSource, Run};
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
+pub use services::{Feed, Subscription};
 pub use source::{Source, Yield};
 pub use store::Store;
 pub use table::endpoint::{Dict, Key};
+pub use table::set::Set;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::{BranchScalar, Cases};

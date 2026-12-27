@@ -326,6 +326,75 @@ fn a_move_samples_every_field_and_an_edit_only_the_changed_one() {
     assert_eq!(seen, [vec![(0, 1)], vec![(0, 2), (1, 9)], vec![(1, 8)]]);
 }
 
+type Pair = Fields<Quote, 2>;
+
+node! {
+    /// TIME-7. Mix whole and partial writes inside one map member.
+    EditPair, 9, {}, (step: i64) -> Pair,
+    |_own, out, cx| {
+        let both = || Quote::new(cx, [Some(1), Some(9)]);
+        let bid = |price| Quote::new(cx, [Some(price), None]);
+        match step.value() {
+            Some(1) => out.write(Pair::new(cx, [Some(both()), Some(both())])),
+            Some(2) => {
+                // The whole write is the first write to the second quote.
+                out.set_field(0, bid(7));
+                out.write(Pair::new(cx, [None, Some(bid(2))]));
+            }
+            Some(3) => {
+                // The intermediate ask never reached either reader.
+                out.set_field(1, both());
+                out.set_field(1, bid(3));
+            }
+            Some(4) => {
+                // The entire first quote is transient this time.
+                out.set_field(0, both());
+                out.set_field(0, Quote::default());
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+node! {
+    /// Compare the child stamps as well as the visible delta (END-5, CTRL-13).
+    ComparePair, 10, {}, (step: i64, book: Dict<i64, Pair>, selected: Pair) -> i64,
+    |_own, out, _cx| {
+        let step = *step.value().unwrap();
+        let direct = book.child(1);
+        for pair in [direct, selected] {
+            assert_eq!(pair.modified(), step != 4);
+            assert_eq!(pair.field(0).lost(), step == 2);
+            let quote = pair.field(1);
+            let ask = quote.field(1);
+            assert_eq!(quote.field(0).held_before(), step > 1);
+            assert_eq!(ask.held_before(), step == 2);
+            assert_eq!(ask.lost(), step == 2);
+            assert_eq!(quote.removed_fields().next(), (step == 2).then_some(1));
+        }
+        assert_eq!(delta(direct.field(1)), delta(selected.field(1)));
+        if selected.modified() {
+            out.write(*selected.field(1).field(0).value().unwrap());
+        }
+    }
+}
+
+/// TIME-7, END-5, CTRL-13. Each nested record starts with its own
+/// history, including when a sibling has already been written.
+#[test]
+fn nested_writes_share_history_only_for_the_same_child() {
+    shows("1 2 3 _", |w| {
+        let edits = keyed(w, &[&[Set(1, 1)], &[Set(1, 2)], &[Set(1, 3)], &[Set(1, 4)]]);
+        let book = w.map(MAP, Join::Inner, (edits,), |m, (v,)| {
+            m.node::<EditPair>((), (v,))
+        });
+        let key = row(w, "1");
+        let selected = w.select(book, key);
+        let step = row(w, "1 2 3 4");
+        w.node::<ComparePair>((), (step, book, selected))
+    });
+}
+
 type Nested = Fields<Quote, 1>;
 
 node! {

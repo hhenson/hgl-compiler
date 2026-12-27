@@ -2285,6 +2285,10 @@ hgraph: done
 - Item 6: carries the dictionary of a `publish`, a window's times shifted by the one step (`crossing.cpp`).
 - The arrivals of a channel are CSVC-12's.
 
+hgl-rust: partial
+
+- The hand-wired subscription schedules one wake for a nonempty key delta. Other forms and generation remain.
+
 ## CSVC-6
 
 analyser: done
@@ -2294,6 +2298,10 @@ analyser: done
 hgraph: done
 
 - `services.h` gives each client a `requestor_id` and each request a `request_id`, keeps a key that one client leaves as another joins, and drops an outcome for a key no longer outstanding.
+
+hgl-rust: partial
+
+- The hand-wired book coalesces joins and leaves of i64 keys. Request tracking and generation remain.
 
 ## CSVC-7
 
@@ -2440,6 +2448,10 @@ hgraph: done
 
 - `keys` and `requests` are valid and empty in the first cycle (`services.h`).
 
+hgl-rust: partial
+
+- The hand-wired keys input starts valid even without clients. Requests and generation remain.
+
 ## CSVC-25
 
 hgraph: done
@@ -2463,6 +2475,10 @@ hgraph: done
 hgraph: done
 
 - `services.h` holds a client's key while its argument is valid.
+
+hgl-rust: partial
+
+- Hand-wired subscriptions release invalid arguments and sample on rejoining. Window samples and generation remain.
 
 ## CSVC-30
 
