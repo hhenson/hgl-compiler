@@ -151,6 +151,10 @@ pub(super) struct Evidence {
     /// The value cannot itself be a type (TYPE-18), so a comparison
     /// with it also makes the other operand a value.
     non_type_value: bool,
+    /// True when only the name of a constant it is compared with says that
+    /// it is no type. Where it is a type, the fault is reported at that
+    /// name (UNIT-10), and so `as_value` does not have it.
+    by_constant: bool,
     /// True when something this pass does not read may yet say what
     /// it is: another constraint uses it, or it is given to a type whose
     /// declaration is not known.
@@ -165,6 +169,9 @@ pub(super) struct Evidence {
 #[derive(Clone, Copy)]
 enum Compared {
     Fixed(Kind),
+    /// The name of a constant that holds no type. Compared with a type, it
+    /// is reported there (`type.not_a_type`).
+    Constant,
     Parameter(usize, Location),
 }
 
@@ -172,6 +179,7 @@ impl Compared {
     fn kind(self, evidence: &[Evidence]) -> Kind {
         match self {
             Self::Fixed(kind) => kind,
+            Self::Constant => Kind::Value,
             Self::Parameter(index, _) if evidence[index].as_type.is_some() => Kind::Type,
             Self::Parameter(index, _) if evidence[index].non_type_value => Kind::Value,
             _ => Kind::Unknown,
@@ -194,8 +202,10 @@ impl Compared {
     }
 
     /// Record new evidence once. A Type value may compare with a type
-    /// without itself becoming a type parameter (TYPE-18).
-    fn infer(self, kind: Kind, evidence: &mut [Evidence]) -> bool {
+    /// without itself becoming a type parameter (TYPE-18). `from` is what
+    /// it is compared with: a literal is evidence that a constant's name
+    /// beside it is not (`by_constant`).
+    fn infer(self, kind: Kind, from: &[Self], evidence: &mut [Evidence]) -> bool {
         let Self::Parameter(index, used) = self else {
             return false;
         };
@@ -207,8 +217,19 @@ impl Compared {
                 said.as_type = Some(used);
             }
             Kind::Value if !said.non_type_value => {
-                said.as_value.get_or_insert(used);
+                let conflicts = said.as_type.is_some() && said.as_value.is_some();
+                said.by_constant =
+                    !conflicts && from.iter().all(|other| matches!(other, Self::Constant));
+                if !said.by_constant {
+                    said.as_value.get_or_insert(used);
+                }
                 said.non_type_value = true;
+            }
+            Kind::Value
+                if said.by_constant && from.iter().any(|other| matches!(other, Self::Fixed(_))) =>
+            {
+                said.as_value.get_or_insert(used);
+                said.by_constant = false;
             }
             _ => return false,
         }
@@ -1265,9 +1286,13 @@ impl Reader<'_> {
             };
             // An expression that needs a later pass leaves its comparison
             // open. A bare name of undetermined kind has no such reading.
-            let Some(subject) = self.compared(left.value) else {
+            let Some(mut subject) = self.compared(left.value) else {
                 continue;
             };
+            // `C in {T}` is not reported at C, so T has to be.
+            if *predicate == Predicate::Membership && matches!(subject, Compared::Constant) {
+                subject = Compared::Fixed(Kind::Value);
+            }
             let Some(members) = others
                 .iter()
                 .map(|other| self.compared(other.value))
@@ -1325,11 +1350,12 @@ impl Reader<'_> {
             let mut changed = false;
             for (subject, members) in relations {
                 if !members.is_empty() && members.iter().all(|m| m.kind(&self.evidence) == kind) {
-                    changed |= subject.infer(kind, &mut self.evidence);
+                    changed |= subject.infer(kind, members, &mut self.evidence);
                 }
                 if subject.kind(&self.evidence) == kind {
                     for member in members {
-                        changed |= member.infer(kind, &mut self.evidence);
+                        let from = std::slice::from_ref(subject);
+                        changed |= member.infer(kind, from, &mut self.evidence);
                     }
                 }
             }
@@ -1390,7 +1416,10 @@ impl Reader<'_> {
                         DeclarationKind::Struct
                         | DeclarationKind::Enum
                         | DeclarationKind::NativeType => Kind::Type,
-                        DeclarationKind::Constant => value(self.constant_admits(used, id)?),
+                        DeclarationKind::Constant if !self.constant_admits(used, id)? => {
+                            return Some(Compared::Constant);
+                        }
+                        DeclarationKind::Constant => Kind::Unknown,
                         _ => return None,
                     }
                 }
@@ -1576,6 +1605,8 @@ impl Reader<'_> {
                 continue;
             }
             match (evidence.as_type, evidence.as_value) {
+                // `x: Type = U` with `U == i64 && U == C`: reported at C.
+                (Some(_), Some(_)) if evidence.by_constant => {}
                 (Some(as_type), Some(as_value)) => {
                     // Reported at the later use; the other is shown.
                     let (at, other, other_is) = if as_type.span.start > as_value.span.start {
@@ -1596,6 +1627,9 @@ impl Reader<'_> {
                 }
                 (Some(_), None) => self.generics[index].kind = GenericKind::Type,
                 (None, Some(_)) => self.generics[index].kind = GenericKind::Value(Type::Unknown),
+                (None, None) if evidence.by_constant => {
+                    self.generics[index].kind = GenericKind::Value(Type::Unknown);
+                }
                 // Something may yet say what it is.
                 (None, None) if evidence.open => {}
                 // A callable's parameter that its signature does not

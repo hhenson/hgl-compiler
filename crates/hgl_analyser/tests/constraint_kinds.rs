@@ -405,3 +405,58 @@ fn a_settled_member_of_a_mixed_set_does_not_leave_the_subject_open() {
     );
     assert_eq!(values_first(&checked), ["Slot", "Of", "Same"]);
 }
+
+/// GEN-13a, UNIT-10: a type compared with a constant's name is one fault,
+/// reported at the constant. A use or a literal that makes a value of the
+/// parameter is another, and is reported at the parameter.
+#[test]
+fn a_type_compared_with_a_constant_is_reported_at_the_constant() {
+    let checked = module(concat!(
+        "const C: i64 = 3\n",
+        "const S: str = \"a\"\n",
+        "const fn right<T>(v: T) -> i64 requires T == C => 1\n",
+        "const fn left<T>(v: T) -> i64 requires C == T => 1\n",
+        "const fn unequal<T>(v: T) -> i64 requires T != C => 1\n",
+        "const fn member<T>(v: T) -> i64 requires T in {C} => 1\n",
+        "const fn holds<T>(v: T) -> i64 requires C in {T} => 1\n",
+        "const fn chain<T, U>(v: T) -> i64 requires T == U && U == C => 1\n",
+        "const fn twice<T>(v: T) -> i64 requires T == C && T == S => 1\n",
+        "const fn default<U>(x: Type = U) -> i64 requires U == i64 && U == C => 1\n",
+        "struct Row<T> requires T == C { v: T }\n",
+        "const fn literal<T>(v: T) -> i64 requires T == 3 => 1\n",
+        "const fn after<T>(v: T) -> i64 requires T == C && T == 3 => 1\n",
+        "const fn before<T>(v: T) -> i64 requires T == 3 && T == C => 1\n",
+        "const fn beside<T>(v: T) -> i64 requires T in {C, 5} => 1\n",
+        "const fn size<T, U>(v: T, x: list<i64, U>) -> i64 requires T == U && U == C => 1\n",
+        "const fn value<N>() -> i64 requires N == C => 1\n",
+        "const fn given() -> i64 => value<3>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:46 type/type.not_a_type UNIT-10",
+            "m.hgl:5:40 type/type.not_a_type UNIT-10",
+            "m.hgl:6:48 type/type.not_a_type UNIT-10",
+            "m.hgl:7:48 type/type.not_a_type UNIT-10",
+            // `C` before `in` is not reported itself.
+            "m.hgl:8:47 type/generic.kind_conflict GEN-13",
+            "m.hgl:9:59 type/type.not_a_type UNIT-10",
+            "m.hgl:10:46 type/type.not_a_type UNIT-10",
+            "m.hgl:10:56 type/type.not_a_type UNIT-10",
+            "m.hgl:11:67 type/type.not_a_type UNIT-10",
+            "m.hgl:12:29 type/type.not_a_type UNIT-10",
+            // A literal or a size makes a value of the parameter as well.
+            "m.hgl:13:43 type/generic.kind_conflict GEN-13",
+            "m.hgl:14:46 type/type.not_a_type UNIT-10",
+            "m.hgl:14:51 type/generic.kind_conflict GEN-13",
+            "m.hgl:15:42 type/generic.kind_conflict GEN-13",
+            "m.hgl:15:57 type/type.not_a_type UNIT-10",
+            "m.hgl:16:42 type/generic.kind_conflict GEN-13",
+            "m.hgl:16:48 type/type.not_a_type UNIT-10",
+            "m.hgl:17:65 type/generic.kind_conflict GEN-13",
+            "m.hgl:17:75 type/type.not_a_type UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
