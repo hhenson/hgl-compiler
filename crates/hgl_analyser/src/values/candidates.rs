@@ -2633,8 +2633,26 @@ impl<'a> Typer<'a> {
                 declared[index] = Some(parameter);
             }
         }
-        // Match each supplied argument, including every entry a pack captures.
         let value_candidate = candidate.kind.role() == Some(Role::Value);
+        // GEN-16b, GEN-1a: a requirement supplies types, with no hook
+        // read to turn a connection into its held value. Judge the
+        // substituted positions before ranking or testing the guard.
+        if requirement_probe
+            && value_candidate
+            && signature
+                .result
+                .iter()
+                .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
+                // GEN-10: a heterogeneous pack keeps its entries separately.
+                .chain(bound.iter().filter_map(|&place| match place {
+                    Place::Pack(..) => parameter_type(signature, type_packs, place),
+                    _ => None,
+                }))
+                .filter(|ty| !matches!(ty, Type::Endpoint(_)))
+                .any(|ty| super::held::temporal_in_ordinary(self.env.program, ty))
+        {
+            return false;
+        }
         for (given, &place) in given.iter().zip(bound) {
             if place == Place::OperatorGeneric {
                 continue;

@@ -7,7 +7,7 @@
 
 use super::arguments::{applies, given_none};
 use super::held::holds_trace;
-use super::held::{atomic_in_ordinary, ordinary_place};
+use super::held::{ordinary_place, temporal_in_ordinary};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, settled_packs, spreads_two_packs,
@@ -1450,17 +1450,15 @@ impl<'a> Typer<'a> {
             let Some(Argument::Type(ty)) = found else {
                 continue;
             };
-            let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
             let unfit = positions
                 .iter()
                 .filter(|position| mentions(position, &[generic.at]))
                 .any(|position| {
                     let given = Argument::Type(ty.clone());
-                    ty.any_part(&window, &|_| false)
-                        || atomic_in_ordinary(
-                            self.env.program,
-                            &substitute_within(position, &[(generic.at, &given)]),
-                        )
+                    temporal_in_ordinary(
+                        self.env.program,
+                        &substitute_within(position, &[(generic.at, &given)]),
+                    )
                 });
             if !unfit {
                 continue;

@@ -108,17 +108,18 @@ impl Value {
     }
 }
 
-/// ERR-12. A test always sees a binding as declared, before refinement.
-pub(crate) fn tested_as(
+/// ERR-12, TYPE-14. Test the binding before refinement. An omission
+/// marker leaves the held value's own nullability to decide the test.
+pub(crate) fn tested_as<'a>(
     local: Option<LocalId>,
     ty: &Type,
     null: bool,
-    nullable: impl Fn(LocalId) -> bool,
+    declared: impl Fn(LocalId) -> &'a Type,
 ) -> Tested {
     if null {
         Tested::Null
     } else if let Some(id) = local
-        && nullable(id)
+        && matches!(declared(id).omission_removed(), Type::Nullable(_))
     {
         Tested::Binding(id)
     } else if matches!(ty, Type::Nullable(_)) {
@@ -394,7 +395,7 @@ impl Values<'_> {
                         return None;
                     };
                     let test = tested_as(tested.local_read(), &tested.ty, is_null(tested), |id| {
-                        matches!(self.locals[id].ty, Type::Nullable(_))
+                        &self.locals[id].ty
                     });
                     K::TestNull(part(tested), equal, test)
                 }

@@ -7484,3 +7484,38 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         deferred.report,
     );
 }
+
+/// GEN-16b.2, GEN-1a, TYPE-12: a node asks for a value candidate
+/// with the stated types, even when its hook never calls that candidate.
+#[test]
+fn a_value_requirement_checks_the_instantiated_positions() {
+    let declarations = r#"operator same<A, B>(value: A) -> B
+impl const fn same<T>(value: T) -> T => value
+operator taken<V>(value: V) -> bool
+impl fn taken<V>(value: V) -> bool
+    requires same(V) -> V
+{ when valid([]) { return true } }
+"#;
+    for ty in [
+        "rolling_window<i64, 3, 2>",
+        "tuple<rolling_window<i64, 3, 2>, i64>",
+        "atomic<list<i64>>",
+        "tuple<atomic<list<i64>>, i64>",
+    ] {
+        let checked = module(&format!(
+            "{declarations}fn rejected(x: {ty}) -> bool =>\n    taken(x)\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:9:5 operator/operator.no_candidate GEN-5"],
+            "{ty}: {}",
+            checked.report
+        );
+    }
+    // TYPE-16: the operand of a delta is not an ordinary position.
+    let checked = module(&format!(
+        "{declarations}fn plain(x: list<i64>) -> bool => taken(x)\n\
+         fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

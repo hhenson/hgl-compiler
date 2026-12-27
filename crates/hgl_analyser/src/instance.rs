@@ -615,6 +615,8 @@ impl Program {
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);
+        let (module, declaration) = instance.declaration;
+        let node = self.modules[module].phases.get(declaration) == Some(&Some(Phase::Node));
         // ERR-12: a read a test proved not null is the payload of its
         // local's type. Where the instance's types make the two one, as a
         // `V?` of a `V` that is itself `i64?` is, the test narrowed
@@ -631,6 +633,18 @@ impl Program {
                     != Some(&expression.ty)
             {
                 expression.kind = ExprKind::Local(local);
+            }
+            // TYPE-14, TYPE-11, TYPE-9: only now may V? mark omission.
+            // A hook reads the held value, just as for a concrete input.
+            // Keep the declared type for wiring and endpoint questions.
+            if node && let ExprKind::Local(local) = expression.kind {
+                let declared = &locals[local].ty;
+                let published = declared.omission_removed();
+                if published != declared
+                    && (expression.ty == *declared || expression.ty == *published)
+                {
+                    expression.ty = crate::values::held_type(self, published);
+                }
             }
         });
     }

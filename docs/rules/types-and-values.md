@@ -574,6 +574,7 @@ parser: done
 
 analyser: partial
 
+- A generic hook reads the held value when substitution makes an input's `?` mark omission. A null test still sees any nullable payload inside an atomic (#3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)

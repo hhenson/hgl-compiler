@@ -30,7 +30,7 @@ use crate::type_facts::stays_atomic;
 /// A `Box<atomic<Order>>` holds a `Box<Order>`, as each field, so read, is
 /// the field of one. A struct with a `delta<T>` field keeps the argument
 /// it has for T: `delta<atomic<Order>>` and `delta<Order>` are two types.
-pub(super) fn held_type(program: &Program, ty: &Type) -> Type {
+pub(crate) fn held_type(program: &Program, ty: &Type) -> Type {
     Reading {
         program,
         purpose: Purpose::Value,
@@ -57,17 +57,20 @@ pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Typ
     Cow::Borrowed(ty)
 }
 
-/// GEN-1a, TYPE-12: true where `ty` has an `atomic` in an ordinary position
+/// GEN-1a, TYPE-12: true where `ty` has a window or an `atomic` in an ordinary position
 /// of its own: at any depth, but inside a `delta`, which asks what TYPE-16
 /// asks. A struct's argument stands where its fields have the parameter.
 ///
 /// An `atomic<U>` that may yet be a U, as `atomic<U?>` is for an `i64`
 /// (TYPE-9), is not told while U is not known.
-pub(super) fn atomic_in_ordinary(program: &Program, ty: &Type) -> bool {
+pub(super) fn temporal_in_ordinary(program: &Program, ty: &Type) -> bool {
     outside_a_delta(
         program,
         ty,
-        &|part| matches!(part, Type::Atomic(payload) if stays_atomic(payload)),
+        &|part| {
+            matches!(part, Type::RollingWindow { .. })
+                || matches!(part, Type::Atomic(payload) if stays_atomic(payload))
+        },
         &|asked| has_outside_a_delta(program, asked),
     )
 }

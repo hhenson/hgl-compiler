@@ -1392,3 +1392,68 @@ fn a_hook_that_gives_a_value_fails() {
     statements[0].kind = crate::code::StatementKind::Give(None);
     assert_eq!(check::nodes(&[node]), Err((0, "a hook gives a value")));
 }
+
+/// GEN-7, TYPE-14, ERR-12: a generic hook tests the value held by
+/// the input. Only an ordinary nullable binding tests its declared '?'.
+#[test]
+fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
+    use crate::code::{Tested, ValueKind as K};
+
+    for (ty, expected) in [
+        ("rolling_window<i64, 3, 2>", Tested::Present),
+        ("tuple<rolling_window<i64, 3, 2>, i64>", Tested::Present),
+        ("atomic<list<i64>>", Tested::Present),
+        ("tuple<atomic<list<i64>>, i64>", Tested::Present),
+        ("atomic<list<i64>?>", Tested::Optional),
+        ("list<i64>", Tested::Binding(0)),
+    ] {
+        let source = format!(
+            "module m
+fn present<V>(x: V?) -> bool {{
+    when valid([]) {{ return valid(x) && x != null }}
+}}
+fn seen(x: {ty}) -> bool => present<{ty}>(x)
+"
+        );
+        let mut node = checked_node(&source, "present");
+        let K::And(_, right) = &hook_value(&mut node, 0).kind else {
+            panic!("expected a short circuit for {ty}")
+        };
+        let K::TestNull(_, false, test) = &right.kind else {
+            panic!("expected a null test for {ty}")
+        };
+        assert_eq!(*test, expected, "{ty}");
+    }
+}
+
+/// RED-2, TYPE-14, ERR-12: the tree's optional zero is tested and then
+/// read under the proof, even for a tree with no positions.
+#[test]
+fn tree_reductions_lower_with_an_atomic_member_or_tuple_field() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn take_last<T>(left: T, right: T) -> T => right
+fn full(items: list<atomic<list<i64>>, 3>) -> atomic<list<i64>> =>
+    reduce{associative: true}(take_last, items)
+fn empty_tree(items: list<tuple<atomic<list<i64>>, i64>, 0>, zero: tuple<atomic<list<i64>>, i64>) -> tuple<atomic<list<i64>>, i64> =>
+    reduce{associative: true}(take_last, items, zero)
+"#,
+    )]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(
+        &program,
+        CallableLimits {
+            size: 200_000,
+            depth: 512,
+            growth: 64,
+        },
+        super::PASSES,
+        &mut diagnostics,
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(lowered.nodes.iter().next().is_some());
+    for node in lowered.nodes.iter() {
+        assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
+    }
+}

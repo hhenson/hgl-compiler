@@ -48,3 +48,22 @@ fn a_written_null_and_an_omission_are_one_wiring() {
     }
     assert!(!unit.contains("::hglrt::constant<"), "{unit}");
 }
+
+/// TYPE-14, TYPE-11, GEN-7: the window's held list is always present
+/// once the hook has checked validity. The input has no nullable wrapper.
+#[test]
+fn a_generic_null_test_reads_the_window_without_an_optional_wrapper() {
+    let unit = super::module(
+        r#"module m
+fn win(value: i64) -> rolling_window<i64, 3, 2> { when { return value } }
+fn present<V>(window: V?) -> bool {
+    when valid([]) { return valid(window) && window != null }
+}
+fn seen(value: i64) -> bool => present<rolling_window<i64, 3, 2>>(win(value))
+"#,
+    );
+    assert!(
+        unit.contains("static_cast<void>(::hglrt::window_value("),
+        "{unit}"
+    );
+}
