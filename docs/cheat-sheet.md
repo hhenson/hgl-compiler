@@ -369,6 +369,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 
 | Write | What is missing | Rule |
 | --- | --- | --- |
+| `dispatch label(what: atomic<Instrument>) -> str` | The concrete struct held by the first argument chooses an implementation at run time. **Not yet** ([#3844][i3844]) | [GEN-39][gen] |
+| `kind(Square(name: "b", sides: 4))` | With candidates for `Flat` and its parent `Shape`, preferring the nearer parent `Flat` is proposed and **not yet** supported ([#3850][i3850]) | [GEN-41][gen] |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
@@ -422,5 +424,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
 [i3826]: https://github.com/hhenson/hgl-compiler/issues/3826
+[i3844]: https://github.com/hhenson/hgl-compiler/issues/3844
+[i3850]: https://github.com/hhenson/hgl-compiler/issues/3850
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

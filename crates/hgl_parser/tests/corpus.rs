@@ -49,7 +49,30 @@ const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
 const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
+/// GEN-39 examples share the same pending declaration syntax.
+const fn dispatch(opening: &'static str) -> Pending {
+    Pending {
+        file: GENERICS,
+        opening,
+        reason: "GEN-39, TST-1: dispatch declaration (#3844)",
+    }
+}
+
 const PENDING: &[Pending] = &[
+    dispatch("module examples.dispatch_worth"),
+    dispatch("dispatch label(what: atomic<Instrument>) -> str { return what.id }"),
+    dispatch("module examples.dispatch_covered"),
+    dispatch("module examples.dispatch_generic"),
+    dispatch("module examples.dispatch_state"),
+    dispatch(r#"errors { "priced.no_price" }"#),
+    dispatch("module examples.dispatch_parts"),
+    dispatch("test by_block {"),
+    dispatch("module examples.dispatch_basket"),
+    Pending {
+        file: GENERICS,
+        opening: "mesh price(what: atomic<Instrument>) -> result<f64, error> {",
+        reason: "GEN-40: proposed mesh declaration (#3022)",
+    },
     Pending {
         file: DIAGNOSTICS,
         opening: "export operator debug_print<...As, ...Ks>(",
