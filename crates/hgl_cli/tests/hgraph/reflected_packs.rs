@@ -1,127 +1,10 @@
 //! Checks packs read through a callback's signature: computed spreads,
 //! written member types and what a `requires` proves about them.
 
-#[cfg(feature = "nightly")]
-use super::argument;
-use super::{hgl_in, scratch, sdk_named, text, write};
-
-/// FN-17, FN-18 and GEN-17: reflected callbacks carry their generic
-/// arguments and defaults to the hgraph target.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn reflected_pack_followups_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("reflected-pack-followups");
-    let file = write(
-        &root,
-        "demo.reflected_pack_followups.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/demo.reflected_pack_followups.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// FN-19, CTRL-16 and GEN-7: computed passes give only the entries that
-/// exist, including when a callee supplies its own default.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn computed_pack_passes_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("computed-pack-passes");
-    let file = write(
-        &root,
-        "demo.computed_pack_passes.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/demo.computed_pack_passes.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// GEN-8 and GEN-17: reflected types specialize function and operator calls
-/// in value and graph bodies and derive evidence from stated requirements (GEN-7).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn written_pack_member_types_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("written-pack-member-types");
-    let file = write(
-        &root,
-        "demo.written_pack_types.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with(
-            "rejection cases: 6 passed, 0 failed\nexecutable cases: 9 passed, 0 failed, 0 not run\n"
-        ),
-        "{stdout}"
-    );
-}
-
-/// GEN-7 and GEN-10: a body uses what its `requires` states of a pack, and
-/// each instance selects for the types it has (#2665).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn stated_pack_member_facts_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("stated-pack-member-facts");
-    let file = write(
-        &root,
-        "demo.pack_member_facts.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/demo.pack_member_facts.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
+use super::{argument, hgl_in, scratch, text, write};
 
 /// GEN-7, GEN-10 and GEN-17: evidence that leaves a member's type unknown
 /// does not prove the callee's requirement at the declaration.
-#[cfg(feature = "nightly")]
 #[test]
 fn an_unproved_reflected_type_rejects_at_the_declaration() {
     let root = scratch("unproved-reflected-type");
@@ -188,7 +71,6 @@ fn an_unproved_reflected_type_rejects_at_the_declaration() {
 
 /// GEN-3 and GEN-7: a finite membership that admits a failing type
 /// rejects the call before the caller's concrete instance is checked.
-#[cfg(feature = "nightly")]
 #[test]
 fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
     let root = scratch("unread-reflected-membership");
@@ -220,7 +102,6 @@ fn an_insufficient_reflected_membership_rejects_at_the_declaration() {
 /// so a call whose requirement a candidate meets only by an implicit
 /// result or nullable read rejects at the call (`requires.unmet`),
 /// instead of emitting an instance with no read (hgl_spec#306).
-#[cfg(feature = "nightly")]
 #[test]
 fn a_requirement_s_result_arrow_is_taken_as_written() {
     let root = scratch("requirement-result-arrow");
@@ -255,7 +136,6 @@ fn a_requirement_s_result_arrow_is_taken_as_written() {
 
 /// FN-19 and GEN-17: a computed spread emits its selected entries.
 /// A function inside an entry can capture its iteration key (FN-14).
-#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_emits_selected_key_captures() {
     let root = scratch("computed-pack-spread");
@@ -296,7 +176,6 @@ fn a_computed_pack_spread_emits_selected_key_captures() {
 }
 
 /// GEN-17 and FN-19: the keys in a computed spread are those of a type pack.
-#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_reports_a_value_pack_used_as_a_type_pack() {
     let root = scratch("computed-spread-value-pack");
@@ -322,7 +201,6 @@ fn a_computed_pack_spread_reports_a_value_pack_used_as_a_type_pack() {
 
 /// GEN-17 and FN-19: a written member type in a deferred entry keeps its
 /// type reading in calls, nested types and binding or parameter annotations.
-#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_preserves_written_pack_member_types() {
     let root = scratch("computed-pack-entry-types");
@@ -350,7 +228,6 @@ fn a_computed_pack_spread_preserves_written_pack_member_types() {
 
 /// CTRL-16 and FN-19: a constant range's pass gives the computed entry
 /// a compile-time name in both a graph statement and a list comprehension.
-#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_can_read_a_graph_range_binding_in_a_guard() {
     let root = scratch("computed-pack-graph-range-guard");
@@ -385,7 +262,6 @@ fn a_computed_pack_spread_can_read_a_graph_range_binding_in_a_guard() {
 
 /// FN-17, FN-19 and GEN-17: an entry recognizes the same direct
 /// callback operands and written member types as an ordinary expression.
-#[cfg(feature = "nightly")]
 #[test]
 fn computed_pack_entries_preserve_call_operands_and_type_places() {
     let cases = [
@@ -465,7 +341,6 @@ fn computed_pack_entries_preserve_call_operands_and_type_places() {
 
 /// FN-19, FN-17 and EXPR-3: invalid places, iterables and declaration-bound
 /// reads are diagnosed without unrolling the computed pack.
-#[cfg(feature = "nightly")]
 #[test]
 fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
     let cases = [

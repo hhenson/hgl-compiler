@@ -7,13 +7,15 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `if open { price }`, `switch route { case "left": ... }` over a connection | a struct `switch_00_` in the graph's struct, a child graph `branch_00_` in it for each branch, and its static `wire_`, which wires them with hgraph's `compiled::switch_` on the condition or the selector: `switch_00_::wire_(wiring_, open, price)`; a branch with store access or fallible ordinary composition work is compiled by its `compose` callback when selected, the others by `compile_subgraph` before the run |
+//! | `if open { price }` over a connection | a `switch_00_` struct whose `wire_` selects between child graphs with `::hglrt::if_<S>` |
+//! | `switch route { case "left": ... }` over a connection | the same child graph layout, with `wire_` selecting on the key through `::hglrt::switch_<S>` |
+//! | A branch's child graph | compiled by `compile_subgraph` before the run, or by its `compose` callback on selection when it needs store access or fallible ordinary composition |
 //! | A connection a branch reads of the graph around it (CTRL-7: "Captured temporal connections are bound whole") | an input of every branch, in the order of the locals, given to `switch_` |
 //! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given to `compile_subgraph` |
 //! | An `if` with no `else` whose value is used (CTRL-3, CTRL-13) | the branch of `false` gives `::hglrt::never<S>(wiring_)`, a connection that never ticks |
 //! | Selected outer bindings and a consumed `if` value (CTRL-4, CTRL-13, CTRL-14) | one port for a single result, or a structural bundle with a typed field per connection |
 //! | What a reader outside gets as a branch is selected (CTRL-13: "In that cycle the connection samples a result that holds a value") | `::hglrt::selected_result(wiring_, key_, selected_)` over what `switch_` gives, `selected_results` for several connections; in a branch, a result that may itself be selected goes through `::hglrt::branch_result`, which passes its sample on |
-//! | One that assigns nothing (CTRL-3: "An outputless if has no synthetic result") | branches with no result, `compiled::switch_sink_` |
+//! | One that assigns nothing (CTRL-3: "An outputless if has no synthetic result") | branches with no result, wired through `::hglrt::if_sink_` for `if` and `::hglrt::switch_<void>` for `switch` |
 //! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives |
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
 //! | `var x = c`, `x = d`, with `c`, `d` connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
@@ -22,7 +24,8 @@
 //!
 //! hgraph's `switch_` starts the branch a key selects, stops the one
 //! before, and keeps it while the key is published again as it was: a
-//! branch's state is fresh each time it is selected (CTRL-2). It binds the
+//! branch's state is fresh each time it is selected (CTRL-2). The runtime
+//! gives loss its own key to stop the branch in that cycle. The switch binds the
 //! started branch's inputs in that cycle, and an input bound to a valid
 //! output is then modified: the branch's nodes run once with the values
 //! held. A deferred branch's configuration is captured by value, its
@@ -685,7 +688,10 @@ impl Emitter<'_> {
             let mut parameters = vec![format!("[[maybe_unused]] ::hgraph::Wiring& {WIRING}")];
             let takes_key = matches!(branch.key, Key::Unmatched);
             if takes_key {
-                parameters.push(format!("::hgraph::Port<{key_schema}> key_"));
+                // CTRL-2, CTRL-6: only a present key can fail to match.
+                parameters.push(format!(
+                    "::hgraph::Port<::hgraph::TS<::hgraph::Optional<{key_type}>>> key_"
+                ));
             }
             let demand = &switch_refs.branches[position];
             let mut ref_bindings = Vec::new();
@@ -859,14 +865,21 @@ impl Emitter<'_> {
             erased.len(),
             erased.join(", ")
         ));
-        let mut arguments = format!("{WIRING}, key_.erased(), inputs_, ::std::move(branches_)");
+        let key = match selection.form {
+            Form::If => "key_.erased()",
+            Form::Switch => "key_",
+        };
+        let mut arguments = format!("{WIRING}, {key}, inputs_, ::std::move(branches_)");
         if let Some(fallback) = &fallback {
             arguments.push_str(&format!(", {fallback}"));
         }
         let selected = |schema: &str| {
-            format!(
-                "::hgraph::Port<void>{{{WIRING}, ::hgraph::compiled::switch_({arguments})}}.as<{schema}>()"
-            )
+            let select = if selection.form == Form::If {
+                format!("::hglrt::if_<{schema}>")
+            } else {
+                format!("::hglrt::switch_<{schema}>")
+            };
+            format!("::hgraph::Port<void>{{{WIRING}, {select}({arguments})}}.as<{schema}>()")
         };
         // CTRL-14: each of several connections has its own sample.
         let sampled = match schemas.len() {
@@ -904,9 +917,14 @@ impl Emitter<'_> {
                 let sink = holds.sink(&selected(&nothing), &nothing);
                 wiring.push_str(&format!("{deeper}{sink};\n"));
             }
-            None => wiring.push_str(&format!(
-                "{deeper}::hgraph::compiled::switch_sink_({arguments});\n"
-            )),
+            None => {
+                let select = if selection.form == Form::If {
+                    "::hglrt::if_sink_"
+                } else {
+                    "::hglrt::switch_<void>"
+                };
+                wiring.push_str(&format!("{deeper}{select}({arguments});\n"));
+            }
         }
         let text = format!(
             "// The `{what}` on line {line} over a connection (CTRL-2, CTRL-13 to CTRL-15): a child\n\

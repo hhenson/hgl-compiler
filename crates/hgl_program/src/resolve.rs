@@ -3107,8 +3107,8 @@ impl<'a> Resolver<'a> {
         }
         let name = node.identifiers().next()?;
         // ERR-13 and UNIT-10: result forms and the TIME-9 wake selector
-        // keep their meaning when called, even when the name is bound.
-        if reserved_call(&name.text) && node.is_callee() {
+        // keep their meaning when called, through grouping too (EXPR-1).
+        if reserved_call(&name.text) && (node.is_callee() || node.parent == Parent::GroupedCallee) {
             return None;
         }
         // SVC-16 item 1, LEX-10: "As the callee of a call in an adaptor's

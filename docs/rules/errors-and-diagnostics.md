@@ -91,6 +91,7 @@ analyser: partial
 lowering: partial
 
 - Says where building a graph can fail before its nodes start, through the graphs it calls, and so which child is composed when it is selected (`hgl_lower::graphs`, `selection`).
+- Says of each value function which contextual reads in its `expect` lines and its body end it with its own error (`hgl_lower::code::Function::propagates`), and whether a false line does (`raises`, FN-20, #3782). Tested in the golden `functions` and `tests/check.rs`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -201,7 +202,8 @@ hgraph: partial
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
-  The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
+  The replacement assertions in `hgl_cli/tests/fixtures/probe.captured_function.hgl`
+  run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
   with no cycles. Deferred construction and HGL start and stop failures escape
   enclosing boundaries with their raise sites (ERR-17). Host exceptions
@@ -267,6 +269,7 @@ hgraph: done
 analyser: done
 
 - In a value function, a hook and a graph a direct test against null refines an immutable nullable parameter, `let` or loop binding to its payload's type: in the branch the test holds for, across `!` and the Boolean connectives, and after a branch that returns
+- In a graph the proved read of an `atomic<T?>` is an `atomic<T>`, including before generic substitution. An outer `?` marking omission supplies no proof (TYPE-9, TYPE-14, #3815).
 - The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
 - A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
 - A test of a value, `shape is Round` (#2779), proves an immutable binding
@@ -293,6 +296,7 @@ hgraph: partial
 - Left: a test of a value, `shape is Round`, and a read of the struct it
   proves (#2779).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
+- Left: a guarded nullable field of an atomic struct in a graph (#3826).
 
 hgl-rust: partial
 
@@ -342,6 +346,12 @@ hgraph: partial
   END-9. List children and nested dictionary entries have the EXPR-7 limits.
   A sampled `publish` entry reads so too, at once and through a feedback
   (SVC-52, SVC-53).
+
+hgl-rust: partial
+
+- Checked reads of a hand-wired window report `value.unset_read` for a list
+  below the minimum, an absent arrival or an absent departure (#3798).
+  Generated reads remain open.
 
 ## ERR-15
 

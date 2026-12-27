@@ -640,11 +640,12 @@ analyser: done
 analyser: partial
 
 - A slice of a `str`, a `bytes`, a list or a window selects core's candidate of `slice`, and one of a tuple is written out (EXPR-35, GEN-19f). A call by name on connections waits as FN-11 says. Tests: `slices`, and core's `slices`.
-- Left: brackets in a graph (GEN-21h, #3720).
+- Brackets on connections wait for the parts written (GEN-21h, #3720).
+- Left: a slice of a connection of an `atomic<list<T, N>>` finds no candidate, as any call of a function of a `list<T>` with one does not (#2455).
 
 hgraph: done
 
-- Calls the natives of `slices.h` through core's candidates. Tests: `slices_tests.cpp`, `demo.called_slices`.
+- Calls the natives of `slices.h` through core's candidates. Tests: `slices_tests.cpp`, `demo.called_slices`, `demo.graph_slices`.
 
 ## TEN-1
 
@@ -821,8 +822,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
-- A window lends its arrival even below the minimum. An exit alone has no delta.
-  Reader sampling and checked reads remain open.
+- A window lends its arrival even below the minimum. At a sample or an
+  exit alone the checked delta read gives `value.unset_read` (#3798).
+  Propagating window deltas to parents remains open.
 
 ## END-4
 
@@ -857,8 +859,8 @@ hgl-rust: partial
 - Whole dictionary invalidation retires the entries and their designations.
   A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
-- A hand-wired count window hides its history on loss and starts afresh
-  at the next arrival. Invalidation of window children remains open.
+- Hand-wired windows start afresh after withdrawal, cancelling pending
+  exits, including one due that cycle. Invalidation of window children remains open.
 
 ## END-5
 
@@ -881,8 +883,9 @@ hgl-rust: partial
 
 - The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
-  at most one value by count. Count windows notify active readers even below
-  the minimum. Duration window notifications remain open.
+  at most one value by count. Both kinds notify active readers even below
+  the minimum. A simultaneous arrival and exit give one tick (#3798).
+  Composite window notifications remain open.
 
 ## END-6
 
@@ -900,8 +903,8 @@ hgraph: done
 hgl-rust: partial
 
 - The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated reads remain open.
-- Window storage retains the time of the latest arrival or exit across silence.
-  Samples and reads of the pre-evaluation time of a window output remain open.
+- Window readers see the latest arrival, exit or member sample time.
+  Generated reads of a window output remain open.
 
 ## END-7
 
@@ -974,11 +977,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The ring retains arrivals in order, lends departures and tracks validity,
-  minimum span or count, last change and next exit. The caller requests exits.
-  In `bench.collections::count_window`, arrivals wake the reader, which
-  borrows the held values oldest first once `all_valid` holds.
-  Reader samples, duration wakes and checked reads remain open.
+- `bench.windows` reads count and duration windows in graphs and map members.
+  Readers borrow the held list once ready and see departures even alongside
+  arrivals. A joining member samples the contents without either change.
+  The plan drops an unread window with its exit wake (#3798).
+- Capture, selection through references, composite deltas and emission remain open.
 
 ## END-10
 
@@ -1356,7 +1359,9 @@ runner: planned
 
 hgl-rust: partial
 
-- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end. Inheritance, computed bounds and real time remain unsupported.
+- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end.
+  The engine and test host share the exclusive ceiling even with no end (#3797).
+  Inheritance, computed bounds and real time remain unsupported.
 
 ## CRUN-3
 
@@ -1374,8 +1379,8 @@ runner: planned
 hgl-rust: partial
 
 - Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
-- Window exits use the microsecond step and exclude deadlines at or beyond
-  `forever`. Scheduling those exits remains open.
+- A duration window schedules its oldest arrival's exit one microsecond
+  past the maximum age, excluding deadlines at or beyond `forever` (#3798).
 
 ## CRUN-4
 
@@ -2128,7 +2133,7 @@ lowering: done
 
 hgraph: done
 
-- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A lifted call asks it of every input before it binds a value (`hgl_cli`'s `hgraph/lifted_admission.rs`), and so does a node's `expect` line (FN-20, `hgraph/expect_guards.rs`).
+- `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A lifted call asks it of every input before it binds a value (`hgl_cli`'s `hgraph/fixtures/full/validity/demo.lifted_admission.hgl`), and so does a node's `expect` line (FN-20, `hgraph/fixtures/calls_and_types/audit.expect_guards.hgl`).
 
 ## LIFT-12
 

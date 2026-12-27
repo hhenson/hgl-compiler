@@ -75,11 +75,12 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `prices[key]` of a dictionary connection in a graph, the key a connection or a value (EXPR-7) | A node of its own, `selected_00_`, written in the graph's struct as a lifted call's is: the dictionary an input observed for its membership (`InputActivity::Structural`), the key an input, a value one a constant connection, and a `REF` result that designates the entry the key names (`::hglrt::select_entry`), none where the dictionary holds none for it; given as a connection of the entry, `.as<...>()` |
 | `values[i]` of a growing list connection in a graph, the index a constant below zero, or one whose value is no constant lowering can read, a `const` parameter among them (EXPR-7, GEN-21, TIME-10) | A node of its own, `selected_00_`, written in the graph's struct as a lifted call's is: the list an input it observes, the index an input, a constant one a constant connection, and a `REF` result that designates the child the index names, counted from the list's current end (`::hglrt::select_element`), none where the list does not reach the position; given as a connection of the element, `.as<...>()`. A nonnegative constant uses `::hglrt::element_port(values, 1)` and hgraph owns the selection |
 | `return items[idx]` of a position of a fixed list that is no `ref` parameter, `out =` alike | Each position given to the node again, `::hglrt::element_port(items, 0)`, as a `REF` input it follows as it follows an input, `designated_01_0_`; the index checked as the `return` runs, `::hglrt::designated_position(idx, 3)` (`value.index_out_of_range` outside the list), and the position it names published, `::hglrt::designation_of(position, ...)`. A designation of another child, of a `ref` parameter's or a field, is reported |
-| `if` and `switch` over a connection in a graph (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13 to CTRL-15) | A struct `switch_00_` in the graph's struct, a child graph `branch_00_` in it for each branch, and its `wire_`, which wires them with `compiled::switch_` (`switch_sink_` where they give nothing) on the condition or the selector. A branch whose composition accesses the run store or includes an ordinary value that may fail is represented by `boundary_of`, a stable checkpoint signature and a `compose` callback that captures its configuration by value and calls `compile_subgraph` against the live wiring when selected; captured store aliases are rebound to its store; the others are compiled before the run (FN-9, ERR-5). A deferred arm with multiple outputs owns a structural reference terminal. A single deferred return uses `hglrt::selected_child_result`, a forwarding node that gives pass-through, projected and forwarding results a child-owned terminal as hgraph requires. A deferred return of what a selection in the branch gives may forward instead: its boundary is `hglrt::forwarding_boundary_of`, which sets `preserve_terminal` (CTRL-13). Each branch takes every connection a branch reads that has a value there, whole, and each ordinary value as an `hgraph::Scalar`; `hgl_lower::selection` supplies these captures, the continuations and each branch’s composition timing. A branch gives its consumed value and each outer binding it assigns. Multiple outputs travel as typed fields of one structural bundle (CTRL-4). A returning branch includes the continuation it can reach; the branch of no `else` gives `::hglrt::never`, and a `switch` with no `default` has one that fails with `switch.unmatched` and the selector (`::hglrt::unmatched`) What `switch_` gives goes through `::hglrt::selected_result`, which samples the held result once as a branch is selected (CTRL-13) |
+| `if` and `switch` over a connection in a graph (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13 to CTRL-15) | A struct `switch_00_` in the graph's struct, a child graph `branch_00_` in it for each branch, and its `wire_`, which wires them with `compiled::switch_` (`switch_sink_` where they give nothing) on a key that represents loss separately. For a `switch`, `hglrt::switch_` wraps each label and the selector in an optional. Its empty key selects a silent child, leaving the default for present values only. A branch whose composition accesses the run store or includes an ordinary value that may fail is represented by `boundary_of`, a stable checkpoint signature and a `compose` callback that captures its configuration by value and calls `compile_subgraph` against the live wiring when selected; captured store aliases are rebound to its store; the others are compiled before the run (FN-9, ERR-5). A deferred arm with multiple outputs owns a structural reference terminal. A single deferred return uses `hglrt::selected_child_result`, a forwarding node that gives pass-through, projected and forwarding results a child-owned terminal as hgraph requires. A deferred return of what a selection in the branch gives may forward instead: its boundary is `hglrt::forwarding_boundary_of`, which sets `preserve_terminal` (CTRL-13). Each branch takes every connection a branch reads that has a value there, whole, and each ordinary value as an `hgraph::Scalar`; `hgl_lower::selection` supplies these captures, the continuations and each branch’s composition timing. A branch gives its consumed value and each outer binding it assigns. Multiple outputs travel as typed fields of one structural bundle (CTRL-4). A returning branch includes the continuation it can reach; the branch of no `else` gives `::hglrt::never`, and a `switch` with no `default` has one that fails with `switch.unmatched` and the selector (`::hglrt::unmatched`) What `switch_` gives goes through `::hglrt::selected_result`, which samples the held result once as a branch is selected (CTRL-13) |
 | `var x = c`, `x = d` of connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
 | Keyed `map` over split dictionaries, and positional `map` over one split growing list (MAP-1, MAP-2, MAP-5 to MAP-10, TIME-7) | `hgl_lower::wire::KeyedMap` supplies the parent operands and a child graph whose call takes the key, split members, whole ports, configuration and captures by slot. The positional form has no key set. The list result is the `compiled::map_` output. A positional child returning its input uses `::hglrt::keyed_map_child_result` to publish in-place removals while the position survives (TYPE-16c, hgraph#2194). The C++ child puts the injected key first for hgraph and calls the callback in its declared order. hgraph gives a struct, tuple or fixed list made of separate connections to the children as one reference, and a child cannot bind to a part through it: a flag taken as the map is wired makes the child read the parts through a node of its own, `::hglrt::whole_input` (EXPR-9, EXPR-15). `compiled::map_` composes a `DeferredSubGraph` on the live store at each entry (FN-9, MAP-7). Its callback owns ordinary configurations. For a single split dictionary without explicit keys, `preserve_terminal` allows a nonnullable boundary input or projection as the result. A nullable result may widen a plain input or field. The child publishes it through a terminal of the declared type (TYPE-14). Other maps give boundary inputs, local field projections and structural results a child-owned writer. A whole node output backed by `REF<V>`, such as a growing-list element, also needs a writer when the declared result is `V`. For multiple split dictionaries it uses an explicit key set or the key-set intersection, union, or first split input. Intersection and union visit changed memberships, sampling the current sets on validity changes and new bindings. `::hglrt::published_map_entries` reads sparse membership, removal and modification cursors, holds a second copy of each entry, and supplies the keys seen by SET-1. A dictionary has one clock for its keys and one for its values in hgraph. The key of a child without a value moves only the first, through the storage's own key operations, as a public write would tick the dictionary (TIME-7). A node that copies such a dictionary (`::hglrt::keyed_detail::DictionaryForward`, `::hglrt::map_split`) therefore takes its key set as a second input, and where its values hold dictionaries the ticks of their keys as a third (`KeyTicks`, `::hglrt::map_rows_split`). A child whose result is a dictionary always has its own writer, which wakes the enclosing map when only keys change. hgraph empties the result of a replaced `switch_` branch only if it is valid, so a branch that gives a dictionary goes through `::hglrt::selected_dictionary`, whose node drops the keys left there as it starts. A map of a function that gives no result is a statement, `compiled::map_sink_` with the same inputs, split positions, keys and deferred child, whose `compose` gives nothing: no child result and no published copy. `map_sink_` has no node to name, so where the children hold a client of a service the statement is `compiled::map_` of `::hglrt::services::Sink` of the child, which never ticks, read by `::hglrt::services::holding_sink` (SVC-13). |
 | Ordered reduction over a growing list (RED-5, FN-14, TYPE-14) | `hgl_lower::wire::Reduction` supplies the list, the seed with any widening, and a child graph over the accumulator, member and captures. The target passes captures in `hglrt::captures` and gives a nullable accumulator a child-owned terminal. |
 | `for item in items` over a connection of `list<T, N>` (CTRL-7, CTRL-15) | The body `N` times where the graph is built, each in a block where `item` is the list's child at that position |
+| A block that gives a connection (CTRL-10) | Its statements where the statement that reads it stands, then its tail; each local has a C++ name of its own |
 | An `if` over an ordinary value whose value is a connection (CTRL-1, CTRL-13) | C++'s `if` where the graph is built, in a lambda called where it stands; a branch of no value `::hglrt::never` |
 | A `const` parameter of a node, a source, a lifted call or a branch (FN-1) | Its `hgraph::Scalar` (`emit/configuration.rs`): of the value's own type where hgraph has a scalar or nominal bundle for it, a scalar, `error`, an enum, a struct hgraph holds as a nominal bundle and can hash, so one with no `result` at any depth (`configuration::bundle`, hgraph#1834), a non-empty tuple or fixed list whose every part is a supported native part and a nullable of one (`configuration::native`, hgraph#2000), an unsized list of a value the library names (`hglrt::type_name`), and a nullable of a value it names that `std::hash` also hashes (`configuration::hashed`); and of `::hglrt::configured<T>` for any other value, a set or a dictionary on its own, a struct hgraph does not hold as a bundle or cannot hash, an empty tuple or fixed list or one with an unsupported part, or a nullable whose payload is neither native nor both named and hashed (`tuple<set<i64>, i64>?`). A supported native part is a scalar other than `any`, `timezone` and `zoned_time`, `error`, an enum, a bundled struct, such a tuple or fixed list, or an unsized list or a nullable that is of its own type here; so a `timezone` alone is direct, and `tuple<timezone, i64>` and `list<timezone, 2>` are `configured<T>`. A direct unsized list or nullable may hold sets and dictionaries (`list<set<i64>>`, `set<i64>?`): it is an opaque scalar and a supported part (`tuple<set<i64>?, i64>`). The store's boundary is distinct (CAP-6, the `get`, `has`, `put` row): it holds `tuple<timezone, i64>` and `list<timezone, 2>` natively, and a tuple or fixed list with an unsized list or nullable part in `Stored<V>`; an eligible fixed-list part is native, recursively. `configured<T>` holds it whole as an atomic of hgraph's with the value's hash and equality, so that hgraph interns two nodes as for any configuration. It is given as `::hglrt::configured<T>{value}` where the node is wired, and read as `name.value().held` in a hook; a nullable one is tested against null, and read narrowed, as the optional the `Scalar` holds (ERR-12) |
 | A node whose opaque configuration can hide an `f64` | Wired with `Wiring::add_unique_node` and not `hgraph::wire` (`nodes::opaque_float_configuration`, NUM-2): hgraph compares native Float zero signs directly and inside nominal bundles, tuples, fixed lists and their nullables ([hgraph 1834](https://github.com/hhenson/hgraph/issues/1834), [hgraph 1866](https://github.com/hhenson/hgraph/issues/1866), [hgraph 2000](https://github.com/hhenson/hgraph/issues/2000)), so plain `f64`, bundled structs and native tuples and fixed lists use ordinary `hgraph::wire`, while opaque atomics that can hold an `f64` (such as unsized lists, sets, dictionaries, nullable scalars, and structs that are not such a bundle), on their own or as a part, keep unique wiring |
@@ -701,7 +702,63 @@ stem. In a multi-file module, part `rates` of `desk` produces
 `mod-desk-rates.cpp`. Above 128 KiB the assembler halves the sequence of
 pieces until each unit fits or holds one piece. Further units use suffixes
 `.2.cpp`, `.3.cpp` and so on. Each has its own line mappings (TST-15).
-The linker takes all units of each reachable module and view.
+A full build links all units of each reachable module and view. Most
+definitions in a shared module can be unused in any one executable.
+After the provider object checks (NATIVE-7), Apple's linker discards
+unreachable definitions with `-dead_strip`. On Linux the compiler gives
+each function and datum its own section (`-ffunction-sections`,
+`-fdata-sections`) for GNU ld or lld to discard with `--gc-sections`.
+
+For `hgl test --test NAME` and `hgl run` (#3790), assembly records the
+final unit of each definition after splitting. Starting at the chosen
+tests or run statement, it follows calls by module, declaration and
+instance suffix (GEN-2). A test-scoped candidate can give the same
+declaration a different body (TST-1). Calls from other definitions in
+the same object add no link inputs because their sections are discarded.
+The driver still checks the program's providers before linking (NATIVE-7).
+
+The stamp keeps the complete checked inventory (TST-14). A partial test
+stamp also records which qualified names the entries register (TST-15).
+Another name in the same module extends its registration. Unchanged
+module sources keep their objects and statement maps. A partial run
+stamp covers the applications with verified executables. A full build
+always completes a partial inventory, including units no entry uses.
+
+To inspect the plan, add `--test abs_ignores_an_order_that_always_holds`
+to the Core command below. With Core `0619f072`, the selected entry needs
+three module objects (the test, Core's eighth unit and its calendar part).
+The full plan has 147 module objects and 20 entries.
+
+Measurements for #3789 use macOS arm64, Apple clang 21, SDK 0.9.41 and
+a release CLI, one run per variant. CPU includes descendants. To repeat,
+run `hgl test spec/hgl_core/tests/core_conformance --target hgraph -j8
+--keep DIR --record FILE` in a fresh workspace per variant.
+
+- With 137 objects common to 20 test links, removing the executables and
+  replaying only the link edges with `ninja -j8` took 1.60 → 0.59 s
+  (41.98 → 17.02 CPU s). Executables totalled 4,104,323,344 →
+  173,534,416 bytes. All 456 results and the recording matched byte for byte.
+- For 147 module objects, 146 including the same 1,060,082-byte Core
+  header, `ninja -j8` on the module objects alone took 30.22 → 26.86 s
+  (233.32 → 204.20 CPU s) including precompilation. All objects matched
+  byte for byte. Remove the objects and workspace PCH before replay.
+- Run `hgl build`, `hgl run`, `hgl test` twice in that order, each with
+  `examples/pricing --target hgraph -j8 --keep DIR --progress json`.
+  With one shared directory, the second build and test fell from 9 and
+  14 compiles to zero each (2.74 → 0.06 s and 2.87 → 0.12 s).
+  Both application runs reused the build.
+
+The driver estimates repeated parsing from the generated bytes in the
+plan. It precompiles Core when the extra copies of its declarations
+(one per planned reader after the first) exceed the combined size of
+Core, the readers' sources and their module headers, each counted once.
+Programs with native providers retain their include order. Clang chains
+the runtime PCH. GCC reads the runtime and Core into one PCH. Only
+existing Core readers use the wrapper. Ninja tracks the wrapper, Core
+declarations (including generic instances, GEN-2) and transitive type
+headers, so an unchanged header survives body edits.
+The PCH is a verified workspace artifact. Compiler dumps beside it use
+the same digest tracking as object side files. `--no-pch` disables both levels.
 
 `hgl build --compile-commands` writes `compile_commands.json` in the
 workspace using `ninja -t compdb` for its module, entry and provider rules.
@@ -746,10 +803,22 @@ local description. In workspaces, generated C++ sources and provider digests
 need their compiler header, and compiled or linked outputs need a matching
 stamp digest. The output preflight protects scanned provider inputs alongside
 discovered HGL sources.
+Tests can add generic instances to shared headers (GEN-2, TST-2).
+Keep the first inventory at the workspace root and the other under
+`.hgl-tests` or `.hgl-production`, each with its own generated files,
+Ninja state, objects, executables and stamps. Both take the outer lock
+first. A child containing more than its lock needs a recognized manifest
+or stamp. A clean clears both, leaves the child's manifest header for
+ownership and builds the requested inventory at the root. A run opens
+production first so an early failure withdraws its stamp. If the
+production child cannot open, the run keeps the outer lock and checks
+the mixed application for reuse. It reports the child error only if
+production needs rebuilding.
+
 The inventory records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
 A rebuild atomically moves the previous stamp aside. A failed or interrupted
-build leaves no runnable stamp. Its predecessor's digests remain available
+build leaves no runnable stamp in that inventory. Its predecessor's digests remain available
 to verify incremental outputs when the build is retried. Ninja receives the
 outputs that still match those digests and rebuilds unverified outputs.
 An ordinary build or run checks rejection owners as source. When a
@@ -776,10 +845,10 @@ The driver writes each generated file and `build.ninja` where its
 contents change. Module and type headers include `hglrt/hglrt.h` directly.
 For module units, Ninja adds a forced include only when the toolchain has
 a precompiled header. A test entry uses the light host header
-(`hglrt/host.h`). A test
+(`hglrt/host.h`). A full test
 executable links its entry, its module's definition and test units where
 present, and their transitive dependencies. An application executable links
-its entry and its reachable production units. A unit is linked whole.
+its entry and its reachable production units.
 Executables run side by side. File stems replace each dot of a module
 or application path with a hyphen and mark folded uppercase letters
 with `+`. The `mod-`, `type-`, `test-mod-`, `test-` and `app-` prefixes
@@ -831,6 +900,17 @@ keeps to its share: one compile for each processor takes up to 26 GB. Pass `--ga
 to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
 `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
+
+Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder
+under `hgraph/fixtures/` as a single HGL program. Add related modules
+there, keeping candidates that change another test’s resolution in
+separate programs. The `full/` folders run outside the pull request gate.
+The harness lists the files independently and parses their explicit
+paths (UNIT-1). It matches the CLI's directory run to that inventory
+by case kind and source position in the JSON results (TST-12 to TST-15),
+including integration cases when requested (TST-17). Every case must
+pass exactly once.
+
 The Linux and macOS C++ jobs run the SDK suite and the Core conformance
 gate below. Both platforms also run the SDK with `HGL_CPP_FLAGS` naming
 the address and undefined-behaviour sanitizers. macOS runs Core with

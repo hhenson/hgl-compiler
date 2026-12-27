@@ -52,6 +52,10 @@ export fn trend(reading: f64) -> f64 {
     return readings[-1] - readings[0]
 }
 
+/** The mean of the newest `count` of the last three readings. */
+export fn recent_average(reading: f64, count: i64) -> f64 =>
+    mean_of(last_three(reading)[-count:])
+
 /** Each of `values` in turn, `every` apart. */
 export fn ticks(const values: list<f64>, const every: duration = 2s) -> f64 {
     for value in values {
@@ -92,6 +96,10 @@ test a_full_window_drops_its_oldest {
 
 test the_trend_is_the_newest_less_the_oldest {
     assert eval trend(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.0, 2.0, 2.0, 5.0]
+}
+
+test the_reader_says_how_many_readings_count {
+    assert eval recent_average(reading: [1.0, 2.0, 6.0, _], count: [_, _, 2, 1]) == [_, _, 4.0, 6.0]
 }
 
 test a_reading_leaves_five_seconds_after_it_arrived {

@@ -90,6 +90,11 @@ restored in one evaluation of the source: neither list runs; the member is woken
   each level (outer `touched`, then inner).
 
 ## 3. `switch` and temporal `if`
+**As built for scalar results (#3797).** The switch copies its result and drops the old frame after stops.
+One region fits the largest arm. Each start runs the initializers in that region.
+Only nested hosts save their own reusable buffers by arm. See [the counts](DECISIONS.md#bounded-storage-3797).
+
+**Design including results with readers of the old frame.**
 - **A flip at T, in order:** stop the old branch (hooks in reverse, `gen` raised); image of the new one into the other region,
   `init`s, hooks; its first evaluation; in H's epilogue the resolver's slot takes the new result or, if the branch gave none,
   loses its value. hgraph withdraws the old value (switch_node.cpp:360-376 (helper); OPEN G12 is with the architect).
@@ -166,10 +171,10 @@ What `mesh` adds, as a host kind of its own; `map` and the other hosts pay nothi
 | Part | What it is |
 | --- | --- |
 | Rank of a member | An array of the host by slot, beside `gen`; not in the frame. The host's routine takes the due members by (rank, slot) |
-| Who reads whom | Per selection an edge: the key, slot and generation that it reads, a weak designation (`references.md` 4.2), listed at both members. A new edge puts the asked member below the reader where that moves nothing else, or raises the reader and its readers. The reader of an edge that closes a circle is held, and it is an error only if somebody still needs it at the end of the cycle (`mesh.md` 3) |
+| Who reads whom | Per selection an edge: the key, slot and generation that it reads, a weak designation (`references.md` 4.2), listed at both members. A new edge puts the asked member below the reader where that moves nothing else, or raises the reader and its readers. An edge that closes a circle makes one group of its members, with one rank, and each of them gives an `err` (the owner, 27 December; `mesh.md` 2 and 3) |
 | A pause | One more answer of a piece beside `Idle`, `Ran` and `Fail`: "waits for slot s". Only the resolver of a selection in a mesh gives it, and only the walk and the host read it, so generated code does not change |
-| A key that is absent | The wanted key starts a member in this cycle; it stops when nobody asks for it any more |
-| A reader outside | A `map` or the graph around may ask by key too. Its host answers "waits", and the walk runs the mesh's piece again and then the reader's. The whole of a result is closed after all who ask it (`mesh.md` 1) |
+| A key that is absent | Where a member asks for it, it starts a member in this cycle; it stops at the end of the cycle in which nobody asks for it any more |
+| A reader outside | Every call of a mesh that stands in no implementation of a mesh is a request, as of a `subscribe`: a member that lives is read at once, and the key reaches the mesh in the next cycle, through a feedback. So the host, one for all meshes that are joined by calls in line, has one turn in a cycle, as section 0 has it, and no host outside waits (the owner, 27 December; `mesh.md` 1) |
 | Two frames at once | The member that runs is exclusive, and all others are shared: a result of any size is read where it lies, and nothing is copied. Where each frame is an allocation of its own (#3018), the host takes the running one out of its table, and no new view is needed. The slab needs one function of the unsafe core, with its own Miri tests: this slot to write, all others to read, the same slot refused |
 
 - To keep from version 1 (PLAN.md section 4): the one routine that picks the next member, bits cleared piece by piece, and no
@@ -202,7 +207,7 @@ gave up threads inside a graph; this is the one place the owner's ruling opens.
 | # | Engine-core | Here | Reason |
 | --- | --- | --- | --- |
 | 1 | A pair of the tree holds one bit | Two: section 4's table | RED-2: an `f` that ran and gave none lets the other side pass; one that waits does not |
-| 2 | A `switch` holds a block per branch | Two regions of the largest, or one (section 3) | Bytes in every member that holds a `switch` with many cases; a start is an image copy either way |
+| 2 | A `switch` holds a block per branch | Two regions of the largest, or one (section 3) | Bytes in every member that holds a `switch` with many cases. Scalar arms rerun initializers (#3797) |
 | 3 | `start_no`, a run counter, 8 B a child, one sort at the end | The cycle of the start, already in the header, then the place in the structure; nothing at all if "For the owner" 3 is b | A shared counter cannot be taken by members in parallel, and the order between members is not promised |
 | 4 | "Removal walks the value" | Not for a stopped member's result; inner `gen`s stay | Section 2: no restore is possible, the outer `gen` closes every path |
 | 5 | Ordered form reads "the last valid step below" | An index of 4 B a position | No search, no copy of the accumulated value |

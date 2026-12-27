@@ -1,0 +1,576 @@
+module review.across
+
+# eval-run: compiler, 35 tests: reference routing across native switch boundaries
+# CTRL-2, TIME-10, FN-16, END-10
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+fn pick(sel: i64, a: i64) -> ref i64 {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return a }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+fn pick2(sel: i64, a: i64, b: i64) -> ref i64 {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return a }
+        if sel == 2 { return b }
+        if sel == 3 { invalidate(out) }
+    }
+}
+
+fn relay_ref(trigger: i64, ref x: i64) -> ref i64 {
+    when modified(trigger) { return x }
+}
+
+fn presence(probe: i64, ref x: i64) -> bool {
+    when modified(probe) { return valid(x) }
+}
+
+fn read_ord(probe: i64, x: i64) -> bool {
+    when modified(probe) && valid([]) { return valid(x) }
+}
+
+fn count_ref_switches(ref x: i64) -> i64 {
+    state n: i64 = 0
+    when modified(x) {
+        n = n + 1
+        return n
+    }
+}
+
+fn present(open: bool, sel: i64, a: i64, probe: i64) -> bool {
+    let x = pick(sel, a)
+    if open { presence(probe, x) }
+}
+
+fn present_empty_relay(open: bool, sel: i64, trigger: i64, a: i64, probe: i64) -> bool {
+    let raw = pick(sel, a)
+    let x = relay_ref(trigger, raw)
+    if open { presence(probe, x) }
+}
+
+fn follow_switch_count(open: bool, sel: i64, a: i64, b: i64) -> i64 {
+    let x = pick2(sel, a, b)
+    if open { count_ref_switches(x) }
+}
+
+fn mixed_one(open: bool, show: bool, sel: i64, a: i64, probe: i64) -> bool {
+    let x = pick(sel, a)
+    if open {
+        if show { presence(probe, x) } else { read_ord(probe, x) }
+    }
+}
+
+fn inner(show: bool, x: i64, probe: i64) -> bool {
+    if show { presence(probe, x) }
+}
+
+fn through(open: bool, show: bool, x: i64, probe: i64) -> bool {
+    if open { inner(show, x, probe) }
+}
+
+fn nested(open: bool, show: bool, sel: i64, a: i64, probe: i64) -> bool =>
+    through(open, show, pick(sel, a), probe)
+
+fn inner_mixed(show: bool, x: i64, probe: i64) -> bool {
+    if show { presence(probe, x) } else { read_ord(probe, x) }
+}
+
+fn through_mixed(open: bool, show: bool, x: i64, probe: i64) -> bool {
+    if open { inner_mixed(show, x, probe) }
+}
+
+fn nested_mixed(open: bool, show: bool, sel: i64, a: i64, probe: i64) -> bool =>
+    through_mixed(open, show, pick(sel, a), probe)
+
+fn record_init(trigger: i64) {
+    inject global_state
+    when modified(trigger) { put(global_state, "seen", true) }
+}
+
+fn record_presence(probe: i64, ref x: i64) {
+    inject global_state
+    when modified(probe) { put(global_state, "seen", valid(x)) }
+}
+
+fn read_store(tick: i64) -> bool {
+    inject global_state
+    when modified(tick) { return get<bool>(global_state, "seen") }
+}
+
+fn sink_graph(open: bool, sel: i64, a: i64, init: i64, probe: i64, tick: i64) -> bool {
+    record_init(init)
+    let x = pick(sel, a)
+    if open { record_presence(probe, x) }
+    return read_store(tick)
+}
+
+fn pick_pair(sel: i64, p: Pair) -> ref Pair {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return p }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+fn presence_pair(probe: i64, ref p: Pair) -> bool {
+    when modified(probe) { return valid(p) }
+}
+
+fn presence_opt(probe: i64, ref x: i64?) -> bool {
+    when modified(probe) { return valid(x) }
+}
+
+fn widen_i64(x: i64) -> i64? => x
+
+fn read_visits(tick: i64) -> i64 {
+    inject global_state
+    when modified(tick) { return get<i64>(global_state, "visits") }
+}
+
+fn route2_visit_branch(open: bool, sel: i64, raw: Pair, probe: i64, tick: i64, const flag: bool) -> i64 {
+    inject global_state
+    put(global_state, "visits", 0)
+    let p = pick_pair(sel, raw)
+    if open {
+        let _r = route2(probe, p, if flag { visit_pair(raw) } else { raw })
+    }
+    return read_visits(tick)
+}
+
+fn mixed_route_list(open: bool, idx: i64, items: list<i64, 3>, probe: i64) -> bool {
+    if open { presence_list3(probe, items) } else { read_ord(probe, route_list(idx, items)) }
+}
+
+fn id_pair(p: Pair) -> Pair => p
+
+fn rebind_var_in_non_projecting_arm(open: bool, raw: Pair, other: Pair, probe: i64) -> bool {
+    var p = raw
+    if open {
+        p = other
+        return presence_pair(probe, p)
+    } else {
+        return read_ord(probe, p.left)
+    }
+}
+
+fn rebind_var_in_projecting_arm(open: bool, sel: i64, raw: Pair) -> bool {
+    var p = raw
+    if open {
+        let tick = p.left
+        p = pick_pair(sel, raw)
+        presence_pair(tick, p)
+    }
+}
+
+const fn ref_and_proj(a: bool, b: bool) -> i64 => (if a { 2 } else { 0 }) + (if b { 1 } else { 0 })
+
+fn alias_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        let y = p
+        ref_and_proj(presence_pair(probe, y), read_ord(probe, p.left))
+    }
+}
+
+fn id_pair_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        let y = id_pair(p)
+        ref_and_proj(presence_pair(probe, y), read_ord(probe, p.left))
+    }
+}
+
+fn direct_id_pair_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        ref_and_proj(presence_pair(probe, id_pair(p)), read_ord(probe, p.left))
+    }
+}
+
+fn id_pair_project_alias(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        let y = id_pair(p)
+        ref_and_proj(presence_pair(probe, y), read_ord(probe, y.left))
+    }
+}
+
+fn mixed_list_ref_and_for(open: bool, items: list<i64, 2>, probe: i64) -> bool {
+    if open {
+        return presence_list2(probe, items)
+    } else {
+        var total = probe - probe
+        for item in items {
+            total = total + item
+        }
+        return read_ord(probe, total)
+    }
+}
+
+fn mixed_list_ref_and_comprehension(open: bool, items: list<i64, 2>, probe: i64) -> bool {
+    if open {
+        return presence_list2(probe, items)
+    } else {
+        let bumped = [for item in items: item + 1]
+        return read_ord(probe, bumped[0])
+    }
+}
+
+fn mixed_plain_pair(open: bool, p: Pair, probe: i64) -> bool {
+    if open { presence_pair(probe, p) } else { read_ord(probe, p.left) }
+}
+
+fn nested_alias_value_only(open: bool, show: bool, p: Pair, probe: i64) -> bool {
+    if open {
+        presence_pair(probe, p)
+    } else {
+        if show {
+            let y = p
+            read_ord(probe, y.left)
+        }
+    }
+}
+
+fn assign_dual_to_captured_var(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    var p = raw
+    let q = pick_pair(sel, raw)
+    if open {
+        p = q
+        ref_and_proj(presence_pair(probe, p), read_ord(probe, q.left))
+    }
+}
+
+fn record_pair_presence(probe: i64, ref p: Pair) {
+    inject global_state
+    when modified(probe) { put(global_state, "seen_pair", valid(p)) }
+}
+
+fn first_pair(a: Pair, b: Pair) -> Pair => a
+
+fn tap_pair(probe: i64, p: Pair) -> Pair {
+    record_pair_presence(probe, p)
+    return p
+}
+
+fn wrap_tap_pair(probe: i64, p: Pair) -> Pair => first_pair(p, tap_pair(probe, p))
+
+fn wrap_tap_other(probe: i64, p: Pair, other: Pair) -> Pair => first_pair(p, tap_pair(probe, other))
+
+fn wrap_tap_other_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        ref_and_proj(presence_pair(probe, wrap_tap_other(probe, p, raw)), read_ord(probe, p.left))
+    }
+}
+
+fn project_wrap_tap_pair(open: bool, p: Pair, probe: i64) -> bool {
+    if open { read_ord(probe, wrap_tap_pair(probe, p).left) }
+}
+
+fn project_wrap_tap_id_pair(open: bool, p: Pair, probe: i64) -> bool {
+    if open { read_ord(probe, wrap_tap_pair(probe, id_pair(p)).left) }
+}
+
+fn project_tap_pair(open: bool, p: Pair, probe: i64) -> bool {
+    if open { read_ord(probe, tap_pair(probe, p).left) }
+}
+
+fn peek(p: Pair, q: Pair) -> Pair => first_pair(p, tap_pair(p.left, q))
+
+fn peek_in_ref_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {
+    let p = pick_pair(sel, raw)
+    if open { presence_pair(probe, peek(p, raw)) }
+}
+
+fn choose_pair(const flag: bool, a: Pair, b: Pair) -> Pair => if flag { a } else { b }
+
+fn choose_pair_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        ref_and_proj(presence_pair(probe, choose_pair(use_p, p, raw)), read_ord(probe, p.left))
+    }
+}
+
+fn choose_pair_let_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        let y = choose_pair(use_p, p, raw)
+        ref_and_proj(presence_pair(probe, y), read_ord(probe, p.left))
+    }
+}
+
+fn choose_pair_if_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64, const pick_choose: bool, const use_p: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        ref_and_proj(presence_pair(probe, if pick_choose { choose_pair(use_p, p, raw) } else { p }), read_ord(probe, p.left))
+    }
+}
+
+fn record_init_pair(trigger: i64) {
+    inject global_state
+    when modified(trigger) { put(global_state, "seen_pair", true) }
+}
+
+fn read_store_pair(tick: i64) -> bool {
+    inject global_state
+    when modified(tick) { return get<bool>(global_state, "seen_pair") }
+}
+
+fn wrap_tap_in_projecting_arm(open: bool, sel: i64, raw: Pair, init: i64, probe: i64, tick: i64) -> bool {
+    record_init_pair(init)
+    let p = pick_pair(sel, raw)
+    if open {
+        let _w = wrap_tap_pair(probe, p)
+        let _proj = read_ord(probe, p.left)
+    }
+    return read_store_pair(tick)
+}
+
+fn mixed_ref_pair(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {
+    let p = pick_pair(sel, raw)
+    if open { presence_pair(probe, p) } else { read_ord(probe, p.left) }
+}
+
+fn same_branch_pair(open: bool, p: Pair, probe: i64) -> bool {
+    if open {
+        let a = presence_pair(probe, p)
+        let b = read_ord(probe, p.left)
+        a && b
+    }
+}
+
+fn present_pair(open: bool, sel: i64, p: Pair, probe: i64) -> bool {
+    let x = pick_pair(sel, p)
+    if open { presence_pair(probe, x) }
+}
+
+test presence_over_edge {
+    assert eval present(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], a: [7,_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,true,false,false,true]
+}
+
+test live_target_no_payload {
+    assert eval present(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], a: [_,_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,true,false,false,true]
+}
+
+test new_branch_samples_held_ref {
+    assert eval present(open: [false,true,false,true,false,true], sel: [1,_,_,2,_,1], a: [7,_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,true,_,false,_,true]
+}
+
+test relay_returning_empty {
+    assert eval present_empty_relay(open: [false,true,_,_,_], sel: [0,0,1,2,0], trigger: [0,1,2,3,4], a: [7,_,_,_,_], probe: [1,2,3,4,5]) ==
+        [_,true,true,true,true]
+}
+
+test switch_same_value_and_ignore_payload_and_repeat {
+    assert eval follow_switch_count(open: [true,_,_,_,_,_,_], sel: [1,_,1,2,_,_,1], a: [7,_,_,_,_,8,_], b: [7,_,_,_,9,_,_]) ==
+        [1,_,_,2,_,_,3]
+}
+
+test mixed_one_ref_and_ord {
+    assert eval mixed_one(open: [false,true,_,_,_,_], show: [true,_,_,_,_,_], sel: [0,0,1,2,0,1], a: [_,_,7,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,true,false,false,true]
+    assert eval mixed_one(open: [false,true,_,_,_,_], show: [false,_,_,_,_,_], sel: [0,0,1,1,2,1], a: [_,_,_,7,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,false,true,false,true]
+}
+
+test nested_not_written_and_clears {
+    assert eval nested(open: [false,true,_,_,_,_], show: [true,_,_,_,_,_], sel: [0,0,1,2,0,1], a: [7,_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,true,false,false,true]
+    assert eval nested(open: [true,true,false,true,_,_], show: [true,_,_,_,_,_], sel: [1,_,2,_,1,_], a: [7,_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [true,true,_,false,true,true]
+    assert eval nested(open: [true,_,_,_,_,_], show: [true,false,true,_,_,_], sel: [1,2,_,_,1,_], a: [7,_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [true,_,false,false,true,true]
+}
+
+test plain_input_no_initial_value {
+    assert eval through(open: [false,true,_,_,_], show: [true,_,_,_,_], x: [_,_,_,7,_], probe: [1,2,3,4,5]) ==
+        [_,true,true,true,true]
+}
+
+test nested_mixed_ref_and_ord {
+    assert eval nested_mixed(open: [false,true,_,_,_,_], show: [true,_,_,_,_,_], sel: [0,0,1,2,0,1], a: [_,_,7,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,true,false,false,true]
+    assert eval nested_mixed(open: [false,true,_,_,_,_], show: [false,_,_,_,_,_], sel: [0,0,1,1,2,1], a: [_,_,_,7,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,false,true,false,true]
+}
+
+test sink_branch_no_result {
+    assert eval sink_graph(open: [false,true,_,_,_], sel: [0,0,1,2,_], a: [7,_,_,_,_], init: [1,_,_,_,_], probe: [_,1,2,3,_], tick: [_,_,1,2,3]) ==
+        [_,_,false,true,false]
+}
+
+test struct_ref_across_branch {
+    assert eval present_pair(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], p: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,true,false,false,true]
+}
+
+test plain_widened_inside_branch {
+    assert eval plain_widened_inside(open: [false,true,_,_], x: [_,_,7,_], probe: [1,2,3,4]) ==
+        [_,true,true,true]
+}
+
+test mixed_pair_ref_and_projection {
+    assert eval mixed_plain_pair(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4]) ==
+        [false,true,true,true]
+    assert eval mixed_plain_pair(open: [false,_,_,_], p: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4]) ==
+        [false,false,true,true]
+    assert eval mixed_ref_pair(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [false,false,true,false,false,true]
+    assert eval mixed_ref_pair(open: [false,_,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [false,false,true,false,false,true]
+    assert eval same_branch_pair(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4]) ==
+        [_,false,true,true]
+}
+
+test plain_widened_call_and_let {
+    assert eval plain_widened_call(open: [false,true,_,_], x: [_,_,7,_], probe: [1,2,3,4]) ==
+        [_,true,true,true]
+    assert eval plain_widened_let(open: [false,true,_,_], x: [_,_,7,_], probe: [1,2,3,4]) ==
+        [_,true,true,true]
+}
+
+test mixed_plain_and_widened_ref {
+    assert eval mixed_plain_and_widened(open: [false,true,_,_], x: [_,_,7,_], probe: [1,2,3,4]) ==
+        [true,true,true,true]
+    assert eval mixed_plain_and_widened(open: [true,false,_,_], x: [_,_,7,_], probe: [1,2,3,4]) ==
+        [true,true,true,true]
+}
+
+test route_fixed_list_branch {
+    assert eval route_list_branch(open: [false,true,_,_], idx: [0,1,2,0], items: [[10,20,30],_,_,_]) ==
+        [_,20,30,10]
+    assert eval mixed_route_list(open: [false,true,_,_], idx: [0,1,2,0], items: [_,_,[10,20,30],_], probe: [1,2,3,4]) ==
+        [false,true,true,true]
+    assert eval mixed_route_list(open: [true,false,_,_], idx: [0,1,2,0], items: [_,_,[10,20,30],_], probe: [1,2,3,4]) ==
+        [true,false,true,true]
+}
+
+test rebind_var_non_projecting_arm {
+    assert eval rebind_var_in_non_projecting_arm(open: [false,true,_,_], raw: [_,_,Pair(left: 1, right: 2),_], other: [_,_,_,Pair(left: 3, right: 4)], probe: [1,2,3,4]) ==
+        [false,true,true,true]
+}
+
+test rebind_var_projecting_arm {
+    assert eval rebind_var_in_projecting_arm(open: [false,true,_,_,_], sel: [0,0,1,2,0], raw: [Pair(left: 1, right: 2),Pair(left: 2, right: 2),Pair(left: 3, right: 2),Pair(left: 4, right: 2),Pair(left: 5, right: 2)]) ==
+        [_,false,true,false,false]
+}
+
+test alias_and_id_pair_in_projecting_arm {
+    assert eval alias_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,0,3,0,0,3]
+    assert eval id_pair_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,0,3,0,0,3]
+    assert eval direct_id_pair_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,0,3,0,0,3]
+    assert eval id_pair_project_alias(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,0,3,0,0,3]
+}
+
+test mixed_list_ref_and_iteration {
+    assert eval mixed_list_ref_and_for(open: [false,true,_,_], items: [_,_,[1,2],_], probe: [1,2,3,4]) ==
+        [false,true,true,true]
+    assert eval mixed_list_ref_and_for(open: [true,false,_,_], items: [_,_,[1,2],_], probe: [1,2,3,4]) ==
+        [true,false,true,true]
+    assert eval mixed_list_ref_and_comprehension(open: [false,true,_,_], items: [_,_,[1,2],_], probe: [1,2,3,4]) ==
+        [false,true,true,true]
+    assert eval mixed_list_ref_and_comprehension(open: [true,false,_,_], items: [_,_,[1,2],_], probe: [1,2,3,4]) ==
+        [true,false,true,true]
+}
+
+test nested_alias_value_only_branch {
+    assert eval nested_alias_value_only(open: [false,true,_,_], show: [true,_,_,_], p: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4]) ==
+        [false,true,true,true]
+}
+
+test assign_dual_to_captured_var_branch {
+    assert eval assign_dual_to_captured_var(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,0,3,0,0,3]
+}
+
+test wrap_tap_sibling_ref_demand {
+    assert eval wrap_tap_in_projecting_arm(open: [false,true,_,_,_], sel: [0,0,1,2,_], raw: [Pair(left: 1, right: 2),_,_,_,_], init: [1,_,_,_,_], probe: [_,1,2,3,_], tick: [_,_,1,2,3]) ==
+        [_,_,false,true,false]
+}
+
+test route_pair_split_ref_and_field_follower {
+    assert eval route_pair_branch(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 10, right: 20),_,_,_,_,_], fallback: [99,_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,99,10,99,_,10]
+}
+
+test wrap_tap_other_preserves_return_ref {
+    assert eval wrap_tap_other_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,0,3,0,0,3]
+}
+
+test route_pair_wiring_time_choice {
+    assert eval route_pair_choice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 10, right: 20),_,_,_,_,_], fallback: [99,_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: true) ==
+        [_,99,10,99,_,10]
+    assert eval route_pair_choice(open: [false,true,_,_], sel: [0,0,0,0], raw: [Pair(left: 10, right: 20),_,_,_], fallback: [99,_,_,_], probe: [1,2,3,4], use_p: false) ==
+        [_,10,_,_]
+}
+
+test route2_visit_runs_once {
+    assert eval route2_visit_branch(open: [false,true,_], sel: [0,0,1], raw: [Pair(left: 10, right: 20),_,_], probe: [1,2,3], tick: [_,_,1], flag: true) ==
+        [_,_,1]
+}
+
+test project_choice_discards_parent_ref {
+    assert eval project_choice_in_branch(open: [false,true,_,_], sel: [0,0,1,2], raw: [Pair(left: 10, right: 20),_,_,_], probe: [1,2,3,4], use_p: true) ==
+        [false,true,true,true]
+    assert eval project_choice_in_branch(open: [false,true,_,_], sel: [0,0,1,2], raw: [Pair(left: 10, right: 20),_,_,_], probe: [1,2,3,4], use_p: false) ==
+        [false,true,true,true]
+}
+
+test project_wrap_tap_pair_uses_value_port {
+    assert eval project_wrap_tap_pair(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4]) ==
+        [_,false,true,true]
+}
+
+test project_wrap_tap_id_pair_uses_value_port {
+    assert eval project_wrap_tap_id_pair(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4]) ==
+        [_,false,true,true]
+}
+
+test project_tap_pair_uses_value_port {
+    assert eval project_tap_pair(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4]) ==
+        [_,false,true,true]
+}
+
+test peek_keeps_projected_value_port {
+    assert eval peek_in_ref_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6]) ==
+        [_,false,true,false,false,true]
+}
+
+test choose_pair_forwards_ref_demand {
+    assert eval choose_pair_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: true) ==
+        [_,0,3,0,0,3]
+    assert eval choose_pair_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: false) ==
+        [_,2,3,2,2,3]
+}
+
+test choose_pair_let_forwards_ref_demand {
+    assert eval choose_pair_let_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: true) ==
+        [_,0,3,0,0,3]
+    assert eval choose_pair_let_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: false) ==
+        [_,2,3,2,2,3]
+}
+
+test choose_pair_if_forwards_ref_demand {
+    assert eval choose_pair_if_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], pick_choose: true, use_p: true) ==
+        [_,0,3,0,0,3]
+    assert eval choose_pair_if_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], pick_choose: true, use_p: false) ==
+        [_,2,3,2,2,3]
+    assert eval choose_pair_if_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], pick_choose: false, use_p: false) ==
+        [_,0,3,0,0,3]
+}

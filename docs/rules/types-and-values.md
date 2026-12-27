@@ -271,6 +271,7 @@ analyser: partial
 - `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is; a nullable is composite where its V is (`atomic<i64?>` normalizes to `i64?`, and `atomic<list<i64>?>` is kept)
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
+- A null guard on an immutable graph binding of `atomic<T?>` preserves the atomic boundary for a composite T. A lifted helper receives the held T (ERR-12, FN-12, #3815).
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
@@ -506,10 +507,10 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired ring holds ordinary engine values by count or inclusive age
-  and checks the minimum. Count window wires carry both bounds in their type
-  and lend the held list under `all_valid` (#3628). Duration endpoints and
-  emission remain open.
+- Hand-wired count and duration endpoints carry both bounds in the wire
+  type. Readers borrow the held list oldest first under `all_valid` and
+  read arrivals and departures separately (#3628, #3798). Duration inputs
+  require a stored value type. Window emission remains open.
 
 ## TYPE-12
 
@@ -720,7 +721,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
-- Window storage distinguishes an arriving null from no arrival. Emitting
+- Count window reads distinguish a null arrival or departure from none. Emitting
   window deltas and propagating them to parents remain open.
 
 ## TYPE-17

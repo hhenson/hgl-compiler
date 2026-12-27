@@ -122,6 +122,8 @@ hgl-rust: partial
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.
   The generated records for gated, both and quiet match hgraph's.
+- A node with only `modified([])` and no timer has no active input or runnable
+  handler. A resultless node with this selector still retains its inputs.
 - Left: timer wakes, switched inputs and reference and composite endpoint views.
 
 ## TIME-4
@@ -134,6 +136,7 @@ analyser: partial
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
 - A guard on a child of a heterogeneous pack entry proves that child and each containing collection valid up to the selected entry (TIME-1, TIME-9, FN-19). An inferred `let` keeps the written path for guards and reads through either name (ERR-14). A known sibling still needs its own guard or its immediate parent's `all_valid` (`payload.unguarded`). The instance resolves any unknown selector and checks whether a longer path reads an atomic payload (GEN-7, TYPE-9, #806, #3066).
 - Where guards meet, `all_valid(q) || valid(q.bid)` admits `q.bid` alone. If either alternative uses a deferred pack entry or child index, fitting checks that both alternatives admit the selected child. Only a definite match rules out an atomic payload. A `delta_value` read requires the endpoint itself to be admitted (TIME-1, TIME-9, GEN-7a, TYPE-9, #3066).
+- An uncalled generic declaration checks admission for `delta_value(items[0].bid)`. When alternative guards conditionally select the same entry, their joined collection shape still excludes atomic projection for that entry. Positions counted from opposite ends can share a guard when the pack admits the length at which they coincide. For a pack of one type, the join preserves the fixed field path and fitting checks both alternatives against the resolved selectors (TIME-1, TIME-9, GEN-7a, GEN-7l/p, TYPE-9, #3605).
 - For a dictionary or an unsized list, `all_valid(xs) || valid(xs[3])` admits a read of that child but leaves its presence to be checked at runtime. This includes the error form for a `result` return (TIME-1, ERR-14, #3066).
 - An endpoint argument is read through its grouping (EXPR-1) by every check: `valid((quote.bid))` is `valid(quote.bid)`
 - The guard of a whole read of a struct, a tuple or a fixed list, a child among them, is `all_valid` of what it reads (TIME-1)
@@ -377,9 +380,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
-- The window ring reports validity and readiness by count or span.
-  A hand-wired count input distinguishes `valid` at the first arrival from
-  `all_valid` at the minimum.
+- Hand-wired windows distinguish `valid` at the first arrival from
+  `all_valid` at the minimum count or span. A duration window emptied by
+  exits stays valid and loses readiness (#3798).
 - Scalar whole-input queries use `valid`, `modified` and the lowered activity
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.

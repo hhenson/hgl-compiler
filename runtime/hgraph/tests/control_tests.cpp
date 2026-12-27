@@ -49,7 +49,7 @@ struct Silent {
 
 /// The branch of no `default`, given the selector first.
 struct Failing {
-    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> key,
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<hgraph::Optional<i64>>> key,
                                  [[maybe_unused]] Port<TS<i64>> value) {
         return hglrt::unmatched<i64, TS<i64>>(wiring, key);
     }
@@ -70,8 +70,8 @@ hglrt::testing::Entry switched(Dense<i64> keys, Dense<i64> values,
         branches.push_back(
             hgraph::SwitchBranchGraph{hgraph::Value{i64{2}}, hgraph::compile_subgraph<Other>(wiring)});
         const std::array<hgraph::WiringPortRef, 1> inputs{value.erased()};
-        auto result = Port<TS<i64>>{wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs,
-                                                                      std::move(branches), fallback(wiring))};
+        auto result = Port<TS<i64>>{
+            wiring, hglrt::switch_<TS<i64>>(wiring, key, inputs, std::move(branches), fallback(wiring))};
         hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});
     };
 }

@@ -61,24 +61,11 @@ impl Parser<'_> {
         }
         match self.nth(1) {
             Ident => true,
-            LBrace => {
-                // The braces may hold braces of their own.
-                let mut depth = 0usize;
-                for offset in 1.. {
-                    match self.nth(offset) {
-                        LBrace => depth += 1,
-                        // The target is required after the options, so
-                        // one line break before it is crossed (LEX-5).
-                        RBrace if depth == 1 => {
-                            return self.nth(offset + 1) == Ident && !self.cut_at(offset + 1);
-                        }
-                        RBrace => depth -= 1,
-                        Eof => break,
-                        _ => {}
-                    }
-                }
-                false
-            }
+            // The target is required after the options, so one line
+            // break before it is crossed (LEX-5).
+            LBrace => self
+                .matching_brace(1)
+                .is_some_and(|close| self.nth(close + 1) == Ident && !self.cut_at(close + 1)),
             _ => false,
         }
     }

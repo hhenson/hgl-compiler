@@ -1,0 +1,44 @@
+module audit.stop_activity
+
+# eval-run: compiler, 3 tests: passivating inputs before stop callbacks
+# TIME-5, END-5, TIME-9
+
+fn asking(value: i64) -> i64 {
+    when {
+        if !is_active(value) { let n = 1 // 0 }
+        return value
+    }
+    stop { if is_active(value) { let n = 1 // 0 } }
+}
+
+fn sampled(clock: i64, sample: i64) -> i64 {
+    when modified(clock) {
+        activate(sample)
+        if !is_active(sample) || !is_active(clock) { let n = 1 // 0 }
+        return clock
+    }
+    stop { if is_active(sample) || is_active(clock) { let n = 1 // 0 } }
+}
+
+fn released(clock: i64, sample: i64) -> i64 {
+    when modified(clock) {
+        if !is_active(sample) { let n = 1 // 0 }
+        passivate(sample)
+        if is_active(sample) { let n = 1 // 0 }
+        return clock
+    }
+    when modified(sample) {}
+    stop { if is_active(sample) { let n = 1 // 0 } }
+}
+
+test a_naturally_active_input_is_passive_in_stop {
+    assert eval asking(value: [1]) == [1]
+}
+
+test an_activated_input_is_passive_in_stop {
+    assert eval sampled(clock: [1, 2], sample: [5, _]) == [1, 2]
+}
+
+test a_passivated_input_is_passive_in_stop {
+    assert eval released(clock: [1], sample: [5]) == [1]
+}

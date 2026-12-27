@@ -1,0 +1,48 @@
+module demo.var_places
+
+# FN-15: argument evaluation and copy-out on failure.
+const fn set_flag_then_fail(var v: bool) {
+    v = true
+    let missing = [1][5]
+}
+
+const fn set_flag_with(var v: bool, next: bool) {
+    v = next
+}
+
+test list_bool_failures_and_order {
+    var failed = [false]
+    assert raises("value.index_out_of_range") {
+        set_flag_then_fail(failed[0])
+    }
+    assert failed == [true]
+
+    var seen = 0
+    var short = [false]
+    assert raises("value.index_out_of_range") {
+        set_flag_with(short[5], {
+            seen = 1
+            true
+        })
+    }
+    # FN-15: the place is looked up once every argument is evaluated.
+    assert seen == 1
+
+    var replaced = [false]
+    set_flag_with(replaced[0], {
+        replaced = [false, true]
+        true
+    })
+    assert replaced == [true, true]
+
+    var shrunk = [false]
+    assert raises("value.index_out_of_range") {
+        set_flag_with(shrunk[0], {
+            shrunk = []
+            true
+        })
+    }
+    assert shrunk == []
+}
+
+# eval-run: compiler, 1 test: list element evaluation order
