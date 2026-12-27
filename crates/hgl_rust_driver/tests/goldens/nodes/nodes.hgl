@@ -1,0 +1,119 @@
+module bench.nodes
+
+# eval-run: golden, 10 tests: TIME-3 and TIME-4 records from #3100 and scalar node emission.
+export fn gated(x: i64, y: i64, flag: bool) -> i64 {
+    when modified(x) && valid(flag, x) { if flag { return x } }
+    when modified(y) && valid([]) { return y }
+}
+
+fn both(x: i64, flag: bool) -> i64 {
+    when modified(x) && valid(flag) { if flag { return x } }
+    when modified(flag) { return 0 }
+}
+
+export fn quiet(x: i64, flag: bool) -> i64 {
+    when modified(flag) { if flag { return x } }
+}
+
+test gated { eval gated([1, 2, _, 3], [5, _, 6], [_, true, false, true]) }
+test both { eval both([1, 2, _, 3], [_, true, false, true]) }
+test quiet { eval quiet([1, 2, _, 3], [_, true, false, true]) }
+
+# TIME-4. The scalar N1 fixture, with only gate required node-wide.
+fn choose(a: i64, b: i64, gate: bool) -> i64 {
+    when modified(a) && valid(a, gate) { return a }
+    when modified(b) && valid(b, gate) { return b }
+}
+
+# TIME-4. The N2 pick fixture with a value result. Keep validity in b, a order.
+export fn pick(side: bool, a: f64, b: f64) -> f64 {
+    when modified(side) && valid(b, a) {
+        if side { return a }
+        return b
+    }
+}
+
+# TIME-7, FN-7. Explicit publication continues, a bare return ends evaluation.
+fn update(x: i64, go: bool) -> i64 {
+    inject out
+    when modified(x) && valid(x) { out = x }
+    when modified(go) && valid(go, out) {
+        if go { return }
+        return out
+    }
+    when modified(go) && valid(go) { return 0 }
+}
+
+# CTRL-10, FN-7. The N3 fixture's value branches, one leaving the evaluation.
+fn branches(x: i64, gate: bool) -> i64 {
+    when {
+        let a = if gate {
+            let y = x
+            y
+        } else { 1 }
+        let b = if gate { return a } else { x }
+        return b
+    }
+}
+
+# TIME-3, TIME-9, EXPR-6, ERR-12. A guarded read and a nullable ordinary local.
+export fn inverted(x: bool, spare: bool, const pass: bool = true, const fallback: bool = false) -> bool {
+    when modified(x) && valid([]) {
+        let found: bool? = if valid(spare) { spare } else { null }
+        return if pass && (!valid(spare) || found == null) { !x }
+               else if found != null { found }
+               else { fallback }
+    }
+}
+
+# EXPR-5, NUM-1. An integer literal is fitted to f64.
+export fn widen(_cx: bool) -> f64 {
+    when {
+        let wide: f64 = 9007199254740993
+        return wide
+    }
+}
+
+# FN-3. Two calls of the same node with different bindings.
+fn pair(x: i64, flag: bool) -> i64 => quiet(quiet(x, flag), flag)
+
+test admission {
+    assert eval choose([1, 2, _, 3], [_, _, 6], [_, true]) == [_, 2, 6, 3]
+}
+
+test writes_and_leaves {
+    assert eval update([_, 7, _, 8], [true, true, false, false]) == [0, 7, 7, 8]
+}
+
+test value_branches {
+    assert eval branches([41, 42], [true, false]) == [41, 42]
+}
+
+test booleans {
+    assert eval inverted([true, false, true], [_, _, false]) == [false, true, false]
+}
+
+test two {
+    assert eval pair([1, 2, _, 3], [_, true, false, true]) == [_, 2, _, 3]
+}
+
+# FN-7, CTRL-10. A branch can publish and leave within a publication value.
+fn nested(x: i64, fast: bool) -> i64 {
+    when { return if fast { return x } else { 0 } }
+}
+
+test nested_return {
+    assert eval nested([41, 42], [true, false]) == [41, 0]
+}
+
+# EXPR-6, ERR-12. The right side would fail when present holds null.
+fn lazy(x: bool) -> bool {
+    when {
+        let present: bool? = if x { true }
+        return !x || present
+    }
+}
+
+test short_circuit {
+    assert eval lazy([false, true]) == [true, true]
+}

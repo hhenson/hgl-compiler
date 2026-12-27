@@ -83,21 +83,12 @@ fn execute_from(
     change: Option<Change>,
     cache: Result<Cache, String>,
 ) -> ExitCode {
-    // An empty, private cache lets the resolver handle local libraries as usual.
-    // Offline resolution cannot populate it or use it for a remote tree.
-    let empty_cache;
     let cache = match cache {
         Ok(cache) => cache,
-        Err(message) if offline => {
-            empty_cache = match tempfile::tempdir() {
-                Ok(directory) => directory,
-                Err(error) => {
-                    eprintln!("hgl: {message}; cannot create an empty offline cache: {error}");
-                    return ExitCode::from(2);
-                }
-            };
-            Cache::new(empty_cache.path())
-        }
+        // Offline fetch only checks whether a remote tree exists. A path
+        // containing NUL cannot name a filesystem entry, so all such
+        // checks miss without creating any directory.
+        Err(_) if offline => Cache::new("\0"),
         Err(message) => {
             eprintln!("hgl: {message}");
             return ExitCode::from(2);

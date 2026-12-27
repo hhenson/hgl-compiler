@@ -802,10 +802,22 @@ fn check_sources(roots: &[SourcePath]) -> Result<ProgramSources, ExitCode> {
     hgl_driver::progress::begin(hgl_driver::progress::Phase::Reading);
     let paths = discover_sources(roots, |_, _, _| {})?;
     let mut inputs = ProgramSources::read_paths(&paths)?;
+    if paths.iter().all(|source| source.path.to_str().is_some()) {
+        return Ok(inputs);
+    }
+    let mut names: std::collections::HashSet<_> = paths
+        .iter()
+        .filter_map(|source| source.path.to_str())
+        .map(str::to_owned)
+        .collect();
     for (source, (name, _)) in paths.iter().zip(&mut inputs.files) {
         if source.path.to_str().is_none() {
             // OS string debug formatting escapes the original bytes and quotes the path.
-            *name = format!("<non-UTF-8 path {:?}>", source.path.as_os_str());
+            let mut escaped = format!("<non-UTF-8 path {:?}>", source.path.as_os_str());
+            while !names.insert(escaped.clone()) {
+                escaped.push('>');
+            }
+            *name = escaped;
         }
     }
     Ok(inputs)

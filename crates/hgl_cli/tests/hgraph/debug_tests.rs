@@ -565,10 +565,6 @@ fn debug_launches_group_tests_and_build_only_missing_modules() {
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn debug_native_build_failure_leaves_stdout_empty() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use super::executable::publish_executable;
-
     if !sdk_named() {
         return;
     }
@@ -584,34 +580,23 @@ fn debug_native_build_failure_leaves_stdout_empty() {
         "module debug.bad\ntest bad { assert true }\n",
     );
     let workspace = root.join("debug workspace");
-    let ninja = which::which("ninja").expect("the SDK uses Ninja");
-    publish_executable(
-        &root.join("bin/ninja"),
+    let output = super::hgl_with_ninja_wrapper(
+        &root,
         r#"#!/bin/sh
 if [ "$1" = -C ] && [ "$2" = "$HGL_TEST_DEBUG_WORKSPACE" ]; then
     printf '\n#error controlled debug C++ failure\n' >> "$2/modules/mod-debug-bad.cpp"
 fi
 exec "$HGL_TEST_REAL_NINJA" "$@"
-"#
-        .as_bytes(),
-        fs::Permissions::from_mode(0o755),
-    );
-    let path = std::env::join_paths(
-        std::iter::once(root.join("bin"))
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+"#,
     )
+    .arg("test")
+    .arg(root.join("src"))
+    .args(["--target", "hgraph", "--debug-build"])
+    .arg(&workspace)
+    .env("HGL_TEST_DEBUG_WORKSPACE", &workspace)
+    .env(super::common::PROGRESS, "off")
+    .output()
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
-        .arg("test")
-        .arg(root.join("src"))
-        .args(["--target", "hgraph", "--debug-build"])
-        .arg(&workspace)
-        .env("PATH", path)
-        .env("HGL_TEST_DEBUG_WORKSPACE", &workspace)
-        .env("HGL_TEST_REAL_NINJA", ninja)
-        .env(super::common::PROGRESS, "off")
-        .output()
-        .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(text(&output.stderr).contains("controlled debug C++ failure"));

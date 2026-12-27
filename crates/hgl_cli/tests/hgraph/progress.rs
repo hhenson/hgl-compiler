@@ -257,7 +257,6 @@ fn json_documents_are_those_of_a_quiet_run_on_the_sdk() {
 fn child_output_leaves_the_running_end_on_its_own_json_line() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::process::Command;
 
     if !sdk_named() {
         return;
@@ -266,19 +265,19 @@ fn child_output_leaves_the_running_end_on_its_own_json_line() {
     write(&root, "src/ticks.hgl", super::TICKS);
     write(&root, "src/backtest.hgl", super::BACKTEST);
     let workspace = root.join("build");
-    let child = write(
-        &root,
-        "child",
+    let child = root.join("child");
+    super::executable::publish_executable(
+        &child,
         r#"#!/bin/sh
 printf '%s' tail
 if [ "$HGL_TEST_TAIL_LF" = 1 ]; then printf '\n'; fi
 printf 'start\nstopped none\n' > "$1"
-"#,
+"#
+        .as_bytes(),
+        fs::Permissions::from_mode(0o755),
     );
-    fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).unwrap();
-    let wrapper = write(
+    let mut command = super::hgl_with_ninja_wrapper(
         &root,
-        "bin/ninja",
         r#"#!/bin/sh
 "$HGL_TEST_REAL_NINJA" "$@" || exit "$?"
 if [ "$1" = -C ] && [ "$2" = "$HGL_TEST_BUILD" ] && [ "$3" = -k ]; then
@@ -287,25 +286,14 @@ if [ "$1" = -C ] && [ "$2" = "$HGL_TEST_BUILD" ] && [ "$3" = -k ]; then
 fi
 "#,
     );
-    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    let ninja = which::which("ninja").expect("the SDK uses Ninja");
-    let path = std::env::join_paths(
-        std::iter::once(root.join("bin"))
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
+    command
+        .args(["run", "--progress", "json", "--keep"])
+        .arg(&workspace)
+        .arg(root.join("src"))
+        .env("HGL_TEST_BUILD", &workspace)
+        .env("HGL_TEST_CHILD", &child);
     for newline in ["0", "1"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
-            .args(["run", "--progress", "json", "--keep"])
-            .arg(&workspace)
-            .arg(root.join("src"))
-            .env("PATH", &path)
-            .env("HGL_TEST_REAL_NINJA", &ninja)
-            .env("HGL_TEST_BUILD", &workspace)
-            .env("HGL_TEST_CHILD", &child)
-            .env("HGL_TEST_TAIL_LF", newline)
-            .output()
-            .unwrap();
+        let output = command.env("HGL_TEST_TAIL_LF", newline).output().unwrap();
         let stderr = text(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         let mut lines = stderr.lines();

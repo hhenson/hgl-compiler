@@ -67,6 +67,27 @@ mod empty_tuples;
 #[cfg(unix)]
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+/// Installs a test-specific Ninja wrapper and prepares a CLI command to use it.
+#[cfg(unix)]
+fn hgl_with_ninja_wrapper(root: &std::path::Path, script: &str) -> Command {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let ninja = which::which("ninja").expect("the SDK uses Ninja");
+    let bin = root.join("bin");
+    executable::publish_executable(
+        &bin.join("ninja"),
+        script.as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    command.env("PATH", path).env("HGL_TEST_REAL_NINJA", ninja);
+    command
+}
+
 #[path = "hgraph/expect_guards.rs"]
 mod expect_guards;
 #[path = "hgraph/fixed_list_parameters.rs"]

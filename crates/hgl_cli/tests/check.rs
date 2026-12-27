@@ -98,15 +98,33 @@ fn check_distinguishes_non_utf8_source_path_from_literal_replacement_character()
     use std::process::Command;
 
     let root = scratch("non-utf8-path");
-    let clean = "pkg/x�.hgl";
-    write(&root, clean, "module lib\nfn scale() {}\n");
-    for path in [
-        OsStr::new("pkg/app.hgl"),
-        OsStr::from_bytes(b"pkg/x\xff.hgl"),
+    let ordinary = OsStr::new("pkg/app.hgl");
+    let invalid = OsStr::from_bytes(b"pkg/x\xff.hgl");
+    let explicit = OsStr::from_bytes(b"x\xff.hgl");
+    let invalid_label = format!("<non-UTF-8 path {invalid:?}>");
+    let escaped = format!("<non-UTF-8 path {explicit:?}>");
+    let alternate = format!("{escaped}>");
+    for (path, clean, label, roots) in [
+        (
+            ordinary,
+            "pkg/x�.hgl",
+            "pkg/app.hgl",
+            vec![OsStr::new("pkg")],
+        ),
+        (
+            invalid,
+            "pkg/x�.hgl",
+            invalid_label.as_str(),
+            vec![OsStr::new("pkg")],
+        ),
+        (
+            explicit,
+            escaped.as_str(),
+            alternate.as_str(),
+            vec![explicit, OsStr::new(&escaped)],
+        ),
     ] {
-        let label = path
-            .to_str()
-            .map_or_else(|| format!("<non-UTF-8 path {path:?}>"), str::to_owned);
+        write(&root, clean, "module lib\nfn scale() {}\n");
         fs::write(
             root.join(path),
             "module app\nfn scale() {}\nfn scale() {}\n",
@@ -115,7 +133,8 @@ fn check_distinguishes_non_utf8_source_path_from_literal_replacement_character()
         let check = |mode| {
             Command::new(env!("CARGO_BIN_EXE_hgl"))
                 .current_dir(&root)
-                .args(["check", "--progress", "off", mode, "pkg"])
+                .args(["check", "--progress", "off", mode])
+                .args(&roots)
                 .output()
                 .unwrap()
         };
@@ -131,7 +150,7 @@ fn check_distinguishes_non_utf8_source_path_from_literal_replacement_character()
             "{modules}"
         );
         let stderr = text(&listed.stderr);
-        assert!(!stderr.contains(clean), "{stderr}");
+        assert!(!stderr.contains(&format!("{clean}:")), "{stderr}");
         assert!(stderr.contains(&format!("{label}:3:")), "{stderr}");
         assert!(stderr.contains("first declared here"), "{stderr}");
 
