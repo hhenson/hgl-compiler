@@ -19,6 +19,9 @@
 
 namespace hglrt {
 
+template <class Schema>
+struct endpoint_read;
+
 /// Fails a read that needs a value which is not there, with the code
 /// `value.unset_read` (TIME-1, ERR-14; the catalogue: "Executed operation
 /// requires an unset ordinary payload, a collection's child that is not
@@ -36,7 +39,13 @@ auto checked_value(const Input& input, std::source_location where = std::source_
     if (!input.valid()) {
         unset_read("the child read is not valid", where);
     }
-    return input.value();
+    // TYPE-3: a polymorphic TS exposes its concrete leaf. The typed SDK
+    // read expects an exact schema, so let that form read the leaf itself.
+    if constexpr (requires { endpoint_read<typename Input::schema>::atomic_value(input); }) {
+        return endpoint_read<typename Input::schema>::atomic_value(input);
+    } else {
+        return input.value();
+    }
 }
 
 namespace detail {
