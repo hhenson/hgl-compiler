@@ -1,6 +1,10 @@
-//! D1–D3 in docs/design/hgl-rust/DECISIONS.md. Standalone cost comparisons
+//! D1–D4 in docs/design/hgl-rust/DECISIONS.md. Standalone cost comparisons
 //! for the runtime design, outside the graph and the test gate.
 //! Run cargo bench -p hgl_engine --bench decisions.
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "decisions/process.rs"]
+mod process;
 
 use std::hint::black_box;
 use std::rc::Rc;
@@ -256,21 +260,28 @@ fn reference<const N: usize, const W: usize>(case: &str, readers: usize) {
     });
 }
 
-fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
-    // Warm both paths. Alternate which runs first to share changes in load.
-    measure(false);
-    measure(true);
-    let mut copies = [0.; 7];
-    let mut others = [0.; 7];
-    for (round, (copy, other)) in copies.iter_mut().zip(&mut others).enumerate() {
+// Alternate the order to share changes in load. Keep each pair at
+// matching indices so callers can count wins before sorting the samples.
+fn paired<const N: usize, T: Copy + Default>(mut measure: impl FnMut(bool) -> T) -> [[T; N]; 2] {
+    let mut first = [T::default(); N];
+    let mut second = [T::default(); N];
+    for (round, (a, b)) in first.iter_mut().zip(&mut second).enumerate() {
         if round % 2 == 0 {
-            *copy = measure(false);
-            *other = measure(true);
+            *a = measure(false);
+            *b = measure(true);
         } else {
-            *other = measure(true);
-            *copy = measure(false);
+            *b = measure(true);
+            *a = measure(false);
         }
     }
+    [first, second]
+}
+
+fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
+    // Warm both paths before the seven timed pairs.
+    measure(false);
+    measure(true);
+    let [copies, others] = paired::<7, _>(measure);
     // Count paired wins before sorting. A few scheduling stalls should
     // not be enough to recommend revisiting a choice.
     let slower = |copy: f64, other: f64| {
@@ -358,12 +369,21 @@ fn matrix(load: &str) {
     size::<4096>(load);
     size::<1048576>(load);
     typed::matrix(load);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    process::matrix(load);
 }
 
 fn main() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if process::reader() {
+        return;
+    }
     if !std::env::args().any(|arg| arg == "--bench") {
         return;
     }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    println!("D4 skipped (requires Linux or macOS)");
     matrix("idle");
 
     let jobs = thread::available_parallelism().unwrap().get().div_ceil(2);
