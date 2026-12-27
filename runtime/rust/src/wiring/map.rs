@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use super::refs::Leads;
 use super::{
-    Edge, Heard, Hooks, HostPlace, Kind, Kinds, NodeId, Sources, Uses, Wire, Wired, Wiring,
+    Edge, Heard, Hooks, HostPlace, Hosts, Kind, Kinds, NodeId, PendingHost, Sources, Uses, Wire,
+    Wired, Wiring,
 };
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, find_split};
@@ -246,8 +247,6 @@ impl<K: Key> Called for KeyRecord<K> {
 }
 
 /// The hosts over keys of `K` whose members give a `V`.
-struct HostsOf<K, V>(Vec<HostOf<K, V>>);
-
 struct HostOf<K, V> {
     /// Taken when the record is made, as [`Typed::consts`](super::Typed) is.
     map: Cell<Option<Map>>,
@@ -261,27 +260,19 @@ struct Map {
     inner: Wiring,
 }
 
-impl<K, V> Default for HostsOf<K, V> {
-    fn default() -> Self {
-        HostsOf(Vec::new())
+impl<K: Key, V: Stored> PendingHost for HostOf<K, V> {
+    type Output = Dict<K, V>;
+    type State = State<K>;
+    type Record = Host<K, V>;
+    fn place(&mut self) -> &mut HostPlace<Self::Output, Self::State> {
+        &mut self.place
     }
-}
-
-impl<K: Key, V: Stored> Kind for HostsOf<K, V> {
-    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        self.0[node as usize]
-            .place
-            .reserve::<Host<K, V>>(readers, layout, room)
+    fn placed(&self) -> &HostPlace<Self::Output, Self::State> {
+        &self.place
     }
-
-    fn link(&self, node: u32, into: &mut dyn Any) {
-        self.0[node as usize].place.link(into);
-    }
-
-    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
-        let host = &self.0[node as usize];
-        let map = host.map.take().expect("a node has one record");
-        let at = host.place.at();
+    fn record(&self, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
+        let map = self.map.take().expect("a node has one record");
+        let at = self.place.at();
         let (template, result) = map.plan(from);
         let host = Host::new(at, result, readers.splitters, template);
         if let Some(hosts) = &from.kinds.nested {
@@ -458,7 +449,7 @@ impl Wiring {
             .max()
             .expect("a map has at least one split");
         let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
-        let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<S::Key, V>>();
+        let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<HostOf<S::Key, V>>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
             map: Cell::new(Some(Map {

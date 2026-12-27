@@ -5,7 +5,7 @@ use super::{Graphs, InstanceKey, Instances, Limit};
 use crate::common::keys::Desk;
 use crate::common::members::{Cell, Count, Div, Hooked, MAP, Pair, Random, Row, Size, said};
 use crate::types::Str;
-use crate::{Join, Key, Plan, Wire, Wiring};
+use crate::{Cx, Fault, In, Join, Key, Out, Piece, Plan, Wire, Wiring};
 
 fn id() -> InstanceKey {
     InstanceKey::default()
@@ -198,7 +198,9 @@ fn stop_while_paused() {
             error,
         );
     }
-    assert_eq!(host.cycle(1).unwrap_err().code, "numeric.division_by_zero");
+    let failed = host.cycle(1).unwrap_err();
+    assert_eq!(failed.code, "numeric.division_by_zero");
+    assert!(matches!(failed.path.steps[0].key.as_ref(), "2" | "3"));
     host.end().unwrap();
     let log = said();
     assert_eq!(
@@ -272,6 +274,7 @@ fn instances_and_struct_keys() {
 #[test]
 fn last_reader_leaves_during_a_pause() {
     for rejoin in [false, true] {
+        said();
         let mut host = Graphs::new(number);
         host.implementation(alias(vec![(0, 1_i64), (1, 2)]), error);
         host.implementation(
@@ -282,7 +285,15 @@ fn last_reader_leaves_during_a_pause() {
                     choice,
                     |inside| {
                         let key = inside.replay(vec![(0, 0_i64)]);
-                        ask(inside, key)
+                        let digits = inside.replay(vec![(0, 1_i64)]);
+                        let rows = inside.node::<Row>((), (digits,));
+                        let legs = inside.map(MAP, Join::Inner, (rows,), |inner, (entry,)| {
+                            let leg = inner.key();
+                            let to = inner.outer(key);
+                            let price = ask(inner, to);
+                            inner.node::<Hooked>((), (leg, entry, price))
+                        });
+                        inside.node::<Size>((), (key, legs))
                     },
                     |inside| inside.replay(vec![(0, 7_i64)]),
                 )
@@ -300,8 +311,13 @@ fn last_reader_leaves_during_a_pause() {
         let work = host.cycle(2).unwrap();
         assert!(work.pauses >= 1);
         assert_eq!(work.stops, usize::from(!rejoin));
-        assert_eq!(host.read::<i64>(id(), &1), rejoin.then_some((2, Some(&2))));
+        assert_eq!(host.read::<i64>(id(), &1), rejoin.then_some((2, Some(&10))));
         host.end().unwrap();
+        let log = said();
+        assert_eq!(log.iter().filter(|s| s.starts_with("start")).count(), 1);
+        let stops: Vec<_> = log.iter().filter(|s| s.starts_with("stop")).collect();
+        assert_eq!(stops.len(), 1);
+        assert!(stops[0].contains(if rejoin { "after 1" } else { "after 0" }));
     }
 }
 
@@ -409,6 +425,496 @@ fn sparse_tick_reaches_three_plans() {
         let work = host.cycle(2).unwrap();
         assert_eq!((work.completed, work.pauses), (3, 0));
         assert_eq!(host.read::<i64>(id(), &2), Some((2, Some(&2))));
+        host.end().unwrap();
+    }
+}
+
+// CAP-8, FN-9, CRUN-7. The store is shared while wiring and during
+// a run. A later start sees a run write, a new run sees the seed.
+#[test]
+fn clock_and_wiring_store() {
+    use crate::common::given::{Based, Clocked};
+    let mut host = Graphs::new(number);
+    host.implementation(
+        Wiring::mesh_plan::<i64, _>(|w, key| {
+            w.global_state().put("base", 40_i64, MAP.at).unwrap();
+            w.node::<Clocked>((), (key,))
+        }),
+        error,
+    );
+    for _ in 1..=2 {
+        host.wire(
+            |w, key| {
+                assert_eq!(w.global_state().get::<i64>("base", MAP.at).unwrap(), 40);
+                w.node::<Based>((), (key,))
+            },
+            error,
+        );
+    }
+    host.request(id(), 0);
+    host.request(id(), 1);
+    host.cycle(1).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((1, Some(&7))));
+    assert_eq!(host.read::<i64>(id(), &1), Some((1, Some(&41))));
+    host.request(id(), 2);
+    host.cycle(2).unwrap();
+    assert_eq!(host.read::<i64>(id(), &2), Some((2, Some(&43))));
+    host.end().unwrap();
+    host.request(id(), 2);
+    let work = host.cycle(3).unwrap();
+    assert_eq!((work.starts, work.stops), (1, 0));
+    assert_eq!(host.read::<i64>(id(), &2), Some((3, Some(&42))));
+    host.end().unwrap();
+}
+
+// ERR-8, ERR-17. Both a dispatch during creation and a circle
+// factory during a walk can fail with other hooks already started.
+#[test]
+fn panics_stop_live_members_and_name_the_key() {
+    for dispatch in [false, true] {
+        let mut host = Graphs::new(move |_, key: &i64| {
+            assert!(!dispatch || *key != 1, "dispatch");
+            0
+        });
+        host.wire(
+            |w, key| {
+                let started = w.node::<Hooked>((), (key, key, key));
+                let target = w.replay(vec![(0, i64::from(dispatch))]);
+                let read = ask(w, target);
+                w.node::<Pair>((), (started, read))
+            },
+            |_| -> i64 { panic!("circle") },
+        );
+        said();
+        host.request(id(), 0);
+        let failure = host.cycle(1).unwrap_err();
+        assert_eq!(failure.code, crate::Failure::PANIC);
+        assert_eq!(
+            &*failure.path.steps[0].key,
+            if dispatch { "1" } else { "0" }
+        );
+        assert_eq!(said().iter().filter(|s| s.starts_with("stop")).count(), 1);
+        let work = host.cycle(2).unwrap();
+        assert_eq!((work.starts, work.stops, work.pauses), (0, 0, 0));
+    }
+}
+
+// ERR-8, ERR-17. Creation fails before the first walk. The host
+// stops the sibling and can reuse both slots on another run.
+#[test]
+fn start_failure_releases_the_partly_built_run() {
+    let mut host = Graphs::new(|_, key: &i64| usize::from(*key != 0));
+    host.wire(|w, key| w.node::<Hooked>((), (key, key, key)), error);
+    host.wire(
+        |w, key| w.node::<crate::common::given::Based>((), (key,)),
+        error,
+    );
+    for now in 1..=2 {
+        said();
+        host.request(id(), 0);
+        host.request(id(), now);
+        let failed = host.cycle(now).unwrap_err();
+        assert_eq!(failed.code, "value.missing_key");
+        assert_eq!(failed.phase, crate::Phase::Start);
+        assert_eq!(&*failed.path.steps[0].key, now.to_string());
+        assert!(host.read::<i64>(id(), &0).is_none());
+        assert!(host.read::<i64>(id(), &now).is_none());
+        let calls = said();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].starts_with("stop 0 after 0 "));
+    }
+}
+
+// MESH-5. The next requested slot has no inputs yet. Lower just
+// that slot instead of visiting the entire prefix at every step.
+#[test]
+fn requested_chain_has_linear_rank_work() {
+    let n = if cfg!(miri) { 12 } else { 2048 };
+    let mut host = Graphs::new(move |_, key: &i64| usize::from(*key == n - 1));
+    host.wire(
+        |w, key| {
+            let one = w.replay(vec![(0, 1_i64)]);
+            let next = w.node::<crate::common::members::Sampled>((), (key, one));
+            ask(w, next)
+        },
+        error,
+    );
+    host.wire(|_, key| key, error);
+    for k in 0..n {
+        host.request(id(), k);
+    }
+    let work = host.cycle(1).unwrap();
+    assert_eq!(work.completed, n as usize);
+    assert!(work.rank_visits <= n as usize);
+    assert_eq!(host.read::<i64>(id(), &0), Some((1, Some(&(n - 1)))));
+    host.end().unwrap();
+}
+
+// MESH-5. One ticking leg, then remove it and tick the leg that
+// swapped into its position. The other edges stay in their lists.
+#[test]
+fn basket_visits_only_changed_edges() {
+    use crate::common::keys::play;
+    for n in if cfg!(miri) { [4, 8] } else { [10, 2000] } {
+        let mut host = Graphs::new(move |_, k: &i64| {
+            if *k == 0 {
+                0
+            } else if *k == 1 {
+                1
+            } else if *k == n {
+                2
+            } else {
+                3
+            }
+        });
+        host.wire(
+            |w, key| {
+                let entries = play(
+                    w,
+                    vec![
+                        (0, (1..=n).map(|k| (k, Some(k))).collect()),
+                        (2, vec![(1, None)]),
+                    ],
+                );
+                let legs = w.map(MAP, Join::Inner, (entries,), |inner, (k,)| ask(inner, k));
+                w.node::<Size>((), (key, legs))
+            },
+            error,
+        );
+        for t in [1, 3] {
+            host.wire(|w, _| w.replay(vec![(0, 1_i64), (t, 2)]), error);
+        }
+        host.wire(|_, key| key, error);
+        host.request(id(), 0);
+        assert_eq!(host.cycle(1).unwrap().pauses, 1);
+        let tick = host.cycle(2).unwrap();
+        assert_eq!((tick.completed, tick.edge_visits), (2, 2));
+        assert_eq!(host.cycle(3).unwrap().stops, 1);
+        let tick = host.cycle(4).unwrap();
+        assert_eq!((tick.completed, tick.edge_visits), (2, 2));
+        host.end().unwrap();
+    }
+}
+
+#[derive(Default)]
+struct Opaque([i64; 32]);
+crate::stored::registered! { [] Opaque { Self(data) } }
+struct Make;
+impl Piece for Box<Make> {
+    const DESC: &'static crate::NodeDesc = MAP;
+    type Consts = ();
+    type In = (i64,);
+    type Out = Opaque;
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Box::new(Make))
+    }
+    fn run(
+        &mut self,
+        _: &(),
+        (key,): (In<'_, i64>,),
+        out: &mut Out<'_, Opaque>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.write(Opaque([*key.value().unwrap(); 32]));
+        Ok(())
+    }
+}
+fn opaque_error(_: &i64) -> Opaque {
+    Opaque::default()
+}
+
+// CTRL-13, MESH-5. Both aliases move together. The reader must
+// compare against the old endpoint, even though it is retiring.
+// The second alias reverses the edge to the first in the same turn.
+#[test]
+fn moving_opaque_aliases_borrow_the_old_and_new_endpoint() {
+    let mut host = Graphs::new(|_, key: &i64| (*key).min(3) as usize);
+    host.wire(
+        |w, _| {
+            let key = w.replay(vec![(0, 1_i64)]);
+            w.ask_moving(id(), key, |now: &Opaque, old| {
+                now.0[0] - old.map_or(0, |v| v.0[0])
+            })
+        },
+        error,
+    );
+    for script in [vec![(0, 2_i64), (1, 5)], vec![(0, 3_i64), (1, 1)]] {
+        host.implementation(
+            Wiring::mesh_plan::<i64, _>(|w, _| {
+                let key = w.replay(script);
+                w.mesh_alias::<_, Opaque>(id(), key)
+            }),
+            opaque_error,
+        );
+    }
+    host.wire(|w, key| w.node::<Box<Make>>((), (key,)), opaque_error);
+    host.request(id(), 0);
+    host.request(id(), 2);
+    host.cycle(1).unwrap();
+    let first = host.read::<Opaque>(id(), &1).unwrap().1.unwrap();
+    assert!(std::ptr::eq(
+        first,
+        host.read::<Opaque>(id(), &3).unwrap().1.unwrap()
+    ));
+    host.cycle(2).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
+    assert!(std::ptr::eq(
+        host.read::<Opaque>(id(), &2).unwrap().1.unwrap(),
+        host.read::<Opaque>(id(), &5).unwrap().1.unwrap()
+    ));
+    assert!(host.read::<Opaque>(id(), &3).is_none());
+    host.end().unwrap();
+}
+
+// MESH-6. The first circle crosses instances. Reading its error
+// chooses another ask, bringing a third member into the circle.
+// The outside reader receives just the visible ticks.
+#[test]
+fn circle_grows_after_reading_an_error() {
+    let mut names = Instances::new(2);
+    let (a, _) = names.intern("price", "", 0, "first").unwrap();
+    let (b, _) = names.intern("price", "", 1, "other").unwrap();
+    let mut host =
+        Graphs::new(move |instance, key: &i64| if instance == b { 1 } else { *key as usize });
+    host.wire(
+        |w, key| {
+            let first = w.ask(b, key, |v: &i64| *v);
+            w.ask(a, first, |v: &i64| *v)
+        },
+        |_| -10,
+    );
+    host.wire(|w, key| w.ask(a, key, |v: &i64| *v), |_| 2);
+    host.wire(
+        |w, _| {
+            let key = w.replay(vec![(0, 0_i64), (1, 0)]);
+            w.ask(a, key, |v: &i64| *v)
+        },
+        |_| -30,
+    );
+    host.wire(
+        |w, _| {
+            let key = w.replay(vec![(0, 0_i64)]);
+            let value = w.ask(a, key, |v: &i64| *v);
+            w.node::<Count>((), (value,))
+        },
+        error,
+    );
+    host.request(a, 3);
+    for time in 1..=2 {
+        host.cycle(time).unwrap();
+        for (instance, key, expected) in [(a, 0, -10), (b, 0, 2), (a, 2, -30), (a, 3, 90)] {
+            assert_eq!(host.read::<i64>(instance, &key), Some((1, Some(&expected))));
+        }
+    }
+    host.release(a, 3);
+    assert_eq!(host.cycle(3).unwrap().stops, 4);
+}
+
+// MESH-6. The stateful computation continues behind the circle
+// error. A reader outside sees only the initial error and repair.
+#[test]
+fn hidden_runs_survive_repair() {
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, _| {
+            let key = w.replay(vec![(0, 0_i64), (2, 1)]);
+            let value = ask(w, key);
+            let base = w.replay(vec![(0, 1_i64), (1, 2)]);
+            w.node::<Cell>((), (value, base))
+        },
+        error,
+    );
+    host.wire(|_, key| key, error);
+    host.wire(
+        |w, _| {
+            let key = w.replay(vec![(0, 0_i64)]);
+            let price = ask(w, key);
+            w.node::<Count>((), (price,))
+        },
+        error,
+    );
+    host.request(id(), 2);
+    for now in 1..=2 {
+        host.cycle(now).unwrap();
+        assert_eq!(host.read::<i64>(id(), &2), Some((1, Some(&99))));
+    }
+    host.cycle(3).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((3, Some(&3012))));
+    assert_eq!(host.read::<i64>(id(), &2), Some((3, Some(&3212))));
+    host.end().unwrap();
+}
+
+// MESH-9. Follow recursive calls while wiring, with either a
+// terminating depth or an ask that passes the declaration bound.
+#[test]
+fn recursive_instance_limit() {
+    fn wire(
+        names: &mut Instances<i64>,
+        host: &mut Graphs<i64>,
+        depth: i64,
+        end: i64,
+    ) -> Result<InstanceKey, Limit> {
+        let (here, new) = names.intern("price", "x", depth, "recursive ask")?;
+        if new {
+            let next = if depth < end {
+                Some(wire(names, host, depth + 1, end)?)
+            } else {
+                None
+            };
+            host.wire(
+                |w, key| {
+                    if let Some(next) = next {
+                        w.ask(next, key, |v: &i64| v + 1)
+                    } else {
+                        key
+                    }
+                },
+                error,
+            );
+        }
+        Ok(here)
+    }
+    let mut names = Instances::new(3);
+    let mut host = Graphs::new(|_, _: &i64| 0);
+    assert_eq!(
+        wire(&mut names, &mut host, 0, 4),
+        Err(Limit {
+            code: "graph.instance_limit",
+            at: "recursive ask"
+        })
+    );
+    let mut names = Instances::new(3);
+    // Recursive wiring registers the deepest implementation first.
+    let mut host = Graphs::new(|instance, _: &i64| 2 - instance.index());
+    let first = wire(&mut names, &mut host, 0, 2).unwrap();
+    host.request(first, 5);
+    assert_eq!(host.cycle(1).unwrap().starts, 3);
+    assert_eq!(host.read::<i64>(first, &5), Some((1, Some(&7))));
+    host.end().unwrap();
+}
+
+// MESH-5. A probe records every invocation, including losses.
+struct Probe;
+impl Piece for Box<Probe> {
+    const DESC: &'static crate::NodeDesc = MAP;
+    type Consts = i64;
+    type In = (i64,);
+    type Out = i64;
+    fn init(_: &i64) -> Result<Self, Fault> {
+        Ok(Box::new(Probe))
+    }
+    fn run(
+        &mut self,
+        index: &i64,
+        (input,): (In<'_, i64>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        crate::common::members::say(index.to_string());
+        if let Some(v) = input.value() {
+            out.write(*v)
+        } else {
+            out.invalidate()
+        }
+        Ok(())
+    }
+}
+
+// MESH-4/5. An independent recursive model evaluates a different
+// set of selections each turn. Each leaf may tick, lose or hold.
+#[test]
+fn changing_graph_against_recursion() {
+    const N: usize = 9;
+    const LEAVES: usize = 3;
+    type Sample = (i64, Option<i64>);
+    fn evaluate(
+        i: usize,
+        edges: &[usize; N],
+        prior: &[usize; N],
+        old: &[Sample; N],
+        leaves: &[Sample; LEAVES],
+        now: i64,
+    ) -> Sample {
+        if i < LEAVES {
+            return leaves[i];
+        }
+        let (stamp, value) = evaluate(edges[i], edges, prior, old, leaves, now);
+        if value.is_some() && (edges[i] != prior[i] || stamp == now) {
+            (now, value)
+        } else if value.is_none() && old[i].1.is_some() {
+            (-now, None)
+        } else {
+            old[i]
+        }
+    }
+    for seed in 0..if cfg!(miri) { 1 } else { 12 } {
+        let mut random = Random::new(seed);
+        let mut scripts: [Vec<_>; N] = std::array::from_fn(|_| Vec::new());
+        let mut sources: [Vec<_>; LEAVES] = std::array::from_fn(|_| Vec::new());
+        let mut edges = [usize::MAX; N];
+        let mut state = [(0, None); N];
+        let mut expected = Vec::new();
+        for now in 1..=if cfg!(miri) { 6 } else { 60 } {
+            let prior = edges;
+            let mut leaves = [(0, None); LEAVES];
+            for (i, source) in sources.iter_mut().enumerate() {
+                leaves[i] = state[i];
+                match random.below(5) {
+                    0 if state[i].1.is_some() => {
+                        source.push((now - 1, None));
+                        leaves[i] = (-now, None);
+                    }
+                    1 | 2 => {
+                        let v = Some(random.below(4));
+                        source.push((now - 1, v));
+                        leaves[i] = (now, v);
+                    }
+                    _ => {}
+                }
+            }
+            for i in LEAVES..N {
+                if now == 1 || random.below(3) == 0 {
+                    edges[i] = random.below(i as u64) as usize;
+                    scripts[i].push((now - 1, edges[i] as i64));
+                }
+            }
+            state = std::array::from_fn(|i| evaluate(i, &edges, &prior, &state, &leaves, now));
+            expected.push((now, state));
+        }
+        let mut host = Graphs::new(number);
+        for (i, script) in scripts.into_iter().enumerate() {
+            host.wire(
+                |w, _| {
+                    let input = if i < LEAVES {
+                        crate::common::members::maybe(w, std::mem::take(&mut sources[i]))
+                    } else {
+                        let key = w.replay(script);
+                        ask(w, key)
+                    };
+                    w.node::<Box<Probe>>(i as i64, (input,))
+                },
+                error,
+            );
+            host.request(id(), i as i64);
+        }
+        said();
+        for (now, model) in expected {
+            host.cycle(now).unwrap();
+            let mut calls = said();
+            calls.sort();
+            let mut runs = Vec::new();
+            for (i, (stamp, value)) in model.into_iter().enumerate() {
+                assert_eq!(
+                    host.read::<i64>(id(), &(i as i64)),
+                    Some((stamp, value.as_ref())),
+                    "seed {seed} turn {now} key {i}"
+                );
+                if stamp.abs() == now {
+                    runs.push(i.to_string());
+                }
+            }
+            assert_eq!(calls, runs, "seed {seed} turn {now}");
+        }
         host.end().unwrap();
     }
 }

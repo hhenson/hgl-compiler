@@ -873,20 +873,18 @@ fn structs_with_tuple_fields_are_temporal_values() {
         types.contains("::hgraph::BundleArguments<::hglrt::bundle_value<Ts_p_>...>"),
         "{types}"
     );
-    // TYPE-11: each position keeps its own schema, a window's among them:
-    // the growing list of its samples (hgraph#2163).
-    assert!(
-        types.contains(
-            "::hglrt::tuple_value<::hglrt::bundle_value<::hgraph::Str>, ::hglrt::bundle_value<Ts_p_>...>"
-        ),
-        "{types}"
-    );
-    assert!(
-        types.contains(
-            "::hglrt::tuple_value<::hglrt::bundle_value<Ts_p_>..., ::hglrt::list_value<::hglrt::bundle_value<::hgraph::Int>>>"
-        ),
-        "{types}"
-    );
+    // GEN-10, TYPE-11: bundle_value maps each expanded tuple position to
+    // its schema in structs.h. A window contributes its list of samples.
+    for positions in [
+        "::hgraph::Str, Ts_p_...",
+        "Ts_p_..., ::hglrt::list<::hgraph::Int>",
+        "T_p_, ::hglrt::list<::hgraph::Int>",
+        "::hgraph::Int, ::hglrt::list<::hgraph::Int>",
+    ] {
+        let field =
+            format!("::hgraph::Field<\"cells\", ::hglrt::bundle_value<::std::tuple<{positions}>>>");
+        assert!(types.contains(&field), "missing {field} in\n{types}");
+    }
     // TYPE-11: a computed maximum has no spelling in the template, so no
     // schema names a bundle of its struct; a parameter's window has one.
     for computed in ["TickBound_hgl", "TimeBound_hgl", "DirectBound_hgl"] {
@@ -897,12 +895,12 @@ fn structs_with_tuple_fields_are_temporal_values() {
             "{types}"
         );
     }
-    for bound in [
-        "::hglrt::tuple_value<::hglrt::bundle_value<::hgraph::Int>, ::hglrt::list_value<::hglrt::bundle_value<::hgraph::Int>>>",
-        "struct hgraph::native_bundle<::hgl::demo_hgl::tuple_fields_hgl::m_::Bound_hgl<N_p_>>",
-    ] {
-        assert!(types.contains(bound), "{types}");
-    }
+    assert!(
+        types.contains(
+            "struct hgraph::native_bundle<::hgl::demo_hgl::tuple_fields_hgl::m_::Bound_hgl<N_p_>>"
+        ),
+        "{types}"
+    );
 }
 
 /// TYPE-3, TYPE-11, TYPE-16 (#1831): a window supplied as T loses its

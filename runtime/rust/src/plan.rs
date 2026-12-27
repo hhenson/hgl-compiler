@@ -108,6 +108,13 @@ impl Plan {
         (seq != UNUSED).then_some(seq)
     }
 
+    /// A mesh result may instead be a designation of another member.
+    pub(crate) fn result_is<T: Stored>(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_some_and(|link| link.is::<Link<T>>())
+    }
+
     /// Where the result of the run lies, or `None` where it has none. Panics
     /// if it is no `T`.
     pub(crate) fn result<T: Stored>(&self) -> Option<Link<T>> {

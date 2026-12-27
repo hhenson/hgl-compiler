@@ -1,13 +1,13 @@
 //! Inline mesh selections are plan records, so a pause retains the due
 //! bits of the enclosing branch, map and member (MESH-2, MESH-5).
 
-use std::any::{Any, TypeId};
+use std::any::TypeId;
 use std::sync::Arc;
 
-use super::{Heard, Hooks, HostPlace, Kind, Sources, Wire, Wiring};
+use super::{Heard, HostPlace, Hosts, PendingHost, Sources, Wire, Wiring};
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, Layout, Link, Node, Off, Records, Room, Stamped};
-use crate::mesh::InstanceKey;
+use crate::memory::{Called, Link, Node, Off, Records, Stamped};
+use crate::mesh::{Alias, InstanceKey, Lease};
 use crate::{Key, NodeDesc, Out, Place, Plan, Stored};
 
 impl Wiring {
@@ -16,10 +16,22 @@ impl Wiring {
     pub fn mesh_plan<K: Key, V: Stored>(
         build: impl FnOnce(&mut Wiring, Wire<K>) -> Wire<V>,
     ) -> Plan {
+        let mut globals = crate::Store::default();
+        let mut plan = Self::mesh_member(&mut globals, build);
+        plan.globals = globals.into_entries();
+        plan
+    }
+
+    pub(crate) fn mesh_member<K: Key, V: Stored>(
+        globals: &mut crate::Store,
+        build: impl FnOnce(&mut Wiring, Wire<K>) -> Wire<V>,
+    ) -> Plan {
         let mut wiring = Wiring::new().child(Some(TypeId::of::<K>()));
+        std::mem::swap(globals, &mut wiring.globals);
         let key = wiring.key();
         let result = build(&mut wiring, key);
         wiring.result(result);
+        std::mem::swap(globals, &mut wiring.globals);
         wiring.plan()
     }
 
@@ -31,7 +43,46 @@ impl Wiring {
         key: Wire<K>,
         project: fn(&V) -> T,
     ) -> Wire<T> {
-        let (kind, Selections(all)) = self.kinds.of::<Selections<K, V, T>>();
+        self.selection(instance, key, Arc::new(move |value, _, _| project(value)))
+    }
+
+    /// MESH-5. Use as the result of a mesh plan registered for V.
+    /// A chain forwards one designation, even for non-Clone values.
+    pub fn mesh_alias<K: Key, V: Stored>(
+        &mut self,
+        instance: InstanceKey,
+        key: Wire<K>,
+    ) -> Wire<Alias<V>> {
+        self.selection(
+            instance,
+            key,
+            Arc::new(|_: &V, _, source| Alias(source, std::marker::PhantomData)),
+        )
+    }
+
+    /// CTRL-13. On a move, also borrow the previously designated
+    /// endpoint if it still holds its old value. It may have lost
+    /// its last reader, but its frame survives the whole turn.
+    pub fn ask_moving<K: Key, V: Stored, T: Stored + Default>(
+        &mut self,
+        instance: InstanceKey,
+        key: Wire<K>,
+        project: fn(&V, Option<&V>) -> T,
+    ) -> Wire<T> {
+        self.selection(
+            instance,
+            key,
+            Arc::new(move |value, previous, _| project(value, previous)),
+        )
+    }
+
+    fn selection<K: Key, V: Stored, T: Stored + Default>(
+        &mut self,
+        instance: InstanceKey,
+        key: Wire<K>,
+        project: Projection<V, T>,
+    ) -> Wire<T> {
+        let (kind, Hosts(all)) = self.kinds.of::<Hosts<Selection<K, V, T>>>();
         let index = all.len() as u32;
         all.push(Selection {
             instance,
@@ -47,42 +98,35 @@ impl Wiring {
 
 // A stop releases the hold even when a map retains the slot's values
 // until the next cycle. Each new branch entry gets its own identity.
-struct Lease(Arc<()>);
+
 type State = Option<Box<Lease>>;
 crate::stored::registered! { [] SelectionState { Self(lease) } }
 struct SelectionState(State);
 
+type Projection<V, T> = Arc<dyn Fn(&V, Option<&V>, u32) -> T + Send + Sync>;
 struct Selection<K, V, T> {
     instance: InstanceKey,
-    project: fn(&V) -> T,
+    project: Projection<V, T>,
     place: HostPlace<T, SelectionState>,
     key: std::marker::PhantomData<K>,
 }
-struct Selections<K, V, T>(Vec<Selection<K, V, T>>);
-
-impl<K, V, T> Default for Selections<K, V, T> {
-    fn default() -> Self {
-        Self(Vec::new())
+impl<K: Key, V: Stored, T: Stored + Default> PendingHost for Selection<K, V, T> {
+    type Output = T;
+    type State = SelectionState;
+    type Record = Ask<K, V, T>;
+    fn place(&mut self) -> &mut HostPlace<Self::Output, Self::State> {
+        &mut self.place
     }
-}
-
-impl<K: Key, V: Stored, T: Stored + Default> Kind for Selections<K, V, T> {
-    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        self.0[node as usize]
-            .place
-            .reserve::<Ask<K, V, T>>(readers, layout, room)
+    fn placed(&self) -> &HostPlace<Self::Output, Self::State> {
+        &self.place
     }
-    fn link(&self, node: u32, into: &mut dyn Any) {
-        self.0[node as usize].place.link(into);
-    }
-    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
-        let selection = &self.0[node as usize];
+    fn record(&self, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         to.push(
             Ask::<K, V, T> {
-                at: selection.place.at(),
+                at: self.place.at(),
                 key: from.next(),
-                instance: selection.instance,
-                project: selection.project,
+                instance: self.instance,
+                project: self.project.clone(),
             },
             readers.all,
         );
@@ -93,7 +137,7 @@ struct Ask<K, V, T> {
     at: Off<Node<T, SelectionState>>,
     key: Link<K>,
     instance: InstanceKey,
-    project: fn(&V) -> T,
+    project: Projection<V, T>,
 }
 
 impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
@@ -124,14 +168,11 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                         up = up.host.up.expect("an inline ask has a member");
                     }
                     path.reverse();
-                    let lease = own.0.get_or_insert_with(|| Box::new(Lease(Arc::new(()))));
-                    let Some(read) = up.mesh.unwrap().ask(
-                        up.others.unwrap(),
-                        self.instance,
-                        key,
-                        path,
-                        Arc::downgrade(&lease.0),
-                    ) else {
+                    let mesh = up.mesh.unwrap();
+                    let lease = own.0.get_or_insert_with(|| Box::new(mesh.lease()));
+                    let Some(read) =
+                        mesh.ask(up.others.unwrap(), self.instance, key, path, lease.place)
+                    else {
                         return Flow::Waits;
                     };
                     if !read.changed {
@@ -140,6 +181,9 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                     if let Some(value) = read.value {
                         out.write((self.project)(
                             value.downcast_ref().expect("mesh result type"),
+                            read.previous
+                                .map(|v| v.downcast_ref().expect("previous result type")),
+                            read.source,
                         ));
                     } else {
                         out.invalidate()

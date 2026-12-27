@@ -4,9 +4,10 @@
 use std::any::Any;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use super::order::{self, Links};
+use crate::failure::caught;
 use crate::flow::Job;
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
@@ -14,12 +15,22 @@ use crate::memory::{Frame, FrameMut, Layout, Lower, Node, Off, Others, Slab};
 use crate::outer::Up;
 use crate::table::Table;
 use crate::wakes::Found;
-use crate::{Cx, Failure, Given, Key, NEVER, Out, Plan, Stored, Time};
+use crate::{
+    Cx, Failure, Given, Key, NEVER, NodeDesc, Out, Phase, Place, Plan, Step, Store, Stored, Time,
+    Wire, Wiring,
+};
 
 /// The instance named by a wired ask (MESH-9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct InstanceKey(usize);
 crate::stored::registered! { [] InstanceKey { Self(index) } }
+
+impl InstanceKey {
+    /// Index in order of first encounter in the wiring table.
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
 
 /// Wiring failed at the ask that exceeded the per-declaration bound.
 #[derive(Debug, PartialEq, Eq)]
@@ -77,14 +88,47 @@ impl<O: Eq + Hash> Instances<O> {
 struct Address<K>(InstanceKey, K);
 crate::stored::registered! { [K: Key] Address<K> { Self(instance, key) } }
 
+const MESH: &NodeDesc = &NodeDesc {
+    name: "mesh",
+    at: Place { file: "", line: 0 },
+};
+
+// ERR-17. Preserve the inner path when prepending the mesh member.
+fn member_error<K: Key>(mut failure: Failure, key: &K) -> Failure {
+    let key = caught(|| key.text()).unwrap_or_else(|_| "<unprintable>".into());
+    failure.path.steps.insert(
+        0,
+        Step {
+            node: MESH,
+            key: key.into(),
+        },
+    );
+    failure
+}
+
+/// MESH-5. A result that names the frame actually holding V. The
+/// designation stays inside the host and never owns or copies V.
+pub struct Alias<V>(
+    pub(crate) u32,
+    pub(crate) std::marker::PhantomData<fn(V) -> V>,
+);
+crate::stored::registered! { [V: Stored] Alias<V> { Self(slot, marker) } }
+impl<V> Default for Alias<V> {
+    fn default() -> Self {
+        Self(0, std::marker::PhantomData)
+    }
+}
+
 type Value = dyn Any + Send + Sync;
 type Dispatch<K> = Box<dyn Fn(InstanceKey, &K) -> usize + Send + Sync>;
 type Circle<K> = Box<dyn Fn(&K) -> Box<Value> + Send + Sync>;
+type Resolve = fn(&Value) -> u32;
 type ResultOf = for<'a> fn(&Plan, Lower<'a>) -> (Time, &'a Value);
 struct Implementation<K> {
     plan: Plan,
     slab: Slab,
     result: ResultOf,
+    alias: Option<Resolve>,
     circle: Circle<K>,
     free: Vec<u32>,
     next: u32,
@@ -93,10 +137,10 @@ struct Implementation<K> {
 type Path = Vec<(u32, u32)>;
 struct Edge {
     path: Path,
-    lease: Weak<()>,
+    input: Option<usize>,
     target: u32,
+    held: Option<u32>,
     asked: Time,
-    aside: bool,
     pending: bool,
 }
 
@@ -110,34 +154,64 @@ struct Member {
     due: bool,
     confirmed: Time,
     stamp: Time,
+    source: Option<u32>,
     circle: Option<Box<Value>>,
-    edges: Vec<Edge>,
-    holders: BTreeSet<u32>,
+    edges: HashMap<usize, Edge>,
+    // Parallel to Links.inputs. Swap-removal moves at most one index.
+    active: Vec<usize>,
+    departures: Arc<Mutex<Departures>>,
+    holders: BTreeSet<(u32, usize)>,
+}
+
+#[derive(Default)]
+struct Departures {
+    next: usize,
+    stopped: Vec<usize>,
+}
+
+// A map or branch can stop an ask without evaluating it. Tell the
+// enclosing member which edge to release, even across nested stops.
+pub(crate) struct Lease {
+    pub(crate) place: usize,
+    departures: Arc<Mutex<Departures>>,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.departures
+            .lock()
+            .expect("selection departures")
+            .stopped
+            .push(self.place);
+    }
 }
 
 struct Ask<K> {
     address: Address<K>,
     path: Path,
-    lease: Weak<()>,
+    place: usize,
     waited: bool,
+    held: Option<u32>,
 }
 
 pub(crate) struct Reading<'a> {
     pub(crate) value: Option<&'a Value>,
     pub(crate) changed: bool,
+    pub(crate) source: u32,
+    pub(crate) previous: Option<&'a Value>,
 }
 
 /// The only operations available during a walk. The journal is applied
 /// after the exclusive frame borrow ends. Shared frame views can
 /// cross a scoped thread boundary (memory S7).
 pub(crate) trait Access: Sync {
+    fn lease(&self) -> Lease;
     fn ask<'a>(
         &'a self,
         others: Others<'a>,
         instance: InstanceKey,
         key: &dyn Any,
         path: Path,
-        lease: Weak<()>,
+        place: usize,
     ) -> Option<Reading<'a>>;
 }
 
@@ -151,22 +225,46 @@ struct View<'a, K> {
     after: &'a [Implementation<K>],
     plan: &'a Plan,
     result: ResultOf,
-    // Index the old selections once, even when a map asks for
-    // hundreds of keys in one pass. Each weak handle keeps its
-    // allocation unique until this edge is removed. Only its address
-    // is used for equality. No pointer is recovered from the index.
-    places: HashMap<usize, usize>,
+    old_errors: &'a HashMap<u32, Box<Value>>,
     asks: Mutex<Vec<Ask<K>>>,
 }
 
+impl<K> View<'_, K> {
+    fn value<'a>(&'a self, others: Others<'a>, s: u32) -> &'a Value {
+        let m = &self.members[s as usize];
+        if let Some(error) = &m.circle {
+            return &**error;
+        }
+        if m.kind == self.before.len() {
+            return (self.result)(self.plan, others.read(m.local)).1;
+        }
+        let other = if m.kind < self.before.len() {
+            &self.before[m.kind]
+        } else {
+            &self.after[m.kind - self.before.len() - 1]
+        };
+        (other.result)(&other.plan, other.slab.read(m.local)).1
+    }
+}
+
 impl<K: Key> Access for View<'_, K> {
+    fn lease(&self) -> Lease {
+        let departures = self.members[self.reader as usize].departures.clone();
+        let place = {
+            let mut d = departures.lock().expect("selection departures");
+            let place = d.next;
+            d.next += 1;
+            place
+        };
+        Lease { place, departures }
+    }
     fn ask<'a>(
         &'a self,
         others: Others<'a>,
         instance: InstanceKey,
         key: &dyn Any,
         path: Path,
-        lease: Weak<()>,
+        place: usize,
     ) -> Option<Reading<'a>> {
         let address = Address(
             instance,
@@ -183,31 +281,40 @@ impl<K: Key> Access for View<'_, K> {
         let reading = target.map(|s| {
             let m = &self.members[s as usize];
             let changed = m.stamp.abs() == self.now
-                || self.places.get(&lease.as_ptr().addr()).is_none_or(|&p| {
-                    let edge = &self.members[i].edges[p];
-                    edge.target != s || edge.pending
+                || self.members[i]
+                    .edges
+                    .get(&place)
+                    .is_none_or(|edge| edge.target != s || edge.pending);
+            let source = m.source.unwrap_or(s);
+            let value = (m.stamp > NEVER).then(|| self.value(others, source));
+            // Follow the endpoint previously seen by this selection, never
+            // today's path through an intermediate alias (CTRL-13).
+            let previous = self.members[i]
+                .edges
+                .get(&place)
+                .and_then(|edge| edge.held)
+                .filter(|&old| old != source && old != self.reader)
+                .and_then(|old| {
+                    let prior = &self.members[old as usize];
+                    if prior.stamp.abs() == self.now {
+                        self.old_errors.get(&old).map(|v| &**v)
+                    } else {
+                        Some(self.value(others, old))
+                    }
                 });
-            let value = if let Some(error) = &m.circle {
-                Some(&**error)
-            } else if m.stamp <= NEVER {
-                None
-            } else if m.kind == self.before.len() {
-                Some((self.result)(self.plan, others.read(m.local)).1)
-            } else {
-                let other = if m.kind < self.before.len() {
-                    &self.before[m.kind]
-                } else {
-                    &self.after[m.kind - self.before.len() - 1]
-                };
-                Some((other.result)(&other.plan, other.slab.read(m.local)).1)
-            };
-            Reading { value, changed }
+            Reading {
+                value,
+                changed,
+                source,
+                previous,
+            }
         });
         self.asks.lock().expect("mesh ask journal").push(Ask {
             address,
             path,
-            lease,
+            place,
             waited: reading.is_none(),
+            held: reading.as_ref().and_then(|r| r.value.map(|_| r.source)),
         });
         reading
     }
@@ -234,6 +341,10 @@ pub struct Work {
     pub completed: usize,
     /// Walks left with a selection due.
     pub pauses: usize,
+    /// Members checked for rank changes, including the fast path.
+    pub rank_visits: usize,
+    /// Selections visited for delivery, edits and reordering.
+    pub edge_visits: usize,
 }
 
 /// Hand-wired joined meshes. K can be a tagged key for several meshes.
@@ -250,8 +361,11 @@ pub struct Graphs<K> {
     now: Time,
     hints: Hints,
     given: Given,
+    globals: Store,
+    running: bool,
     root: Frame,
     work: Work,
+    old_errors: HashMap<u32, Box<Value>>,
 }
 
 impl<K: Key> Graphs<K> {
@@ -272,23 +386,53 @@ impl<K: Key> Graphs<K> {
             now: NEVER,
             hints: Hints::new(),
             given: Given::simulation(),
+            globals: Store::default(),
+            running: false,
             root,
             work: Work::default(),
+            old_errors: HashMap::new(),
         }
+    }
+
+    /// Wire against the same global state as the preceding implementations
+    /// (FN-9). Each run starts with one copy of the finished store.
+    pub fn wire<V: Stored>(
+        &mut self,
+        build: impl FnOnce(&mut Wiring, Wire<K>) -> Wire<V>,
+        circle: fn(&K) -> V,
+    ) -> usize {
+        assert!(!self.running, "wire before starting the mesh");
+        let plan = Wiring::mesh_member(&mut self.globals, build);
+        self.implementation(plan, circle)
     }
 
     /// Add an implementation, giving the error value shown on a circle
     /// (MESH-6). V need not be Copy or Clone.
-    pub fn implementation<V: Stored>(&mut self, plan: Plan, circle: fn(&K) -> V) -> usize {
-        plan.result::<V>().expect("mesh result");
+    pub fn implementation<V: Stored>(&mut self, mut plan: Plan, circle: fn(&K) -> V) -> usize {
+        assert!(!self.running, "wire before starting the mesh");
+        fn output<'a, T: Stored>(plan: &Plan, frame: Lower<'a>) -> (Time, &'a Value) {
+            let out = frame.output(plan.result::<T>().unwrap());
+            (out.stamp(), out.inside())
+        }
+        let (result, alias): (ResultOf, Option<Resolve>) = if plan.result_is::<Alias<V>>() {
+            (
+                output::<Alias<V>>,
+                Some(|v| v.downcast_ref::<Alias<V>>().unwrap().0),
+            )
+        } else {
+            plan.result::<V>().expect("mesh result");
+            (output::<V>, None)
+        };
+        if plan.clocked {
+            self.given.times_cycles();
+        }
+        self.globals.include(std::mem::take(&mut plan.globals));
         let index = self.kinds.len();
         self.kinds.push(Implementation {
             slab: Slab::new(plan.layout.clone()),
             plan,
-            result: |plan, frame| {
-                let out = frame.output(plan.result::<V>().unwrap());
-                (out.stamp(), out.inside())
-            },
+            result,
+            alias,
             circle: Box::new(move |key| Box::new(circle(key))),
             free: Vec::new(),
             next: 0,
@@ -310,8 +454,9 @@ impl<K: Key> Graphs<K> {
     pub fn read<V: Stored>(&self, instance: InstanceKey, key: &K) -> Option<(Time, Option<&V>)> {
         let slot = self.keys.find(&Address(instance, key.clone()))?;
         let m = &self.members[slot as usize];
-        let kind = &self.kinds[m.kind];
         let value = (m.stamp > NEVER).then(|| {
+            let m = &self.members[m.source.unwrap_or(slot) as usize];
+            let kind = &self.kinds[m.kind];
             let value = m
                 .circle
                 .as_deref()
@@ -340,7 +485,12 @@ impl<K: Key> Graphs<K> {
             self.resume(s);
             return Ok(s);
         }
-        let index = (self.select)(address.0, &address.1);
+        let index = caught(|| {
+            let index = (self.select)(address.0, &address.1);
+            assert!(index < self.kinds.len(), "unknown mesh implementation");
+            index
+        })
+        .map_err(|said| member_error(Failure::panicked(said, MESH, Phase::Init), &address.1))?;
         let s = self.keys.enter(address).expect("new member");
         let i = s as usize;
         if i == self.members.len() {
@@ -358,27 +508,35 @@ impl<K: Key> Graphs<K> {
             kind.slab.start(local, self.now, |start| inits.run(start))
         });
         if let Err(failure) = made {
+            kind.free.push(local);
+            let failure = member_error(*failure, &self.keys.key(s).1);
             self.keys.leave(s);
-            return Err(*failure);
+            return Err(failure);
         }
-        let mut frame = kind.slab.one(local).0;
-        if let Some(key) = &plan.key {
-            let at = *key
-                .at
-                .downcast_ref::<Off<Node<K, ()>>>()
-                .expect("member key");
-            Out::new(&mut frame.again().split(at).1.out, self.now)
-                .write(self.keys.key(s).1.clone());
-            for &node in &key.readers {
-                plan.levels.add(frame.due(), node);
+        let started = caught(|| {
+            let mut frame = kind.slab.one(local).0;
+            if let Some(key) = &plan.key {
+                let at = *key
+                    .at
+                    .downcast_ref::<Off<Node<K, ()>>>()
+                    .expect("member key");
+                Out::new(&mut frame.again().split(at).1.out, self.now)
+                    .write(self.keys.key(s).1.clone());
+                for &node in &key.readers {
+                    plan.levels.add(frame.due(), node);
+                }
             }
-        }
-        let id = super::super::number(s, self.keys.generation(s));
-        let mut cx = Cx::new(self.now, id, &mut self.hints, true).of(plan, &self.given);
-        if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
+            let id = super::super::number(s, self.keys.generation(s));
+            let mut cx = Cx::new(self.now, id, &mut self.hints, true).of(plan, &self.given);
+            graph::start(plan, &mut frame, &mut cx).map_err(|failed| failed.first)
+        })
+        .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Start)));
+        if let Err(failed) = started {
+            let failure = member_error(failed, &self.keys.key(s).1);
             kind.slab.clear(local);
+            kind.free.push(local);
             self.keys.leave(s);
-            return Err(failed.first);
+            return Err(failure);
         }
         self.members[i] = Member {
             kind: index,
@@ -406,7 +564,8 @@ impl<K: Key> Graphs<K> {
             }
             m.live = true;
             self.retiring.remove(&t);
-            stack.extend(m.edges.iter().map(|e| e.target));
+            self.work.edge_visits += m.edges.len();
+            stack.extend(m.edges.values().map(|e| e.target));
             if m.due {
                 self.queue(t)
             }
@@ -420,21 +579,24 @@ impl<K: Key> Graphs<K> {
         while let Some(s) = lost.pop() {
             let m = &self.members[s as usize];
             if m.live && m.clients == 0 && region.insert(s) {
-                lost.extend(m.edges.iter().map(|e| e.target));
+                self.work.edge_visits += m.edges.len();
+                lost.extend(m.edges.values().map(|e| e.target));
             }
         }
         for &s in &region {
             let m = &self.members[s as usize];
-            if m.holders
-                .iter()
-                .any(|r| !region.contains(r) && self.members[*r as usize].live)
-            {
-                lost.push(s);
+            for &(r, _) in &m.holders {
+                self.work.edge_visits += 1;
+                if !region.contains(&r) && self.members[r as usize].live {
+                    lost.push(s);
+                    break;
+                }
             }
         }
         while let Some(s) = lost.pop() {
             if region.remove(&s) {
-                lost.extend(self.members[s as usize].edges.iter().map(|e| e.target));
+                self.work.edge_visits += self.members[s as usize].edges.len();
+                lost.extend(self.members[s as usize].edges.values().map(|e| e.target));
             }
         }
         for s in region {
@@ -450,7 +612,7 @@ impl<K: Key> Graphs<K> {
     fn signal(&mut self, r: u32, place: usize) {
         let m = &self.members[r as usize];
         let kind = &mut self.kinds[m.kind];
-        wake(&kind.plan, kind.slab.one(m.local).0, &m.edges[place].path);
+        wake(&kind.plan, kind.slab.one(m.local).0, &m.edges[&place].path);
         self.queue(r)
     }
 
@@ -458,37 +620,74 @@ impl<K: Key> Graphs<K> {
         let i = s as usize;
         let readers = std::mem::take(&mut self.links[i].readers);
         for &(r, place) in &readers {
+            self.work.edge_visits += 1;
             // A read already made this turn either saw this publication
             // or is still waiting for it. It cannot wake a second time.
-            if self.members[r as usize].edges[place].asked != self.now {
+            if self.members[r as usize].edges[&place].asked != self.now {
                 self.signal(r, place);
             }
         }
         self.links[i].readers = readers;
     }
 
-    fn unlink(&mut self, s: u32) {
+    fn detach(&mut self, s: u32, p: usize) {
         let i = s as usize;
-        self.links[i].inputs.clear();
-        for (place, e) in self.members[i].edges.iter().enumerate() {
-            self.links[e.target as usize].readers.remove(&(s, place));
+        let m = &mut self.members[i];
+        let edge = m.edges.get_mut(&p).unwrap();
+        if let Some(at) = edge.input.take() {
+            self.work.edge_visits += 1;
+            self.links[edge.target as usize].readers.remove(&(s, p));
+            self.links[i].inputs.swap_remove(at);
+            m.active.swap_remove(at);
+            if let Some(moved) = m.active.get(at) {
+                m.edges.get_mut(moved).unwrap().input = Some(at);
+            }
         }
     }
 
-    fn link(&mut self, s: u32) {
+    fn attach(&mut self, s: u32, p: usize) {
         let i = s as usize;
-        for (place, e) in self.members[i].edges.iter().enumerate() {
-            if !e.aside {
-                self.links[i].inputs.push(e.target);
-                self.links[e.target as usize].readers.insert((s, place));
+        let m = &mut self.members[i];
+        let edge = m.edges.get_mut(&p).unwrap();
+        edge.input = Some(m.active.len());
+        m.active.push(p);
+        self.links[i].inputs.push(edge.target);
+        self.links[edge.target as usize].readers.insert((s, p));
+        self.work.edge_visits += 1;
+    }
+
+    // mesh.md §3. Lowering the target preserves every incoming rank
+    // constraint. Its own inputs must stay strictly below the new rank.
+    fn lower(&mut self, s: u32, target: u32) -> bool {
+        let i = target as usize;
+        let rank = self.links[s as usize].rank;
+        if self.links[i].rank < rank {
+            return true;
+        }
+        self.work.rank_visits += 1;
+        if s == target || self.links[i].leader.is_some() {
+            return false;
+        }
+        for &t in &self.links[i].inputs {
+            self.work.edge_visits += 1;
+            if self.links[t as usize].rank >= rank - 1 {
+                return false;
             }
         }
+        self.links[i].rank = rank - 1;
+        if self.members[i].due {
+            self.queue(target)
+        }
+        true
     }
 
     // MESH-5. An uphill ask can change the rank of a member that
     // is already queued. Reinsert only the affected due members.
     fn rank(&mut self, changed: &[u32]) {
         for s in order::reorder(&mut self.links, changed, &mut Vec::new()) {
+            self.work.rank_visits += 1;
+            self.work.edge_visits +=
+                self.links[s as usize].inputs.len() + self.links[s as usize].readers.len();
             if self.members[s as usize].due {
                 self.queue(s)
             }
@@ -498,15 +697,11 @@ impl<K: Key> Graphs<K> {
     fn aside(&mut self, edges: Vec<(u32, usize)>) {
         let mut changed = BTreeSet::new();
         for (s, p) in edges {
-            self.members[s as usize].edges[p].aside = true;
+            self.detach(s, p);
             self.signal(s, p);
             changed.insert(s);
         }
         let changed: Vec<_> = changed.into_iter().collect();
-        for &s in &changed {
-            self.unlink(s);
-            self.link(s);
-        }
         self.rank(&changed);
     }
 
@@ -515,6 +710,7 @@ impl<K: Key> Graphs<K> {
     fn recheck(&mut self, root: u32) {
         let mut edges = Vec::new();
         for &s in &self.links[root as usize].group {
+            self.work.edge_visits += self.links[s as usize].readers.len();
             for &(reader, p) in &self.links[s as usize].readers {
                 if self.links[reader as usize].leader == Some(root) {
                     edges.push((reader, p));
@@ -528,7 +724,7 @@ impl<K: Key> Graphs<K> {
     // path through the provisional component. Stop at the first old
     // edge on each path. It still holds its target but no longer
     // orders it. Only a component proved by today's reads is a circle.
-    fn order(&mut self, s: u32) {
+    fn order(&mut self, s: u32) -> Result<(), Failure> {
         self.rank(&[s]);
         while let Some(root) = self.links[s as usize].leader {
             let mut seen = BTreeSet::new();
@@ -538,11 +734,12 @@ impl<K: Key> Graphs<K> {
                 if !seen.insert(t) {
                     continue;
                 }
+                self.work.edge_visits += self.links[t as usize].readers.len();
                 for &(r, p) in &self.links[t as usize].readers {
                     if self.links[r as usize].leader != Some(root) {
                         continue;
                     }
-                    if self.members[r as usize].edges[p].asked == self.now {
+                    if self.members[r as usize].edges[&p].asked == self.now {
                         stack.push(r);
                     } else {
                         edges.push((r, p));
@@ -557,79 +754,93 @@ impl<K: Key> Graphs<K> {
                 let m = &mut self.members[t as usize];
                 m.confirmed = self.now;
                 if m.circle.is_none() {
-                    m.circle = Some((self.kinds[m.kind].circle)(&self.keys.key(t).1));
+                    let key = &self.keys.key(t).1;
+                    m.circle =
+                        Some(caught(|| (self.kinds[m.kind].circle)(key)).map_err(|said| {
+                            member_error(Failure::panicked(said, MESH, Phase::Run), key)
+                        })?);
+                    m.source = None;
                     m.stamp = self.now;
                     self.publish(t);
                 }
             }
             break;
         }
+        Ok(())
     }
 
-    fn apply(
-        &mut self,
-        s: u32,
-        asks: Vec<Ask<K>>,
-        mut places: HashMap<usize, usize>,
-    ) -> Result<(), Failure> {
+    fn remove_edge(&mut self, s: u32, p: usize) -> u32 {
+        self.detach(s, p);
+        let target = self.members[s as usize].edges.remove(&p).unwrap().target;
+        self.members[target as usize].holders.remove(&(s, p));
+        target
+    }
+
+    // MESH-4/5. Only the asks made or stopped during this walk can
+    // change a hold. A steady leg keeps both of its list entries.
+    fn apply(&mut self, s: u32, asks: Vec<Ask<K>>) -> Result<(), Failure> {
         let i = s as usize;
-        if asks.is_empty()
-            && self.members[i]
-                .edges
-                .iter()
-                .all(|e| e.lease.strong_count() != 0)
-        {
-            return Ok(());
-        }
-        let rank = self.links[i].rank;
-        self.unlink(s);
-        let mut old = std::mem::take(&mut self.members[i].edges);
         let mut lost = Vec::new();
-        for edge in &old {
-            if self.members[edge.target as usize].holders.remove(&s) {
-                lost.push(edge.target);
-            }
-        }
-        old.retain(|e| e.lease.strong_count() != 0);
-        if old.len() != places.len() {
-            places.clear();
-            places.extend(
-                old.iter()
-                    .enumerate()
-                    .map(|(p, e)| (e.lease.as_ptr().addr(), p)),
-            );
-        }
         let mut uphill = false;
         for ask in asks {
-            let target = self.ensure(ask.address, rank - 1)?;
-            let mut edge = Edge {
-                target,
-                path: ask.path,
-                lease: ask.lease,
-                asked: self.now,
-                aside: false,
-                pending: ask.waited,
-            };
-            if let Some(&p) = places.get(&edge.lease.as_ptr().addr()) {
-                let prior = &old[p];
-                edge.pending &= prior.pending || prior.target != target;
-                uphill |= (prior.target != target || prior.aside)
-                    && self.links[target as usize].rank >= rank;
-                old[p] = edge;
-            } else {
-                uphill |= self.links[target as usize].rank >= rank;
-                old.push(edge);
+            self.work.edge_visits += 1;
+            let p = ask.place;
+            let target = self.ensure(ask.address, self.links[i].rank - 1)?;
+            let mut held = ask.held;
+            if let Some(edge) = self.members[i].edges.get_mut(&p) {
+                if ask.waited {
+                    held = edge.held;
+                }
+                if edge.target == target {
+                    edge.asked = self.now;
+                    edge.held = held;
+                    edge.pending &= ask.waited;
+                    if edge.input.is_none() {
+                        uphill |= !self.lower(s, target);
+                        self.attach(s, p);
+                    }
+                    continue;
+                }
+                lost.push(self.remove_edge(s, p));
+            }
+            uphill |= !self.lower(s, target);
+            self.members[i].edges.insert(
+                p,
+                Edge {
+                    path: ask.path,
+                    target,
+                    held,
+                    input: None,
+                    asked: self.now,
+                    pending: ask.waited,
+                },
+            );
+            self.members[target as usize].holders.insert((s, p));
+            self.attach(s, p);
+        }
+        let stopped = std::mem::take(
+            &mut self.members[i]
+                .departures
+                .lock()
+                .expect("selection departures")
+                .stopped,
+        );
+        for p in stopped {
+            self.work.edge_visits += 1;
+            if self.members[i].edges.contains_key(&p) {
+                lost.push(self.remove_edge(s, p));
             }
         }
-        for edge in &old {
-            self.members[edge.target as usize].holders.insert(s);
-        }
-        lost.retain(|&t| !self.members[t as usize].holders.contains(&s));
-        self.members[i].edges = old;
-        self.link(s);
         if uphill {
-            self.order(s);
+            self.order(s)?;
         }
+        lost.retain(|&t| {
+            self.members[t as usize]
+                .holders
+                .range((s, 0)..=(s, usize::MAX))
+                .next()
+                .is_none()
+        });
         if !lost.is_empty() {
             self.suspend(lost);
         }
@@ -652,12 +863,7 @@ impl<K: Key> Graphs<K> {
             after,
             plan,
             result: kind.result,
-            places: m
-                .edges
-                .iter()
-                .enumerate()
-                .map(|(p, e)| (e.lease.as_ptr().addr(), p))
-                .collect(),
+            old_errors: &self.old_errors,
             asks: Mutex::default(),
         };
         let (frame, others) = kind.slab.one(m.local);
@@ -676,20 +882,23 @@ impl<K: Key> Graphs<K> {
         let mut frame = frame.inside(&up);
         let id = super::super::number(s, self.keys.generation(s));
         let mut cx = Cx::new(self.now, id, &mut self.hints, true).of(plan, &self.given);
-        let walked = graph::walk(plan, &mut frame, &mut cx).map_err(|f| *f)?;
-        let stamp = (kind.result)(plan, frame.read()).0;
+        let walked = graph::walk(plan, &mut frame, &mut cx)
+            .map_err(|f| member_error(*f, &self.keys.key(s).1))?;
+        let (stamp, result) = (kind.result)(plan, frame.read());
+        let source = kind.alias.map(|resolve| resolve(result));
         let asks = view.asks.into_inner().expect("mesh ask journal");
-        let places = view.places;
-        self.apply(s, asks, places)?;
+        self.apply(s, asks)?;
         if walked == Walked::Waits {
             self.work.pauses += 1;
             self.queue(s);
         } else {
             self.work.completed += 1;
             let m = &mut self.members[i];
-            if self.links[i].leader.is_none()
-                && (m.circle.take().is_some() || stamp.abs() == self.now)
-            {
+            if self.links[i].leader.is_none() && (m.circle.is_some() || stamp.abs() == self.now) {
+                if let Some(error) = m.circle.take() {
+                    self.old_errors.insert(s, error);
+                }
+                m.source = source;
                 m.stamp = if stamp > NEVER { self.now } else { -self.now };
                 self.publish(s);
             }
@@ -726,10 +935,11 @@ impl<K: Key> Graphs<K> {
 
     fn stop(&mut self, s: u32) -> Result<(), Failure> {
         let i = s as usize;
-        self.unlink(s);
         let m = std::mem::take(&mut self.members[i]);
-        for e in m.edges {
-            self.members[e.target as usize].holders.remove(&s);
+        for (p, e) in m.edges {
+            self.work.edge_visits += 1;
+            self.links[e.target as usize].readers.remove(&(s, p));
+            self.members[e.target as usize].holders.remove(&(s, p));
         }
         self.links[i] = Links::default();
         let kind = &mut self.kinds[m.kind];
@@ -741,6 +951,7 @@ impl<K: Key> Graphs<K> {
             u32::MAX,
             &self.given,
         );
+        let ended = ended.map_err(|failure| member_error(failure, &self.keys.key(s).1));
         kind.slab.clear(m.local);
         kind.free.push(m.local);
         self.keys.leave(s);
@@ -799,9 +1010,20 @@ impl<K: Key> Graphs<K> {
     pub fn cycle(&mut self, now: Time) -> Result<Work, Failure> {
         assert!(now > self.now);
         self.now = now;
+        self.work = Work::default();
         self.keys.begin(now);
-        let result = self.turn();
+        let result = caught(|| {
+            if !self.running {
+                self.given.store = self.globals.snapshot();
+                self.running = true;
+            }
+            // CAP-8. Members start inside the turn and share its clock.
+            self.given.begins(Phase::Run)?;
+            self.turn()
+        })
+        .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Run)));
         self.keys.finish();
+        self.old_errors.clear();
         if let Err(failure) = result {
             let _ = self.end();
             return Err(failure);
@@ -820,6 +1042,7 @@ impl<K: Key> Graphs<K> {
         self.retiring.clear();
         self.requests.clear();
         self.hints = Hints::new();
+        self.running = false;
         result
     }
 }
