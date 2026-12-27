@@ -310,14 +310,11 @@ const fn named_dependent() -> i64 => typed<f64>(true, v: 2)",
     assert_eq!(selected(&checked, "member"), ["side(bool)"]);
     assert_eq!(selected(&checked, "dependent"), ["typed(bool)"]);
     assert_eq!(selected(&checked, "named_dependent"), ["typed(bool)"]);
-    let ExprKind::Call {
-        callee:
-            Callee::Candidate {
-                operator_generics, ..
-            },
-        ..
-    } = &returned(&checked, "named_dependent").kind
-    else {
+    let call = returned(&checked, "named_dependent");
+    let ExprKind::Call { callee, .. } = &call.kind else {
+        panic!("expected an operator call");
+    };
+    let Callee::Candidate { operator_generics, .. } = callee else {
         panic!("expected a selected operator candidate");
     };
     assert!(matches!(

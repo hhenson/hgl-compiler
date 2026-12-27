@@ -2311,9 +2311,8 @@ impl<'a> Typer<'a> {
             .iter()
             .filter_map(|argument| {
                 let parameter = written_input_parameter(public, &argument.key)?;
-                (argument.dependent_callback.is_none()
-                    && mentions(&parameter.ty, &written))
-                .then_some((argument, parameter))
+                let fixed = mentions(&parameter.ty, &written);
+                (fixed && argument.dependent_callback.is_none()).then_some((argument, parameter))
             })
             .collect();
         if inputs.is_empty() {
