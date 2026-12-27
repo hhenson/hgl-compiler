@@ -438,7 +438,7 @@ impl Parser<'_> {
             return;
         }
         // A set may hold sets; `enter` bounds that nesting.
-        if self.at(LBrace) && self.enter() {
+        if self.at(LBrace) && !self.block_operand_continues() && self.enter() {
             self.start(ConstraintSet);
             self.bump();
             // LEX-5: line breaks do not count inside a constraint set.
@@ -475,7 +475,7 @@ impl Parser<'_> {
                 parser.current(),
                 LParen | LBracket | Dot | Plus | Minus | Star | Slash | SlashSlash | Percent
             );
-            if parser.errors == errors && !goes_on {
+            if parser.errors == errors && !goes_on && !parser.call_configuration_at(0) {
                 Verdict::Yes
             } else {
                 Verdict::No
@@ -488,5 +488,27 @@ impl Parser<'_> {
             self.binary_expr(ADDITIVE);
             self.restrict_runs(start, true);
         }
+    }
+
+    /// GEN-3, CTRL-10: arithmetic after a brace makes it the left operand
+    /// of an additive expression instead of a constraint set.
+    fn block_operand_continues(&self) -> bool {
+        let mut depth = 1;
+        for offset in 1.. {
+            match self.nth(offset) {
+                LBrace => depth += 1,
+                RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return !self.nl_at(offset + 1)
+                            && super::expressions::binary_tier(self.nth(offset + 1))
+                                .is_some_and(|tier| tier >= ADDITIVE);
+                    }
+                }
+                Eof => break,
+                _ => {}
+            }
+        }
+        false
     }
 }

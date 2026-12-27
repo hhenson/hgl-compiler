@@ -145,7 +145,7 @@ impl Parser<'_> {
             // LEX-5, LEX-14: a binary operator at the start of a line
             // continues the line before, `-` among them. Only a blank
             // line stops it.
-            if self.nl() {
+            if self.nl() || self.field_after_default() {
                 break;
             }
             if bare_fn {
@@ -565,6 +565,9 @@ impl Parser<'_> {
             }
             LParen => self.paren_expr(),
             LBracket => self.sequence_expr(),
+            // FN-10, UNIT-13: a named function on the next line is
+            // a declaration, even when the previous value is missing.
+            KwFn if self.broken() && self.nth(1) == Ident => self.expected("an expression"),
             KwFn => {
                 self.function_expr();
                 return true;
@@ -1346,7 +1349,7 @@ impl Parser<'_> {
                 parser.body_block();
                 parser.block_read(&mut start);
                 // LEX-5: the matching `else` may start a line.
-                if !parser.at(KwElse) || parser.nl() {
+                if !parser.at(KwElse) || parser.nl() || parser.field_after_default() {
                     break;
                 }
                 parser.bump();
