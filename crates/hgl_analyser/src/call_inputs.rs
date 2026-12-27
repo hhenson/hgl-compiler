@@ -6,6 +6,7 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
+use std::borrow::Cow;
 use std::ops::Deref;
 
 use crate::hir::{
@@ -622,6 +623,49 @@ impl DefaultValue<'_> {
 /// A named `callee` may declare a default. A `T?` parameter without a
 /// declared default is given `null`, including in an anonymous function.
 pub fn left_out<'p>(
+    program: &'p Program,
+    callee: &Callee,
+    index: usize,
+    parameter: &Parameter,
+) -> Option<LeftOut<'p>> {
+    left_out_with_parameter(program, callee, index, parameter).1
+}
+
+/// FN-6, FN-11: a lifted call also needs the selected parameter type to
+/// hold the configuration value or admit a connection's fallback.
+pub fn left_out_with_parameter<'p, 'a>(
+    program: &'p Program,
+    callee: &Callee,
+    index: usize,
+    parameter: &'a Parameter,
+) -> (Cow<'a, Parameter>, Option<LeftOut<'p>>) {
+    // GEN-6g, GEN-10d, EXPR-5: a pack's generic slot is a placeholder.
+    // Apply its bound types before admitting and typing the default.
+    let parameter = if !callee.generics().is_empty()
+        && crate::type_facts::mentions_any(&parameter.ty)
+        && let Some((module, declaration)) = callee.declaration()
+        && let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
+    {
+        let arguments: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(callee.generics())
+            .collect();
+        let packs = crate::pack_types::PackTypes::new(&signature.generics, callee.type_packs());
+        Cow::Owned(crate::values::applied_parameter(
+            program, parameter, &arguments, &packs,
+        ))
+    } else {
+        // Borrow a parameter that the caller already specialized.
+        Cow::Borrowed(parameter)
+    };
+    let omitted = default_for_parameter(program, callee, index, &parameter);
+    (parameter, omitted)
+}
+
+/// UNIT-8: select the default against the parameter as taken at this call.
+fn default_for_parameter<'p>(
     program: &'p Program,
     callee: &Callee,
     index: usize,
