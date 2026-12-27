@@ -67,15 +67,44 @@ pub fn update(arguments: UpdateArgs) -> ExitCode {
 }
 
 fn execute(offline: bool, std_address: Option<String>, change: Option<Change>) -> ExitCode {
-    let cache = match Cache::from_environment() {
+    execute_from(
+        PathBuf::from("."),
+        offline,
+        std_address,
+        change,
+        Cache::from_environment(),
+    )
+}
+
+fn execute_from(
+    start: PathBuf,
+    offline: bool,
+    std_address: Option<String>,
+    change: Option<Change>,
+    cache: Result<Cache, String>,
+) -> ExitCode {
+    // An empty, private cache lets the resolver handle local libraries as usual.
+    // Offline resolution cannot populate it or use it for a remote tree.
+    let empty_cache;
+    let cache = match cache {
         Ok(cache) => cache,
+        Err(message) if offline => {
+            empty_cache = match tempfile::tempdir() {
+                Ok(directory) => directory,
+                Err(error) => {
+                    eprintln!("hgl: {message}; cannot create an empty offline cache: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            Cache::new(empty_cache.path())
+        }
         Err(message) => {
             eprintln!("hgl: {message}");
             return ExitCode::from(2);
         }
     };
     let options = Options {
-        start: PathBuf::from("."),
+        start,
         offline,
         cache,
         std_address,
@@ -102,5 +131,56 @@ fn execute(offline: bool, std_address: Option<String>, change: Option<Change>) -
             eprintln!("hgl: {}", failure.message());
             ExitCode::from(failure.status())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_manifest::LOCK_FILE;
+    use std::fs;
+
+    #[test]
+    fn offline_fetch_resolves_local_paths_without_a_discovered_cache() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let fetch = || {
+            execute_from(
+                root.to_path_buf(),
+                true,
+                None,
+                None,
+                Err("no cache directory".into()),
+            )
+        };
+        let manifest = root.join("hgl.toml");
+        let lock = root.join(LOCK_FILE);
+        fs::write(&manifest, "source = ['src']\n").unwrap();
+        assert_eq!(fetch(), ExitCode::SUCCESS);
+        assert!(!lock.exists());
+
+        fs::create_dir_all(root.join("local/src")).unwrap();
+        fs::write(root.join("local/src/local.hgl"), "module local\n").unwrap();
+        fs::write(
+            root.join("local/hgl.toml"),
+            "source = ['src']\n[library]\nname = 'local'\n",
+        )
+        .unwrap();
+        fs::write(
+            manifest,
+            "source = ['src']\n[dependencies]\nlocal = { path = 'local' }\n",
+        )
+        .unwrap();
+        assert_eq!(fetch(), ExitCode::SUCCESS);
+        let text = fs::read_to_string(&lock).unwrap();
+        let (lock, _) = hgl_manifest::Lock::parse(&lock, &text).unwrap();
+        let [library] = lock.libraries.as_slice() else {
+            panic!("{text}");
+        };
+        assert_eq!(library.name, "local");
+        assert!(matches!(
+            &library.source,
+            hgl_manifest::Source::Path { path, .. } if path == std::path::Path::new("local")
+        ));
     }
 }
