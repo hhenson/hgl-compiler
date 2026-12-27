@@ -33,7 +33,18 @@ struct Slot {
 }
 
 /// Wakes by their time: no entry is earlier than the one at half its place.
-type Heap = Vec<(Time, u32)>;
+pub(crate) type Heap = Vec<(Time, u32)>;
+
+/// Each wake or group of hints records its place for direct removal.
+pub(crate) trait Indexed {
+    fn set_place(&mut self, place: u32);
+}
+
+impl Indexed for Slot {
+    fn set_place(&mut self, place: u32) {
+        self.place = place;
+    }
+}
 
 /// See the module.
 pub(crate) struct Pending {
@@ -224,11 +235,11 @@ fn due(heap: &Heap, now: Time) -> Option<u32> {
 
 /// Moves the entry at `at` to where its time belongs, up or down, and notes the
 /// place of each that moved.
-fn settle(heap: &mut Heap, slots: &mut [Slot], mut at: usize) {
+pub(crate) fn settle(heap: &mut Heap, slots: &mut [impl Indexed], mut at: usize) {
     let mut put = |entry: (Time, u32), at: usize| {
         read();
         // A heap has as many entries as there are slots at most.
-        slots[entry.1 as usize].place = at as u32;
+        slots[entry.1 as usize].set_place(at as u32);
         entry
     };
     let moves = heap[at];

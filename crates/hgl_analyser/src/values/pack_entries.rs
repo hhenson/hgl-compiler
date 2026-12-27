@@ -3,6 +3,7 @@
 //! each entry read or borrowed. `arguments` and `operators` place them.
 
 use super::Typer;
+use super::fit::not_null;
 use super::read_state::BoundPack;
 use crate::constant::{Fault, Scope};
 use crate::hir::{Expr, ExprKind, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory};
@@ -395,6 +396,7 @@ impl<'a> Typer<'a> {
             return;
         };
         let key_binding = Location::new(self.env.file, name.span);
+        let type_queries = self.type_query_locations.len();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
@@ -408,7 +410,9 @@ impl<'a> Typer<'a> {
                     );
                     self.report_pack_branch(&source);
                     let value = self.read_source(&source, None);
-                    let constant_zero = value.ty == Type::Scalar(Scalar::I64)
+                    // ERR-12: a present nullable integer can supply the step.
+                    let integer = Type::Scalar(Scalar::I64);
+                    let constant_zero = not_null(Some(&value.ty)) == Some(&integer)
                         && matches!(
                             self.pack_pass_constant(&source, &value.ty, None),
                             Ok(ConstantValue::Int(0))
@@ -421,6 +425,8 @@ impl<'a> Typer<'a> {
                         constant_zero,
                     });
                     self.flow.leave_pack_pass(outer);
+                    // TYPE-18: the next entry may give the same query a different type.
+                    self.restore_type_queries(type_queries);
                 }
                 Ok(None) => {}
                 Err((condition, _)) => self.results.diagnostics.emit(error(

@@ -15,7 +15,7 @@ fn given(wiring: &mut Wiring, list: List) -> Wire<i64> {
     wiring.node::<Given>(list as i64, ())
 }
 
-/// The hint stays at the first of 1000 times, moves once, and makes one cycle.
+/// CAP-4. A thousand replacements of the same timer make one cycle.
 #[test]
 fn a_timer_that_is_set_again_fires_once() {
     let times = if cfg!(miri) { 20 } else { 1000 };
@@ -153,10 +153,10 @@ fn only_the_last_wake_asked_for_makes_a_cycle() {
     assert_eq!(asked(List::Cleared), (vec![0, 1], vec![]));
 }
 
-/// CAP-4: the hint for 9 is out of date from 1 on. When it comes first, the node has
-/// one for 24 already and gets no second.
+/// CAP-4, CRUN-4. Moving 9 to 3 removes 9 immediately. A later request
+/// for 24 still runs exactly once.
 #[test]
-fn a_hint_that_is_out_of_date_is_not_moved() {
+fn an_earlier_wake_replaces_its_hint() {
     let mut wiring = Wiring::new();
     let x = given(&mut wiring, List::Again);
     let asks = wiring.node::<Asks>((), (x,));
@@ -167,8 +167,7 @@ fn a_hint_that_is_out_of_date_is_not_moved() {
         cycles.push((now - START, run.hints()));
         run.cycle(now).expect("no node fails");
     }
-    // At 1: 9 and that of `x`. At 3: 9, 3 and that of `x`.
-    assert_eq!(cycles, [(0, 1), (1, 2), (3, 3), (4, 2), (24, 1)]);
+    assert_eq!(cycles, [(0, 1), (1, 2), (3, 2), (4, 1), (24, 1)]);
     run.end().expect("it stops");
 }
 
