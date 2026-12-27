@@ -20,6 +20,9 @@ pub(in crate::values) struct Made {
     pub(super) callee: (usize, usize),
     pub(super) generics: Vec<Argument>,
     pub(super) type_packs: Vec<hir::TypePackArgument>,
+    /// Which of `generics`, by position, the call left to the parameters'
+    /// own defaults (GEN-2d).
+    pub(super) defaulted: Vec<usize>,
     pub(super) constants: ConstArguments,
     /// What answers each requirement the callee states at this call
     /// (`hir::Answer`), with the call's generic arguments in place.
@@ -166,6 +169,8 @@ pub(in crate::values) fn instances_hold(
     diagnostics: &mut Diagnostics,
 ) {
     let whole_program = store_keys.is_some();
+    // The constants the instances' arguments read a part of (GEN-8c).
+    let module_constants = crate::constant::Constants::default();
     let declared_reports = diagnostics.len();
     // The generic parameters of `(module, declaration)`, by where each
     // is declared.
@@ -885,8 +890,9 @@ pub(in crate::values) fn instances_hold(
                             .as_slice()
                             .iter()
                             .any(|earlier| earlier.primary == call.at);
-                        if let Some(report) = argument_fails(program, call, &map, &declared)
-                            .filter(|_| !rejected_there)
+                        if let Some(report) =
+                            argument_fails(program, call, &map, &declared, &module_constants)
+                                .filter(|_| !rejected_there)
                         {
                             for &root in &from {
                                 let mut report = report.clone();
@@ -1172,6 +1178,7 @@ pub(in crate::values) fn instances_hold(
                             callee,
                             generics,
                             type_packs,
+                            defaulted: Vec::new(),
                             constants,
                             answers,
                             test_candidates,
@@ -1998,15 +2005,17 @@ fn computed(argument: &Argument, declared: &[Location]) -> Vec<Constant> {
 /// this compiler does not work it out. Its primary place is the call in
 /// the body; the caller puts it where the instance is made.
 ///
-/// ERR-9: "Required constant failures reject where specified." GEN-8:
-/// "The value a call gives a generic value parameter is a compile-time
-/// constant ... Any other rejects": the same argument written in place,
-/// `times<(4 * 4611686018427387904)>`, is `generic.argument_constant`.
+/// GEN-8: "The value a call gives a generic value parameter is a
+/// compile-time constant ... Any other rejects." ERR-9: "Required constant
+/// failures reject where specified": one that fails is a
+/// `constant.failure`, as the same argument written in place,
+/// `times<(4 * 4611686018427387904)>`, is.
 pub(super) fn argument_fails(
     program: &Program,
     call: &Made,
     map: &[(Location, &Argument)],
     declared: &[Location],
+    constants: &crate::constant::Constants,
 ) -> Option<hgl_diagnostics::Diagnostic> {
     let given = |at: Location| {
         map.iter()
@@ -2026,20 +2035,24 @@ pub(super) fn argument_fails(
     let callee = &unit.declarations[declaration].name;
     for (index, argument) in call.generics.iter().enumerate() {
         for constant in computed(argument, declared) {
-            if crate::constant::worked_out(&constant.value.substituted(&given)) {
+            let known = (program, constants);
+            let unvalued = crate::constant::unvalued_when_given(&constant.value, &given, known);
+            let Some(fails) = unvalued else {
                 continue;
-            }
+            };
             let parameter = parameters.get(index).map_or_else(
                 || "a generic parameter".to_string(),
                 |generic| format!("`{}`", generic.name),
             );
-            let why = if crate::constant::fails_when_given(&constant.value, &given) {
-                "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, divides by zero, names no member of its enum, or reads what a \
-                 list or a dictionary does not hold"
+            // GEN-2d, condition 7: a default the call leaves in place that
+            // names an earlier parameter is no constant for the call instead.
+            let taken =
+                matches!(argument, Argument::Constant(_)) && call.defaulted.contains(&index);
+            let (code, why) = crate::constant::Refused::for_a_call(fails);
+            let code = if taken {
+                codes::GENERIC_ARGUMENT_CONSTANT
             } else {
-                "is no compile-time constant for this call: this compiler does not work out its \
-                 value"
+                code
             };
             let what = match argument {
                 Argument::Constant(_) => format!(
@@ -2054,14 +2067,7 @@ pub(super) fn argument_fails(
                 Argument::NoResult => continue,
             };
             return Some(
-                error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    call.at,
-                    what,
-                    "GEN-8",
-                )
-                .with_related(
+                error(Category::Type, code, call.at, what, "GEN-8").with_related(
                     call.at,
                     format!(
                         "`{callee}` is called here, with the generic arguments this call gives \
@@ -2168,6 +2174,7 @@ pub(super) fn applied_in(
                 callee,
                 generics,
                 type_packs: Vec::new(),
+                defaulted: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
                 test_candidates,
@@ -2654,6 +2661,7 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
         ExprKind::Construct {
             module,
             declaration,
+            defaulted,
             ..
         } if let Type::Named { arguments, .. } = &expression.ty
             && applies_arguments(program, (*module, *declaration), arguments) =>
@@ -2663,6 +2671,7 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
                 callee: (*module, *declaration),
                 generics: arguments.clone(),
                 type_packs: Vec::new(),
+                defaulted: defaulted.clone(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
                 test_candidates: None,
@@ -2690,6 +2699,7 @@ fn make_call(
             declaration,
             generics,
             type_packs,
+            defaulted,
             requirements,
             ..
         }
@@ -2698,6 +2708,7 @@ fn make_call(
             declaration,
             generics,
             type_packs,
+            defaulted,
             requirements,
             ..
         } if !generics.is_empty()
@@ -2712,6 +2723,7 @@ fn make_call(
                 callee: (*module, *declaration),
                 generics: generics.clone(),
                 type_packs: type_packs.clone(),
+                defaulted: defaulted.clone(),
                 constants,
                 answers: requirements.clone(),
                 test_candidates: callee.test_candidates(),
@@ -2727,6 +2739,7 @@ fn make_call(
             callee: (usize::MAX, usize::MAX),
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
             constants: ConstArguments::default(),
             answers: Vec::new(),
             test_candidates: None,

@@ -11,18 +11,19 @@ use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Diagnostics, Location, Severity};
 use hgl_source::{FileId, Span};
 
 use super::pack_lengths::states_a_member;
 use super::{Typer, tables};
 use crate::constant::{
-    Constants, Fault, QueryType, Scope, has_deferred_type_query, type_has_deferred_query,
+    Constants, Fault, QueryType, Refused, Scope, Typed, has_deferred_type_query,
+    type_has_deferred_query,
 };
 use crate::declared::substitute_within;
 use crate::program::{Binding, LocalKind, Served};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind};
-use crate::{Declaration, Detail, Program, Scalar, Signature, Type, codes, error};
+use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
 
 /// Collects every outermost `type(...)` query inside `node` (queries nested
 /// inside another `type(...)` are typed as part of the outer operand).
@@ -1165,7 +1166,9 @@ fn evaluate_deferred_declared(
         type_packs: &[],
         constants: &constants,
     };
-    let read = crate::constant::read((node.owner, node.used), expected, &scope);
+    let read = crate::constant::typed((node.owner, node.used), expected, &scope);
+    let failed = read.as_ref().is_ok_and(Typed::evaluation_failed);
+    let read = read.and_then(|read| crate::constant::fit(read, expected, program));
     match read {
         Ok(value) if crate::constant::worked_out(&value) && !has_deferred_type_query(&value) => {
             pass.instance_dependent |= depends_on_instance;
@@ -1175,32 +1178,15 @@ fn evaluate_deferred_declared(
         _ if !final_pass => pending,
         Ok(_) => {
             if should_report && let (Some(sink), Some(place)) = (sink, place) {
-                sink.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    expr_at,
-                    format!(
-                        "{place} is a generic value parameter, and this is no compile-time \
-                         constant: {}",
-                        crate::constant::unknown_reason(program, (node.owner, node.used))
-                    ),
-                    "GEN-8",
-                ));
+                let why = Refused::unvalued(program, (node.owner, node.used), failed);
+                sink.emit(why.report(expr_at, place));
             }
             ConstantValue::Unknown
         }
         Err(Fault::NotConstant) => {
             if should_report && let (Some(sink), Some(place)) = (sink, place) {
-                sink.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    expr_at,
-                    format!(
-                        "{place} is a generic value parameter, and this is no compile-time \
-                         constant: it is known only when the program runs"
-                    ),
-                    "GEN-8",
-                ));
+                let why = Refused::NoConstant("it is known only when the program runs");
+                sink.emit(why.report(expr_at, place));
             }
             ConstantValue::Unknown
         }

@@ -12,7 +12,7 @@ analyser: partial
 - A `const fn` parameter marked `ref` is `ref.position` (FN-16)
 - A generic parameter of a value function that a call's place, or what the call writes, binds to a type that holds a window is `type.not_ordinary`; one given a window binds to the `list<V>` it holds (GEN-1, TYPE-11)
 - In a hook, a source and a value function a `const` parameter is given a constant expression (`argument.constant`); in a graph, no connection (`connection.as_constant`)
-- A constant, generic value parameter, or enclosing `const` parameter can be read by field or at a constant index in a constant expression. An admitted read can serve as the base of the next read.
+- A constant, generic value parameter, or enclosing `const` parameter can be read by field or at a constant index in a constant expression; an octet of a `bytes` is an `i64`, and a position of a tuple that a call computes is one of its entries (EXPR-7, #3211). An admitted read can serve as the base of the next read.
 - A candidate must keep its operator's `const` parameter mark (`impl.parameter`). Calls in bodies follow FN-3 and FN-4.
 
 lowering: done
@@ -520,6 +520,7 @@ analyser: partial
 - Keeps the compile-time key comparison in anonymous bodies that capture a concrete key. A key differs from a constant of the other kind (FN-14, GEN-17).
 - A computed entry has the type of its own pass (FN-19). The receiving parameter does not give a type to a bare implied enum member, `null`, or an empty sequence, and it does not widen an `i64` literal entry to `f64`.
 - A `let` can name an existing pack or keep the selected entries of a comprehension. Both forms preserve their keys and support indexing and spreading. A pack name in an ordinary value expression rejects.
+- A slice of a pack declared by position, `xs[1:]`, is the pack of the entries taken, their keys counted from 0; it calls nothing, and a `let` can name it (FN-19d). Its ends and its step are constants. It is spread, indexed, iterated and sliced again as a pack is, and in a hook it lends its inputs and reads none: an entry is admitted as the parameter pack's own is, by either name, and a loop over the slice needs the entries it takes and no other (TIME-4). A guard by one name and a guard by the other, on the two sides of an `||`, admit the entry or the child of it that both name, or that one names and the other has under an `all_valid` (GEN-7a, TIME-1). The instance determines the entry. For a pack of one type, the guards and the read must agree on each known child position at one set of lengths. Fitting checks the positions that depend on a generic argument. A child read through a slice needs a guard on that child, and one read whole its own `all_valid` (TIME-1). `xs[::-1]` is spread and iterated from the last. Any other pack has no slice (`type.mismatch`). Unit: `values/pack_slices`. Tests: `pack_slices`.
 - A homogeneous positional parameter pack can be iterated in value code and in a node hook. In composition its fitted number of entries makes a fixed loop, with one pass per connection (CTRL-15).
 
 lowering: partial

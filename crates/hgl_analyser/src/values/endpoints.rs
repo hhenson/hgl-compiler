@@ -724,6 +724,10 @@ if only.sequence() && only.view().entries().next().is_none());
                 if output_only && local.is_some_and(|local| self.is_temporal_input(local)) {
                     return None;
                 }
+                // A pack, or a slice of one (FN-19d), has no value to read.
+                if self.pack_named(node.view()).is_some() {
+                    return None;
+                }
                 // Read for what it reports itself. The argument is
                 // rejected already, so what it reads of an input is not
                 // judged as well (ERR-9).

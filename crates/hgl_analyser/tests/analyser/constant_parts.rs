@@ -6,7 +6,9 @@
 
 use crate::common;
 
-use common::{Checked, check};
+use common::{Checked, body, check, module};
+use hgl_analyser::hir::{Callee, ExprKind, Node, walk_statement_nodes};
+use hgl_analyser::{Argument, ConstantValue};
 
 /// The constants the cases read. A case starts on line 24.
 const SHARED: &str = "module m
@@ -187,7 +189,7 @@ fn a_part_not_known_yet_is_held_as_it_is() {
             "const fn at<const i: i64>() -> i64 => sized<f64, XS[i]>(1.0)\n\
              const fn uses() -> i64 => at<2>()\n"
         ),
-        ["25 type/generic.argument_constant"]
+        ["25 type/constant.failure"]
     );
     // GEN-3: a value not worked out is not taken as known.
     assert_eq!(
@@ -266,8 +268,8 @@ fn a_character_at_a_parameter_is_held_as_it_is() {
         )),
         [
             "28 constraint/requires.unmet",
-            "29 type/generic.argument_constant",
-            "30 type/generic.argument_constant",
+            "29 type/constant.failure",
+            "30 type/constant.failure",
         ]
     );
 }
@@ -291,18 +293,396 @@ fn a_character_is_held_until_its_text_and_its_index_are_given() {
             "{shared}const fn above() -> str => half<2>()\n\
              const fn unmet() -> str => acute<NAME, 0>()\n"
         )),
+        ["28 type/constant.failure", "29 constraint/requires.unmet"]
+    );
+}
+
+/// EXPR-7, FN-1: an octet of a constant `bytes` is an `i64` constant, by a
+/// position from either end, of a constant, a field, an entry and a generic
+/// value parameter.
+#[test]
+fn an_octet_of_a_constant_is_a_constant() {
+    let shared = "const DATA: bytes = convert<bytes>(\"PING\")\n\
+                  struct Held {\n    data: bytes\n}\n\
+                  const HELD: Held = Held(data: DATA)\n\
+                  const BLOCKS: list<bytes> = [DATA]\n\
+                  const LAST: i64 = DATA[-1]\n\
+                  const fn of<const n: i64>() -> i64 => n\n";
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn first() -> i64 => of<DATA[0]>()\n\
+             const fn last() -> i64 => of<DATA[-1]>() + of<LAST>()\n\
+             const fn parts() -> i64 => of<HELD.data[1]>() + of<BLOCKS[0][1]>()\n\
+             const fn given<const B: bytes>() -> i64 => of<B[0]>() + of<B[-1]>()\n\
+             const fn at<const I: i64>() -> i64 => of<DATA[I]>()\n\
+             const fn uses() -> i64 => given<DATA>() + at<2>() + at<-2>()\n"
+        )),
+        [""; 0]
+    );
+    // An octet is an `i64` with no part of its own, at an `i64` constant.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> str => named<DATA[0]>()\n\
+             const fn b() -> i64 => of<DATA[0][0]>()\n\
+             const fn c() -> i64 => of<DATA[\"a\"]>()\n\
+             const fn d(i: i64) -> i64 => of<DATA[i]>()\n\
+             const fn e(data: bytes) -> i64 => of<data[0]>()\n"
+        )),
         [
-            "28 type/generic.argument_constant",
-            "29 constraint/requires.unmet"
+            "32 type/type.mismatch",
+            "33 type/generic.argument_constant",
+            "34 type/generic.argument_constant",
+            "35 type/generic.argument_constant",
+            "36 type/generic.argument_constant",
         ]
+    );
+}
+
+/// GEN-8c, ERR-9: an octet outside a constant `bytes` fails where a generic
+/// value parameter is given it, whether the constant is named, a part of
+/// another, joined, or itself given, and whoever the callee is.
+#[test]
+fn an_octet_outside_a_constant_fails_where_it_is_given() {
+    let shared = "const DATA: bytes = convert<bytes>(\"PING\")\n\
+                  const PLAIN: bytes = convert(\"né\")\n\
+                  const BOTH: bytes = DATA + convert<bytes>(\"!\")\n\
+                  struct Held {\n    data: bytes\n}\n\
+                  const HELD: Held = Held(data: convert<bytes>(\"AB\"))\n\
+                  const BLOCKS: list<bytes> = [DATA, convert<bytes>(\"AB\")]\n\
+                  const LAST: i64 = DATA[-1]\n\
+                  const fn of<const n: i64>() -> i64 => n\n\
+                  const fn only<const n: i64>() -> i64 requires n == 71 => n\n\
+                  const fn left<const n: i64>() -> i64 => 1\n\
+                  const fn at<const I: i64>() -> i64 => of<DATA[I]>()\n\
+                  const fn first<const B: bytes>() -> i64 => of<B[0]>()\n\
+                  const fn third<const B: bytes>() -> i64 => of<B[2]>()\n\
+                  const fn through<const B: bytes>() -> i64 => third<B>()\n";
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn uses() -> i64 => only<DATA[3]>() + only<DATA[-1]>() + only<LAST>()\n\
+             const fn parts() -> i64 => of<HELD.data[-2]>() + of<BLOCKS[1][1]>() + of<BOTH[4]>() + of<PLAIN[2]>()\n\
+             const fn given() -> i64 => first<HELD.data>() + first<BLOCKS[1]>() + through<DATA>() + at<-4>()\n"
+        )),
+        [""; 0]
+    );
+    let fails = |line: usize| format!("{line} type/constant.failure");
+    let reads = [
+        "of<DATA[9]>()",
+        "of<DATA[-5]>()",
+        "left<DATA[4]>()",
+        "of<DATA[4] + 1>()",
+        "of<BOTH[5]>()",
+        "of<PLAIN[3]>()",
+        "of<HELD.data[2]>()",
+        "of<BLOCKS[1][-3]>()",
+        "at<4>()",
+        "at<-5>()",
+        "third<HELD.data>()",
+        "through<BLOCKS[1]>()",
+    ];
+    for read in reads {
+        assert_eq!(
+            found(&format!("{shared}const fn uses() -> i64 => {read}\n")),
+            [fails(40)],
+            "{read}"
+        );
+    }
+    // An ordinary read is of the program that runs.
+    assert_eq!(
+        found(&format!("{shared}const fn uses() -> i64 => DATA[9]\n")),
+        [""; 0]
+    );
+}
+
+/// GEN-8c, ERR-9: an octet of a part of a constant, at a position a generic
+/// argument gives, is known in the instance, and fails there where the `bytes`
+/// has none, whether or not the callee reads it.
+#[test]
+fn an_octet_of_a_part_at_a_generic_position_is_judged_in_the_instance() {
+    let shared = "struct Held {\n    data: bytes\n}\n\
+                  const HELD: Held = Held(data: convert<bytes>(\"AB\"))\n\
+                  const BLOCKS: list<bytes> = [convert<bytes>(\"AB\")]\n\
+                  const fn left<const n: i64>() -> i64 => 1\n\
+                  const fn at_field<const I: i64>() -> i64 => left<HELD.data[I]>()\n\
+                  const fn at_entry<const I: i64>() -> i64 => left<(BLOCKS[0])[I]>()\n\
+                  const fn first_field<const I: i64>() -> i64 requires HELD.data[I] == 65 => at_field<I>()\n\
+                  const fn first_entry<const I: i64>() -> i64 requires BLOCKS[0][I] == 65 => at_entry<I>()\n";
+    let uses = |read: &str| found(&format!("{shared}const fn uses() -> i64 => {read}\n"));
+    for name in ["field", "entry"] {
+        for at in [0, -2] {
+            assert_eq!(
+                uses(&format!("first_{name}<{at}>()")),
+                [""; 0],
+                "{name} {at}"
+            );
+        }
+        assert_eq!(uses(&format!("at_{name}<1>()")), [""; 0], "{name}");
+        assert_eq!(
+            uses(&format!("first_{name}<1>()")),
+            ["34 constraint/requires.unmet"],
+            "{name}"
+        );
+        for at in [2, -3] {
+            assert_eq!(
+                uses(&format!("at_{name}<{at}>()")),
+                ["34 type/constant.failure"],
+                "{name} {at}"
+            );
+        }
+    }
+}
+
+/// The same where the generic argument says which `bytes` it is, or gives the
+/// struct that has it: what declares the constant is read once the instance
+/// has given that. An expression of such a read fails there too.
+#[test]
+fn an_octet_of_what_an_instance_gives_is_judged_in_the_instance() {
+    let shared = "struct Held {\n    data: bytes\n    row: list<i64>\n}\n\
+                  const HELD: Held = Held(data: convert<bytes>(\"AB\"), row: [7, 8])\n\
+                  const BLOCKS: list<bytes> = [convert<bytes>(\"AB\")]\n\
+                  const fn left<const n: i64>() -> i64 => 1\n\
+                  const fn nth<const I: i64>() -> i64 => left<BLOCKS[I][READ]>()\n\
+                  const fn both<const I: i64, const K: i64>() -> i64 => left<BLOCKS[I][K]>()\n\
+                  const fn by_octet<const H: Held>() -> i64 => left<BLOCKS[H.data[0] - 65][READ]>()\n\
+                  const fn negated<const H: Held>() -> i64 => left<BLOCKS[-(H.data[1] - 65)][READ]>()\n\
+                  const fn no_key<const H: Held>() -> i64 => left<BLOCKS[H.data[2] - 65][READ]>()\n\
+                  const fn of_struct<const H: Held>() -> i64 => left<H.data[READ]>()\n\
+                  const fn of_row<const H: Held>() -> i64 => left<H.row[READ]>()\n\
+                  const fn more<const H: Held>() -> i64 => left<(H.data[READ] + 1)>()\n\
+                  const fn skipped<const I: i64>() -> i64 => flag<(I == 0 || BLOCKS[I][READ] == 65)>()\n\
+                  const fn flag<const b: bool>() -> i64 => 1\n\
+                  const fn first<const H: Held>() -> i64 requires H.data[0] == 65 => 1\n";
+    let uses = |at: i64, read: &str| {
+        let shared = shared.replace("READ", &at.to_string());
+        found(&format!("{shared}const fn uses() -> i64 => {read}\n"))
+    };
+    let reads = |at: i64| {
+        [
+            "nth<0>()".to_owned(),
+            format!("both<0, {at}>()"),
+            "by_octet<HELD>()".to_owned(),
+            "negated<HELD>()".to_owned(),
+            "of_struct<HELD>()".to_owned(),
+            "of_row<HELD>()".to_owned(),
+            "more<HELD>()".to_owned(),
+        ]
+    };
+    for at in [0, 1, -1, -2] {
+        for read in reads(at) {
+            assert_eq!(uses(at, &read), [""; 0], "{read} {at}");
+        }
+    }
+    for at in [2, -3] {
+        for read in reads(at) {
+            assert_eq!(uses(at, &read), ["42 type/constant.failure"], "{read} {at}");
+        }
+        // EXPR-6: the right operand is not evaluated.
+        assert_eq!(uses(at, "skipped<0>()"), [""; 0], "{at}");
+    }
+    assert_eq!(uses(0, "nth<1>()"), ["42 type/constant.failure"]);
+    // ERR-9: the key fails, and so does the read by it.
+    assert_eq!(uses(0, "no_key<HELD>()"), ["42 type/constant.failure"]);
+    assert_eq!(uses(0, "first<HELD>()"), [""; 0]);
+}
+
+/// GEN-8c: so is an option that a call in a generic body gives an operator.
+#[test]
+fn an_option_that_reads_an_octet_is_judged_in_the_instance() {
+    let shared = "const BLOCKS: list<bytes> = [convert<bytes>(\"AB\")]\n\
+                  operator by<const n: i64>(v: i64) -> i64\n\
+                  impl const fn by<const n: i64>(v: i64) -> i64 => 1\n\
+                  const fn nth<const I: i64>() -> i64 => by(1, n: BLOCKS[I][READ])\n";
+    let uses = |at: &str| {
+        let shared = shared.replace("READ", at);
+        found(&format!("{shared}const fn uses() -> i64 => nth<0>()\n"))
+    };
+    assert_eq!(uses("1"), [""; 0]);
+    assert_eq!(uses("2"), ["28 type/constant.failure"]);
+}
+
+/// The same of a character and of an element, which a generic argument selects
+/// from a field of a constant (EXPR-7, GEN-8c).
+#[test]
+fn an_entry_of_a_field_at_a_generic_position_is_judged_in_the_instance() {
+    let shared = "struct Held {\n    text: str\n    row: list<i64>\n}\n\
+                  const HELD: Held = Held(text: \"né\", row: [7, 8])\n\
+                  const fn text<const s: str>() -> i64 => 1\n\
+                  const fn number<const n: i64>() -> i64 => 1\n\
+                  const fn at_text<const I: i64>() -> i64 => text<HELD.text[I]>()\n\
+                  const fn at_row<const I: i64>() -> i64 => number<HELD.row[I]>()\n\
+                  const fn last<const I: i64>() -> i64 requires HELD.text[I] == \"é\" && HELD.row[I] == 8 => 1\n";
+    let uses = |read: &str| found(&format!("{shared}const fn uses() -> i64 => {read}\n"));
+    assert_eq!(uses("last<1>() + last<-1>()"), [""; 0]);
+    for name in ["text", "row"] {
+        assert_eq!(uses(&format!("at_{name}<0>() + at_{name}<-2>()")), [""; 0]);
+        for at in [2, -3] {
+            assert_eq!(
+                uses(&format!("at_{name}<{at}>()")),
+                ["34 type/constant.failure"],
+                "{name} {at}"
+            );
+        }
+    }
+}
+
+/// EXPR-2, GEN-8, GEN-8c: core's `convert<T, V, O>` given its text by its
+/// parameter's name, or written with each of its types, is the same constant,
+/// each type in its own place. A failure is where the octet is given, whatever
+/// the callee does with it.
+#[test]
+fn a_conversion_written_another_way_has_the_same_octets() {
+    let shared = "const fn of<const n: i64>() -> i64 => n\n\
+                  const fn left<const n: i64>() -> i64 => 1\n\
+                  const fn only<const n: i64>() -> i64 requires n == 65 => n\n\
+                  const fn second<const B: bytes>() -> i64 => left<B[1]>()\n";
+    for written in [
+        "convert<bytes>(value: \"A\")",
+        "convert<bytes, str, bytes>(value: \"A\")",
+        "convert<bytes, str, bytes>(\"A\")",
+        "convert<bytes, str>(\"A\")",
+    ] {
+        let uses = |read: &str| {
+            found(&format!(
+                "{shared}const DATA: bytes = {written}\nconst fn uses() -> i64 => {read}\n"
+            ))
+        };
+        assert_eq!(uses("only<DATA[0]>() + only<DATA[-1]>()"), [""; 0]);
+        for read in ["left<DATA[1]>()", "of<DATA[-2]>()", "second<DATA>()"] {
+            assert_eq!(
+                uses(read),
+                ["29 type/constant.failure"],
+                "{written}: {read}"
+            );
+        }
+    }
+    let wrong = found(&format!(
+        "{shared}const DATA: bytes = convert<bytes, bytes, str>(\"A\")\n"
+    ));
+    assert!(!wrong.is_empty(), "each type has its own place");
+}
+
+/// UNIT-13: a constant text has one value wherever it is read, so the
+/// `bytes` made of it are stored once, by whichever name it is given. Each
+/// argument is still held as the constant it was given by. Neither says
+/// whether two of these are one generic value (GEN-13c, #1041).
+#[test]
+fn the_octets_of_a_named_text_are_kept_once() {
+    let checked = module(concat!(
+        "const TEXT: str = \"PING\"\n",
+        "const AGAIN: str = (TEXT)\n",
+        "const OTHER: str = \"PING\"\n",
+        "const A: bytes = convert<bytes>(TEXT)\n",
+        "const B: bytes = convert<bytes>(value: (TEXT))\n",
+        "const C: bytes = convert<bytes>(AGAIN)\n",
+        "const D: bytes = convert<bytes>(OTHER)\n",
+        "const fn first<const DATA: bytes>() -> i64 => DATA[0]\n",
+        "const fn uses() -> i64 => first<A>() + first<B>() + first<C>() + first<D>()\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let mut given = Vec::new();
+    walk_statement_nodes(&body(&checked, "uses").statements, &mut |node| {
+        if let Node::Expression(value) = node
+            && let ExprKind::Call {
+                callee: Callee::Function { generics, .. },
+                ..
+            } = &value.kind
+            && let [Argument::Constant(constant)] = &generics[..]
+            && let ConstantValue::Octets { read, octets } = &constant.value
+        {
+            given.push((read.clone(), octets.clone()));
+        }
+    });
+    let [(a, first), (b, second), (c, third), (d, other)] = &given[..] else {
+        panic!("four calls, each given a `bytes`: {given:?}");
+    };
+    assert!(first.shares(second) && first.shares(third));
+    assert!(!first.shares(other), "`OTHER` is stored apart from `TEXT`");
+    let named = [a, b, c, d].map(|read| match &**read {
+        ConstantValue::Named {
+            module,
+            declaration,
+            ..
+        } => checked.program.modules[*module].declarations[*declaration]
+            .name
+            .as_str(),
+        other => panic!("each is held by its name: {other:?}"),
+    });
+    assert_eq!(named, ["A", "B", "C", "D"]);
+}
+
+/// OPS-1, ERR-9: how long a constant `bytes` is sets no bound on which of its
+/// octets are known: past 64 KiB, and where constants that each join the one
+/// before to itself reach a length no program could hold.
+#[test]
+fn the_octets_of_a_long_constant_are_known() {
+    let mut shared = "const fn left<const n: i64>() -> i64 => 1\n\
+                      const fn only<const n: i64>() -> i64 requires n == 98 => n\n\
+                      const B0: bytes = convert<bytes>(\"ab\")\n"
+        .to_string();
+    for power in 1..=50 {
+        shared += &format!("const B{power}: bytes = B{0} + B{0}\n", power - 1);
+    }
+    let uses = |read: &str| found(&format!("{shared}const fn uses() -> i64 => {read}\n"));
+    assert_eq!(
+        uses("only<B16[131071]>() + only<B16[-1]>() + left<B16[-131072]>() + only<B50[-1]>()"),
+        [""; 0]
+    );
+    for read in [
+        "left<B16[131072]>()",
+        "left<B16[-131073]>()",
+        "left<B50[2251799813685248]>()",
+    ] {
+        assert_eq!(uses(read), ["77 type/constant.failure"], "{read}");
+    }
+}
+
+/// UNIT-13, GEN-13c: a constant that is another is that constant, so a type
+/// and an instance given either are one.
+#[test]
+fn a_constant_that_names_another_is_the_same_argument() {
+    let shared = "const A: bytes = convert<bytes>(\"A\")\n\
+                  const COPY: bytes = A\n\
+                  const AGAIN: bytes = (COPY)\n\
+                  const OTHER: bytes = convert<bytes>(\"B\")\n\
+                  struct Tag<const B: bytes> {\n    v: i64\n}\n\
+                  struct Held {\n    data: bytes\n}\n\
+                  const HELD: Held = Held(data: A)\n\
+                  const fn copied(tag: Tag<COPY>) -> Tag<A> => tag\n\
+                  const fn repeated(tag: Tag<A>) -> Tag<AGAIN> => tag\n\
+                  const fn of_part(tag: Tag<HELD.data>) -> Tag<A> => tag\n";
+    assert_eq!(found(shared), [""; 0]);
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn other(tag: Tag<OTHER>) -> Tag<A> => tag\n"
+        )),
+        ["38 type/type.mismatch"]
+    );
+}
+
+/// EXPR-7, FN-1: a part of a tuple that a call computes is a constant too,
+/// of the type of its position, from either end.
+#[test]
+fn a_part_of_a_computed_tuple_is_a_constant() {
+    let shared = "const DATA: bytes = convert<bytes>(\"PING\")\n\
+                  const fn pair() -> tuple<bytes, i64> => (DATA, 0)\n\
+                  const P: tuple<bytes, i64> = pair()\n\
+                  const fn of<const n: i64>() -> i64 => n\n\
+                  const fn uses() -> i64 => of<P[0][0]>() + of<P[-2][-1]>() + of<P[1]>() + of<P[-1]>()\n";
+    assert_eq!(found(shared), [""; 0]);
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn wrong() -> str => named<P[1]>()\n\
+             const fn outside() -> i64 => of<P[2]>()\n"
+        )),
+        ["29 type/type.mismatch", "30 type/generic.argument_constant"]
     );
 }
 
 /// What reads a parameter or a local stays no constant, a name the
 /// struct does not have is no field, and an index outside the constant
-/// or a key it lacks fails (EXPR-7). ERR-9: the failure is the call's
-/// where a call gives the constant (GEN-8c), and otherwise
-/// `constant.failure` where the constant is required.
+/// or a key it lacks fails (EXPR-7). ERR-9, GEN-8c: the failure is a
+/// `constant.failure` where the constant is required, a call's argument
+/// among them.
 #[test]
 fn a_read_that_is_no_constant_or_fails_is_rejected() {
     assert_eq!(
@@ -316,8 +696,16 @@ fn a_read_that_is_no_constant_or_fails_is_rejected() {
              const fn g() -> i64 => sized<f64, XS[-3]>(1.0)\n\
              const fn h() -> i64 => sized<f64, TABLE[\"c\"]>(1.0)\n"
         ),
-        [24, 25, 28, 30, 31, 32, 33, 34]
-            .map(|line| format!("{line} type/generic.argument_constant"))
+        [
+            "24 type/generic.argument_constant",
+            "25 type/generic.argument_constant",
+            "28 type/generic.argument_constant",
+            "30 type/generic.argument_constant",
+            "31 type/generic.argument_constant",
+            "32 type/constant.failure",
+            "33 type/constant.failure",
+            "34 type/constant.failure",
+        ]
     );
     assert_eq!(
         found(

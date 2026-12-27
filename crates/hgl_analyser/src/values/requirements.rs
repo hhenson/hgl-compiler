@@ -1165,6 +1165,26 @@ impl<'a> Typer<'a> {
         ordinary
     }
 
+    /// `judge`, with which generic parameters of `callee` the call it is of
+    /// leaves to their own defaults, `slots`, for the reports of them.
+    pub(super) fn with_defaulted<R>(
+        &mut self,
+        callee: (usize, usize),
+        slots: &[usize],
+        judge: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = self.defaulted.replace((callee, slots.to_vec()));
+        let judged = judge(self);
+        self.defaulted = outer;
+        judged
+    }
+
+    /// What [`Self::with_defaulted`] says of `callee`.
+    fn defaulted_of(&self, callee: (usize, usize)) -> Vec<usize> {
+        let judged = self.defaulted.iter().filter(|(of, _)| *of == callee);
+        judged.flat_map(|(_, slots)| slots).copied().collect()
+    }
+
     fn check_requirement_trials(
         &mut self,
         at: Location,
@@ -1273,6 +1293,7 @@ impl<'a> Typer<'a> {
                 callee,
                 generics: generics.to_vec(),
                 type_packs: type_packs.to_vec(),
+                defaulted: self.defaulted_of(callee),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
                 test_candidates: self.env.test_candidates,
@@ -1280,7 +1301,7 @@ impl<'a> Typer<'a> {
                 at,
                 via: None,
             };
-            if let Some(report) = argument_fails(program, &made, &given, &own) {
+            if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
                 self.results.diagnostics.emit(if combination.is_empty() {
                     report
                 } else {
