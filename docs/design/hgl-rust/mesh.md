@@ -92,8 +92,9 @@ A member gets its own data by its key, from services. The owner: "These could be
   - A call to its own instance is in line. A call without a path stays at its own path, as SVC-12 has it for a channel.
   - Any other call is a request, as to another mesh. One that leaves an option out asks for the default, so an implementation hands its own on by name:
     `price{rate: rate}(terms.near)`.
-  - An option is given there as one's own, by name, or as a compile-time constant, and nothing else: `price{depth: depth + 1}(id)` is refused. So the instances are
-    finite, and known when the graph is built.
+- **The instances of one mesh have a bound** (proposed), as those of a generic declaration have (GEN-13d). Options are fixed when the graph is built, so a program that passes
+  the bound is refused there, at the call that passes it: `price{depth: depth + 1}(id)` in `price`, also by way of a helper graph or of another mesh. One that an
+  ordinary `if` ends is allowed, as in FN-3's `nest`.
 - **A test** binds adaptors to `terms_of` and `spot_of` (SVC-11). The mesh itself needs no `bind`.
 
 **What a subscription costs.** A tick reaches the member in its cycle (SVC-22). A new key reaches an adaptor one cycle later where the adaptor works
@@ -139,7 +140,8 @@ A mesh needs four things more:
    enough. For other operators the value behind a connection can change its type while the program runs, so this is for `mesh` alone.
 2. **The nearest parent.** The type itself wins over a parent, as now (GEN-5l). Of two implementations that take the key as a parent, `atomic<Instrument>` and
    `atomic<Derivative>`, the one whose parent inherits from the other's wins. Today that is `operator.ambiguous` (run). Two parents that have nothing to do with each
-   other stay ambiguous. This is for every operator (proposed): there is one GEN-5, and only calls that are ambiguous today change.
+   other stay ambiguous. This is for every operator (proposed), as a part of R6 (GEN-5n, GEN-12): it decides only where R5 has left both, so only calls that are
+   ambiguous today change. In R5 it could make a call ambiguous that is accepted now, where another argument decides.
 3. **Errors come when the application is built.** Concrete structs are final (TYPE-3), so the program knows each one that inherits from `Instrument`, a generic one with
    each set of arguments that the program uses. One with no implementation, or with two equally good ones, is refused there, and never in a run. The price: a struct
    that any module adds later breaks the application, also if nobody ever asks for it. Where the family is open, an implementation for `Instrument` itself takes the rest.
@@ -179,15 +181,16 @@ An implementation of `price` asks by `price`, never by `quotes`: the adaptor cal
 | --- | --- |
 | LEX-10 | `mesh` as a contextual name where a top-level item begins, as `subscribe` is |
 | GEN-4, GEN-4a | `mesh` as a declaration beside `operator`; an `impl fn` names an operator or a mesh |
-| GEN-5 | The nearest parent. For a mesh the choice is made as the member is built |
+| GEN-5, GEN-5n, GEN-12 | The nearest parent, in R6. For a mesh the choice is made as the member is built |
 | GEN-6b | An implementation of a mesh may take the key as a struct that inherits from the declared one, or as a type parameter for such structs |
+| GEN-13d | A bound on the instances that the options and paths of one mesh make, with a code of its own. Generic arguments have theirs |
 | SVC-3, SVC-3a, SVC-3b | An instance by path, options and generic arguments. A call stands in composition only (`call.role`). A mesh is given where a function is taken |
 | SVC-42 | The key is one atomic argument with no `?`, of a type that a set is written with |
 | SVC-5, SVC-9, SVC-23, SVC-37 | They hold for a request to a mesh too. A call in line is no request |
-| SVC-11, item 7 | A service that only an implementation calls counts as called, so admission asks for its `bind` |
+| SVC-11, item 7 | A service that an implementation of a mesh calls counts as called where that mesh is called, so admission asks for its `bind` |
 | SVC-39, item 4 | A mesh counts as an adaptor that calls what its implementations call. So an adaptor that serves `terms_of` and asks `price` is refused: the host would have no place, after `terms_of` and before who asks. Calls in line are the exception |
 | TIME-2 | Members are child graphs of a host in the run's graph. A feedback lies under each request |
-| FN-3 | A call in line is no graph that calls itself (`graph.recursive`). A call to another instance is no exception |
+| FN-3 | A call of a mesh, in line or a request, is no call of a graph for `graph.recursive`: where a graph is declared, nobody knows which of the two it is. Instances without end are the bound's, and a circle between two instances is the question of "Two meshes" |
 | MAP-1 to MAP-4, MAP-9 | `map` over a `set`: a child for each member, which gets it as its argument. The argument that is split may be a set. A mesh whose parameter is named `key` leaves no place for it, as with a service (SVC-3a, item 2) |
 
 The programs of this page were checked with the compiler 2026.12.14, which knows no `mesh`: with a `subscribe` for the declaration, a plain `fn` for each implementation,
@@ -653,8 +656,9 @@ of section 5, and the random runs. These shapes must be among them:
 - the choice of an implementation: the type itself, the nearest parent, a generic one beside a parent, by `requires`, from another module, a generic struct as the
   key; refused when the application is built: a concrete type with none, and one with two;
 - two values of an option and two paths, which share no member; a call in an implementation to its own instance, which is in line, and to another, which is a request;
-  an option that is worked out there, which is refused;
-- an adaptor that serves what a member needs and asks the mesh, which admission refuses; a service that only an implementation calls and nothing binds;
+- instances without end, directly, by way of a helper graph and of another mesh, each refused when the graph is built; a depth that an ordinary `if` ends;
+- an adaptor that serves what a member needs and asks the mesh, which admission refuses; a service that only an implementation calls and nothing binds, once
+  with the mesh called and once not;
 - a new member that subscribes, asked for from outside at T: it is made at T+1, and its key is in the adaptor's `keys` at T+1 where no output depends
   on them, and at T+2 where one does (SVC-23, item 3);
 - a mesh behind a `subscribe`, after 6a: a new key at T+2, and one that lives at T+1 or at once, as the table in "In HGL" has it;
