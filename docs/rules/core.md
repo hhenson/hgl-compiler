@@ -1357,7 +1357,9 @@ runner: planned
 
 hgl-rust: partial
 
-- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end. Inheritance, computed bounds and real time remain unsupported.
+- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end.
+  The engine and test host share the exclusive ceiling even with no end (#3797).
+  Inheritance, computed bounds and real time remain unsupported.
 
 ## CRUN-3
 

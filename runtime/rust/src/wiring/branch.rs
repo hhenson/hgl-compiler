@@ -188,7 +188,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hos
             hosts.borrow_mut().push(nested_switch(at));
         }
         let selector = from.next();
-        let branches = host
+        let branches: Box<[_]> = host
             .branches
             .take()
             .into_iter()
@@ -210,6 +210,11 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hos
                 desc: host.desc,
                 at,
                 selector,
+                frame_bytes: branches
+                    .iter()
+                    .map(|b| b.plan.frame_bytes())
+                    .max()
+                    .unwrap_or(0),
                 branches,
                 omitted_else: host.omitted_else,
             },
