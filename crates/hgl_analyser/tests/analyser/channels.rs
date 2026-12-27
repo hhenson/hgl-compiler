@@ -1411,26 +1411,35 @@ adaptor temporal serves heard {
     );
 }
 
+/// CTRL-6, FN-7: exercise declaration-time coverage and duplicate checks
+/// with the implementations written between the switches.
+#[track_caller]
+fn check_configured_labels_at_declaration(implementations: &str) {
+    channels(&format!(
+        r#"const fn covered(fast: bool) -> i64 {{
+    switch fast {{
+        case 0 =={{forced: false}} 0: return 1
+        case true: return 2
+    }}
+}}
+{implementations}
+const fn repeated(fast: bool) -> i64 {{
+    switch fast {{
+        case 0 =={{forced: true}} 0: return 1
+        case true: return 2 #! type/switch.duplicate_label CTRL-6
+        default: return 3
+    }}
+}}
+"#,
+    ));
+}
+
 /// CTRL-6, FN-7: declaration checks see a same-module implementation
 /// even before its written definition and without any call to the function.
 #[test]
 fn configured_labels_decide_coverage_and_duplicates_at_declaration() {
-    channels(
-        r#"const fn covered(fast: bool) -> i64 {
-    switch fast {
-        case 0 =={forced: false} 0: return 1
-        case true: return 2
-    }
-}
-impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
-const fn repeated(fast: bool) -> i64 {
-    switch fast {
-        case 0 =={forced: true} 0: return 1
-        case true: return 2 #! type/switch.duplicate_label CTRL-6
-        default: return 3
-    }
-}
-"#,
+    check_configured_labels_at_declaration(
+        "impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced",
     );
 }
 
@@ -1441,24 +1450,7 @@ fn configured_labels_follow_implementation_dependencies() {
     let add = "impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset";
     let eq = "impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => ((lhs +{offset: 0} rhs) < 1) && forced";
     for (first, second) in [(add, eq), (eq, add)] {
-        channels(&format!(
-            r#"const fn covered(fast: bool) -> i64 {{
-    switch fast {{
-        case 0 =={{forced: false}} 0: return 1
-        case true: return 2
-    }}
-}}
-{first}
-{second}
-const fn repeated(fast: bool) -> i64 {{
-    switch fast {{
-        case 0 =={{forced: true}} 0: return 1
-        case true: return 2 #! type/switch.duplicate_label CTRL-6
-        default: return 3
-    }}
-}}
-"#,
-        ));
+        check_configured_labels_at_declaration(&format!("{first}\n{second}"));
     }
 }
 
@@ -1523,17 +1515,19 @@ adaptor possible{fast: bool} serves heard {
 /// composed siblings still contribute their channel calls.
 #[test]
 fn ordinary_projections_keep_known_entries_with_unknown_siblings() {
-    for (binding, lookup) in [
-        ("let flags", "flags[0]"),
-        ("let settings: dict<str, bool>", r#"settings["set"]"#),
+    for (binding, lookup, opening, separator, closing) in [
+        ("let flags", "flags[0]", "[", ", ", "]"),
+        ("let flags", "flags[0]", "(", ", ", ")"),
+        (
+            "let settings: dict<str, bool>",
+            r#"settings["set"]"#,
+            r#"["set": "#,
+            r#", "other": "#,
+            "]",
+        ),
     ] {
-        let collection = |selected, sibling| {
-            if binding == "let flags" {
-                format!("[{selected}, {sibling}]")
-            } else {
-                format!(r#"["set": {selected}, "other": {sibling}]"#)
-            }
-        };
+        let collection =
+            |selected, sibling| format!("{opening}{selected}{separator}{sibling}{closing}");
         let known = collection("fast || true", "fast");
         let unknown = collection("fast || false", "fast");
         let sibling_call = collection(
