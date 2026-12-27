@@ -287,6 +287,28 @@ class MergedParts {
 
     explicit MergedParts(bool fresh) : fresh_(fresh) {}
 
+    /// Repeating the same nested list removals needs one publication (CSVC-11).
+    [[nodiscard]] static bool repeats_removals(const D& earlier, const D& later)
+        requires has_removals
+    {
+        if (hglrt::detail::removes_any(earlier) || hglrt::detail::removes_any(later)) {
+            return false;
+        }
+        const auto repeats = []<class Part>(const auto& held, const auto& given) {
+            if (!held.has_value() && !given.has_value()) {
+                return true;
+            }
+            if constexpr (requires { Part::repeats_removals(*held, *given); }) {
+                return held.has_value() && given.has_value() && Part::repeats_removals(*held, *given);
+            }
+            return false;
+        };
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return (part_of<I>(earlier).has_value() || ...) &&
+                   (repeats.template operator()<M>(part_of<I>(earlier), part_of<I>(later)) && ...);
+        }(all);
+    }
+
     [[nodiscard]] bool takes(const D& change) const {
         if constexpr (has_removals) {
             if (hglrt::detail::has_unknown_removed(change)) {
@@ -432,6 +454,24 @@ class MergedDict {
 
     explicit MergedDict(bool fresh) : fresh_(fresh) {}
 
+    [[nodiscard]] static bool repeats_removals(const D& earlier, const D& later)
+        requires requires(const typename D::member_delta& delta) {
+            M::repeats_removals(delta, delta);
+        }
+    {
+        if (!earlier.removed.empty() || !later.removed.empty() || earlier.updated.empty() ||
+            earlier.updated.size() != later.updated.size()) {
+            return false;
+        }
+        for (const auto& [key, held] : earlier.updated) {
+            const auto given = later.updated.find(key);
+            if (given == later.updated.end() || !M::repeats_removals(held, given->second)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     [[nodiscard]] bool takes(const D& change) const {
         if constexpr (!takes_any) {
             for (const auto& [key, given] : change.updated) {
@@ -555,23 +595,17 @@ class MergedList {
     static bool merge_removals(D& earlier, D& later)
         requires M::keeps_size
     {
-        const auto valid_removals_only = [](const D& change) {
-            if (change.size_modified.has_value() || !change.updated.empty() || change.removed.empty() ||
-                *change.removed.begin() < 0) {
-                return false;
-            }
-            if constexpr (Shape::growing) {
-                // A nonnegative position outside a growing list is ignored.
-                return true;
-            } else {
-                return static_cast<std::uint64_t>(*change.removed.rbegin()) < Shape::size;
-            }
-        };
         if (!valid_removals_only(earlier) || !valid_removals_only(later)) {
             return false;
         }
         earlier.removed.merge(later.removed);
         return true;
+    }
+
+    [[nodiscard]] static bool repeats_removals(const D& earlier, const D& later)
+        requires M::keeps_size
+    {
+        return valid_removals_only(earlier) && valid_removals_only(later) && earlier.removed == later.removed;
     }
 
     void merge(D&& change) {
@@ -653,6 +687,19 @@ class MergedList {
 
   private:
     using Entry = MergedEntry<M>;
+
+    [[nodiscard]] static bool valid_removals_only(const D& change) {
+        if (change.size_modified.has_value() || !change.updated.empty() || change.removed.empty() ||
+            *change.removed.begin() < 0) {
+            return false;
+        }
+        if constexpr (Shape::growing) {
+            // A nonnegative position outside a growing list is ignored.
+            return true;
+        } else {
+            return static_cast<std::uint64_t>(*change.removed.rbegin()) < Shape::size;
+        }
+    }
 
     /// Whether what the position held before the first delta is gone, by the
     /// size the list then had.
@@ -883,6 +930,10 @@ class Merging {
             if (D* alone = std::get_if<D>(&last); alone != nullptr) {
                 if constexpr (requires { Merged::merge_removals(*alone, delta); }) {
                     if (Merged::merge_removals(*alone, delta)) {
+                        return;
+                    }
+                } else if constexpr (requires { Merged::repeats_removals(*alone, delta); }) {
+                    if (Merged::repeats_removals(*alone, delta)) {
                         return;
                     }
                 }
