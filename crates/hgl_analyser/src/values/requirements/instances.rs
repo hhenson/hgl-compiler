@@ -1144,17 +1144,13 @@ pub(in crate::values) fn instances_hold(
                     let before = typer.results.diagnostics.len();
                     for (&root, call) in from.iter().zip(&root_calls) {
                         if forwarded {
-                            let reported = typer.results.diagnostics.len();
-                            typer.check_forwarded_packs(root, callee, &generics, &type_packs);
-                            if typer.results.diagnostics.len() == reported {
-                                typer.pack_requires_met_with_laws(
-                                    root,
-                                    callee,
-                                    &generics,
-                                    &type_packs,
-                                    &laws,
-                                );
-                            }
+                            check_forwarded_call(
+                                &mut typer,
+                                root,
+                                callee,
+                                (&generics, &type_packs),
+                                &laws,
+                            );
                         } else {
                             typer.instance_met((call.outermost(), at), callee, &generics);
                         }
@@ -1221,6 +1217,21 @@ pub(in crate::values) fn instances_hold(
         }
     }
     rejected_calls.emit(diagnostics);
+}
+
+/// GEN-7: check a forwarded pack before reading the callee's requirements.
+fn check_forwarded_call(
+    typer: &mut Typer<'_>,
+    at: Location,
+    callee: (usize, usize),
+    (generics, packs): Given<'_>,
+    laws: &[LawAnswer],
+) {
+    let reported = typer.results.diagnostics.len();
+    typer.check_forwarded_packs(at, callee, generics, packs);
+    if typer.results.diagnostics.len() == reported {
+        typer.pack_requires_met_with_laws(at, callee, generics, packs, laws);
+    }
 }
 
 /// Whether a call's generic arguments hold a type not yet known: in a
