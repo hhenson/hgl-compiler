@@ -1291,8 +1291,7 @@ struct AtomicParent {
     static void eval(hgraph::In<"value", hgraph::TS<Child>, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<hgraph::TS<Parent>> out) {
         if (fn_valid(input)) {
-            // The SDK's nominal upcast copies directly between TS bindings.
-            // HGraph selects the leaf, including for a polymorphic source.
+            // The standard library registers `convert` and is absent from the compiler SDK.
             static_cast<void>(out.begin_mutation(out.evaluation_time()).copy_value_from(input.base().value()));
         } else if (fn_valid(out)) {
             fn_invalidate(out);

@@ -21,6 +21,11 @@ struct Square : Flat {
     side: f64
 }
 
+struct Rectangle : Flat {
+    width: f64
+    height: f64
+}
+
 abstract struct Leg {}
 
 struct Low : Leg {}
@@ -101,6 +106,9 @@ test graph_converts_atomic_child_to_parent {
     assert eval round_names(round: [r1, r2]) == ["r1", "r2"]
     assert eval widened_round(round: [r1, r2]) == [r1, r2]
     assert eval square_through_flat(square: [sq]) == [sq]
+    # TYPE-3, TYPE-9: the leaf changes on one upcast connection while all Flat fields stay equal.
+    let rect = Rectangle(name: "sq", sides: 4, width: 5.0, height: 6.0)
+    assert eval flat_to_shape(flat: [sq, rect, sq]) == [sq, rect, sq]
     assert eval choose_shape(flag: [true, false], round: [r1, _], square: [_, sq]) == [r1, sq]
     assert eval captured_round_names(round: [r1, r2]) == ["r1", "r2"]
     # Replaying a recorded `trace<atomic<Shape>>` into `names`.
