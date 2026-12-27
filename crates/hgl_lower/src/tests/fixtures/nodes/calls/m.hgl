@@ -1,0 +1,63 @@
+module m
+
+const fn first_and(items: list<i64>, more: i64) -> i64 => items[0] + more
+const fn sum(a: i64, b: i64) -> i64 => a + b
+const fn less(a: i64, b: i64 = 2, c: i64? = null) -> i64 => a - b
+const fn replace(var items: list<i64>, by: i64) -> i64 {
+    items = [by]
+    return by
+}
+const fn both(var a: i64, var b: i64) -> i64 {
+    a = 11
+    b = 22
+    return a + b
+}
+const fn bump(var count: i64, by: i64) -> i64 {
+    count = count + by
+    return count
+}
+
+# EXPR-2, FN-15. A later argument changes the list that an earlier one reads.
+fn lent(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x, 2]
+        return first_and(items, replace(items, 5))
+    }
+}
+
+# EXPR-2, FN-15. The same with an element, which is read before the change.
+fn element(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x, 2]
+        return sum(items[0], replace(items, 5))
+    }
+}
+
+# EXPR-13, UNIT-8. Evaluated as written, given by parameter. The defaults follow.
+fn named(x: i64, y: i64) -> i64 {
+    when {
+        let all = less(c: y, b: x, a: 1)
+        let short = less(x)
+        return all - short
+    }
+}
+
+# FN-15. Two places in one local change copies, written back by parameter.
+fn shared(x: i64) -> i64 {
+    when {
+        var n = x
+        let given = both(b: n, a: n)
+        return given
+    }
+}
+
+# FN-15, EXPR-2. An index is evaluated in turn. The place is found at the call.
+fn placed(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x, 2]
+        let given = bump(items[x], items[1])
+        let whole = bump(count: items[0], by: { items = [3]
+            1 })
+        return given + whole
+    }
+}

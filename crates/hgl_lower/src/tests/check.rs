@@ -848,7 +848,7 @@ fn breaks(
 
 const VALUES: &str = include_str!("fixtures/nodes/values/m.hgl");
 
-/// FN-15, EXPR-2. A typed call can assign a place without a block.
+/// FN-15, EXPR-2. A call can assign a place without a block.
 #[test]
 fn hook_value_tracks_var_arguments() {
     use crate::code::ValueKind as K;
@@ -870,8 +870,116 @@ fn observed(x: bool) -> bool {
     );
     let value = hook_value(&mut node, 1);
     let K::Not(call) = &value.kind else { panic!() };
-    assert!(matches!(call.kind, K::Typed(_)));
+    assert!(matches!(&call.kind, K::Call(call) if call.assigns));
     assert!(call.changes && value.changes);
+}
+
+const CALLS: &str = include_str!("fixtures/nodes/calls/m.hgl");
+
+/// The call that a value site holds.
+fn call_of(value: &mut crate::code::Value) -> &mut crate::code::Call {
+    let crate::code::ValueKind::Call(call) = &mut value.kind else {
+        panic!("expected a call")
+    };
+    call
+}
+
+/// EXPR-2, FN-15. A call that assigns a place changes what an earlier
+/// argument read, as a block with statements does.
+#[test]
+fn hook_call_holds_what_a_later_argument_changes() {
+    use crate::code::{Hold, Pass};
+    for (name, index) in [("lent", 1), ("element", 1), ("placed", 2)] {
+        let mut node = checked_node(CALLS, name);
+        let call = call_of(hook_value(&mut node, index));
+        assert!(call.changing, "{name}");
+        assert_eq!(call.hold(false), Hold::AsValue, "{name}");
+    }
+    let mut node = checked_node(CALLS, "placed");
+    let call = call_of(hook_value(&mut node, 1));
+    assert_eq!(call.arguments[1].pass, Pass::Copy);
+    assert_eq!(call.hold(false), Hold::InTurn);
+}
+
+/// EXPR-13, UNIT-8, FN-15. Arguments keep the order written, then the
+/// defaults follow by parameter. The callee takes them in its own order.
+#[test]
+fn hook_call_orders_arguments_and_defaults() {
+    use crate::code::{Hold, Pass, Source};
+    let mut node = checked_node(CALLS, "named");
+    let call = call_of(hook_value(&mut node, 0));
+    let given = |call: &crate::code::Call| -> Vec<usize> {
+        call.arguments.iter().map(|one| one.parameter).collect()
+    };
+    assert_eq!(
+        (given(call), &call.order[..]),
+        (vec![2, 1, 0], &[2, 1, 0][..])
+    );
+    let call = call_of(hook_value(&mut node, 1));
+    assert_eq!(given(call), [0, 1, 2]);
+    assert!(matches!(call.arguments[1].source, Source::Default(_)));
+    assert!(matches!(call.arguments[2].source, Source::Default(_)));
+    let mut node = checked_node(CALLS, "shared");
+    let call = call_of(hook_value(&mut node, 1));
+    assert!(call.arguments.iter().all(|one| one.pass == Pass::CopyBack));
+    assert_eq!(
+        (&call.order[..], call.hold(false)),
+        (&[1, 0][..], Hold::InTurn)
+    );
+}
+
+/// EXPR-2, EXPR-13, EXPR-18, FN-15, TIME-8, UNIT-8. Each rule of a bound
+/// call is checked.
+#[test]
+fn hook_call_rules_are_checked() {
+    use crate::code::{Open, Pass};
+    let node = |name| checked_node(CALLS, name);
+    let named = node("named");
+    breaks(&named, 1, "default before an argument", |value| {
+        call_of(value).arguments.swap(1, 2);
+    });
+    breaks(&named, 1, "default before an argument", |value| {
+        call_of(value).arguments.swap(0, 1);
+    });
+    breaks(&named, 0, "arguments of an open call", |value| {
+        call_of(value).target = Err(Open::Unread);
+    });
+    let twice = "argument given twice or to nothing";
+    breaks(&named, 0, twice, |value| {
+        call_of(value).arguments[0].parameter = 1;
+    });
+    breaks(&named, 0, twice, |value| {
+        call_of(value).order.pop();
+    });
+    let shared = node("shared");
+    breaks(&shared, 1, "invalid place argument", |value| {
+        call_of(value).assigns = false;
+    });
+    breaks(&shared, 1, "copy without a shared place", |value| {
+        call_of(value).arguments[0].pass = Pass::Value;
+    });
+    let placed = node("placed");
+    breaks(&placed, 1, "copy without a shared place", |value| {
+        call_of(value).arguments[0].pass = Pass::Value;
+    });
+    breaks(&placed, 2, "place index not held", |value| {
+        call_of(value).arguments[0].pass = Pass::Place {
+            indexed: false,
+            beside: false,
+        };
+    });
+    let compound = "invalid compound operand";
+    breaks(&named, 0, compound, |value| {
+        call_of(value).arguments[1].last = true;
+    });
+    breaks(&placed, 1, compound, |value| {
+        call_of(value).arguments[0].last = true;
+    });
+    breaks(&named, 0, "two store keys", |value| {
+        for argument in &mut call_of(value).arguments {
+            argument.key = true;
+        }
+    });
 }
 
 /// EXPR-2. Ordering uses the same conservative rule as typed call arguments.

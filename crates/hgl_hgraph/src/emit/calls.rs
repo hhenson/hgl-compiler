@@ -4,13 +4,13 @@
 //! runtime library defines (NATIVE-7). Part of the transpiler, the last
 //! stage.
 //!
-//! Each parameter is given its argument, or what `hgl_lower` says one
-//! left out is given (UNIT-8): a default, read with nothing in scope
-//! (UNIT-7), or `null`. A `var` parameter is given the place its argument
-//! names (FN-15), and a call that assigns places stands as a statement of
-//! its own. An argument read from a place that the same call gives a
-//! `var` parameter is a copy: "The call changes the place and no value"
-//! (FN-15, the copy rule).
+//! `hgl_lower::code::Call` says what a call calls, what each parameter is
+//! given and how, in the order it is evaluated, and what one left out is
+//! given (UNIT-7, UNIT-8). This module writes that. A `var` parameter is
+//! given the place its argument names (FN-15), and a call that assigns
+//! places stands as a statement of its own. Two kinds of place are copied
+//! back for what C++ can refer to: an element of a `list<bool>`, and a
+//! field of an abstract struct that another argument reads.
 //!
 //! An inline computed spread supplies the arguments selected by the
 //! analyser's passes (FN-19, CTRL-16). A skipped entry leaves the
@@ -38,11 +38,9 @@
 //! Core's `write` uses the ordinary native function binding, with its
 //! stream and flush arguments (OUT-1, OUT-2).
 //!
-//! EXPR-2: the arguments are evaluated in the order written, and then
-//! the defaults of those left out. C++ evaluates a call's arguments in
-//! no order it promises, so where more than one of them may fail each
-//! is a statement of its own, in that order, in a lambda called where
-//! the call is written.
+//! EXPR-2: C++ evaluates a call's arguments in no order it promises, so
+//! where `Call::hold` says that an order shows each is a statement of its
+//! own, in that order, in a lambda called where the call is written.
 
 use hgl_analyser::hir::{Argument, Body, Callee, Expr, ExprKind};
 use hgl_analyser::{

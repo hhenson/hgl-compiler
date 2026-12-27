@@ -280,17 +280,21 @@ impl Values<'_> {
         self.finish(expr, ValueKind::Typed(Box::new(expr.clone())))
     }
 
+    /// True where evaluating `expr` may change what another operand reads: it
+    /// runs statements, or a call in it assigns a place (EXPR-2, FN-15).
+    pub(super) fn changes(&self, expr: &Expr) -> bool {
+        let mut assigns = false;
+        expr.walk(&mut |part| {
+            assigns |= call_assigns(self.program, self.locals, part, |_| true);
+        });
+        assigns || crate::calls::changes(expr)
+    }
+
     fn finish(&self, expr: &Expr, kind: ValueKind) -> Value {
         use ValueKind as K;
         // EXPR-2, FN-15. A call may assign, or hold a typed leaf that does.
         let changes = match &kind {
-            K::Typed(_) | K::Call(_) => {
-                let mut assigns = false;
-                expr.walk(&mut |part| {
-                    assigns |= call_assigns(self.program, self.locals, part, |_| true);
-                });
-                assigns || crate::calls::changes(expr)
-            }
+            K::Typed(_) | K::Call(_) => self.changes(expr),
             K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => false,
             K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {
                 of.changes

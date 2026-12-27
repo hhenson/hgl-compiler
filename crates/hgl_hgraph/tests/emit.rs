@@ -5623,6 +5623,78 @@ fn shared_var_places_write_back_in_parameter_order() {
     );
 }
 
+/// EXPR-2, EXPR-13, FN-15, UNIT-8: a list, or an element of one, given to a
+/// call whose later argument changes it is held as a value of its own; named
+/// arguments are given by parameter, with the defaults of those left out; and
+/// a call that copies back, its result dropped, writes each copy back.
+#[test]
+fn arguments_keep_what_a_later_one_changes() {
+    let source = r#"module m
+const fn first_and(items: list<i64>, more: i64) -> i64 => items[0] + more
+const fn sum(a: i64, b: i64) -> i64 => a + b
+const fn less(a: i64, b: i64 = 2, c: i64? = null) -> i64 => a - b
+const fn both(var a: i64, var b: i64) -> i64 {
+    a = 11
+    b = 22
+    return a + b
+}
+fn lent(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x, 2]
+        return first_and(items, {
+            items = [5]
+            5
+        })
+    }
+}
+fn element(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x, 2]
+        return sum(items[0], {
+            items = [5]
+            5
+        })
+    }
+}
+fn named(x: i64, y: i64) -> i64 {
+    when {
+        let all = less(c: y, b: x, a: 1)
+        return all - less(x)
+    }
+}
+fn shared(x: i64) -> i64 {
+    when {
+        var n = x
+        both(b: n, a: n)
+        return n
+    }
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let read = "::hglrt::checked_value(x_hgl)";
+    for part in [
+        "const ::hglrt::list<::hgraph::Int> argument_00_ = items_hgl; ",
+        "const ::hgraph::Int argument_00_ = ::hglrt::item(items_hgl, 0); ",
+        "m_::first_and_hgl(argument_00_, argument_01_); }()",
+        "m_::sum_hgl(argument_00_, argument_01_); }()",
+        &format!("m_::less_hgl(1, {read}, ::hglrt::checked_value(y_hgl))"),
+        &format!("m_::less_hgl({read}, 2, ::std::nullopt)"),
+        "static_cast<void>([&] { ::hgraph::Int argument_00_ = n_hgl; \
+         ::hgraph::Int argument_01_ = n_hgl; ",
+        "n_hgl = ::std::move(argument_01_); n_hgl = ::std::move(argument_00_); };",
+    ] {
+        assert!(unit.contains(part), "{part}\n{unit}");
+    }
+}
+
 /// FN-15, EXPR-2: a place held for a `var` parameter could be one that a
 /// later argument, running statements of its own, replaces or grows: the
 /// place's index is held in turn, and the place is taken where the call

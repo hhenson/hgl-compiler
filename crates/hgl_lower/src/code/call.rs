@@ -11,7 +11,7 @@
 //! [`Call::stop`] says why, and the target reports it in its own words.
 
 use super::{Reads, Value, ValueKind, Values};
-use crate::calls::{LeftOut, changes, left_out, runtime_arguments};
+use crate::calls::{LeftOut, left_out, runtime_arguments};
 use crate::copies::{Copies, place_of};
 use crate::instances::{CallableLimit, Instances, NativePack};
 use crate::operations::{OperationId, Operations, provider_order};
@@ -92,8 +92,8 @@ pub struct Call {
     pub assigns: bool,
     /// It gives a value.
     pub gives: bool,
-    /// An argument runs statements of its own, which may change what
-    /// another reads.
+    /// An argument runs statements of its own or assigns a place, which may
+    /// change what another reads.
     pub changing: bool,
     /// What could not be bound, and how many of the arguments precede it.
     pub stop: Option<(usize, Location, Stop)>,
@@ -546,7 +546,7 @@ impl Values<'_> {
         call.assigns = signature.parameters.iter().any(|parameter| parameter.var);
         call.gives = signature.result.is_some();
         // EXPR-2: a static callable is written, though nothing is evaluated.
-        call.changing = arguments.iter().any(|argument| changes(&argument.value));
+        call.changing = (arguments.iter()).any(|argument| self.changes(&argument.value));
         self.written(call, callee, arguments, binding);
         if updating && let Some(first) = call.arguments.first_mut() {
             first.last =
