@@ -9,14 +9,22 @@ use crate::program::OperatorRef;
 use crate::program_tables::Given;
 use crate::types::{Argument, Signature, Type};
 use crate::values::Typer;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
 use crate::values::fit::{not_null, unsized_list};
 use crate::values::forms::{indexed_payload, is_row};
+use crate::values::slice_constants::Part;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 
 /// Whether `ty` is a list of a fixed size, or a `T?` of one.
 pub(super) fn fixed_list(ty: &Type) -> bool {
     matches!(not_null(Some(ty)), Some(Type::List { size: Some(_), .. }))
 }
 
+/// What a slice gives a parameter.
+#[ext(GivenSlices)]
 impl Given {
     /// Whether this is a slice of a fixed-size list by constants, or an `if`
     /// or a block that ends in one, not read yet but for its type
@@ -37,8 +45,7 @@ impl Given {
 
 impl Typer<'_> {
     /// GEN-19f, conditions 1 and 2: whether this calls core's `slice` of a
-    /// value whose slices are core's. A program's candidate that is generic
-    /// in the type is then none, however the call is written.
+    /// value whose slices are core's. Only core's candidates are admitted.
     pub(super) fn slices_a_row(
         &self,
         operator: OperatorRef,
@@ -51,6 +58,31 @@ impl Typer<'_> {
                 given.key.public_parameter(public) == sequence(public)
                     && is_row(indexed_payload(given.ty()))
             })
+    }
+
+    /// EXPR-35 and FN-19: once a spread is expanded, check the operand
+    /// bound to step. The written-slice reader handles calls without spreads.
+    pub(in crate::values) fn reject_expanded_slice_step(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        given: &[Given],
+    ) -> bool {
+        if !self.slices_a_row(operator, public, given) {
+            return false;
+        }
+        let Some(step) = public
+            .parameters
+            .iter()
+            .position(|parameter| parameter.name == "step")
+        else {
+            return false;
+        };
+        given
+            .iter()
+            .find(|argument| argument.key.public_parameter(public) == Some(step))
+            .and_then(|argument| argument.node.as_ref())
+            .is_some_and(|source| matches!(self.constant_step(source.view()), Part::Rejected))
     }
 
     /// GEN-19f, condition 1: what core's `slice` called by its name is given

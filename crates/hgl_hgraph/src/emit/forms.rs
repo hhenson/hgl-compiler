@@ -32,6 +32,7 @@
 
 use crate::runtime;
 use hgl_analyser::Type;
+use hgl_analyser::TypeValues;
 use hgl_analyser::hir::{Expr, Publication, Stmt};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::When;

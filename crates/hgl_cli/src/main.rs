@@ -224,8 +224,8 @@ struct CheckArgs {
     #[arg(long, conflicts_with = "modules")]
     json: bool,
 
-    /// Write the operator calls another program could redirect, as JSON:
-    /// for a library whose calls are to be closed, as core's are.
+    /// Write redirectable and undecided operator calls as JSON.
+    /// Exit with status 1 if the list is nonempty.
     #[arg(long, conflicts_with_all = ["modules", "json"])]
     open_calls: bool,
 

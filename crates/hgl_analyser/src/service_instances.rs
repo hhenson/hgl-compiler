@@ -16,6 +16,11 @@
 //! them to each use. The analyser settles what a `serves` writes; this
 //! module only reads it.
 
+use crate::channel_sites::ChannelSiteChecks;
+use crate::const_inputs::ConstInputs;
+use crate::declared::MemberTypes;
+use crate::values::InstanceRequests;
+use easy_ext::ext;
 use hgl_diagnostics::{Diagnostics, Location, Severity};
 
 use crate::declared::placed;
@@ -78,6 +83,8 @@ pub fn adaptor_channel(
     })
 }
 
+/// The instances that serve an adaptor's callers.
+#[ext(ServiceInstances)]
 impl Program {
     /// True where two sets of generic arguments of one interface that are
     /// not written alike may still be one (SVC-3b item 2): a constant whose

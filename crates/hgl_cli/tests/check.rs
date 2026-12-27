@@ -909,10 +909,20 @@ export const fn tail_bracket(xs: list<i64>) -> list<i64> => xs[1:]
         assert_eq!(call["operator"], "slice");
         assert_eq!(call["finding"], "open");
     }
+    assert_eq!(calls[0]["location"], at(3, 53, 58));
+    assert_eq!(calls[1]["location"], at(4, 51, 62));
 
     let output = check("export const fn tail(xs: list<i64>) -> list<i64> => slice(xs, 1)\n");
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(read(&output.stdout), json!({"version": 1, "calls": []}));
+
+    // GEN-7j, GEN-19f: a client can choose the receiver of a bracket slice.
+    let output = check("export const fn generic_tail<T>(x: T) -> T => x[1:]\n");
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let calls = read(&output.stdout)["calls"].take();
+    assert_eq!(calls.as_array().unwrap().len(), 1, "{calls}");
+    assert_eq!(calls[0]["operator"], "slice");
+    assert_eq!(calls[0]["finding"], "undecided");
 
     // GEN-5o, FN-6: the instance determines whether the operand is live.
     let output = check(

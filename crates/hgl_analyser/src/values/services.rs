@@ -5,6 +5,9 @@
 //! SVC-7). Part of the typing pass ([`super`]). What is declared, and
 //! where an output is assigned, is [`crate::services`]'s.
 
+use crate::constant::ConstantSubstitution;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::operands::SourceUse;
@@ -133,6 +136,8 @@ pub fn response_reply<'t>(program: &Program, result: &'t Type) -> Option<&'t Typ
     services::response(program, result).map(|(_, reply)| reply)
 }
 
+/// What an interface declares.
+#[ext(InterfaceReads)]
 impl Program {
     /// The type of a member that an adaptor reads of an instance of
     /// `interface`, its generic arguments and the types of its pack given:

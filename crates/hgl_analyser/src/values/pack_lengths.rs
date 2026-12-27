@@ -2,6 +2,8 @@
 //! and which element of a tuple that holds one an index then selects (GEN-7,
 //! GEN-10, EXPR-7). Layer 8, below every reader of a body.
 
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::Location;
 
 use super::SourceUse;

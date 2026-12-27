@@ -7,6 +7,8 @@
 use super::operands::has_ordered_block;
 use crate::body::TokenSite;
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 

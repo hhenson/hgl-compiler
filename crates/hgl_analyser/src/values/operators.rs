@@ -13,6 +13,9 @@ use super::requests::{
     OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
 pub(super) use crate::program_tables::ReflectedCall;
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
 
 use super::SourceUse;
@@ -327,6 +330,11 @@ impl<'a> Typer<'a> {
             return self.defer_operator_call(call, given);
         }
         if faulty || unknown {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
+        if list.spreads().next().is_some()
+            && self.reject_expanded_slice_step(operator, public, &given)
+        {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         if !self.written_operator_inputs_fit(public, &request.explicit, &given) {

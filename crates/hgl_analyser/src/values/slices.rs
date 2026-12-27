@@ -12,6 +12,8 @@
 //! reads the positions taken.
 //! [`super::pack_slices`] reads a slice of a pack, which is no value.
 
+use crate::values::call_terms::GivenTerms;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::constants::INTEGER;
@@ -46,6 +48,15 @@ impl<'a> Typer<'a> {
         let base = self.projection_base(written.base);
         if self.awaits_instance(&base.ty) {
             // GEN-7j, condition 5: the instance says what is sliced.
+            if self.results.reports().is_some()
+                && let Some(operator) = self
+                    .selection
+                    .identity(self.env.program, CoreName::Slice.identity())
+            {
+                let at = node.at();
+                self.report_site(operator, at, at, crate::selections::Form::Named, expected);
+                self.report_per_instance(at);
+            }
             self.read_parts(&written);
             self.defer_slice(written.node);
             return (ExprKind::Unread, expected.cloned().unwrap_or(Type::Unknown));

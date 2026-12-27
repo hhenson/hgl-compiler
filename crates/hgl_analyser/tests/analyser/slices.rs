@@ -251,6 +251,29 @@ const fn row_instance() -> i64 => stepped_row<0>((1, "a")) #! type/slice.step EX
     );
 }
 
+/// ERR-7, FN-19, EXPR-35: the named step is checked after a spread fills
+/// the optional ends, including when the spread contributes no arguments.
+#[test]
+fn a_captured_slice_checks_its_step_after_expansion() {
+    for ends in ["", ", 1, 2"] {
+        let source = format!(
+            "module m
+fn covered(s: str, ends: ...i64) -> str => capture(slice, s, ...ends, step: 0).value
+fn instance(s: str) -> str => covered(s{ends})
+"
+        );
+        let mut files = vec![("m.hgl", source.as_str())];
+        files.extend(hgl_analyser::CORE_FILES);
+        let checked = check(&files);
+        let diagnostics = checked.summary();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics[0].ends_with("type/slice.step EXPR-35"),
+            "{diagnostics:?}"
+        );
+    }
+}
+
 /// GEN-7j, condition 5: what a generic argument decides of a slice, its type
 /// and each use of it, is judged in the instance.
 #[test]

@@ -14,6 +14,8 @@
 //! the whole program, so one that would select otherwise in another
 //! application is reported: it is a limit of this compiler.
 
+use crate::values::instance_requests::InstanceRequests;
+use crate::values::part_equalities::PartEqualities;
 use std::cell::RefCell;
 use std::collections::HashSet;
 
