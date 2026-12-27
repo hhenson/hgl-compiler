@@ -629,6 +629,49 @@ impl<'a> Typer<'a> {
         immutable && !endpoint && !connection && self.is_or_stated(of, held)
     }
 
+    /// GEN-7d, GEN-3b.5, TYPE-14: a parameter admits a null literal when
+    /// every remaining choice is nullable. An empty or incomplete set of
+    /// trials proves nothing.
+    fn admits_null_literal(&self, expected: &Type) -> bool {
+        let Type::Parameter { at, .. } = expected else {
+            return matches!(expected, Type::Nullable(_));
+        };
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return false;
+        };
+        let domains = self.finite_domains();
+        if domains.contradictory() {
+            return false;
+        }
+        let related =
+            |seed| self.related_parameters(&condition, &self.env.signature.generics, [seed]);
+        let inputs = related(*at);
+        let (choices, mut independent): (Vec<_>, Vec<_>) = domains
+            .memberships()
+            .into_iter()
+            .partition(|(of, _)| inputs.contains(of));
+        if !choices.iter().any(|(of, _)| of == at) {
+            return false;
+        }
+        // GEN-3b.5: each independent group must admit a combination.
+        // Check them separately so their trial counts do not multiply.
+        while let Some(&(seed, _)) = independent.last() {
+            let group = related(seed);
+            // extract_if moves this group out, leaving the others for later.
+            let members: Vec<_> = independent
+                .extract_if(.., |(of, _)| group.contains(of))
+                .collect();
+            let trials = self.admitted_trials(&domains, &members);
+            if trials.is_empty() || trials.len() > crate::INSTANCES {
+                return false;
+            }
+        }
+        let trials = self.admitted_trials(&domains, &choices);
+        Self::every_trial_type(&trials, *at, |ty| {
+            matches!(ty.omission_removed(), Type::Nullable(_))
+        })
+    }
+
     /// A literal, with the type its form gives it. `null` has the type
     /// its place expects, which is a nullable one (TYPE-14).
     fn literal(
@@ -643,9 +686,9 @@ impl<'a> Typer<'a> {
         let read = match atom {
             Literal::Null => {
                 return match expected {
-                    // TYPE-14: "`T?` denotes an ordinary value that is
-                    // either a T or null."
-                    Some(expected @ Type::Nullable(_)) => {
+                    // Keep the declared type so a sibling expression of
+                    // type P still agrees with the literal (GEN-7d).
+                    Some(expected) if self.admits_null_literal(expected) => {
                         (ExprKind::Literal(Value::Null), expected.clone())
                     }
                     // "It does not make null an admitted value of
