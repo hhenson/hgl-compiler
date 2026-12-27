@@ -7,7 +7,7 @@
 # root with its private children.
 
 # Files that hold their private children: one unit each.
-families = ["hgl_program", "values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "ordinary"]
+families = ["hgl_program", "values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
 
 # Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
 # R3 of #1951), one by one: the function that calls, what it calls, how often, and why.
@@ -259,6 +259,7 @@ results_writers = 1
 "layout_applications" = 16
 "pack_slots" = 16
 "typed_dump" = 16
+"written" = 16
 # 17 Entry
 "pipeline" = 17
 

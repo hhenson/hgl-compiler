@@ -20,6 +20,7 @@ use crate::body::owner::OwnerRole;
 use crate::body::terms::{CollectionMode, Head, Operand, Primitive, Role, Term};
 use crate::body::{BodyStore, build};
 use crate::values::calls::tests::{ANONYMOUS_READS, PHASE_PROBES, PHASE_ROOTS};
+use crate::written::{WrittenSlice, WrittenView};
 use crate::{ParsedFile, Program, analyse, codes};
 
 /// A clause reference resolution binds: its name, its token's start

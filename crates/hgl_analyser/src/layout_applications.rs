@@ -22,7 +22,7 @@ use crate::{Argument, ConstantValue, Detail, NamedKind, Program, Signature, Type
 impl Program {
     /// Prepare checked layouts for declarations before lowering follows calls
     /// in them, including calls made by omitted inherited field defaults.
-    pub fn prepare_layout_queries(&self) -> LayoutApplications<'_> {
+    pub(crate) fn prepare_layout_queries(&self) -> LayoutApplications<'_> {
         let mut layout = LayoutApplications {
             program: self,
             concrete: HashSet::new(),

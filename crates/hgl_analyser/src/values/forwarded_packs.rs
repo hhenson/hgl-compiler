@@ -958,7 +958,7 @@ impl crate::Program {
     /// FN-19). A concrete parameter type takes precedence over the type
     /// of the argument read at the call. For a trace that supplies an
     /// independently typed entry, use its replay payload (TST-5).
-    pub fn call_pack_inputs(
+    pub(crate) fn call_pack_inputs(
         &self,
         callee: &Callee,
         signature: &crate::Signature,

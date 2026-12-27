@@ -40,7 +40,7 @@
 
 mod build;
 pub mod clean;
-pub mod dump;
+pub(crate) mod dump;
 pub mod input;
 pub mod operators;
 pub mod origin;
@@ -55,7 +55,6 @@ pub mod test_inputs;
 mod tests;
 mod verify;
 pub mod walk;
-pub mod written;
 
 pub use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub use owner::{

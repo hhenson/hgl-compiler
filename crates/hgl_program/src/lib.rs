@@ -43,7 +43,6 @@ pub mod types;
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
 pub use body::input::*;
-pub use body::written;
 pub use instance_set::{ConstInput, Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,

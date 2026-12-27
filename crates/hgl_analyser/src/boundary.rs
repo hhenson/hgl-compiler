@@ -987,8 +987,16 @@ fn rust_files(root: &std::path::Path, builder: bool) -> Vec<String> {
                 .expect("under the root")
                 .to_string_lossy()
                 .replace('\\', "/");
-            // This check and the tests of the tree read what the builder reads.
-            let own = ["src/body", "src/body.rs", "src/boundary.rs", "src/tests.rs"];
+            // This check, the tests of the tree and the source views read what
+            // the builder reads.
+            let own = [
+                "src/body",
+                "src/body.rs",
+                "src/boundary.rs",
+                "src/tests.rs",
+                "src/written",
+                "src/written.rs",
+            ];
             if !builder && own.contains(&relative.as_str()) {
                 continue;
             }

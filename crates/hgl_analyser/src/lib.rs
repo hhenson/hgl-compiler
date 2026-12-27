@@ -90,7 +90,7 @@ pub use hgl_program::{
     NativeType, OperatorRef, Pack, Parameter, PartEquality, Phase, PreludeName, Program,
     REQUEST_TIMEOUT, RESULT_FORMS, RUN_CONFIG, ReflectedPack, Role, Scalar, Signature, StructType,
     Test, TestCandidateScope, TraceStyle, Type, WrittenType, canonical, codes, hir, instance_set,
-    octets, selections, written,
+    octets, selections,
 };
 use hgl_program::{
     FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, program,
@@ -148,14 +148,14 @@ pub use pipeline::{
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod values;
 mod warnings;
+pub mod written;
 
 // What later stages ask of a type of `hgl_program`, by trait: a method of its own
 // can only be written in its own crate.
 pub use channel_sites::ChannelSiteChecks;
 pub use const_inputs::ConstInputs;
-pub use constant::{ConstantLiterals, ConstantTypes};
+pub use constant::ConstantTypes;
 pub use instance::InstanceDefaults;
-pub use layout_applications::LayoutPreparation;
 pub use layout_queries::LayoutChecks;
 pub use obligations::Obligations;
 pub use service_instances::ServiceInstances;
@@ -164,7 +164,6 @@ pub use store_keys::StoreKeys;
 pub use substitution::substitute_within;
 pub use type_values::TypeValues;
 pub use values::{
-    CallPackInputs, ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads,
-    PartEqualities,
+    ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };
 pub use values::{interface_signature, interface_value, response_reply};

@@ -22,7 +22,7 @@ use super::terms::{
 
 /// How much the dump prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum View {
+pub(crate) enum View {
     /// Headers, descriptors, roots and terms.
     Compact,
     /// The compact view and every origin record.
@@ -30,7 +30,7 @@ pub enum View {
 }
 
 /// The whole store.
-pub fn store(store: &BodyStore, view: View) -> String {
+pub(crate) fn store(store: &BodyStore, view: View) -> String {
     let mut out = String::new();
     for (index, file) in store.files.iter().enumerate() {
         header(&mut out, index, file, view);

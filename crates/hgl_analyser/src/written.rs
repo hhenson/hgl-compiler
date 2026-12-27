@@ -11,9 +11,9 @@ use std::cell::LazyCell;
 use hgl_diagnostics::Location;
 use hgl_source::{FileId, Span};
 
-use super::origin::Origin;
-use super::terms::{Binder, Head, Primitive, Role, Use};
-use super::{OriginId, OwnerBody, OwnerId, OwnerRole, Slot, Term, TokenRole, WrittenForm};
+use crate::body::origin::Origin;
+use crate::body::terms::{Binder, Head, Primitive, Role, Use};
+use crate::body::{OriginId, OwnerBody, OwnerId, OwnerRole, Slot, Term, TokenRole, WrittenForm};
 use crate::{Program, RUN_CONFIG, program};
 
 /// A declaration's written interface (SDOC-4).
@@ -155,6 +155,26 @@ pub struct ConfigEntry {
     pub value: Span,
 }
 
+/// The source view of a record of the program. A trait, as the records are
+/// types of `hgl_program` and this reading of them is a later layer's.
+pub trait WrittenView {
+    /// What the view holds.
+    type View;
+
+    /// Reads this record's view from its containing program: SDOC-4 for a
+    /// declaration and a test, SDOC-1 for a file, RUN-6 for a store statement.
+    fn written(&self, program: &Program) -> Self::View;
+}
+
+/// The spelling of a span of a record's [`WrittenView`] view.
+pub trait WrittenSlice {
+    /// Reads a span from this record's written view. For an SDOC-9 example
+    /// and a helper declared inside one, this returns the synthetic test
+    /// header and mapped code at offsets where [`Program::slice`] reads the
+    /// original Markdown.
+    fn written_slice<'a>(&self, program: &'a Program, span: Span) -> Option<&'a str>;
+}
+
 // SDOC-9 keeps file offsets even for the synthetic test header. Slice
 // within the owner's spelling so nested helpers see mapped margins too.
 fn written_slice(program: &Program, owner: OwnerId, span: Span) -> Option<&str> {
@@ -167,15 +187,16 @@ fn written_slice(program: &Program, owner: OwnerId, span: Span) -> Option<&str> 
         .get(start as usize..end as usize)
 }
 
-impl program::Declaration {
-    /// Reads a span from this declaration's written view, including when
-    /// it is a helper declared inside an SDOC-9 example.
-    pub fn written_slice<'a>(&self, program: &'a Program, span: Span) -> Option<&'a str> {
+impl WrittenSlice for program::Declaration {
+    fn written_slice<'a>(&self, program: &'a Program, span: Span) -> Option<&'a str> {
         written_slice(program, self.owner?, span)
     }
+}
 
-    /// Reads this declaration's SDOC-4 interface from its containing program.
-    pub fn written(&self, program: &Program) -> Declaration {
+impl WrittenView for program::Declaration {
+    type View = Declaration;
+
+    fn written(&self, program: &Program) -> Declaration {
         let owner = self.owner.expect("published declaration");
         let body = program.body_tree.owner(owner);
         // Only a keyed literal needs the typed reading. Share one walk
@@ -244,16 +265,16 @@ impl program::Declaration {
     }
 }
 
-impl program::Test {
-    /// Reads a span from this test's written view. For SDOC-9 examples
-    /// this returns the synthetic test header and mapped code at offsets
-    /// where [`Program::slice`] reads the original Markdown.
-    pub fn written_slice<'a>(&self, program: &'a Program, span: Span) -> Option<&'a str> {
+impl WrittenSlice for program::Test {
+    fn written_slice<'a>(&self, program: &'a Program, span: Span) -> Option<&'a str> {
         written_slice(program, self.owner, span)
     }
+}
 
-    /// Reads this test's SDOC-4 interface from its containing program.
-    pub fn written(&self, program: &Program) -> Test {
+impl WrittenView for program::Test {
+    type View = Test;
+
+    fn written(&self, program: &Program) -> Test {
         let body = program.body_tree.owner(self.owner);
         // SDOC-9: the example's diagnostic location is the opening
         // fence. Its synthetic header binds the name in the descriptor.
@@ -319,9 +340,10 @@ fn item(
     }
 }
 
-impl program::ModuleFile {
-    /// Reads this file's SDOC-1 sites from its containing program.
-    pub fn written(&self, program: &Program) -> ModuleFile {
+impl WrittenView for program::ModuleFile {
+    type View = ModuleFile;
+
+    fn written(&self, program: &Program) -> ModuleFile {
         let store = &program.body_tree;
         let file = &store.files[self.header];
         let line = file.module.as_ref();
@@ -360,9 +382,10 @@ fn codes(body: &OwnerBody, file: FileId) -> impl Iterator<Item = ErrorCode> {
     })
 }
 
-impl program::StoreStatement {
-    /// Reads this statement's RUN-6 sites from its containing program.
-    pub fn written(&self, program: &Program) -> StoreStatement {
+impl WrittenView for program::StoreStatement {
+    type View = StoreStatement;
+
+    fn written(&self, program: &Program) -> StoreStatement {
         StoreStatement {
             run_config: run_config(program.body_tree.owner(self.owner)),
         }

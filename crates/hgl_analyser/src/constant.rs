@@ -977,7 +977,7 @@ fn temporal(text: &str) -> Option<(Temporal, Scalar)> {
 impl ConstantValue {
     /// The literal this constant is, where it is one: what the stages
     /// after the analyser write for a generic value parameter's value.
-    pub fn literal(&self) -> Option<Value> {
+    pub(crate) fn literal(&self) -> Option<Value> {
         Some(match self {
             ConstantValue::Type(ty) => Value::Type(ty.clone()),
             ConstantValue::Int(value) => Value::Int(*value),

@@ -65,7 +65,7 @@ Before the passes, `body` builds the body tree of the
 | --- | --- | --- |
 | Builder (`body::build`) | The parser's trees and mapped documentation fences: the analyser's one reader of `rowan` | The frozen `BodyStore`: a file header per file, and per source owner a descriptor, roots by slot and untyped core terms, with an origin for every syntax node |
 | Passes, from assembly to typing and instance requests | The store | Lexical facts by owner and term, then typed HIR |
-| Written views (`body::written`) | The store and typed construction sites | Spans and classified names for `hgl_doc` and the driver |
+| Written views (`written`) | The store and typed construction sites | Spans and classified names for `hgl_doc` and the driver |
 
 What a reader may ask:
 

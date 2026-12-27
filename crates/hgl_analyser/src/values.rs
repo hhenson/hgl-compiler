@@ -224,7 +224,7 @@ pub(crate) use constants::FieldDefaults;
 pub(crate) use control::CaseLabels;
 pub use defaults::FieldDefaultInstances;
 pub use endpoints::EndpointShapes;
-pub use forwarded_packs::CallPackInputs;
+pub(crate) use forwarded_packs::CallPackInputs;
 pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
 pub(crate) use operands::DeclarationOperands;

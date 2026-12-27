@@ -44,7 +44,7 @@ pub struct FileHeader {
     /// (`ParsedFile::compiler_supplied`).
     pub compiler_supplied: bool,
     /// The origin of the file's root, a `SourceFile` or a `Fragment`.
-    pub(crate) root: OriginId,
+    pub root: OriginId,
     /// The `module` or `application` line, when one is written.
     pub module: Option<ModuleHeader>,
     /// The file's `use` lines, in order.
@@ -135,7 +135,7 @@ pub struct ModuleHeader {
     /// Where the line is written.
     pub at: OriginId,
     /// Where the path is written, when one is.
-    pub(crate) path_at: Option<OriginId>,
+    pub path_at: Option<OriginId>,
 }
 
 /// One `use` line (UNIT-2).
@@ -212,7 +212,7 @@ pub struct OwnerBody {
     /// The roots, in slot order (written order).
     pub roots: Vec<(Slot, Use)>,
     /// Length of the lossless tree's written prefix in the origin table.
-    pub(super) primary: usize,
+    pub primary: usize,
     /// GEN-14: the written preorder of each alternate subtree by selection.
     pub(super) comparisons: Vec<(super::TermId, ComparisonOrder)>,
     /// GEN-14 choices whose expansion exhausted the enclosing expression's allowance.
@@ -425,7 +425,7 @@ pub enum ForbiddenWord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertyClause {
     /// Where the clause is written.
-    pub(crate) at: OriginId,
+    pub at: OriginId,
     /// Its domain types: the roots `Slot::PropertyDomain(n)` for each
     /// `n` of the range.
     pub domain: std::ops::Range<u32>,
