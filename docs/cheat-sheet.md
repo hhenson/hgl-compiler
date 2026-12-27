@@ -294,6 +294,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
 | `module sheet.nodes part capabilities` | A second file of one module | none | [UNIT-1][unit] |
+| `module sheet.nodes.test`, `application sheet.backtest.test`, `module sheet..nodes` | A reserved word or an empty segment gives a syntax error. The file joins no module and claims no application path | none | [UNIT-1][unit], [UNIT-14][unit] |
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
 | `application sheet.backtest` | A file that is a program: a run statement at its end, before it `bind`, `inject run_config` and `put` | `evaluate_graph` | [UNIT-14][unit] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
