@@ -766,6 +766,7 @@ mod tests {
                 debug_build: None,
                 keep: None,
                 record: None,
+                results_json: None,
                 limits,
                 jobs: None,
                 no_pch,

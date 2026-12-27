@@ -165,7 +165,7 @@ fn map_reuses_storage_for_held_keys() {
 #[test]
 fn map_reuses_member_switches() {
     check_map_flip(Some(99), |m, x| {
-        let key = m.key();
+        let key = m.key::<i64>();
         m.switch(SWITCH, key, |cases| {
             cases.default(|b| {
                 let x = b.outer(x);
@@ -508,7 +508,7 @@ fn check_reentry(
     exit: hgl_engine::Time,
     fresh_total: i64,
     inputs: Script<Vec<Act>>,
-    member: impl FnOnce(&mut Wiring, Wire<Dict<i64>>, Wire<i64>) -> Wire<i64>,
+    member: impl FnOnce(&mut Wiring, Wire<Dict<i64, i64>>, Wire<i64>) -> Wire<i64>,
 ) {
     let mut w = Wiring::new();
     let side = w.replay(vec![(0, false), (1, true), (exit, false), (exit + 1, true)]);

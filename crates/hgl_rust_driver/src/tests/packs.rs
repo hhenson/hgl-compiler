@@ -21,7 +21,7 @@ fn run_pack(pack: &str, keep: &Path) -> Vec<(String, CaseOutcome)> {
     }
     let (sources, prepared) = Checked::prepare(&args);
     let Some(program) = prepared.program else {
-        let _ = print_report(&sources, &prepared.report);
+        let _ = print_report(&sources, &prepared.report, None);
         panic!("could not check {pack}");
     };
     let output = transpiled(&program, &mut Diagnostics::new());
@@ -114,11 +114,16 @@ fn check_packs() {
                     passes += 1;
                     assert!(passed.insert(name.clone()), "duplicate pass: {name}");
                 }
-                CaseOutcome::Failed(detail) => {
+                CaseOutcome::Failed(detail)
+                | CaseOutcome::Missing(detail)
+                | CaseOutcome::Difference(detail) => {
                     failed += 1;
                     problems.push(format!("failed {name}: {detail}"));
                 }
-                CaseOutcome::NotRun(detail) => {
+                CaseOutcome::NotRun(detail)
+                | CaseOutcome::Unsupported {
+                    details: detail, ..
+                } => {
                     skipped += 1;
                     *reasons.entry(reason(&detail)).or_default() += 1;
                 }

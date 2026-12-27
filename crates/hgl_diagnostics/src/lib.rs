@@ -174,6 +174,9 @@ pub struct Diagnostic {
     pub primary: Location,
     /// The explanation shown to a person.
     pub message: String,
+    /// The unwritten form for a local target.unsupported diagnostic, before
+    /// it is formatted for display.
+    pub unsupported_form: Option<Box<str>>,
     /// The specification rule that requires the rejection, for example
     /// `LEX-2`. Shown as a note so a reader can look the rule up.
     pub rule: Option<&'static str>,
@@ -200,6 +203,7 @@ impl Diagnostic {
             code,
             primary,
             message: message.into(),
+            unsupported_form: None,
             rule: None,
             notes: Vec::new(),
             related: Vec::new(),

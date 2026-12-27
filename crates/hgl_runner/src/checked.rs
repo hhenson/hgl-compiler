@@ -142,6 +142,7 @@ pub fn check_program(
         for (owner, outcome, expected) in outcomes {
             cases.push(Case {
                 identity: discovery.identity(sources, owner),
+                site: discovery.site(sources, owner),
                 file: discovery.file(owner),
                 kind: CaseKind::Rejection,
                 selection: discovery.selection(owner),

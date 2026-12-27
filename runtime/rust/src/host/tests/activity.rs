@@ -48,7 +48,7 @@ fn members_that_are_passive_are_due_and_do_not_run() {
         inner.node::<Once>((), (x,))
     });
     wiring.result(made);
-    let cycles = counted::<Dict<i64>>(wiring, |_| {});
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
     let made = cycles
         .iter()
         .map(|(_, counts)| (counts.members, counts.filtered));

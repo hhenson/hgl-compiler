@@ -198,6 +198,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
         debug_build: None,
         keep: Some(keep.to_path_buf()),
         record: None,
+        results_json: None,
         limits: LimitArgs {
             nesting_limit: limits.nesting,
             tree_depth_limit: limits.tree_depth,
@@ -240,7 +241,7 @@ fn scratch() -> tempfile::TempDir {
 fn said(outcome: &CaseOutcome) -> &str {
     match outcome {
         CaseOutcome::Passed => "passed",
-        CaseOutcome::Failed(said) | CaseOutcome::NotRun(said) => said,
+        other => other.reason().unwrap(),
     }
 }
 

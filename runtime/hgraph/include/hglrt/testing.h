@@ -48,6 +48,12 @@ class AssertionFailed : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// TST-4: the host distinguishes a trace mismatch from other failures.
+class TraceDifference final : public AssertionFailed {
+  public:
+    using AssertionFailed::AssertionFailed;
+};
+
 /// `assert condition` (TST-2): fails the test where `holds` is false.
 void check(bool holds);
 
@@ -120,7 +126,7 @@ void raises(std::string_view code, Block&& block) {
 template <class Left, class Right>
 void expect_same(const Left& left, const Right& right) {
     if (std::optional<std::string> differs = difference(left, right); differs.has_value()) {
-        throw AssertionFailed(*differs);
+        throw TraceDifference(*differs);
     }
 }
 

@@ -328,6 +328,7 @@ fn assertions_match_the_sdk() {
     let file = root.join("assertions.hgl");
     let directory = scratch();
     let (outcomes, record) = recorded(&file, directory.path());
+    assert!(matches!(outcomes[1], CaseOutcome::Difference(_)));
     assert_eq!(
         said(&outcomes[1]),
         format!(

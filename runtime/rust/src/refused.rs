@@ -96,7 +96,7 @@
 //! ```compile_fail,E0277
 //! use hgl_engine::{Join, NodeDesc, Wire, Wiring};
 //! fn wire(wiring: &mut Wiring, map: &'static NodeDesc, wire: Wire<i64>) {
-//!     wiring.map(map, Join::Inner, (wire,), |inner, _| inner.key());
+//!     wiring.map(map, Join::Inner, (wire,), |inner, _| inner.key::<i64>());
 //! }
 //! ```
 //!

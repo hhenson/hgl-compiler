@@ -479,7 +479,7 @@ node! {
 struct Sources {
     at: Wire<i64>,
     silent: Wire<i64>,
-    d: Wire<Dict<i64>>,
+    d: Wire<Dict<i64, i64>>,
 }
 
 /// Wires the nodes of [`LETTERS`] over an input.
@@ -647,7 +647,7 @@ pub fn random_waits(seed: u64, steps: Time) -> Seen {
         made_cycles.push(now);
         clock.times().utc = START + clock_at(seed, now);
     };
-    let after = |_, _: In<'_, Dict<Dict<i64>>>| {};
+    let after = |_, _: In<'_, Dict<i64, Dict<i64, i64>>>| {};
     let ended = drive_given(bounds, driver, given, wiring, before, after);
     assert_eq!(ended, Ok(()));
     let mut made = said();

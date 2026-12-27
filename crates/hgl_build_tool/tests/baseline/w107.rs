@@ -91,7 +91,7 @@ mod collections {
 
     node! {
         /// TYPE-16, END-3. The delta at 2us keeps the other entry.
-        Entries, 21, {}, (value: i64) -> Dict<i64>,
+        Entries, 21, {}, (value: i64) -> Dict<i64, i64>,
         |_own, out, _cx| {
             if let Some(&value) = value.value() {
                 out.set(1, value);
@@ -110,7 +110,7 @@ mod collections {
 
     node! {
         /// END-3, END-7, END-8. The key can be absent in a still-valid dictionary.
-        EntryStatus, 30, {}, (book: Dict<i64>) -> i64,
+        EntryStatus, 30, {}, (book: Dict<i64, i64>) -> i64,
         |_own, out, _cx| {
             if book.get(1).is_some_and(In::valid) {
                 out.write(2);

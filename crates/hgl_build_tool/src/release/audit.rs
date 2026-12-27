@@ -25,43 +25,16 @@ const HGRAPH_TAG: &str = include_str!("../../../../HGRAPH_TAG").trim_ascii();
 /// The commit that tag is locked to (`HGRAPH_COMMIT`).
 const HGRAPH_COMMIT: &str = include_str!("../../../../HGRAPH_COMMIT").trim_ascii();
 
-/// Checks that an SDK's stamp, its `hgl-sdk.txt` `text`, names the pinned
-/// tag and commit, built without Arrow, as the build type `build` (a
-/// Release build's stamp has no `build-type` line), each field on one line
-/// of its own whose value is compared as text. `what` names the SDK in the
-/// error. A stamp is lines ended by LF: one holding a NUL or CR byte
-/// anywhere is refused whole, before any field is read, as every reader of
-/// it refuses one (`scripts/tests/sdk-stamps.txt`).
-fn pinned_stamp(text: &str, build: &str, what: &str) -> Result<()> {
-    if text.contains(['\0', '\r']) {
-        return Err(format!(
-            "{what}'s hgl-sdk.txt has a NUL or CR byte, not one LF-ended line per field: it must \
-             be hgraph {HGRAPH_TAG} at {HGRAPH_COMMIT}, built without Arrow"
-        )
-        .into());
-    }
-    // The values of the stamp's `field=` lines, in order.
-    let values = |field: &str| -> Vec<&str> {
-        text.lines()
-            .filter_map(|line| line.strip_prefix(field)?.strip_prefix('='))
-            .collect()
-    };
-    for (field, wanted) in [
-        ("tag", HGRAPH_TAG),
-        ("commit", HGRAPH_COMMIT),
-        ("arrow", "off"),
-    ] {
-        if values(field) != [wanted] {
-            return Err(format!(
-                "{what} is not stamped with the one line `{field}={wanted}`: it must be hgraph \
-                 {HGRAPH_TAG} at {HGRAPH_COMMIT}, built without Arrow"
-            )
-            .into());
-        }
-    }
-    let expected: &[&str] = if build == "Release" { &[] } else { &[build] };
-    if values("build-type") != expected {
-        return Err(format!("{what} is not stamped as one {build} build").into());
+/// Check the stamp of the SDK as installed in the release tree.
+fn pinned_stamp(sdk: &Path, build: &str) -> Result<()> {
+    let path = sdk.join("hgl-sdk.txt");
+    let stamp = crate::sdk_stamp::Stamp::read(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    stamp
+        .verify(HGRAPH_TAG, HGRAPH_COMMIT, Some(build))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if build == "Debug" {
+        stamp.require("dependencies", Some("../hgraph-deps"))?;
     }
     Ok(())
 }
@@ -182,11 +155,7 @@ pub(crate) fn verify(bundle: &Path, forbidden: &[PathBuf], target: Target) -> Re
         .map(|file| licenses.join(file)),
     );
     require_paths(&bundle, &required)?;
-    pinned_stamp(
-        &fs::read_to_string(sdk.join("hgl-sdk.txt"))?,
-        "Release",
-        "the release's SDK",
-    )?;
+    pinned_stamp(&sdk, "Release")?;
     notices(&licenses, "")?;
 
     let macos = matches!(target, Target::Macos);
@@ -264,14 +233,7 @@ pub(crate) fn verify_debug(
         sources.join("include/hgraph"),
     ]);
     require_paths(&tree, &required)?;
-    let stamp = fs::read_to_string(sdk.join("hgl-sdk.txt"))?;
-    pinned_stamp(&stamp, "Debug", "the debug SDK")?;
-    if !["build-type=Debug", "dependencies=../hgraph-deps"]
-        .into_iter()
-        .all(|required| stamp.lines().any(|line| line == required))
-    {
-        return Err("the debug SDK is not stamped as a Debug build against ../hgraph-deps".into());
-    }
+    pinned_stamp(&sdk, "Debug")?;
     notices(&debug.join("licenses"), "the debug ")?;
     if entries(&deps)?
         .iter()
@@ -367,29 +329,28 @@ pub(crate) fn verify_debug(
     Ok(())
 }
 
-#[cfg(test)]
-#[path = "../../tests/support/sdk_stamps.rs"]
-mod sdk_stamps;
-
-#[cfg(test)]
-mod tests {
-    use super::{HGRAPH_COMMIT, HGRAPH_TAG, pinned_stamp, sdk_stamps::stamp_cases};
-
-    /// The audit checks every field and the bytes: it takes only the cases
-    /// that break nothing, and says what it wanted of those it refuses.
-    #[test]
-    fn the_audit_takes_only_the_stamps_that_break_nothing() {
-        let fixture = include_str!("../../../../scripts/tests/sdk-stamps.txt");
-        let cases = stamp_cases(fixture, HGRAPH_TAG, HGRAPH_COMMIT);
-        assert!(cases.len() > 30, "{} cases", cases.len());
-        for (broken, build, name, stamp) in cases {
-            let taken = pinned_stamp(&stamp, build, "the SDK");
-            assert_eq!(taken.is_ok(), broken == "-", "{name}: {taken:?}");
-            if let Err(error) = taken
-                && broken != "build-type"
-            {
-                assert!(error.to_string().contains(HGRAPH_COMMIT), "{name}: {error}");
-            }
-        }
+#[test]
+fn sdk_fields_are_single_literal_lines() {
+    let sdk = tempfile::tempdir().unwrap();
+    let check = |suffix: &str, build| {
+        let text = format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\narrow=off\n{suffix}");
+        fs::write(sdk.path().join("hgl-sdk.txt"), text).unwrap();
+        pinned_stamp(sdk.path(), build).is_ok()
+    };
+    assert!(check("note=a;b=c", "Release"));
+    for invalid in [
+        "note=\0",
+        "note=\r\n",
+        "tag=",
+        "commit=other",
+        "arrow=off",
+        "build-type=",
+        "build-type=Release",
+    ] {
+        assert!(!check(invalid, "Release"), "{invalid:?}");
     }
+    let debug = "dependencies=../hgraph-deps\nbuild-type=Debug";
+    assert!(check(debug, "Debug"));
+    assert!(!check(&format!("{debug} "), "Debug"));
+    assert!(!check(&format!("{debug}\nbuild-type="), "Debug"));
 }

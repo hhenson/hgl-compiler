@@ -72,8 +72,23 @@ fn a_rejection_only_run_that_passes_exits_zero() {
 fn a_test_that_cannot_be_run_is_not_a_success() {
     let root = scratch("not_run");
     let file = write(&root, "cases.hgl", PASSING);
-    let output = hgl(&["test", &argument(&root)]);
+    let json = root.join("results.json");
+    let output = hgl(&["test", &argument(&root), "--results-json", &argument(&json)]);
     assert_eq!(output.status.code(), Some(2));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows[0],
+        serde_json::json!({
+            "module": "examples.rejection", "name": "bad_escape", "kind": "rejection",
+            "outcome": "passed", "reason": null, "cause": null,
+            "place": {"file": file, "line": 4, "column": 1}
+        })
+    );
+    assert_eq!(rows[1]["name"], "rejected");
+    assert_eq!(rows[2]["outcome"], "not_run");
+    assert_eq!(rows[2]["reason"], hgl_runner::NO_TARGET);
     assert_eq!(
         text(&output.stdout),
         format!(
@@ -209,8 +224,10 @@ fn invalid_metadata_and_surviving_errors_stop_the_run() {
             "const fn stray() -> str => \"a\\q\"\n",
         ),
     );
-    let output = hgl(&["test", &argument(&root)]);
+    let json = root.join("prevented.json");
+    let output = hgl(&["test", &argument(&root), "--results-json", &argument(&json)]);
     assert_eq!(output.status.code(), Some(1));
+    assert!(!json.exists());
     assert_eq!(text(&output.stdout), "no case was run\n");
     let stderr = text(&output.stderr);
     assert!(
@@ -256,12 +273,19 @@ fn an_unknown_selector_stops_the_run() {
 fn a_run_with_no_cases_says_so() {
     let root = scratch("none");
     write(&root, "m.hgl", "module m\nfn f() {}\n");
-    let output = hgl(&["test", &argument(&root)]);
+    let json = root.join("empty.json");
+    let output = hgl(&["test", &argument(&root), "--results-json", &argument(&json)]);
     assert_eq!(output.status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(&json).unwrap(), "[]");
     assert_eq!(
         text(&output.stdout),
         "no case was selected: this run shows nothing\n"
     );
+
+    std::fs::write(&json, "keep").unwrap();
+    let retry = hgl(&["test", &argument(&root), "--results-json", &argument(&json)]);
+    assert_eq!(retry.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(json).unwrap(), "keep");
 }
 
 /// TST-13, TST-14: selection keeps the whole program available to a test

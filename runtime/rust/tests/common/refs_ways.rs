@@ -55,11 +55,11 @@ const WAYS: [&[Way]; 7] = [
 struct Sources {
     /// Where the graph is.
     at: Wire<i64>,
-    d: Wire<Dict<i64>>,
+    d: Wire<Dict<i64, i64>>,
     key: Wire<i64>,
     take: Wire<i64>,
     /// One key, for the members between.
-    one: Wire<Dict<i64>>,
+    one: Wire<Dict<i64, i64>>,
 }
 
 impl Sources {
@@ -156,7 +156,7 @@ fn run(scripts: &Scripts) -> Vec<Vec<String>> {
     });
     wiring.result(made);
     said();
-    let ended = drive(wiring, |_| {}, |_, _: In<'_, Dict<i64>>| {});
+    let ended = drive(wiring, |_| {}, |_, _: In<'_, Dict<i64, i64>>| {});
     assert_eq!(ended, Ok(()));
     let mut lines = vec![Vec::new(); WAYS.len()];
     for line in said() {

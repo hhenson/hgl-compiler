@@ -72,12 +72,15 @@ impl Piece {
 
 /// The report that the target does not write `what` yet, at `at`.
 pub(crate) fn unsupported(at: Location, what: impl Display) -> Diagnostic {
-    Diagnostic::error(
+    let what = what.to_string();
+    let mut diagnostic = Diagnostic::error(
         Category::Build,
         Code::Local(codes::UNSUPPORTED),
         at,
         format!("the {TARGET} target does not write {what} yet"),
-    )
+    );
+    diagnostic.unsupported_form = Some(what.into());
+    diagnostic
 }
 
 /// What lowering does not express, for a message.

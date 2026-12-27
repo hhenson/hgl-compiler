@@ -38,76 +38,9 @@ copy_staged_tree() {
     chmod -R -- u+w "$destination"
 }
 
-# Succeeds where the file STAMP ($1) holds no NUL and no CR byte: a stamp
-# is lines ended by LF, so a CRLF stamp is refused whole, as every reader
-# of it refuses one (scripts/tests/sdk-stamps.txt). A command substitution
-# drops NUL bytes (silently in Bash 3.2), so a stamp's bytes are checked,
-# as they are in the file, before any value is read from it.
-stamp_is_text() {
-    local size text_size
-    size=$(wc -c <"$1") && text_size=$(tr -d '\000\015' <"$1" | wc -c) || return 1
-    ((size == text_size))
-}
-
-# Prints the value of the one FIELD ($2) line of the SDK stamp STAMP ($1),
-# `FIELD=VALUE`, and fails where it has none or more than one, a blank one
-# counted, or an empty one: a field of a stamp has one value, compared as
-# text. The lines are counted before any is read, as a command substitution
-# drops the blank values a trailing line would give. A stamp with a NUL or
-# CR byte anywhere has no field.
-stamp_field() {
-    local count value
-    stamp_is_text "$1" || return 1
-    count=$(grep -c -- "^$2=" "$1") || true
-    [[ $count == 1 ]] || return 1
-    value=$(sed -n "s/^$2=//p" "$1")
-    [[ -n $value ]] || return 1
-    printf '%s\n' "$value"
-}
-
-# Checks the build type ($2) of a text stamp ($1). Keep the key so a
-# blank or duplicate line cannot look like the omission Release requires.
-stamp_matches_build() {
-    local lines
-    lines=$(sed -n '/^build-type=/p' "$1") || return 1
-    if [[ $2 == Release ]]; then
-        [[ -z $lines ]]
-    else
-        [[ $lines == "build-type=$2" ]]
-    fi
-}
-
-# Succeeds where the SDK stamp STAMP ($1), the hgl-sdk.txt
-# provision-hgraph-sdk.sh writes, names hgraph TAG ($2) at COMMIT ($3), built
-# without Arrow, as the build type BUILD ($4: Debug, or Release where not
-# given, whose stamp has no build-type line), each on one line of its own;
-# otherwise says why on standard error.
+# Validate one SDK stamp with the same reader as the release audit.
 require_hgraph_stamp() {
-    local stamp=$1 tag=$2 commit=$3 build=${4:-Release} field wanted value
-    if [[ ! -f $stamp ]]; then
-        echo "$stamp does not exist" >&2
-        return 1
-    fi
-    if ! stamp_is_text "$stamp"; then
-        echo "$stamp has a NUL or CR byte: it is no stamp of hgraph $tag at $commit" >&2
-        return 1
-    fi
-    for field in tag commit arrow; do
-        case $field in
-            tag) wanted=$tag ;;
-            commit) wanted=$commit ;;
-            arrow) wanted=off ;;
-        esac
-        value=$(stamp_field "$stamp" "$field") || value=
-        if [[ $value != "$wanted" ]]; then
-            echo "$stamp has not the one line '$field=$wanted': it is not hgraph $tag at $commit built without Arrow" >&2
-            return 1
-        fi
-    done
-    if ! stamp_matches_build "$stamp" "$build"; then
-        echo "$stamp is not stamped as one $build build" >&2
-        return 1
-    fi
+    sh "$(dirname "${BASH_SOURCE[0]}")/../crates/hgl_build_tool/check-sdk-stamp" "$@"
 }
 
 # Prints the git tree ID of the files under DIR ($1), with those of the

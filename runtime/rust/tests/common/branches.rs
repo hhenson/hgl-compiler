@@ -135,7 +135,7 @@ pub fn cancelled(w: &mut Wiring) -> Wire<i64> {
 }
 
 /// CTRL-2, MAP-7. One switch per member, using a split and a whole input.
-pub fn in_map(w: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn in_map(w: &mut Wiring) -> Wire<Dict<i64, i64>> {
     // TST-5, CEVAL-3. Each dictionary literal replaces the whole input.
     let d = dict(
         w,
@@ -178,7 +178,7 @@ node! {
 
 node! {
     /// Sum of the counters of the live keys.
-    Total, 43, {}, (d: Dict<i64>) -> i64,
+    Total, 43, {}, (d: Dict<i64, i64>) -> i64,
     |_own,out,_cx| {
         out.write(d.keys().filter_map(|key| d.get(key)?.value()).sum());
     }
@@ -215,9 +215,9 @@ pub fn map_in_branch(
 pub fn map_counts(
     w: &mut Wiring,
     side: Wire<bool>,
-    d: Wire<Dict<i64>>,
+    d: Wire<Dict<i64, i64>>,
     other: Option<i64>,
-    member: impl FnOnce(&mut Wiring, Wire<Dict<i64>>, Wire<i64>) -> Wire<i64>,
+    member: impl FnOnce(&mut Wiring, Wire<Dict<i64, i64>>, Wire<i64>) -> Wire<i64>,
 ) -> Wire<i64> {
     let counts = |b: &mut Wiring| {
         let d = b.outer(d);
@@ -386,7 +386,7 @@ pub fn random(seed: u64, steps: Time) {
             drive(
                 w,
                 |_| {},
-                |t, d: In<'_, Dict<i64>>| check(t, d.get(1).unwrap()),
+                |t, d: In<'_, Dict<i64, i64>>| check(t, d.get(1).unwrap()),
             )
             .unwrap();
         } else {

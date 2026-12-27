@@ -86,19 +86,20 @@ impl<'a> Selected<'a> {
                     .push(&case.identity),
                 Action::Checked(outcome) => {
                     let (reason, status) = match (case.kind, outcome) {
-                        (CaseKind::Rejection, CaseOutcome::Failed(details)) => (
+                        (
+                            CaseKind::Rejection,
+                            CaseOutcome::Failed(details) | CaseOutcome::Missing(details),
+                        ) => (
                             format!("rejection check failed\n{}", details.trim_end()),
                             Some(SkipStatus::Failed),
                         ),
                         (CaseKind::Rejection, _) => {
                             ("rejection case checked by the compiler".into(), None)
                         }
-                        (_, CaseOutcome::NotRun(reason) | CaseOutcome::Failed(reason)) => {
-                            (reason.clone(), None)
-                        }
                         (_, CaseOutcome::Passed) => {
                             ("the case has no native test executable".into(), None)
                         }
+                        (_, other) => (other.reason().unwrap().into(), None),
                     };
                     selected.skipped.push(Skipped {
                         name: case.identity.clone(),

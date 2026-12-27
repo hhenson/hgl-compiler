@@ -476,6 +476,291 @@ fn slot_storage_stays_put() {
     }
 }
 
+/// MAP-5, MAP-10. A slot that a host reserved is no member until the host says so,
+/// stays with its key while the key is away, and is free one cycle after the
+/// host released it. Neither is a write of the collection (END-3).
+#[test]
+fn a_kept_slot_stays_with_its_key() {
+    let mut t = Table::<i64>::default();
+    t.begin(1);
+    let at = t.reserve(1);
+    assert_eq!((t.find(&1), t.held(at)), (None, false));
+    assert_eq!(t.finish(), Net::default());
+    assert_eq!(t.stamps(), (NEVER, NEVER));
+
+    // The key is no member, so another one may not have the slot.
+    t.begin(2);
+    let other = t.enter(9).unwrap();
+    assert_ne!(other, at);
+    assert_eq!(t.follow(&1, false), Some(at));
+    assert_eq!(t.follow(&2, false), None);
+    t.join(at);
+    assert!(t.entered(at));
+    let id = t.id(at);
+    assert_eq!(t.finish().keys, 2);
+
+    t.begin(3);
+    assert!(!t.entered(at));
+    t.leave(at);
+    assert_eq!(t.finish().keys, 1);
+    t.begin(4);
+    assert_eq!(t.follow(&1, true), Some(at));
+    assert_eq!((t.generation(at), t.resolve(id)), (1, None)); // END-10
+    t.release(at);
+    t.release(at);
+    t.finish();
+    assert_eq!(t.stamps(), (3, NEVER));
+
+    t.begin(5);
+    assert_eq!(t.follow(&1, false), None);
+    assert_eq!(t.enter(5), Ok(at));
+    t.finish();
+    assert_eq!(t.slots(), 2);
+}
+
+/// MAP-5, TIME-2. The host releases a slot on one walk, and a dictionary has its
+/// key again on the next at the same time. The slot is reserved again, though it
+/// never left the index: no other key may have it in the next cycle.
+#[test]
+fn a_slot_released_in_this_cycle_can_be_kept_again() {
+    let mut t = Table::<i64>::default();
+    t.begin(1);
+    let at = t.reserve(1);
+    t.finish();
+    t.begin(2);
+    t.release(at);
+    t.finish();
+    t.begin(2);
+    assert_eq!(t.follow(&1, true), Some(at));
+    t.finish();
+    t.begin(3);
+    assert_ne!(t.enter(2), Ok(at));
+    assert_eq!(t.follow(&1, false), Some(at));
+}
+
+/// END-5, END-10. A key that leaves and comes back for another member in one
+/// evaluation is no change of the keys, and yet a new entry (#3022). It has
+/// another slot each time, and the old ones are free in the next cycle only.
+#[test]
+fn a_key_has_another_slot_for_each_member_in_a_cycle() {
+    let mut t = Table::<i64>::default();
+    t.begin(1);
+    let mut at = t.reserve(1);
+    t.join(at);
+    t.finish();
+    for walk in 1..=3 {
+        t.begin(2);
+        let id = t.id(at);
+        t.leave(at);
+        let brief = t.renew(at);
+        t.join(brief);
+        t.leave(brief);
+        let fresh = t.renew(brief);
+        assert_eq!((brief, fresh), (2 * walk - 1, 2 * walk));
+        t.join(fresh);
+        assert_eq!(t.finish(), Net::default());
+        assert_eq!((t.generation(at), t.resolve(id)), (1, None));
+        assert_eq!((t.key(at), t.held(at)), (&1, false));
+        let there = &[fresh][..];
+        assert_eq!((t.latest(2), t.touched_at(2)), (there, there));
+        at = fresh;
+    }
+    t.begin(3);
+    let mut free: Vec<_> = (10..16).map(|key| t.enter(key).unwrap()).collect();
+    free.sort_unstable();
+    assert_eq!((free, t.slots()), ((0..6).collect(), 7));
+}
+
+/// END-10. The slot of a key that is only kept moves too, though no list of the
+/// cycle names it. It is free in the next one.
+#[test]
+fn a_slot_that_nothing_touched_can_move() {
+    let mut t = Table::<i64>::default();
+    t.begin(1);
+    let at = t.reserve(1);
+    t.finish();
+    t.begin(2);
+    let fresh = t.renew(at);
+    t.finish();
+    assert!(t.touched_at(2).is_empty());
+    assert_eq!(t.follow(&1, false), Some(fresh));
+    t.begin(3);
+    assert_eq!(t.enter(2), Ok(at));
+}
+
+/// END-10, TIME-7. All keys leave, and come back for other members on a second walk
+/// at the same time. Each move costs the same, however many there are, and the
+/// lists name each key once. Every third key moves twice.
+#[test]
+fn a_batch_that_returns_is_followed_in_one_pass() {
+    for keys in [8_u32, 64, 512] {
+        let mut t = Table::<i64>::default();
+        t.begin(1);
+        for key in 0..keys {
+            let at = t.reserve(key.into());
+            t.join(at);
+        }
+        t.finish();
+        t.begin(2);
+        (0..keys).for_each(|at| t.leave(at));
+        t.finish();
+        crate::trial::counts();
+        t.begin(2);
+        let mut there: Vec<_> = (0..keys)
+            .map(|old| {
+                let mut at = t.renew(old);
+                t.join(at);
+                if old % 3 == 0 {
+                    t.leave(at);
+                    at = t.renew(at);
+                    t.join(at);
+                }
+                at
+            })
+            .collect();
+        assert_eq!(t.finish().keys, keys);
+        // Once in the cycle's list and twice in that of the walk.
+        assert_eq!(crate::trial::counts().touches, 3 * keys as usize);
+        assert_eq!(t.net(2), Net::default());
+        assert_eq!(t.touched_at(2), there);
+        assert_eq!(t.latest(2), there);
+        let named = there.iter().map(|at| *t.key(*at));
+        assert!(named.eq(0..i64::from(keys)));
+        // The next cycle gives each old slot out once.
+        t.begin(3);
+        let more = t.slots() - keys;
+        there.extend((0..more).map(|key| t.enter(1_000 + i64::from(key)).unwrap()));
+        there.sort_unstable();
+        assert!(there.into_iter().eq(0..t.slots()));
+    }
+}
+
+/// END-10. A kept slot after its last generation has no other member. The new one
+/// has its place in the change of the cycle and of the walk (TIME-7).
+#[test]
+fn a_kept_slot_after_its_last_generation_is_given_up() {
+    for again in [false, true] {
+        let mut t = Table::<i64>::default();
+        t.begin(1);
+        let at = t.reserve(1);
+        t.join(at);
+        t.finish();
+        t.slots[at].word.state |= !MARKS;
+        t.begin(2);
+        t.leave(at);
+        if again {
+            t.finish();
+            t.begin(2);
+        }
+        assert_eq!(t.retired(at), again);
+        let fresh = t.renew(at);
+        assert_ne!(fresh, at);
+        assert!(t.retired(at));
+        t.join(fresh);
+        t.finish();
+        assert_eq!(t.net(2), Net::default());
+        let there = &[fresh][..];
+        assert_eq!((t.latest(2), t.touched_at(2)), (there, there));
+        t.begin(3);
+        t.leave(fresh);
+        assert_eq!(t.finish().keys, 1);
+        // Nothing has the old one again.
+        t.begin(4);
+        for key in 10..20 {
+            assert_ne!(t.enter(key), Ok(at));
+        }
+    }
+}
+
+/// MAP-10. Keys that came or went in an entry are news of the entry, and change
+/// the keys of the whole, but publish neither. A value goes before them.
+#[test]
+fn keys_of_an_entry_are_news_without_a_publication() {
+    let mut t = Table::<i64>::default();
+    t.begin(1);
+    let at = t.enter(1).unwrap();
+    t.written(at).unwrap();
+    t.finish();
+    for (now, notes, heard, entries) in [
+        (2, &[(News::Keys, true)][..], News::Keys, 0),
+        (3, &[(News::None, true)], News::None, 0),
+        (
+            4,
+            &[(News::Keys, true), (News::Value, true)],
+            News::Value,
+            1,
+        ),
+        (5, &[(News::Value, false)], News::Value, 1),
+        (6, &[(News::Keys, false)], News::Keys, 0),
+    ] {
+        t.begin(now);
+        for (news, valid) in notes {
+            t.note(at, *news, *valid);
+        }
+        assert_eq!(t.finish(), Net { keys: 0, entries });
+        assert!(news(t.latest_state(at)) == heard, "at {now}");
+        let keys = notes.iter().any(|(news, _)| *news == News::Keys);
+        assert_eq!(t.keys_changed_at() == now, keys, "at {now}");
+    }
+    // A key that left has no news of keys in its entry.
+    t.begin(7);
+    t.note(at, News::Keys, false);
+    t.leave(at);
+    t.finish();
+    assert!(news(t.latest_state(at)) == News::None);
+    assert_eq!((t.keyed, t.keys_changed_at()), (0, 7));
+}
+
+/// CTRL-2, END-10. The host of a branch gives up its members and keeps the space.
+/// No designation from before names what comes to the same slot.
+#[test]
+fn a_reset_table_is_another_in_the_same_space() {
+    let mut t = Table::<i64>::default();
+    t.begin(1);
+    for key in 0..100 {
+        let at = t.reserve(key);
+        t.join(at);
+    }
+    t.finish();
+    let (id, seen, space) = (t.id(7), t.revision(), t.index.capacity());
+    t.reserve_for_flip();
+    assert!(t.touched.capacity() >= 100);
+    t.reset();
+    assert_eq!((t.slots(), t.members().count()), (0, 0));
+    assert_eq!((t.net(1), t.stamps()), (Net::default(), (NEVER, NEVER)));
+    assert_ne!(t.revision().0, seen.0);
+    t.begin(1);
+    for key in 0..100 {
+        assert_eq!(t.enter(key), Ok(key as u32));
+    }
+    assert_eq!(t.resolve(id), None);
+    assert_eq!(t.index.capacity(), space);
+}
+
+/// A split reads the hashes of its bucket once, as it begins. What comes and
+/// goes until it is done is found on the right side.
+#[test]
+fn members_are_found_through_every_step_of_a_split() {
+    let mut t = Table::<i64>::default();
+    let mut there = BTreeSet::new();
+    for now in 1..=if cfg!(miri) { 40 } else { 400 } {
+        t.begin(now);
+        for key in [now * 2, now * 2 + 1] {
+            t.enter(key).unwrap();
+            there.insert(key);
+        }
+        if now % 3 == 0 {
+            let key = *there.range(now..).next().unwrap();
+            t.leave(t.find(&key).unwrap());
+            there.remove(&key);
+        }
+        t.finish();
+        for key in 0..=now * 2 + 2 {
+            assert_eq!(t.find(&key).is_some(), there.contains(&key), "{key}");
+        }
+    }
+}
+
 /// Deliberate corruptions. Each predicate must first pass on the intact table.
 #[test]
 fn the_laws_detect_planted_faults() {

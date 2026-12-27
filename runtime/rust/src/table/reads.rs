@@ -2,7 +2,8 @@
 //! Count one access per logical field read, including repeat visits to a
 //! word. Count distinct 64-byte regions by field address within each tick.
 //! These are neither hardware cache misses nor generated load instructions.
-//! The default build compiles out the recording calls.
+//! The default build compiles out the recording calls. The engine's own tests
+//! count the visits to a list of touched slots (`trial::Counts`).
 
 #[derive(Clone, Copy)]
 pub(super) enum Field {
@@ -16,6 +17,10 @@ pub(super) enum Field {
 
 #[inline(always)]
 pub(super) fn record<T>(field: Field, value: &T) {
+    #[cfg(test)]
+    if matches!(field, Field::Touched) {
+        crate::trial::count(|counts| counts.touches += 1);
+    }
     #[cfg(feature = "table-reads")]
     counters::record(field, std::ptr::from_ref(value).addr() / 64);
     #[cfg(not(feature = "table-reads"))]

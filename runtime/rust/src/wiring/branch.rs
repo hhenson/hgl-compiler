@@ -56,7 +56,7 @@ impl<K: Eq, V: Stored> Cases<'_, K, V> {
             self.branches.iter().all(|(key, _)| *key != label),
             "duplicate case or default"
         );
-        let mut child = self.around.child(false);
+        let mut child = self.around.child(None);
         let result = wire(&mut child);
         self.around.finish_child(&mut child);
         child.result(result);

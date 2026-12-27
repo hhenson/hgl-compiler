@@ -410,7 +410,7 @@ mod sealed {
         Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
         Stored, Wire,
     };
-    use crate::dict::Dict;
+    use crate::table::endpoint::Dict;
 
     pub trait Sealed {}
 
@@ -509,10 +509,10 @@ mod sealed {
 
     impl<T: Stored> Input for Keyed<T> {
         type View<'c> = KeyedIn<'c, T>;
-        type Wire = Wire<Dict<T>>;
+        type Wire = Wire<Dict<i64, T>>;
         type Links = KeyedLink<T>;
 
-        fn wire(wire: Wire<Dict<T>>, to: &mut Edges<'_>) {
+        fn wire(wire: Wire<Dict<i64, T>>, to: &mut Edges<'_>) {
             to.add_keyed(wire);
         }
 

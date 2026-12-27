@@ -157,7 +157,7 @@ macro_rules! source {
         }
     };
 }
-source!(Play, ACTS, Dict<i64>, |out, acts| {
+source!(Play, ACTS, Dict<i64, i64>, |out, acts| {
     for act in acts {
         match *act {
             Set(key, value) => out.set(key, value),
@@ -172,7 +172,7 @@ source!(Values, VALUES, i64, |out, value| match value {
 });
 
 /// Wires a source that plays `script`.
-pub fn dict(wiring: &mut Wiring, script: Script<Vec<Act>>) -> Wire<Dict<i64>> {
+pub fn dict(wiring: &mut Wiring, script: Script<Vec<Act>>) -> Wire<Dict<i64, i64>> {
     let number = ACTS.with_borrow_mut(|scripts| {
         scripts.push(script);
         scripts.len() as i64 - 1
@@ -247,7 +247,7 @@ fn changed(entries: impl IntoIterator<Item = (i64, String)>, mut gone: Vec<i64>)
     gone.fold(braces(entries), |text, key| text + &key)
 }
 
-impl<V: Shown> Shown for Dict<V> {
+impl<V: Shown> Shown for Dict<i64, V> {
     fn change(input: In<'_, Self>) -> String {
         let updated = input.updated().map(|(key, entry)| (key, V::change(entry)));
         changed(updated, input.removed().collect())
@@ -511,7 +511,7 @@ pub fn digits(number: i64) -> impl Iterator<Item = (i64, i64)> {
 node! {
     /// A dictionary for one number: its [`digits`].
     Row, 30, {},
-    (number: i64) -> Dict<i64>,
+    (number: i64) -> Dict<i64, i64>,
     |_own, out, _cx| {
         let number = number.value().copied().unwrap_or(0);
         for (key, digit) in digits(number) {
@@ -528,7 +528,7 @@ node! {
 }
 
 /// A dictionary of dictionaries: a [`Row`] for each number.
-pub fn rows(wiring: &mut Wiring, numbers: Wire<Dict<i64>>) -> Wire<Dict<Dict<i64>>> {
+pub fn rows(wiring: &mut Wiring, numbers: Wire<Dict<i64, i64>>) -> Wire<Dict<i64, Dict<i64, i64>>> {
     wiring.map(ROWS, Join::Inner, (numbers,), |inner, (number,)| {
         inner.node::<Row>((), (number,))
     })
@@ -584,7 +584,7 @@ pub fn life() {
         (5, vec![Remove(2), Remove(3), Set(1, 5)]),
     ];
     said();
-    gives::<Dict<i64>>(
+    gives::<Dict<i64, i64>>(
         hooked(d, vec![(1, 1), (4, 2)]),
         &[
             "1 {1: 111}",
@@ -629,13 +629,13 @@ pub fn timed() {
         "5 {2: 6} -1",
         "8 {2: -6}",
     ];
-    gives::<Dict<i64>>(over::<Waiter>(d), &expected);
+    gives::<Dict<i64, i64>>(over::<Waiter>(d), &expected);
 }
 
 /// A wake at `0s` in `start` runs in the same cycle.
 pub fn soon() {
     let d = vec![(1, vec![Set(1, 1)]), (2, vec![Remove(1), Set(2, 2)])];
-    gives::<Dict<i64>>(over::<Soon>(d), &["1 {1: 7}", "2 {2: 7} -1"]);
+    gives::<Dict<i64, i64>>(over::<Soon>(d), &["1 {1: 7}", "2 {2: 7} -1"]);
 }
 
 /// A key that moves between two dictionaries keeps its member with `.outer`,
@@ -651,7 +651,7 @@ pub fn joins() {
         (2, vec![Set(1, 7), Set(2, 5)]),
         (5, vec![Remove(1)]),
     ];
-    gives::<Dict<i64>>(
+    gives::<Dict<i64, i64>>(
         over_two::<Both>(Join::Outer, a.clone(), b.clone()),
         &[
             "1 {1: 10100, 2: 10205}",
@@ -660,7 +660,7 @@ pub fn joins() {
             "5 {1: 40400}",
         ],
     );
-    gives::<Dict<i64>>(
+    gives::<Dict<i64, i64>>(
         over_two::<Both>(Join::Inner, a, b),
         &["1 {2: 10205}", "2 {2: 20205}", "4 {1: 10407}", "5 {} -1"],
     );
@@ -670,14 +670,14 @@ pub fn joins() {
 pub fn disjoint() {
     let a = vec![(1, vec![Set(1, 1)]), (3, vec![Set(1, 2)])];
     let b = vec![(2, vec![Set(2, 2)]), (3, vec![Remove(2), Set(1, 3)])];
-    gives::<Dict<i64>>(over_two::<Pair>(Join::Inner, a, b), &["1 {}", "3 {1: 203}"]);
+    gives::<Dict<i64, i64>>(over_two::<Pair>(Join::Inner, a, b), &["1 {}", "3 {1: 203}"]);
 }
 
 /// A key without a value leaves, and another comes: that is no cell (MAP-10).
 pub fn waits() {
     let a = vec![(1, vec![Set(1, 1)])];
     let b = vec![(1, vec![Set(2, 2)]), (2, vec![Remove(2), Set(3, 1)])];
-    gives::<Dict<i64>>(over_two::<Lone>(Join::Outer, a, b), &["1 {1: 0}"]);
+    gives::<Dict<i64, i64>>(over_two::<Lone>(Join::Outer, a, b), &["1 {1: 0}"]);
 }
 
 /// A member that gives nothing at first. While no entry has a value, the
@@ -690,7 +690,7 @@ pub fn quiet() {
         (4, vec![Remove(1)]),
         (5, vec![Remove(2)]),
     ];
-    gives::<Dict<i64>>(
+    gives::<Dict<i64, i64>>(
         over::<Silent>(d),
         &["1 {2: 20}", "2 {1: 30} -2", "4 lost {} -1", "5 {}"],
     );
@@ -704,7 +704,7 @@ pub fn emptied() {
         (3, vec![Clear]),
         (4, vec![Set(1, 3)]),
     ];
-    gives::<Dict<i64>>(
+    gives::<Dict<i64, i64>>(
         over::<Count>(d),
         &[
             "1 {1: 101, 2: 102}",
@@ -724,7 +724,7 @@ pub fn restored() {
         (3, vec![Set(5, 1), Remove(5)]),
     ];
     said();
-    gives::<Dict<i64>>(hooked(d, vec![(1, 0)]), &["1 {1: 101}", "2 {1: 202}"]);
+    gives::<Dict<i64, i64>>(hooked(d, vec![(1, 0)]), &["1 {1: 101}", "2 {1: 202}"]);
     assert_eq!(said(), ["start with 0", "stop 1 after 2 with Some(2)"]);
 }
 
@@ -748,7 +748,7 @@ pub fn nested() {
         })
     });
     wiring.result(made);
-    gives::<Dict<Dict<i64>>>(
+    gives::<Dict<i64, Dict<i64, i64>>>(
         wiring,
         &[
             "1 {1: {0: 1011, 1: 1021}}",
@@ -784,7 +784,7 @@ fn leaving() {
         "2 {1: {0: 102} -1}",
         "3 {} -1",
     ];
-    gives::<Dict<Dict<i64>>>(wiring, &expected);
+    gives::<Dict<i64, Dict<i64, i64>>>(wiring, &expected);
     let mut told = said();
     told.retain(|told| told.starts_with("stop"));
     let expected = [
@@ -803,7 +803,7 @@ pub fn broken() {
         (1, vec![Set(1, 1)]),
         (2, vec![Set(2, 0), Set(1, 3), Set(3, 4)]),
     ];
-    let (cells, ended) = cells(over::<Div>(d), Dict::<i64>::change);
+    let (cells, ended) = cells(over::<Div>(d), Dict::<i64, i64>::change);
     assert_eq!(cells, ["1 {1: 12}"]);
     let Failures { first, stop } = ended.expect_err("it fails");
     assert_eq!(first.code, "numeric.division_by_zero");
@@ -817,7 +817,10 @@ pub fn broken() {
 /// The path of a failure: the name of each `map`, and the key.
 pub fn steps(failure: &Failure) -> Vec<(&'static str, i64)> {
     let steps = failure.path.steps.iter();
-    steps.map(|step| (step.node.name, step.key)).collect()
+    let number = |key: &str| key.parse().expect("the key is an `int`");
+    steps
+        .map(|step| (step.node.name, number(&step.key)))
+        .collect()
 }
 
 /// All of the small programs.
@@ -854,7 +857,7 @@ fn told_at_start() {
         })
     });
     wiring.result(made);
-    gives::<Dict<Dict<i64>>>(wiring, &["1 {1: {0: 0}}", "3 {1: {1: 0}}"]);
+    gives::<Dict<i64, Dict<i64, i64>>>(wiring, &["1 {1: {0: 0}}", "3 {1: {1: 0}}"]);
 }
 
 node! {
@@ -936,7 +939,7 @@ fn ages() {
     });
     wiring.result(made);
     said();
-    gives::<Dict<i64>>(
+    gives::<Dict<i64, i64>>(
         wiring,
         &[
             "1 {1: 1}",
@@ -970,7 +973,7 @@ fn ages() {
 node! {
     /// Ten times the size of a dictionary, and a value.
     Size, 35, {},
-    (v: i64, d: Dict<i64>) -> i64,
+    (v: i64, d: Dict<i64, i64>) -> i64,
     |_own, out, _cx| {
         let size = d.keys().count() as i64;
         out.write(size * 10 + v.value().copied().unwrap_or(0));
@@ -1381,7 +1384,7 @@ pub fn random(seed: u64, steps: Time) {
         inner.node::<Waiter>((), (told,))
     });
     wiring.result(made);
-    agrees::<Dict<i64>>(wiring, &expected, seed);
+    agrees::<Dict<i64, i64>>(wiring, &expected, seed);
 }
 
 /// The script of a source of values, from one of key 0.
@@ -1509,5 +1512,5 @@ pub fn random_nested(seed: u64, steps: Time) {
         })
     });
     wiring.result(made);
-    agrees::<Dict<Dict<i64>>>(wiring, &expected, seed);
+    agrees::<Dict<i64, Dict<i64, i64>>>(wiring, &expected, seed);
 }

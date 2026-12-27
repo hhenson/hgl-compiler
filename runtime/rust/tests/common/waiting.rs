@@ -157,7 +157,11 @@ impl Piece for Alarmed {
 }
 
 /// `map(fn(first) => p(first), d)`, for a [`Waiter`] or an [`Alarmed`].
-pub fn waiting<P>(wiring: &mut Wiring, d: Wire<Dict<i64>>, how: Waiting) -> Wire<Dict<i64>>
+pub fn waiting<P>(
+    wiring: &mut Wiring,
+    d: Wire<Dict<i64, i64>>,
+    how: Waiting,
+) -> Wire<Dict<i64, i64>>
 where
     P: Piece<Consts = Waiting, In = (i64,), Out = i64>,
 {

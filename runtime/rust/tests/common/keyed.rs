@@ -65,7 +65,7 @@ impl Piece for Changes {
     const STARTS: bool = true;
     type Consts = Load;
     type In = ();
-    type Out = Dict<i64>;
+    type Out = Dict<i64, i64>;
 
     fn init(_: &Load) -> Result<Self, Fault> {
         Ok(Changes {
@@ -87,7 +87,7 @@ impl Piece for Changes {
         &mut self,
         load: &Load,
         (): (),
-        out: &mut Out<'_, Dict<i64>>,
+        out: &mut Out<'_, Dict<i64, i64>>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         self.at += 1;
@@ -118,7 +118,7 @@ impl Piece for CheckDict {
         at: at(20),
     };
     type Consts = i64;
-    type In = (Dict<i64>, i64);
+    type In = (Dict<i64, i64>, i64);
     type Out = i64;
 
     fn init(_: &i64) -> Result<Self, Fault> {
@@ -128,7 +128,7 @@ impl Piece for CheckDict {
     fn run(
         &mut self,
         n: &i64,
-        (value, tick): (In<'_, Dict<i64>>, In<'_, i64>),
+        (value, tick): (In<'_, Dict<i64, i64>>, In<'_, i64>),
         out: &mut Out<'_, i64>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
@@ -219,7 +219,7 @@ pub fn child(wiring: &mut Wiring, value: Wire<i64>) -> Wire<i64> {
 }
 
 /// `map(child, d)`
-pub fn mapped(wiring: &mut Wiring, dict: Wire<Dict<i64>>) -> Wire<Dict<i64>> {
+pub fn mapped(wiring: &mut Wiring, dict: Wire<Dict<i64, i64>>) -> Wire<Dict<i64, i64>> {
     const MAP: &NodeDesc = &NodeDesc {
         name: "map",
         at: at(50),
@@ -238,7 +238,7 @@ pub fn checked(load: Load, map: bool) -> Wiring {
 pub(super) fn checked_with<T, D>(load: Load, map: bool) -> Wiring
 where
     T: Piece<Consts = Every, In = (), Out = i64>,
-    D: Piece<Consts = Load, In = (), Out = Dict<i64>>,
+    D: Piece<Consts = Load, In = (), Out = Dict<i64, i64>>,
 {
     let mut wiring = Wiring::new();
     let n = load.n;

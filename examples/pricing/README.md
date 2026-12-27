@@ -304,10 +304,12 @@ export fn price_from_ticks(ticks: i64) -> f64 => convert<f64>(ticks) * 0.125
 
 ## Run it
 
-From this directory, run the tests on the hgraph target:
+From this directory, run the tests on the hgraph target. Save the case
+results in a new file for a tool to read. For another run, choose a fresh
+file name or omit `--results-json results.json`.
 
 ```console
-$ hgl test . --target hgraph
+$ hgl test . --target hgraph --results-json results.json
 passed   executable  examples.pricing::a_value_function_is_called_with_values
 passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows

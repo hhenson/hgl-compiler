@@ -18,7 +18,7 @@ const STAGGERED: [Time; 5] = [1, 6, 11, 16, 21];
 const HELD: &[(Time, i64)] = &[(26, -5), (27, -5), (31, -5)];
 const REPUBLISHED: &[(Time, i64)] = &[(26, -5), (27, 5), (31, -5), (36, 5), (40, -5)];
 
-fn inputs(w: &mut Wiring, bursts: &[Time]) -> Wire<Dict<i64>> {
+fn inputs(w: &mut Wiring, bursts: &[Time]) -> Wire<Dict<i64, i64>> {
     let mut script: Vec<_> = STAGGERED
         .into_iter()
         .zip(1..)

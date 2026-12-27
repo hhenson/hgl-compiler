@@ -69,48 +69,10 @@ if(NOT HGL_HGRAPH_TAG STREQUAL "" OR NOT HGL_HGRAPH_COMMIT STREQUAL "")
         message(FATAL_ERROR "${HGL_HGRAPH_SDK} holds no hgl-sdk.txt: it is no SDK provisioned for hgraph "
             "${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}")
     endif()
-    # Each field the identity takes is on one physical line of the stamp, the
-    # line `FIELD=VALUE` with the value wanted, compared as text: a second
-    # line of the field, blank or not, refuses, and the text is read whole,
-    # not as a CMake list, so a `;` in a line divides nothing. A stamp is lines
-    # ended by LF: one holding a NUL or CR byte is refused whole, as every
-    # reader of it refuses one (scripts/tests/sdk-stamps.txt). CMake's string
-    # matching would stop at a NUL, so the bytes are looked at first: read as
-    # hex digits, split into a list of one pair per byte, and looked up. Each
-    # step is linear in the stamp's length, with no backtracking, so a long
-    # line is read as any other (a whole-text pattern overflowed CMake's
-    # stack on a stamp of some tens of kilobytes).
-    file(READ "${sdk_stamp}" stamp_hex HEX)
-    string(REGEX REPLACE "(..)" "\\1;" stamp_bytes "${stamp_hex}")
-    list(FIND stamp_bytes 00 stamp_nul)
-    list(FIND stamp_bytes 0d stamp_cr)
-    if(NOT stamp_nul EQUAL -1 OR NOT stamp_cr EQUAL -1)
-        message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has a NUL or CR byte in hgl-sdk.txt, not one "
-            "LF-ended line per field: it is not hgraph ${HGL_HGRAPH_TAG} at ${HGL_HGRAPH_COMMIT}, built without "
-            "Arrow")
-    endif()
-    file(READ "${sdk_stamp}" stamp_text)
-    set(stamp_text "\n${stamp_text}\n")
-    set(wanted_fields arrow)
-    set(wanted_arrow off)
-    if(NOT HGL_HGRAPH_TAG STREQUAL "")
-        list(APPEND wanted_fields tag)
-        set(wanted_tag "${HGL_HGRAPH_TAG}")
-    endif()
-    if(NOT HGL_HGRAPH_COMMIT STREQUAL "")
-        list(APPEND wanted_fields commit)
-        set(wanted_commit "${HGL_HGRAPH_COMMIT}")
-    endif()
-    foreach(field IN LISTS wanted_fields)
-        string(REGEX MATCHALL "\n${field}=" field_lines "${stamp_text}")
-        list(LENGTH field_lines field_count)
-        string(FIND "${stamp_text}" "\n${field}=${wanted_${field}}\n" at)
-        if(NOT field_count EQUAL 1 OR at EQUAL -1)
-            message(FATAL_ERROR "the hgraph SDK in ${HGL_HGRAPH_SDK} has ${field_count} `${field}=` lines in "
-                "hgl-sdk.txt, not one `${field}=${wanted_${field}}`: it is not hgraph ${HGL_HGRAPH_TAG} at "
-                "${HGL_HGRAPH_COMMIT}, built without Arrow")
-        endif()
-    endforeach()
+    execute_process(
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../../crates/hgl_build_tool/check-sdk-stamp"
+            "${sdk_stamp}" "${HGL_HGRAPH_TAG}" "${HGL_HGRAPH_COMMIT}"
+        COMMAND_ERROR_IS_FATAL ANY)
 endif()
 
 # hgraph's package finds fmt, spdlog and simdjson in the dependency

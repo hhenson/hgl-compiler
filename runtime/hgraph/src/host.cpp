@@ -91,7 +91,14 @@ std::optional<Named> named(std::string_view argument) {
 struct Outcome {
     std::optional<std::pair<std::uint_least32_t, std::string>> failed;
     bool given_up = false;
+    bool difference = false;
 };
+
+Outcome raised(const std::exception_ptr& failure) {
+    Outcome outcome;
+    outcome.failed.emplace(detail::running_line.load(), detail::described(failure, &outcome.difference));
+    return outcome;
+}
 
 /// Runs `body` on the thread of the host, as a test with no limit is.
 Outcome unbounded(Body body) {
@@ -99,7 +106,7 @@ Outcome unbounded(Body body) {
     try {
         body();
     } catch (...) {
-        return Outcome{std::pair{detail::running_line.load(), detail::described(std::current_exception())}};
+        return raised(std::current_exception());
     }
     return Outcome{};
 }
@@ -201,7 +208,7 @@ Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::millise
         if (shared->failure == nullptr) {
             return Outcome{};
         }
-        return Outcome{std::pair{detail::running_line.load(), detail::described(shared->failure)}};
+        return raised(shared->failure);
     }
     // The statement running when the limit passed.
     const std::uint_least32_t line = detail::running_line.load();
@@ -288,8 +295,8 @@ int detail::main_with_grace(int argc, char** argv, long grace_milliseconds) {
             say(std::format("passed {}", number));
             continue;
         }
-        say(std::format("failed {} {} {}", number, outcome.failed->first,
-                        detail::escaped(outcome.failed->second)));
+        say(std::format("{} {} {} {}", outcome.difference ? "difference" : "failed", number,
+                        outcome.failed->first, detail::escaped(outcome.failed->second)));
         if (outcome.given_up) {
             std::fclose(results);
             std::_Exit(3);

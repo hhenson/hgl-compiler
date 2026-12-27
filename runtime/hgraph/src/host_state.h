@@ -46,7 +46,7 @@ bool runs_recorded();
 /// What became of a test that raised `failure`, as a person reads it
 /// (TST-14): an assertion's failure as it says, and any other failure as
 /// `describe` gives it.
-std::string described(const std::exception_ptr& failure);
+std::string described(const std::exception_ptr& failure, bool* difference = nullptr);
 
 /// `text` as one line of a results file: a backslash, a line feed and a
 /// carriage return as `\\`, `\n` and `\r`, as the runner reads them, and every

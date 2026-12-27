@@ -3,10 +3,16 @@
 
 use std::ops::{Index, IndexMut};
 
+use crate::stored::registered;
+
 pub(super) struct Blocks<T> {
     first: Vec<T>,
     rest: Vec<Vec<T>>,
     len: u32,
+}
+
+registered! {
+    [T: 'static + Send + Sync] Blocks<T> { Self { first, rest, len } }
 }
 
 impl<T> Default for Blocks<T> {
@@ -20,6 +26,7 @@ impl<T> Default for Blocks<T> {
 }
 
 impl<T> Blocks<T> {
+    #[inline]
     pub(super) fn len(&self) -> u32 {
         self.len
     }
@@ -29,13 +36,21 @@ impl<T> Blocks<T> {
         if at < 64 {
             self.first.push(item);
         } else {
-            if at.is_power_of_two() {
+            let block = place(at).0;
+            if block == self.rest.len() {
                 // Reserve the address range. Only the slot being added is written.
                 self.rest.push(Vec::with_capacity(at as usize));
             }
-            self.rest.last_mut().unwrap().push(item);
+            self.rest[block].push(item);
         }
         self.len += 1;
+    }
+
+    /// Drops the items and keeps the space.
+    pub(super) fn clear(&mut self) {
+        self.first.clear();
+        self.rest.iter_mut().for_each(Vec::clear);
+        self.len = 0;
     }
 
     #[cfg(test)]
@@ -47,6 +62,7 @@ impl<T> Blocks<T> {
 }
 
 /// Directory entry zero starts at 64, entry one at 128, and so on.
+#[inline]
 fn place(at: u32) -> (usize, usize) {
     let bit = at.ilog2();
     ((bit - 6) as usize, (at - (1 << bit)) as usize)
@@ -55,6 +71,7 @@ fn place(at: u32) -> (usize, usize) {
 impl<T> Index<u32> for Blocks<T> {
     type Output = T;
 
+    #[inline]
     fn index(&self, at: u32) -> &T {
         if at < 64 {
             &self.first[at as usize]
@@ -66,6 +83,7 @@ impl<T> Index<u32> for Blocks<T> {
 }
 
 impl<T> IndexMut<u32> for Blocks<T> {
+    #[inline]
     fn index_mut(&mut self, at: u32) -> &mut T {
         if at < 64 {
             &mut self.first[at as usize]

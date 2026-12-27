@@ -110,7 +110,7 @@ impl PreviousBuild {
     /// The complete case inventory for an active snapshot, even if only
     /// some of its test executables were built.
     pub(super) fn test_inventory(&self, key: &str) -> Option<&[TestCase]> {
-        if self.active && self.stamp.key == key {
+        if self.active && self.stamp.key == key && self.stamp.has_case_sites() {
             self.stamp.program.tests.as_deref()
         } else {
             None
@@ -288,9 +288,19 @@ impl Stamp {
             .find(|artifact| artifact.path == relative)
     }
 
+    /// Older stamps can supply digests but lack the case locations.
+    fn has_case_sites(&self) -> bool {
+        self.program
+            .tests
+            .iter()
+            .flatten()
+            .all(|case| case.site.place.line != 0)
+    }
+
     fn reusable(&self, workspace: &Workspace, key: &str, tests: Option<bool>) -> bool {
         if self.key != key
             || self.partial_tests
+            || !self.has_case_sites()
             || tests.is_some_and(|tests| tests != self.program.tests.is_some())
             // A test build checks rejection cases and builds on whatever
             // their outcome (TST-14). An ordinary build or run is rejected

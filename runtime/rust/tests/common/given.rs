@@ -338,7 +338,7 @@ node! {
 node! {
     /// What the last member that stopped left, or -1.
     Left, 8, {},
-    (_d: Dict<i64>, probe: i64) -> i64,
+    (_d: Dict<i64, i64>, probe: i64) -> i64,
     |_own, out, cx| {
         if probe.modified() {
             let store = cx.global_state();
@@ -497,7 +497,7 @@ pub fn drops_alarm(wiring: &mut Wiring, x: &str) -> Wire<i64> {
     over::<DropsAlarm>(wiring, x)
 }
 
-pub fn drops_in_members(wiring: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn drops_in_members(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
     let d: [&[Act]; 4] = [
         &[Set(1, 1), Set(2, 1)],
         &[Set(1, 2)],

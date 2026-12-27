@@ -186,7 +186,7 @@ fn test(
     } = parse_sources(&inputs, arguments.limits.limits(), None, true)?;
     let prepared = hgl_runner::prepare_all(&sources, &files, &diagnostics, selection);
     let Some(program) = prepared.program else {
-        return Err(print_report(&sources, &prepared.report));
+        return Err(print_report(&sources, &prepared.report, None));
     };
     // What is not written blocks tests, and is reported with each of them.
     let output = transpiled(&program, &mut Diagnostics::new());
@@ -212,6 +212,7 @@ fn run_tests(
     selection: &Selection,
     record: Option<RecordFile>,
 ) -> ExitCode {
+    let json = arguments.results_json.as_deref();
     let cases = report.cases.iter();
     let cases: Vec<_> = cases.map(|case| test_case(case, output, sources)).collect();
     let chosen = match select_tests(&cases, selection) {
@@ -219,12 +220,12 @@ fn run_tests(
         Err(problems) => return print_problems(sources, &problems),
     };
     if chosen.is_empty() {
-        let shown = print_empty_test_selection(selection.source_files.is_some());
+        let shown = print_empty_test_selection(selection.source_files.is_some(), json);
         return write_record(record, &[], shown);
     }
     let runs = |case: &&TestCase| matches!(case.action, Action::Run(_));
     if !chosen.iter().any(runs) {
-        return print_cases(&chosen, Err("the target gave it no outcome"), record);
+        return print_cases(&chosen, Err("the target gave it no outcome"), record, json);
     }
     // The workspace's lock is held until the last test has ended.
     let built = Workspace::open(arguments.keep.as_deref(), source_paths)
@@ -240,9 +241,9 @@ fn run_tests(
                 jobs: jobs.as_deref(),
                 written: &|_| {},
             };
-            print_cases(&chosen, Ok(&host), record)
+            print_cases(&chosen, Ok(&host), record, json)
         }
-        Err(reason) => print_cases(&chosen, Err(&reason), record),
+        Err(reason) => print_cases(&chosen, Err(&reason), record, json),
     }
 }
 
@@ -258,11 +259,7 @@ fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
         CaseKind::Executable => match test() {
             None => not_run("the target wrote no such test".to_string()),
             Some(test) => match &test.blocked {
-                Some(blocked) => not_run(format!(
-                    "{}: {}",
-                    place(sources, blocked.primary),
-                    blocked.message
-                )),
+                Some(blocked) => Action::Checked(CaseOutcome::blocked(blocked, sources)),
                 None => Action::Run(NativeTest {
                     module: test.module.clone(),
                     // A module's tests are launched together. The path names
@@ -280,7 +277,7 @@ fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
     };
     TestCase {
         identity: case.identity.clone(),
-        file: sources.file(case.file).name().to_string(),
+        site: case.site.clone(),
         kind: case.kind,
         selection: case.selection,
         action,

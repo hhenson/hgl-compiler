@@ -18,6 +18,8 @@ fn record_on_sdk(source: &str, record: &Path) -> Output {
             "hgraph",
             "--record",
             &argument(record),
+            "--results-json",
+            &argument(&record.with_extension("json")),
         ],
         &[],
         &[],
@@ -96,6 +98,7 @@ fn hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk() {
 fn the_record_option_is_hidden_and_needs_a_target() {
     let help = hgl_in(&["test", "--help"], &[], &[]);
     assert!(!text(&help.stdout).contains("--record"));
+    assert!(text(&help.stdout).contains("--results-json <FILE>"));
     let root = scratch("records_no_target");
     let file = write(
         &root,
@@ -149,6 +152,10 @@ fn assertions_on_the_sdk() {
     let file = argument(&root.join("assertions.hgl"));
     let record = scratch("records_assertions").join("record.txt");
     let output = record_on_sdk(&file, &record);
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(record.with_extension("json")).unwrap()).unwrap();
+    assert_eq!(rows[1]["cause"], "difference");
+    assert_eq!(rows[1]["outcome"], "failed");
     let said = text(&output.stdout);
     assert_eq!(
         output.status.code(),

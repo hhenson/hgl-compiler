@@ -1,4 +1,5 @@
 [package]
+default-run = "hgl_build_tool"
 name = "hgl_build_tool"
 version.workspace = true
 edition.workspace = true
@@ -14,6 +15,8 @@ workspace = true
 nightly = []
 
 [dependencies]
+hgl_driver.workspace = true
+hgl_runner.workspace = true
 clap.workspace = true
 regex.workspace = true
 serde.workspace = true

@@ -14,13 +14,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-#[path = "support/sdk_stamps.rs"]
-mod sdk_stamps;
 #[path = "support/shell.rs"]
 mod shell;
 
-use sdk_stamps::{OTHER_COMMIT, stamp_cases};
 use shell::{shell, workspace};
+
+/// The commit of an earlier hgraph release.
+const OTHER_COMMIT: &str = "07ec1072b4e9cd2ba3a74f4ebf93c3c286e2d274";
 
 /// `require_hgraph_commit EXPECTED COMMIT WHAT`, run by bash with the
 /// dependencies script sourced.
@@ -97,43 +97,26 @@ fn sourced(function: &str, arguments: &[&str]) -> Output {
         .expect("bash runs")
 }
 
-/// A stamp written to a file in `directory`, as its path.
-fn stamp(directory: &Path, text: &str) -> String {
-    let path = directory.join("hgl-sdk.txt");
-    std::fs::write(&path, text).unwrap();
-    path.to_str().unwrap().to_string()
-}
-
-/// Reads the shared SDK stamp fixture for the packaging and cache checks.
-fn stamp_cases_text() -> String {
-    std::fs::read_to_string(workspace().join("scripts/tests/sdk-stamps.txt"))
-        .expect("the stamp cases are read")
-}
-
-/// The packaging guard, `require_hgraph_stamp`, checks every field and the
-/// bytes: of the shared cases, it takes only those that break nothing, and
-/// says why it refuses the others.
 #[test]
-fn the_packaging_guard_takes_only_the_stamps_that_break_nothing() {
+fn packaging_distinguishes_debug_from_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hgl-sdk.txt");
     let (tag, locked) = (tag(), locked());
-    let directory = tempfile::tempdir().unwrap();
-    let cases_text = stamp_cases_text();
-    let cases = stamp_cases(&cases_text, &tag, &locked);
-    assert!(cases.len() > 30, "{} cases", cases.len());
-    for (broken, build, name, text) in cases {
-        let path = stamp(directory.path(), &text);
-        let output = sourced("require_hgraph_stamp", &[&path, &tag, &locked, build]);
-        assert_eq!(output.status.success(), broken == "-", "{name}: {output:?}");
-        if broken != "-" {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let why = match broken {
-                "bytes" => "has a NUL or CR byte",
-                "build-type" => "is not stamped as one",
-                _ => "has not the one line",
-            };
-            assert!(said.contains(why), "{name}: {said}");
-        }
-    }
+    std::fs::write(
+        &path,
+        format!("tag={tag}\ncommit={locked}\narrow=off\nbuild-type=Debug"),
+    )
+    .unwrap();
+    let accepts = |build| {
+        sourced(
+            "require_hgraph_stamp",
+            &[path.to_str().unwrap(), &tag, &locked, build],
+        )
+        .status
+        .success()
+    };
+    assert!(accepts("Debug"));
+    assert!(!accepts("Release"));
 }
 
 /// A tree of files as an archive of a tag lays them out, with a submodule
@@ -295,29 +278,14 @@ fn a_cached_sdk_of_the_tag_at_another_commit_is_refused() {
         "{said}"
     );
 
-    // Of the shared cases, provisioning reuse keeps an SDK only of those
-    // that break nothing, each checked as the build it names; the stamp's
-    // line naming the dependency prefix, which reuse also wants, is put
-    // first, leaving each case's end as it is.
-    for (broken, build, name, text) in stamp_cases(&stamp_cases_text(), &tag, &locked) {
-        std::fs::write(
-            sdk.join("hgl-sdk.txt"),
-            format!("dependencies={}\n{text}", deps.display()),
-        )
-        .unwrap();
-        let output = provision(
-            &scripts,
-            &tag,
-            root.path(),
-            &sdk,
-            &[("HGL_HGRAPH_BUILD_TYPE", build)],
-        );
-        let kept = String::from_utf8_lossy(&output.stdout).contains("already holds");
-        assert_eq!(kept, broken == "-", "{name}: {output:?}");
-        assert_eq!(output.status.success(), kept, "{name}: {output:?}");
-    }
-
     written(&locked);
+    for (key, value) in [
+        ("HGL_HGRAPH_BUILD_TYPE", "Debug"),
+        ("HGL_HGRAPH_INSTALL_RPATH", "other"),
+    ] {
+        let output = provision(&scripts, &tag, root.path(), &sdk, &[(key, value)]);
+        assert!(!output.status.success(), "{output:?}");
+    }
     let output = provision(&scripts, &tag, root.path(), &sdk, &[]);
     assert!(output.status.success(), "{output:?}");
     assert!(

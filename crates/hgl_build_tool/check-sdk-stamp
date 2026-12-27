@@ -1,0 +1,13 @@
+#!/bin/sh
+# Run the packed reader on test hosts without Rust. Standalone builds need
+# only rustc, even before Cargo has built the workspace.
+set -eu
+here=$(dirname "$0")
+packed=$here/../../target/debug
+if [ -f "$packed/programs.json" ]; then
+    exec "$packed/hgl_sdk_stamp" "$@"
+fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/hgl-sdk-stamp.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+rustc --edition=2021 "$here/src/bin/hgl_sdk_stamp.rs" -o "$work/check"
+"$work/check" "$@"

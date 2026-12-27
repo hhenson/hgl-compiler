@@ -17,6 +17,7 @@
 //     failed N LINE TEXT it raised, or ran past its time limit: LINE is the
 //                        line of the statement of the test that was running
 //                        (`statement`), 0 when unknown
+//     difference N LINE TEXT  a failed trace comparison (TST-4)
 //     unloaded N TEXT    no test of the program has that name
 //
 // where N is the test's position among those named, from 0, and TEXT has

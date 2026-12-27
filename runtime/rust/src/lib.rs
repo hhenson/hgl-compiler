@@ -37,9 +37,8 @@
 //! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
 //!   of a list, each at its time (`replay`). A test gives its traces so.
 //!
-//! A `map` is the only nested graph yet, and its keys are `i64`: [`Dict`] is a
-//! stand-in for the engine's dictionary. Nothing comes in from outside, and
-//! nothing waits: a caller that follows a clock gives its time to [`Driver`].
+//! What a [`Ref`] names by key lies in a dictionary with keys of `i64` yet.
+//! Nothing comes in from outside, and nothing waits: a caller that follows a clock gives its time to [`Driver`].
 //!
 //! A panic in a node ends the graph as a failure does, with every `stop`. So
 //! the engine needs `panic = "unwind"`, the default. It does not compile under
@@ -63,7 +62,6 @@ mod branch;
 #[allow(dead_code, reason = "these tests take some of the programs")]
 mod common;
 mod config;
-mod dict;
 mod due;
 mod failure;
 mod flow;
@@ -110,7 +108,6 @@ mod wiring;
 pub use activity::Activity;
 pub use alarm::Alarm;
 pub use config::{Bounds, RunConfig};
-pub use dict::Dict;
 pub use failure::{Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};
 pub use host::Join;
@@ -125,6 +122,7 @@ pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
 pub use source::{Source, Yield};
 pub use store::Store;
+pub use table::endpoint::{Dict, Key};
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::{BranchScalar, Cases};

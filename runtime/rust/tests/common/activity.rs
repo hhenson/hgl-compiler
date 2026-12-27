@@ -461,7 +461,7 @@ pub fn in_stop(wiring: &mut Wiring) -> Wire<i64> {
 }
 
 /// Each member switches the quote from around, for itself alone.
-pub fn in_members(wiring: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn in_members(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
     let d: [&[Act]; 8] = [
         &[Set(1, 1), Set(2, 2)],
         &[],
@@ -497,7 +497,7 @@ pub fn behind_a_key(wiring: &mut Wiring) -> Wire<i64> {
 }
 
 /// Each member switches the entry of its own key.
-pub fn members_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn members_by_key(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
     let who: [&[Act]; 8] = [
         &[Set(1, 1), Set(2, 1)],
         &[Set(1, 0)],
@@ -526,7 +526,7 @@ pub fn members_by_key(wiring: &mut Wiring) -> Wire<Dict<i64>> {
 }
 
 /// A member whose key comes back hears its input again.
-pub fn members_begin_anew(wiring: &mut Wiring) -> Wire<Dict<i64>> {
+pub fn members_begin_anew(wiring: &mut Wiring) -> Wire<Dict<i64, i64>> {
     let d: [&[Act]; 5] = [
         &[Set(1, 1), Set(2, 1)],
         &[Set(1, 2)],
@@ -634,7 +634,7 @@ pub const VALUED: [Valued; 17] = [
 /// The same for a program that gives a dictionary, with its cells.
 pub type Keyed = (
     &'static str,
-    fn(&mut Wiring) -> Wire<Dict<i64>>,
+    fn(&mut Wiring) -> Wire<Dict<i64, i64>>,
     &'static [&'static str],
 );
 
@@ -684,7 +684,7 @@ fn programs_by_key() {
         let mut wiring = Wiring::new();
         let made = wire(&mut wiring);
         wiring.result(made);
-        assert_eq!(ran::<Dict<i64>>(wiring, None).0, expected, "{name}");
+        assert_eq!(ran::<Dict<i64, i64>>(wiring, None).0, expected, "{name}");
     }
 }
 

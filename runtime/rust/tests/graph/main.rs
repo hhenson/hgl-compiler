@@ -14,6 +14,7 @@ mod drivers;
 mod ending;
 mod given;
 mod hooks;
+mod keys;
 mod map_ends;
 mod maps;
 mod misuse;

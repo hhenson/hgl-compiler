@@ -15,12 +15,13 @@
 
 use std::marker::PhantomData;
 
-use crate::dict::{Dict, EntryId};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
 use crate::piece::{Cx, NodeDesc, Place};
 use crate::publications::Report;
 use crate::stored::registered;
+use crate::table::EntryId;
+use crate::table::endpoint::Dict;
 use crate::views::News;
 use crate::wants::{Want, Wanted};
 
@@ -162,7 +163,8 @@ impl<T> Named<T> {
 /// A dictionary whose entries the node may name, as the type of an input. The
 /// body is given its `dict`, as any input, and `at(key)`, the entry of a key.
 ///
-/// It is wired with the [`Wire`](crate::Wire) of the dictionary.
+/// It is wired with the [`Wire`](crate::Wire) of the dictionary. Its keys are
+/// `i64`, as those are what a designation can hold yet (#3724).
 pub struct Keyed<T>(PhantomData<fn(T) -> T>);
 
 /// What the body is given for a [`Keyed`].
@@ -170,7 +172,7 @@ pub struct Keyed<T>(PhantomData<fn(T) -> T>);
 /// It is `pub` in a private module, as the sealed trait `Inputs` names it.
 pub struct KeyedIn<'c, T> {
     /// The dictionary, as any input.
-    pub dict: In<'c, Dict<T>>,
+    pub dict: In<'c, Dict<i64, T>>,
     /// The number of its candidate.
     base: u32,
 }
@@ -219,7 +221,7 @@ impl<T: Stored> NamedLink<T> {
 /// Where a [`Keyed`] is found.
 pub struct KeyedLink<T> {
     pub(crate) base: u32,
-    pub(crate) dict: Link<Dict<T>>,
+    pub(crate) dict: Link<Dict<i64, T>>,
 }
 
 impl<T: Stored> KeyedLink<T> {
@@ -237,7 +239,7 @@ pub(crate) enum Candidate<T> {
     At(Link<T>),
     /// A dictionary, by its entries. If it lies around the graph and wakes its
     /// readers by key, its number among those that do.
-    Dict(Link<Dict<T>>, Option<u32>),
+    Dict(Link<Dict<i64, T>>, Option<u32>),
     /// One of another type, which a `Ref<T>` does not name.
     Other,
 }
@@ -310,7 +312,7 @@ impl<T: Stored + Copy> Resolver<T> {
         lower: &Lower<'c>,
         now: Time,
         at: u32,
-    ) -> (Option<&'c Dict<T>>, Option<u32>) {
+    ) -> (Option<&'c Dict<i64, T>>, Option<u32>) {
         let Candidate::Dict(link, by_key) = self.candidates[at as usize] else {
             unreachable!("only a dictionary has entries");
         };
@@ -323,7 +325,7 @@ impl<T: Stored + Copy> Resolver<T> {
         match asked {
             To::Entry { at, entry } => {
                 let dict = self.dict(lower, now, at).0;
-                if dict.is_some_and(|dict| dict.keys.holds(entry)) {
+                if dict.is_some_and(|dict| dict.slots().holds(entry)) {
                     asked
                 } else if said {
                     To::Nothing
@@ -337,19 +339,18 @@ impl<T: Stored + Copy> Resolver<T> {
                 let Some(dict) = self.dict(lower, now, at).0 else {
                     return To::Nothing;
                 };
-                let keys = &dict.keys;
+                let keys = dict.slots();
                 // The one from before needs no look-up.
                 if let Some(To::Entry { at: same, entry }) = had
                     && same == at
                     && keys.holds(entry)
-                    && keys.key(entry.slot) == key
+                    && *keys.look(entry.slot).key == key
                 {
                     return To::Entry { at, entry };
                 }
                 // Also one without a value: it is a key of the dictionary (MAP-10).
-                let slot = keys.find(key).filter(|slot| keys.held(*slot));
-                slot.map_or(To::Nothing, |slot| {
-                    let entry = keys.id(slot);
+                keys.member(&key).map_or(To::Nothing, |slot| {
+                    let entry = keys.entry_id(slot);
                     To::Entry { at, entry }
                 })
             }
@@ -390,7 +391,7 @@ impl<T: Stored + Copy> Resolver<T> {
                     && self
                         .dict(lower, now, at)
                         .0
-                        .is_some_and(|dict| dict.keys.news(entry.slot) == News::Value)
+                        .is_some_and(|dict| dict.slots().look(entry.slot).news == News::Value)
             }
             _ => false,
         }
@@ -409,7 +410,9 @@ impl<T: Stored + Copy> Resolver<T> {
         let key = match (asked, found) {
             // Also one that the dictionary has not.
             (Some(To::Key { key, .. }), _) => key,
-            (_, To::Entry { entry, .. }) => self.dict(lower, now, at).0?.keys.key(entry.slot),
+            (_, To::Entry { entry, .. }) => {
+                *self.dict(lower, now, at).0?.slots().look(entry.slot).key
+            }
             _ => return None,
         };
         Some((by_key, key))

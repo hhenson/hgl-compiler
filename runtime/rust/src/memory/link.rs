@@ -5,7 +5,7 @@
 use std::{marker::PhantomData, mem::offset_of};
 
 use super::{LayoutId, Off, Stamped, Stored};
-use crate::dict::Dict;
+use crate::table::endpoint::{Dict, Key};
 
 /// What a node has in a frame: its output, which others read, and its own.
 #[repr(C)]
@@ -62,7 +62,7 @@ impl<T: Stored> Link<T> {
     }
 }
 
-impl<V: Stored> Link<Dict<V>> {
+impl<K: Key, V: Stored> Link<Dict<K, V>> {
     /// The entry of a member's key, for a reader in the member. The host finds
     /// the dictionary itself, so the link does not say where it lies.
     pub(crate) fn entry(self, split: u8) -> Link<V> {

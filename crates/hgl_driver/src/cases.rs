@@ -14,10 +14,10 @@ use crate::case_outcome::CaseOutcome;
 pub struct TestCase {
     /// Its name as printed to users (TST-15).
     pub identity: String,
-    /// The written source name, separate from the identity printed to users.
+    /// The written name and position, independent of the printed identity.
     /// Older stamps can still supply their artifact inventory.
     #[serde(default)]
-    pub file: String,
+    pub site: hgl_runner::CaseSite,
     /// Whether it is a rejection or a named test.
     pub kind: CaseKind,
     /// What selects it.
@@ -71,6 +71,11 @@ impl NativeTest {
 impl TestCase {
     /// Whether `selection` takes the case.
     pub fn selected(&self, selection: &Selection) -> bool {
-        selection.selects_case(&self.identity, self.kind, self.selection, &self.file)
+        selection.selects_case(
+            &self.identity,
+            self.kind,
+            self.selection,
+            &self.site.place.file,
+        )
     }
 }

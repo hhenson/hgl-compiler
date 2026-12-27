@@ -82,91 +82,29 @@ pub(super) fn version_matches(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Why an SDK's `hgl-sdk.txt` gave no [`Stamp`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum StampError {
-    /// `hgl-sdk.txt` was not found in the SDK directory.
-    MissingFile,
-    /// `hgl-sdk.txt` could not be read.
-    Unreadable(String),
-    /// `hgl-sdk.txt` holds a NUL or CR byte: a stamp is lines ended by LF,
-    /// and one with either byte is refused whole, as every reader of it
-    /// refuses one (`scripts/tests/sdk-stamps.txt`).
-    NotText,
-}
-
-/// The lines of an SDK's `hgl-sdk.txt` (the provisioning script's stamp,
-/// `scripts/provision-hgraph-sdk.sh`) that `hgl` reads, each the value of
-/// the field's one line, as it is: `None` where the stamp has no line of
-/// the field, more than one (a blank one counted), or an empty one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Stamp {
-    /// The hgraph tag it was built from.
-    pub(super) tag: Option<String>,
-    /// The hgraph commit it was built from.
-    pub(super) commit: Option<String>,
-    /// CMake's build type, which a Release build's stamp leaves out.
-    pub(super) build_type: Option<String>,
-}
-
-/// The value of the one `key=<value>` line of `text`, untrimmed; `None`
-/// where `text` has no such line, more than one, or an empty one.
-fn parse_value(text: &str, key: &str) -> Option<String> {
-    let mut values = text
-        .lines()
-        .filter_map(|line| line.strip_prefix(key)?.strip_prefix('='));
-    let value = values.next()?;
-    (values.next().is_none() && !value.is_empty()).then(|| value.to_string())
-}
-
-/// The stamp `text`, an SDK's `hgl-sdk.txt`, gives.
-pub(super) fn parse_stamp(text: &str) -> Result<Stamp, StampError> {
-    if text.contains(['\0', '\r']) {
-        return Err(StampError::NotText);
-    }
-    Ok(Stamp {
-        tag: parse_value(text, "tag"),
-        commit: parse_value(text, "commit"),
-        build_type: parse_value(text, "build-type"),
-    })
-}
-
-/// The stamp of the SDK in `sdk`.
-pub(super) fn stamp(sdk: &Path) -> Result<Stamp, StampError> {
-    match fs::read_to_string(sdk.join("hgl-sdk.txt")) {
-        Ok(text) => parse_stamp(&text),
-        Err(error) if error.kind() == ErrorKind::NotFound => Err(StampError::MissingFile),
-        Err(error) => Err(StampError::Unreadable(error.to_string())),
-    }
-}
-
 /// Whether a debug build can take `directory` as hgraph's libraries built
 /// for debugging: what the check could not read of it, each as a note for
 /// the line `hgl` prints; or what is wrong with it, as words that follow
 /// "which". The first wrong thing found is said, of a path relative to
 /// `directory`.
-pub(super) fn usable(directory: &Path) -> Result<Vec<String>, String> {
+pub(super) fn usable(
+    directory: &Path,
+    stamp: &std::io::Result<super::Stamp>,
+) -> Result<Vec<String>, String> {
     if let Some(part) = super::DEBUG_HOLDS
         .iter()
         .find(|part| !directory.join(part).exists())
     {
         return Err(format!("holds no `{part}`"));
     }
-    let stamp = match stamp(&directory.join("hgraph-sdk")) {
-        Ok(stamp) => stamp,
-        Err(StampError::NotText) => {
-            return Err(
-                "has a NUL or CR byte in its `hgraph-sdk/hgl-sdk.txt`, which is lines ended by LF"
-                    .to_string(),
-            );
+    let stamp = stamp.as_ref().map_err(|problem| {
+        if problem.kind() == ErrorKind::NotFound {
+            "holds no `hgraph-sdk/hgl-sdk.txt`, which says how the SDK was built".to_owned()
+        } else {
+            format!("cannot read `hgraph-sdk/hgl-sdk.txt` ({problem})")
         }
-        Err(_) => {
-            return Err(
-                "holds no `hgraph-sdk/hgl-sdk.txt`, which says how the SDK was built".to_string(),
-            );
-        }
-    };
-    match stamp.build_type.as_deref() {
+    })?;
+    match stamp.value("build-type") {
         Some("Debug") => {}
         Some(other) => {
             return Err(format!(

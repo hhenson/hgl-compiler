@@ -258,7 +258,7 @@ hgraph: partial
 
 runner: done
 
-- When a run succeeds; identity, kind and outcome of each case
+- The runner reports each case’s identity, kind and outcome in text and optionally in JSON (`--results-json FILE`).
 - A test is run by the executor the run is given, and is not run with none
 - The driver preserves complete case outcomes from an interrupted host and
   explains each failure or skipped case in a mixed report.
