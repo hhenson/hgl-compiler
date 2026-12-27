@@ -31,6 +31,25 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+/// GEN-32: record the keys supplied to a named pack while a tuple
+/// expansion still stands for its types.
+pub(super) fn capture_named_pack_keys<'a>(
+    pack: &mut hir::TypePackArgument,
+    entries: impl Iterator<Item = &'a Assigned>,
+) {
+    pack.keys_from_arguments = true;
+    pack.keys = entries
+        .enumerate()
+        .map(|(position, entry)| {
+            entry
+                .name_text()
+                .map_or(hir::PackKey::Position(position), |name| {
+                    hir::PackKey::Name(name.to_string())
+                })
+        })
+        .collect();
+}
+
 /// GEN-32: a supplied tuple can determine the types of a named pack.
 /// A pack already placed or expressly written takes ordinary FN-8 arguments.
 fn tuple_named_slot(

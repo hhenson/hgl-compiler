@@ -2823,17 +2823,7 @@ impl<'a> Typer<'a> {
                     && pack.reflected.is_none()
                     && Some(sites.len() as u64) == length
                 {
-                    pack.keys_from_arguments = true;
-                    pack.keys = entries()
-                        .enumerate()
-                        .map(|(position, entry)| {
-                            entry
-                                .name_text()
-                                .map_or(hir::PackKey::Position(position), |name| {
-                                    hir::PackKey::Name(name.to_string())
-                                })
-                        })
-                        .collect();
+                    super::arguments::capture_named_pack_keys(&mut pack, entries());
                 }
                 if input.pack == Some(Pack::Named)
                     && !callback_names
