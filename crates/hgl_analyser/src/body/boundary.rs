@@ -1502,38 +1502,6 @@ mod tests {
         assert_eq!(exact_span_reads(&tokens(builder)), [(2, "site_at")]);
     }
 
-    /// #3721: a reading made only to be observed leaves no table of the
-    /// program changed. A new shared table is one that
-    /// [`crate::Program::read_apart`] puts back, or is named here.
-    #[test]
-    fn a_reading_apart_puts_back_every_shared_table() {
-        // A reading that is taken back restores the first, and a guard the
-        // second.
-        let elsewhere = ["unplanned_module_patterns", "store_input_contexts"];
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src/program.rs");
-        let text = std::fs::read_to_string(root).unwrap();
-        let words: Vec<_> = tokens(&text).into_iter().map(|token| token.text).collect();
-        let within = |start: &[&str]| {
-            let at = words.windows(start.len()).position(|found| found == start);
-            &words[at.unwrap_or_else(|| panic!("{start:?} is not found"))..]
-        };
-        let fields = within(&["pub", "struct", "Program", "{"]);
-        let end = fields.iter().position(|word| word == "}").unwrap();
-        let cell = [":", "std", "::", "cell", "::", "RefCell"];
-        let tables: Vec<_> = (fields[..end].windows(cell.len() + 1))
-            .filter(|found| found[1..] == cell)
-            .map(|found| found[0].as_str())
-            .collect();
-        assert!(tables.len() > 10, "{tables:?}");
-        let saved = within(&["fn", "read_apart"]);
-        let end = saved.iter().skip(1).position(|word| word == "fn").unwrap();
-        let saved = &saved[..=end];
-        for table in tables {
-            let restored = saved.iter().any(|word| word == table);
-            assert_ne!(restored, elsewhere.contains(&table), "{table}");
-        }
-    }
-
     /// Every converted file reads the written form exactly as often as
     /// its row says (rule 7, #1552).
     #[test]

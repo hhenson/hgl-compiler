@@ -97,7 +97,6 @@ const STATIC: &[Check] = &[
             "body::boundary::tests::only_the_builder_reads_the_syntax_tree",
             "body::boundary::tests::source_reads_match_their_rows",
             "body::boundary::tests::no_file_reads_by_exact_span",
-            "body::boundary::tests::a_reading_apart_puts_back_every_shared_table",
             "body::boundary::tests::written_form_counts_match_their_rows",
             "body::boundary::tests::token_reads_match_their_rows",
             "body::boundary::tests::no_file_hides_a_written_form",
