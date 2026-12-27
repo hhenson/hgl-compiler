@@ -152,6 +152,9 @@ needs = ["tool:git"]
 # whose path has that length and writes it into the programs, until #2548.
 [[step]]
 name = "test-programs"
+# At similar Mac load, 4 to 8 jobs cut median packing time from 212 to
+# 182 seconds. The highest 8-job peak was 4,380 MiB (#3791).
+jobs = 8
 run = '''
 set -eu
 python3 -B scripts/tests/test_run_test_programs.py

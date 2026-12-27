@@ -49,12 +49,15 @@ needs = ["tool:tar", "tool:python3", "tool:git"]
 # tests. v2's own command for Windows is gone: v3 has no Windows host.
 [[step]]
 name = "test"
+# Four jobs on the Mac already reached 6,909 MiB. Allow more room for
+# the eight-job run and check its peak against this cap (#3791).
+jobs = 8
 on = ["main", "pull-request", "workflow-dispatch"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests workspace"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 5376
-memcap_gb = 8
+memcap_gb = 10
 time = "60m"
 parser = "cargo"
 needs = ["tool:tar", "tool:python3", "tool:git"]
