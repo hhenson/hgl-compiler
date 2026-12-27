@@ -31,6 +31,12 @@ analyser: done
 - Each temporal function and temporal candidate is a graph or a node by the constructs its body holds, wherever it holds them; an `inject` of `global_state` alone makes no node
 - A node's body is its declarations and then its hooks: any other statement is rejected, but in a source, which has its own shape (SOURCE-1)
 
+hgl-rust: partial
+
+- Emits a piece and wiring function from the lowered node interface for
+  non-generic scalar result-bearing nodes.
+- Left: other interfaces, hooks, storage and operations in handlers.
+
 ## FN-3
 
 analyser: partial
@@ -84,7 +90,11 @@ hgl-rust: partial
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
-- Left: sharing for other node kinds and non-scalar configuration.
+- Equal written scalar calls share by declaration, endpoints and all scalar
+  settings. Tested with equal calls and with differences in endpoint order
+  and individual settings.
+- Left: other node kinds, non-scalar configuration and ordinary values wired
+  as constant connections.
 
 ## FN-4
 
@@ -184,6 +194,13 @@ hgraph: partial
   constant (#1587).
 - Left: a graph's direct call given ordinary values alone is declined (#2448).
 - Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
+
+hgl-rust: partial
+
+- A generated handler leaves on either form of return, including from a
+  branch of a consumed `if`. Assignment to `out` continues.
+- Left: general runtime function emission and graph return forms beyond the
+  supported wiring steps.
 
 ## FN-8
 

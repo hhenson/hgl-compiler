@@ -88,6 +88,16 @@ pub(crate) fn refusal(reason: &Reason, detail: Option<&str>) -> String {
     reason.text.replacen("{}", detail.unwrap_or("unknown"), 1)
 }
 
+/// A scalar represented directly by the engine.
+pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
+    match ty {
+        Type::Scalar(Scalar::I64) => Some("i64"),
+        Type::Scalar(Scalar::F64) => Some("f64"),
+        Type::Scalar(Scalar::Bool) => Some("bool"),
+        _ => None,
+    }
+}
+
 /// Writes one piece of module `module`.
 pub(crate) struct Writer<'a> {
     lowered: &'a Lowered<'a>,
@@ -180,15 +190,10 @@ impl<'a> Writer<'a> {
 
     /// The Rust of a value's type.
     fn scalar(&mut self, ty: &Type, at: Location) -> &'static str {
-        match ty {
-            Type::Scalar(Scalar::I64) => "i64",
-            Type::Scalar(Scalar::F64) => "f64",
-            Type::Scalar(Scalar::Bool) => "bool",
-            _ => {
-                self.decline(at, format!("the type `{ty}`"));
-                "()"
-            }
-        }
+        scalar_type(ty).unwrap_or_else(|| {
+            self.decline(at, format!("the type `{ty}`"));
+            "()"
+        })
     }
 
     /// The Rust of a connection's type.
@@ -603,6 +608,6 @@ fn keyword(form: Form) -> String {
     format!("{article} `{}`", form.keyword())
 }
 
-fn indent(depth: usize) -> String {
+pub(crate) fn indent(depth: usize) -> String {
     "    ".repeat(depth)
 }

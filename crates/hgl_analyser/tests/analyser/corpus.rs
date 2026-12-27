@@ -276,11 +276,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
     ),
     (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.slices",
-        "GEN-19f: Core does not declare `slice` yet (hgl_core#835); `slices.rs` reads the module with one",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.composition_slices",
         "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",

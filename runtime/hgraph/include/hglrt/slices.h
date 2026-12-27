@@ -1,4 +1,4 @@
-// The natives behind core's operator `slice` (hgl_core#835), which `x[a:b:c]` calls (EXPR-35, GEN-19f): a slice of a
+// The natives behind core's operator `slice` (IDX-10), which `x[a:b:c]` calls (EXPR-35, GEN-19f): a slice of a
 // `str` and of a `bytes`, and the positions that one of a list takes.
 //
 // Each is a private native of core's, named as the emitter names one (`names::native_function`): `fn_`, then its HGL
