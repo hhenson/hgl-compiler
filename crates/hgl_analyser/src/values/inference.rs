@@ -35,8 +35,8 @@ use super::quantifiers;
 use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
-    open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
-    waiting_for_part, without_partial_packs,
+    open_callback_inputs, open_pack, partial_packs, reopen, waiting_for_part, without_later_parts,
+    without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
 use super::{Fact, Typer, Written};
