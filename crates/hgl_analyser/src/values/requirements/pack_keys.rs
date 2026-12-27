@@ -374,15 +374,14 @@ pub(super) fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> 
     }
     let (left, right) = compared.predicate_pair()?;
     let (left, right) = (left.ungrouped(), right.ungrouped());
-    let operand = match (left.bare_name() == Some(name), right.bare_name() == Some(name)) {
+    let left_is_key = left.bare_name() == Some(name);
+    let right_is_key = right.bare_name() == Some(name);
+    let operand = match (left_is_key, right_is_key) {
         (true, false) => right,
         (false, true) => left,
         _ => return None,
     };
-    if operand
-        .operations()
-        .any(|part| part.bare_name() == Some(name))
-    {
+    if operand.operations().any(|part| part.bare_name() == Some(name)) {
         return None;
     }
     Some((operand, present))

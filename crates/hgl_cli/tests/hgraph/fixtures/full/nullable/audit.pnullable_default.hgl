@@ -1,0 +1,53 @@
+module audit.pnullable_default
+
+# eval-run: compiler, 4 tests: lifting omitted nullable defaults
+# FN-6
+
+const fn attempt() -> result<i64, error> => ok(7)
+
+const fn pick(x: i64, y: i64? = attempt()) -> i64 {
+    if y == null { return x } else { return y }
+}
+
+fn drive(x: i64) -> i64 => pick(x)
+
+const fn maybe_seven() -> i64? => 7
+
+const fn chosen(x: i64, y: i64? = maybe_seven()) -> i64 {
+    if y == null { return x } else { return y }
+}
+
+fn drive_nullable(x: i64) -> i64 => chosen(x)
+
+const fn failed() -> result<i64, error> => err(error(message: "m"))
+
+const fn refused(x: i64, y: i64? = failed()) -> i64 {
+    if y == null { return x } else { return y }
+}
+
+fn drive_failed(x: i64) -> i64 => refused(x)
+
+const fn blocky(a: i64, b: i64? = {
+    let z: i64? = 7
+    z
+}) -> i64 {
+    if b == null { return a } else { return b }
+}
+
+fn drive_block(x: i64) -> i64 => blocky(x)
+
+test selected {
+    assert eval drive([3]) == [7]
+}
+
+test chosen {
+    assert eval drive_nullable([3]) == [7]
+}
+
+test failed {
+    assert eval drive_failed([3]) == [3]
+}
+
+test block {
+    assert eval drive_block([3]) == [7]
+}

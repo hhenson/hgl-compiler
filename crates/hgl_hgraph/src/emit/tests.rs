@@ -7,9 +7,9 @@
 //! Each statement of the test is told to the runtime library's test
 //! host before it runs, `::hglrt::testing::statement()`, which takes the
 //! line it is called on. Ordinary builds record a generated line. Debugger
-//! builds give the marker and the statement the same HGL line. A test's
-//! statements are written as a value function's are
-//! (`statements`), and two are a test's own: `assert condition` is
+//! builds give the marker and the statement the same HGL line. The test plan
+//! supplies the order and the assertions (TST-3, TST-4, TST-10).
+//! Ordinary value statements use `statements`. `assert condition` is
 //! `::hglrt::testing::check(condition)` (TST-4), and `assert
 //! raises("code") { ... }` is `::hglrt::testing::raises("code", ...)`
 //! of the block (TST-10).
@@ -35,7 +35,6 @@ use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
 use hgl_lower::runs::{CoreCall, Given, Mode, Side, TestStatement, Trace, TraceKind};
-use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
 use super::Emitter;
@@ -52,17 +51,18 @@ impl Emitter<'_> {
         self.test = Some(index);
         let declared = &self.program.modules[self.module];
         let test = &declared.tests[index];
-        let Some(Some(body)) = declared.test_bodies.get(index) else {
+        let (Some(Some(body)), Some(plan)) = (
+            declared.test_bodies.get(index),
+            self.runs.test(self.module, index),
+        ) else {
             self.unsupported(test.at, "a test with no block");
             return;
         };
-        let mut scope = Scope::cold(self.program, body);
-        scope.testing = true;
+        let mut scope = Scope::test(body, &plan.copies);
         let mut text = format!("void {}()\n{{\n", names::test_identifier(test, index));
         text = self.debug_stamp(test.at, text);
-        for statement in &body.statements {
+        for (at, statement) in plan.body(body) {
             // ERR-1: preserve the source statement of a runtime failure.
-            let at = statement_at(statement, &body.locals);
             let directive = self.debug_position(at);
             let line = text.matches('\n').count() + usize::from(directive.is_some());
             self.piece.statements.push((line, at));
@@ -73,7 +73,7 @@ impl Emitter<'_> {
             } else {
                 text.push_str(&marker);
             }
-            self.statement(&mut scope, statement, 1, &mut text);
+            self.statement_at(&mut scope, at, statement, 1, &mut text);
         }
         let end = test.span().end;
         text.push_str(&self.debug_end(test.at, end, "}\n".to_string()));
@@ -558,10 +558,11 @@ impl Family for Tests {
         else {
             return false;
         };
-        let locals = &scope.body.locals;
-        let Some(action) = plan.statement_for(statement, locals) else {
+        let Some(step) = plan.step_for(statement, &scope.body.locals) else {
             return false;
         };
+        let action = step.action;
+        let locals = &scope.body.locals;
         let indent = INDENT.repeat(depth);
         // UNIT-12: the synthetic declaration only provides storage. If
         // lowering has no trace to store, let the initializer in the case
@@ -587,11 +588,7 @@ impl Family for Tests {
         let (left, right, negated) = match action {
             TestStatement::Bare => {
                 scope.acted = true;
-                let run = emitter.eval(
-                    scope,
-                    statement_at(statement, locals),
-                    Node::Statement(statement),
-                );
+                let run = emitter.eval(scope, step.at, Node::Statement(statement));
                 text.push_str(&format!("{indent}static_cast<void>({run});\n"));
                 return true;
             }
@@ -625,8 +622,28 @@ impl Family for Tests {
                 right,
                 negated,
             } => (left, right, negated),
-            // TST-10: statements.rs writes the block and its ordinary value code.
-            TestStatement::Raises { .. } | TestStatement::Other(_) => return false,
+            TestStatement::Assert { holds } => {
+                // TST-4, TYPE-14: use the condition's type and place for a refusal.
+                if let Some(condition) = emitter.code_condition(scope, holds) {
+                    let check = names::testing("check");
+                    text.push_str(&format!("{indent}{check}({condition});\n"));
+                }
+                return true;
+            }
+            TestStatement::Raises { code, .. } => {
+                // TST-10, TST-11: only a failure escaping the block is tested.
+                let raises = names::testing("raises");
+                text.push_str(&format!(
+                    "{indent}{raises}({}, [&] {{\n",
+                    names::string(code)
+                ));
+                for (at, inner) in step.raised() {
+                    emitter.statement_at(scope, at, inner, depth + 1, text);
+                }
+                text.push_str(&format!("{indent}}});\n"));
+                return true;
+            }
+            TestStatement::Other(_) => return false,
         };
         let inner = INDENT.repeat(depth + 1);
         let left = emitter.compared(scope, left, statement);

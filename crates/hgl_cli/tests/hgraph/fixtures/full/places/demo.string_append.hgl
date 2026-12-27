@@ -1,0 +1,65 @@
+module demo.string_append
+
+# TYPE-1, EXPR-3: the loop appends each piece to one growing local.
+const fn join_pieces(pieces: list<str>) -> str {
+    var text = ""
+    for item in pieces {
+        text += item
+    }
+    return text
+}
+
+const fn suffix(value: str) -> str => value + "!"
+
+const fn joined(piece: str, branch: bool) -> str {
+    var text = "base"
+    text += ":"
+    var local_piece = piece
+    text += local_piece
+    text += suffix(piece)
+    text += text
+    text += ""
+    for i in 0..<2 {
+        text += "*"
+    }
+    if branch {
+        text += "a" + "b" + "c"
+    }
+    text += "0" + "1" + "2" + "3" + "4" + "5" + "6" + "7" + "8" + "9"
+    return text
+}
+
+const fn aliases() -> str {
+    var text = "a"
+    let snapshot = text
+    text += "b" + text + snapshot
+    return text
+}
+
+const fn saved_alias() -> str {
+    var text = "a"
+    let snapshot = text
+    text += "b" + snapshot
+    return text
+}
+
+# EXPR-18: the append is to what `text` holds once its right operand has run.
+const fn mutating_rhs() -> str {
+    var text = "old"
+    text += {
+        text = "new"
+        "!"
+    }
+    return text
+}
+
+test values {
+    assert join_pieces(["before", "", "after"]) == "beforeafter"
+    assert joined("x", true) == "base:xx!base:xx!**abc0123456789"
+    assert joined("x", false) == "base:xx!base:xx!**0123456789"
+    assert aliases() == "abaa"
+    assert saved_alias() == "aba"
+    assert mutating_rhs() == "new!"
+}
+
+# eval-run: compiler, 1 test: appending after a right-hand side changes the place

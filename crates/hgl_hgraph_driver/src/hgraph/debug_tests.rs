@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::application::{DebugLaunch, debug_path};
 use super::commands::{BuildRequest, TestFailure, build_error};
-use super::{BuildSession, Description, Interrupt, sdk};
+use super::{BuildPlan, BuildSession, Description, Interrupt, sdk, stamp::Coverage};
 use crate::case_outcome::CaseOutcome;
 use crate::{EXIT_FAILED, EXIT_REJECTED, ProgramSources, TestArgs, write_problems};
 
@@ -246,7 +246,8 @@ fn prepare(
             &written,
             &program,
             &interrupt,
-            Some(&selected.stems()),
+            BuildPlan::tests(&written.output, &selected.stems(), Coverage::DebugTests)
+                .map_err(build_error)?,
         )
         .map_err(build_error)?;
     selected

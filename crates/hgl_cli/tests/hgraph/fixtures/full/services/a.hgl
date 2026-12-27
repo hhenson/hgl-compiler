@@ -1,0 +1,4 @@
+module a
+
+# SVC-3b
+export struct Tag { x: i64 }

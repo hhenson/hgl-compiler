@@ -1,0 +1,25 @@
+module demo.generic_bracket_bases
+const fn at_zero<T>(value: T) -> i64 => value[0]
+const fn forwarded_zero<U>(value: U) -> i64 => at_zero(value)
+const fn at_key<T>(value: T) -> i64 => value["k"]
+const fn opt_zero<T>(value: T?) -> i64 => value[0]
+const fn opt_forwarded<U>(value: U?) -> i64 => opt_zero(value)
+const fn opt_key<T>(value: T?) -> i64 => value["k"]
+test valid_generic_collections {
+    assert at_zero([7]) == 7
+    assert forwarded_zero([8]) == 8
+    assert at_zero((9, "x")) == 9
+    assert forwarded_zero((10, "y")) == 10
+    let book: dict<str, i64> = ["k": 11]
+    assert at_key(book) == 11
+    let xs: list<i64>? = [12]
+    assert opt_zero(xs) == 12
+    assert opt_forwarded(xs) == 12
+    assert part_opt_zero(xs) == 12
+    let pair: tuple<i64, str>? = (13, "z")
+    assert opt_zero(pair) == 13
+    let opt_book: dict<str, i64>? = ["k": 14]
+    assert opt_key(opt_book) == 14
+    assert eval part_node_zero(value: [[15]]) == [15]
+}
+# eval-run: compiler, 1 test: EXPR-7, GEN-7: instantiate generic subscripts across module parts
