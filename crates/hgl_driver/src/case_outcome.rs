@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_runner::Outcome;
 use hgl_source::SourceMap;
 use serde::{Deserialize, Serialize};
@@ -16,9 +16,69 @@ pub enum CaseOutcome {
     Failed(String),
     /// The selected case could not run, with the reason.
     NotRun(String),
+    /// TST-13: an expected error was absent and no other error took its place.
+    Missing(String),
+    /// The host located a comparison of unequal traces in the source.
+    Difference(String),
+    /// A target diagnostic, with the form the target cannot write yet.
+    Unsupported {
+        /// Unwritten form.
+        form: String,
+        /// Full source-located message.
+        details: String,
+    },
+}
+
+/// The three outcomes reported by `hgl test` (TST-14, TST-15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// The case passed.
+    Passed,
+    /// The case failed.
+    Failed,
+    /// The case was selected but could not run.
+    NotRun,
 }
 
 impl CaseOutcome {
+    /// The outcome apart from its explanation.
+    pub fn status(&self) -> Status {
+        match self {
+            Self::Passed => Status::Passed,
+            Self::Failed(_) | Self::Missing(_) | Self::Difference(_) => Status::Failed,
+            Self::NotRun(_) | Self::Unsupported { .. } => Status::NotRun,
+        }
+    }
+
+    /// Everything printed under a case row, including a shared reason.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Passed => None,
+            Self::Failed(text)
+            | Self::Missing(text)
+            | Self::Difference(text)
+            | Self::NotRun(text)
+            | Self::Unsupported { details: text, .. } => Some(text),
+        }
+    }
+
+    /// A test blocked by a source diagnostic before execution.
+    pub fn blocked(diagnostic: &Diagnostic, sources: &SourceMap) -> Self {
+        let details = format!(
+            "{}: {}",
+            place(sources, diagnostic.primary),
+            diagnostic.message
+        );
+        match &diagnostic.unsupported_form {
+            Some(form) => Self::Unsupported {
+                form: form.to_string(),
+                details,
+            },
+            None => Self::NotRun(details),
+        }
+    }
+
     /// Formats the runner's outcome for the CLI's report.
     pub fn from_runner(outcome: &Outcome, sources: &SourceMap) -> Self {
         match outcome {
@@ -55,7 +115,11 @@ impl CaseOutcome {
                         diagnostic.message
                     );
                 }
-                Self::Failed(details)
+                if unexpected.is_empty() && !missing.is_empty() {
+                    Self::Missing(details)
+                } else {
+                    Self::Failed(details)
+                }
             }
         }
     }

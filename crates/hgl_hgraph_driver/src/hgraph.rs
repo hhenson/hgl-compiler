@@ -413,6 +413,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     if let Some(directory) = arguments.debug_build.as_deref() {
         return debug_tests::run(arguments, directory, selection, paths);
     }
+    let json = arguments.results_json.as_deref();
     let record = match arguments
         .record
         .as_deref()
@@ -436,9 +437,9 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             let ready = interrupt.finish();
             return match ready {
                 Ok(()) => session.hosted(&built.description, |host| {
-                    show_tests(cases, selection, Ok(host), record)
+                    show_tests(cases, selection, Ok(host), record, json)
                 }),
-                Err(reason) => show_tests(cases, selection, Err(&reason), record),
+                Err(reason) => show_tests(cases, selection, Err(&reason), record, json),
             };
         }
         Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
@@ -456,7 +457,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     };
     let prepared = hgl_runner::prepare_all(&sources, &files, &diagnostics, selection);
     let Some(program) = prepared.program else {
-        return super::print_report(&sources, &prepared.report);
+        return super::print_report(&sources, &prepared.report, None);
     };
     let mut unwritten = Diagnostics::new();
     let file_name = |at: Location| sources.file(at.file).name().to_string();
@@ -486,7 +487,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Err(problems) => return super::print_problems(&sources, &problems),
     };
     if chosen.is_empty() {
-        let shown = super::print_empty_test_selection(selection.source_files.is_some());
+        let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
         return write_record(record, &[], shown);
     }
     if !chosen
@@ -502,16 +503,16 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         {
             let _ = write(&output.files, &session.workspace.directory);
         }
-        return print_cases(&chosen, Err("the target gave it no outcome"), record);
+        return print_cases(&chosen, Err("the target gave it no outcome"), record, json);
     }
     match session {
         Ok((session, key)) => match session.finish_build(&key, &written, &program, &interrupt) {
-            Ok(description) => {
-                session.hosted(&description, |host| print_cases(&chosen, Ok(host), record))
-            }
-            Err(reason) => print_cases(&chosen, Err(&reason), record),
+            Ok(description) => session.hosted(&description, |host| {
+                print_cases(&chosen, Ok(host), record, json)
+            }),
+            Err(reason) => print_cases(&chosen, Err(&reason), record, json),
         },
-        Err(reason) => print_cases(&chosen, Err(&reason), record),
+        Err(reason) => print_cases(&chosen, Err(&reason), record, json),
     }
 }
 
@@ -520,13 +521,14 @@ fn show_tests(
     selection: &Selection,
     run: Result<&Host, &str>,
     record: Option<RecordFile>,
+    json: Option<&Path>,
 ) -> ExitCode {
     match select_tests(cases, selection) {
         Ok(chosen) if chosen.is_empty() => {
-            let shown = super::print_empty_test_selection(selection.source_files.is_some());
+            let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
             write_record(record, &[], shown)
         }
-        Ok(chosen) => print_cases(&chosen, run, record),
+        Ok(chosen) => print_cases(&chosen, run, record, json),
         Err(problems) => super::print_problems(&SourceMap::new(), &problems),
     }
 }
