@@ -1449,25 +1449,65 @@ fn equal_zeros_keep_the_first_type_witness() {
     }
 }
 
-/// GEN-2d, GEN-3c: a computed extent consumes m without inferring it.
+/// GEN-2d.2, GEN-3c.3, GEN-10b.1–3: a computed extent reads m.
+/// Only a matching string list in the membership can supply it.
 #[test]
 fn a_computed_extent_does_not_reserve_a_default() {
-    let offer = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
-    let test = "any T in types(Ts) { T == list<i64, m + 1> }";
-    for (a, b) in [(offer, test), (test, offer)] {
+    let keys = "any p in arg_keys(Ts) { n == p } && !(n == 0 && m == 1)";
+    let equality = "any T in types(Ts) { T == list<i64, m + 1> }";
+    let member = "any T in types(Ts) { T in {list<i64, m + 1>, list<str, m>} }";
+    for test in [equality, member] {
+        for (a, b) in [(keys, test), (test, keys)] {
+            let mut source = format!(
+                "const fn first<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
+                 requires {a} && {b} => n\n\
+                 const fn key(xs: list<i64, 2>) -> i64 => first(xs, 8)\n"
+            );
+            let mut cases = vec![("key", 1, 1)];
+            if test == member {
+                source.push_str(
+                    "const fn bound(xs: list<i64, 2>, ys: list<str, 3>) -> i64 => first(xs, ys)\n",
+                );
+                cases.push(("bound", 0, 3));
+            }
+            let checked = module(&source);
+            assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+            for (name, n, m) in cases {
+                let values = constant_arguments(&checked, body(&checked, name), "first");
+                assert!(
+                    matches!(
+                        values.as_slice(),
+                        [ConstantValue::Int(x), ConstantValue::Int(y)] if (*x, *y) == (n, m)
+                    ),
+                    "{source}: {name}: {values:?}"
+                );
+            }
+        }
+    }
+}
+
+/// GEN-3c.3–4, GEN-10b.1, UNIT-13: settling g first lets the first
+/// tuple supply negative zero for f. Both equality orders must try it.
+#[test]
+fn either_zero_equality_can_unlock_the_first_tuple() {
+    for zeros in ["f == 0.0 && g == 0.0", "g == 0.0 && f == 0.0"] {
         let checked = module(&format!(
-            "const fn first<const n: i64, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
-             requires {a} && {b} => n\n\
-             const fn key(xs: list<i64, 2>) -> i64 => first(xs, 8)\n"
+            "struct Scaled<const k: f64> {{ value: f64 }}\n\
+             const fn pick<const f: f64, const g: f64, ...Ts>(xs: ...Ts) -> f64 \
+             requires any T in types(Ts) {{ T == tuple<Scaled<f>, Scaled<g>> }} \
+                   && {zeros} => f\n\
+             const fn key(x: tuple<Scaled<-0.0>, Scaled<0.0>>, \
+                          y: tuple<Scaled<0.0>, Scaled<0.0>>) -> f64 => pick(x, y)\n"
         ));
         assert!(checked.findings.is_empty(), "{}", checked.report);
-        let values = constant_arguments(&checked, body(&checked, "key"), "first");
+        let values = constant_arguments(&checked, body(&checked, "key"), "pick");
         assert!(
             matches!(
                 values.as_slice(),
-                [ConstantValue::Int(1), ConstantValue::Int(1)]
+                [ConstantValue::Float(f), ConstantValue::Float(g)]
+                    if f.to_bits() == (-0.0_f64).to_bits() && g.to_bits() == 0.0_f64.to_bits()
             ),
-            "{values:?}"
+            "{zeros}: {values:?}"
         );
     }
 }

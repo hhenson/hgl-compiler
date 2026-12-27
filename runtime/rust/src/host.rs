@@ -1008,9 +1008,7 @@ impl<K: Key> Template<K> {
         }
         let first = hints.first_wake(|at, hint| find(&self.plan, (keys, slab), members, at, hint));
         wakes.pending = first.unwrap_or(NEVER);
-        if let Some(at) = wakes.after(turn.now + 1) {
-            cx.hint(at);
-        }
+        wakes.after(turn.now + 1, cx);
     }
 
     /// The end of the graph around: every member stops. None of them is walked

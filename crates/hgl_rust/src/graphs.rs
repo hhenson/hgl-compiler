@@ -164,7 +164,7 @@ impl<'a> Writer<'a> {
             Some(ty) => format!(" -> {}", self.wire_type(ty, declared.at)),
             None => String::new(),
         };
-        let body = self.statements(&graph.graph.body, 1, true);
+        let body = self.statements(&graph.graph.body, 1, signature.result.is_some());
         self.piece.text = format!(
             "{}fn {}({parameters}){result} {{\n{}{body}}}\n",
             if declared.exported { "pub " } else { "" },
@@ -202,13 +202,16 @@ impl<'a> Writer<'a> {
         format!("Wire<{}>", self.scalar(ty, at))
     }
 
-    /// `statements`, at `depth`. `ends` where they are a function's whole
-    /// body, whose last `return` is written as Rust's last expression.
+    /// `statements`, at `depth`. `ends` where they are a value-returning
+    /// function's whole body: a trailing `return` is written as Rust's tail
+    /// expression, and a trailing `for` ends in `;` so Rust does not take its
+    /// `()` as the function's result (FN-3, CTRL-5, CTRL-15).
     fn statements(&mut self, statements: &[Statement], depth: usize, ends: bool) -> String {
         let mut text = String::new();
         for (index, statement) in statements.iter().enumerate() {
             let ends = ends && index + 1 == statements.len();
-            for step in &statement.steps {
+            for (step_index, step) in statement.steps.iter().enumerate() {
+                let ends = ends && step_index + 1 == statement.steps.len();
                 text.push_str(&self.step(step, statement.at, depth, ends));
             }
         }
@@ -219,7 +222,7 @@ impl<'a> Writer<'a> {
     fn step(&mut self, step: &Step, at: Location, depth: usize, ends: bool) -> String {
         match step {
             Step::Wire(wire) => return self.wire(wire, depth, ends),
-            Step::Each(each) => return self.each(each, depth),
+            Step::Each(each) => return self.each(each, depth, ends),
             Step::Refused { error, .. } => self.refuse(error),
             Step::KeyedMap(_) => self.decline(at, "a `map`"),
             Step::Reduction(_) => self.decline(at, "a `reduce`"),
@@ -553,8 +556,10 @@ impl<'a> Writer<'a> {
     }
 
     /// `for k in a..<b` over an ordinary range (CTRL-15, EXPR-16): each pass
-    /// wires in this graph, as the graph is built.
-    fn each(&mut self, each: &Each, depth: usize) -> String {
+    /// wires in this graph, as the graph is built. `ends` is true where the
+    /// loop ends a value-returning function's body (FN-3, CTRL-5), so a
+    /// trailing `;` keeps Rust from taking the loop's `()` as the result.
+    fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
         let what = match (&each.over, each.names.as_slice(), &each.entry) {
             // EXPR-17: a comprehension collects connections even over a range.
             (_, _, Some(_)) => "a list comprehension in a graph",
@@ -564,7 +569,7 @@ impl<'a> Writer<'a> {
             }
             (Over::Values(_), _, _) => "a `for` loop over an ordinary collection in a graph",
             (Over::Range { lower, upper }, [name], _) => {
-                return self.range(lower, upper, *name, &each.pass, depth);
+                return self.range((lower, upper), *name, &each.pass, depth, ends);
             }
             (Over::Range { .. }, _, _) => "a range `for` loop without a single binding",
         };
@@ -575,11 +580,11 @@ impl<'a> Writer<'a> {
     /// The single binding and body of a half-open range loop (CTRL-15).
     fn range(
         &mut self,
-        lower: &Ordinary,
-        upper: &Ordinary,
+        (lower, upper): (&Ordinary, &Ordinary),
         name: usize,
         pass: &[Statement],
         depth: usize,
+        ends: bool,
     ) -> String {
         let mut bound = |bound: &Ordinary| {
             let simple = bound.simple();
@@ -595,7 +600,8 @@ impl<'a> Writer<'a> {
         let name = self.locals[name].clone();
         let pass = self.statements(pass, depth + 1, false);
         let indent = indent(depth);
-        format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}\n")
+        let end = if ends { ";" } else { "" };
+        format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}{end}\n")
     }
 }
 

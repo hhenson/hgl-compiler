@@ -80,7 +80,7 @@ fn an_instance_does_not_start_at_never_or_before() {
     }
 }
 
-/// CRUN-3: a graph starts before `forever`, and the last time before it is one.
+/// CRUN-2, CRUN-3. A graph may start at latest_end but has no cycle there.
 #[test]
 fn a_graph_starts_before_forever() {
     let plan = Arc::new(source().0.plan());
@@ -93,7 +93,9 @@ fn a_graph_starts_before_forever() {
     }
     let last = FOREVER - 1;
     let mut run = Alone::start(&plan, last).expect("it starts");
-    run.cycle(last).expect("no node fails");
-    let past = said(|| run.cycle(FOREVER));
-    assert_eq!(past, "a cycle lies before `forever`");
+    for now in [last, FOREVER] {
+        let past = said(|| run.cycle(now));
+        assert_eq!(past, "a cycle lies at the end of the run or after");
+    }
+    run.stop().unwrap();
 }

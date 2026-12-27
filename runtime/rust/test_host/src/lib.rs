@@ -279,8 +279,7 @@ fn simulate_with(
     bounds: Bounds,
     mut cycled: impl FnMut(Time, &Run),
 ) -> Result<(), Failures> {
-    // CRUN-2, CRUN-3: even without a stated end, latest_end is exclusive.
-    let mut run = Run::start(plan, bounds.start, bounds.end.min(FOREVER - 1))?;
+    let mut run = Run::start_with(plan, bounds, Given::simulation())?;
     while let Next::Cycle(now) = run.next(Driver::Simulation) {
         let done = run.cycle(now);
         // What a cycle published before it failed counts too.
