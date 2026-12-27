@@ -94,6 +94,12 @@ impl Instance {
             cx.update_hint(None, Some(now));
         }
         let begins = first.is_some();
+        if let Some(queue) = hints.get() {
+            let mut queue = queue.lock();
+            // Hints that share a start deadline may all rearm separately.
+            let pending = queue.len();
+            queue.reserve_deadlines(pending);
+        }
         Ok(Instance {
             id,
             scheduler: sched.identity(),

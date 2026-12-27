@@ -306,6 +306,27 @@ fn a_run_with_timers_allocates_nothing_once_it_has_grown() {
     }
 }
 
+/// CAP-4. Two replay hints share the earliest deadline at start and
+/// rearm separately, crossing the initial deadline branch capacity.
+#[test]
+fn first_cycle_can_split_a_shared_deadline_without_allocating() {
+    let mut wiring = Wiring::new();
+    for at in 1..=2 {
+        let source = wiring.replay(vec![(0, 0_i64), (at, 1)]);
+        wiring.node::<Sink>((), (source,));
+    }
+    for at in 3..=6 {
+        let source = wiring.replay(vec![(at, 0_i64)]);
+        wiring.node::<Sink>((), (source,));
+    }
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+    assert_eq!(run.hints(), 6);
+    assert_eq!(counted(|| run.cycle(START)), (Ok(()), NOTHING));
+    assert_eq!(run.hints(), 6);
+    assert_eq!(run.next(Driver::Simulation), Next::Cycle(START + 1));
+    run.end().unwrap();
+}
+
 /// A tick of a trace, and the last one. What is made is made before the start, and
 /// goes with the plan.
 #[test]

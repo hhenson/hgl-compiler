@@ -100,10 +100,7 @@ impl Hints {
         let hints = nodes * frames;
         self.entries
             .reserve(hints.saturating_sub(self.entries.len()));
-        let splits = hints.saturating_sub(1);
-        self.splits
-            .reserve(splits.saturating_sub(self.splits.len()));
-        self.lists.reserve(hints.saturating_sub(self.lists.len()));
+        self.reserve_deadlines(hints);
         // A branch can first ask for a wake on return, once all held inputs
         // look new together. Reserve the owner index with the deadline index.
         if hints != 0 {
@@ -113,6 +110,14 @@ impl Hints {
             }
             heads.reserve(frames.saturating_sub(heads.len()));
         }
+    }
+
+    /// Reserve for the case where every hint has its own deadline.
+    pub(crate) fn reserve_deadlines(&mut self, hints: usize) {
+        let splits = hints.saturating_sub(1);
+        self.splits
+            .reserve(splits.saturating_sub(self.splits.len()));
+        self.lists.reserve(hints.saturating_sub(self.lists.len()));
     }
 
     /// Find a leaf, following deadline bits or taking the earliest child.
@@ -364,12 +369,15 @@ impl Hints {
 
     /// Pops the earliest entry if its deadline is at or before now.
     pub(crate) fn pop_due(&mut self, now: Time) -> Option<(Time, Hint)> {
-        let (at, hint) = self.first()?;
+        let list = &self.lists[self.leaf(None)? as usize];
+        let at = list.at;
         if at > now {
             return None;
         }
-        self.drop_first();
-        Some((at, hint))
+        let first = list.first;
+        let Entry { instance, node, .. } = self.entries[first as usize];
+        self.remove(first);
+        Some((at, Hint { instance, node }))
     }
 
     /// Takes a hint whose node wakes at or before now.
@@ -402,11 +410,7 @@ pub(crate) struct RunHints(Mutex<Hints>);
 
 impl RunHints {
     pub(crate) fn new() -> Self {
-        let mut hints = Hints::new();
-        // Starts may share a deadline, then split into separate deadlines
-        // on the first walk. Prepare the first branch with the run queue.
-        hints.splits.reserve(1);
-        Self(Mutex::new(hints))
+        Self(Mutex::new(Hints::new()))
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Hints> {
