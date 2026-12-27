@@ -198,7 +198,7 @@ the job the way the design needs is dropped.
 | `rustix` | `hgl_net_tcp` | safe nonblocking connect, socket limits, readiness and process CPU time |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
-| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; the cycles among the adaptors of a run (SVC-39) |
+| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39) |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |

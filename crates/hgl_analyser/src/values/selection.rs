@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
+use petgraph::{Direction::Incoming, algo::toposort, graph::DiGraph};
 
 use crate::declared::{names_parameter, substitute_with_packs};
 use crate::hir::{TypePackArgument, ValueCategory};
@@ -275,7 +276,7 @@ pub(super) fn rank<C>(
     retain_preferred(&mut selected, |left, right| {
         exact(left, right) == Specific::More
     });
-    retain_preferred(&mut selected, |left, right| {
+    retain_structurally_preferred(&mut selected, |left, right| {
         exact(left, right) == Specific::Same && structurally_outranks(left, right)
     });
     // GEN-7: keep the generic body's provisional structural match
@@ -740,6 +741,39 @@ fn retain_preferred<C>(selected: &mut Vec<C>, outranks: impl Fn(&C, &C) -> bool)
     selected.retain(|_| {
         position += 1;
         !outranked[position - 1]
+    });
+}
+
+/// GEN-41, GEN-5e (hgl_spec#671): if R6 preferences form a circle over
+/// several parameters, all candidates entering R6 go on to the later steps.
+fn retain_structurally_preferred<C>(selected: &mut Vec<C>, outranks: impl Fn(&C, &C) -> bool) {
+    // A pair can only tie or prefer one candidate, so it needs no graph.
+    if selected.len() < 3 {
+        retain_preferred(selected, outranks);
+        return;
+    }
+
+    let mut preferences = DiGraph::<(), ()>::new();
+    let nodes: Vec<_> = selected.iter().map(|_| preferences.add_node(())).collect();
+    for (left, candidate) in selected.iter().enumerate() {
+        for (right, other) in selected.iter().enumerate() {
+            if left != right && outranks(candidate, other) {
+                preferences.add_edge(nodes[left], nodes[right], ());
+            }
+        }
+    }
+    if toposort(&preferences, None).is_err() {
+        return;
+    }
+
+    // Vec::retain visits candidates in order, so the nodes stay aligned.
+    let mut nodes = nodes.into_iter();
+    selected.retain(|_| {
+        let node = nodes.next().expect("one node per candidate");
+        preferences
+            .neighbors_directed(node, Incoming)
+            .next()
+            .is_none()
     });
 }
 

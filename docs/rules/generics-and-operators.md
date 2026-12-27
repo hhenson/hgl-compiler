@@ -697,10 +697,10 @@ analyser: unscheduled
 
 ## GEN-41
 
-analyser: partial
+analyser: done
 
 - At R6, prefer the nearer admitted parent, including inside an atomic or with bound generic arguments. R5 exactness takes priority, and a fully written parent outranks a generic parent. Unrelated parents tie at their parameter. Tests: `atomic_parents`, `sheet.functions::nearer_parent`.
-- Left: cycles of pairwise preferences across parameters await a rule (hgl_spec#671).
+- A cycle of pairwise preferences across parameters leaves every R6 candidate in contention. The three-way cycle of hgl_spec#671 reports `operator.ambiguous` in every declaration order. Test: `atomic_parents`.
 
 ## GEN-42
 

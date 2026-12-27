@@ -107,6 +107,63 @@ const fn conflict(value: Tile) -> str => opposed(value, 1)
     assert_eq!(selected(&checked, "breaks_tie"), ["other(Priced, i64)"]);
 }
 
+/// GEN-41, GEN-5e (hgl_spec#671): each candidate outranks the next on
+/// one parameter. All three reach the ambiguity in any declaration order.
+#[test]
+fn a_cycle_of_parent_preferences_leaves_the_call_ambiguous() {
+    let parents = "abstract struct XFar {}
+abstract struct XNear : XFar {}
+abstract struct XOther {}
+struct X : XNear, XOther {}
+abstract struct YFar {}
+abstract struct YNear : YFar {}
+abstract struct YOther {}
+struct Y : YNear, YOther {}
+abstract struct ZFar {}
+abstract struct ZNear : ZFar {}
+abstract struct ZOther {}
+struct Z : ZNear, ZOther {}
+operator pick<A, B, C>(x: A, y: B, z: C) -> i64";
+    let candidates = [
+        "impl const fn pick(x: XNear, y: YOther, z: ZFar) -> i64 => 1",
+        "impl const fn pick(x: XFar, y: YNear, z: ZOther) -> i64 => 2",
+        "impl const fn pick(x: XOther, y: YFar, z: ZNear) -> i64 => 3",
+    ];
+    let call = "const fn choose(x: X, y: Y, z: Z) -> i64 => pick(x, y, z)";
+    for [first, second, third] in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let checked = module(
+            &[
+                parents,
+                candidates[first],
+                candidates[second],
+                candidates[third],
+                call,
+            ]
+            .join("\n"),
+        );
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(
+            checked.findings[0].code, "operator/operator.ambiguous",
+            "{}",
+            checked.report
+        );
+        assert!(
+            checked
+                .report
+                .contains("3 value candidates of operator `pick`"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// TYPE-3: "A struct is a value where an abstract struct it inherits from
 /// is expected, through any number of parents": the whole struct an atomic
 /// connection carries is one, at a node, a graph, a result, an annotated
