@@ -1578,13 +1578,13 @@ impl<'a> Typer<'a> {
                     codes::ENDPOINT_ARGUMENT,
                     named.at(),
                     format!(
-                        "`invalidate` takes `out` or an endpoint in it, and `{}` is a part of a \
-                         value that is held whole",
+                        "`invalidate` takes `out` or a writable endpoint in it, and `{}` \
+                         cannot be used as one here",
                         named.text()
                     ),
                     "END-11",
                 )
-                .with_note("an `atomic<V>`, a window and a `V?` have no child"),
+                .with_note("an `atomic<V>` and a window have no writable child"),
             );
             return rejected;
         }
