@@ -152,11 +152,6 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_cli",
-        program: Program::Test("check"),
-        tests: &["the_cases_of_a_source_are_counted_by_what_owns_them"],
-    },
-    Check {
-        krate: "hgl_cli",
         program: Program::Test("target_boundary"),
         tests: &["cli_sources_do_not_name_target_dependencies"],
     },

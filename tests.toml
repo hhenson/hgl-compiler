@@ -29,7 +29,7 @@ paths = [
     "spec/**", "crates/hgl_analyser/tests/analyser/common/mod.rs",
     "crates/hgl_analyser/tests/analyser/corpus.rs",
     "crates/hgl_analyser/tests/conformance_warnings.toml", "crates/hgl_cli/tests/check.rs",
-    "crates/hgl_cli/tests/common/cases.rs", "crates/hgl_hgraph/ci/unsupported_cases.toml",
+    "crates/hgl_hgraph/ci/unsupported_cases.toml",
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
 platforms = ["linux"]

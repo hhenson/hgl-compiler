@@ -1,0 +1,8 @@
+        # expect-error(operator, "operator.no_candidate")
+        hit = (fn(b) -> bool => twice(same, b))(item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        if type(twice(same, item)) == type(true) { hit = true }
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice(same, item) && hit
+        # expect-error(operator, "operator.no_candidate")
+        hit = twice((same), item) && hit
