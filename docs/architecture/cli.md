@@ -363,10 +363,9 @@ while the run goes.
 
 `hgl check --open-calls ROOT...` is for a library whose own calls no program
 may redirect, as core's (CORE-11). It checks as `hgl check` does, with the same
-diagnostics on standard error and the same exit status, and writes one JSON
-object to standard output in place of the summary. A program with an error gets
-no list, and its status is 1. The list decides nothing: a library's gate fails
-where it is not empty.
+diagnostics on standard error, and writes one JSON object to standard output
+in place of the summary. Exit status is 1 when the list contains an `open` or
+`undecided` call. A program with an error gets no list and exits with status 1.
 
 ```json
 {"version": 1, "calls": [{

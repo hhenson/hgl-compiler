@@ -1284,7 +1284,8 @@ fn same_store_entry(
         (ExprKind::Index { base: a, index: ai }, ExprKind::Index { base: b, index: bi }) => {
             same(a, b) && same(ai, bi)
         }
-        (ExprKind::Widen(a), ExprKind::Widen(b)) => same(a, b),
+        (ExprKind::Widen(a), ExprKind::Widen(b))
+        | (ExprKind::NullableValue(a), ExprKind::NullableValue(b)) => same(a, b),
         (
             ExprKind::Unary {
                 operator: a,

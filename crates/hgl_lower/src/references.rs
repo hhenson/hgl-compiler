@@ -2350,7 +2350,7 @@ impl<'a> RefUseAnalysis<'a> {
                     );
                 }
             }
-            ExprKind::Widen(inner) => {
+            ExprKind::Widen(inner) | ExprKind::NullableValue(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.
                 let val = value_target.unwrap_or_else(|| demand.fresh_node());
                 demand.seed_proj(val);
