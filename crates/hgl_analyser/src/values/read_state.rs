@@ -129,6 +129,9 @@ pub(super) enum EntryKey {
     /// GEN-7a: two projections using the same constant parameter select
     /// the same entry, even though only the instance knows its position.
     Parameter(Location),
+    /// FN-19d: an entry of a slice of the pack. Only the instance says which
+    /// of the pack's own it is, and it can be any.
+    Sliced,
 }
 
 impl EntryKey {
@@ -139,7 +142,9 @@ impl EntryKey {
             return true;
         }
         let (pos, from_end) = match (self, other) {
-            (Self::Parameter(_), _) | (_, Self::Parameter(_)) => return true,
+            (Self::Parameter(_) | Self::Sliced, _) | (_, Self::Parameter(_) | Self::Sliced) => {
+                return true;
+            }
             (Self::Key(PackKey::Position(pos)), Self::FromEnd(from_end))
             | (Self::FromEnd(from_end), Self::Key(PackKey::Position(pos))) => {
                 (u64::try_from(*pos).ok(), *from_end)
@@ -464,21 +469,36 @@ pub(super) enum Step {
     /// on generic arguments (`list<T, N>` or a variable-length tuple pack),
     /// where opposite-sign indices can alias in an instance (TIME-4, GEN-7a).
     DependentPosition(i64),
+    /// GEN-7a: two guards count the same position from opposite ends.
+    /// Keep both indices (front, back) so a later read needs the same length.
+    BothEnds(i64, i64),
     /// A dictionary's key of another kind, by its value: a string, a
     /// bool, a float or a member of the key's enum.
     Key(LabelValue),
+    /// A step into a pack's entry that only the instance names, `legs[K]`
+    /// of a guard or a read through a slice (GEN-7a).
+    Awaited,
 }
 
 impl Step {
-    /// True where this guarded step can admit `read`, including opposite-sign
-    /// positions on a generic fixed-length collection whose length can match.
-    /// Whether those of a whole path can at once is for [`LengthConstraints`] to say.
-    pub(super) fn may_match(&self, read: &Self) -> bool {
-        match (self, read) {
-            (Self::DependentPosition(a), Self::DependentPosition(b)) => {
-                a == b || opposite_sign_possible_length(*a, *b)
+    /// TIME-4, GEN-7a: the position two guards can both name. An awaited
+    /// index takes the constraint from the other guard. Lengths shared by
+    /// several steps are checked together by [`LengthConstraints`].
+    pub(super) fn intersection(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Awaited, step) | (step, Self::Awaited) => Some(step.clone()),
+            (Self::DependentPosition(a), Self::DependentPosition(b))
+                if opposite_sign_possible_length(*a, *b) =>
+            {
+                Some(Self::BothEnds(*a.max(b), *a.min(b)))
             }
-            _ => self == read,
+            (Self::BothEnds(a, b), Self::DependentPosition(i))
+            | (Self::DependentPosition(i), Self::BothEnds(a, b))
+                if i == a || i == b =>
+            {
+                Some(Self::BothEnds(*a, *b))
+            }
+            _ => (self == other).then(|| self.clone()),
         }
     }
 }
@@ -562,6 +582,8 @@ pub(super) fn may_prefix(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
 pub(super) struct ChildOrigin {
     pub(super) input: LocalId,
     pub(super) entry: Option<EntryKey>,
+    /// FN-19d: an entry of a slice of the pack, which waits for the instance.
+    pub(super) sliced: bool,
     pub(super) steps: Option<Vec<Step>>,
     /// GEN-7, ERR-14: a pack child whose steps await the entry's type.
     pub(super) deferred: Option<Vec<WrittenStep>>,
@@ -576,6 +598,19 @@ pub(super) struct ChildOrigin {
 
 // ---- Packs bound to a local ----
 
+/// FN-19d: the pack that a slice of one is. It holds no value: each entry is
+/// the parameter pack's own.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PackSlice {
+    /// The parameter pack sliced, through any slice between.
+    pub(super) origin: LocalId,
+    /// The entries taken of it, in the order of the walk, each by its place
+    /// among the instance's inputs. The slice's own keys are their places
+    /// here, counted from 0. `None` until an instance says how many entries
+    /// the pack has.
+    pub(super) taken: Option<Vec<usize>>,
+}
+
 /// The compile-time shape of a pack bound by `let` (FN-19).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum BoundPack {
@@ -585,6 +620,8 @@ pub(super) enum BoundPack {
     Alias(LocalId),
     /// Each entry is initialized once, in pass order, in its own local.
     Entries(Vec<(PackKey, LocalId)>),
+    /// Entries of a parameter pack that a slice of it takes (FN-19d).
+    Slice(PackSlice),
 }
 
 // ---- The phases of a pair call (FN-4) ----

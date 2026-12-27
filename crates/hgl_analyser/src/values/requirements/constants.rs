@@ -13,6 +13,7 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
         }
         ConstantValue::Parameter { .. }
         | ConstantValue::Named { .. }
+        | ConstantValue::Octets { .. }
         | ConstantValue::Constructed { .. }
         | ConstantValue::Field(..)
         | ConstantValue::Entry(..)
@@ -90,6 +91,7 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
         ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
+        | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => unworked(operand),
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             unworked(left) || unworked(right)

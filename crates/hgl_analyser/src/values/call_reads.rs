@@ -525,7 +525,8 @@ impl<'a> Typer<'a> {
     /// (GEN-8) or not. GEN-19: with a constant name, core's `getattr_` is
     /// the read `x.name`, whatever candidates the operator has.
     /// GEN-19d, GEN-19e: core's `getitem_` of a list, a dictionary or a
-    /// tuple is the read `x[k]`.
+    /// tuple is the read `x[k]`. GEN-19f: core's `slice` of a tuple, or of a
+    /// fixed-size list where one is expected, is typed as `x[a:b:c]` is.
     pub(super) fn written_call(
         &mut self,
         name: &TokenSite,
@@ -539,6 +540,9 @@ impl<'a> Typer<'a> {
             return read;
         }
         if let Some(read) = self.written_index_read(call, name, found, generics) {
+            return read;
+        }
+        if let Some(read) = self.written_slice_read(call, name, found, expected, generics) {
             return read;
         }
         self.call_named(name, list, found, expected, generics)
@@ -927,6 +931,7 @@ impl<'a> Typer<'a> {
             declaration,
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
             requirements: Vec::new(),
             defer_pack_members: false,
             contextual: Vec::new(),

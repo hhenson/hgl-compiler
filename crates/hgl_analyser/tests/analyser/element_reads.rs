@@ -297,6 +297,45 @@ fn newest(window: rolling_window<f64, 3>) -> f64 => getitem_(window, -1)
     }
 }
 
+/// TYPE-14, GEN-21a condition 7: the `?` of a window says only that it can
+/// be left out, so an element of one is read as of any window, by the
+/// brackets and by `getitem_`, of a parameter, a field and a type parameter.
+#[test]
+fn an_element_of_a_window_that_may_be_left_out_is_read() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Feed {
+    tag: i64
+    prices: rolling_window<f64, 3>?
+}
+fn latest(prices: rolling_window<f64, 3>?) -> f64 => prices[-1]
+fn at(i: i64, prices: rolling_window<f64, 3>?) -> f64 => prices[i]
+fn named(prices: rolling_window<f64, 3s, 1s>?) -> f64 => getitem_(prices, 0)
+fn field(feed: Feed) -> f64 => feed.prices[-1]
+fn bound(prices: rolling_window<f64, 3>?) -> f64 {
+    let window = prices
+    return window[0]
+}
+fn nullable_elements(prices: rolling_window<f64?, 3>?) -> f64? => prices[0]
+fn generic<T>(value: T) -> f64 => value[-1]
+fn through(prices: rolling_window<f64, 3>?) -> f64 => generic(prices)
+fn hook(prices: rolling_window<f64, 3>?) -> f64 { when valid(prices) { return prices[-1] } }
+fn left_out() -> f64 => latest()
+fn wrong_index(prices: rolling_window<f64, 3>?) -> f64 => prices["a"] #! type/type.mismatch EXPR-5
+fn wrong_result(prices: rolling_window<f64, 3>?) -> str => prices[0] #! type/type.mismatch EXPR-5
+fn text(word: str?) -> str => word[0] #! type/type.mismatch GEN-19
+"#,
+    )]);
+    for name in ["latest", "at", "named", "field", "bound"] {
+        assert_eq!(
+            reads(&checked, name),
+            [("f64".to_string(), ValueCategory::Connection)],
+            "{name}"
+        );
+    }
+}
+
 /// GEN-19a, FN-1: a constant expression reads one, and a constant index outside
 /// a text whose characters are known fails there (UNIT-13).
 #[test]

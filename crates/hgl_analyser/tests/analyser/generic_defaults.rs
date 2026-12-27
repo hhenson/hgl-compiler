@@ -426,3 +426,44 @@ fn every_default_of_a_large_struct_is_judged() {
         checked.report
     );
 }
+
+/// GEN-2d, ERR-9: an argument that a call writes and that fails in an
+/// instance is a `constant.failure`, though it reads as the parameter's
+/// default does. The default itself fails as `generic.argument_constant`
+/// (GEN-2d, condition 7), as it does where nothing is generic.
+#[test]
+fn a_written_argument_is_no_default_whatever_it_says() {
+    let shared = "const fn inner<const a: i64, const b: i64 = 4 // a>() -> i64 => b\n\
+                  struct Held<const a: i64, const b: i64 = 4 // a> { v: list<i64, a> }\n\
+                  operator chosen<const a: i64>(v: list<i64, a>) -> i64\n\
+                  impl const fn chosen<const a: i64, const b: i64 = 4 // a>(v: list<i64, a>) -> i64 => b\n";
+    let bodies = [
+        ("return inner<a, 4 // a>()", "constant.failure"),
+        ("return inner<a>()", "generic.argument_constant"),
+        ("return inner(a: a, b: 4 // a)", "constant.failure"),
+        (
+            "let held = Held<a, 4 // a>(v: xs)\n return 1",
+            "constant.failure",
+        ),
+        (
+            "let held = Held(v: xs)\n return 1",
+            "generic.argument_constant",
+        ),
+        ("return chosen(xs)", "generic.argument_constant"),
+    ];
+    for (body, code) in bodies {
+        let line = 9 + body.matches('\n').count();
+        let checked = module(&format!(
+            "{shared}const fn outer<const a: i64>(xs: list<i64, a>) -> i64 {{\n {body}\n}}\n\
+             const fn fails() -> i64 => outer<0>([])\n\
+             const fn works() -> i64 => outer<2>([1, 2])\n"
+        ));
+        let summary = checked.summary();
+        assert_eq!(summary.len(), 1, "{body}\n{}", checked.report);
+        assert!(
+            summary[0].starts_with(&format!("m.hgl:{line}:")) && summary[0].contains(code),
+            "{body}: {summary:?}\n{}",
+            checked.report
+        );
+    }
+}

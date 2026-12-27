@@ -80,6 +80,7 @@ use super::operands::argument_place;
 use super::read_state::{
     Context, Expected, Footprint, ImmediateBindings, PairPhases, Read, Reading,
 };
+use crate::codes::local::SLICE_UNSUPPORTED;
 use crate::hir::Expr;
 use crate::types::{FunctionType, Type};
 
@@ -307,8 +308,12 @@ impl<'a> Typer<'a> {
         self.readings.trials += 1;
         let value = self.read_source(node, argument_place(ty, node));
         self.readings.trials -= 1;
+        // ERR-9: a slice that waits for core's `slice` has the type of its
+        // row (EXPR-35), and says nothing against the candidate. The reading
+        // that stands reports it, so this one is not kept for that.
+        let waits = (self.results).drop_reports_of(SLICE_UNSUPPORTED, reported);
         let clean = self.results.diagnostics.len() == reported;
-        if let Some(context) = context {
+        if let Some(context) = context.filter(|_| !waits) {
             self.keep_reading(at, expected, context, Read::Value(value.clone()), clean);
         }
         Some((value, clean))

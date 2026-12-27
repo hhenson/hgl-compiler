@@ -531,10 +531,14 @@ parser: done
 
 - `x[a:b:c]` in an index is a slice, each part of which may be left out. A slice is no place to assign to.
 
-analyser: planned
+analyser: partial
 
-- The type of a slice for each row, and `slice.step` (#2936).
+- In value code and in a hook, a slice of a `str`, a `bytes` or a list is the call of core's `slice`, and one of a type of a program the call of its candidate (GEN-19f). A tuple's slice is written out as the elements taken, and a fixed list's, where a fixed list is expected, is the loop form over the positions taken (EXPR-17): its ends and its step are constants, and `x` is evaluated once. A fixed list's is a `list<T, M>` too for an operator's candidate whose parameter is one (GEN-5), a branch of an `if` among them, whatever stands in its other branch: each is held to the place (CTRL-10). So is an entry of a tuple, a list or a loop form, `pick((xs[:2], 0))` (EXPR-8, EXPR-9, EXPR-17), and what `ok` or `err` takes (ERR-2). A generic function's parameter written `list<T, 2>` is such a place too, and the list sliced says what T is (GEN-2). Units: `values/slices`, `values/slice_constants`, `values/sliced_operands`, `values/slice_walks`. Tests: `slices`.
+- A constant step of 0 is `slice.step`, whatever the row's length, in an instance too where a generic argument gives it. A constant of a `T?` is read as its value, and a null one is `constant.failure` (ERR-9). A part that decides a tuple's elements and is no constant is `tuple.index`, or `connection.as_constant`.
+- Left: a slice of a tuple whose type is past the bound of a type's size (GEN-10) is `slice.unsupported`.
+- Left: the pinned core declares no `slice` (hgl_core#835), so a slice that calls it is `slice.unsupported`; a slice of a connection, or by one (GEN-21h), is that too (#2936).
 
-hgraph: planned
+hgraph: partial
 
-- A slice of a value, and of a connection (#2936).
+- Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
+- Left: a slice that calls core's `slice`, and a slice of a connection (#2936).

@@ -47,6 +47,18 @@ pub(super) fn required<T>(entry: Option<T>) -> T {
     entry.expect("a typing read must have its written body, owner and site")
 }
 
+/// The slices at the end of an `if` or a block, or among the entries of a
+/// literal, that is read for its type alone: their place, which is not known
+/// yet, may give each a size.
+pub(super) struct Placeless {
+    pub(super) slices: Vec<Location>,
+    /// Whether each is a `list<T>` till then. It has no type yet where another
+    /// branch has a size, which would be another type (CTRL-10).
+    pub(super) typed: bool,
+    /// Whether one of them is a slice that a place can give a size.
+    pub(super) met: bool,
+}
+
 /// Reads one value function.
 pub(super) struct Typer<'a> {
     /// The fixed context shared by this read and its helpers.
@@ -83,6 +95,12 @@ pub(super) struct Typer<'a> {
     pub(super) spent: bool,
     /// The active requirement tests and their rollback state.
     pub(super) solver: Solver,
+    /// The callee whose `requires` is being judged, and which of its generic
+    /// parameters the call leaves to defaults ([`Typer::with_defaulted`]).
+    pub(super) defaulted: Option<((usize, usize), Vec<usize>)>,
+    /// The slices that wait for their place while an operand is read for its
+    /// type alone ([`Typer::sliced_operand`]).
+    pub(super) placeless: Option<Placeless>,
     /// The requirements found to have no answer for a tie on a nullable
     /// operand (GEN-5, GEN-16).
     pub(super) nullable_ties: NullableTies,
@@ -244,6 +262,8 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
+            defaulted: None,
+            placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),
             selection: Selector::default(),
@@ -783,7 +803,8 @@ pub(super) enum Fact {
     DeferredPackGuard { pack: LocalId, all_valid: bool },
     /// A guard names a child of this entry before its shape is fitted, by
     /// the written `path` from it. The instance still checks the child's own
-    /// admission (TIME-4, GEN-7).
+    /// admission (TIME-4, GEN-7). `key` is `None` where only the instance
+    /// says which entry it is, as in a slice of the pack (FN-19d).
     DeferredChildGuard {
         pack: LocalId,
         /// Only the instance can identify the entry when this is None.

@@ -15,6 +15,7 @@ use crate::types::{Argument, Detail, GenericKind, NamedKind, Parameter, Scalar, 
 use crate::{codes, error};
 
 use super::forms::index_collection;
+use super::forms::is_row;
 use super::requirements::declared_requirement;
 
 mod ties;
@@ -190,6 +191,15 @@ fn language_read(name: &str, first: &Type) -> Option<(&'static str, &'static str
             format!(
                 "no read selects an index candidate for `{first}`: the brackets of \
                  `{read}` are the language's own"
+            ),
+        )),
+        // GEN-19f, condition 2.
+        "slice" if is_row(read) => Some((
+            codes::IMPL_INDEX,
+            "GEN-38",
+            format!(
+                "no slice selects a candidate for `{first}`: the slices of `{read}` are \
+                 core's own"
             ),
         )),
         _ => None,

@@ -1439,6 +1439,7 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
+            defaulted: Vec::new(),
             requirements,
             test_candidates: self.env.test_candidates,
         })
