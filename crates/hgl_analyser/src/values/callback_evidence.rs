@@ -974,6 +974,8 @@ impl ArgumentPatterns {
 pub(super) struct CallbackInputs<'a> {
     /// A dependent pack's entries in written order, including an empty pack.
     pub(super) supplied: Option<&'a [(Option<&'a str>, &'a Expr)]>,
+    /// Written lambdas that need the matched callback parameter's type (FN-17e).
+    pub(super) anonymous_entries: &'a [&'a SourceUse],
     /// Parameters the enclosing declaration will give the callback (FN-8).
     pub(super) excluded: &'a [&'a str],
     /// Positive memberships or equalities that constrain supplied argument types.

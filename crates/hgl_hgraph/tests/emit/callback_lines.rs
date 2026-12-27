@@ -10,7 +10,9 @@ fn a_callback_in_another_modules_instance_keeps_its_line() {
     let emitted = emit_with(
         &[(
             "demo.nullable_branches.hgl",
-            include_str!("../fixtures/demo.nullable_branches.hgl"),
+            include_str!(
+                "../../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.nullable_branches.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );

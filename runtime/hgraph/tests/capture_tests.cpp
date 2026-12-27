@@ -97,40 +97,41 @@ struct Observe {
 };
 
 TEST_CASE("a capture gives the call's value and ticks its error with each failure (ERR-7, ERR-8)") {
-    seen.clear();
-    Attempt::stops.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto boundary =
-            hglrt::capture<CapturedAttempt>(wiring, replayed(wiring, Dense<i64>{5, -3, std::nullopt, 7}));
-        hgraph::wire<Observe>(wiring, hglrt::captured_value(boundary), hglrt::captured_error(boundary));
-    });
-    // ERR-8: the first part stops on failure. Its successor starts at
-    // the next publication, with a fresh count and the old error held.
-    REQUIRE(Attempt::stops.size() == 2);
-    CHECK(Attempt::stops.front() == start + 1us);
-    CHECK(seen == std::vector<Seen>{
-                      {start, 1, false, std::nullopt},
-                      {start + 1us, std::nullopt, true, "numeric.out_of_range"},
-                      {start + 3us, 1, true, std::nullopt},
-                  });
-}
+    const auto check_restart = [](const Dense<i64>& input, const std::vector<datetime>& stops,
+                                  const std::vector<Seen>& publications) {
+        seen.clear();
+        Attempt::stops.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto boundary = hglrt::capture<CapturedAttempt>(wiring, replayed(wiring, input));
+            hgraph::wire<Observe>(wiring, hglrt::captured_value(boundary), hglrt::captured_error(boundary));
+        });
+        CHECK(Attempt::stops == stops);
+        CHECK(seen == publications);
+    };
 
-TEST_CASE("consecutive input ticks start fresh attempts after failures (ERR-8)") {
-    seen.clear();
-    Attempt::stops.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto boundary =
-            hglrt::capture<CapturedAttempt>(wiring, replayed(wiring, Dense<i64>{5, -3, -3, -3, 7}));
-        hgraph::wire<Observe>(wiring, hglrt::captured_value(boundary), hglrt::captured_error(boundary));
-    });
-    CHECK(Attempt::stops == std::vector<datetime>{start + 1us, start + 2us, start + 3us, start + 4us});
-    CHECK(seen == std::vector<Seen>{
-                      {start, 1, false, std::nullopt},
-                      {start + 1us, std::nullopt, true, "numeric.out_of_range"},
-                      {start + 2us, std::nullopt, true, "numeric.out_of_range"},
-                      {start + 3us, std::nullopt, true, "numeric.out_of_range"},
-                      {start + 4us, 1, true, std::nullopt},
-                  });
+    // ERR-8: the successor starts on the next publication with a fresh
+    // count and the last error held.
+    SUBCASE("an input gap after failure") {
+        check_restart(
+            {5, -3, std::nullopt, 7}, {start + 1us, start + 3us},
+            {
+                {start, 1, false, std::nullopt},
+                {start + 1us, std::nullopt, true, "numeric.out_of_range"},
+                {start + 3us, 1, true, std::nullopt},
+            });
+    }
+
+    SUBCASE("consecutive input ticks after failure") {
+        check_restart(
+            {5, -3, -3, -3, 7}, {start + 1us, start + 2us, start + 3us, start + 4us},
+            {
+                {start, 1, false, std::nullopt},
+                {start + 1us, std::nullopt, true, "numeric.out_of_range"},
+                {start + 2us, std::nullopt, true, "numeric.out_of_range"},
+                {start + 3us, std::nullopt, true, "numeric.out_of_range"},
+                {start + 4us, 1, true, std::nullopt},
+            });
+    }
 }
 
 TEST_CASE("restart false ends only this capture on its first failure (ERR-8)") {

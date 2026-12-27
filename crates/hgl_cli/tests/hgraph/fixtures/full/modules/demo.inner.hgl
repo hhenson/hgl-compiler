@@ -1,0 +1,4 @@
+module demo.inner
+# GEN-2, UNIT-6: each generated unit refers to a type from the other
+export struct Inner { value: i64 }
+export const fn same<T>(value: T) -> T => value

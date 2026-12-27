@@ -1,0 +1,133 @@
+module audit.parent_order
+
+# OPS-14, TYPE-16b, OPS-12
+
+abstract struct Leg {}
+struct Fixed : Leg {
+    rate: f64
+}
+struct Timed : Leg {
+    rank: i64
+    at: zoned_datetime
+}
+enum Side { buy, sell }
+struct Point {
+    x: i64
+    y: i64
+}
+struct Mixed : Leg {
+    side: Side
+    size: i64
+    tags: list<i64>
+    stamps: list<zoned_datetime>
+}
+struct Parts : Leg {
+    pair: tuple<i64, str>
+    point: Point
+    names: set<str>
+    note: str?
+}
+abstract struct Inner {}
+struct One : Inner {
+    n: i64
+}
+struct Two : Inner {
+    n: i64
+}
+struct Holder : Leg {
+    inner: Inner
+}
+struct Wrapped : Leg {
+    timed: Timed
+}
+struct Boxed<T> : Leg {
+    value: T
+}
+struct Changes : Leg {
+    rank: i64
+    moved: delta<set<str>>
+    booked: delta<dict<str, i64>>
+}
+abstract struct Mid : Leg {}
+struct Deep : Mid {
+    n: i64
+}
+
+const fn order(lhs: Leg, rhs: Leg) -> CmpResult => lhs <=> rhs
+const fn as_leg(value: Mid) -> Leg => value
+const fn below(lhs: Leg, rhs: Leg) -> bool => lhs < rhs
+const fn at_most(lhs: Leg, rhs: Leg) -> bool => lhs <= rhs
+const fn equal(lhs: Leg, rhs: Leg) -> bool => lhs == rhs
+const fn unequal(lhs: Leg, rhs: Leg) -> bool => lhs != rhs
+
+test parent_order {
+    let low = Fixed(rate: 1.0)
+    let london = Timed(rank: 1, at: @2026-09-03T09:30+01:00[Europe/London])
+    let utc = Timed(rank: 1, at: @2026-09-03T08:30+00:00[UTC])
+    assert order(low, Fixed(rate: 2.0)) == .less
+    assert order(low, london) == .unordered
+    assert order(london, london) == .equivalent
+    assert order(london, utc) == .unordered
+    assert order(london, Timed(rank: 2, at: utc.at)) == .less
+}
+
+test parent_fields {
+    let nan = 0.0 / 0.0
+    assert order(Fixed(rate: 2.0), Fixed(rate: 1.0)) == .greater
+    assert order(Fixed(rate: nan), Fixed(rate: nan)) == .unordered
+    assert order(Fixed(rate: -0.0), Fixed(rate: 0.0)) == .equivalent
+    let buy = Mixed(side: Side.buy, size: 1, tags: [5], stamps: [])
+    assert order(buy, Mixed(side: Side.sell, size: 2, tags: [5], stamps: [])) == .unordered
+    assert order(buy, Mixed(side: Side.buy, size: 2, tags: [], stamps: [])) == .less
+    assert order(buy, Mixed(side: Side.buy, size: 1, tags: [0, 0], stamps: [])) == .less
+    assert order(buy, Mixed(side: Side.buy, size: 1, tags: [4], stamps: [])) == .greater
+    let stamped = Mixed(side: Side.buy, size: 1, tags: [5], stamps: [@2026-09-03T08:30+00:00[UTC]])
+    assert order(buy, stamped) == .unordered
+    assert order(stamped, stamped) == .equivalent
+    let parts = Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: ["a"], note: null)
+    assert order(parts, parts) == .equivalent
+    assert order(parts, Parts(pair: (1, "c"), point: Point(x: 0, y: 0), names: [], note: "x")) == .less
+    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 8), names: [], note: "x")) == .greater
+    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: ["a", "b"], note: "x")) == .less
+    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: ["b"], note: null)) == .unordered
+    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: ["a"], note: "x")) == .unordered
+}
+
+test parent_deltas {
+    let added = delta<set<str>>(added: ["a"])
+    let none = delta<set<str>>()
+    let booked = delta<dict<str, i64>>(updated: ["a": 1], removed: ["b"])
+    let dropped = delta<dict<str, i64>>(removed: ["b"])
+    let full = Changes(rank: 1, moved: added, booked: booked)
+    assert order(full, Changes(rank: 1, moved: added, booked: booked)) == .equivalent
+    assert order(Changes(rank: 1, moved: none, booked: dropped), Changes(rank: 1, moved: none, booked: dropped)) == .equivalent
+    assert order(Changes(rank: 1, moved: none, booked: booked), full) == .unordered
+    assert order(full, Changes(rank: 1, moved: none, booked: booked)) == .unordered
+    assert order(Changes(rank: 1, moved: added, booked: dropped), full) == .unordered
+    assert order(full, Changes(rank: 1, moved: added, booked: dropped)) == .unordered
+    assert order(full, Changes(rank: 2, moved: none, booked: dropped)) == .less
+    assert equal(full, full) && unequal(full, Changes(rank: 1, moved: none, booked: booked))
+}
+
+test parent_nesting {
+    assert order(Holder(inner: One(n: 1)), Holder(inner: One(n: 2))) == .less
+    assert order(Holder(inner: One(n: 1)), Holder(inner: Two(n: 1))) == .unordered
+    let london = Timed(rank: 1, at: @2026-09-03T09:30+01:00[Europe/London])
+    assert order(Wrapped(timed: london), Wrapped(timed: london)) == .equivalent
+    assert order(Wrapped(timed: london), Wrapped(timed: Timed(rank: 2, at: london.at))) == .unordered
+    assert order(Boxed<i64>(value: 1), Boxed<i64>(value: 2)) == .less
+    assert order(Boxed<i64>(value: 1), Boxed<f64>(value: 1.0)) == .unordered
+    assert order(as_leg(Deep(n: 1)), Deep(n: 2)) == .less
+    assert order(as_leg(Deep(n: 1)), Fixed(rate: 1.0)) == .unordered
+}
+
+test parent_operators {
+    let low = Fixed(rate: 1.0)
+    let high = Fixed(rate: 2.0)
+    let london = Timed(rank: 1, at: @2026-09-03T09:30+01:00[Europe/London])
+    let utc = Timed(rank: 1, at: @2026-09-03T08:30+00:00[UTC])
+    assert below(low, high) && !below(high, low) && at_most(low, low)
+    assert !below(low, london) && !below(london, low) && !at_most(low, london)
+    assert equal(low, Fixed(rate: 1.0)) && unequal(low, high)
+    assert equal(london, london) && unequal(london, utc) && unequal(low, london)
+}

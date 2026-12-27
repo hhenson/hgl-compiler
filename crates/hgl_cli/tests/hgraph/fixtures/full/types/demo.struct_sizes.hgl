@@ -1,0 +1,61 @@
+module demo.struct_sizes
+
+# eval-run: compiler, 5 tests: instantiating a field size from a value parameter
+# TYPE-10, GEN-10, NUM-1
+struct Sized<const N: i64> {
+    a: list<i64, N>
+    b: list<i64, N + 1>
+}
+struct Box<const N: i64> { v: list<i64, N> }
+struct Plain<N> { v: list<i64, N + 1> }
+struct Sizes<const N: i64, const M: i64> {
+    minus: list<i64, N * 2 - M>
+    quotient: list<i64, N // M>
+    remainder: list<i64, (N - 7) % M>
+    negated: list<i64, -N + 7>
+    boxes: list<Box<N + 1>, 1>
+    plain: Plain<N - 1>
+}
+abstract struct Parent<const N: i64> { v: list<i64, N> }
+struct Child<const N: i64> : Parent<N + 1> { w: list<str, N + 1> }
+struct Row<const N: i64, ...Ts> {
+    cells: tuple<...Ts>
+    v: list<i64, N + 1>
+}
+
+const fn parent(child: Child<1>) -> Parent<2> => child
+const fn sizes() -> Sizes<4, 2> => Sizes<4, 2>(
+    minus: [1, 2, 3, 4, 5, 6],
+    quotient: [1, 2],
+    remainder: [9],
+    negated: [1, 2, 3],
+    boxes: [Box<5>(v: [1, 2, 3, 4, 5])],
+    plain: Plain<3>(v: [1, 2, 3, 4]),
+)
+
+fn pass(sizes: Sizes<4, 2>) -> Sizes<4, 2> {
+    when all_valid(sizes) { return sizes }
+}
+
+test a_size {
+    let xs: list<i64, 2> = [1, 2]
+    let z: list<i64, 3> = [5, 6, 7]
+    assert Sized<2>(a: xs, b: z).b == [5, 6, 7]
+}
+
+test each_operation {
+    assert sizes().minus[5] == 6
+    assert sizes().remainder == [9]
+    assert sizes().boxes[0].v[4] == 5
+    assert sizes().plain.v[3] == 4
+}
+
+test a_parent {
+    assert parent(Child<1>(v: [1, 2], w: ["a", "b"])).v == [1, 2]
+}
+
+test beside_a_pack {
+    assert Row<1, str, i64>(cells: ("a", 1), v: [1, 2]).v[1] == 2
+}
+
+test a_node { assert eval pass([sizes()]) == [sizes()] }

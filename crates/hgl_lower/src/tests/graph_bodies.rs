@@ -184,7 +184,8 @@ fn each_graph_has_one_place() {
 /// even when expansion gives its operand a fresh local in each pass.
 #[test]
 fn returning_loops_keep_reads_at_the_consumer() {
-    let source = include_str!("graph_bodies/returning_readers.hgl");
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/selection/returning_readers.hgl");
     let program = program(&[("returning_readers.hgl", source)]);
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);

@@ -1,0 +1,21 @@
+module audit.abstract_one_field
+
+# TYPE-6, TYPE-3, TYPE-4, TYPE-8
+abstract struct Base {}
+struct Wrap: Base { inner: Base? = null }
+struct AtomicWrap: Base { inner: atomic<Base>? = null }
+struct Slot<T> { x: T? }
+const fn direct() -> bool => Wrap(inner: Wrap()).inner != null
+const fn via_let() -> bool {
+    let inner = Wrap()
+    return Wrap(inner: inner).inner != null
+}
+const fn box_it(w: Wrap?) -> any? => w
+const fn read_atomic() -> Base? => AtomicWrap().inner
+const fn direct_atomic() -> bool => AtomicWrap(inner: AtomicWrap()).inner != null
+test lost_nesting {
+    assert direct() && via_let()
+    assert box_it(null) == null && box_it(Wrap()) != null
+    assert Slot<Wrap>(x: null).x == null && Slot<Wrap>(x: Wrap()).x != null
+    assert read_atomic() == null && direct_atomic()
+}

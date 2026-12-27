@@ -15,8 +15,31 @@ pub(super) fn workspace(
     workspace: &Workspace,
     previous: Option<&PreviousBuild>,
 ) -> Result<(), String> {
-    clean(&workspace.directory, previous, &workspace.inputs)
-        .map_err(|error| format!("cannot clean {}: {error}", workspace.directory.display()))
+    let failed = |error| format!("cannot clean {}: {error}", workspace.directory.display());
+    // #3476: validate the outer inventory before deleting anything from
+    // the other one. A source may alias an output in either directory.
+    let paths = removals(&workspace.directory, previous, &workspace.inputs).map_err(failed)?;
+    for tests in [false, true] {
+        if let Some(other) = workspace.other(tests, false)? {
+            let inventory = PreviousBuild::read(&other);
+            let failed = |error| format!("cannot clean {}: {error}", other.directory.display());
+            let paths =
+                removals(&other.directory, inventory.as_ref(), &other.inputs).map_err(failed)?;
+            // Keep only the ownership header. Empty output directories and
+            // edited files may survive a clean, and a lock alone proves nothing.
+            let manifest = other.manifest();
+            if let Some((last, products)) = paths.split_last()
+                && last == &manifest
+            {
+                remove_files(products).map_err(failed)?;
+                other.empty_manifest()?;
+            } else {
+                remove_files(&paths).map_err(failed)?;
+            }
+        }
+    }
+    workspace.inputs.validate()?;
+    remove_files(&paths).map_err(failed)
 }
 
 fn has_header(path: &Path, header: &str) -> io::Result<bool> {
@@ -56,6 +79,9 @@ fn object_stem<'a>(dir: &str, name: &'a str) -> Option<&'a str> {
 
 fn is_recorded_product_name(dir: &str, name: &str) -> bool {
     match dir {
+        "modules" => {
+            name != "mod-core.pch.h" && name.starts_with(super::build::CORE_PRODUCT_PREFIX)
+        }
         // Objects (`.o`) and any compiler side products (`-fdump-*`, `.dwo`,
         // `.gcno`, etc.) recorded in the workspace stamps; clean() still
         // requires an exact digest match in the stamps before deleting.
@@ -147,7 +173,23 @@ fn remove_files(paths: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
-fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) -> io::Result<()> {
+/// A foreign manifest always wins over a stamp. Without a manifest,
+/// require a recognized stamp before treating a directory as ours.
+pub(super) fn owns_workspace(root: &Path, stamped: impl FnOnce() -> bool) -> io::Result<bool> {
+    let manifest = root.join("build.ninja");
+    Ok(match fs::symlink_metadata(&manifest) {
+        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => true,
+        Ok(_) => return Err(io::Error::other("build.ninja is not an HGL build manifest")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => stamped(),
+        Err(e) => return Err(e),
+    })
+}
+
+fn removals(
+    root: &Path,
+    previous: Option<&PreviousBuild>,
+    inputs: &SourceIndex,
+) -> io::Result<Vec<PathBuf>> {
     // Check every output directory before inspecting children. Never follow a
     // directory link into a source tree, a shared native cache or another build.
     for dir in [
@@ -182,13 +224,7 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) ->
             _ => {}
         }
     }
-    let manifest = root.join("build.ninja");
-    let owned = match fs::symlink_metadata(&manifest) {
-        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => true,
-        Ok(_) => return Err(io::Error::other("build.ninja is not an HGL build manifest")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => previous.is_some(),
-        Err(e) => return Err(e),
-    };
+    let owned = owns_workspace(root, || previous.is_some())?;
     // A failed first build may leave its directory empty. A foreign workspace
     // with colliding files must never be adopted by a clean.
     if !owned {
@@ -217,6 +253,7 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) ->
     let mut recorded_products = Vec::new();
     if owned && let Some(previous) = previous {
         for dir in [
+            "modules",
             "obj/modules",
             "obj/tests",
             "obj/applications",
@@ -276,15 +313,13 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) ->
     let mut markers = Vec::new();
     if owned {
         markers.extend(STAMP_FILES.into_iter().map(|p| root.join(p)));
-        markers.push(manifest);
+        markers.push(root.join("build.ninja"));
     }
 
     inputs.validate().map_err(io::Error::other)?;
-    for path in recorded_products
-        .iter()
-        .chain(&generated_sources)
-        .chain(&markers)
-    {
+    recorded_products.extend(generated_sources);
+    recorded_products.extend(markers);
+    for path in &recorded_products {
         match fs::symlink_metadata(path) {
             Ok(info) if info.is_dir() => {
                 return Err(io::Error::other(format!(
@@ -301,10 +336,7 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>, inputs: &SourceIndex) ->
             .check(path, "clean output")
             .map_err(io::Error::other)?;
     }
-    remove_files(&recorded_products)?;
-    remove_files(&generated_sources)?;
-    remove_files(&markers)?;
-    Ok(())
+    Ok(recorded_products)
 }
 
 #[cfg(test)]
@@ -312,7 +344,7 @@ mod tests {
     use super::*;
 
     fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
-        super::clean(root, previous, &SourceIndex::default())
+        remove_files(&removals(root, previous, &SourceIndex::default())?)
     }
 
     fn write_manifest(root: &Path) {
