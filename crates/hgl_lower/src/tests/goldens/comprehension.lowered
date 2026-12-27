@@ -619,19 +619,6 @@
       %1: list<i64, 0> = each children %0 count 0 names [item#1] entry %0 count 0 @0:797..832
         pass
           steps
-            %0: i64 = call m.copy [0] (p0@0 item#1) @0:821..831
-                [0] callee:
-                  Function {
-                    module: 1,
-                    declaration: 1,
-                    generics: [],
-                    type_packs: [],
-                    defaulted: [],
-                    requirements: [],
-                    defer_pack_members: false,
-                    contextual: [],
-                    test_candidates: None,
-                    options: None,
-                  }
+            %0: i64 = silent i64 @0:821..831
       return: list<i64, 0> = alias %1 @0:797..832
 === nodes 0

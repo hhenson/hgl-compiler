@@ -1,0 +1,22 @@
+module demo.names
+# UNIT-12: generated identifiers avoid collisions with C++ keywords and platform macros
+struct hgl_name {
+    hgl_enum: i64
+    name: i64
+    major: i64
+    minor: i64
+}
+const fn issubnormal(typeof: i64) -> i64 => typeof
+const fn htobe16(alloca: i64, major: i64) -> i64 => alloca + major
+const fn linux(unix: i64, min: i64, max: i64) -> i64 => unix + min + max
+const fn check(verify: i64, BIG_ENDIAN: i64, FMT_BASE_H: i64) -> i64 => verify + BIG_ENDIAN + FMT_BASE_H
+const fn out(kept: i64, wiring: i64, frame: i64, errno: i64, EOF: i64) -> i64 => kept + wiring + frame + errno + EOF
+test each_is_its_own {
+    let timerclear = issubnormal(1)
+    let std = hgl_name(hgl_enum: 1, name: 2, major: 3, minor: 4)
+    assert htobe16(timerclear, 2) == 3
+    assert linux(4, 5, 6) == 15
+    assert check(1, 2, 3) == 6
+    assert out(1, 2, 3, 4, 5) == 15
+    assert std.hgl_enum + std.name + std.major + std.minor == 10
+}

@@ -60,6 +60,12 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
   `pub mod tests`, away from its functions. A connection with no name in HGL is `temp0`, `temp1` within its statement.
 - Rust compiles no call of a function that is not there: what reaches a form not written is left out with it, and a test says which.
 
+**As built (R2.7, hgl-compiler#3103).**
+- Each supported instance has a wiring function in its declaring module's crate, with its lowering suffix in the name.
+  Each node instance defines its own Rust piece type. The three supported type arguments are `i64`, `f64` and `bool`.
+  A type from a later module would require a reverse crate dependency, so the target declines the type by name.
+- A reference from emitted code brings in the functions it reaches in core. The generated core crate contains those functions.
+
 ## 4. Shared lowering and the node IR [D 7] [S]
 **Behaviour.** A move of a decision into lowering leaves the hgraph target's C++ byte for byte, temporary numbers
 included; a change of C++ text is a pull request of its own. Test: C++ goldens, `compare-emit.sh`, a falling count of
@@ -625,7 +631,11 @@ disk is the recording. The reader's connector polls through the loop.
 The engine's `replay` (R2.2, hgl-compiler#3098) is one node, generic over the type, with no input. Its `const` is the list of cells,
 each the time since the start and the value; `_` is no cell. In `start` it asks for the wake of the first, and with each value it
 publishes for that of the next: one hint, no allocation in a tick, no wake for an empty list. The list is `Cells<T>`, the one
-`Stored` type that owns a list for a `const`; the plan holds it and drops it. The test host reads the result after each cycle, in place of `record`.
+`Stored` type that owns a list for a `const`; the plan holds it and drops it.
+The test host observes the graph result through a scheduled dependent node
+(CEVAL-4, CEVAL-6). On a failed cycle, the record keeps a cell if that node ran
+before the failure. Graph rank and wiring order within a rank determine which
+runs first.
 Every input not fixed by T passes the tap, which can log `(T, channel, count taken)`: a real-time run replays over
 that log and the kept queues. A checkpoint is kept possible (`init` apart from `restore`, all named by path), not
 built. Operations: static descriptions, a status page and an event ring written by the graph thread, in the walk only.

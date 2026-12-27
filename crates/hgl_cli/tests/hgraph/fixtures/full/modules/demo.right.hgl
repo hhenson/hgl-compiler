@@ -1,0 +1,11 @@
+module demo.right
+# TYPE-7: the generated header declares an imported enum before its definition
+use demo.left::{Side}
+const fn flip(side: Side) -> Side => if side == .up { .down } else { .up }
+test it_finds_the_enum {
+    assert flip(.up) == .down
+}
+test a_test_alone_names_it {
+    let side = Side.up
+    assert side == Side.up
+}
