@@ -1,0 +1,8 @@
+module demo.outer
+# GEN-2, UNIT-6: each generated unit refers to a type from the other
+use demo.inner::{Inner, same}
+struct Outer { inner: Inner }
+test each_names_the_other {
+    let outer = Outer(inner: Inner(value: 4))
+    assert same(outer) == outer && same(outer).inner.value == 4
+}

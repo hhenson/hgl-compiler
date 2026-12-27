@@ -1,0 +1,22 @@
+module probes.run_lifecycle
+fn fail_start(const divisor: i64) {
+    start { let checked = 1 // divisor }
+    when {}
+}
+fn fail_stop(const divisor: i64) {
+    when {}
+    stop { let checked = 1 // divisor }
+}
+test zero_length_runs_start {
+    assert raises("numeric.division_by_zero") { eval{length: 0us} fail_start(divisor: 0) }
+}
+test zero_length_runs_stop {
+    assert raises("numeric.division_by_zero") { eval{length: 0us} fail_stop(divisor: 0) }
+}
+test lower_bound {
+    assert raises("run.bounds") { eval{start: never, length: 1us} fail_start(divisor: 0) }
+}
+test upper_bound {
+    assert raises("run.bounds") { eval{end: forever} fail_start(divisor: 0) }
+}
+# eval-run: compiler, 4 tests: CRUN-1, CRUN-3: generated hooks run even for an empty interval, after bounds checks

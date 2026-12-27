@@ -26,13 +26,14 @@ use crate::annotation::{self, MatchRegion};
 use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
 use crate::{CaseSelection, Expectation, Outcome, Problem, errors, meets};
 
-/// TST-12 to TST-15: the normal suite's source positions, before analysis,
-/// selection or execution. Count owners directly from the annotations,
-/// independently of the list of cases sent for checking.
+/// TST-12 to TST-15, TST-17: collect source positions before analysis or
+/// execution, including integration cases only when requested. Read owners
+/// from annotations independently of the list of cases sent for checking.
 pub fn inventory(
     sources: &SourceMap,
     files: &[ParsedFile],
     diagnostics: &Diagnostics,
+    integration: bool,
 ) -> Vec<(crate::CaseKind, crate::Place)> {
     use crate::{CaseKind, Place};
     use hgl_parser::HasSpan;
@@ -43,7 +44,9 @@ pub fn inventory(
     let mut omitted = HashMap::<_, std::collections::HashSet<_>>::new();
     for (index, _) in &parsed.owned {
         let owner = &parsed.candidates[*index];
-        if omitted.entry(owner.file).or_default().insert(owner.span) && !owner.integration {
+        if omitted.entry(owner.file).or_default().insert(owner.span)
+            && (integration || !owner.integration)
+        {
             cases.push((
                 CaseKind::Rejection,
                 Place::new(sources, owner.file, owner.start),
@@ -66,7 +69,9 @@ pub fn inventory(
             .root
             .descendants()
             .filter_map(TestDecl::cast)
-            .filter(|test| !test.is_integration() && survives(test.syntax().span()))
+            .filter(|test| {
+                (integration || !test.is_integration()) && survives(test.syntax().span())
+            })
             .filter_map(|test| Some(test.name()?.span()));
         // SDOC-9: an opening fence identifies its example even when two
         // declarations share a name.

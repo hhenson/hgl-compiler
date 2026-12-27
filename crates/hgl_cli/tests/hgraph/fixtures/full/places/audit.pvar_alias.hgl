@@ -1,0 +1,9 @@
+module audit.pvar_alias
+
+# FN-15, EXPR-3
+const fn both(var a:i64,var b:i64) {a=11
+b=22}
+const fn changed()->i64 {var x=0
+both(x,x)
+return x}
+test copyout {assert changed()==22}

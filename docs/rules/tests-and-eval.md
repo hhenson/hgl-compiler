@@ -4,13 +4,15 @@
 
 ## TST-1
 
-parser: done
+parser: partial
 
+- Left: `dispatch` in a named test (GEN-39a, #3844).
 - An unnamed test context holds functions, structs, enums and named tests only
 - A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
 
-analyser: done
+analyser: partial
 
+- Left: test-local dispatches (#3844) and their candidates across tests (#3845).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
@@ -62,6 +64,10 @@ analyser: partial
 
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator; the other side is a trace of the same cells
+
+lowering: done
+
+- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality.
 
 hgraph: done
 
@@ -193,6 +199,10 @@ analyser: done
 
 - `assert raises` takes one string literal whose value is an accepted code of the test's module (`test.raises_code`, ERR-16): an execution code of the catalogue, `value.index_out_of_range` among them, a code of its `errors` block, or one of a module it imports
 
+lowering: done
+
+- The test plan keeps the expected code and the block's statement order, including each copy of a field loop (CTRL-12).
+
 hgraph: done
 
 - Emits an assertion and its `raises` block. A matching escaping failure passes after
@@ -266,7 +276,8 @@ runner: done
 hgraph: done
 
 - Registers executable cases by module and name and reports their execution status to
-  the runner.
+  the runner. Partial native builds track registered identities separately from
+  the complete case list (#3790).
 
 ## TST-16
 

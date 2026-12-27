@@ -1,0 +1,10 @@
+module audit.nested_requested_decl
+
+# GEN-2, GEN-5
+operator chosen<R>() -> R
+impl const fn chosen() -> i64 => 7
+impl const fn chosen() -> f64 => 8.0
+operator receive<T>(x: T) -> i64
+impl const fn receive(x: i64) -> i64 => x + 2
+const fn wrapper() -> i64 => receive(chosen())
+test requested { assert wrapper() == 9 }

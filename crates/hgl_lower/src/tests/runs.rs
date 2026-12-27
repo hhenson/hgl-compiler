@@ -131,6 +131,7 @@ fn a_replay_with_no_instance_is_refused_in_its_plan() {
     let runs = Runs::of(
         &program,
         &Instances::default(),
+        &crate::operations::Operations::of(&program),
         &Collector::default(),
         PASSES,
     );
@@ -510,7 +511,8 @@ integration_test tails {
     };
     let alternative = crate::graphs::alternative_statements(otherwise.as_deref());
     assert!(matches!(
-        plan.statement_for(&alternative[0], &body.locals),
+        plan.step_for(&alternative[0], &body.locals)
+            .map(|step| step.action),
         Some(TestStatement::Other(Other::Value(_)))
     ));
     let places = evals(&program, test);
