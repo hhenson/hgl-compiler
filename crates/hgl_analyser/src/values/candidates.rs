@@ -2625,16 +2625,6 @@ impl<'a> Typer<'a> {
         if !result_fits || !among {
             return false;
         }
-        let mut declared = vec![None; signature.parameters.len()];
-        for (parameter, index) in public
-            .parameters
-            .iter()
-            .zip(public.candidate_parameters(signature))
-        {
-            if let Some(index) = index {
-                declared[index] = Some(parameter);
-            }
-        }
         // Match each supplied argument, including every entry a pack captures.
         let value_candidate = candidate.kind.role() == Some(Role::Value);
         for (given, &place) in given.iter().zip(bound) {
@@ -2658,43 +2648,28 @@ impl<'a> Typer<'a> {
                 return false;
             }
         }
-        for (index, parameter) in signature.parameters.iter().enumerate() {
-            let count = bound
-                .iter()
-                .filter(|place| place.parameter() == Some(index))
-                .count() as u64;
-            let admitted = if parameter.pack.is_some() {
+        signature
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| parameter.pack.is_some())
+            .all(|(index, parameter)| {
+                let count = bound
+                    .iter()
+                    .filter(|place| place.parameter() == Some(index))
+                    .count() as u64;
                 let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
                 count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
-            } else {
-                // GEN-6f, GEN-6g, UNIT-8: only a parameter written as
-                // nullable supplies implicit null.
-                count != 0
-                    || parameter.has_default
-                    || wanted
-                        .callback
-                        .as_ref()
-                        .and_then(|callback| callback.reflected)
-                        .is_some_and(|excluded| {
-                            let name =
-                                declared[index].map_or(&parameter.name, |public| &public.name);
-                            excluded.contains(&name.as_str())
-                        })
-                    || declared[index].is_some_and(|public| {
-                        public.has_default
-                            // GEN-6: the public default `null` does not
-                            // supply a narrowed, non-nullable candidate input.
-                            && (!matches!(public.ty, Type::Nullable(_))
-                                || default_at(self.env.program, operator, public)
-                                    .is_none_or(|default| !written_null(&default)))
-                    })
-                    || matches!(written.parameters[index].ty, Type::Nullable(_))
-            };
-            if !admitted {
-                return false;
-            }
-        }
-        true
+            })
+            && self.fixed_candidate_inputs_supplied(
+                (signature, written),
+                (operator, public),
+                bound,
+                wanted
+                    .callback
+                    .as_ref()
+                    .and_then(|callback| callback.reflected),
+            )
     }
 
     /// True when the candidate `signature`, of an operator whose public
