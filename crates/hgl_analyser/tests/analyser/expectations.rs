@@ -6,6 +6,7 @@
 //! #1333), and is not checked here.
 
 use crate::common;
+use hgl_analyser::Obligations;
 
 use common::check;
 

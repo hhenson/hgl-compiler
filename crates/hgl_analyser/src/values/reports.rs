@@ -2,6 +2,7 @@
 //! call or read its payload. Keep those observations append-only so that
 //! Results can undo them and a cached reading can replay them (#1039).
 
+use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -20,6 +21,8 @@ use crate::{
     Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
 };
 
+/// The equalities the tests of a program use.
+#[ext(EqualityRecords)]
 impl TestEqualities {
     pub(super) fn record(&mut self, scope: TestCandidateScope, reports: Reports) {
         for call in reports.finish(None) {

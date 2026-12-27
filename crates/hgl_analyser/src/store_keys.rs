@@ -10,6 +10,11 @@
 //! a `get` of another type than an earlier use of the key has (TIME-12,
 //! core's CAP-6); the later use".
 
+use crate::const_inputs::StoreRouteReads;
+use crate::known_constants::KnownBindings;
+use crate::values::DeclarationOperands;
+use crate::values::SelectingTerms;
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
@@ -221,6 +226,8 @@ fn in_generic_body(program: &Program, at: Location) -> bool {
     })
 }
 
+/// The store keys of a call, for later stages.
+#[ext(StoreKeys)]
 impl Program {
     /// Parameter slots a key reads, including reads reified as literals in an
     /// instance. Their lexical use locations retain the original provenance.

@@ -11,6 +11,7 @@
 //! arguments at once: no argument stands in for another, and none is counted
 //! up to a limit.
 
+use crate::substitution::Specialization;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;

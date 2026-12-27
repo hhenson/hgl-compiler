@@ -15,6 +15,9 @@ use crate::program::{Binding, DeclarationKind, Role};
 use crate::types::{
     Argument, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter, Signature, Type,
 };
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::requirements::RequirementSource;
 use crate::{Program, ReflectedPack, codes, error};
 use hgl_diagnostics::{Category, Location};
 

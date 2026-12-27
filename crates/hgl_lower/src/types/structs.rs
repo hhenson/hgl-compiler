@@ -1,6 +1,7 @@
 //! Lowering queries about the structs named by a field and the parents
 //! of a struct, with their generic arguments (TYPE-6, TYPE-3).
 
+use hgl_analyser::LayoutChecks;
 use std::collections::HashSet;
 
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};

@@ -6,6 +6,7 @@
 use crate::declared::names_parameter;
 use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
+use crate::layout_queries::LayoutChecks;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, StructType, Type,
 };
