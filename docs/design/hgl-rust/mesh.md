@@ -8,8 +8,8 @@ results".
 
 | Standing | What |
 | --- | --- |
-| Decided by the owner, 25 and 27 December, on the issue | `mesh` is a kind of declaration of its own, beside `operator`, with implementations chosen by `requires` and by the key's actual type. One asks by its name, as of a `subscribe`: "just use normal subscriptions". A `map` makes a collection. Members ask each other in one cycle, also those of two meshes; an ask from outside is answered in the next, or at once where the member lives. What is a circle, and that it is an error as a value, so that every mesh gives a `result<T, error>`. A failure is as in a `map`, and an error on purpose a `result` (section 2) |
-| **Open with the owner** | Whether a mesh may have a default block, as a `dispatch` has (#3793) |
+| Decided by the owner, 25 and 27 December, on the issue | `mesh` is a kind of declaration of its own, beside `operator`, with implementations chosen by `requires` and by the key's actual type. It may have a default block, as a `dispatch` has, and the text for choosing is one for both (#3793). One asks by its name, as of a `subscribe`: "just use normal subscriptions". A `map` makes a collection. Members ask each other in one cycle, also those of two meshes; an ask from outside is answered in the next, or at once where the member lives. What is a circle, and that it is an error as a value, so that every mesh gives a `result<T, error>`. A failure is as in a `map`, and an error on purpose a `result` (section 2) |
+| Open with the owner | Nothing of this page alone. Whether an abstract struct can be a key where a struct that inherits from it holds an `f64` is hgl_spec#665 |
 | In no rule yet | All of it. What the rules need is at the end of "In HGL" |
 
 **Main case: pricing and risk.** Members are prices or risk measures. An option asks for its underlying and a volatility, a
@@ -61,10 +61,8 @@ const fn summed(parts: dict<str, result<f64, error>>) -> result<f64, error> {
     return ok(total)
 }
 
-# The price of an id. It has no body: the implementations have.
-mesh price(id: str) -> result<f64, error>
-
-impl fn price(id: str) -> result<f64, error> {
+# The price of an id.
+mesh price(id: str) -> result<f64, error> {
     let terms = terms_of(id)
     switch terms.kind {
         case .share: { return ok(spot_of(id)) }
@@ -83,8 +81,9 @@ fn book(positions: dict<str, f64>) -> dict<str, result<f64, error>> =>
 ```
 **Why a `result`:** wrong terms can close a circle, and each price on it is then an `err`. So every mesh gives one (section 2, "A circle in the data").
 
-- **A call of a mesh in an implementation of a mesh is in line,** whichever mesh it is: the member is made if it is absent, and the reader sees its result of this cycle. That
-  holds in all that stands in the implementation, a branch, a `map` or a `capture`, and in the graphs that it calls.
+- **A call of a mesh in an implementation of a mesh is in line,** whichever mesh it is. The body above is an implementation, as an `impl fn` is (below). The member is made if
+  it is absent, and the reader sees its result of this cycle. That holds in all that stands in the implementation, a branch, a `map` or a `capture`, and in the graphs that it
+  calls.
 - **Anywhere else it is a request,** as of a `subscribe` (section 1). Which of the two a call is, is known when the graph is built.
 - **`map(price, wanted)` makes a collection** (the owner), for a `wanted` of `set<str>`. It has an entry for each key of `wanted` and no other, from the cycle in which
   the key enters, and the entry has a value once the price is there (MAP-7, MAP-10). What only a member asked for is not in it: a total must not
@@ -138,7 +137,8 @@ A `reduce` over a dictionary asks for a commutative function (RED-4). A sum of t
 `summed` gives the first that its loop meets, and a dictionary promises no order (CTRL-12). So which of several `err` a basket shows is not promised.
 
 ### Implementations, and the key's actual type
-An implementation is an `impl fn`. As with an operator there can be several, in any module that imports the mesh (GEN-4b), with a `requires` or without:
+The body of a mesh is its **default block** (the owner). A simple mesh is one declaration with its block, as `price` is. An `impl fn` is for a special case. As with an operator
+there can be several, in any module that imports the mesh (GEN-4b), with a `requires` or without:
 ```hgl
 abstract struct Instrument { id: str }
 
@@ -151,9 +151,10 @@ struct Option : Instrument {
 
 subscribe vol_of(id: str) -> f64
 
-mesh worth(what: atomic<Instrument>) -> result<f64, error>
-
-impl fn worth(what: atomic<Share>) -> result<f64, error> => ok(spot_of(what.id))
+# The block is the default: a `Share` takes it.
+mesh worth(what: atomic<Instrument>) -> result<f64, error> {
+    return ok(spot_of(what.id))
+}
 
 impl fn worth(what: atomic<Option>) -> result<f64, error> =>
     option(worth(what.on), ok(vol_of(what.on.id)), convert<f64>(what.strike))
@@ -161,27 +162,37 @@ impl fn worth(what: atomic<Option>) -> result<f64, error> =>
 `option` and `spot_of` are those of `book`. The strike is an `i64` since a key holds no `f64` (below), and a value that has a type is converted by `convert` alone
 (EXPR-5).
 
-An operator chooses by the types that the call is written with. A call with an `atomic<Instrument>` finds none of these two today (`operator.no_candidate`, run).
-A mesh needs four things more:
+An operator chooses by the types that the call is written with. A call with an `atomic<Instrument>` finds no `impl fn` for a struct that inherits from it today
+(`operator.no_candidate`, run). A mesh needs five things more. But for the first, a `dispatch` needs the same, so their text is one (the owner):
 1. **When.** The steps of GEN-5 run as the member is built, with the type that its key has: `atomic<Option>`. The key of a member never changes, so once is
-   enough. For other operators the value behind a connection can change its type while the program runs, so this is for `mesh` alone. For such a value there is to be `dispatch` (#3793).
-2. **The nearest parent.** The type itself wins over a parent, as now (GEN-5l). Of two implementations that take the key as a parent, `atomic<Instrument>` and
-   `atomic<Derivative>`, the one whose parent inherits from the other's wins. Today that is `operator.ambiguous` (run). Two parents that have nothing to do with each
+   enough. The value behind a connection can change its type while the program runs: that is for `dispatch` (#3793).
+2. **The type itself, then the nearest parent, then the block.** The type itself wins over a parent, as now (GEN-5l). Of two `impl fn` that take the key as a parent, the one
+   whose parent inherits from the other's wins. Today that is `operator.ambiguous` (run with `atomic<Instrument>` and `atomic<Derivative>`). Two parents that have nothing to do with each
    other stay ambiguous. This is for every operator (proposed), as a part of R6 (GEN-5n, GEN-12): it decides only where R5 has left both, so only calls that are
    ambiguous today change. In R5 it could make a call ambiguous that is accepted now, where another argument decides.
-3. **Errors come when the application is built.** Concrete structs are final (TYPE-3), so the program knows each one that inherits from `Instrument`, a generic one with
-   each set of arguments that the program uses. One with no implementation, or with two equally good ones, is refused there, and never in a run. The price: a struct
-   that any module adds later breaks the application, also if nobody ever asks for it. Where the family is open, an implementation for `Instrument` itself takes the rest.
-4. **A narrower key.** An operator's candidate takes each parameter as the type that the operator gives it (GEN-6b), so `atomic<Share>` would be refused above. An
-   implementation of a mesh may take the key as a struct that inherits from the declared one, or as a type parameter for such structs. A generic parameter in the declaration is no way round: each type
+3. **Without a block, every type must be covered** (the owner). Concrete structs are final (TYPE-3), so whoever builds an application knows each one that inherits from
+   `Instrument`, in all its modules, a generic one with each set of arguments that the program uses. The build names each that has no implementation, neither its own nor a
+   parent's, also if nobody ever asks for it. So a struct that a module adds later breaks the application until it is covered. With a block nothing is missing, and a type
+   that somebody forgot takes the block. Two equally good ones are refused at the build in either case.
+   - Only a mesh that the program calls is judged (SVC-11, item 7), each instance by itself. So a library that leaves the implementations to an application can run its other
+     tests. A struct that a named test declares must be covered in that test only (TST-1).
+   - A type that the build could not know, say from another process, and that nothing covers is a failure that nobody declared. It names the mesh and the type. It comes as
+     the member is made, so no `capture` inside holds it, and the run ends (proposed).
+4. **A narrower key.** An operator's candidate takes each parameter as the type that the operator gives it (GEN-6b), so `atomic<Option>` would be refused above. Where
+   the key is declared as an abstract struct, an `impl fn` of a mesh takes it as a struct that inherits from that one, or as a type parameter whose `requires` does not hold of
+   that one. All else is refused: `any`, a type with a `?`, a struct that does not inherit from `Instrument`. A generic parameter in the declaration is no way round: each type
    would be an instance of its own, and who holds an `atomic<Instrument>` would ask the instance of `Instrument`, and not that of the actual type.
+5. **The declared type itself is the block's.** Beside a block, an `impl fn` for `atomic<Instrument>` is refused as a duplicate (the owner). Without one it is refused too: any
+   module could switch off the coverage for all with it. A generic one with no `requires`, or with `T is Instrument`, would do the same, so point 4 refuses it.
+   `T is Derivative` and `T in {Share, Option}` stay.
 
 - **A `requires` sees the key's own type, and ranks nothing.** `impl fn worth<T>(what: atomic<T>) -> result<f64, error> requires T is Derivative` takes the key as the type it is, so it
-  wins over every implementation for a parent, also over a nearer one (GEN-5l; run by the architect with an operator). Two that differ only in their `requires` and
+  wins over every `impl fn` for a parent, also over a nearer one (GEN-5l; run by the architect with an operator). Two that differ only in their `requires` and
   both hold are ambiguous (run by the architect). So "all derivatives" is written `atomic<Derivative>`, and a `requires` is for what a type cannot say.
-- **No `impl const fn`** (proposed): a value function can ask for nobody and join no service. An `impl fn` calls one in a line. To allow it later breaks no program.
-- **With a `str` for the key there is one implementation,** since the type is always `str`. What VOD is stands in its terms, so the `switch` stays. To
-  choose by type, who asks must know what they ask for.
+- **No `impl const fn`** (proposed): a value function can ask for nobody and join no service. A block or an `impl fn` calls one in a line. To allow it later breaks no program.
+- **With a `str` for the key the type chooses nothing,** so there is one implementation: the block. Without a block it is a single `impl fn` for the `str` itself, so a library
+  can leave it to an application. That holds of every key that is no abstract struct (proposed). What VOD is stands in its terms, so the `switch` stays. To choose by type, who
+  asks must know what they ask for.
 - A key holds no `f64` (TYPE-1). Whether that is so for a struct behind an abstract one is hgl_spec#665.
 
 ### A mesh behind a service
@@ -209,9 +220,10 @@ An implementation of `price` asks by `price`, never by `quotes`: the adaptor cal
 | Rule | What |
 | --- | --- |
 | LEX-10 | `mesh` as a contextual name where a top-level item begins, as `subscribe` is |
-| GEN-4, GEN-4a | `mesh` as a declaration beside `operator`; an `impl fn` names an operator or a mesh |
+| GEN-4, GEN-4a | `mesh` as a declaration beside `operator`, with a block or without; an operator has none. An `impl fn` names an operator or a mesh |
+| A new one, for `mesh` and `dispatch` | Points 2 to 5 of "Implementations": the order, what must be covered, the narrower key, and what is the block's. Codes for a type that is not covered, for an `impl fn` that would take the declared type itself, and for the failure in a run |
 | GEN-5, GEN-5n, GEN-12 | The nearest parent, in R6. For a mesh the choice is made as the member is built |
-| GEN-6b | An implementation of a mesh may take the key as a struct that inherits from the declared one, or as a type parameter for such structs |
+| GEN-6b | Of a key declared as an abstract struct, an `impl fn` of a mesh takes a struct that inherits from it, or a type parameter whose `requires` does not hold of it. Nothing else, no `any` either. Any other key it takes as declared |
 | GEN-13d | A bound on the instances that the options and paths of one mesh make, with a code of its own. Generic arguments have theirs |
 | SVC-3, SVC-3a, SVC-3b | An instance by path, options and generic arguments. A call stands in composition only (`call.role`). A mesh is given where a function is taken |
 | SVC-42 | The key is one atomic argument with no `?`, of a type that a set is written with |
@@ -223,7 +235,7 @@ An implementation of `price` asks by `price`, never by `quotes`: the adaptor cal
 | FN-3 | A call of a mesh, in line or a request, is no call of a graph for `graph.recursive`: where a graph is declared, nobody knows which of the two it is. Instances without end are the bound's, and a circle is one of members, whose value is an `err` |
 | MAP-1 to MAP-5, MAP-9 | `map` over a `set`: a child for each member, which gets it as its argument. The argument that is split may be a set. It gives the key set (MAP-5), as a split dictionary gives its keys: alone it is the key set, and beside others it takes part in the join. A given `keys` goes before it, as now. A mesh whose parameter is named `key` leaves no place for it, as with a service (SVC-3a, item 2) |
 
-The programs of this page were checked with the compiler 2026.12.14, which knows no `mesh`: with a `subscribe` for the declaration, a plain `fn` for each implementation,
+The programs of this page were checked with the compiler 2026.12.14, which knows no `mesh`: with a `subscribe` for the declaration, a plain `fn` for each block and each `impl fn`,
 a dictionary for the set that `map` takes, and a count in place of `len`, which that build lacks, they pass. `per_lot` and `total_of` of section 2 are those of the
 issue. No other helper differs from the page's.
 
@@ -405,10 +417,8 @@ struct Terms {
     lots: i64
 }
 
-mesh price(id: str) -> result<i64, error>
-
 # per_lot gives `err` where there are no lots, and total_of the first `err` of the two
-impl fn price(id: str) -> result<i64, error> {
+mesh price(id: str) -> result<i64, error> {
     let terms = terms_of(id)
     let own = per_lot(terms.total, terms.lots)
     return if terms.base == "" { own } else { total_of(own, price(terms.base)) }
@@ -422,7 +432,7 @@ levels, and `total` as an argument beside the terms; the functions are on the is
 ```hgl
 fn plain(total: i64, lots: i64) -> i64 => total // lots
 
-impl fn price(id: str) -> result<i64, error> {
+mesh price(id: str) -> result<i64, error> {
     let terms = terms_of(id)
     return ok(capture(plain, terms.total, terms.lots).value)
 }
@@ -467,7 +477,7 @@ of a mesh never sees the answer "waits".
 | By slot | |
 | --- | --- |
 | key index, generation, handle of the block | As in `map`, with a key index for each instance. The result column is the slab itself (DESIGN.md 9): entry k is the result field of member k |
-| which implementation | Set as the member is made, by the type of its key: a table from each concrete type to an implementation, made when the application is built. Each implementation has a frame of its own shape, and all are in one order. The trial has two such functions in one host |
+| which implementation | Set as the member is made, by the type of its key: a table from each concrete type to an implementation, the block or an `impl fn`, made when the application is built. Each implementation has a frame of its own shape, and all are in one order. The trial has two such functions in one host |
 | `rank: i32` | Every edge that counts leads from a higher rank to a lower one. The members of a circle share one |
 | `circle` | The circle that it is on, or none. A read of it then gives the `err`, and not the entry (proposed) |
 | `needed: u32` | Who asks: 1 if clients hold the key, and each reader in the mesh that is itself needed. The members of a circle have one count together, without the reads among them (proposed). A member with 0 does not run, and stops at the end of the host's turn |
@@ -721,8 +731,12 @@ of section 5, and the random runs. These shapes must be among them:
   that section, `whole_sum` among them; the last other reader lets go as the request arrives: the member stays, with its state;
 - clients in a `map`, in a branch, in a `capture` that fails, in an adaptor, which share one member with one that another mesh asks for; `map(price, majors)` that nobody reads;
 - a call in line at each depth of an implementation: in a branch, a `map`, a `capture`, and a graph that it calls;
-- the choice of an implementation: the type itself, the nearest parent, a generic one beside a parent, by `requires`, from another module, a generic struct as the
-  key; refused when the application is built: a concrete type with none, and one with two;
+- the choice of an implementation: the type itself, the nearest parent, the block for the rest, a generic one beside a parent, by `requires`, from another module, a generic struct as the
+  key; a `str` for the key with a block, and without one with its `impl fn` in another module;
+- refused when the application is built: without a block a concrete type that nothing covers, which the message names; one with two equally good ones, with a block and without; an
+  `impl fn` for the declared type itself, with a block and without, and a generic one that would take it; one for `any`, for a type with a `?`,
+  and for a struct that does not inherit from the declared one; two for a `str`. A mesh that the program does not call passes, and a struct of a named test counts in that test only;
+- in a run, a key of a type that the build did not know: with a parent's `impl fn`, with a block, and with neither;
 - two values of an option and two paths, which share no member; a call in an implementation to its own instance and to another, both in line;
 - instances without end, directly, by way of a helper graph and of another mesh, each refused when the graph is built; a depth that an ordinary `if` ends;
 - an adaptor that serves what a member needs and asks the mesh, which admission refuses; a service that only an implementation calls and nothing binds, once
