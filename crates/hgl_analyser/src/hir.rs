@@ -1416,7 +1416,14 @@ pub enum ExprKind {
     ProvedStruct(Box<Expr>),
     /// `capture(callable, args...)`: a temporal error boundary around
     /// the call it holds (ERR-7).
-    Capture(Box<Expr>),
+    Capture {
+        /// The call, whose own place is the whole application: `capture`
+        /// to its `)`.
+        call: Box<Expr>,
+        /// Where the callable is named, which is where the call fails
+        /// (ERR-17.3).
+        named: Location,
+    },
     /// `seen.value` or `seen.error`: one of the two connections a
     /// capture is read through (ERR-7).
     Captured {
@@ -2616,7 +2623,7 @@ impl Expr {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture(inner)
+            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)
@@ -2810,7 +2817,7 @@ impl Expr {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture(inner)
+            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)

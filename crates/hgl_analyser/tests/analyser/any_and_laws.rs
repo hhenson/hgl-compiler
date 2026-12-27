@@ -1570,6 +1570,24 @@ fn given_without(asked: &str, body: &str) -> String {
     )
 }
 
+/// FN-8d, GEN-2d.3: reflection must omit g before placing 2 at a.
+/// The implementation still names the exclusion directly.
+#[test]
+fn a_reflected_exclusion_follows_its_default_dependencies() {
+    let source = given_without(
+        "associative(g)",
+        "const fn top() -> i64 => first(twice_by<i64>, 2)",
+    );
+    for defaults in [
+        "const key: str = \"g\", const skip: str = key",
+        "const skip: str = key, const key: str = \"g\"",
+    ] {
+        let program = source.replacen("const skip: str = \"g\"", defaults, 1);
+        let checked = check(&[("m.hgl", &program)]);
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
 #[test]
 fn a_law_of_a_parameter_the_pack_leaves_out_is_not_asked_of_the_pack() {
     // GEN-18, FN-8d (#2794): the call binds no function to `g`, and the one

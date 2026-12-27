@@ -338,7 +338,7 @@ impl<'a> Typer<'a> {
             return self.anonymous_target(node, template, false);
         };
         let read = self.anonymous_target(node, template, false);
-        let clean = self.results.diagnostics.len() == context.footprint.results.diagnostics;
+        let clean = self.results.diagnostics.len() == context.results.diagnostics;
         // Only a pure reading of a callback is kept: its callers do not
         // say whether they take it back.
         if clean && self.unchanged_since(&context) {

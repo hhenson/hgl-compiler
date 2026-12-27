@@ -379,10 +379,10 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
             "hgraph::runtime is imported as",
         );
 
-        // The target lists NOCONFIG alone, its library the recorded SDK's,
-        // and a Release build takes its library from a property of a
-        // configuration it does not list: Release's own, or one Release is
-        // mapped to. Both are taken where that is the recorded SDK's too.
+        // NOCONFIG points to the recorded SDK. Check Release both with an
+        // unlisted RELEASE location and with a mapping to OTHER. The recorded
+        // mapping lists OTHER so CMake accepts it under CMP0200 NEW. The
+        // foreign mapping leaves OTHER unlisted so only the map exposes it.
         let runtime_in = |sdk: &Path| {
             let library = format!("libhgraph_runtime{}", std::env::consts::DLL_SUFFIX);
             sdk.join("lib").join(library).display().to_string()
@@ -390,6 +390,10 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
         for shape in ["direct", "mapped"] {
             for (whose, sdk) in [("recorded", &current), ("other", &old)] {
                 let taken = runtime_in(sdk);
+                let configurations = match (shape, whose) {
+                    ("mapped", "recorded") => "NOCONFIG;OTHER",
+                    _ => "NOCONFIG",
+                };
                 let release = match shape {
                     "direct" => format!("IMPORTED_LOCATION_RELEASE \"{taken}\""),
                     _ => format!(
@@ -401,7 +405,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
                 let script = format!(
                     "set_property(TARGET hgraph::runtime PROPERTY IMPORTED_LOCATION_RELEASE)\n\
                      set_target_properties(hgraph::runtime PROPERTIES\n\
-                     IMPORTED_CONFIGURATIONS NOCONFIG\n\
+                     IMPORTED_CONFIGURATIONS \"{configurations}\"\n\
                      IMPORTED_LOCATION_NOCONFIG \"{}\"\n\
                      {release})\n",
                     runtime_in(&current)
