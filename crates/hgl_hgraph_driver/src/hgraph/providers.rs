@@ -1579,6 +1579,7 @@ mod tests {
     fn a_later_format_in_a_fetched_library_names_the_library() {
         let mut tree = Tree {
             directory: PathBuf::from("/far"),
+            manifest: PathBuf::from("/far/hgl.toml"),
             library: Some("far".to_string()),
             release: Some("1.2.0".to_string()),
             kind: TreeKind::Fetched,
@@ -1602,6 +1603,7 @@ mod tests {
         let root = |name: &str, kind| {
             kept(&Tree {
                 directory: PathBuf::from(name),
+                manifest: Path::new(name).join("hgl.toml"),
                 library: None,
                 release: None,
                 kind,

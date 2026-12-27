@@ -94,7 +94,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `sides: atomic<tuple<i64, i64>>?`, `sides[0]`, `sides[-1]` | The input may be omitted. A position of the tuple or of an `atomic<list<T>>` ticks with every whole publication. Negative positions count from the end | [TYPE-9][types], [TYPE-14][types], [EXPR-7][expr] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
-| `word[0]`, `word[-1]`, `data[0]`, `held<GREETING[0]>()` | A character of a `str`, as a `str`; an octet of a `bytes`, as an `i64`. Read-only; one outside raises `value.index_out_of_range`. One of a constant may be a generic value argument. There the checker rejects one outside that it can work out, of a `convert<bytes>` of a text and of `+` of such constants too. Of a constant that a function such as `paired()` makes, it raises when the program runs ([1041][i1041]). In a graph the index may be a connection; a `str?` rejects | [EXPR-7][expr], [GEN-19][gen] |
+| `word[0]`, `word[-1]`, `data[0]`, `held<GREETING[0]>()` | A character of a `str`, as a `str`, or an octet of a `bytes`, as an `i64`. Read-only. An index outside raises `value.index_out_of_range`. One of a constant may be a generic value argument. There the checker rejects one outside that it can work out, of a `convert<bytes>` of a text and of `+` of such constants too. Of a constant that a function such as `paired()` makes, it raises when the program runs ([1041][i1041]). In a graph the index may be a connection. An unguarded nullable or `result` connection rejects, including when a generic instance determines that it is a connection | [EXPR-7][expr], [GEN-7][gen], [GEN-19][gen] |
 | `row[1:]`, `row[::-1]`, `pair[:1]` | The tuple of the positions taken ([an audit row's cells](../examples/generic-stats/README.md)); of a `list<T, N>`, a fixed list where one is expected. The ends and the step are constants; an end outside is cut short, and a step of 0 rejects. Refused for now: of a `str`, a `bytes` or any other list ([core 835][c835]), and of a connection in a graph ([2936][i2936]) | [EXPR-35][expr], [GEN-19][gen] |
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
@@ -252,7 +252,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 
 | Write | Get | Rule |
 | --- | --- | --- |
-| `test whole { assert 7 // 2 == 3 }` | A test runs value code and can `eval` a graph. Its declarations are private. An `export` reports `test.export`. | [TST-1][tst], [TST-3][tst] |
+| `module sheet.tests` | [This manifest](cheat-sheet/hgl.toml) includes `tests.hgl` through `source = ["."]`. Each `source` or `tests` entry must resolve to a directory within the manifest's tree, even through links. For one file, use `hgl check tests.hgl` | LIB-6, LIB-12 |
+| `test whole { assert 7 // 2 == 3 }` | A test: value code, and the `eval` of a graph | [TST-3][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal `i64` or `bool` traces | [TST-6][tst] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | A trace, to compare or give to a `const fn`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
@@ -261,6 +262,13 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
+
+## Source documentation
+
+| Write | Get | Rule |
+| --- | --- | --- |
+| `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. An outdented fence ends the section: it and the `hgl` fences after it are display-only, and each `hgl` opener warns. Start a prose paragraph at the margin first to show a fence without a warning. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
+| `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
 
 ## In a node
 
@@ -286,11 +294,11 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `inject global_state`, `put(global_state, "count", 0)` | One store for the run. `get<i64>(global_state, "count")` gives a `result`, `has` asks | `GlobalState` | [CAP-6][cap], [TIME-12][time] |
 | `activate(price)`, `passivate(price)`, `is_active(price)` | Whether an input's ticks wake the node | `.make_active()`, `.make_passive()`, `.active` | [TIME-9][time] |
 | `removed_value(prices)` | Of a `rolling_window`, what left it in this cycle | `.removed_value` | [TYPE-11][types] |
-| `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | A connection passed on, not its values: the node does not wake for them; when a saved entry or non-empty list position leaves its collection, ordinary readers lose its value while a `ref` follower stays quiet | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time], [END-10][end] |
+| `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | Passes on a connection. When a saved entry or list position leaves its collection, ordinary readers lose its value, including a valid empty collection, while a `ref` follower stays quiet | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time], [END-10][end] |
 | `fn present<T>(ref input: T) -> bool` | A call cannot bind a `ref` input to a signal or a window, or a `ref` result to a window | `REF` | [FN-16][fn], [TYPE-12][types] |
 | `tick: signal` | Only that it ticked; any connection fits | `SIGNAL` | [TYPE-12][types] |
 | `write("priced\n", .err, flush: true)` | Text to `.err`, or to `.out` by default, with no line end added | `print_` | [OUT-1][out], [OUT-2][out] |
-| `keys(book)` | The keys of a dictionary, a `set`; it ticks as they change, and loses its value when a saved non-empty dictionary position leaves its list | `keys_`, `.key_set` | [SET-1][map], [END-10][end] |
+| `keys(book)` | The keys of a dictionary as a `set`. It ticks as the keys change and loses its value when a saved dictionary position leaves its list, even when the keys were empty | `keys_`, `.key_set` | [SET-1][map], [END-10][end] |
 
 ## Other forms
 
@@ -314,6 +322,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` is an input itself, not its value | a C++ node | [NATIVE-1][native], [TIME-9][time] |
+| `native const fn trim(value: str) -> str` | [`hgl prepare`](architecture/cli.md#preparing-providers) writes the module's header and creates its source once. It refuses to write inside `HGL_LIBRARY_CACHE` even before the directory exists and reports errors looking for old headers | a C++ function | [NATIVE-4][native], [NATIVE-7][native] |
 | `(fn() -> duration => age(price))()` | A hook lambda passes the endpoint to `age` even before the first price arrives. This example is checked only. The hgraph target requires a non-generic native function here | a callback | [FN-14][fn], [TIME-9][time], [TIME-1][time] |
 | `while left > 1 {` | In value code, a loop | `while` | [CTRL-12][ctrl] |
 | `2 <=> 3` | `CmpResult.less`, `.equivalent`, `.greater` or `.unordered`; the operator is `compare_` | `cmp_`, `CmpResult` | [EXPR-11][expr], [OPS-3][ops] |
@@ -389,6 +398,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [ten]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[sdoc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-documentation.md
 [native]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

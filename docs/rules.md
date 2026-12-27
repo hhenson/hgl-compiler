@@ -18,7 +18,9 @@ documents: every rule has an entry, no entry names an unknown rule, and a
 conformance claim. A proposed rule is listed like an agreed one; the
 specification says which is which.
 
-The library rules belong to `hgl-project`. The driver implements the
+The library rules belong to `hgl-project`. For LIB-6 the driver checks that
+each selected `source` and `tests` root resolves to a directory within its
+own manifest's tree. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
 and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility

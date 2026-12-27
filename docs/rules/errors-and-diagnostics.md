@@ -208,6 +208,8 @@ hgraph: partial
   remain #2079.
 - An input reader that missed an evaluation can still observe the loss of
   a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
+- A writer's completed shrink clears dropped empty children before a capture
+  resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
 

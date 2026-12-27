@@ -387,6 +387,209 @@ fn another_tree_inside_the_directory_is_not_written() {
     assert_eq!(tree(dir), before);
 }
 
+/// LIB-11, #2488: the first run must leave the cache absent even where
+/// its name takes a different path to the provider directory.
+#[test]
+fn a_missing_cache_is_refused_through_an_alias() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    let cache = Path::new("src/../native/hgraph/demo");
+    let output = prepare_with(dir, cache, &[], 2);
+    assert_eq!(text(&output.stdout), format!("refused    {HEADER}\n"));
+    assert!(
+        text(&output.stderr).contains("is the library cache"),
+        "{output:?}"
+    );
+    assert!(!dir.join("native").exists());
+
+    // A sibling with the same prefix is a different directory.
+    prepare_with(dir, Path::new("src/../native/hgraph/demos"), &[], 0);
+    assert!(dir.join(HEADER).is_file() && dir.join(STUB).is_file());
+}
+
+/// LIB-11: resolve a link before following `..` in the cache name, and
+/// follow a link even when the target itself is missing.
+#[cfg(unix)]
+#[test]
+fn a_missing_cache_under_a_linked_prefix_is_refused() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    fs::create_dir_all(dir.join("native/hgraph/other")).unwrap();
+    std::os::unix::fs::symlink("native/hgraph/other", dir.join("alias")).unwrap();
+    std::os::unix::fs::symlink("native/hgraph/demo", dir.join("direct")).unwrap();
+    std::os::unix::fs::symlink("direct", dir.join("chain")).unwrap();
+    for cache in ["alias/../demo", "direct", "chain/"] {
+        let output = prepare_with(dir, Path::new(cache), &[], 2);
+        assert!(
+            text(&output.stderr).contains("is the library cache"),
+            "{output:?}"
+        );
+        assert!(!dir.join("native/hgraph/demo").exists());
+    }
+}
+
+/// LIB-11, #2488: after leaving an absent directory, the next component
+/// can be an existing link to the cache.
+#[cfg(unix)]
+#[test]
+fn a_cache_link_after_a_missing_component_is_followed() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    std::os::unix::fs::symlink("native/hgraph/demo", dir.join("direct")).unwrap();
+    let output = prepare_with(dir, Path::new("native/../direct"), &[], 2);
+    assert_eq!(text(&output.stdout), format!("refused    {HEADER}\n"));
+    assert!(!dir.join("native").exists());
+}
+
+/// LIB-11: the cache name can differ in case before either name exists.
+#[test]
+fn a_missing_cache_is_protected_across_case_aliases() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    for cache in ["native/hgraph/Demo", "Native/HGraph/demo"] {
+        let output = prepare_with(dir, Path::new(cache), &[], 2);
+        assert_eq!(text(&output.stdout), format!("refused    {HEADER}\n"));
+        assert!(!dir.join("native").exists());
+    }
+}
+
+/// LIB-11, #3706: the project can have a second name of its own, here in
+/// another case, while the directories below it are missing. Whether it
+/// has depends on the filesystem of `TMPDIR`.
+#[test]
+fn a_missing_cache_is_protected_under_another_name_of_the_project() {
+    let dir = tempdir().unwrap();
+    let project_dir = dir.path().join("demo");
+    fs::create_dir(&project_dir).unwrap();
+    project(&project_dir);
+    let other = dir.path().join("Demo");
+    if !other.exists() {
+        // Names that differ in case are two here.
+        return;
+    }
+    for (existing, cache) in [
+        ("", "native/hgraph/demo"),
+        ("native", "native/HGraph/demo"),
+        ("native/hgraph", "Native/hgraph/Demo"),
+    ] {
+        fs::create_dir_all(project_dir.join(existing)).unwrap();
+        let output = prepare_with(&project_dir, &other.join(cache), &[], 2);
+        assert_eq!(text(&output.stdout), format!("refused    {HEADER}\n"));
+        assert!(!project_dir.join("native/hgraph/demo").exists());
+    }
+}
+
+/// LIB-11, #3706: a link to `file/` or `file/.` leads nowhere, so it is
+/// an error and not the file. A missing target may still end so.
+#[cfg(unix)]
+#[test]
+fn a_cache_link_that_needs_a_directory_does_not_lead_to_a_file() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    for (i, target) in ["hgl.toml/", "hgl.toml/."].into_iter().enumerate() {
+        let (alias, chain) = (format!("alias{i}"), format!("chain{i}"));
+        symlink(target, dir.join(&alias)).unwrap();
+        symlink(&alias, dir.join(&chain)).unwrap();
+        for cache in [alias, chain] {
+            let output = prepare_with(dir, Path::new(&cache), &[], 2);
+            assert!(
+                text(&output.stderr).contains("cannot resolve the library cache"),
+                "{target}: {output:?}"
+            );
+            assert!(!dir.join("native").exists());
+        }
+    }
+    symlink("elsewhere/.", dir.join("missing")).unwrap();
+    prepare_with(dir, Path::new("missing"), &[], 0);
+    assert!(dir.join(HEADER).is_file() && dir.join(STUB).is_file());
+}
+
+/// LIB-11: the last allowed link still has a target. One more must fail
+/// explicitly, even if the target would be outside the provider tree.
+#[cfg(unix)]
+#[test]
+fn the_cache_link_limit_counts_expansions() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    let mut target = String::from("native/hgraph/demo");
+    for i in 1..=41 {
+        let name = format!("link{i}");
+        std::os::unix::fs::symlink(target, dir.join(&name)).unwrap();
+        target = name;
+    }
+    let output = prepare_with(dir, Path::new("link40"), &[], 2);
+    assert!(
+        text(&output.stderr).contains("is the library cache"),
+        "{output:?}"
+    );
+    assert!(!dir.join("native").exists());
+    fs::remove_file(dir.join("link1")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", dir.join("link1")).unwrap();
+    let output = prepare_with(dir, Path::new("link41"), &[], 2);
+    assert!(
+        text(&output.stderr).contains("too many symlinks"),
+        "{output:?}"
+    );
+    assert!(!dir.join("native").exists());
+    prepare_with(dir, Path::new("link40"), &[], 0);
+    assert!(dir.join(HEADER).is_file() && dir.join(STUB).is_file());
+}
+
+/// LIB-11: even an absent path can resolve to the project or an ancestor.
+#[test]
+fn a_missing_cache_can_contain_the_project() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    for cache in ["native/..", "native/../.."] {
+        let output = prepare_with(dir, Path::new(cache), &[], 2);
+        assert!(text(&output.stderr).contains("LIB-11"), "{output:?}");
+        assert!(!dir.join("native").exists());
+    }
+}
+
+/// LIB-11: a denied lookup must not turn an ordinary directory into the
+/// cache or hide the old headers it contains.
+#[cfg(unix)]
+#[test]
+fn a_denied_cache_lookup_does_not_hide_old_headers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    prepare(dir, &[], 0);
+    write(dir, "hgl.toml", "source = []\n");
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).unwrap();
+    let permissions = fs::metadata(&locked).unwrap().permissions();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    if locked.join("..").try_exists().is_ok() {
+        fs::set_permissions(&locked, permissions).unwrap();
+        return;
+    }
+    let cache = Path::new("locked/../native/hgraph");
+    let output = prepare_with(dir, cache, &[], 2);
+    project(dir);
+    fs::remove_file(dir.join(STUB)).unwrap();
+    prepare_with(dir, cache, &[], 2);
+    fs::set_permissions(&locked, permissions).unwrap();
+    assert!(!dir.join(STUB).exists());
+    assert!(text(&output.stderr).contains("locked"), "{output:?}");
+    assert!(
+        text(&output.stdout).contains(&format!("unneeded   {HEADER}")),
+        "{output:?}"
+    );
+}
+
 /// A name that is there and is no file is neither replaced nor taken for
 /// the author's source, and a comment that only starts as the mark does
 /// is the author's.
@@ -499,6 +702,36 @@ fn a_project_with_no_source_names_its_old_headers() {
     assert_eq!(
         text(&output.stdout),
         format!("nothing to prepare for hgraph\nunneeded   {HEADER}\n")
+    );
+}
+
+/// #2488: even without sources, a failed lookup during the stale header
+/// scan is an error. Only a missing directory is harmless.
+#[cfg(unix)]
+#[test]
+fn the_header_scan_reports_a_denied_root_lookup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(dir, "hgl.toml", "source = []\n");
+    prepare(dir, &[], 0);
+    let native = dir.join("native");
+    let root = native.join("hgraph");
+    fs::create_dir_all(&root).unwrap();
+    let permissions = fs::metadata(&native).unwrap().permissions();
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o600)).unwrap();
+    if root.try_exists().is_ok() {
+        // A privileged user can still search this directory.
+        fs::set_permissions(&native, permissions).unwrap();
+        return;
+    }
+    let output = prepare(dir, &[], 2);
+    fs::set_permissions(&native, permissions).unwrap();
+    let error = text(&output.stderr);
+    assert!(
+        error.contains("looking for headers") && error.contains("native/hgraph"),
+        "{error}"
     );
 }
 

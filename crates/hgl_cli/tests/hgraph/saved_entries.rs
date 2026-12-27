@@ -1,4 +1,4 @@
-//! TIME-10, END-4, END-10, SET-1, MAP-1 (#2342, #3091, hgl_core#690) on the
+//! TIME-10, END-4, END-10, SET-1, MAP-1 (#2342, #3091, #3196, hgl_core#690) on the
 //! native hgraph target. An ordinary reader of a saved reference loses the
 //! value in the cycle that removes the entry or the position, and is woken
 //! once. The reference is not written, so a `ref` follower stays quiet.
@@ -72,6 +72,12 @@ fn hold_list(poke: i64, ref xs: list<f64>) -> ref list<f64> {
 fn list_live(xs: list<f64>) -> bool {
     when valid([]) { return valid(xs) }
 }
+fn hold_zero(poke: i64, ref xs: list<i64, 0>) -> ref list<i64, 0> {
+    when modified(poke) { return xs }
+}
+fn zero_live(xs: list<i64, 0>) -> bool {
+    when valid([]) { return valid(xs) }
+}
 fn hold_set(poke: i64, ref ks: set<str>) -> ref set<str> {
     when modified(poke) { return ks }
 }
@@ -90,6 +96,7 @@ fn deep(poke: i64, xs: dict<str, dict<str, dict<str, f64>>>) -> bool => is_live(
 fn saved_book(poke: i64, books: dict<str, dict<str, f64>>) -> bool => book_live(holds(poke, books["x"]))
 fn saved_row_book(poke: i64, books: list<dict<str, f64>>) -> bool => book_live(holds(poke, books[0]))
 fn saved_row_list(poke: i64, rows: list<list<f64>>) -> bool => list_live(hold_list(poke, rows[0]))
+fn saved_row_zero(poke: i64, rows: list<list<i64, 0>>) -> bool => zero_live(hold_zero(poke, rows[0]))
 fn saved_row_set(poke: i64, sets: list<set<str>>) -> bool => keys_live(hold_set(poke, sets[0]))
 fn saved_row_keys(poke: i64, books: list<dict<str, f64>>) -> bool => keys_live(keys(holds(poke, books[0])))
 fn saved_row_mapped(poke: i64, books: list<dict<str, f64>>) -> dict<str, f64> => map(twice, holds(poke, books[0]))
@@ -170,6 +177,15 @@ test a_dropped_collection_position {
     assert eval saved_row_list(poke: [1], rows: [[[1.0]], []]) == [true, false]
     assert eval saved_row_set(poke: [1], sets: [[{"a",}], []]) == [true, false]
 }
+# TIME-10, END-10: the reference still points to the same slot when it loses
+# a valid empty value. The ordinary reader wakes in the removal cycle.
+test a_dropped_empty_position {
+    assert eval saved_row_book(poke: [1], books: [[[]], []]) == [true, false]
+    assert eval saved_row_list(poke: [1], rows: [[[]], []]) == [true, false]
+    assert eval saved_row_set(poke: [1], sets: [[{,}], []]) == [true, false]
+    assert eval saved_row_zero(poke: [1], rows: [[[]], []]) == [true, false]
+    assert eval saved_row_keys(poke: [1], books: [[[]], []]) == [true, false]
+}
 test a_dropped_dictionary_position {
     assert eval saved_row_keys(poke: [1], books: [[["a": 1.0]], []]) == [true, false]
     assert eval saved_row_mapped(poke: [1], books: [[["a": 1.0]], []]) == [["a": 2.0], []]
@@ -197,7 +213,7 @@ fn a_saved_entry_is_lost_in_the_removal_cycle() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("executable cases: 16 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 17 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }
