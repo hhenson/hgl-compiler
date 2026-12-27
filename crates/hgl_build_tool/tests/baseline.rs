@@ -24,7 +24,7 @@ use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
 use common::sources::{Changes, Counter, checked};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
-use common::{Program, activity, branches, every, given, waits};
+use common::{Program, activity, branches, every, given, waits, windows};
 use hgl_engine::types::{Str, Value};
 use hgl_engine::{
     Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Key, Next, NodeDesc,
@@ -50,7 +50,7 @@ type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
 
 /// The modules, with their tests.
-const MODULES: [(&str, &[Case]); 12] = [
+const MODULES: [(&str, &[Case]); 13] = [
     ("activity", ACTIVITY),
     ("branches", BRANCHES),
     ("children", CHILDREN),
@@ -63,6 +63,44 @@ const MODULES: [(&str, &[Case]); 12] = [
     ("scalar", SCALAR),
     ("timed", TIMED),
     ("waits", WAITS),
+    ("windows", WINDOWS),
+];
+
+/// TYPE-11, END-9. Local and sampled windows in `windows.hgl`.
+const WINDOWS: &[Case] = &[
+    (
+        "displace",
+        |w| {
+            let x = w.replay(vec![(0, 2), (1, 4), (3, 7)]);
+            let result = windows::counted(w, x);
+            w.result(result);
+        },
+        None,
+    ),
+    (
+        "expire",
+        |w| {
+            let x = w.replay(vec![(0, 2), (1, 4), (3, 7)]);
+            let result = windows::timed(w, x);
+            w.result(result);
+        },
+        None,
+    ),
+    (
+        "member_counts",
+        |w| waited_by_key(w, windows::counts, NUMBERS),
+        None,
+    ),
+    (
+        "member_times",
+        |w| waited_by_key(w, windows::times, NUMBERS),
+        None,
+    ),
+    (
+        "join_on_exit",
+        |w| waited_by_key(w, windows::joined, NUMBERS),
+        None,
+    ),
 ];
 
 /// CTRL-2, CTRL-3, CTRL-6, CTRL-13, FN-3. Fixed scalar alternatives.
@@ -939,7 +977,7 @@ fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 119);
+    assert_eq!(ran, 124);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"
