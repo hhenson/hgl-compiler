@@ -11,7 +11,6 @@
 //! arguments at once: no argument stands in for another, and none is counted
 //! up to a limit.
 
-use crate::substitution::Specialization;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -19,10 +18,10 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 
 use super::places::{ALL, Area, END, Line, Places, Run, Runs, solved};
-use super::{Id, RED_ZONE, STACK_GROWTH, Shape, structure};
+use super::{Id, KEY_RADIUS, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, structure};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
-use crate::substitution::substitute_within;
+use crate::substitution::{Specialization, substitute_within};
 use crate::types::{Argument, ConstantValue, NamedKind, Type};
 
 /// What a type written in a struct is, by the number and the places of the
@@ -222,6 +221,8 @@ struct Entry {
 /// Each answer on the way, and one cut short, shows nothing that is not so.
 pub(super) struct Fields<'p> {
     program: &'p Program,
+    trials: &'p [(Location, KeyTrial)],
+    next_key: Option<Location>,
     known: HashMap<String, usize>,
     entries: Vec<Entry>,
     /// The entries to read again.
@@ -231,14 +232,34 @@ pub(super) struct Fields<'p> {
 }
 
 impl<'p> Fields<'p> {
-    pub(super) fn new(program: &'p Program) -> Self {
+    pub(super) fn new(program: &'p Program, trials: &'p [(Location, KeyTrial)]) -> Self {
         Self {
             program,
+            trials,
+            next_key: None,
             known: HashMap::new(),
             entries: Vec::new(),
             waiting: Vec::new(),
             left: crate::INSTANCES,
         }
+    }
+
+    /// The first positional key whose value this walk has yet to try.
+    pub(super) fn next_key(&self) -> Option<Location> {
+        self.next_key
+    }
+
+    /// The trial shared by all positional uses of the value parameter.
+    pub(super) fn key_trial(&mut self, at: Location) -> Option<KeyTrial> {
+        let trial = self
+            .trials
+            .iter()
+            .find(|(key, _)| *key == at)
+            .map(|(_, trial)| *trial);
+        if trial.is_none() {
+            self.next_key.get_or_insert(at);
+        }
+        trial
     }
 
     /// What the struct `id` shows, with the constants among `given`.
@@ -352,11 +373,20 @@ impl<'p> Fields<'p> {
                     let fixed = scope.fixed();
                     let index = match key.value {
                         ConstantValue::Int(index) => index,
-                        ConstantValue::Parameter { .. } => {
-                            part.shown.lost = Runs::of((fixed, fixed));
-                            part.shown.selected = Runs::of((fixed.saturating_add(1), END));
-                            return part;
-                        }
+                        ConstantValue::Parameter { at, .. } => match self.key_trial(at) {
+                            Some(KeyTrial::Index(index)) => index,
+                            trial => {
+                                let offset = if matches!(trial, Some(KeyTrial::Outside)) {
+                                    KEY_RADIUS as u64
+                                } else {
+                                    0
+                                };
+                                let last = fixed.saturating_add(offset);
+                                part.shown.lost = Runs::of((fixed, last));
+                                part.shown.selected = Runs::of((last.saturating_add(1), END));
+                                return part;
+                            }
+                        },
                         _ => return part,
                     };
                     let own = scope.taken(slot);
@@ -515,6 +545,38 @@ impl<'p> Fields<'p> {
         for run in shown.lost.iter() {
             if let Some(run) = scope.fitting(&[(whole, run)]) {
                 part.shown.lost.add(run);
+            }
+        }
+        if let Some((slot, _)) = shape.pack
+            && shown.selected.iter().next().is_some()
+        {
+            let mut selected = Runs::default();
+            for run in shown.selected.iter() {
+                if let Some(run) = scope.fitting(&[(whole, run)]) {
+                    selected.add(run);
+                }
+            }
+            let behind = read.generics.len() - slot - 1;
+            for (given, &(front, back)) in given.iter().zip(&sides) {
+                let reaches = [
+                    (front.with(given.spread), (slot as u64 + 1, END)),
+                    (back.with(given.spread), (behind as u64 + 1, END)),
+                ];
+                let Some(run) = scope.fitting(&reaches) else {
+                    continue;
+                };
+                let mut without_member = Runs::of(run);
+                for each in given.part.each.iter() {
+                    without_member.remove(each);
+                }
+                for run in without_member.iter() {
+                    selected.remove(run);
+                }
+            }
+            // If every eligible argument shows its own pack member, the
+            // nested selection must show a member of the outer pack too.
+            for run in selected.iter() {
+                part.shown.selected.add(run);
             }
         }
         for (given, &(front, back)) in given.iter().zip(&sides) {
