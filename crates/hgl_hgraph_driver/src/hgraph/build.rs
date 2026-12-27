@@ -33,6 +33,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use hgl_driver::launch::TestRuns;
 use hgl_driver::progress::Phase;
 use hgl_driver::tree::SourcePath;
 use hgl_hgraph::{Executable, Native, Output, application_stem};
@@ -89,6 +90,19 @@ impl Interrupt {
     /// The command's one handler routes a stop to its build until it can
     /// publish a stamp, and to the application after that point.
     pub(super) fn watch(stop: Option<Stop>) -> Result<Self, String> {
+        Self::watch_with(move || match &stop {
+            Some(stop) => stop.ask(),
+            None => std::process::exit(130),
+        })
+    }
+
+    /// Once the build finishes, an interrupt ends the test executables
+    /// before releasing the workspace.
+    pub(super) fn watch_tests(runs: TestRuns) -> Result<Self, String> {
+        Self::watch_with(move || runs.stop())
+    }
+
+    fn watch_with(after_build: impl Fn() + Send + 'static) -> Result<Self, String> {
         let interrupt = Self::default();
         let signal = Arc::clone(&interrupt.0);
         ctrlc::set_handler(move || {
@@ -97,13 +111,7 @@ impl Interrupt {
             });
             match previous {
                 Ok(WAITING) => {}
-                Err(FINISHED) => {
-                    if let Some(stop) = &stop {
-                        stop.ask();
-                    } else {
-                        std::process::exit(130);
-                    }
-                }
+                Err(FINISHED) => after_build(),
                 _ => {
                     eprintln!("hgl: {INTERRUPTED_BUILD}");
                     std::process::exit(i32::from(crate::EXIT_FAILED));

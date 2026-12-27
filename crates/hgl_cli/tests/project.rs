@@ -2,6 +2,8 @@
 //! Each test uses a private project and cache without network access.
 
 mod common;
+#[path = "project/manifest_roots.rs"]
+mod manifest_roots;
 
 use std::path::Path;
 use std::process::{Command, Output};

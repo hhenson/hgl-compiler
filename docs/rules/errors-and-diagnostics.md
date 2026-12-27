@@ -166,23 +166,50 @@ hgraph: partial
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).
 - Left: Capturing an unsupported target or unemitted callable instance (for
-  example, direct capture of temporal `reduce` or `map`, a native temporal
+  example, direct capture of temporal `reduce`, a native temporal
   function, or a native candidate with no provided wiring) is declined with
   `target.unsupported`. A key set nested in a captured composite output is not
   owned. Temporal schemas follow TYPE-9.
 
 ## ERR-8
 
+parser: done
+
+- Only `restart` is accepted in the optional braces after `capture`.
+
+analyser: done
+
+- The option takes a wiring-time bool.
+
+lowering: done
+
+- The boundary evaluates the option before the arguments of the covered call.
+
 hgraph: partial
 
-- The capture emits the original failure event. The child stays live for later work, with its state.
-  Start and stop failures escape; re-raising preserves the first provenance.
+- The host stops the failed part before its next sibling runs (TIME-2).
+  A selector in the enclosing graph starts a fresh part on the next input
+  tick unless restart is disabled.
+  A parent node retains both outputs. A feed read inside contributes a tick
+  too, including one named by a deferred map callback (SVC-4).
+- The caller supplies its designation as data across both boundaries. The
+  part restores the reference and follows clears. A new request client samples
+  a held argument when it joins. The raising node's wiring slot identifies
+  errors across attempts. Nested graphs keep their own identities.
+- `capture(map, f, xs)` includes the keyed map and all its members in the
+  part. A fresh result replaces retained window history, keys and fields.
+  Key-set notifications follow membership even before a first value (SET-1).
+  A silent successor leaves those keys in place until it has a value.
+- Three traces in the pinned core still assume a surviving child (hgl_core#884).
+  The replacement assertions run in `hgl_cli/tests/hgraph/captured_functions.rs`.
+- The first part starts with its parent before evaluation, including in runs
+  with no cycles. Deferred construction and HGL start and stop failures escape
+  enclosing boundaries with their raise sites (ERR-17). Host exceptions
+  remain #2079.
 - An input reader that missed an evaluation can still observe the loss of
   a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
-- Left: The captured part does not end. Its nodes are to stop in the cycle of
-  the failure, and the next tick of an input is to start a new part with fresh
-  state (conditions 1 and 3); `capture{restart: false}` starts none
-  (condition 4).
+- A writer's completed shrink clears dropped empty children before a capture
+  resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
 
@@ -196,13 +223,14 @@ analyser: partial
 - A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
 - Known required-constant failures in parameter and field defaults use `constant.failure` (UNIT-8)
 - A tuple's index whose evaluation fails, `row[1 // 0]`, is `constant.failure`, in the instance where a generic argument decides it (GEN-7l); one with a position outside the tuple is `tuple.index` (EXPR-7)
-- A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails, or that this compiler does not work out, with what an instance gives them is `generic.argument_constant` at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call
+- A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails with what an instance gives them is `constant.failure`, and one that this compiler does not work out `generic.argument_constant`, at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call
 - Left: Required-constant failures the constant reader cannot establish in module
   constants, parameter defaults or struct-field defaults can pass checking and
   fail at runtime — for example, user-defined `const fn` calls (unlike supported
   enum constructors), indexing expressions such as `[8, 9][11]`, and blocks that
-  bind local values (#240); generic value arguments retain
-  `generic.argument_constant`.
+  bind local values (#240). A generic value argument it does not work out is
+  `generic.argument_constant`, but an entry of a constant that a call computes,
+  which is read at runtime.
 
 optimiser: planned
 
@@ -257,6 +285,7 @@ lowering: done
 
 - Hook values distinguish testing the declared optional, reading a proved binding and taking a checked payload (#3556).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
+- Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
 
 hgraph: partial
 
@@ -351,9 +380,12 @@ lowering: partial
 - A captured call is at the name it calls, and its boundary at `capture` (ERR-17.3, ERR-17.7, #3381).
 - Left: attributing a failure to the call site (ERR-17.4) and reporting the first failure of a run.
 
-hgraph: planned
+hgraph: partial
 
-- The first failure of a run, its file and its line, the same on every target.
+- A captured hook failure keeps its HGL raise site when it escapes during
+  teardown or restart, including through an enclosing capture (ERR-8).
+- Left: consistent reporting of the first failure, its file and its line
+  across all targets.
 
 hgl-rust: partial
 

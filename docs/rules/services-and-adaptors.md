@@ -10,18 +10,17 @@ analyser: done
 
 ## SVC-2
 
-parser: partial
+parser: done
 
 - Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
 - Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
-- Left: `export adaptor` in a named test is `syntax.expected_token`, as `export fn` is there, and not `test.export` (item 7).
 
 analyser: done
 
 - Items 1 to 3, 5 and 8: each kind's parameters, result type and options. A form the kind does not have is the local `interface.form`.
 - Item 6: private unless exported, one name with every other declaration of the module.
 - Item 4: a `channel` as SVC-13 to SVC-15 say.
-- Item 7: a test declares an adaptor and no native one.
+- Item 7: a test declares an adaptor and no native one. An exported adaptor in a named test reports `test.export` at `export` (TST-1).
 
 hgraph: done
 

@@ -305,6 +305,7 @@ impl<'a> Typer<'a> {
         operator_generics: Vec<Argument>,
         (form, at): (Form, Location),
     ) -> (ExprKind, Type) {
+        let defaulted = chosen.defaulted().to_vec();
         let Chosen {
             module,
             declaration,
@@ -402,6 +403,7 @@ impl<'a> Typer<'a> {
                 declaration,
                 generics,
                 type_packs,
+                defaulted,
                 requirements,
                 test_candidates: self.env.test_candidates,
             },

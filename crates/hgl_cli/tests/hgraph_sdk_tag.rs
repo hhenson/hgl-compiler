@@ -9,7 +9,7 @@ mod executable;
 use std::fs;
 use std::path::Path;
 
-use common::{HGRAPH_COMMIT, HGRAPH_TAG, argument, hgl_in, scratch, text, write};
+use common::{HGRAPH_COMMIT, HGRAPH_TAG, argument, hgl_in, scratch, stub_sdk, text, write};
 
 /// Writes a stub executable in `root` that exits 0 and prints nothing, so
 /// probing it as `CXX` finds neither GCC nor Apple clang on every host.
@@ -53,28 +53,12 @@ fn a_compiler_not_of_the_platforms_family_is_named_and_refused() {
             "}\n",
         ),
     );
-    let sdk = root.join("sdk");
-    fs::create_dir_all(sdk.join("lib/cmake/hgraph")).expect("the scratch directory is writable");
-    fs::write(sdk.join("lib/cmake/hgraph/hgraphConfig.cmake"), "")
-        .expect("the scratch directory is writable");
-    fs::write(
-        sdk.join("hgl-sdk.txt"),
-        format!("tag={HGRAPH_TAG}\ncommit={HGRAPH_COMMIT}\n"),
-    )
-    .expect("the scratch directory is writable");
-    for part in ["include", "lib"] {
-        fs::create_dir_all(root.join("deps").join(part))
-            .expect("the scratch directory is writable");
-    }
+    let [(sdk, sdk_path), (deps, deps_path)] = stub_sdk(&root);
     // The stub compiler runs and defines nothing.
     let cxx = stub_compiler(&root);
     let output = hgl_in(
         &["test", &file, "--target", "hgraph", "--test", "holds"],
-        &[
-            ("HGL_HGRAPH_SDK", &argument(&sdk)),
-            ("HGL_HGRAPH_DEPS", &argument(&root.join("deps"))),
-            ("CXX", &cxx),
-        ],
+        &[(sdk, &sdk_path), (deps, &deps_path), ("CXX", &cxx)],
         &[],
     );
     let said = text(&output.stdout);

@@ -18,7 +18,7 @@ use crate::instances::Instances;
 use crate::selection::{Captures, Graph, Output, Site, Unwritten};
 use crate::services::{AdaptorBody, BodyId, Services};
 use crate::statement;
-use crate::wire::readers::{Readers, take_floats};
+use crate::wire::readers::{Collector, take_floats};
 
 /// A graph's body, whole, or the loop that the target's pass budget does
 /// not admit (CTRL-5), which a target reports where it writes the graph.
@@ -107,7 +107,7 @@ impl GraphBody {
     pub(crate) fn of(
         program: &Program,
         instances: &Instances,
-        readers: &Readers,
+        readers: &Collector,
         (signature, body): (&Signature, &Body),
         passes: usize,
     ) -> Lowering {
@@ -187,7 +187,7 @@ impl Graphs {
     pub(crate) fn of(
         program: &Program,
         instances: &Instances,
-        readers: &Readers,
+        readers: &Collector,
         services: &Services,
         passes: usize,
     ) -> Self {

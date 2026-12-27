@@ -27,6 +27,7 @@ mod literals;
 mod public_conditions;
 mod report;
 mod sequence_readings;
+mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{guarantees_success, parameter_types, payload_fits, result_in_candidate};
@@ -1069,7 +1070,9 @@ impl<'a> Typer<'a> {
             })
             && (given.iter())
                 .any(|argument| !argument.by_place && matches!(argument.ty(), Type::Nullable(_)));
-        for &candidate in group.candidates {
+        let of_core = self.slices_a_row(operator, public, given);
+        let kept = |module: usize| !of_core || Some(module) == program.core();
+        for &candidate in group.candidates.iter().filter(|of| kept(of.0)) {
             let Some((tried, publicly_decided)) = self.bind_candidate(&reading, candidate, given)
             else {
                 continue;
@@ -1686,6 +1689,7 @@ impl<'a> Typer<'a> {
                     .unwrap_or(defaults::Read::No)
             },
         )
+        .of(&taken.defaulted)
     }
 
     /// The arguments whose result a candidate as `taken` takes (ERR-15).
@@ -2966,9 +2970,8 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Whether an argument fits its candidate slot at this precision
-    /// and with the operand's allowed read forms (GEN-5, FN-17, ERR-15,
-    /// TYPE-10).
+    /// Whether an argument fits its candidate slot at this precision and with
+    /// the operand's allowed read forms (GEN-5, FN-17, ERR-15, TYPE-10).
     fn candidate_argument_admits(
         &mut self,
         given: &Given,
@@ -3026,7 +3029,9 @@ impl<'a> Typer<'a> {
             {
                 false
             }
-            _ if given.by_place => {
+            // EXPR-35: a slice of a fixed-size list is a `list<T>` but where
+            // the place expects a fixed-size one.
+            _ if given.by_place && !(given.sliced() && !slices::fixed_list(ty)) => {
                 given.explicit.as_ref().is_none_or(|public| {
                     sequence_readings::compatible(self.env.program, given, public, ty)
                 }) && self.fits_argument_place(given, ty, widening)
@@ -3721,19 +3726,13 @@ impl<'a> Typer<'a> {
             if crate::constant::worked_out(&value.substituted(&given)) {
                 continue;
             }
-            let why = if crate::constant::fails_when_given(&value, &given) {
-                "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, divides by zero, names no member of its enum, or reads what a \
-                 list or a dictionary does not hold"
-            } else {
-                "is no compile-time constant for this call: this compiler does not work out its \
-                 value"
-            };
+            let fails = crate::constant::fails_when_given(&value, &given);
+            let (code, why) = crate::constant::Refused::for_a_call(fails);
             let operator_name =
                 &program.modules[operator.module].declarations[operator.declaration].name;
             return Some(error(
                 Category::Type,
-                codes::GENERIC_ARGUMENT_CONSTANT,
+                code,
                 Location::new(self.env.file, node.span()),
                 format!(
                     "`{name}` of `{operator_name}` is a generic value parameter, and what it is \
@@ -4177,6 +4176,7 @@ impl CallbackRequest<'_> {
                 declaration,
                 generics: generics.to_vec(),
                 type_packs: packs.to_vec(),
+                defaulted: Vec::new(),
                 requirements: Vec::new(),
                 test_candidates: typer.env.test_candidates,
             })),

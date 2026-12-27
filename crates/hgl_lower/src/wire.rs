@@ -710,7 +710,11 @@ impl<'a, 'p> Builder<'a, 'p> {
             | ExprKind::Pairs(_) => self
                 .made(expr)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
-            ExprKind::Capture { call, named } => self.capture(expr, call, *named),
+            ExprKind::Capture {
+                call,
+                named,
+                restart,
+            } => self.capture(expr, call, *named, restart.as_deref()),
             ExprKind::Receive { form, call, .. } => self.receive(expr, *form, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {

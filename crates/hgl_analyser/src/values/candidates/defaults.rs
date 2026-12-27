@@ -13,6 +13,8 @@ pub(super) type CandidateDefault<'a> =
 /// What is known of the defaults a call takes with one candidate.
 #[derive(Default)]
 pub(in crate::values) struct TakenDefault {
+    /// The candidate's generic parameters left to a default, by position.
+    slots: Vec<usize>,
     /// One that fails for the call: one its admission reads, if any does.
     pub(super) failed: Option<FailedDefault>,
     /// Whether the candidate's admission reads `failed`.
@@ -592,7 +594,21 @@ pub(super) fn fitted_type_reads(
         .any(|ty| mentions(ty, &[generic.at]))
 }
 
+impl Chosen<'_> {
+    /// Which of the candidate's generic parameters this call leaves to a
+    /// default, by position (GEN-2d, GEN-6g).
+    pub(in crate::values) fn defaulted(&self) -> &[usize] {
+        &self.default.slots
+    }
+}
+
 impl TakenDefault {
+    /// With the parameters it is of, `slots`.
+    pub(super) fn of(self, slots: &[usize]) -> Self {
+        let slots = slots.to_vec();
+        TakenDefault { slots, ..self }
+    }
+
     /// GEN-2d: what is known of the defaults a call takes, `judged`, with a
     /// candidate of `candidate`. `required` says whether admission reads
     /// the parameter of a name. It then reads what the parameter's default

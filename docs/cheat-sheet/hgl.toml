@@ -1,1 +1,3 @@
 source = ["."]
+# tests.hgl is already in the source directory (LIB-6, LIB-12).
+tests = []

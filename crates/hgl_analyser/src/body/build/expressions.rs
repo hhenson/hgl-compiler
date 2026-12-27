@@ -96,8 +96,7 @@ impl Lower<'_> {
             K::RunExpr => self.run_form(node, Primitive::Run),
             K::CallExpr => self.call(node),
             K::IndexExpr => self.index(node),
-            // EXPR-35: no term yet; `forms::check` reports it (#2936).
-            K::SliceExpr => self.gap(node),
+            K::SliceExpr => self.slice(node),
             K::MemberExpr => self.projection_member(node),
             K::UnaryExpr => self.unary(node),
             K::BinaryExpr => self.binary(node),
@@ -871,6 +870,48 @@ impl Lower<'_> {
                     operand(Operand::Base, ReadMode::Value, base),
                     operand(Operand::Key, ReadMode::Value, key),
                 ],
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// `xs[a:b:c]`: `slice` of a base and of each end and step that is
+    /// written, in that order (EXPR-35, GEN-19f). What is left out has no
+    /// input. The `[` and each colon end a part, and a `::` ends two.
+    fn slice(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let mut kids = Kids::of(node);
+        let mut ends = Vec::new();
+        for token in tokens(node) {
+            let start = token.span().start;
+            match token.kind() {
+                SyntaxKind::LBracket | SyntaxKind::Colon => ends.push(start),
+                SyntaxKind::ColonColon => ends.extend([start, start]),
+                _ => {}
+            }
+        }
+        let first = ends.first().copied().unwrap_or(node.span().end);
+        let base = match kids.take(|kid| kid.span().end <= first) {
+            Some(base) => self.lower(&base),
+            None => self.missing(node, node.span().start),
+        };
+        let mut inputs = vec![operand(Operand::Base, ReadMode::Value, base)];
+        for (place, slot) in [Operand::Begin, Operand::End, Operand::Step]
+            .into_iter()
+            .enumerate()
+        {
+            let stop = ends.get(place + 1).copied().unwrap_or(node.span().end);
+            if let Some(part) = kids.take(|kid| kid.span().end <= stop) {
+                let part = self.lower(&part);
+                inputs.push(operand(slot, ReadMode::Value, part));
+            }
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Identity(CoreName::Slice),
+                inputs,
             },
         );
         self.finish(node, Use { term: id, at: site }, kids)

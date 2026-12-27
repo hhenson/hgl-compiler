@@ -176,6 +176,37 @@ fn a_nullable_connection_of_an_instance_is_refused_there() {
     marked(&[("m.hgl", &refused)]);
 }
 
+/// GEN-7, GEN-19e condition 3, EXPR-7: a known wrapper type still needs its
+/// element read checked when only the base's category awaited selection.
+#[test]
+fn an_element_read_is_checked_when_only_its_category_settles() {
+    for (wrapper, value, element) in [
+        ("str?", "\"ab\"", "str"),
+        ("bytes?", "convert<bytes>(\"ab\")", "i64"),
+        ("result<str, error>", "ok(\"ab\")", "str"),
+        ("result<bytes, error>", "ok(convert<bytes>(\"ab\"))", "i64"),
+        ("result<str?, error>", "ok(\"ab\")", "str"),
+    ] {
+        let source = format!(
+            r#"module m
+operator pick<T>(value: T) -> {wrapper}
+impl const fn pick(value: list<i64>) -> {wrapper} => {value}
+impl fn pick(value: list<f64>) -> {wrapper} {{ when valid(value) {{ return {value} }} }}
+
+fn first<T>() -> {element} requires pick(list<T>) -> {wrapper} {{
+    let empty: list<T> = []
+    let wrapped = pick(empty)
+    return wrapped[0]
+}}
+
+fn ordinary() -> {element} => first<i64>()
+fn temporal() -> {element} => first<f64>() #! type/type.mismatch GEN-19
+"#
+        );
+        marked(&[("m.hgl", &source)]);
+    }
+}
+
 /// GEN-20b, EXPR-3: an element of a `str` or a `bytes`, and in a graph one of a
 /// window, is read-only, whatever holds the value and whichever way it is
 /// written to.
@@ -263,6 +294,45 @@ fn newest(window: rolling_window<f64, 3>) -> f64 => getitem_(window, -1)
     )]);
     for name in ["letter", "named", "octet", "lifted", "newest"] {
         assert_eq!(reads(&checked, name).len(), 1, "{name}");
+    }
+}
+
+/// TYPE-14, GEN-21a condition 7: the `?` of a window says only that it can
+/// be left out, so an element of one is read as of any window, by the
+/// brackets and by `getitem_`, of a parameter, a field and a type parameter.
+#[test]
+fn an_element_of_a_window_that_may_be_left_out_is_read() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Feed {
+    tag: i64
+    prices: rolling_window<f64, 3>?
+}
+fn latest(prices: rolling_window<f64, 3>?) -> f64 => prices[-1]
+fn at(i: i64, prices: rolling_window<f64, 3>?) -> f64 => prices[i]
+fn named(prices: rolling_window<f64, 3s, 1s>?) -> f64 => getitem_(prices, 0)
+fn field(feed: Feed) -> f64 => feed.prices[-1]
+fn bound(prices: rolling_window<f64, 3>?) -> f64 {
+    let window = prices
+    return window[0]
+}
+fn nullable_elements(prices: rolling_window<f64?, 3>?) -> f64? => prices[0]
+fn generic<T>(value: T) -> f64 => value[-1]
+fn through(prices: rolling_window<f64, 3>?) -> f64 => generic(prices)
+fn hook(prices: rolling_window<f64, 3>?) -> f64 { when valid(prices) { return prices[-1] } }
+fn left_out() -> f64 => latest()
+fn wrong_index(prices: rolling_window<f64, 3>?) -> f64 => prices["a"] #! type/type.mismatch EXPR-5
+fn wrong_result(prices: rolling_window<f64, 3>?) -> str => prices[0] #! type/type.mismatch EXPR-5
+fn text(word: str?) -> str => word[0] #! type/type.mismatch GEN-19
+"#,
+    )]);
+    for name in ["latest", "at", "named", "field", "bound"] {
+        assert_eq!(
+            reads(&checked, name),
+            [("f64".to_string(), ValueCategory::Connection)],
+            "{name}"
+        );
     }
 }
 

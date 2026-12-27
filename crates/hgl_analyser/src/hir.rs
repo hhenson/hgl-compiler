@@ -431,7 +431,8 @@ pub type LocalId = usize;
 /// prefix cannot occur in a name written in HGL (LEX-1).
 pub const PACK_ENTRY_LOCAL_PREFIX: &str = "$pack_entry_";
 
-/// Prefix of a generated local that holds the whole value of a struct loop.
+/// Prefix of a generated local that holds the whole value of a struct loop,
+/// or the tuple or list that a slice takes elements of (EXPR-35).
 /// No name written in HGL can start with it (LEX-1).
 pub const FIELD_LOOP_LOCAL_PREFIX: &str = "$field_loop_";
 
@@ -1237,6 +1238,9 @@ pub enum ExprKind {
         /// Whether GEN-2 infers the type arguments from these fields.
         /// Explicit arguments and an expected struct type stay fixed.
         infer_types: bool,
+        /// Which of the struct's generic arguments, by position, the
+        /// construction left to the parameters' own defaults (GEN-2d).
+        defaulted: Vec<usize>,
         /// What a type pack that settles with the graph leaves to do.
         pending: PendingFields,
     },
@@ -1423,6 +1427,8 @@ pub enum ExprKind {
         /// Where the callable is named, which is where the call fails
         /// (ERR-17.3).
         named: Location,
+        /// The optional wiring-time restart policy (ERR-8).
+        restart: Option<Box<Expr>>,
     },
     /// `seen.value` or `seen.error`: one of the two connections a
     /// capture is read through (ERR-7).
@@ -1694,6 +1700,9 @@ pub enum Callee {
         /// Resolved type packs (GEN-10), in the order of their generic
         /// parameters. A pack has no single type in `generics`.
         type_packs: Vec<TypePackArgument>,
+        /// Which of `generics`, by position, the call left to the
+        /// parameters' own defaults (GEN-2d).
+        defaulted: Vec<usize>,
         /// What answers each requirement the function states, with
         /// `generics` in place: see [`Answer`]. Empty where `generics`
         /// is.
@@ -1736,6 +1745,9 @@ pub enum Callee {
         /// Resolved type packs (GEN-10), in the order of their generic
         /// parameters. A pack has no single type in `generics`.
         type_packs: Vec<TypePackArgument>,
+        /// Which of `generics`, by position, the call left to the
+        /// parameters' own defaults (GEN-2d).
+        defaulted: Vec<usize>,
         /// What answers each requirement the candidate states, with
         /// `generics` in place: see [`Answer`].
         requirements: Vec<Answer>,
@@ -2606,6 +2618,12 @@ impl Expr {
                 }
                 right.walk_nodes_at(child, visit)?;
             }
+            ExprKind::Capture { call, restart, .. } => {
+                if let Some(value) = restart {
+                    value.walk_nodes_at(child, visit)?;
+                }
+                call.walk_nodes_at(child, visit)?;
+            }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
             | ExprKind::ParentList(inner)
@@ -2623,7 +2641,6 @@ impl Expr {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)
@@ -2800,6 +2817,12 @@ impl Expr {
                 }
                 right.walk_nodes_mut(visit);
             }
+            ExprKind::Capture { call, restart, .. } => {
+                if let Some(value) = restart {
+                    value.walk_nodes_mut(visit);
+                }
+                call.walk_nodes_mut(visit);
+            }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
             | ExprKind::ParentList(inner)
@@ -2817,7 +2840,6 @@ impl Expr {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)

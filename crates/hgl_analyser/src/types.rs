@@ -866,6 +866,16 @@ pub enum ConstantValue {
     /// here or at one that has none (FN-1). It is worked out once a
     /// parameter in it is given a value.
     Entry(Box<ConstantValue>, Box<ConstantValue>),
+    /// A `bytes` whose octets are worked out: no literal writes one, so it
+    /// is held as what names it, a constant or a part of one, with its
+    /// octets beside it. An entry of it is known (EXPR-7), and everything
+    /// else is said of what names it.
+    Octets {
+        /// What names it.
+        read: Box<ConstantValue>,
+        /// Its octets.
+        octets: crate::octets::Octets,
+    },
     /// The number of passes of a range with generic value bounds (EXPR-17).
     RangeLength(Box<ConstantValue>, Box<ConstantValue>),
     /// A constant expression whose value depends on a `type(...)` query

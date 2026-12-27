@@ -190,8 +190,18 @@ const STATIC: &[Check] = &[
         krate: "hgl_hgraph",
         program: Program::Lib,
         tests: &[
+            "emit::names::tests::an_operation_is_named_by_what_it_takes",
             "emit::reasons::tests::catalogues_match_their_refusal_sites",
             "runtime::tests::the_common_header_declares_each_of_cores_enums_that_the_library_has",
+            "runtime::tests::the_library_declares_each_operation_the_target_says_it_does",
+        ],
+    },
+    Check {
+        krate: "hgl_lower",
+        program: Program::Lib,
+        tests: &[
+            "operations::tests::the_list_is_every_native_function_of_the_pinned_core",
+            "operations::tests::every_native_function_is_its_own_operation",
         ],
     },
     Check {
@@ -222,6 +232,7 @@ const STATIC: &[Check] = &[
         program: Program::Lib,
         tests: &[
             "natives::tests::every_entry_is_a_native_candidate_of_core",
+            "natives::tests::the_list_of_operations_says_which_bodies_raise",
             "natives::tenors::each_native_has_edges_and_seeded_cases",
         ],
     },

@@ -106,7 +106,7 @@ struct Unless9 {
 
     static void eval(hgraph::In<"by", TS<i64>> by, hgraph::Out<TS<i64>> out) {
         if (by.value() == 9) {
-            throw std::runtime_error("nine");
+            hglrt::fail(hglrt::codes::out_of_range, "nine");
         }
         out.set(by.value());
     }

@@ -49,7 +49,7 @@ pub(crate) struct GraphDestinations {
     /// GEN-7: calls whose inference will itself judge their requirements.
     inferring: HashSet<Location>,
     index_bases: HashSet<Location>,
-    /// A known tuple's index whose category awaited selection (FN-3).
+    /// Reads whose base or tuple index category awaited selection (GEN-19e, FN-3).
     unsettled_indices: HashSet<Location>,
     list_assignments: HashSet<Location>,
     /// The sets and dictionaries whose key type the source did not know (EXPR-9).
@@ -330,6 +330,7 @@ impl GraphDestinations {
         let rejected = self.reject_changing_sequences(&mut typer, &body.statements);
         if !self.expressions.is_empty()
             || !self.list_assignments.is_empty()
+            || !self.unsettled_indices.is_empty()
             || !self.unsettled_iterations.is_empty()
         {
             hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
@@ -1126,6 +1127,7 @@ impl GraphDestinations {
             generics,
             type_packs,
             requirements,
+            defaulted,
             defer_pack_members,
             ..
         } = callee
@@ -1150,7 +1152,7 @@ impl GraphDestinations {
             at,
             (*module, *declaration),
             (generics, type_packs),
-            arguments,
+            (arguments, defaulted),
             (requirements, defer_pack_members),
         );
     }

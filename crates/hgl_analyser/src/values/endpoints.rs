@@ -292,6 +292,23 @@ if only.sequence() && only.view().entries().next().is_none());
                     .collect(),
             )
         };
+        // TIME-3: `valid()` and `modified()` select every temporal input.
+        // Report the call once in `start` if it selects any (TIME-5). A
+        // pack that admits no entry gives no input to select (GEN-10c).
+        if self.modes.hook() == Some(Hook::Start)
+            && arguments.is_empty()
+            && matches!(
+                operation,
+                EndpointOperation::Valid | EndpointOperation::Modified
+            )
+            && let Some(input) = self
+                .temporal_inputs()
+                .into_iter()
+                .find(|&input| self.pack_cardinality(input).1 != Some(0))
+        {
+            let name = self.flow.locals()[input].name.clone();
+            self.input_lifecycle(list.at(), &name);
+        }
         // TIME-5: `start` "gives none to an endpoint operation".
         if self.modes.hook() == Some(Hook::Start)
             && let Some(inputs) = &inputs
@@ -722,6 +739,10 @@ if only.sequence() && only.view().entries().next().is_none());
                 // This is already an endpoint; rejecting mutation does
                 // not read its payload as well, notably for ref (ERR-9).
                 if output_only && local.is_some_and(|local| self.is_temporal_input(local)) {
+                    return None;
+                }
+                // A pack, or a slice of one (FN-19d), has no value to read.
+                if self.pack_named(node.view()).is_some() {
                     return None;
                 }
                 // Read for what it reports itself. The argument is

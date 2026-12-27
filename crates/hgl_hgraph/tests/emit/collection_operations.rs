@@ -4,41 +4,7 @@
 //! These tests verify the exact C++ symbols emitted for all nine candidates,
 //! lifted `len`/`has`, and `remove` on a `var` local and a node `state`.
 
-use hgl_diagnostics::render;
-
-use crate::{read_bundled_program, transpile_for};
-
-/// The C++ of module `m`, whose text is `source`.
-#[track_caller]
-fn written(source: &str) -> String {
-    let (sources, program, mut diagnostics) = read_bundled_program(&[("m.hgl", source)]);
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let before = diagnostics.len();
-    let lowered = hgl_lower::lower(
-        &program,
-        crate::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
-    let output = transpile_for(
-        &lowered,
-        &hgl_hgraph::runtime::provides,
-        None,
-        &mut diagnostics,
-    );
-    assert_eq!(
-        diagnostics.len(),
-        before,
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let unit = output.files.iter().find(|f| f.path == "modules/mod-m.cpp");
-    unit.expect("the module's unit").text.clone()
-}
+use crate::module as written;
 
 /// `snippet` appears in `unit` exactly `times` times.
 #[track_caller]

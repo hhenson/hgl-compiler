@@ -303,13 +303,19 @@ test each_instance_checks_its_line {
 ```
 
 To keep the stream alive when `accepted` fails, wrap the call in `capture`
-([ERR-7][errors]). A failure ends only that pass of the captured node:
-later orders still run, `.value` stays silent on a refusal, and `.error`
-ticks with the failure ([ERR-7][errors], [ERR-8][errors]):
+([ERR-7][errors]). A refusal stops the node and ticks `.error`. The next
+order starts a new node. For a desk that suspends intake after a refusal,
+`until_refusal` disables restart ([ERR-8][errors]).
 
 ```hgl
 export fn accepted_lots(order: atomic<Order>) -> i64 {
     let gate = capture(accepted, order)
+    return gate.value
+}
+
+/** Stop accepting orders after the first refusal (ERR-8). */
+fn until_refusal(order: atomic<Order>) -> i64 {
+    let gate = capture{restart: false}(accepted, order)
     return gate.value
 }
 
@@ -351,6 +357,11 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
+    assert eval until_refusal(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
+    ]) == [3]
 }
 
 test a_capture_reports_each_refusal {

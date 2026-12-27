@@ -1526,7 +1526,9 @@ fn an_application_writes_what_sets_its_runs_store() {
         ),
         ["LEX-5 2:20: expected a line break, found `+`"]
     );
-    assert!(!rejected(Entry::SourceFile, "application a\nlet limit = 3\n").is_empty());
+    // UNIT-14: the analyser reports application.statement at the let.
+    let local = accepted(Entry::SourceFile, "application a\nlet limit = 3\n");
+    assert!(local.contains("StoreStmt[LocalDecl["), "{local}");
     assert!(!rejected(Entry::SourceFile, "application a\n1 + 2\n").is_empty());
     // TST-1: a test context holds none.
     assert_eq!(
@@ -4268,4 +4270,15 @@ fn a_parenthesised_condition_on_a_declaration_with_no_body_is_a_clause() {
         .iter()
         .any(|found| found.contains("takes no `expect`"))
     );
+}
+
+/// LEX-10, ERR-8: restart is contextual and the single entry admits a trailing comma.
+#[test]
+fn capture_configuration() {
+    statements("let restart = true\nlet seen = capture{restart: restart,}(share, x)");
+    statements("let seen = other{retry: true}(x)");
+    for options in ["", "retry: true", "restart: true, restart: false"] {
+        let source = format!("let seen = capture{{{options}}}(share, x)");
+        rejected(Entry::Statements, &source);
+    }
 }

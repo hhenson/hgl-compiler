@@ -97,12 +97,15 @@ analyser: done
 
 lowering: partial
 
+- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core.
 - Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`).
 
 hgraph: partial
 
-- Emits a core native call only when the provider advertises the binding. The target
-  reports a missing binding and excludes code that reaches it.
+- Emits a call of one of core's operations only when the target says that the library
+  has it (`runtime::provides`), which a test holds to the library's headers. The target
+  reports a missing one, and one of another core that has the name of a listed operation
+  and other types, and excludes code that reaches it.
 - A provider's source is created with no definition, so an unimplemented function has
   no result to give.
 - A build refuses a provider whose committed header is not what the declarations give,
