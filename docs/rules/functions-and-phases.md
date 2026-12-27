@@ -12,8 +12,17 @@ analyser: partial
 - A `const fn` parameter marked `ref` is `ref.position` (FN-16)
 - A generic parameter of a value function that a call's place, or what the call writes, binds to a type that holds a window is `type.not_ordinary`; one given a window binds to the `list<V>` it holds (GEN-1, TYPE-11)
 - In a hook, a source and a value function a `const` parameter is given a constant expression (`argument.constant`); in a graph, no connection (`connection.as_constant`)
-- A constant, generic value parameter, or enclosing `const` parameter can be read by field or at a constant index in a constant expression. An admitted read can serve as the base of the next read.
+- A constant, generic value parameter, or enclosing `const` parameter can be read by field or at a constant index in a constant expression; an octet of a `bytes` is an `i64`, and a position of a tuple that a call computes is one of its entries (EXPR-7, #3211). An admitted read can serve as the base of the next read.
 - A candidate must keep its operator's `const` parameter mark (`impl.parameter`). Calls in bodies follow FN-3 and FN-4.
+
+lowering: done
+
+- Graph and lifted inputs and the arguments held for a run retain the parameter's `const` mark, including on defaults (FN-6, EXPR-2). A `capture` or `map` parent reads that mark by the child's input position (ERR-7, MAP-1).
+
+hgraph: partial
+
+- During composition a constant expression that reads no parameter and supplies a `const` argument is evaluated with each `bytes` in one block (TYPE-24, #3005). This includes a default converted from a fixed list and a scalar native call that leaves out an argument. Tested by `constant_arguments`.
+- Value calls and hooks use the same runtime scope (`bytes_in_blocks`). A fixed-list default converted to an unsized list in a value call still misses it (#3005).
 
 ## FN-2
 
@@ -58,11 +67,10 @@ hgraph: partial
   (TYPE-9, #2374). A candidate that takes the value as a V outranks one that has it
   wired; two that wire it rank by what their atomics hold.
 - A graph may call itself where a value ends the calls. Wiring counts the graphs wired one
-  inside another, a child composed later as deep as the graph around it, and fails with
+  inside another, a child composed later as deep as the graph around it, and fails with the catalogued
   `graph.depth_limit` past 512 calls, or where half of the thread's stack is used
   (#2383), checked before each graph's body takes its frame, the outermost's too (#2518),
-  and again at the start of a nested graph's body (#2538). The pinned catalogue has no row for
-  the code yet.
+  and again at the start of a nested graph's body (#2538).
 - A result-bearing child-hosting operator (`if`, `switch`, `capture`, `map`, `reduce`) whose
   child has `holds_sink` receives one passive no-output reader (`hglrt::keep`) in its
   enclosing graph so its sinks and kept child results run even when nothing reads the host's
@@ -113,6 +121,7 @@ analyser: partial
 lowering: partial
 
 - Turns a value helper over connections into a lifted step: its connections are the node's inputs and the rest its configuration (`hgl_lower::wire::lifting`).
+- Omitted configuration uses the selected parameter type, including for an empty list inherited from an operator and a tuple whose entries come from a bound type pack (GEN-6g, GEN-10d, UNIT-8, #3175).
 - Left: a lifted call lowering cannot wire is reported (`LIFT_CALL`).
 
 hgraph: partial
@@ -300,6 +309,7 @@ analyser: done
 
 - What an anonymous function may use from around it
 - An enclosing `var` parameter follows the same capture rule as a `var` local (`name.captured`). An anonymous function may read a `let` holding the parameter's value.
+- A value lambda in a hook captures a direct input as an endpoint when it passes it to an `endpoint<T>` parameter, including when a guard also asks about that input (TIME-9, #3190).
 - A call's callee is read as any expression is, so an anonymous function chosen by an `if` or taken from a list reads the node's inputs where it is written (TIME-1)
 - An endpoint operation in one is judged where the function is written, in a hook, an initialiser, a source, a value function, a graph or a test (TIME-9). `scheduled()` in one is always `scheduled.outside_node` (FN-9); the guards of TIME-4 and the phases of TIME-5 hold in it as around it
 
@@ -421,6 +431,9 @@ parser: partial
 
 analyser: partial
 
+- The declaration rejects a non-function, a required configuration parameter or a fixed mismatch in phase, inputs, names or result. A written generic prefix fixes the corresponding types. The known parts of inputs and results must agree on one set of generic arguments. A parameter with no inference source needs a written argument or a usable default. The declaration and instance resolve defaults together after inference, in either declaration order. A cycle alone supplies no value. A default that fails for fixed arguments is reported at the reference (GEN-1b, GEN-2d, GEN-7a, GEN-8c, #3115).
+- An open pack preserves the shape of its enclosing collection. Repeated tuple captures must agree and fit the pack bounds. Each captured type constrains its position in a value pack. The analyser checks member lookups in inputs and results once the pack and key are known (FN-8, GEN-10c, GEN-10d, GEN-17b, #3115).
+- A graph instance expands settled tuple packs before selecting a callback, including a partially specialised operator. Callback results can supply an empty list’s element type or an earlier callback’s input. The instance retries in parameter order. Captures keep their evaluation order without shifting written arguments (FN-17a, FN-17b, FN-17d, FN-18, EXPR-9, GEN-2, GEN-7, GEN-8, GEN-10, GEN-17b, #3115).
 - Check the fixed template's phase, input names and input and result types. A value target may lift in a temporal template. An anonymous body's phase comes from the accepting template (FN-7).
 - A function type may reflect a named pack `...{Ps}` (GEN-17). A positional pack `...T` in a function type reports `pack.function_type` at the ellipsis. Callable declarations may still declare positional packs (FN-8).
 - When a graph instance completes a call's parameter types, an anonymous callback takes the completed template in its lexical scope. Its synthesized capture inputs are separate from the written arguments (GEN-2).
@@ -507,6 +520,7 @@ analyser: partial
 - Keeps the compile-time key comparison in anonymous bodies that capture a concrete key. A key differs from a constant of the other kind (FN-14, GEN-17).
 - A computed entry has the type of its own pass (FN-19). The receiving parameter does not give a type to a bare implied enum member, `null`, or an empty sequence, and it does not widen an `i64` literal entry to `f64`.
 - A `let` can name an existing pack or keep the selected entries of a comprehension. Both forms preserve their keys and support indexing and spreading. A pack name in an ordinary value expression rejects.
+- A slice of a pack declared by position, `xs[1:]`, is the pack of the entries taken, their keys counted from 0; it calls nothing, and a `let` can name it (FN-19d). Its ends and its step are constants. It is spread, indexed, iterated and sliced again as a pack is, and in a hook it lends its inputs and reads none: an entry is admitted as the parameter pack's own is, by either name, and a loop over the slice needs the entries it takes and no other (TIME-4). A guard by one name and a guard by the other, on the two sides of an `||`, admit the entry or the child of it that both name, or that one names and the other has under an `all_valid` (GEN-7a, TIME-1). The instance determines the entry. For a pack of one type, the guards and the read must agree on each known child position at one set of lengths. Fitting checks the positions that depend on a generic argument. A child read through a slice needs a guard on that child, and one read whole its own `all_valid` (TIME-1). `xs[::-1]` is spread and iterated from the last. Any other pack has no slice (`type.mismatch`). Unit: `values/pack_slices`. Tests: `pack_slices`.
 - A homogeneous positional parameter pack can be iterated in value code and in a node hook. In composition its fitted number of entries makes a fixed loop, with one pass per connection (CTRL-15).
 
 lowering: partial

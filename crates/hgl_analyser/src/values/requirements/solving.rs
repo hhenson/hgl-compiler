@@ -18,6 +18,24 @@ const RED_ZONE: usize = 256 * 1024;
 /// some dozens of levels.
 const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
+/// GEN-3c: an open value in a trial is an unevaluated constant,
+/// whereas an open type is unknown.
+pub(in crate::values) fn trial_arguments(
+    generics: &[GenericParameter],
+    bindings: &[Option<Argument>],
+) -> Vec<Argument> {
+    generics
+        .iter()
+        .zip(bindings)
+        .map(|(parameter, bound)| {
+            bound.clone().unwrap_or_else(|| match parameter.kind {
+                GenericKind::Value(_) => Argument::Constant(unsaid()),
+                _ => Argument::Type(Type::Unknown),
+            })
+        })
+        .collect()
+}
+
 /// GEN-3: `strip_null(T)` is T without its outer `?`, read from a type
 /// that is resolved, and binds nothing. Where a T is not yet resolved
 /// the type it stands in supplies none.
@@ -42,7 +60,7 @@ pub(super) fn resolved_argument(argument: Argument) -> Argument {
 
 /// The same for each of `arguments`, copied only where one names a
 /// `strip_null`.
-fn resolved_arguments(arguments: &[Argument]) -> Cow<'_, [Argument]> {
+pub(super) fn resolved_arguments(arguments: &[Argument]) -> Cow<'_, [Argument]> {
     let named = |argument: &Argument| {
         matches!(argument, Argument::Type(ty)
             if ty.any_part(&|part| matches!(part, Type::StripNull(_)), &|_| false))
@@ -177,17 +195,7 @@ impl<'a> Typer<'a> {
         let laws = super::super::law_calls::verdicts(&condition, &|node| {
             self.law_answer(target, signature, node, argument)
         });
-        let arguments: Vec<_> = signature
-            .generics
-            .iter()
-            .zip(bindings.iter())
-            .map(|(parameter, bound)| {
-                bound.clone().unwrap_or_else(|| match parameter.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
-            })
-            .collect();
+        let arguments = trial_arguments(&signature.generics, bindings);
         let mark = self.mark();
         let verdict = self.requires_told_with_laws(target, &arguments, packs, None, &laws);
         self.take_back(mark, false)
@@ -265,20 +273,42 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// ERR-9, GEN-15: preserve an evaluated failure through an enclosing
+    /// disjunction. Only this nested admission can supply its cause.
+    fn test_required_call(
+        &mut self,
+        (operator, operands, result, asking): Read,
+        node: &SourceUse,
+        unvalued: &Cell<Option<Unvalued>>,
+    ) -> Option<bool> {
+        let earlier = self.solver.replace_unjudged(None);
+        let held = self.callable(
+            (operator, &asking),
+            (node.at().file, operands),
+            result.as_ref(),
+            node,
+        );
+        if let Some(why) = self.solver.replace_unjudged(earlier) {
+            if why.unvalued == Some(Unvalued::FailedOption) {
+                unvalued.set(why.unvalued);
+            }
+            self.solver.note_unjudged(why);
+        }
+        held
+    }
+
     /// A declaration-time member trial may compare a parameter whose
     /// identity the reflected bounds have established (GEN-3, GEN-7).
     pub(super) fn requires_for_trial(
         &mut self,
-        (module, declaration): (usize, usize),
+        owner: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
         trial: TrialFacts<'_>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         let program = self.env.program;
-        let (parameters, condition) = required(program, (module, declaration))?;
+        let (parameters, condition) = required(program, owner)?;
         let condition = trial.part.cloned().unwrap_or(condition);
-        let declared = &program.modules[module].declarations[declaration];
-        let file = declared.at.file;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
         // As `admits_call` supplies them, for a condition that does not
@@ -299,6 +329,7 @@ impl<'a> Typer<'a> {
         // the condition comes to it, so a side the Boolean connectives
         // never reach, or an option's relation that settles the
         // condition first, tests nothing (GEN-15, GEN-6).
+        let unvalued = Cell::new(None);
         let callable = |node: &SourceUse| -> Option<bool> {
             if let Some((_, answer)) = trial.laws.iter().find(|(site, _)| *site == node.site()) {
                 return *answer;
@@ -323,15 +354,9 @@ impl<'a> Typer<'a> {
                     let ty = placed(ty, &own);
                     whole(&ty).then_some(ty)
                 };
-                read_requirement(&typer, (module, declaration), node, &written, &map)
+                read_requirement(&typer, owner, node, &written, (parameters, &map))
             }?;
-            let (operator, operands, result, asking) = read;
-            typer.borrow_mut().callable(
-                (operator, &asking),
-                (file, operands),
-                result.as_ref(),
-                node,
-            )
+            typer.borrow_mut().test_required_call(read, node, &unvalued)
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
@@ -351,12 +376,11 @@ impl<'a> Typer<'a> {
                           written: &RequirementType<'_>,
                           entries: &[PackEntry]|
          -> Option<bool> {
-            let file = declared.at.file;
             let read = {
                 let typer = typer.borrow();
-                read_requirement(&typer, (module, declaration), call, written, &map)
+                read_requirement(&typer, owner, call, written, (parameters, &map))
             }?;
-            let (operator, operands, result, asking) = read;
+            let (_, operands, result, _) = &read;
             // GEN-10: a read at a site required of every member is kept,
             // once however often the condition's reading comes to it.
             let kept = trial.member_reads.filter(|member| {
@@ -368,28 +392,27 @@ impl<'a> Typer<'a> {
                         .iter()
                         .any(|(at, (_, kept, arrow, _))| {
                             at.site() == site
-                                && arrow == &result
+                                && arrow == result
                                 && kept
                                     .iter()
                                     .map(|(_, ty)| ty)
                                     .eq(operands.iter().map(|(_, ty)| ty))
                         })
             });
-            let read = kept.map(|_| (operator, operands.clone(), result.clone(), asking.clone()));
+            let retained = kept.map(|_| read.clone());
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
-            let held = typer.callable((operator, &asking), (file, operands), result.as_ref(), call);
+            let held = typer.test_required_call(read, call, &unvalued);
             typer.nullable_ties.ask_on_passes(&[]);
-            if let (Some(true), Some(member), Some(read)) = (held, kept, read) {
+            if let (Some(true), Some(member), Some(read)) = (held, kept, retained) {
                 member.reads.borrow_mut().push((call.clone(), read));
             }
             held
         };
         let caller_pack = |pack: Location| typer.borrow().stated_pack(pack);
-        let unvalued = std::cell::Cell::new(None);
         let held = requires_holds(
             program,
-            (module, declaration),
+            owner,
             generics,
             &condition,
             &Told {
@@ -408,6 +431,9 @@ impl<'a> Typer<'a> {
                 member_fault,
             },
         );
+        // ERR-9: a later alternative cannot undo a failure in an option
+        // that this reading actually evaluated.
+        let held = held.filter(|_| unvalued.get() != Some(Unvalued::FailedOption));
         typer.borrow_mut().condition_read(before, held);
         Some((condition, held, unvalued.get()))
     }
@@ -472,7 +498,7 @@ impl<'a> Typer<'a> {
         };
         calls
             .iter()
-            .map(|call| read_requirement(self, owner, call, &written, &map))
+            .map(|call| read_requirement(self, owner, call, &written, (parameters, &map)))
             .collect()
     }
 
@@ -1413,6 +1439,7 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
+            defaulted: Vec::new(),
             requirements,
             test_candidates: self.env.test_candidates,
         })
@@ -1522,6 +1549,7 @@ impl<'a> Typer<'a> {
                     // body's own asks for does not matter: each instance
                     // judges the callee's (GEN-7e).
                     && requirement.asking.options == asking.options
+                    && (!asking.callback || requirement.matches_callback_result(result))
                     && requirement.operands.iter().eq(types.iter().copied())
                     && match self.asked_by(requirement) {
                         Some(None) => asked.as_ref().is_none_or(|asked| {
@@ -1548,7 +1576,11 @@ impl<'a> Typer<'a> {
         // candidate, whatever body names the declaration.
         // A `var` mark drops none (condition 3): what a body gives it is
         // judged against the candidate its instance selects (GEN-16g).
-        let candidates = self.requirement_candidates(operator, asking.temporal);
+        let mut candidates = self.requirement_candidates(operator, asking.temporal);
+        // GEN-7b.4, FN-17c: a value arrow cannot supply a void callback.
+        if asking.callback && result.is_none() {
+            candidates.retain(|(_, _, signature)| signature.result.is_none());
+        }
         if unreadable(public, &candidates) {
             self.solver.note_misdeclared();
             return None;
@@ -1776,15 +1808,21 @@ pub(in crate::values) fn unjudged_candidate(
     program: &Program,
     Unjudged {
         candidate: (module, declaration),
-        constant,
+        unvalued,
     }: Unjudged,
     at: Location,
 ) -> Diagnostic {
-    let condition = program.modules[module].declarations[declaration]
-        .requirement(program)
-        .expect("only a candidate that states a `requires` is not judged");
-    let report = if constant { untold } else { unjudged };
-    report(program, (module, declaration), at, &condition)
+    let condition = program.modules[module].declarations[declaration].requirement(program);
+    // ERR-9: an option can fail before the candidate's guard is tested,
+    // including when it has no guard to supply a related location.
+    if condition.is_none() && unvalued == Some(Unvalued::FailedOption) {
+        return Unvalued::failed_option(at);
+    }
+    let condition = condition.expect("a condition is required to report an unjudged guard");
+    match unvalued {
+        Some(why) => why.report(program, (module, declaration), at, &condition),
+        None => unjudged(program, (module, declaration), at, &condition),
+    }
 }
 
 /// GEN-7, GEN-16: whether a candidate may take operands of these types for

@@ -87,6 +87,7 @@ use crate::types::{
 mod left_out;
 mod parts;
 pub(crate) use left_out::{Followed, LEFT_OUT, reads_left_out_offset};
+pub(crate) use parts::position;
 
 // ---- What a reading is given ----
 
@@ -99,9 +100,8 @@ pub(crate) struct Scope<'s> {
     pub(crate) program: &'s Program,
     /// The file the constant is written in.
     pub(crate) file: FileId,
-    /// The type of the generic value parameter declared at a place, one
-    /// of the declaration the constant is written in. `None` where it is
-    /// not known.
+    /// The type of a generic value parameter or a pending field name
+    /// declared at a place. `None` where the scope has no such constant.
     pub(crate) parameter: &'s dyn Fn(Location) -> Option<Type>,
     /// The arguments already given to the generic parameters of this declaration.
     pub(crate) arguments: &'s [(Location, &'s Argument)],
@@ -143,6 +143,11 @@ pub(crate) struct Constants {
     /// The fields and entries of constants worked out, by the owner and
     /// the use of each read ([`parts`]).
     parts: RefCell<HashMap<(OwnerId, Use), Result<Typed, Fault>>>,
+    /// The constant that each one which only names another comes down to.
+    first_names: RefCell<HashMap<(usize, usize), (usize, usize)>>,
+    /// The octets of the `str` constants that a `bytes` is made of, shared by
+    /// all that are made of one.
+    texts: RefCell<HashMap<(usize, usize), crate::octets::Octets>>,
     /// How many of those reads are being worked out inside one another.
     depth: Cell<usize>,
     /// Which constants read a `zoned_datetime` with no offset (LEX-12).
@@ -216,7 +221,7 @@ pub(crate) struct Typed {
     open: Open,
     /// Of a list or a tuple read with no type expected of its elements:
     /// each element as it was read, for its place to give a type later.
-    parts: Vec<Typed>,
+    pub(crate) parts: Vec<Typed>,
     /// True where its evaluation fails ([`fails`]): it has no value, and
     /// a constant a module declares with it is a required-constant
     /// failure (UNIT-13).
@@ -1141,8 +1146,8 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
             });
             Ok(Typed::of(value, (scope.parameter)(*at)))
         }
-        // CTRL-16: only an iteration binding given a value by this
-        // constant scope can be a struct field name.
+        // CTRL-16: the scope supplies a concrete field name or its
+        // symbolic type while the layout is still pending.
         Binding::Local {
             at,
             kind: LocalKind::Iteration,
@@ -1157,6 +1162,14 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                     _ => None,
                 },
                 _ => None,
+            })
+            .or_else(|| {
+                let ty = (scope.parameter)(*at)?;
+                let pending = ConstantValue::Parameter {
+                    name: name.text.to_string(),
+                    at: *at,
+                };
+                Some(Typed::of(pending, Some(ty)))
             })
             .ok_or(Fault::NotConstant),
         Binding::Local { .. } => Err(Fault::NotConstant),
@@ -1269,7 +1282,8 @@ pub(crate) fn fails_to_evaluate(scope: &Scope, key: (usize, usize)) -> bool {
 /// without evaluating its value. It does not where, between it and the
 /// query, it stands in a compile-time constant position whose value must
 /// be evaluated to determine that type: a generic argument, a list's or
-/// a window's size, the key of an index, the key of a pack membership,
+/// a window's size, the key of an index, an end or the step of a slice,
+/// the key of a pack membership,
 /// or a labelled argument that supplies a generic value parameter.
 pub(crate) fn is_unevaluated_type_query_use(
     program: &Program,
@@ -1307,11 +1321,20 @@ pub(crate) fn is_unevaluated_type_query_use(
                 )),
                 Some(_),
             ) if !crate::read::type_position(body, child) => return false,
-            // The key of an index, and the key a pack membership tests.
+            // The key of an index, the ends and the step of a slice, which
+            // decide a tuple's type (EXPR-35), and the key a pack membership
+            // tests.
             (
                 Head::Identity(CoreName::GetItem),
                 Some(Input {
                     role: Role::Operand(Operand::Key),
+                    ..
+                }),
+            )
+            | (
+                Head::Identity(CoreName::Slice),
+                Some(Input {
+                    role: Role::Operand(Operand::Begin | Operand::End | Operand::Step),
                     ..
                 }),
             ) => return false,
@@ -1609,6 +1632,17 @@ fn constant_expression(
         body,
         used: expression,
     };
+    if ty == Some(Type::Scalar(Scalar::Str)) {
+        parts::keep_name((module, declaration), expression, &inner);
+    }
+    // A `bytes` made here is held by its name, with its octets.
+    if ty == Some(Type::Scalar(Scalar::Bytes))
+        && let Some(octets) = parts::made_octets(expression, &inner)
+    {
+        let mut read = named(ty);
+        read.value = parts::with_octets(read.value, octets);
+        return Ok(read);
+    }
     // Its own expression is read from its top.
     match value(expression, ty.as_ref(), &inner) {
         // UNIT-13: "a failure in evaluating it is a required-constant
@@ -1622,6 +1656,13 @@ fn constant_expression(
             // A part of a constant that a call computes: this one is
             // held by its name too.
             Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named(ty)),
+            Ok(ConstantValue::Octets { read, octets })
+                if matches!(*read, ConstantValue::Field(..) | ConstantValue::Entry(..)) =>
+            {
+                let mut read = named(ty);
+                read.value = parts::with_octets(read.value, octets);
+                Ok(read)
+            }
             Ok(value) => Ok(Typed::of(value, ty)),
             Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
@@ -1807,6 +1848,7 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
             Type::list(first, None)
         }
         ConstantValue::StringSet(_) => Type::Set(Box::new(Type::Scalar(Scalar::Str))),
+        ConstantValue::Octets { .. } => Type::Scalar(Scalar::Bytes),
         ConstantValue::Named {
             module,
             declaration,
@@ -3222,6 +3264,7 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
+        | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => worked_out(operand),
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right)
@@ -3240,6 +3283,60 @@ pub(crate) fn unknown_reason(program: &Program, used: (OwnerId, Use)) -> &'stati
         "this compiler does not work out its value"
     }
 }
+
+/// Why what a call gives a generic value parameter is refused (GEN-8:
+/// "a compile-time constant ... Any other rejects").
+#[derive(Clone, Copy)]
+pub(crate) enum Refused {
+    /// It is no compile-time constant, for this reason.
+    NoConstant(&'static str),
+    /// It is one, and evaluating it fails (ERR-9).
+    Fails,
+}
+
+impl Refused {
+    /// Why the constant read at `used`, which is not [`worked_out`], is
+    /// refused. `failed` says whether evaluating it fails.
+    pub(crate) fn unvalued(program: &Program, used: (OwnerId, Use), failed: bool) -> Self {
+        if failed {
+            Refused::Fails
+        } else {
+            Refused::NoConstant(unknown_reason(program, used))
+        }
+    }
+
+    /// The report of the argument at `at`, given to `place`: `` `n` ``.
+    pub(crate) fn report(self, at: Location, place: &str) -> Diagnostic {
+        let (code, why) = match self {
+            Refused::NoConstant(why) => (
+                codes::GENERIC_ARGUMENT_CONSTANT,
+                format!("this is no compile-time constant: {why}"),
+            ),
+            Refused::Fails => (codes::CONSTANT_FAILURE, format!("evaluating this {FAILS}")),
+        };
+        let message = format!("{place} is a generic value parameter, and {why}");
+        crate::error(Category::Type, code, at, message, "GEN-8")
+    }
+
+    /// The code of a report of an argument that is not one for the call that
+    /// gives its parameters their values, and why.
+    pub(crate) fn for_a_call(fails: bool) -> (&'static str, String) {
+        if fails {
+            let why = format!("evaluated for this call, {FAILS}");
+            return (codes::CONSTANT_FAILURE, why);
+        }
+        (
+            codes::GENERIC_ARGUMENT_CONSTANT,
+            "is no compile-time constant for this call: this compiler does not work out its value"
+                .to_string(),
+        )
+    }
+}
+
+/// How evaluating a constant can fail, for a report.
+const FAILS: &str = "fails: an operation in it is out of its type's range, divides by zero, names \
+                     no member of its enum, or reads what a list, a text, a `bytes` or a \
+                     dictionary does not hold";
 
 /// EXPR-6: the left operand with which `operator`, `&&` or `||`, does not
 /// evaluate its right one. `None` for any other operator.
@@ -3267,6 +3364,23 @@ fn constructed<'m>(
         _ => return None,
     };
     Some(named.map(|(name, _)| name.as_str()))
+}
+
+/// Whether `value`, with what `given` gives each generic value parameter in
+/// it, has no value: `Some(true)` where evaluating it fails (ERR-9), and
+/// `Some(false)` where this compiler does not work it out. A part it reads of
+/// a constant is looked for in what declares that ([`parts::read_out`]).
+pub(crate) fn unvalued_when_given(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    (program, constants): (&Program, &Constants),
+) -> Option<bool> {
+    let placed = value.substituted(given);
+    if !worked_out(&placed) {
+        return Some(fails_when_given(value, given));
+    }
+    let read = parts::read_out(&placed, program, constants);
+    fails_when_given(&read, &|_| None).then_some(true)
 }
 
 /// True where working `value` out with what `given` gives each generic

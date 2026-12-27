@@ -18,11 +18,12 @@ use std::process::Command;
 use std::sync::Arc;
 
 use common::given::Script;
-use common::keyed::{self, checked, every_key, one_key};
+use common::keyed::{self, every_key, one_key};
 use common::members::Act::{self, Clear, Remove, Set};
 use common::members::{self, INNER, MAP, OUTER, desc, dict, rows, value};
+use common::sources::{Changes, Counter, checked};
 use common::timed::{Alarmed, AtStart, Divides, Given, Hooked, Idle, List, MS, Over, Sum};
-use common::{Program, Ticking, activity, every, given, waits};
+use common::{Program, activity, branches, every, given, waits};
 use hgl_engine::{
     Cx, Dict, Driver, FOREVER, Failures, Fault, Given as Simulated, In, Join, Next, NodeDesc, Out,
     Piece, Plan, Run, RunConfig, Stored, Time, Wire, Wiring, stored,
@@ -30,11 +31,15 @@ use hgl_engine::{
 use hgl_test_host::{published, simulate};
 
 #[path = "../../../runtime/rust/tests/common/mod.rs"]
+#[macro_use]
 #[expect(
     dead_code,
     reason = "the engine's own tests drive a graph in more ways"
 )]
 mod common;
+
+#[path = "baseline/w107.rs"]
+mod w107;
 
 /// A test of a baseline module: its name, how it is wired, and the code that
 /// its `assert raises` expects.
@@ -43,14 +48,50 @@ type Case = (&'static str, fn(&mut Wiring), Option<&'static str>);
 const DIVISION: Option<&str> = Some("numeric.division_by_zero");
 
 /// The modules, with their tests.
-const MODULES: [(&str, &[Case]); 7] = [
+const MODULES: [(&str, &[Case]); 11] = [
     ("activity", ACTIVITY),
+    ("branches", BRANCHES),
     ("children", CHILDREN),
+    ("collections", w107::COLLECTIONS),
+    ("cycles", w107::CYCLES),
     ("given", GIVEN),
     ("keyed", KEYED),
+    ("lifecycle", w107::LIFECYCLE),
     ("scalar", SCALAR),
     ("timed", TIMED),
     ("waits", WAITS),
+];
+
+/// CTRL-2, CTRL-3, CTRL-6, CTRL-13, FN-3. Fixed scalar alternatives.
+const BRANCHES: &[Case] = &[
+    (
+        "shared_bid",
+        |w| no_input(w, |w| branches::shared(w, false)),
+        None,
+    ),
+    (
+        "shared_repeat",
+        |w| no_input(w, |w| branches::shared(w, true)),
+        None,
+    ),
+    ("same_price", |w| waited(w, branches::price, "7"), None),
+    (
+        "exclusive_end",
+        |w| waited(w, branches::price, "7 _ 9"),
+        None,
+    ),
+    ("new_price", |w| waited(w, branches::price, "8"), None),
+    ("no_else", |w| no_input(w, branches::gated), None),
+    ("three_cases", |w| no_input(w, branches::choose), None),
+    ("counter", |w| no_input(w, branches::counter), None),
+    ("cancelled", |w| no_input(w, branches::cancelled), None),
+    (
+        "switch_in_map",
+        |w| waited_by_key(w, branches::in_map, NUMBERS),
+        None,
+    ),
+    ("map_in_branch", |w| no_input(w, branches::in_branch), None),
+    ("sink", branches::sink, DIVISION),
 ];
 
 /// The tests of `activity.hgl`.
@@ -161,6 +202,8 @@ const KEYED: &[Case] = &[
         None,
     ),
     ("mapped_out_3", mapped_out, None),
+    ("tree_8", |w| common::reduce::baseline(w, false), None),
+    ("ordered_5", |w| common::reduce::baseline(w, true), None),
 ];
 
 /// The tests of `children.hgl`.
@@ -340,7 +383,7 @@ fn waited_by_key(wiring: &mut Wiring, program: fn(&mut Wiring) -> Wire<Dict<i64>
 /// Wires a program over the ticks that `n: 1000` gives.
 fn ticked(wiring: &mut Wiring, program: Program) {
     let n = 1000;
-    let tick = wiring.node::<Ticking>(every(1, n), ());
+    let tick = wiring.node::<Counter>(every(1, n), ());
     program(wiring, tick, n);
 }
 
@@ -354,7 +397,7 @@ fn idle(wiring: &mut Wiring, tick: Wire<i64>, _: i64) {
 }
 
 fn slow(wiring: &mut Wiring) {
-    let made = wiring.node::<Ticking>(every(10 * MS, 3), ());
+    let made = wiring.node::<Counter>(every(10 * MS, 3), ());
     wiring.result(made);
 }
 
@@ -396,7 +439,7 @@ fn failing_start(wiring: &mut Wiring) {
 }
 
 fn mapped_out(wiring: &mut Wiring) {
-    let source = wiring.node::<keyed::Changes>(one_key(5, 3), ());
+    let source = wiring.node::<Changes>(one_key(5, 3), ());
     let made = keyed::mapped(wiring, source);
     wiring.node::<Published>(NUMBERS, (made,));
 }
@@ -822,14 +865,13 @@ fn compared(name: &str, record: &str) -> (Option<i32>, String) {
     )
 }
 
-/// Every program gives hgraph's cells at hgraph's times, or breaks as it does.
-/// None is left on the engine's list, `runtime/rust/ci/unsupported_cases.toml`.
+/// Compare every program with the kept HGraph record.
 #[test]
 fn the_engine_publishes_what_hgraph_does() {
     let (status, said) = compared("baseline.txt", &engines_record());
     assert_eq!(status, Some(0), "left is hgraph, right the engine\n{said}");
     let ran: usize = MODULES.iter().map(|(_, cases)| cases.len()).sum();
-    assert_eq!(ran, 90);
+    assert_eq!(ran, 116);
     let counts = format!(
         "tests: {ran} compared, 0 different, 0 only on the left, 0 only on the right, \
          0 accepted, 0 pending"

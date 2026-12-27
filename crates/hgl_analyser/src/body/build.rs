@@ -42,19 +42,52 @@ use crate::ParsedFile;
 pub(super) fn build(files: &[impl Borrow<ParsedFile>]) -> Arc<BodyStore> {
     let mut builder = Builder::default();
     for (index, parsed) in files.iter().enumerate() {
-        builder.file(index as u32, parsed.borrow());
+        let parsed = parsed.borrow();
+        // UNIT-11: analysis puts supplied files first. Other callers (such
+        // as the body dump) can pass them in a different order.
+        if parsed.file.supplied_index() == Some(index)
+            && let Some(core) = parsed.unchanged_core()
+        {
+            let first = builder.owners.len();
+            let built = core.built.get_or_init(|| {
+                builder.file(index as u32, parsed);
+                BuiltFile {
+                    first,
+                    header: builder.files.pop().expect("one header just built"),
+                    owners: builder.owners.split_off(first),
+                }
+            });
+            // The site index stores the file id, and every owner embeds
+            // its header index and preorder id. A different prefix can
+            // shift those ids even when this file itself is unchanged.
+            if built.header.file == parsed.file && built.first == first {
+                builder.files.push(built.header.clone());
+                builder.owners.extend_from_slice(&built.owners);
+                continue;
+            }
+        }
+        builder.file(index as u32, parsed);
     }
     Arc::new(BodyStore {
         files: builder.files,
-        owners: builder.owners.into_iter().map(Arc::new).collect(),
+        owners: builder.owners,
     })
+}
+
+/// Unbound output of one unchanged bundled file, before GEN-14
+/// selection or TST-13 restoration changes any owner in a program.
+#[derive(Debug)]
+pub(super) struct BuiltFile {
+    first: usize,
+    header: FileHeader,
+    owners: Vec<Arc<OwnerBody>>,
 }
 
 /// The builder's state across files.
 #[derive(Default)]
 struct Builder {
     files: Vec<FileHeader>,
-    owners: Vec<OwnerBody>,
+    owners: Vec<Arc<OwnerBody>>,
     /// Scratch for this file's header and owners, discarded as they lower.
     header_nodes: Vec<SyntaxNode>,
     written: Vec<Vec<SyntaxNode>>,
@@ -118,6 +151,8 @@ impl Builder {
         self.owner_nodes.clear();
         self.header_nodes.clear();
         let first = self.owners.len();
+        // Keep scratch indexed by OwnerId even after skipping cached files.
+        self.written.resize_with(first, Vec::new);
         self.walk(index, &parsed.root, &parsed.omit, None);
         let examples = self.owners.len();
         if let Some(fence) = parsed
@@ -232,8 +267,9 @@ impl Builder {
                         let nested = matches!(parent, Some((Table::Owner(_), ..)));
                         let id = self.open_owner(file, parent_owner, nested, ordinal, &node, omit);
                         if examples.is_some() && matches!(parent, Some((Table::Header, ..))) {
-                            self.owners[id.index()].declaration.role = OwnerRole::Example;
-                            self.owners[id.index()].key.example = true;
+                            let body = self.fresh(id);
+                            body.declaration.role = OwnerRole::Example;
+                            body.key.example = true;
                         }
                         Table::Owner(id)
                     } else {
@@ -294,9 +330,7 @@ impl Builder {
                         let comment = (id, TokenSite::of(&comment));
                         match table {
                             Table::Header => self.files[file as usize].comments.push(comment),
-                            Table::Owner(owner) => {
-                                self.owners[owner.index()].comments.push(comment)
-                            }
+                            Table::Owner(owner) => self.fresh(owner).comments.push(comment),
                         }
                     }
                     self.push_origin(table, origin, node.clone(), file, examples.is_some());
@@ -377,7 +411,7 @@ impl Builder {
                 self.header_nodes.push(node);
             }
             Table::Owner(owner) => {
-                self.owners[owner.index()].origins.push(origin);
+                self.fresh(owner).origins.push(origin);
                 self.written[owner.index()].push(node);
             }
         }
@@ -387,8 +421,14 @@ impl Builder {
     fn origin_mut(&mut self, table: Table, file: u32, id: OriginId) -> &mut Origin {
         match table {
             Table::Header => &mut self.files[file as usize].origins[id.index()],
-            Table::Owner(owner) => &mut self.owners[owner.index()].origins[id.index()],
+            Table::Owner(owner) => &mut self.fresh(owner).origins[id.index()],
         }
+    }
+
+    /// Only the current file is mutable. No other store can hold its
+    /// owners until the last site index is complete.
+    fn fresh(&mut self, owner: OwnerId) -> &mut OwnerBody {
+        Arc::get_mut(&mut self.owners[owner.index()]).expect("owner still under construction")
     }
 
     /// Opens the owner `node` begins: its ID, its key and its role.
@@ -403,9 +443,9 @@ impl Builder {
     ) -> OwnerId {
         let id = OwnerId(self.owners.len() as u32);
         if let (Some(parent), true) = (parent, nested) {
-            self.owners[parent.index()].children.push(id);
+            self.fresh(parent).children.push(id);
         }
-        self.owners.push(OwnerBody {
+        self.owners.push(Arc::new(OwnerBody {
             key: SourceOwner {
                 file,
                 parent,
@@ -433,7 +473,7 @@ impl Builder {
             uses: Vec::new(),
             comments: Vec::new(),
             first_token: first_token_span(node),
-        });
+        }));
         self.written.push(Vec::new());
         self.owner_nodes.insert(node.clone(), id);
         id
@@ -443,7 +483,8 @@ impl Builder {
     /// records the use at each origin.
     fn lower(&mut self, owner: OwnerId, comparisons: &hgl_parser::Comparisons) {
         let nodes = std::mem::take(&mut self.written[owner.index()]);
-        let body = &mut self.owners[owner.index()];
+        let body =
+            Arc::get_mut(&mut self.owners[owner.index()]).expect("owner still under construction");
         body.primary = nodes.len();
         let mut lower = Lower {
             body,
@@ -489,7 +530,7 @@ impl Builder {
         for child in &body.children {
             sites.extend(self.owners[child.index()].sites.entries());
         }
-        let body = &mut self.owners[owner.index()];
+        let body = self.fresh(owner);
         body.sites = SiteIndex::new(file, sites);
         // The store is frozen from here: give back what growing left over.
         body.terms.shrink_to_fit();

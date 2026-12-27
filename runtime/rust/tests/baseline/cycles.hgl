@@ -1,0 +1,86 @@
+/** Scalar values, handlers and publications within a cycle. */
+module bench.cycles
+
+fn sample(gate: bool, data: i64) -> i64 {
+    when modified(gate) && valid(data) { return data }
+}
+
+fn observe_sample(probe: bool, held: i64) -> i64 {
+    when modified(probe) && valid(held) { return held }
+}
+
+fn sample_and_hold(gate: bool, data: i64, probe: bool) -> i64 =>
+    observe_sample(probe, sample(gate, data))
+
+# The gate samples 7 at 1us and 9 at 3us. Data ticks cannot wake the sampler.
+# The probe sees 7 at 1us and 2us, then 9 at 3us (TIME-3, END-1, END-2).
+test sampled_values_hold { eval sample_and_hold([_, true, _, true], [7, _, 9], [true, true, true, true]) }
+
+fn running_total(value: i64) -> i64 {
+    state total: i64 = 0
+    when modified(value) {
+        total += value
+        return total
+    }
+}
+
+# The state lives across ticks and gaps (TIME-6, TIME-7).
+# The total is 2 at 0us, 1 at 2us and 3 at 3us.
+test accumulates { eval running_total([2, _, -1, 2]) }
+
+fn equal_quotients(divisor: i64) -> i64 {
+    let first = 12 // divisor
+    return first + (12 // divisor)
+}
+
+# Both quotients use the same native and bindings (FN-3, FN-6, ERR-17.5).
+# The sum publishes 12 at 0us and 8 at 2us. At 3us the shared node reports
+# numeric.division_by_zero at the first quotient. The record keeps the code.
+test equal_calls_share { assert raises("numeric.division_by_zero") { eval equal_quotients([2, _, 3, 0]) } }
+
+fn handlers(x: i64) -> i64 {
+    state offset: i64 = 0
+    when x > 0 { offset += 10 }
+    when x > 1 { return offset + x }
+    when { return offset - x }
+}
+
+# A body without a return falls through. A return skips the rest (TIME-3).
+# At 0us both guards hold and the second returns 12. At 1us only the first
+# holds and the fallback returns 19. At 3us only the fallback runs, giving 21.
+test when_runs_in_order { eval handlers([2, 1, _, -1]) }
+
+fn admitted(a: i64, b: i64) -> i64 {
+    when valid(a, b) { return a + b }
+    when valid([]) { return -1 }
+}
+
+# Admission gives -1 at 0us with a alone, then 7 when b arrives at 1us.
+# A new a uses the retained b at 3us, giving 8 (TIME-3, TIME-4, END-1).
+test valid_controls_admission { eval admitted([2, _, _, 3], [_, 5]) }
+
+fn paired(a: i64, b: i64) -> i64 {
+    state visits: i64 = 0
+    when modified(a, b) {
+        visits += 1
+        return 1000 * visits + 10 * a + b
+    }
+}
+
+# Two inputs ticking together admit one evaluation with both new values
+# (TIME-2, TIME-3). The ticks are 1025 at 0us, 2035 at 1us, 3037 at 2us and 4048 at 3us.
+test simultaneous_inputs { eval paired([2, 3, _, 4], [5, _, 7, 8]) }
+
+fn write_twice(value: i64) -> i64 {
+    inject out
+    when {
+        out = value
+        out = out + 1
+    }
+}
+
+fn count_final_writes(value: i64) -> i64 => running_total(write_twice(value))
+
+# The read between writes sees the first value (TIME-7, END-5). The reader
+# accumulates only the final publication of each cycle, giving 3 at 0us and 7 at 2us.
+test two_writes_make_one_publication { eval count_final_writes([2, _, 3]) }

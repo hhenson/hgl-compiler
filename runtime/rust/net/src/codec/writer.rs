@@ -1,7 +1,8 @@
 //! The output cursor owns only source handles and the unfinished primitive.
 
 use super::{
-    Change, Mode, Progress, Scalar, Schema, Type, Workspace, extension, limit, next_count,
+    Change, Mode, Progress, Scalar, Schema, Type, Workspace, custom_len, extension, limit,
+    next_count,
 };
 use crate::Error;
 use std::any::Any;
@@ -15,6 +16,21 @@ pub struct Entry<K, S> {
     pub change: Change,
     /// Pinned until the entry has been written.
     pub payload: Option<S>,
+}
+
+impl<K, S> Entry<K, S> {
+    /// Check the marker and payload before either measuring or writing.
+    pub(super) fn check(&self, ty: Type<'_>, mode: Mode) -> Result<(), Error> {
+        self.change.check(ty, mode)?;
+        let needs = !matches!(ty, Type::Set(_)) && self.change != Change::Remove;
+        if self.payload.is_some() != needs {
+            return Err(Error::Malformed(match ty {
+                Type::Set(_) | Type::Dict(..) => "entry payload",
+                _ => "slot payload",
+            }));
+        }
+        Ok(())
+    }
 }
 
 /// A cheap, stable handle to typed data. Cloning a key must retain it
@@ -58,7 +74,7 @@ struct Node<'a, S> {
 
 enum State<S> {
     Start,
-    Custom,
+    Custom(Option<usize>),
     Body { offset: usize, length: usize },
     Next,
     Key(Mode, Option<S>),
@@ -199,16 +215,26 @@ impl<'a, S: Source> Writer<'a, S> {
                         self.entry()?;
                         continue;
                     }
-                    State::Custom => {
+                    State::Custom(left) => {
                         let codec = self
                             .schema
                             .lookup(node.ty)
                             .ok_or(Error::Malformed("codec"))?;
                         let value = node.source.custom()?;
+                        // Bound the slice itself so even a broken codec
+                        // cannot touch the next item's reserved bytes.
+                        let n = out.len().min(left.unwrap_or(usize::MAX));
+                        let out = &mut out[..n];
                         let p = extension(out.len(), || match node.mode {
                             Mode::Value => codec.write(value, &mut self.work.scratch, out),
                             Mode::Delta => codec.delta(value, &mut self.work.scratch, out),
                         })?;
+                        if let Some(left) = left {
+                            *left -= p.used;
+                            if p.done != (*left == 0) {
+                                return Err(Error::Malformed("codec size"));
+                            }
+                        }
                         if p.done {
                             node.state = State::End;
                         }
@@ -243,14 +269,15 @@ impl<'a, S: Source> Writer<'a, S> {
             self.work.keys[i - 1].collecting = true;
         }
         let node = &mut self.work.stack[i];
-        if self.schema.lookup(node.ty).is_some() {
+        if let Some(codec) = self.schema.lookup(node.ty) {
             self.work.scratch.fill(0);
-            node.state = State::Custom;
+            node.state = State::Custom(custom_len(codec, node.mode, &node.source)?);
             return Ok(());
         }
         node.state = State::End;
         match node.ty {
             Type::Struct(_)
+            | Type::QualifiedStruct { .. }
             | Type::List(..)
             | Type::Optional(_)
             | Type::Set(_)
@@ -303,11 +330,7 @@ impl<'a, S: Source> Writer<'a, S> {
             let Some(entry) = node.source.next(node.last.as_ref())? else {
                 return Ok(());
             };
-            entry.change.check(node.ty, node.mode)?;
-            let needs = matches!(node.ty, Type::Dict(..)) && entry.change != Change::Remove;
-            if entry.payload.is_some() != needs {
-                return Err(Error::Malformed("entry payload"));
-            }
+            entry.check(node.ty, node.mode)?;
             node.next = next_count(node.next, self.schema.settings.entries)?;
             node.last = Some(entry.key.clone());
             node.state = State::Key(entry.change.mode(), entry.payload);
@@ -320,7 +343,7 @@ impl<'a, S: Source> Writer<'a, S> {
             let Some(entry) = node.source.slot(node.next)? else {
                 return node.ty.end_slots(node.mode, node.next);
             };
-            entry.change.check(node.ty, node.mode)?;
+            entry.check(node.ty, node.mode)?;
             let ty = node.ty.slot(node.mode, node.next, entry.key)?;
             node.next = entry.key + 1;
             node.state = State::Next;
@@ -329,9 +352,6 @@ impl<'a, S: Source> Writer<'a, S> {
                 self.head[4..].copy_from_slice(&entry.key.to_be_bytes());
             }
             self.head[self.pos] = entry.change as u8;
-            if entry.payload.is_some() == (entry.change == Change::Remove) {
-                return Err(Error::Malformed("slot payload"));
-            }
             if let Some(payload) = entry.payload {
                 self.work
                     .stack

@@ -282,6 +282,13 @@ TEST_CASE("bytes take octets of any length in one block, and give them back") {
         CHECK(moved.one_block() == std::optional<std::string_view>{text});
         CHECK(copied.text() == text);
     }
+    // Each size about that of Abseil's own blocks, past which it would cut the octets (TYPE-24).
+    for (std::size_t size = 4'000; size <= 4'100; ++size) {
+        CAPTURE(size);
+        const std::string text = octets(size);
+        CHECK(bytes{text}.one_block() == std::optional<std::string_view>{text});
+        CHECK(bytes{std::string{text}}.one_block() == std::optional<std::string_view>{text});
+    }
     // A long text that is given away is not copied, and one with much room left is.
     std::string text = octets(10'000);
     const char* const memory = text.data();

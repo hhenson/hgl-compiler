@@ -1,0 +1,118 @@
+# `x[a:b:c]` of a tuple and of a fixed list, which call nothing, on the SDK (EXPR-35, GEN-5; #2936).
+# eval-run: compiler, 4 tests: the loop form and the positions that this compiler writes for a slice
+module demo.slices
+
+const FROM: i64 = 1
+const THREE: list<i64, 3> = [1, 2, 3]
+const TWO: list<i64, 2> = THREE[FROM:]
+const TURNED: list<i64, 3> = THREE[::-1]
+
+struct Quote {
+    name: str
+    price: f64
+}
+
+const fn two(xs: list<i64, 3>) -> list<i64, 2> => xs[:2]
+const fn turned(xs: list<i64, 3>) -> list<i64, 3> => xs[::-1]
+const fn ends(xs: list<i64, 3>) -> list<i64, 2> => xs[::-2]
+const fn none(xs: list<i64, 3>) -> list<i64, 0> => xs[9:]
+const fn one(xs: list<i64, 3>) -> list<i64, 1> => xs[-1:-9223372036854775808:-9223372036854775808]
+const fn quotes(xs: list<Quote, 2>) -> list<Quote, 1> => xs[1:]
+const fn made(by: i64) -> list<i64, 3> => [by, by + 1, by + 2]
+const fn called(by: i64) -> list<i64, 2> => made(by)[1:]
+const fn twice(xs: list<i64, 3>) -> list<i64, 1> {
+    let rest: list<i64, 2> = xs[1:]
+    return rest[1:]
+}
+const fn from<const N: i64>(xs: list<i64, 3>) -> list<i64, 1> => xs[N::9]
+const fn stepped<T, const N: i64>(xs: list<T, 3>) -> list<T, 2> => xs[::N]
+const fn row(row: tuple<i64, str, f64>) -> tuple<f64, i64> => row[::-2]
+const fn through(row: result<tuple<i64, str>, error>?) -> tuple<str> => row[1:]
+const fn through_fixed(xs: result<list<i64, 3>?, error>?) -> list<i64, 2> => xs[1:]
+const fn count(size: i64) -> list<i64, 4097> => [for i in 0..<4097: i * size]
+const fn long(xs: list<i64, 4097>) -> list<i64, 4097> => xs[::-1]
+
+operator total(xs: list<i64, 2>) -> i64
+impl const fn total(xs: list<i64, 2>) -> i64 => xs[0] * 10 + xs[1]
+
+const fn chosen(xs: list<i64, 3>, c: bool) -> i64 => total(if c { xs[:2] } else { xs[1:] })
+const fn beside(xs: list<i64, 3>, ys: list<i64, 2>, c: bool) -> i64 => total(if c { ys } else { xs[::2] })
+
+operator maybe(xs: list<i64, 2>?) -> i64
+impl const fn maybe(xs: list<i64, 2>?) -> i64 {
+    if xs == null { return 0 }
+    return total(xs)
+}
+const fn or_null(xs: list<i64, 3>, c: bool) -> i64 => maybe(if c { null } else { xs[1:] })
+
+operator parts(row: tuple<list<i64, 2>, i64>, by: i64) -> i64
+impl const fn parts(row: tuple<list<i64, 2>, i64>, by: i64) -> i64 => (total(row[0]) + row[1]) * by
+operator rows(v: list<list<i64, 2>>) -> i64
+impl const fn rows(v: list<list<i64, 2>>) -> i64 => total(v[0]) + total(v[1])
+operator given(v: result<list<i64, 2>, error>) -> i64
+impl const fn given(v: result<list<i64, 2>, error>) -> i64 => total(v)
+const fn last_of<T>(v: list<T, 2>) -> T => v[1]
+const fn looped(xs: list<i64, 3>) -> i64 => rows([for i in 0..<2: xs[1:]])
+const fn good(xs: list<i64, 3>) -> i64 => given(ok(xs[:2]))
+const fn inferred(xs: list<str, 3>) -> str => last_of(xs[1:])
+const fn in_a_tuple(xs: list<i64, 3>) -> i64 {
+    var by: i64
+    return parts((({
+        by = 3
+        xs
+    })[1:], 7), by)
+}
+
+fn in_a_hook(xs: list<i64, 3>) -> i64 {
+    when all_valid(xs) {
+        let last: list<i64, 2> = xs[-1:0:-1]
+        return total(xs[:2]) * 100 + total(last)
+    }
+}
+fn plus(a: i64, b: i64) -> i64 {
+    when { return a + b }
+}
+fn configured(price: i64, const xs: list<i64, 3>) -> i64 {
+    let rest: list<i64, 2> = xs[1:]
+    return plus(price, rest[0] + rest[1])
+}
+fn configured_as<T>(price: i64, const xs: list<T, 3>) -> i64 {
+    let back: list<T, 2> = xs[::-2]
+    return plus(price, len(back))
+}
+fn configured_call(price: i64, const xs: list<i64, 3>) -> i64 => plus(price, total(xs[::2]))
+
+test values {
+    assert TWO == [2, 3] && TURNED == [3, 2, 1]
+    assert two([1, 2, 3]) == [1, 2] && turned([1, 2, 3]) == [3, 2, 1]
+    assert ends([1, 2, 3]) == [3, 1] && one([1, 2, 3]) == [3]
+    assert none([1, 2, 3]) == []
+    assert quotes([Quote(name: "a", price: 1.0), Quote(name: "b", price: 2.0)])[0].name == "b"
+    assert called(4) == [5, 6] && twice([1, 2, 3]) == [3]
+    assert from<1>([1, 2, 3]) == [2] && from<-1>([1, 2, 3]) == [3]
+    assert stepped<str, 2>(["a", "b", "c"]) == ["a", "c"] && stepped<i64, -2>([1, 2, 3]) == [3, 1]
+    assert row((1, "a", 2.0)) == (2.0, 1)
+    assert through(ok((1, "a")))[0] == "a" && through_fixed(ok([1, 2, 3])) == [2, 3]
+    assert raises("value.null") { let lost = through(null) }
+}
+
+test a_long_list {
+    let back = long(count(2))
+    assert back[0] == 8192 && back[1] == 8190 && back[-1] == 0
+}
+
+test operands {
+    assert chosen([1, 2, 3], true) == 12 && chosen([1, 2, 3], false) == 23
+    assert beside([1, 2, 3], [4, 5], true) == 45 && beside([1, 2, 3], [4, 5], false) == 13
+    assert or_null([1, 2, 3], true) == 0 && or_null([1, 2, 3], false) == 23
+    assert in_a_tuple([1, 2, 3]) == 90
+    assert looped([1, 2, 3]) == 46 && good([1, 2, 3]) == 12
+    assert inferred(["a", "b", "c"]) == "c"
+}
+
+test connections {
+    assert eval in_a_hook(xs: [[1, 2, 3]]) == [1232]
+    assert eval configured(price: [1, 2], xs: [1, 2, 3]) == [6, 7]
+    assert eval configured_as(price: [1, 2], xs: ["a", "b", "c"]) == [3, 4]
+    assert eval configured_call(price: [1, 2], xs: [1, 2, 3]) == [14, 15]
+}

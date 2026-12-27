@@ -27,9 +27,7 @@ use super::read_flow::LoopMark;
 use super::operands::ungrouped;
 use super::{BOOL, Fact, Typer, children};
 use crate::constant::Fault;
-use crate::hir::{
-    self, Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, IfInference, Local, LocalId, Stmt, ValueCategory,
-};
+use crate::hir::{self, Expr, ExprKind, IfInference, LocalId, Stmt, ValueCategory};
 use crate::program::{LocalKind, Program};
 use crate::program_tables::Entry;
 use crate::type_facts::{mentions_any, type_has_instance_query};
@@ -447,7 +445,12 @@ impl<'a> Typer<'a> {
             return (unread, Outcome::Value(Type::Unknown), node.used);
         };
         let otherwise = node.branch(false);
+        let branches = (&then, otherwise.as_ref());
+        let place = (expected, value_use, fit);
         let guard = ungrouped(condition.clone());
+        let loop_pack_guard =
+            super::tables::loop_pack_guard(self.env.program, guard.owner, guard.used);
+        let admit = !self.modes.naming_tests() || self.modes.admitting_branch();
         let mut checked_condition = None;
         // CTRL-16: "an `if` in any body whose condition is a constant
         // expression that holds a test of a type" (EXPR-34). The condition
@@ -466,33 +469,38 @@ impl<'a> Typer<'a> {
             match kind {
                 ExprKind::Literal(hir::Value::Bool(selected)) => Some(selected),
                 kind => {
-                    // An unresolved guard leaves both alternatives to its instance.
-                    let branches = (&then, otherwise.as_ref());
-                    return self.instance_branches(
-                        kind,
-                        branches,
-                        (expected, value_use, fit),
-                        node,
-                    );
+                    // CTRL-16, GEN-7j: a direct pack guard leaves its arms to
+                    // the instance. Check declaration admission in field
+                    // passes and in an admission read already in progress.
+                    let admit = admit
+                        && (self.modes.admitting_branch()
+                            || !self.flow.field_names().is_empty()
+                            || !self.flow.field_passes().is_empty());
+                    return self.instance_branches(kind, branches, place, node, admit);
                 }
             }
         } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
-                let branches = (&then, otherwise.as_ref());
-                return self.instance_branches(kind, branches, (expected, value_use, fit), node);
+                return self.instance_branches(kind, branches, place, node, false);
             };
             Some(selected)
         } else if self.instance_field_condition(&guard) || self.open_pass_condition(&guard) {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
-            let branches = (&then, otherwise.as_ref());
-            return self.instance_branches(
-                ExprKind::Unread,
-                branches,
-                (expected, value_use, fit),
-                node,
-            );
+            // GEN-7j: start a declaration read where this field guard
+            // encloses a pack guard, or continue one already in progress.
+            let admit = admit
+                && (self.modes.admitting_branch()
+                    || [Some(&then), otherwise.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(SourceUse::operations)
+                        .any(|part| {
+                            part.guard()
+                                .is_some_and(|guard| Self::holds_pack_membership(&guard))
+                        }));
+            return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
             // checked in the pass's lexical scope before it is folded: the
@@ -506,7 +514,8 @@ impl<'a> Typer<'a> {
             {
                 checked_condition = Some(self.condition(&condition));
             }
-            self.active_field_condition(&condition)
+            let selected = self
+                .active_field_condition(&condition)
                 .or_else(|| self.active_pack_condition(&condition))
                 .or_else(|| {
                     if self.flow.field_passes().is_empty() || checked_condition.is_some() {
@@ -520,7 +529,20 @@ impl<'a> Typer<'a> {
                         return None;
                     }
                     self.active_field_condition(&condition)
-                })
+                });
+            if selected.is_none()
+                && loop_pack_guard
+                && self.defer_field_pack_guard(&guard, &condition, &mut checked_condition)
+            {
+                return self.instance_branches(
+                    ExprKind::DeferredPackCondition,
+                    branches,
+                    place,
+                    node,
+                    admit,
+                );
+            }
+            selected
         };
         if let Some(selected) = selected {
             // CTRL-16: a constant condition in a concrete pass
@@ -576,10 +598,15 @@ impl<'a> Typer<'a> {
         }
         // CTRL-16: "A condition that is no constant expression checks both
         // branches, as any `if` does", with the types written in them.
-        if by_type.is_some() {
+        if by_type.is_some()
+            || loop_pack_guard
+            || super::tables::loop_name_guard(self.env.program, guard.owner, guard.used)
+        {
             for branch in [Some(&then), otherwise.as_ref()].into_iter().flatten() {
                 self.report_pack_branch(branch);
-                self.branch_types(branch);
+                if by_type.is_some() {
+                    self.branch_types(branch);
+                }
             }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
@@ -702,6 +729,10 @@ impl<'a> Typer<'a> {
             }
         }
 
+        // CTRL-10, TYPE-10: an unsized input gives each branch its
+        // element type. The branches still decide the actual list size,
+        // including when their types settle in the graph instance.
+        let fixed_place = told && fit != ExpressionFit::ListParameter;
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -710,7 +741,7 @@ impl<'a> Typer<'a> {
             (Outcome::Returns, Some(outcome)) | (outcome, Some(Outcome::Returns)) => outcome,
             (Outcome::Value(_), Some(Outcome::Value(_))) => {
                 let ty = match (expected, &mut other) {
-                    (Some(expected), _) if told => expected.clone(),
+                    (Some(expected), _) if fixed_place => expected.clone(),
                     // CTRL-10 gives the one type to "an `if` whose value
                     // is used". One whose value is dropped has branches
                     // of any types.
@@ -769,7 +800,7 @@ impl<'a> Typer<'a> {
             &then.outcome,
             other.as_ref().map(|other| &other.outcome),
         ) {
-            (true, Outcome::Value(_), Some(Outcome::Value(_))) if !told => IfInference::Both,
+            (true, Outcome::Value(_), Some(Outcome::Value(_))) if !fixed_place => IfInference::Both,
             (true, Outcome::Value(_), Some(Outcome::Returns)) => IfInference::Then,
             (true, Outcome::Returns, Some(Outcome::Value(_))) => IfInference::Otherwise,
             _ => IfInference::None,
@@ -1066,26 +1097,8 @@ impl<'a> Typer<'a> {
         let body = node.iteration_body();
         let mut statements = Vec::new();
         let base = sequence.map(|sequence| {
-            let held = self.flow.locals().len();
-            let base = Expr {
-                kind: ExprKind::Local(held),
-                ty: sequence.ty.clone(),
-                at: sequence.at,
-                category: ValueCategory::Value,
-                widened: false,
-            };
-            self.flow.declare_unnamed(Local {
-                name: format!("{FIELD_LOOP_LOCAL_PREFIX}{held}"),
-                at: base.at,
-                kind: LocalKind::Let,
-                ty: base.ty.clone(),
-                category: ValueCategory::Value,
-            });
-            statements.push(Stmt::Declare {
-                local: held,
-                value: Some(sequence),
-            });
-            base
+            self.flow
+                .hold(sequence, ValueCategory::Value, &mut statements)
         });
         let name = &names[0];
         let name_at = Location::new(self.env.file, name.span);
@@ -1151,19 +1164,39 @@ impl<'a> Typer<'a> {
         pass_block(statements, at)
     }
 
-    /// An `if` whose branch only an instance selects: neither branch is
-    /// judged here ([`Typer::name_tests`] reads them for their tests alone),
-    /// and a `var` either assigns is taken as assigned, for the instance to
-    /// check again with the branch it selects (CTRL-11, CTRL-16).
+    /// GEN-7j: hold projected arm types until the instance has checked the
+    /// guard in the loop's concrete scope. Where a field pass is pending,
+    /// read the guard for its declaration-time checks before deferring its arms.
+    fn defer_field_pack_guard(
+        &mut self,
+        guard: &SourceUse,
+        condition: &SourceUse,
+        checked: &mut Option<Expr>,
+    ) -> bool {
+        if self.env.inputs.arguments.is_none() {
+            self.defer_use(guard, Entry::Pass, guard.at());
+        }
+        if self.flow.field_passes().is_empty() && self.flow.field_names().is_empty() {
+            return false;
+        }
+        checked.get_or_insert_with(|| self.condition(condition));
+        self.condition_needs_instance(guard)
+    }
+
+    /// An `if` whose branch only an instance selects. Read its arms for
+    /// value-test names and any remaining declaration checks (GEN-7j).
+    /// A `var` either assigns is taken as assigned until selection
+    /// (CTRL-11, CTRL-16).
     fn instance_branches(
         &mut self,
         kind: ExprKind,
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
         (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
         node: &SourceUse,
+        admit: bool,
     ) -> (Expr, Outcome, Use) {
         let branches = [Some(then), otherwise].into_iter().flatten().cloned();
-        self.name_tests(branches, |typer, branch| {
+        self.read_deferred_arms(branches, admit, |typer, branch| {
             typer.flow_with_fit(branch, expected, value_use, fit);
         });
         self.flow.record_unread();
@@ -1199,10 +1232,10 @@ impl<'a> Typer<'a> {
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
     fn instance_field_condition(&self, condition: &SourceUse) -> bool {
-        if self.flow.field_names().is_empty() || !self.flow.field_passes().is_empty() {
+        if self.flow.field_names().is_empty() || Self::holds_pack_membership(condition) {
             return false;
         }
-        let mut names = false;
+        let mut pending = false;
         for part in condition.operations() {
             match part.term() {
                 _ if part.callee().is_some() || part.projection() => return false,
@@ -1210,27 +1243,38 @@ impl<'a> Typer<'a> {
                     let Some(local) = self.source_local(&part) else {
                         continue;
                     };
-                    if !self
+                    if self
                         .flow
                         .field_names()
                         .iter()
                         .any(|(name, ..)| *name == local)
                     {
+                        pending = true;
+                    } else if !self
+                        .flow
+                        .field_passes()
+                        .iter()
+                        .any(|(at, _)| *at == self.flow.locals()[local].at)
+                    {
                         return false;
                     }
-                    names = true;
                 }
                 _ => {}
             }
         }
-        names
+        pending
     }
 
-    /// CTRL-16: a constant branch in a struct pass is checked only where
-    /// selected. An ordinary runtime condition keeps its usual typing.
+    /// CTRL-16, GEN-7j: a field pass checks only the selected arm of a
+    /// constant guard, including one that reads the instance's pack keys.
     fn active_field_condition(&self, condition: &SourceUse) -> Option<bool> {
         if self.flow.field_passes().is_empty() {
             return None;
+        }
+        if Self::holds_pack_membership(condition)
+            && let Ok(selected) = self.read_pack_condition(condition, None)
+        {
+            return Some(selected);
         }
         match self.source_constant(condition, Some(&BOOL)) {
             Ok(ConstantValue::Bool(value)) => Some(value),

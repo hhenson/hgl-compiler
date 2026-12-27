@@ -369,7 +369,7 @@ fn an_option_a_generic_parameter_gives_is_judged_by_its_requirements() {
 /// "Any other rejects". A generic argument that an instance works out,
 /// and whose evaluation fails there, an `i64` out of range or a division
 /// of two `i64` by zero, is rejected where the instance is made, as the
-/// same argument written in place is (`generic.argument_constant`): with
+/// same argument written in place is (`constant.failure`): with
 /// no `requires` anywhere, through another instance, and in a struct's
 /// construction. A call whose callee states a `requires` is judged where
 /// the body is declared, by what the body states (GEN-7;
@@ -406,13 +406,13 @@ fn a_generic_argument_that_fails_in_an_instance_rejects() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:70 type/generic.argument_constant GEN-8",
-            "m.hgl:14:24 type/generic.argument_constant GEN-8",
-            "m.hgl:16:24 type/generic.argument_constant GEN-8",
+            "m.hgl:6:70 type/constant.failure GEN-8",
+            "m.hgl:14:24 type/constant.failure GEN-8",
+            "m.hgl:16:24 type/constant.failure GEN-8",
             "m.hgl:19:24 constraint/requires.unmet GEN-3",
-            "m.hgl:21:24 type/generic.argument_constant GEN-8",
-            "m.hgl:22:24 type/generic.argument_constant GEN-8",
-            "m.hgl:24:30 type/generic.argument_constant GEN-8",
+            "m.hgl:21:24 type/constant.failure GEN-8",
+            "m.hgl:22:24 type/constant.failure GEN-8",
+            "m.hgl:24:30 type/constant.failure GEN-8",
         ],
         "{}",
         checked.report
@@ -4594,13 +4594,23 @@ fn late_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
 
 /// The graph reading, also used beside a direct call in pack replay tests.
 fn late_pack_source(declaration: &str, chosen: &str, call: &str) -> String {
+    late_graph_source(declaration, chosen, "bool", &format!("return {call}"))
+}
+
+/// GEN-7: check a graph with arbitrary statements and result type.
+fn late_graph_body(declaration: &str, chosen: &str, result: &str, statements: &str) -> Checked {
+    module(&late_graph_source(declaration, chosen, result, statements))
+}
+
+/// GEN-7, CTRL-13: select the temporal condition in wrapper<i64>.
+fn late_graph_source(declaration: &str, chosen: &str, result: &str, statements: &str) -> String {
     format!(
         "{LATE_PREAMBLE}{declaration}\n\
-         fn wrapper<T>(const input: T) -> bool {{\n\
+         fn wrapper<T>(const input: T) -> {result} {{\n\
              let chosen = if predicate(input) {{ {chosen} }}\n\
-             return {call}\n\
+             {statements}\n\
          }}\n\
-         fn run_it() -> bool => wrapper(1)\n"
+         fn run_it() -> {result} => wrapper(1)\n"
     )
 }
 
@@ -6726,7 +6736,14 @@ test temporal { assert eval select_side(input:1) == [.buy] }
 test constant { assert eval select_side(input:"x") == [.buy] }
 "#,
     );
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    // CTRL-13, TYPE-14: the temporal condition supplies Side. The
+    // constant condition supplies Side?, which cannot be a set key.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:17:24 type/nullable.key TYPE-14"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-3: a membership "authorizes in the body (GEN-7) an operation that

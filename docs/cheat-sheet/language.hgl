@@ -14,6 +14,14 @@ instantiate same<i64>
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)
 
+# GEN-2d, GEN-18b. Giving k lets the equality bind law before either default.
+const fn follows<const k: bool = true, const law: bool = associative(f)>(
+    f: const fn(i64, i64) -> i64, a: i64, b: i64, c: i64
+) -> i64 requires law == k => if law { f(a, f(b, c)) } else { f(f(a, b), c) }
+
+const fn grouped(f: const fn(i64, i64) -> i64, a: i64, b: i64, c: i64) -> i64 =>
+    follows{k: true}(f, a, b, c)
+
 const fn tagged<T, U>(tag: T, value: U) -> tuple<T, U>
     requires T in {strip_null(U), str} => (tag, value)
 
@@ -27,16 +35,37 @@ const fn counted(values: ...i64) -> i64 {
     return number
 }
 const fn latest(values: ...i64) -> i64 => values[-1]
+const fn counted_later(values: ...i64) -> i64 {
+    let later = values[1:]
+    return counted(...later) + counted(...values[1:])
+}
 const fn shown<...As{1:*}>(values: ...As) -> str
     requires each arg in arg_keys(As) { As[arg] in {i64, str} } => format("{}", values[0])
 
+# GEN-10b, GEN-17b. A positional pack starts with key 0.
+const fn first_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { n == p } => n
+
+# GEN-2d.2. A matching key takes precedence over a default.
+const fn defaulted_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { n == p } => n
+
+# GEN-3c, GEN-10b. Skip the header at position zero.
+const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { n == p } && n != 0 => n
+
 test operators_and_packs {
+    assert first_data_key("header", 7, 8) == 1
+    assert first_key(7) == 0
+    assert defaulted_key(7, 8) == 0
     assert combined(1, 2) == 3 && combined("a", "b") == "ab"
     assert regrouped(combined, 1, 2) == 3
+    assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)
     assert counted(1, 2, 3) == 3
     assert latest(1, 2, 3) == 3
+    assert counted_later(1, 2, 3) == 4 && counted_later() == 0
     assert shown("a", 1) == "a"
 }
 

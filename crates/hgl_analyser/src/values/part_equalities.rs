@@ -759,6 +759,7 @@ pub(crate) fn part_call(
                 declaration: *declaration,
                 generics: generics.clone(),
                 type_packs: type_packs.clone(),
+                defaulted: Vec::new(),
                 requirements: requirements.clone(),
                 test_candidates: scope,
             },

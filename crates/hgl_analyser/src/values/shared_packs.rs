@@ -2782,7 +2782,7 @@ impl Typer<'_> {
     /// Reads `node` with nothing expected of it for its reports alone, where
     /// no report since `from` is about a part of it already (ERR-9).
     pub(super) fn read_alone(&mut self, node: &SourceUse, from: usize) {
-        self.report_alone(node, from, |_| true);
+        self.report_without_context(node, from, |_| true);
     }
 
     /// GEN-10d, TYPE-14: the same for the parts of `node` that `place` gives
@@ -2796,7 +2796,7 @@ impl Typer<'_> {
         from: usize,
     ) {
         let own = self.own_parts_of(node, place, given);
-        self.report_alone(node, from, |report| {
+        self.report_without_context(node, from, |report| {
             let parts = (own.structs.iter().chain(&own.entries)).chain(&own.unplaced);
             { parts }.any(within(report))
                 || is_two_types(report) && own.conflicts.iter().any(within(report))
@@ -2840,7 +2840,7 @@ impl Typer<'_> {
         from: usize,
     ) {
         let own = self.own_parts_of(node, place, given);
-        self.report_alone(node, from, |report| {
+        self.report_without_context(node, from, |report| {
             let parts = own.structs.iter().chain(&own.entries).chain(&own.conflicts);
             is_two_types(report) && parts.clone().any(within(report))
         });
@@ -2862,7 +2862,7 @@ impl Typer<'_> {
             .all(|pack| decided.contains(pack));
         let own = self.own_parts_of(node, place, given);
         // EXPR-9: entries of two types reject, whatever the pack is.
-        self.report_alone(node, from, |report| {
+        self.report_without_context(node, from, |report| {
             own.structs.iter().any(within(report))
                 || is_two_types(report) && own.conflicts.iter().any(within(report))
                 || !decided && own.entries.iter().any(within(report))
@@ -3074,13 +3074,37 @@ impl Typer<'_> {
         reports.iter().any(is_two_types)
     }
 
-    fn report_alone(&mut self, node: &SourceUse, from: usize, keep: impl Fn(&Diagnostic) -> bool) {
+    fn report_without_context(
+        &mut self,
+        node: &SourceUse,
+        from: usize,
+        keep: impl Fn(&Diagnostic) -> bool,
+    ) {
+        self.report_alone(
+            node,
+            from,
+            |typer| {
+                typer.read_source(node, None);
+            },
+            keep,
+        );
+    }
+
+    /// ERR-9: retain only selected reports from a trial reading of a
+    /// source that has no earlier explanation. Roll back all other effects.
+    pub(super) fn report_alone(
+        &mut self,
+        node: &SourceUse,
+        from: usize,
+        read: impl FnOnce(&mut Self),
+        keep: impl Fn(&Diagnostic) -> bool,
+    ) {
         if self.explained(node.at(), from) || !self.may_reread() {
             return;
         }
         let mark = self.mark();
         let before = self.results.diagnostics.len();
-        self.read_source(node, None);
+        read(self);
         let reports = self.results.diagnostics.as_slice()[before..].to_vec();
         self.take_back(mark, false);
         for report in reports.into_iter().filter(keep) {

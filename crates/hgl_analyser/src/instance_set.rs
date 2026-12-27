@@ -322,7 +322,7 @@ pub(crate) fn captures_function_parameter(body: &Body) -> bool {
     walk_statements(&body.statements, &mut |value| {
         found |= matches!(
             &value.kind,
-            ExprKind::Capture(call) if call.category == crate::hir::ValueCategory::Unsettled
+            ExprKind::Capture { call, .. } if call.category == crate::hir::ValueCategory::Unsettled
                 && matches!(&call.kind, ExprKind::Call {
                     callee: Callee::Parameter { .. },
                     ..
@@ -413,8 +413,8 @@ impl ConstKey {
 }
 
 /// The text of a constant in an instance's key. One held by its name, a
-/// struct or what a call computes (UNIT-13), or a field of one, is the
-/// declaration it is read from: "The constant has that one value wherever
+/// struct or what a call computes (UNIT-13), or a field or an entry of one,
+/// is the declaration it is read from: "The constant has that one value wherever
 /// it is read", so one instance reads one value. Two names of equal values
 /// are two instances of a function, and a program that calls both gets what
 /// it would of one (GEN-2). The instances of a service are not so: what
@@ -440,7 +440,13 @@ fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
             // Two tests may each declare the name (TST-1).
             Some(owner.qualified_declaration_name(&declared.name, declared.test_owner))
         }
+        ConstantValue::Octets { read, .. } => declared_text(program, read),
         ConstantValue::Field(of, name) => Some(format!("{}.{name}", declared_text(program, of)?)),
+        ConstantValue::Entry(of, key) => Some(format!(
+            "{}[{}]",
+            declared_text(program, of)?,
+            declared_text(program, key)?
+        )),
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
@@ -1405,5 +1411,14 @@ impl CheckedInstance {
     /// Visit calls and references in the final body, including nested functions.
     pub(crate) fn walk_calls(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
         walk_body_calls(&self.body, visit);
+    }
+
+    /// [`CheckedInstance::walk_calls`], then the calls of its `expect`
+    /// lines where it reads them (FN-20).
+    pub(crate) fn walk_calls_with_lines(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
+        self.walk_calls(visit);
+        if let Some(lines) = &self.expectations {
+            walk_body_calls(&lines.as_body(), visit);
+        }
     }
 }

@@ -737,6 +737,8 @@ impl<'a> Typer<'a> {
             self.note_written_pack(public, pack, &mut given);
         }
         self.type_written_sequences(public, &request.explicit, &mut given);
+        let sequence = request.explicit.first().and_then(Option::as_ref);
+        self.read_sliced_row(request.signature.0, public, sequence, &mut given);
         given
     }
 
@@ -923,15 +925,34 @@ impl<'a> Typer<'a> {
             callback.call = trial_call.clone();
         }
 
+        let unit = &self.env.program.modules[operator.module];
         let Requested {
             place: mut requested,
             among,
             origins,
-            generics: operator_generics,
             call_generics,
-            type_packs: mut operator_type_packs,
+            type_packs: operator_type_packs,
             unfit,
-        } = self.argument_output_requested(operator, public, found, given, said);
+            ..
+        } = if !dependent_callback && reflects(unit, public) {
+            match self.reflected_operator_call(
+                (operator, public, request.dependent),
+                (name, list),
+                (found, said),
+                given,
+            ) {
+                Ok(reflected) => {
+                    reflected.guard_arguments(&mut request.said_public);
+                    reflected
+                }
+                Err(fitting) => {
+                    self.reject_reflected_callbacks(public, given, &fitting);
+                    return None;
+                }
+            }
+        } else {
+            self.argument_output_requested(operator, public, found, given, said)
+        };
         // IDX-4: the fallback form gives the payload type a caller
         // writes. ERR-6: a plain read still requests the whole result of
         // that payload.
@@ -952,26 +973,6 @@ impl<'a> Typer<'a> {
             }
             None => None,
         };
-        let unit = &self.env.program.modules[operator.module];
-        if !dependent_callback && pending_default.is_none() && reflects(unit, public) {
-            match self.reflected_operator_call(
-                (operator, public, request.dependent),
-                (name, list),
-                &operator_generics,
-                given,
-            ) {
-                Ok(reflected) => {
-                    if let Some(projected) = reflected.projected {
-                        requested = Some(projected);
-                    }
-                    operator_type_packs = reflected.packs;
-                }
-                Err(fitting) => {
-                    self.reject_reflected_callbacks(public, given, &fitting);
-                    return None;
-                }
-            }
-        }
         Some(OperatorOutput {
             requested,
             among,
@@ -1161,7 +1162,7 @@ impl<'a> Typer<'a> {
         if report.code.as_str() != crate::codes::REQUIRES_CYCLE
             || !cycle_reported(self.results.diagnostics, report.primary)
         {
-            self.results.diagnostics.emit(report);
+            self.report_branch_admission(report);
         }
     }
 
@@ -1228,20 +1229,11 @@ impl<'a> Typer<'a> {
         (wanted, report): (&Wanted, &Wanted),
         (selected, excluded): (&[Chosen<'a>], usize),
     ) -> bool {
-        let program = self.env.program;
-        let formal_law = given.iter().any(|argument| {
-            matches!(&argument.value.kind, ExprKind::StaticCallable(callback)
-                if matches!(callback.as_ref(), Callee::Parameter { .. }))
-        }) && candidates.iter().any(|(module, declaration, _)| {
-            crate::laws::writes_predicate(
-                program,
-                &program.modules[*module].declarations[*declaration],
-            )
-        });
+        let formal_law = self.selection_asks_formal_law(candidates, given);
         if formal_law {
             let at = Location::new(self.env.file, call.name.span);
             self.report_decision(at, call.operator, report, given, selected, excluded);
-            self.results.diagnostics.emit(self.no_one_candidate(
+            self.report_branch_admission(self.no_one_candidate(
                 (call.name.text.as_ref(), at),
                 call.public,
                 (given, wanted),
@@ -1249,6 +1241,21 @@ impl<'a> Typer<'a> {
             ));
         }
         formal_law
+    }
+
+    /// GEN-7b.1, GEN-18b: a candidate may need a law of a formal
+    /// function even where the call's argument types are concrete.
+    fn selection_asks_formal_law(&self, candidates: &[Candidate<'a>], given: &[Given]) -> bool {
+        let program = self.env.program;
+        given
+            .iter()
+            .any(|argument| argument.function_parameter().is_some())
+            && candidates.iter().any(|(module, declaration, _)| {
+                crate::laws::writes_predicate(
+                    program,
+                    &program.modules[*module].declarations[*declaration],
+                )
+            })
     }
 
     /// The one candidate of those `selected` that the call takes. None
@@ -1309,7 +1316,13 @@ impl<'a> Typer<'a> {
             } else {
                 diagnostic
             };
-            self.results.diagnostics.emit(diagnostic);
+            if self.uses_generic_field(given, wanted.place)
+                || selected.is_empty() && self.selection_asks_formal_law(candidates, given)
+            {
+                self.report_branch_admission(diagnostic);
+            } else {
+                self.results.diagnostics.emit(diagnostic);
+            }
             return None;
         }
         let chosen = selected.pop()?;
@@ -2184,6 +2197,11 @@ impl<'a> Typer<'a> {
     }
 
     fn give_in(&mut self, key: Key, node: SourceUse, schema: Option<&Type>) -> Given {
+        if schema.is_none()
+            && let Some(given) = self.sliced_operand(&key, &node)
+        {
+            return given;
+        }
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = match schema {
@@ -2779,15 +2797,9 @@ impl<'a> Typer<'a> {
                 )
             {
                 self.results.diagnostics.emit(report);
-            } else if let Some(why) = self.not_constant(&read, node.view()) {
-                let name = &generic.name;
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    node.at(),
-                    format!("`{name}` is a generic value parameter, and this is no compile-time constant: {why}"),
-                    "GEN-8",
-                ));
+            } else if let Some(why) = self.not_constant(&read, node.view(), expected) {
+                let report = why.report(node.at(), &format!("`{}`", generic.name));
+                self.results.diagnostics.emit(report);
             }
             found[index] = Some(Argument::Constant(Constant {
                 text: super::operands::constant_text(node),

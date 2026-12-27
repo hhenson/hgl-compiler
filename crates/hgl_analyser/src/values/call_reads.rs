@@ -266,6 +266,7 @@ fn fact_local(fact: &Fact) -> Option<LocalId> {
         Fact::Struct(local, _) => Some(local),
         Fact::AllValid(_)
         | Fact::ChildValid(_)
+        | Fact::ChildAdmitted(_)
         | Fact::DeferredChildGuard { .. }
         | Fact::DeferredPackGuard { .. } => None,
     }
@@ -524,7 +525,8 @@ impl<'a> Typer<'a> {
     /// (GEN-8) or not. GEN-19: with a constant name, core's `getattr_` is
     /// the read `x.name`, whatever candidates the operator has.
     /// GEN-19d, GEN-19e: core's `getitem_` of a list, a dictionary or a
-    /// tuple is the read `x[k]`.
+    /// tuple is the read `x[k]`. GEN-19f: core's `slice` of a tuple, or of a
+    /// fixed-size list where one is expected, is typed as `x[a:b:c]` is.
     pub(super) fn written_call(
         &mut self,
         name: &TokenSite,
@@ -540,6 +542,9 @@ impl<'a> Typer<'a> {
         if let Some(read) = self.written_index_read(call, name, found, generics) {
             return read;
         }
+        if let Some(read) = self.written_slice_read(call, name, found, expected, generics) {
+            return read;
+        }
         self.call_named(name, list, found, expected, generics)
     }
 
@@ -547,6 +552,20 @@ impl<'a> Typer<'a> {
     /// `generics` is the generic arguments the call writes after the
     /// name, when it writes them (GEN-8).
     pub(super) fn call_named(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        found: (usize, &[usize]),
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+    ) -> (ExprKind, Type) {
+        self.with_witness_limit(list.at(), |typer| {
+            typer.read_named_call(name, list, found, expected, generics)
+        })
+        .unwrap_or((ExprKind::Unread, Type::Unknown))
+    }
+
+    fn read_named_call(
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
@@ -912,6 +931,7 @@ impl<'a> Typer<'a> {
             declaration,
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
             requirements: Vec::new(),
             defer_pack_members: false,
             contextual: Vec::new(),

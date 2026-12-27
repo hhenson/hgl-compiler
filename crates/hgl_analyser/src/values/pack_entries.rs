@@ -5,13 +5,14 @@
 use super::Typer;
 use super::read_state::BoundPack;
 use crate::constant::{Fault, Scope};
-use crate::hir::{Expr, ExprKind, LocalId, PackKey, TypePackArgument, ValueCategory};
+use crate::hir::{Expr, ExprKind, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory};
 use crate::program::Binding;
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use crate::values::SourceUse;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
+use std::cell::RefCell;
 
 /// The temporal input behind a forwarded entry, carried from the spread's
 /// loop so a read or a borrow needs no search of the inputs (TYPE-9).
@@ -19,6 +20,8 @@ use hgl_diagnostics::{Category, Location};
 pub(super) struct ForwardedInput {
     /// The node's input pack parameter.
     pub(super) pack: LocalId,
+    /// The entry's key there. A slice of the pack gives it another (FN-19d).
+    pub(super) key: PackKey,
     /// The entry's input type before a hook projects it to its payload.
     pub(super) raw: Type,
 }
@@ -73,7 +76,8 @@ impl<'a> Typer<'a> {
     /// FN-19, TIME-4, TYPE-9: an ordinary parameter reads a forwarded
     /// entry's matched payload, all valid as the input's own type needs,
     /// with the same lifecycle and guard checks as an index of it, and
-    /// is named as one: `items[1]` of `...items`.
+    /// is named as one: `items[1]` of `...items`. `key` is the entry's in
+    /// what is spread, a pack or a slice of one.
     pub(super) fn read_forwarded_entry(
         &mut self,
         input: &ForwardedInput,
@@ -92,7 +96,7 @@ impl<'a> Typer<'a> {
             input.pack,
             source.at(),
             whole,
-            Some((Some(key.clone()), written)),
+            Some((Some(input.key.clone()), written)),
         );
     }
 
@@ -125,6 +129,9 @@ impl<'a> Typer<'a> {
         spread_operands(list).map(ungrouped).any(|spread| {
             if spread.pack_comprehension() {
                 !self.computed_spread_ready(&spread)
+            } else if let Some(slice) = self.sliced_pack(spread.view()) {
+                // Without its pack's entries, the whole call waits anyway.
+                slice.taken.is_none() && self.env.inputs.pack_inputs.is_some()
             } else {
                 self.source_local(&spread).is_some_and(|local| {
                     matches!(
@@ -200,7 +207,7 @@ impl<'a> Typer<'a> {
         self.read_pack_condition(condition, Some(key))
     }
 
-    /// The value of a comprehension's condition in one pass of its pack (FN-19).
+    /// The value of a guard that can read pack keys (CTRL-16, FN-19).
     pub(super) fn read_pack_condition(
         &self,
         condition: &SourceUse,
@@ -213,53 +220,43 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// A constant read in one pass over a pack, with the key the pass binds
-    /// (FN-19).
+    /// A constant read with concrete packs and the active loop bindings
+    /// (CTRL-16, GEN-7j). A comprehension can also supply the key of its
+    /// next pass (FN-19).
     pub(super) fn pack_pass_constant(
         &self,
         node: &SourceUse,
         expected: &Type,
         key: Option<(Location, &Argument)>,
     ) -> Result<ConstantValue, Fault> {
-        let inputs = self.env.inputs.pack_inputs.ok_or(Fault::NotConstant)?;
+        // GEN-17c needs only the type pack's keys. A body reread for a
+        // generic struct layout can supply them without value entries.
+        let packs = self
+            .env
+            .inputs
+            .pack_inputs
+            .map(|inputs| inputs.types)
+            .or(self.env.inputs.type_packs)
+            .ok_or(Fault::NotConstant)?;
         let arguments: Vec<_> = self
             .env
             .instance()
             .iter()
             .chain(self.flow.bound())
+            .chain(self.flow.field_passes())
             .map(|(at, value)| (*at, value))
             .chain(key)
             .collect();
-        let parameter = |at| {
-            let generic = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == at)?;
-            match &generic.kind {
-                GenericKind::Value(ty) => Some(ty.clone()),
-                _ => None,
-            }
-        };
         let scope = Scope {
             program: self.env.program,
             file: self.env.file,
-            parameter: &parameter,
+            parameter: &|at| self.value_parameter(at),
             arguments: &arguments,
-            type_packs: inputs.types.bindings(),
+            type_packs: packs.bindings(),
             constants: &self.constants,
         };
         let read = crate::constant::typed((node.owner, node.used), Some(expected), &scope)?;
         crate::constant::fit(read, Some(expected), self.env.program)
-    }
-
-    /// The owning parameter or comprehension, through any `let` binding.
-    pub(super) fn pack_origin(&self, local: LocalId) -> LocalId {
-        match self.flow.bound_packs().get(&local) {
-            Some(BoundPack::Alias(origin)) => *origin,
-            _ => local,
-        }
     }
 
     /// A concrete membership condition selects this arm's source reports.
@@ -268,7 +265,7 @@ impl<'a> Typer<'a> {
         self.results.record_pack_branches(
             std::iter::successors(Some(branch.clone()), SourceUse::parent).filter_map(|arm| {
                 let parent = arm.parent()?;
-                (super::tables::selects_branch(
+                (super::tables::defers_branch_reports(
                     self.env.program,
                     parent.owner,
                     parent.guard()?.used,
@@ -303,10 +300,10 @@ impl<'a> Typer<'a> {
                 self.computed_arguments(&operand, &mut forwarded);
                 continue;
             }
-            let Some(local) = self.source_local(&operand) else {
+            let slice = self.sliced_pack(operand.view());
+            let Some(local) = self.pack_entries_of(operand.view()) else {
                 continue;
             };
-            let local = self.pack_origin(local);
             if let Some(BoundPack::Entries(entries)) = self.flow.bound_packs().get(&local) {
                 let at = source.at();
                 forwarded.extend(entries.iter().map(|(key, entry)| ForwardedArgument {
@@ -330,12 +327,15 @@ impl<'a> Typer<'a> {
             let temporal = (condition
                 || (self.modes.hook().is_some() && self.is_temporal_input(local)))
             .then_some(local);
-            for input in inputs
-                .values
-                .iter()
-                .filter(|input| input.parameter == local)
-            {
-                let key = input.key.clone();
+            let own = |input: &&PackInput| input.parameter == local;
+            let entries: Vec<(PackKey, &PackInput)> = match &slice {
+                // FN-19d, condition 1: the slice's keys count from 0.
+                Some(slice) => slice.entries(inputs.values).collect(),
+                None => (inputs.values.iter().filter(own))
+                    .map(|input| (input.key.clone(), input))
+                    .collect(),
+            };
+            for (key, input) in entries {
                 // FN-12, FN-19: a hook reads each entry of an input pack
                 // it spreads as its payload, as an index of it does
                 // (TYPE-9, TYPE-11).
@@ -346,12 +346,13 @@ impl<'a> Typer<'a> {
                 };
                 let carried = temporal.map(|pack| ForwardedInput {
                     pack,
+                    key: input.key.clone(),
                     raw: input.ty.clone(),
                 });
                 let value = Expr {
                     kind: ExprKind::PackEntry {
                         pack: local,
-                        key: key.clone(),
+                        key: input.key.clone(),
                     },
                     ty,
                     at: source.at(),
@@ -421,6 +422,19 @@ impl<'a> Typer<'a> {
     /// GEN-17: an annotation in a computed pass sees its key's concrete
     /// type, which was still unknown when the function body was entered.
     pub(super) fn project_pack_pass_type(&mut self, ty: &Type, at: Location) -> Type {
+        if self.modes.admitting_branch() {
+            let lookups = RefCell::new(Vec::new());
+            ty.any_part(
+                &|part| {
+                    if matches!(part, Type::PackMember { .. }) {
+                        lookups.borrow_mut().push(part.clone());
+                    }
+                    false
+                },
+                &|_| false,
+            );
+            self.flow.record_arm_pack_lookups(lookups.into_inner());
+        }
         let Some(inputs) = self
             .env
             .inputs

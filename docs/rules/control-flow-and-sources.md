@@ -91,6 +91,13 @@ hgraph: partial
 - Mapping children start on entry (CTRL-7, MAP-7).
 - Left: several split growing lists (#370), and separate structural inputs (#2049).
 
+hgl-rust: partial
+
+- A reader starts with no prior scalar value. A later walk at the same time
+  can lose a value first seen then, including at stop before gather
+  (`outside_history_starts_with_the_reader` and `loss_at_stop`, #3615).
+- Composite deltas on selection remain open (4e).
+
 ## CTRL-3
 
 analyser: done
@@ -371,6 +378,14 @@ hgraph: partial
   such a window after a change of branch is left to #2176.
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- Scalar inputs remember validity before the cycle across writes, losses
+  and repeated walks. The hand-wired `Quote` checks two independent fields
+  in `memory/tests.rs`. `loss_at_stop` checks split inputs across dictionary
+  replacement (#3615).
+- Building the composite delta on a change of endpoint remains open (4e).
+
 ## CTRL-14
 
 analyser: done
@@ -441,11 +456,24 @@ analyser: partial
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
-  bindings (TYPE-18). A switch label can read the constant field name.
+  bindings (TYPE-18). The body reader uses the current field name and the
+  instance's pack keys in negated and compound membership guards (GEN-7j,
+  GEN-17c, #3458). A constant guard that depends on a generic pack waits for
+  its keys even where the field layout is already known. In a reread
+  over a generic struct, the type pack supplies the keys. A guard with a
+  runtime operand checks both arms. A switch label can read the constant
+  field name.
 - In a generic body, an `if` whose condition reads only the names of field
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested
   passes reads both fields only in the pass where they match (GEN-7).
+  A constant guard over a generic pack can wait for its keys without
+  reading the loop's field name (GEN-7j, GEN-17c, #3458).
+- A pending field name is a symbolic string key, including inside a
+  concrete outer field pass. Pack membership guards validate their key
+  before selection. A selected arm reports its own source name and pack
+  member faults. A nested field-name guard selects its arm before reporting
+  those faults. A runtime guard checks both arms (#3458).
 - An `if` in any body on a constant condition that holds a test of a type,
   `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
   selects (#2779). Where the condition names a generic parameter each
@@ -459,6 +487,8 @@ analyser: partial
   keys and deltas of both branches, whatever the passes select, and the
   `signal`s, the spread packs and the `requires` of its types' fields are not
   judged (#3166).
+- Left: the separate instance walk can still check a nested type-test arm
+  that an enclosing guard skips (#3356).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).
@@ -513,6 +543,10 @@ hgraph: done
   clock, logger and store capabilities.
 - Disallowed injections, `when` and a missing result arrow reject before emission.
 
+hgl-rust: partial
+
+- A hand-written source uses the piece's hooks. Stop sees the state before the first yield, during suspension and after completion. Source emission is left.
+
 ## SOURCE-2
 
 analyser: done
@@ -526,12 +560,20 @@ hgraph: done
   absolute time and validates it. Each generic instance uses the relative or
   absolute form selected by its actual time type.
 
+hgl-rust: partial
+
+- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Emitting the expressions in order is left.
+
 ## SOURCE-3
 
 hgraph: done
 
 - Skips past targets, publishes current ones, and holds a future payload until its wake.
   The generator resumes after that yield and checks strictly increasing targets.
+
+hgl-rust: partial
+
+- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Capture and source emission are left.
 
 ## SOURCE-4
 
@@ -547,3 +589,7 @@ hgraph: done
   A valued return has a defensive target report.
 - A source instance with an empty field layout or with every yield removed by a
   constant field guard completes without publishing.
+
+hgl-rust: partial
+
+- The hand-written machine keeps locals in the frame, ends on return or completion and starts fresh in a new instance. Restore and source emission are left.

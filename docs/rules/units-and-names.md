@@ -10,7 +10,7 @@ parser: done
 
 analyser: done
 
-- Assembles a module's files: one scope, one unnamed file, unique part names
+- Assembles a module's files with one scope, at most one unnamed file and unique part names. A file whose header path lacks an identifier between dots or after the last dot joins no module.
 
 hgraph: done
 
@@ -76,7 +76,7 @@ analyser: partial
 - Known required-constant failures reject at the parameter or field default (ERR-9). A window default is checked as an arrival and an atomic default as its whole payload (TYPE-9, TYPE-11).
 - Required-constant failures in parameter and field defaults use `constant.failure` (ERR-9).
 - A default that generic arguments decide is judged where it is left out, with the arguments of that call or construction in place: a field's for its type and its value, a parameter's too. It is reported there, a `constant.failure` at the default. One that is given is not evaluated, so nothing is asked of it or of the calls it would make (TYPE-5). A fault the declaration has, or that no argument of an enclosing generic decides, is told once, where it is written (ERR-9, GEN-7a). Defaults whose instances never end are `generic.instance_limit` (GEN-13). Left: the value of a parameter's default that also makes a call its function's `requires` answers (GEN-16).
-- Omitted parameter defaults are checked against the concrete parameter type after generic selection, including in a call made by a generic body. An ordinary parameter's instance-only type mismatch points at its making call, identifies the concrete instances along the way, and keeps the ill-fitting default as a related location (GEN-7).
+- Omitted parameter defaults are checked against the concrete parameter type after generic selection, including in a call made by a generic body. Each omission resolves the operator requirements of helpers called in that default, including omissions in `expect` conditions (GEN-7r, FN-20). A named callback checks configuration defaults only after final selection. A provisional candidate may gain or lose a default. An inherited default uses the fitted public arguments, including defaulted values (GEN-6g, GEN-7e, FN-17, FN-18). An ordinary parameter's instance-only type mismatch points at its making call, identifies the concrete instances along the way, and keeps the ill-fitting default as a related location (GEN-7).
 - An omitted default with a pack-key guard checks the selected arm using the call's concrete keys (CTRL-16). A standalone pack-key loop in the default is reread with those keys too, composing no passes for an empty pack and one per supplied key otherwise (GEN-7, GEN-17). Cycle checks still read dependencies in both written arms.
 - An aggregate literal default is reread against that concrete context, so its list and tuple elements take their expected types, including under a nullable. A named constant retains its already established type (EXPR-5). Generic field defaults use the applied field type through the same existing contextual read.
 - A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression, also where a module constant reads it (#2799, `constants.rs`). Its dependency path follows checked calls, the `expect` conditions a call checks (FN-20), directly invoked anonymous functions, concrete forwarded packs and the static callables those bodies or conditions invoke (FN-17) (`cycles.rs`, `cycles/callbacks.rs`, tested in `expectations.rs` and `default_callbacks.rs`).
@@ -86,6 +86,7 @@ analyser: partial
 lowering: partial
 
 - Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
+- When lowering reads a generic declaration, `call_inputs::left_out` fits aggregate defaults to the selected input type (EXPR-5). A nullable candidate that refuses its operator's default keeps its own null (GEN-6g). A sequenced eval holds the fitted default (EXPR-2, #3175).
 - A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559).
 - Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
 
@@ -124,7 +125,7 @@ analyser: partial
 analyser: done
 
 - When the program has the module `core`, a name nothing nearer binds is its public declaration of that name
-- `hgl` supplies the pinned core's module to a program whose source roots hold none
+- `hgl` supplies the pinned core's module to a program whose source roots hold none. An incomplete path such as `module core .` leaves the bundled core available.
 - A name neither the program nor core binds is UNIT-10's to reject
 
 ## UNIT-12
@@ -182,23 +183,24 @@ hgraph: partial
 
 ## UNIT-14
 
-parser: done
+parser: partial
 
 - `application_decl`: a file is headed `module name` or `application name`
 - `run_statement`: `run` or `eval` where an item starts, with an eval's configuration and call
-- `store_statement`: `inject ...`, or a name and a call's arguments and no more, where an item starts
+- `store_statement` reads `inject ...` or a name with a call suffix, including configuration. The parser keeps generic calls, assignments, `let` and `if` in an application for the analyser to reject, including after a malformed item.
+- Left to handle with `application.statement` are expressions such as `1 + 2` and `put(store, "a", 1) + 2`. They still report `syntax.expected_token`.
 
 analyser: done
 
 - An application is a unit of its own, holding what a module holds
 - It exports nothing (`application.export`), no `use` names one (`application.import`), and it has one run statement (`application.run_count`), which follows its declarations and stands in no module (`run.position`)
 - Between its declarations and its run statement it injects `run_config`, giving its run's configuration defaults, and sets the run's store: `inject global_state`, and then calls of core's `put` on it, read together as the statements of one block are; a value given to `put` may read `run_config` (RUN-6)
-- Any other capability or call there, one of these after the run statement or before a declaration, and either in a module, is `application.statement`
+- `application.statement` covers other capabilities and statements the parser retains, including configured and generic calls, assignments, `let` and `if`. It also covers store statements before a declaration, after the run or in a module.
 - Those statements, the defaults among them, and the arguments of the run statement's call are value code: a call of a node, a graph or a source there is `call.role`, the code proposed, an operator selects among all its candidates and a temporal one selected is `call.role` too (GEN-5), and nothing is lifted; the call of the entry is composition (RUN-1)
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
 - Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`).
 - Limit: a module's constant or default has one value for the whole program. One that selects otherwise in two applications is `application.value`, a local code; check and build those applications one at a time (#2458).
-- Its path is no other file's: the first file of the path is the unit and each later one is reported (`application.duplicate_path`)
+- Its path is no other file's. The first file of the path is the unit and each later one is reported (`application.duplicate_path`). As in UNIT-1, an unfinished path claims no prefix.
 
 docs: done
 

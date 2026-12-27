@@ -108,6 +108,10 @@ hgraph: partial
   collection with no members evaluates none (FN-9, MAP-7).
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- The hand-wired dictionary retains completed writes when evaluation fails. Generated dictionary writes remain open.
+
 ## ERR-6
 
 analyser: done
@@ -192,13 +196,14 @@ analyser: partial
 - A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
 - Known required-constant failures in parameter and field defaults use `constant.failure` (UNIT-8)
 - A tuple's index whose evaluation fails, `row[1 // 0]`, is `constant.failure`, in the instance where a generic argument decides it (GEN-7l); one with a position outside the tuple is `tuple.index` (EXPR-7)
-- A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails, or that this compiler does not work out, with what an instance gives them is `generic.argument_constant` at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call
+- A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails with what an instance gives them is `constant.failure`, and one that this compiler does not work out `generic.argument_constant`, at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call
 - Left: Required-constant failures the constant reader cannot establish in module
   constants, parameter defaults or struct-field defaults can pass checking and
   fail at runtime — for example, user-defined `const fn` calls (unlike supported
   enum constructors), indexing expressions such as `[8, 9][11]`, and blocks that
-  bind local values (#240); generic value arguments retain
-  `generic.argument_constant`.
+  bind local values (#240). A generic value argument it does not work out is
+  `generic.argument_constant`, but an entry of a constant that a call computes,
+  which is read at runtime.
 
 optimiser: planned
 
@@ -344,6 +349,7 @@ analyser: done
 lowering: partial
 
 - Hook values keep the source location of each operation, including a checked result or nullable read (ERR-17.3, #3556).
+- A captured call is at the name it calls, and its boundary at `capture` (ERR-17.3, ERR-17.7, #3381).
 - Left: attributing a failure to the call site (ERR-17.4) and reporting the first failure of a run.
 
 hgraph: planned
@@ -352,6 +358,8 @@ hgraph: planned
 
 hgl-rust: partial
 
+- Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.
 - A shared lifted scalar native reports the first call in wiring, even when
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes, adaptors and lifted HGL bodies.
+- A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

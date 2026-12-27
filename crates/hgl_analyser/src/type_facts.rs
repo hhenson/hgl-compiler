@@ -74,6 +74,7 @@ pub(crate) fn contains_query(
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
+        | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => nested(operand),
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right)
@@ -168,6 +169,9 @@ impl ConstantValue {
         // they are then one value whatever the parameters are.
         let alike = |same: Option<bool>| (same == Some(true)).then_some(true);
         match (self, other) {
+            // UNIT-13: a `bytes` is compared as what names it.
+            (V::Octets { read, .. }, other) => read.compared(other, floats),
+            (_, V::Octets { read, .. }) => self.compared(read, floats),
             (
                 V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
                 _,
@@ -293,6 +297,7 @@ impl ConstantValue {
                 | V::Binary(..)
                 | V::Field(..)
                 | V::Entry(..)
+                | V::Octets { .. }
                 | V::RangeLength(..)
         )
     }
@@ -304,6 +309,7 @@ pub(crate) fn symbolic(value: &ConstantValue) -> bool {
         ConstantValue::Parameter { .. } => true,
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
+        | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => symbolic(operand),
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             symbolic(left) || symbolic(right)
@@ -348,6 +354,15 @@ pub(crate) fn same_temporal(left: &Temporal, right: &Temporal) -> Option<bool> {
         }
         _ => types.0 == types.1 && left == right,
     })
+}
+
+impl Temporal {
+    /// A datetime literal's instant in microseconds from 1970-01-01T00:00Z
+    /// (TYPE-2, LEX-11). The offset is part of the literal.
+    pub fn epoch_micros(&self) -> Option<i64> {
+        const EPOCH: i128 = 62_135_596_800_000_000;
+        i64::try_from(instant(self)? - EPOCH).ok()
+    }
 }
 
 /// The microseconds from 0001-01-01T00:00Z to the instant a
@@ -444,6 +459,7 @@ impl ConstantValue {
             | V::Binary(..)
             | V::Field(..)
             | V::Entry(..)
+            | V::Octets { .. }
             | V::RangeLength(..)
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
@@ -581,6 +597,7 @@ impl ConstantValue {
             }
             ConstantValue::Unary(_, operand)
             | ConstantValue::Field(operand, _)
+            | ConstantValue::Octets { read: operand, .. }
             | ConstantValue::Constructed { from: operand, .. } => operand.names_where(named),
             ConstantValue::Binary(_, left, right)
             | ConstantValue::Entry(left, right)

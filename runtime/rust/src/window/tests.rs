@@ -3,8 +3,39 @@
 
 use super::*;
 use crate::common::members::Random;
+use crate::memory::{In, Out, Stamped};
 use crate::types::Str;
 use crate::value_struct;
+
+/// TYPE-11, END-4, END-5, END-9. An arrival publishes even below the
+/// minimum. A rewrite counts once and a loss clears the whole history.
+#[test]
+fn count_endpoint_distinguishes_validity_from_readiness() {
+    let mut place = Stamped::never(CountWindow::<i64, 3, 2>::default());
+    let empty = In::new(&place, 1);
+    assert!(!empty.valid() && !empty.all_valid() && empty.values().is_none());
+
+    let mut out = Out::new(&mut place, 1);
+    out.arrive(1);
+    out.arrive(2);
+    assert!(out.changed());
+    let first = In::new(&place, 1);
+    assert!(first.valid() && first.modified());
+    assert!(!first.all_valid() && first.values().is_none());
+
+    Out::new(&mut place, 2).arrive(4);
+    let held = In::new(&place, 3);
+    assert!(held.all_valid() && !held.modified());
+    assert!(held.values().unwrap().copied().eq([2, 4]));
+
+    Out::new(&mut place, 4).invalidate();
+    let lost = In::new(&place, 4);
+    assert!(lost.lost() && !lost.all_valid() && lost.values().is_none());
+    Out::new(&mut place, 5).arrive(7);
+    assert!(!In::new(&place, 5).all_valid());
+    Out::new(&mut place, 6).arrive(9);
+    assert!(In::new(&place, 6).values().unwrap().copied().eq([7, 9]));
+}
 
 /// TYPE-11, TIME-9, END-9, CRUN-3. The example in types-and-values.md, based
 /// at the earliest start. A quiet cycle at three seconds checks the edge.

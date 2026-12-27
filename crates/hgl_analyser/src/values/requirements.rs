@@ -39,7 +39,7 @@ use of_callee::ToldOfCallee;
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
-pub(super) use omitted_arguments::Omitted;
+pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
@@ -74,7 +74,8 @@ use std::rc::Rc;
 use type_pass::type_pass;
 
 use super::SourceUse;
-use super::requirement_solver::{Asking, RequiredOption, Tested};
+pub(super) use super::requirement_solver::Unvalued;
+use super::requirement_solver::{Asking, Tested};
 use crate::body::{
     Term, TokenSite,
     terms::{
@@ -669,8 +670,10 @@ impl<'a> Typer<'a> {
                 LAW_UNKNOWN,
             ));
         }
-        if unvalued.is_some() && !passes_on(generics, &self.env.generic_locations()) {
-            return Some(untold(program, callee, at, condition));
+        if let Some(why) = unvalued
+            && !passes_on(generics, &self.env.generic_locations())
+        {
+            return Some(why.report(program, callee, at, condition));
         }
         (judgeable(program, callee, generics)
             && self.solver.misdeclared() == misdeclared
@@ -909,7 +912,7 @@ impl<'a> Typer<'a> {
             None if law_unknown(laws) => {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
-            None if unvalued.is_some() => untold(program, callee, at, &condition),
+            None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
             None => untold_with_reason(
                 program,
                 callee,
@@ -935,7 +938,11 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
     ) {
         self.record_rejected(report.primary, callee, generics, type_packs);
-        self.results.diagnostics.emit(report);
+        if report.code == Code::Catalogued(codes::REQUIRES_UNMET) {
+            self.report_branch_admission(report);
+        } else {
+            self.results.diagnostics.emit(report);
+        }
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -953,7 +960,7 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        let Some((_, condition)) = required(self.env.program, callee) else {
+        let Some((parameters, condition)) = required(self.env.program, callee) else {
             return false;
         };
         let mut conjuncts = Vec::new();
@@ -965,20 +972,31 @@ impl<'a> Typer<'a> {
         }) {
             return false;
         }
-        let generics: Vec<_> = generics
+        let raw_generics = generics;
+        let generics: Vec<_> = raw_generics
             .iter()
             .map(|argument| argument.clone().unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
         let cycles_before = self.solver.cycles();
-        let Some((condition, Some(false), _)) =
-            self.requires_told_with_packs(callee, &generics, type_packs, None)
-        else {
-            return false;
-        };
-        // GEN-16: a cycle found under the test is its rejection,
-        // already reported where the test began.
+        let direct_false = matches!(
+            self.requires_told_with_packs(callee, &generics, type_packs, None),
+            Some((_, Some(false), _))
+        );
         if self.solver.cycles() > cycles_before {
             return false;
+        }
+        if !direct_false {
+            let declared = &self.env.program.modules[callee.0].declarations[callee.1];
+            let mut trial = raw_generics.to_vec();
+            if !self.offered_requirement_bindings(
+                declared,
+                parameters,
+                (type_packs, &[]),
+                type_packs,
+                &mut trial,
+            ) {
+                return false;
+            }
         }
         if unmet_reported(self.results.diagnostics, at) {
             // A repeat is not reported, but is rejected all the same.
@@ -988,6 +1006,78 @@ impl<'a> Typer<'a> {
             self.reject(report, callee, &generics, type_packs);
         }
         true
+    }
+
+    /// Evaluates whether `declaration`'s `requires` holds (`Some(true)`), is
+    /// refuted (`Some(false)`), or remains open (`None`) under a trial
+    /// generic binding `found` and `packs` without mutating solver state
+    /// (GEN-3c, GEN-10b).
+    fn condition_holds_for_binding(
+        &self,
+        target: (usize, usize),
+        condition: &SourceUse,
+        generics: &[GenericParameter],
+        packs: &[hir::TypePackArgument],
+        found: &[Option<Argument>],
+    ) -> Option<bool> {
+        let program = self.env.program;
+        let arguments = solving::trial_arguments(generics, found);
+        let arguments = solving::resolved_arguments(&arguments);
+        // GEN-16: decide named calls using this witness, including calls
+        // under negation and inside quantifiers. Keep the active chain so
+        // a recursive trial still sees the enclosing GEN-15b cycle.
+        let mut calls = false;
+        condition.visit(|part| {
+            calls |= part.condition_term().predicate() == Some(Predicate::Call);
+            !calls
+        });
+        if calls {
+            let selecting = RefCell::default();
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut trial = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
+            trial.flow = self.flow.clone();
+            trial.modes = self.modes.clone();
+            trial.solver = self.solver.clone();
+            let mark = trial.mark();
+            let cycles = trial.solver.cycles();
+            let held =
+                trial.condition_part_holds(target, (&arguments, packs), (&[], &[]), condition);
+            let cycled = trial.solver.cycles() != cycles;
+            return if trial.take_back(mark, false) && !cycled {
+                held
+            } else {
+                None
+            };
+        }
+        let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
+            self.source_constant(node, ty).ok()
+        };
+        let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
+            equal_operands((left, right), generics, given, (program, &self.constants))
+        };
+        let caller_pack = |pack: Location| self.stated_pack(pack);
+        let unvalued = Cell::new(None);
+        requires_holds(
+            program,
+            target,
+            &arguments,
+            condition,
+            &Told {
+                stated: &[],
+                value_types: &[],
+                used_value_type: None,
+                options: &[],
+                constant: &constant,
+                equal: &equal,
+                callable: &|_| None,
+                quantified: &|_, _, _| None,
+                unvalued: &unvalued,
+                open_alternatives: false,
+                type_packs: packs,
+                caller_pack: &caller_pack,
+                member_fault: None,
+            },
+        )
     }
 
     /// Each member of `combination`, by the generic parameter it is of:
@@ -1071,8 +1161,28 @@ impl<'a> Typer<'a> {
             return true;
         }
         self.take_back(mark, false);
-        self.results.diagnostics.emit(original);
+        self.report_branch_admission(original);
         ordinary
+    }
+
+    /// `judge`, with which generic parameters of `callee` the call it is of
+    /// leaves to their own defaults, `slots`, for the reports of them.
+    pub(super) fn with_defaulted<R>(
+        &mut self,
+        callee: (usize, usize),
+        slots: &[usize],
+        judge: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = self.defaulted.replace((callee, slots.to_vec()));
+        let judged = judge(self);
+        self.defaulted = outer;
+        judged
+    }
+
+    /// What [`Self::with_defaulted`] says of `callee`.
+    fn defaulted_of(&self, callee: (usize, usize)) -> Vec<usize> {
+        let judged = self.defaulted.iter().filter(|(of, _)| *of == callee);
+        judged.flat_map(|(_, slots)| slots).copied().collect()
     }
 
     fn check_requirement_trials(
@@ -1130,8 +1240,13 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(SourceUse::site),
         );
+        stated.extend(
+            self.conjuncts_of_field_names(callee, (generics, type_packs))
+                .iter()
+                .map(SourceUse::site),
+        );
         if !memberships.is_empty() && combinations.is_empty() {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -1148,12 +1263,12 @@ impl<'a> Typer<'a> {
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
         if combinations.len() > remaining {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,
                 condition,
-                "the analyser's limit on combinations of stated requirements was reached",
+                TRIAL_LIMIT,
             ));
             return !reflected;
         }
@@ -1178,6 +1293,7 @@ impl<'a> Typer<'a> {
                 callee,
                 generics: generics.to_vec(),
                 type_packs: type_packs.to_vec(),
+                defaulted: self.defaulted_of(callee),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
                 test_candidates: self.env.test_candidates,
@@ -1185,7 +1301,7 @@ impl<'a> Typer<'a> {
                 at,
                 via: None,
             };
-            if let Some(report) = argument_fails(program, &made, &given, &own) {
+            if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
                 self.results.diagnostics.emit(if combination.is_empty() {
                     report
                 } else {
@@ -1201,12 +1317,12 @@ impl<'a> Typer<'a> {
                 member_trials.push(Vec::new());
             }
             let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                self.results.diagnostics.emit(untold_with_reason(
+                self.report_branch_admission(untold_with_reason(
                     program,
                     callee,
                     at,
                     condition,
-                    "the analyser's limit on combinations of stated requirements was reached",
+                    TRIAL_LIMIT,
                 ));
                 return !reflected;
             };
@@ -1319,11 +1435,11 @@ impl<'a> Typer<'a> {
                      asked of the function it gives (GEN-18)"
                 ));
             }
-            self.results.diagnostics.emit(report);
+            self.report_branch_admission(report);
             return !reflected;
         }
         if !combinations.is_empty() && remaining == crate::INSTANCES {
-            self.results.diagnostics.emit(untold_with_reason(
+            self.report_branch_admission(untold_with_reason(
                 program,
                 callee,
                 at,
@@ -1350,6 +1466,7 @@ impl<'a> Typer<'a> {
         let left: Vec<crate::body::Site> = self
             .conjuncts_of_operators(callee, (generics, packs))
             .iter()
+            .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
             .map(SourceUse::site)
             .collect();
         trials.iter().all(|types| {
@@ -1928,7 +2045,7 @@ impl<'a> Typer<'a> {
             None => match self.past_requiring_since(past_requiring, at) {
                 Some(report) if !limit_reported(self.results.diagnostics, at) => report,
                 Some(_) => return,
-                None if unvalued.is_some() => untold(program, callee, at, &condition),
+                None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
                 None if judgeable(program, callee, generics)
                     && self.solver.misdeclared() == misdeclared
                     && !rejected_where_written(self.results.diagnostics, &condition) =>
@@ -2359,7 +2476,13 @@ impl<'a> Typer<'a> {
         };
         // GEN-16b, condition 5: which kind of candidate the body's own
         // requirement asks for says nothing of a use it states.
-        let asking = self.asking((false, operator), call, &type_at, &[])?;
+        let asking = self.asking(
+            (false, operator),
+            call,
+            &type_at,
+            Some((&operands, result.as_ref())),
+            (&self.env.signature.generics, &[]),
+        )?;
         Some((operator, operands, result, asking))
     }
 
@@ -2504,7 +2627,9 @@ impl<'a> Typer<'a> {
         // GEN-16g, condition 3: where the candidate that an instance selects
         // takes a place, what the body gives it is one (FN-15). A `var` mark
         // is the candidate's, so the instance tells.
-        if stating.is_empty() || options::takes_place(self.env.program, operator) {
+        if stating.is_empty()
+            || options::takes_place(self.env.program, self.env.test_candidates, operator)
+        {
             return None;
         }
         let asked = self.call_asking((operator, public), given.iter().copied());
@@ -2540,19 +2665,47 @@ impl<'a> Typer<'a> {
         if stating.is_empty() {
             return None;
         }
-        let options = self.call_asking((operator, public), given).options;
-        let named = |option: &&RequiredOption| {
-            stating
-                .iter()
-                .any(|said| said.asking.options.contains(option))
-        };
-        let named = options.iter().filter(named);
-        let named = named.map(|option| option.name.clone()).collect();
+        let mut options = self.call_asking((operator, public), given).options;
+        let mut named = HashSet::new();
         let mut incomplete = None;
+        // GEN-7b.7: an exact match takes precedence over a contextual fit.
         if stating.iter().any(|said| said.asking.options == options) {
+            named.extend(options.iter().map(|option| option.name.clone()));
             stating.retain(|said| said.asking.options == options);
         } else {
-            incomplete = Incomplete::of(options, &stating);
+            // GEN-16i: fit each option once per requirement. Keep the first
+            // requirement's fitting types for the suggested correction.
+            let mut first = true;
+            let mut fitting = Vec::new();
+            // Extract the complete matches so the original requirements
+            // remain available for the diagnostic if none matches.
+            let matching: Vec<_> = stating
+                .extract_if(.., |said| {
+                    let mut count = 0;
+                    for (index, option) in options.iter().enumerate() {
+                        if let Some(expected) =
+                            said.asking.options.iter().find(|o| o.name == option.name)
+                            && self.option_fits(option, expected, given)
+                        {
+                            named.insert(option.name.clone());
+                            count += 1;
+                            if first && expected != option {
+                                fitting.push((index, expected.clone()));
+                            }
+                        }
+                    }
+                    first = false;
+                    count == options.len() && count == said.asking.options.len()
+                })
+                .collect();
+            if matching.is_empty() {
+                for (index, expected) in fitting {
+                    options[index] = expected;
+                }
+                incomplete = Incomplete::of(options, &stating);
+            } else {
+                stating = matching;
+            }
         }
         let gives = said_result(&stating)
             .ok()
@@ -2795,10 +2948,7 @@ impl<'a> Typer<'a> {
         let stating = requirements.into_iter().filter(|requirement| {
             requirement.operator == operator
                 && requirement.operands.iter().eq(operands.iter().copied())
-                && match (&requirement.result, result) {
-                    (Some(stated), Some(result)) => self.admits(result, stated),
-                    _ => true,
-                }
+                && requirement.matches_callback_result(result)
         });
         let stating: Vec<Stating> = stating
             .map(|requirement| Stating {
@@ -2878,10 +3028,19 @@ fn said_result(stating: &[Stating]) -> Result<Option<Type>, ()> {
 ///   `listed<V>(value: V) -> list<V>` may have a candidate that takes a
 ///   `T?`, or a struct that `T` inherits from, and gives a list of those.
 fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
-    let result = public.result.as_ref()?;
-    if matches!(result, Type::Nullable(_) | Type::Result { .. }) {
+    if matches!(public.result, Some(Type::Nullable(_) | Type::Result { .. })) {
         return None;
     }
+    result_for_inputs(public, operands)
+}
+
+/// GEN-6d, FN-17b: substitute generics fixed by exact input patterns.
+/// A callback can take this declared type or a permitted plain payload.
+pub(super) fn result_for_inputs<'a>(
+    public: &Signature,
+    operands: impl IntoIterator<Item = &'a Type>,
+) -> Option<Type> {
+    let result = public.result.as_ref()?;
     if let Some(result) = determined_public_result(public) {
         return Some(result);
     }
@@ -2893,12 +3052,14 @@ fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
         .filter_map(|(parameter, operand)| Some((&parameter.ty, operand?)))
         .filter(|(pattern, _)| {
             matches!(
-                pattern,
-                Type::List { .. }
-                    | Type::Set(_)
-                    | Type::Dict { .. }
-                    | Type::Tuple(_)
-                    | Type::Named { .. }
+                super::fit::not_null(Some(pattern)),
+                Some(
+                    Type::List { .. }
+                        | Type::Set(_)
+                        | Type::Dict { .. }
+                        | Type::Tuple(_)
+                        | Type::Named { .. }
+                )
             )
         })
         .collect();
@@ -2936,7 +3097,7 @@ fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
 /// The public result fixed independently of the operator's generics. An open
 /// or operand-dependent result cannot supply an arbitrary arrowed result
 /// (GEN-7, GEN-16).
-fn determined_public_result(public: &Signature) -> Option<Type> {
+pub(super) fn determined_public_result(public: &Signature) -> Option<Type> {
     let result = public.result.as_ref()?;
     let own: Vec<Location> = fixed(&public.generics).collect();
     (!mentions(result, &own) && whole(result)).then(|| result.clone())
@@ -2976,7 +3137,7 @@ pub(super) fn read_requirement(
     owner: (usize, usize),
     call: &SourceUse,
     written: &RequirementType<'_>,
-    bound: &[(Location, &Argument)],
+    scope: (&[GenericParameter], &[(Location, &Argument)]),
 ) -> Option<Read> {
     let operator = named_operator(typer.env.program, call)?;
     let mut operands = Vec::new();
@@ -2989,7 +3150,7 @@ pub(super) fn read_requirement(
     }
     let result = call.requirement_result(written)?;
     let temporal = asks_as_graph(typer.env.program, owner);
-    let asking = typer.asking((temporal, operator), call, written, bound)?;
+    let asking = typer.asking((temporal, operator), call, written, None, scope)?;
     Some((operator, operands, result, asking))
 }
 
@@ -3041,7 +3202,20 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             }
             for call in clause.operations().filter(|node| node.constraint_call()) {
                 if named_operator(program, &call).is_none() {
-                    if program.binding_of(call.owner, call.used).is_some()
+                    // GEN-16a, GEN-18: a law takes no options, even empty
+                    // braces. Keep its argument in the law's value scope.
+                    if call.configured()
+                        && crate::laws::requirement(module, (call.owner, call.body()), call.used)
+                            .is_some()
+                    {
+                        diagnostics.emit(crate::local_error(
+                            Category::Constraint,
+                            codes::local::REQUIREMENT_CALLEE,
+                            call.at(),
+                            "a law predicate takes no options".to_string(),
+                            "GEN-16a",
+                        ));
+                    } else if program.binding_of(call.owner, call.used).is_some()
                         && let Some(name) = call.name()
                     {
                         diagnostics.emit(uncallable(&name, "GEN-16"));
@@ -3049,7 +3223,14 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
                     continue;
                 }
                 if let Some(operator) = named_operator(program, &call) {
-                    check_options(program, (file, generics), (operator, &call), diagnostics);
+                    let scope =
+                        crate::TestCandidateScope::of(program, module, declaration.test_only);
+                    check_options(
+                        program,
+                        (file, generics, scope),
+                        (operator, &call),
+                        diagnostics,
+                    );
                 }
                 for operand in call.requirement_operands() {
                     // GEN-17: a resolved pack member supplies a type.
@@ -3142,6 +3323,16 @@ struct Requirement {
     result: Option<Type>,
     /// The options it names (GEN-16h), and which candidates it asks for.
     asking: Asking,
+}
+
+impl Requirement {
+    /// FN-17b, GEN-7b.4: a stated arrow must agree with the callback.
+    /// Without one, states_callback already checked the public result.
+    fn matches_callback_result(&self, result: Option<&Type>) -> bool {
+        self.result.as_ref().is_none_or(|stated| {
+            result.is_some_and(|expected| crate::declared::agree(expected, stated))
+        })
+    }
 }
 
 /// The requirement of the enclosing declaration that a call is
@@ -3676,14 +3867,33 @@ pub(super) struct Condition<'c> {
     pub(super) open_alternatives: bool,
 }
 
-/// Which value leaves a condition untold ([`Condition::unvalued`]).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Unvalued {
-    /// A `bool` option the call gives no value here: one given at run
-    /// time, or a generic parameter of the caller.
-    Option,
-    /// A constant this compiler does not work out.
-    Constant,
+impl Unvalued {
+    /// ERR-9: a failed option can belong to an unguarded candidate.
+    fn failed_option(at: Location) -> Diagnostic {
+        error(
+            Category::Type,
+            codes::CONSTANT_FAILURE,
+            at,
+            "evaluating an option in the requirement fails for these arguments".to_string(),
+            "ERR-9",
+        )
+    }
+
+    /// ERR-9, GEN-8c: a known failure precedes candidate admission.
+    fn report(
+        self,
+        program: &Program,
+        callee: (usize, usize),
+        at: Location,
+        condition: &SourceUse,
+    ) -> Diagnostic {
+        if self == Self::FailedOption {
+            Self::failed_option(at)
+                .with_related(condition.at(), "the requirement that gives the option")
+        } else {
+            untold(program, callee, at, condition)
+        }
+    }
 }
 
 impl Condition<'_> {
@@ -3928,6 +4138,18 @@ pub(super) fn declared_requirement(
     )
 }
 
+/// Locates `(module_index, declaration_index)` for `target` in `program`.
+fn declaration_index(program: &Program, target: &Declaration) -> Option<(usize, usize)> {
+    program.modules.iter().enumerate().find_map(|(m, unit)| {
+        unit.declarations
+            .iter()
+            .position(|d: &Declaration| {
+                std::ptr::eq(d, target) || (d.at == target.at && d.name == target.name)
+            })
+            .map(|d| (m, d))
+    })
+}
+
 /// Whether `condition`, the `requires` of `declaration` of `module`,
 /// holds with `generics` for the declaration's generic parameters
 /// (GEN-3). `None` when it cannot be told: a generic argument is not
@@ -4023,6 +4245,17 @@ fn requires_holds(
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
+        // GEN-10b, GEN-15a: inside a quantifier, keep a bare value
+        // parameter on the constant comparison path. Its written name
+        // alone is not a symbolic type.
+        if !keys.is_empty()
+            && let Type::Parameter { at, .. } = &read.ty
+            && parameters
+                .iter()
+                .any(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
+        {
+            return None;
+        }
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
@@ -4106,7 +4339,7 @@ fn requires_holds(
     // GEN-7c: a few forms are read by every instance. Any other condition is
     // read below, all of it.
     let packs = (pack_types.bindings(), &pack as &_);
-    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs) {
+    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs, &map) {
         return held;
     }
     holds_with_packs(
@@ -4189,6 +4422,10 @@ fn answered(
     }
     laws
 }
+
+/// GEN-7c.2: no proof when the search cannot cover the admitted choices.
+pub(super) const TRIAL_LIMIT: &str =
+    "the analyser's limit on combinations of stated requirements was reached";
 
 /// Why a condition is not told for want of a law (GEN-18b).
 const LAW_UNKNOWN: &str = "the function's declared law is not known for this call";
@@ -4361,7 +4598,7 @@ fn unjudged(
 
 /// A condition that cannot be judged has the diagnostic of an unmet
 /// requirement and says why this compiler cannot tell whether it holds.
-fn untold_with_reason(
+pub(super) fn untold_with_reason(
     program: &Program,
     (module, declaration): (usize, usize),
     at: Location,

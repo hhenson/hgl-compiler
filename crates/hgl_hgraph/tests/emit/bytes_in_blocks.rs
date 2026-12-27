@@ -141,6 +141,50 @@ const fn returned(first: bytes, more: bytes) -> result<bytes, error> {
     has(&unit, "propagate_non_null", 1);
 }
 
+/// ERR-5, ERR-12, EXPR-18: a test does not prove what the place holds once
+/// the value is evaluated, which can write the place. Its null is then the
+/// function's own failure, and not one that is thrown.
+#[test]
+fn a_null_of_a_tested_place_is_the_functions_failure() {
+    let unit = written(
+        r#"module m
+const fn propagate(first: bytes, more: bytes) -> result<bytes, error> {
+    var data: bytes? = first
+    if data != null {
+        data += {
+            data = null
+            more
+        }
+    }
+    return ok(more)
+}
+"#,
+    );
+    has(&unit, "propagate_non_null", 1);
+    has(&unit, "catch (const ::hglrt::return_error<", 1);
+    has(&unit, "non_null_place(", 0);
+}
+
+/// CTRL-10, EXPR-18: a branch of the value can return, as the element is
+/// looked up after the value.
+#[test]
+fn a_value_that_returns_stands_before_the_element() {
+    let unit = written(
+        r#"module m
+const fn append_or_return(flag: bool, first: bytes, more: bytes) -> list<bytes> {
+    var items = [first]
+    items[0] += if flag { return items } else { more }
+    return items
+}
+"#,
+    );
+    let returned = unit.find("return items_hgl;").expect("the branch returns");
+    let appended = unit
+        .find(" ::hglrt::item(items_hgl, 0) += ")
+        .expect("the element is appended to where it is");
+    assert!(returned < appended, "{unit}");
+}
+
 /// TYPE-24, conditions 3 and 5: the expression of a constant that makes or
 /// may read a `bytes` runs in `constant_value`, and no other does. So does
 /// one given to a `const` parameter that reads no parameter (FN-1).

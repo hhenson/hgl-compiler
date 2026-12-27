@@ -94,8 +94,8 @@ impl<'a> Typer<'a> {
                 tagged: &tagged,
                 inputs: &|| self.temporal_inputs(),
                 child_guard: &|operation, child| self.child_guard_facts(operation, child),
-                packed: &|entry| self.pack_endpoint_selection(entry),
-                within: &|ty, parent| self.is_or_stated(ty, parent),
+                pack_guard: &|operation, entry| self.direct_pack_guard_facts(operation, entry),
+                met: &|paths| self.facts_met(paths),
             },
             &[],
         )
@@ -122,11 +122,10 @@ struct Proofs<'p> {
     inputs: &'p dyn Fn() -> Vec<LocalId>,
     /// The admission facts from a guard on a child (TIME-1, TIME-4).
     child_guard: &'p dyn Fn(EndpointOperation, &Expr) -> Vec<Fact>,
-    /// Which direct pack entry a selector names (FN-19).
-    packed: &'p dyn Fn(&Expr) -> Option<crate::hir::PackEndpointSelection>,
-    /// GEN-3e's relation, by which two paths that meet prove one struct
-    /// (EXPR-34).
-    within: &'p dyn Fn(&Type, &Type) -> bool,
+    /// The admission facts from a guard on a direct pack entry (FN-19, TIME-4).
+    pack_guard: &'p dyn Fn(EndpointOperation, &Expr) -> Vec<Fact>,
+    /// What holds where paths meet ([`Typer::facts_met`]).
+    met: &'p dyn Fn(&[&[Fact]]) -> Vec<Fact>,
 }
 
 /// What a condition proves: where it holds, and where it does not.
@@ -146,12 +145,10 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         tagged,
         inputs,
         child_guard,
-        packed,
-        within,
+        pack_guard,
+        met,
     } = proofs;
-    let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
-        super::fit::facts_met(*within, &[&first, &second])
-    };
+    let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> { met(&[&first, &second]) };
     let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
         first.extend(second);
         first
@@ -205,8 +202,8 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
                     if *operation == EndpointOperation::AllValid {
                         facts.push(children::all_valid_fact(local));
                     }
-                } else if let Some(entry) = packed(input) {
-                    facts.extend(children::pack_guard_facts(*operation, entry));
+                } else {
+                    facts.extend(pack_guard(*operation, input));
                 }
             }
             (facts, Vec::new())
