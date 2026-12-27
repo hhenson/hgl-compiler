@@ -1359,6 +1359,8 @@ fn expression(
                 // A return kept in it leaves the default and not the caller.
                 expression(scope, &argument.value, false)?;
             }
+            // FN-17: a call that was not bound keeps only this of its arguments.
+            exits |= call.exits;
             arguments(call)?;
         }
         K::Typed(expr) => {

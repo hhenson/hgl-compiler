@@ -738,7 +738,7 @@
   b#1: i64 Parameter
   gives i64
   body
-    @0:235..256 if @0:238..243 bool fails call core.gt_ Made(3) hold No
+    @0:235..256 if @0:238..243 bool fails call core.gt_ instance `i64` hold No
       to 0 Refer @0:238..239 i64 read #0
       to 1 Refer @0:242..243 i64 read #1
       @0:246..254 give @0:253..254 i64 read #0
@@ -762,7 +762,7 @@
   gives str
   body
     @0:574..578 let #1 Own @0:581..617 str fails if Plain
-      @0:584..589 bool fails call core.lt_ Made(4) hold No
+      @0:584..589 bool fails call core.lt_ instance `i64` hold No
         to 0 Refer @0:584..585 i64 read #0
         to 1 Value @0:588..589 i64 literal Written(Int(0))
       @0:590..601 str fails do Plain
@@ -779,12 +779,12 @@
         @0:645..658 give @0:652..658 str literal Written(Str("none"))
       @0:666..671 i64 fails do Plain
         @0:668..669 i64 read #0
-    @0:676..831 if @0:679..689 bool fails call core.gt_ Made(3) hold No
+    @0:676..831 if @0:679..689 bool fails call core.gt_ instance `i64` hold No
       to 0 Refer @0:679..683 i64 read #2
       to 1 Value @0:686..689 i64 literal Written(Int(100))
       @0:700..714 give @0:707..714 str literal Written(Str("large"))
     else
-      @0:726..831 if @0:729..738 bool fails call core.gt_ Made(3) hold No
+      @0:726..831 if @0:729..738 bool fails call core.gt_ instance `i64` hold No
         to 0 Refer @0:729..733 i64 read #2
         to 1 Value @0:736..738 i64 literal Written(Int(10))
         @0:749..760 give @0:756..760 str read #1
@@ -796,7 +796,7 @@
 --- m function `nothing` @0:863..870 line 40
   x#0: i64 Parameter
   body
-    @0:885..904 if @0:888..893 bool fails call core.gt_ Made(3) hold No
+    @0:885..904 if @0:888..893 bool fails call core.gt_ instance `i64` hold No
       to 0 Refer @0:888..889 i64 read #0
       to 1 Value @0:892..893 i64 literal Written(Int(0))
       @0:896..902 give
@@ -805,12 +805,12 @@
   gives f64
   check order#0: m::Order Parameter
   check least#1: i64
-  expect "order.price > 0.0" raises "order.price" @0:1025..1070 holds @0:1032..1049 bool fails call core.gt_ Made(5) hold No
+  expect "order.price > 0.0" raises "order.price" @0:1025..1070 holds @0:1032..1049 bool fails call core.gt_ instance `f64` hold No
       to 0 Refer @0:1032..1043 f64 typed
       to 1 Value @0:1046..1049 f64 literal Written(Float(0.0))
   expect "{ let least = 1\n        order.size >= least }" raises "order.price" @0:1075..1148 holds @0:1082..1127 bool fails changes do Statements
       @0:1088..1093 let #1 Own @0:1096..1097 i64 literal Written(Int(1))
-      @0:1106..1125 bool fails call core.ge_ Made(6) hold No
+      @0:1106..1125 bool fails call core.ge_ instance `i64` hold No
         to 0 Refer @0:1106..1116 i64 typed
         to 1 Refer @0:1120..1125 i64 read #1
   body
@@ -821,7 +821,7 @@
   order#0: m::Order Parameter
   gives result<f64, error>
   check order#0: m::Order Parameter
-  expect "order.price > 0.0" raises "order.price" as err @0:1225..1270 holds @0:1232..1249 bool fails call core.gt_ Made(5) hold No
+  expect "order.price > 0.0" raises "order.price" as err @0:1225..1270 holds @0:1232..1249 bool fails call core.gt_ instance `f64` hold No
       to 0 Refer @0:1232..1243 f64 typed
       to 1 Value @0:1246..1249 f64 literal Written(Float(0.0))
   body
@@ -856,17 +856,17 @@
   gives i64
   body
     @0:1666..1704 give @0:1666..1704 i64 fails call core add_(i64, i64) hold InTurn
-      to 0 Value @0:1666..1680 i64 fails call m.first_of Made(7) hold No
+      to 0 Value @0:1666..1680 i64 fails call m.first_of instance `i64` hold No
         to 0 Value @0:1675..1676 i64 literal Written(Int(1))
         to 1 Value @0:1678..1679 i64 literal Written(Int(2))
       to 1 Value @0:1683..1704 i64 fails call m.twice hold No
-        to 0 Value @0:1689..1703 i64 fails call m.first_of Made(7) hold No
+        to 0 Value @0:1689..1703 i64 fails call m.first_of instance `i64` hold No
           to 0 Value @0:1698..1699 i64 literal Written(Int(3))
           to 1 Value @0:1701..1702 i64 literal Written(Int(4))
 --- m function `named` @0:1714..1719 line 68
   gives str
   body
-    @0:1732..1750 give @0:1732..1750 str fails call m.first_of Made(8) hold No
+    @0:1732..1750 give @0:1732..1750 str fails call m.first_of instance `str` hold No
       to 0 Value @0:1741..1744 str literal Written(Str("a"))
       to 1 Value @0:1746..1749 str literal Written(Str("b"))
 --- m function `add_` @0:1765..1769 line 69

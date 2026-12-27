@@ -22,7 +22,7 @@ use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::choice::{hoisted_body, outliving};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::{alternative_statements, switch_cases_cover};
+use hgl_lower::graphs::switch_cases_cover;
 use hgl_lower::optimise::{BytesAppend, Optimisations, bytes_append};
 use hgl_lower::statement::statement_at;
 
@@ -97,6 +97,13 @@ impl<'b> Scope<'b> {
         *self
             .propagation
             .get_or_init(|| hgl_lower::code::Propagation::of(&self.body.statements))
+    }
+
+    /// This scope, for a body whose owner has read what it propagates:
+    /// the body is not walked for it again.
+    pub(super) fn propagating(mut self, propagates: hgl_lower::code::Propagation) -> Self {
+        self.propagation = propagates.into();
+        self
     }
 
     /// The scope for a body and its locally bound places.
@@ -379,14 +386,15 @@ impl Emitter<'_> {
             }
             // A block that stands as a statement: its statements, and its
             // value dropped (CTRL-5, CTRL-14).
-            Stmt::Expr(
-                block @ Expr {
-                    kind: ExprKind::Block { .. },
-                    ..
-                },
-            ) => {
+            Stmt::Expr(Expr {
+                kind: ExprKind::Block { statements, value },
+                ..
+            }) => {
                 text.push_str(&format!("{indent}{{\n"));
-                self.statements(scope, &alternative_statements(Some(block)), depth + 1, text);
+                self.statements(scope, statements, depth + 1, text);
+                if let Some(tail) = value {
+                    self.statement(scope, &Stmt::Expr((**tail).clone()), depth + 1, text);
+                }
                 text.push_str(&format!("{indent}}}\n"));
             }
             // A call stands as a statement as it is; any other value, and

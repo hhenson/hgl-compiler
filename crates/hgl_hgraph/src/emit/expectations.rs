@@ -36,7 +36,7 @@
 //! reports at the call that makes the instance.
 
 use hgl_analyser::hir::{Body, Expectation, Expectations, Stmt};
-use hgl_lower::code::{Raises, Value};
+use hgl_lower::code::{Function, Raises, Value};
 use hgl_lower::instances::Instance;
 
 use super::Emitter;
@@ -124,7 +124,9 @@ impl<'a> Emitter<'a> {
 
     /// Writes into `text`, `depth` levels in, the guard of each of
     /// `guards`, lines of `expectations`, in the order given, each
-    /// raising as `raises` says. `names` names the conditions' locals
+    /// raising as `function`, the value function they are lines of, does.
+    /// `None` is any other declaration, whose false line is an execution
+    /// failure. `names` names the conditions' locals
     /// (`LocalNames::with_parameters`). The caller holds the context the
     /// conditions are read in: none for value code, a hook's for a node.
     pub(super) fn guards(
@@ -132,7 +134,7 @@ impl<'a> Emitter<'a> {
         expectations: &Expectations,
         guards: &[Guard<'_>],
         names: &LocalNames,
-        raises: Raises,
+        function: Option<&Function>,
         depth: usize,
         text: &mut String,
     ) {
@@ -148,6 +150,10 @@ impl<'a> Emitter<'a> {
                 .collect(),
         };
         let mut scope = Scope::with_names(self.program, &body, names.clone());
+        if let Some(function) = function {
+            scope = scope.propagating(function.propagates);
+        }
+        let raises = function.map_or(Raises::Fails, |function| function.raises);
         let indent = INDENT.repeat(depth);
         for guard in guards {
             let line = guard.line;

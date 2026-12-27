@@ -203,7 +203,8 @@ impl Emitter<'_> {
         guarded: Option<(&Expectations, &names::LocalNames, &Function)>,
         text: &mut String,
     ) -> Option<()> {
-        let mut scope = Scope::with_names(self.program, body, local_names.clone());
+        let mut scope =
+            Scope::with_names(self.program, body, local_names.clone()).propagating(propagates);
         scope.result = result.cloned();
         let guard = |emitter: &mut Self, depth: usize, text: &mut String| {
             if let Some((expectations, names, function)) = guarded {
@@ -216,7 +217,7 @@ impl Emitter<'_> {
                         ..Guard::always(line)
                     })
                     .collect();
-                emitter.guards(expectations, &guards, names, function.raises, depth, text);
+                emitter.guards(expectations, &guards, names, Some(function), depth, text);
             }
         };
         if (propagates.result || propagates.nullable)

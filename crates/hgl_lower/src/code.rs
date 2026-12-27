@@ -11,7 +11,7 @@ pub use call::{
     Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
     Source, Stop, Target, entries_list,
 };
-pub use function::{Check, Function, FunctionId, Functions, Raises, Remaining};
+pub use function::{Check, Function, FunctionId, Functions, Raises};
 pub(crate) use value::tested_as;
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
@@ -19,6 +19,7 @@ pub use value::{
 };
 
 use crate::copies::Copies;
+use crate::instances::Concrete;
 use crate::nodes::{is_input, is_out};
 use crate::wire::Reading;
 use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
@@ -131,6 +132,28 @@ pub(crate) struct Lower<'a> {
     pub(crate) reads: &'a [Reading],
     /// What its calls are bound with.
     pub(crate) calls: Calls<'a>,
+}
+
+impl<'a> Lower<'a> {
+    /// The context of the body `concrete`, read as it is written, whose
+    /// calls are bound with `calls`.
+    pub(crate) fn of(
+        program: &'a Program,
+        concrete: &Concrete<'a>,
+        returns: Returns,
+        calls: Calls<'a>,
+    ) -> Self {
+        Self {
+            program,
+            signature: concrete.signature,
+            body: concrete.body,
+            copies: calls.copies,
+            returns,
+            selected_empty: false,
+            reads: &[],
+            calls,
+        }
+    }
 }
 
 impl Reads for Lower<'_> {

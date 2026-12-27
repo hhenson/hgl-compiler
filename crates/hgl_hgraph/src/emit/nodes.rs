@@ -1365,14 +1365,7 @@ impl Emitter<'_> {
             .cloned()
             .collect();
         self.in_context(&mut guarded, |emitter| {
-            emitter.guards(
-                expectations,
-                guards,
-                &names,
-                hgl_lower::code::Raises::Fails,
-                2,
-                text,
-            );
+            emitter.guards(expectations, guards, &names, None, 2, text);
         });
     }
 

@@ -165,6 +165,7 @@ one can change what it read (`AsValue`). It is not stored. A target that
 copies a place for a reason of its own, as C++ does an element of a
 `list<bool>`, tells it so. A call that cannot be bound is data too:
 `stop` says why, and the target reports it.
+`exits` says that an argument so dropped returns (CTRL-10).
 
 Constructions, formatted text, places, child paths, endpoint bindings,
 designations, partial writes and loops still have typed forms, as have
@@ -192,7 +193,11 @@ Each `expect` line is a `code::Check`: its condition, code and text as
 written (FN-20). The conditions number their locals apart from the body's.
 `raises` says whether a false one fails the call or is the function's own
 `err` (ERR-5). `propagates` says which contextual reads in the checks and
-the body end the function with its error.
+the body end the function with its error. The C++ writer takes it for both
+and does not walk the typed body for it.
+
+`Instances::concrete` gives the bodies to lower of a declaration, its own
+or its instances', to functions and nodes alike.
 
 What has not moved is `Typed`: `var`, assignments, loops, `switch`, bare
 blocks and dropped values, as in a hook. `hgl dump-lowered` counts these

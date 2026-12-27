@@ -4,21 +4,19 @@
 //! A `const fn`, an HGL candidate of an operator (GEN-4) and each instance
 //! of a generic one (GEN-2) has a [`Function`] in [`Functions`]. It uses the
 //! value code of a node's hooks ([`super::Block`]), except that a `return`
-//! gives the function's value ([`StatementKind::Give`]) where a hook's
+//! gives the function's value ([`super::StatementKind::Give`]) where a hook's
 //! publishes and leaves (FN-7).
 //!
 //! The body of a function written in place stays typed: its call holds it
 //! ([`super::Target::Anonymous`]).
 
-use super::{
-    Block, Calls, Change, Lower, Pending, Propagation, Returns, StatementKind, Value, ValueKind,
-};
+use super::{Block, Calls, Lower, Pending, Propagation, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::nodes::{Local, Role};
 use crate::operations::Operations;
 use hgl_analyser::hir::{Body, Expectations};
-use hgl_analyser::{DeclarationKind, Detail, Program, Role as Declared, Signature, Type};
+use hgl_analyser::{DeclarationKind, Program, Role as Declared, Type};
 use hgl_diagnostics::Location;
 
 /// One concrete value function (GEN-2).
@@ -90,15 +88,6 @@ impl Raises {
     }
 }
 
-/// What still has its typed form, in each function (#3782).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Remaining {
-    /// Statements, each counted once with everything in it.
-    pub statements: usize,
-    /// Values in lowered statements and checks, counted in the same way.
-    pub values: usize,
-}
-
 /// All value functions with a body, in identity order.
 #[derive(Default)]
 pub struct Functions(Vec<Function>);
@@ -132,48 +121,16 @@ impl Functions {
                 ) {
                     continue;
                 }
-                let mut add = |instance: Option<&str>,
-                               signature: &Signature,
-                               body: &Body,
-                               checks: Option<&Expectations>| {
+                for concrete in instances.concrete(program, module, index) {
                     let of = FunctionId {
                         declaration: (module, index),
-                        instance: instance.map(str::to_owned),
+                        instance: concrete.instance.map(str::to_owned),
                     };
-                    let copies = Copies::of(program, body);
-                    let lower = Lower {
-                        program,
-                        signature,
-                        body,
-                        copies: &copies,
-                        returns: Returns::Gives,
-                        reads: &[],
-                        selected_empty: false,
-                        calls: Calls {
-                            instances,
-                            operations,
-                            copies: &copies,
-                            pending: &pending,
-                            recorder: false,
-                            graph: false,
-                            written: None,
-                        },
-                    };
+                    let copies = Copies::of(program, concrete.body);
+                    let calls = Calls::of(instances, operations, &copies, &pending);
+                    let lower = Lower::of(program, &concrete, Returns::Gives, calls);
+                    let checks = concrete.expectations;
                     functions.push(Function::lower(of, written.at, &lower, checks));
-                };
-                if !instances.instanced(program, module, index)
-                    && let Some(Detail::Callable(signature)) = unit.details.get(index)
-                    && let Some(Some(body)) = unit.bodies.get(index)
-                {
-                    add(None, signature, body, unit.expectations.get(index));
-                }
-                for instance in instances.declared(module, index) {
-                    add(
-                        Some(&instance.suffix),
-                        &instance.signature,
-                        &instance.body,
-                        instance.expectations.as_ref(),
-                    );
                 }
             }
         }
@@ -228,16 +185,6 @@ impl Function {
             body: lower.block(&lower.body.statements),
         }
     }
-
-    /// What lowering has not moved of the checks and the body.
-    pub fn remaining(&self) -> Remaining {
-        let mut remaining = Remaining::default();
-        for check in &self.checks {
-            remaining.value(&check.holds);
-        }
-        remaining.block(&self.body);
-        remaining
-    }
 }
 
 /// The locals of `body`. One that holds a caller's endpoint, which a
@@ -256,61 +203,4 @@ fn locals(body: &Body) -> Vec<Local> {
             },
         })
         .collect()
-}
-
-impl Remaining {
-    fn block(&mut self, block: &Block) {
-        for statement in &block.statements {
-            match &statement.kind {
-                StatementKind::Typed(_) => self.statements += 1,
-                StatementKind::Let { value, .. }
-                | StatementKind::Give(Some(value))
-                | StatementKind::Publish {
-                    change: Change::Whole(value),
-                    ..
-                } => self.value(value),
-                StatementKind::If(choice) => {
-                    self.value(&choice.cond);
-                    self.block(&choice.then);
-                    if let Some(arm) = &choice.otherwise {
-                        self.block(arm);
-                    }
-                }
-                StatementKind::Give(None) | StatementKind::Leave => {}
-            }
-        }
-    }
-
-    fn value(&mut self, value: &Value) {
-        use ValueKind as K;
-        match &value.kind {
-            K::Typed(_) => self.values += 1,
-            K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => {}
-            K::Convert(of) | K::OrNull(of) | K::Take(_, of) | K::TestNull(of, ..) | K::Not(of) => {
-                self.value(of);
-            }
-            K::And(left, right) | K::Or(left, right) => {
-                self.value(left);
-                self.value(right);
-            }
-            K::If(arms, _) => {
-                self.value(&arms.cond);
-                self.value(&arms.then);
-                if let Some(arm) = &arms.otherwise {
-                    self.value(arm);
-                }
-            }
-            K::Do(block, tail, _) => {
-                self.block(block);
-                if let Some(tail) = tail {
-                    self.value(tail);
-                }
-            }
-            K::Call(call) => {
-                for argument in &call.arguments {
-                    self.value(&argument.value);
-                }
-            }
-        }
-    }
 }

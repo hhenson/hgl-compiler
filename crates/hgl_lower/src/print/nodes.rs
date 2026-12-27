@@ -3,7 +3,9 @@
 
 use std::fmt::Write;
 
-use super::{Printer, at};
+use hgl_diagnostics::Location;
+
+use super::{Printer, Typed, at};
 use crate::Lowered;
 use crate::code::{
     Block, Call, Change, Function, Instance, Raises, Source, StatementKind, Target, Value,
@@ -37,24 +39,11 @@ fn node_dump(lowered: &Lowered, only: Option<usize>, code: bool, values: bool) -
         .filter(|node| only.is_none_or(|module| module == node.of.declaration.0))
         .collect();
     let mut out = format!("=== nodes {}\n", nodes.len());
-    let printer = Printer::new(lowered.program);
+    let printer = Printer::new(lowered.program).with_instances(&lowered.instances);
     for node in nodes {
-        let (module, declaration) = node.of.declaration;
-        let written = &lowered.program.modules[module].declarations[declaration];
-        let mut label = String::from("node");
-        if let Some(instance) = &node.of.instance {
-            let _ = write!(label, " of `{instance}`");
-        }
-        if let Some(number) = node.of.reads {
-            let _ = write!(label, " reader {number}");
-        }
-        out.push_str(&hgl_analyser::dump_owner(
-            lowered.program,
-            module,
-            &label,
-            &written.name,
-            node.at,
-        ));
+        let instance = node.of.instance.as_deref();
+        let place = (node.of.declaration, node.at);
+        out.push_str(&owner(lowered, "node", place, instance, node.of.reads));
         printer.node(&mut out, node, code, values);
     }
     out
@@ -68,33 +57,43 @@ pub fn functions(lowered: &Lowered, only: Option<usize>) -> String {
         .iter()
         .filter(|function| only.is_none_or(|module| module == function.of.declaration.0))
         .collect();
-    let (mut statements, mut values) = (0, 0);
-    for remaining in functions.iter().map(|function| function.remaining()) {
-        statements += remaining.statements;
-        values += remaining.values;
+    let typed = Typed::default();
+    let printer = Printer::new(lowered.program)
+        .with_instances(&lowered.instances)
+        .counting(&typed);
+    let mut body = String::new();
+    for function in &functions {
+        let instance = function.of.instance.as_deref();
+        let place = (function.of.declaration, function.at);
+        body.push_str(&owner(lowered, "function", place, instance, None));
+        printer.function(&mut body, function);
     }
-    let mut out = format!(
-        "=== functions {} typed statements {statements} values {values}\n",
-        functions.len()
-    );
-    let printer = Printer::new(lowered.program);
-    for function in functions {
-        let (module, declaration) = function.of.declaration;
-        let written = &lowered.program.modules[module].declarations[declaration];
-        let mut label = String::from("function");
-        if let Some(instance) = &function.of.instance {
-            let _ = write!(label, " of `{instance}`");
-        }
-        out.push_str(&hgl_analyser::dump_owner(
-            lowered.program,
-            module,
-            &label,
-            &written.name,
-            function.at,
-        ));
-        printer.function(&mut out, function);
+    format!(
+        "=== functions {} typed statements {} values {}\n{body}",
+        functions.len(),
+        typed.statements.get(),
+        typed.values.get()
+    )
+}
+
+/// The heading of what lowering gives of a declaration, a `kind`: its
+/// instance (GEN-2) and the number of its input variant (ERR-15), if any.
+fn owner(
+    lowered: &Lowered,
+    kind: &str,
+    ((module, declaration), at): ((usize, usize), Location),
+    instance: Option<&str>,
+    reader: Option<usize>,
+) -> String {
+    let written = &lowered.program.modules[module].declarations[declaration];
+    let mut label = String::from(kind);
+    if let Some(instance) = instance {
+        let _ = write!(label, " of `{instance}`");
     }
-    out
+    if let Some(number) = reader {
+        let _ = write!(label, " reader {number}");
+    }
+    hgl_analyser::dump_owner(lowered.program, module, &label, &written.name, at)
 }
 
 impl Printer<'_> {
@@ -147,13 +146,7 @@ impl Printer<'_> {
     }
 
     fn node(&self, out: &mut String, node: &Node, code: bool, values: bool) {
-        for (id, local) in node.locals.iter().enumerate() {
-            let _ = write!(out, "  {}#{id}: {}", local.name, self.ty(&local.ty));
-            if local.role != Role::Plain {
-                let _ = write!(out, " {:?}", local.role);
-            }
-            out.push('\n');
-        }
+        self.locals(out, "", &node.locals, 0);
         if !node.settings.is_empty() {
             let _ = writeln!(out, "  settings {:?}", node.settings);
         }
@@ -274,7 +267,12 @@ impl Printer<'_> {
         for statement in &code.statements {
             let _ = write!(out, "{pad}{} ", at(statement.at));
             match &statement.kind {
-                StatementKind::Typed(_) => out.push_str("typed\n"),
+                StatementKind::Typed(_) => {
+                    if let Some(typed) = self.typed {
+                        typed.statements.update(|count| count + 1);
+                    }
+                    out.push_str("typed\n");
+                }
                 StatementKind::Leave => out.push_str("leave\n"),
                 StatementKind::Give(None) => out.push_str("give\n"),
                 StatementKind::Give(Some(value)) => {
@@ -325,8 +323,17 @@ impl Printer<'_> {
             Ok(Target::Anonymous(_)) => write!(out, "anonymous"),
             Err(open) => write!(out, "open {open:?}"),
         };
-        if call.instance != Instance::Single {
-            let _ = write!(out, " {:?}", call.instance);
+        match call.instance {
+            Instance::Single => {}
+            Instance::Made(index) => {
+                let _ = write!(out, " instance {}", self.instance(index));
+            }
+            Instance::Missing(limit) => {
+                let _ = write!(out, " missing {limit:?}");
+            }
+        }
+        if call.exits {
+            out.push_str(" exits");
         }
         if call.assigns {
             out.push_str(" assigns");
@@ -361,7 +368,12 @@ impl Printer<'_> {
         };
         use ValueKind as K;
         match &value.kind {
-            K::Typed(_) => out.push_str("typed\n"),
+            K::Typed(_) => {
+                if let Some(typed) = self.typed {
+                    typed.values.update(|count| count + 1);
+                }
+                out.push_str("typed\n");
+            }
             K::Call(call) => {
                 self.value_call(out, call);
                 for argument in &call.arguments {

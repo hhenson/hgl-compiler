@@ -431,14 +431,7 @@ impl Emitter<'_> {
                 &expectations.locals,
             );
             let guards: Vec<Guard> = expectations.lines.iter().map(Guard::always).collect();
-            self.guards(
-                expectations,
-                &guards,
-                &names,
-                hgl_lower::code::Raises::Fails,
-                2,
-                &mut statements,
-            );
+            self.guards(expectations, &guards, &names, None, 2, &mut statements);
         }
         let mut served = Vec::new();
         let mut channels = Vec::new();
