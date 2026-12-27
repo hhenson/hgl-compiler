@@ -83,8 +83,8 @@ fn wiring_time_returns_leave_the_block_tail_in_scope() {
         let [guard, binding, tail] = block.body.as_slice() else {
             panic!("{name}: expected the guard, one binding, and the tail");
         };
-        assert!(block.body.iter().all(|statement| !statement.ends), "{name}");
-        assert!(matches!(guard.steps.as_slice(), [Step::Choice(_)]), "{name}");
+        assert!(block.body.iter().all(|statement| !statement.ends));
+        assert!(matches!(guard.steps.as_slice(), [Step::Choice(_)]));
         let local = at.local("v");
         assert!(
             matches!(
