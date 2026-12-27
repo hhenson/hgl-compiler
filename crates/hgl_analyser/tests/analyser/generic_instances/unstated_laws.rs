@@ -159,8 +159,7 @@ fn an_unstated_law_leaves_a_compound_argument_unresolved() {
                 let source = format!("{declared}const fn outer{head} -> i64 => {call}\n");
                 check_unresolved_law_and_dependent(&source);
             }
-            let call =
-                "const fn outer(op: const fn(i64, i64) -> i64) -> i64 => f{law: true}(op)\n";
+            let call = "const fn outer(op: const fn(i64, i64) -> i64) -> i64 => f{law: true}(op)\n";
             let checked = module(&format!("{declared}{call}"));
             assert!(checked.findings.is_empty(), "{}", checked.report);
         }
