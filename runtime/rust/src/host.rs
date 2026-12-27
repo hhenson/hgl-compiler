@@ -20,6 +20,8 @@
 //! the same time. So 1 and 2 run once per turn and 4 when no member is due,
 //! and what a later step needs of an earlier one is kept in [`State`].
 
+pub mod mesh;
+
 use std::sync::Arc;
 
 use crate::branch::{Nested, Saved};
@@ -903,7 +905,7 @@ impl<K: Key> Template<K> {
     ) -> Option<Result<Walked, Box<Failure>>> {
         #[cfg(test)]
         self.disturb_for_trial(turn);
-        let slot = turn.own.due.take()?;
+        let slot = turn.own.due.next_member()?;
         let started = turn.started(slot);
         let own = &mut *turn.own;
         #[cfg(test)]
@@ -1251,6 +1253,18 @@ impl<K: Key, V: Stored> Called for Host<K, V> {
             Job::Describe(node) => *node = Some(self.template.desc),
         }
         Flow::Idle
+    }
+}
+
+/// Step 3 has one choice of order per host kind. Static dispatch keeps rank
+/// storage and comparisons out of a map.
+trait MemberOrder {
+    fn next_member(&mut self) -> Option<u32>;
+}
+
+impl MemberOrder for Due {
+    fn next_member(&mut self) -> Option<u32> {
+        self.take()
     }
 }
 
