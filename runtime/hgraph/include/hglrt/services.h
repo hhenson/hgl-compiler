@@ -444,6 +444,7 @@ struct Instance {
     /// The C++ types it was opened with.
     std::type_index types;
     Feedbacks feedbacks{};
+    hglrt::detail::CaptureWiring::Watch watch_feed{};
     std::shared_ptr<RequestBook> requests{};
     /// The `KeyBook` of its key type.
     std::shared_ptr<void> keys{};
@@ -776,8 +777,7 @@ struct Designate {
 
 // ---- The nodes of a call -----------------------------------------------------
 
-/// A client of a `request`. Its id is there as it starts, so that a `capture`
-/// that ends its child's first pass leaves the call whole.
+/// A client of a `request`. Each new part joins with its own id (ERR-8).
 struct Client {
     static constexpr auto name = "hgl.service.client";
 
@@ -801,10 +801,12 @@ template <class Req>
 struct Send {
     static constexpr auto name = "hgl.service.send";
 
-    static void eval(InstanceOf<RequestBook> instance, ClientInput client,
+    // CTRL-2, ERR-8: a new client samples a held request once, even
+    // through a second child boundary where the argument itself is quiet.
+    static void eval(InstanceOf<RequestBook> instance, hgraph::In<"client", hgraph::TS<requestor_id>> client,
                      hgraph::In<"argument", hgraph::TS<Req>> argument, hgraph::Scalar<"timeout", duration> timeout,
                      hgraph::DateTime now) {
-        if (argument.modified()) {
+        if (client.modified() || argument.modified()) {
             instance.value().book->send(client.value(), std::make_shared<const Req>(argument.value()),
                                         timeout.value(), now);
         }
@@ -1005,8 +1007,8 @@ struct Crossed {
 };
 
 /// The adaptor's output as a connection in a child. `Designate` writes a new
-/// reference here itself, as hgraph writes what crosses into a child, so that a
-/// `capture` that ends a pass of the child leaves it following the output.
+/// reference here itself, as hgraph writes what crosses into a child.
+/// A fresh part samples the current designation as it starts (ERR-8).
 template <class S>
 struct Follow {
     static constexpr auto name = "hgl.service.follow";
@@ -1107,6 +1109,16 @@ namespace detail {
 /// Notes that a child composed while the run is under way may hold each of
 /// `held`: which of them it composes is not known before.
 void composed_later(std::initializer_list<Held> held);
+
+/// ERR-8, SVC-4: a feed in a deferred child is an input even before
+/// the child composer runs. Keep its reader outside every enclosing part.
+inline void watch_feed(const Instance& instance) {
+    if (instance.watch_feed) {
+        for (auto* scope = hglrt::detail::CaptureWiring::current; scope; scope = scope->outer) {
+            scope->watches.push_back(instance.watch_feed);
+        }
+    }
+}
 } // namespace detail
 
 /// [`hglrt::deferred_composer`] of a child that holds a client: the child,
@@ -1128,7 +1140,12 @@ deferred_composer(Compose&& compose, std::initializer_list<Held> held) {
 /// Opens the instance `name` of a `feed` of `S` (SVC-4).
 template <class S>
 void open_feed(std::string_view name) {
-    detail::opened(name, detail::Kind::feed, typeid(S));
+    auto& instance = detail::opened(name, detail::Kind::feed, typeid(S));
+    instance.watch_feed = [&instance, id = std::string{name}](
+                              hgraph::Wiring& parent, hglrt::detail::CaptureWiring::Pulse ticks) {
+        auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance));
+        return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source);
+    };
 }
 
 /// Opens the instance `name` of a `subscribe` from `K` to `S` (SVC-5), and gives
@@ -1223,6 +1240,7 @@ void serve_request(hgraph::Wiring& wiring, std::string_view name,
 template <class S>
 hgraph::Port<S> feed(hgraph::Wiring& wiring, std::string_view name) {
     detail::Instance& instance = detail::found(name, detail::Kind::feed, typeid(S));
+    detail::watch_feed(instance);
     return detail::follow<S>(wiring, instance, detail::in_child(wiring, name, instance));
 }
 

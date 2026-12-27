@@ -54,10 +54,7 @@ impl<'a> Typer<'a> {
             "err" => self.tagged(false, name, application, expected, fit),
             "is_ok" => self.tag_test(true, name, application),
             "is_err" => self.tag_test(false, name, application),
-            "capture" => {
-                self.reject_options(name, application);
-                self.capture(application)
-            }
+            "capture" => self.capture(application),
             _ => return None,
         })
     }
@@ -498,6 +495,19 @@ impl<'a> Typer<'a> {
             );
             return self.unread_call(&application.retain());
         }
+        // ERR-8: the parser admits just one option, named restart.
+        let restart = application.inputs().iter().find_map(|input| {
+            if !matches!(input.role, crate::body::terms::Role::Configuration(_)) {
+                return None;
+            }
+            let option = application.child_use(input.value)?;
+            let value = self.expression_use(option, Some(&BOOL));
+            Some(Box::new(self.fit(
+                value,
+                &BOOL,
+                "the restart option of `capture`",
+            )))
+        });
         // "It names a callable": the first argument, by position.
         let first = application.arguments().next();
         let Some((label, callable)) = first else {
@@ -599,6 +609,7 @@ impl<'a> Typer<'a> {
         let kind = ExprKind::Capture {
             call: Box::new(call),
             named: callable.at(),
+            restart,
         };
         (kind, Type::Unknown)
     }

@@ -112,10 +112,144 @@ fn gate(sel: i64, a: i64, permit: i64) -> str {
     return watched(fn(p) => checked(target, p), permit)
 }
 
+# ERR-8, END-10: payload and clear must not recreate a failed sink.
+fn fail_on_designation(ref target: i64) {
+    state value: i64 = 0
+    when modified(target) {
+        let failure: result<i64, error> = err(error(message: "designated"))
+        value = failure
+    }
+}
+fn observed(sel: i64, x: i64) -> str =>
+    capture(fail_on_designation, designate(sel, x)).error.message
+
 test captured_reference {
+    assert eval observed([1, _, 2, _, 1], [_, 7, _, 9]) == ["designated", _, _, _, "designated"]
     assert eval gate([0, 1, _, 2, 1], [_, _, 7, _, 9], [1, 1, 1, 0, 1]) == [_, _, _, "gate.closed", _]
 }
+
+# ERR-8: the option belongs to the boundary, including when it is a parameter.
+fn counted(x: i64, n: i64) -> i64 {
+    state count: i64 = 0
+    when {
+        count += 1
+        return count * 100 + 12 // x + n
+    }
+}
+fn policy(x: i64, n: i64, const restart: bool) -> i64 =>
+    capture{restart: restart}(counted, x, n).value
+fn once(x: i64) -> i64 => capture{restart: false}(node, x).value
+fn keyed(xs: dict<str, i64>) -> dict<str, i64> => map(once, xs)
+
+fn once_in_branch(on: bool, x: i64) -> i64 => if on { once(x) } else { -1 }
+
+test restart_policy {
+    assert eval once_in_branch([true, _, _, false, true], [2, 0, 5]) == [5, _, _, -1, 2]
+    assert eval policy([2, 0, _, _, 3], [1, 2, _, 3], true) == [107, _, _, _, 107]
+    assert eval policy([2, 0, _, _, 3], [1, 2, _, 3], false) == [107]
+    assert eval keyed([["a": 2, "b": 5], delta<dict<str, i64>>(updated: ["a": 0]),
+        delta<dict<str, i64>>(updated: ["a": 5, "b": 2])]) ==
+        [["a": 5, "b": 2], _, delta<dict<str, i64>>(updated: ["b": 5])]
+    # ERR-8.6: a late member stays ended until its key leaves and re-enters.
+    assert eval keyed([["b": 5], delta<dict<str, i64>>(updated: ["a": 2]),
+        delta<dict<str, i64>>(updated: ["a": 0]), delta<dict<str, i64>>(updated: ["a": 5]),
+        delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: ["a": 5])]) ==
+        [["b": 2], delta<dict<str, i64>>(updated: ["a": 5]), _, _,
+        delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: ["a": 2])]
+}
+
+# ERR-8, ERR-4: the three Core regressions in captured_failures,
+# capture_progress and error_provenance, with the new lifetime expectations.
+# ERR-8.5: the new window replaces the old history on its first arrival.
+fn rolling(x: i64) -> rolling_window<i64, 2, 1> {
+    when { return 56 // x }
+}
+fn samples(w: rolling_window<i64, 2, 1>) -> list<i64> {
+    when { return w }
+}
+fn fresh_window(x: i64) -> list<i64> => samples(capture(rolling, x).value)
+
+# ERR-8.6: one failing member ends the part containing all members.
+fn whole(xs: dict<str, i64>) -> dict<str, i64> => capture(map, attempt_number, xs).value
+
+# SET-1: adding and removing a silent member changes the key set alone.
+fn positive(x: i64) -> i64 { when { if x != 0 { return 8 // (x + 1) } } }
+fn observed_keys(xs: dict<i64, i64>) -> set<i64> => keys(capture(map, positive, xs).value)
+
+# ERR-8.5: the new part starts silently and later replaces both the
+# history of key 2 and the old membership of key 1.
+fn book_window(x: i64) -> dict<i64, rolling_window<i64, 2, 1>> {
+    when {
+        if x < 0 { return }
+        let sample = 56 // x
+        if x == 8 {
+            return delta<dict<i64, rolling_window<i64, 2, 1>>>(updated: {1: sample, 2: sample})
+        }
+        return delta<dict<i64, rolling_window<i64, 2, 1>>>(updated: {2: sample})
+    }
+}
+fn book_keys(x: i64) -> set<i64> => keys(capture(book_window, x).value)
+
+test fresh_parts {
+    assert eval book_keys([8, 0, -1, 7]) == [{1, 2}, _, _, delta<set<i64>>(removed: {1,})]
+    assert eval observed_keys([{1: 0}]) == [{1,}]
+    # ERR-8.5: retain even silent membership until the successor publishes.
+    assert eval observed_keys([{1: 0}, {1: -1}, delta<dict<i64, i64>>(updated: {2: 0}, removed: {1,}),
+        {2: 1}]) == [{1,}, _, _, delta<set<i64>>(added: {2,}, removed: {1,})]
+    assert eval observed_keys([{2: 7}, delta<dict<i64, i64>>(updated: {1: 0}),
+        delta<dict<i64, i64>>(removed: {1,})]) == [{2,}, {1, 2}, delta<set<i64>>(removed: {1,})]
+    assert eval fresh_window([8, 0, 7, 8]) == [[7], _, [8], [8, 7]]
+    assert eval whole([["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1]),
+        delta<dict<str, i64>>(updated: ["a": 9, "b": 6])]) ==
+        [["a": 1, "b": 1], _, delta<dict<str, i64>>(updated: ["a": 1, "b": 1])]
+    assert eval successful_attempts(value: [8, -1, _, 9]) == [1, _, _, 1]
+    assert eval watch_pass(d: 0, move_wake: false) == [_, "7 and failure"]
+    assert eval watch_pass(d: 0, move_wake: true) == [_, "7 and failure"]
+    let first_failure = earliest_start + 1us
+    assert eval time_at_outer_boundary(value: [8, -1], repeat: [_, _, _, true, _, true]) ==
+        [_, _, _, first_failure]
+    assert eval time_at_outer_boundary(value: [8, -1], repeat: [_, _, _, true, _, true, _, true]) ==
+        [_, _, _, first_failure, _, _, _, earliest_start + 5us]
+}
+
+# SOURCE-3, ERR-8: examples.closing_prices.
+fn timed(x: i64, const t: datetime) -> i64 {
+    let p = price_at(x)
+    return if p > 0 { stamped(t) } else { -1 }
+}
+fn restarted(x: i64, const t: datetime) -> i64 {
+    let c = capture{restart: true}(timed, x, t)
+    return status(c.value, c.error)
+}
+
+test source_restart {
+    assert eval day([2, _, _, _, 0], earliest_start) == [_, _, _, 7, 0]
+    assert eval day([2, _, _, 0, 2], earliest_start) == [_, _, _, 0, _, 8]
+    assert eval restarted([2, _, _, 0, 2], earliest_start) == [_, _, _, 0, _, 4]
+    assert eval restarted([2, _, _, 0, _, 2], earliest_start) == [_, _, _, 0, _, 5]
+    assert eval restarted([2, _, _, 0], earliest_start) == [_, _, _, 0]
+}
 "#;
+
+/// ERR-8, SOURCE-3: use the pinned programs with the revised assertions.
+/// Each Core part starts with its helpers, then the first documented test.
+fn capture_source() -> String {
+    let mut source = SOURCE.to_owned();
+    for part in [
+        include_str!("../../../../spec/hgl_core/tests/conformance/runtime/captured_failures.hgl"),
+        include_str!("../../../../spec/hgl_core/tests/conformance/runtime/capture_progress.hgl"),
+        include_str!("../../../../spec/hgl_core/tests/conformance/runtime/error_provenance.hgl"),
+    ] {
+        let (_, body) = part.split_once('\n').expect("module header");
+        source.push_str(body.split_once("/**").expect("first test").0);
+    }
+    let spec = include_str!("../../../../spec/hgl_spec/spec/language/control-flow-and-sources.md");
+    let (_, prices) = spec
+        .split_once("module examples.closing_prices\n")
+        .expect("closing prices");
+    source.push_str(prices.split_once("```").expect("end of module").0);
+    source
+}
 
 /// ERR-7: `capture` "names a callable and gives it the arguments its own
 /// call takes".
@@ -126,12 +260,12 @@ fn captured_function_parameters_run_on_the_sdk() {
         return;
     }
     let root = scratch("captured-functions");
-    let file = write(&root, "probe.captured_function.hgl", SOURCE);
+    let file = write(&root, "probe.captured_function.hgl", &capture_source());
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 19 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 22 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

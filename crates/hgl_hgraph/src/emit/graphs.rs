@@ -1004,6 +1004,7 @@ impl<'a> Printer<'a> {
         let held = HeldInputs {
             given,
             references,
+            sink: call.gives.is_none() && matches!(steps.last(), Some(Step::KeyedMap(_))),
             ..HeldInputs::default()
         };
         let mut body = String::new();

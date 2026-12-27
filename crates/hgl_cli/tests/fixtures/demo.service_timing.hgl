@@ -134,10 +134,17 @@ const fn told_both(left: i64, right: i64) -> str => format("{} {}", left, right)
 
 fn both() -> str => told_both(level(), above())
 
+# ERR-8.3, SVC-4: only the deferred callback reads the feed. Its first
+# tick fails the whole map, and its next tick must restart it on held xs.
+fn quoted(x: i64, rate: i64) -> i64 { when { return x // (rate - 1) } }
+fn by_level(x: i64) -> i64 => quoted(x, level())
+fn rates(xs: dict<i64, i64>) -> dict<i64, i64> => capture(map, by_level, xs).value
+
 # `above` ticks in the cycle `level` does, whichever is bound first.
 test an_adaptor_reads_another {
     bind over
     bind base
+    assert eval rates(xs: [{1: 8}]) == [_, _, {1: 8}, {1: 4}]
     assert eval both() == [_, "1 2", "2 3", "3 4"]
 }
 # eval-run: compiler, 6 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)

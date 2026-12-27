@@ -6,6 +6,9 @@
 // probe counts notifications from a pending dictionary entry.
 #include "core_nodes.h"
 
+#include <hgraph/types/subgraph_wiring.h>
+
+#include <hglrt/capture.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/references.h>
 
@@ -145,6 +148,46 @@ struct Sample {
     }
 };
 
+/// ERR-7, FN-16: probe the caller's designation through the two child
+/// boundaries used for a restartable capture.
+struct CapturedPresent {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> probe,
+                        hgraph::Port<hgraph::REF<hgraph::TS<i64>>> target) {
+        hgraph::wire<Present>(wiring, probe, target.as<hgraph::TS<i64>>());
+    }
+};
+
+struct SetOrClear {
+    static constexpr auto name = "test::set_or_clear";
+
+    static void eval(hgraph::In<"select", hgraph::TS<i64>> select,
+                     hgraph::In<"target", hgraph::REF<hgraph::TS<i64>>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked> target,
+                     hgraph::Out<hgraph::REF<hgraph::TS<i64>>> out) {
+        if (select.value() == 1) {
+            out.set(hglrt::designation(target));
+        } else {
+            hglrt::fn_invalidate(out);
+        }
+    }
+};
+
+TEST_CASE("a capture sees absence, designation without payload and withdrawal (ERR-7, TIME-10)") {
+    present_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto command = replayed(wiring, Dense<i64>{std::nullopt, 1, std::nullopt, 0});
+        const auto payload = replayed(wiring, Dense<i64>{std::nullopt, std::nullopt, 7});
+        const auto target = hgraph::wire<SetOrClear>(wiring, command, payload);
+        const auto probe = replayed(wiring, Dense<i64>{1, 2, 3, 4});
+        const auto boundary = hglrt::capture<CapturedPresent>(wiring, probe, target.as<hgraph::TS<i64>>());
+        hglrt::keep(wiring, boundary);
+    });
+    CHECK(present_seen == std::vector<Seen>{{start, false, false},
+                                           {start + 1us, true, true},
+                                           {start + 2us, true, true},
+                                           {start + 3us, false, false}});
+}
+
 /// `fn none(take: i64) -> ref i64`, whose result designates nothing in each
 /// cycle `take` ticks.
 struct None {
@@ -156,6 +199,16 @@ struct None {
         out.set(hgraph::TimeSeriesReference::empty());
     }
 };
+
+TEST_CASE("a valid empty designation survives capture (TIME-10, ERR-8)") {
+    present_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto probe = replayed(wiring, Dense<i64>{1, 2});
+        const auto none = hgraph::wire<None>(wiring, replayed(wiring, Dense<i64>{std::nullopt, 1}));
+        hglrt::keep(wiring, hglrt::capture<CapturedPresent>(wiring, probe, none.as<hgraph::TS<i64>>()));
+    });
+    CHECK(present_seen == std::vector<Seen>{{start, false, false}, {start + 1us, true, false}});
+}
 
 TEST_CASE("an ordinary reader of a `ref` result observes the endpoint it designates (FN-16, TIME-10)") {
     const hglrt::testing::Recording<i64> recorded =

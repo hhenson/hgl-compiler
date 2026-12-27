@@ -1427,6 +1427,8 @@ pub enum ExprKind {
         /// Where the callable is named, which is where the call fails
         /// (ERR-17.3).
         named: Location,
+        /// The optional wiring-time restart policy (ERR-8).
+        restart: Option<Box<Expr>>,
     },
     /// `seen.value` or `seen.error`: one of the two connections a
     /// capture is read through (ERR-7).
@@ -2616,6 +2618,12 @@ impl Expr {
                 }
                 right.walk_nodes_at(child, visit)?;
             }
+            ExprKind::Capture { call, restart, .. } => {
+                if let Some(value) = restart {
+                    value.walk_nodes_at(child, visit)?;
+                }
+                call.walk_nodes_at(child, visit)?;
+            }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
             | ExprKind::ParentList(inner)
@@ -2633,7 +2641,6 @@ impl Expr {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)
@@ -2810,6 +2817,12 @@ impl Expr {
                 }
                 right.walk_nodes_mut(visit);
             }
+            ExprKind::Capture { call, restart, .. } => {
+                if let Some(value) = restart {
+                    value.walk_nodes_mut(visit);
+                }
+                call.walk_nodes_mut(visit);
+            }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
             | ExprKind::ParentList(inner)
@@ -2827,7 +2840,6 @@ impl Expr {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)
