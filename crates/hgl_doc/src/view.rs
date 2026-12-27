@@ -7,6 +7,7 @@ mod signature;
 
 use std::collections::HashMap;
 
+use hgl_analyser::written::{WrittenSlice, WrittenView};
 use hgl_analyser::{Declaration, DeclarationKind, Module, ModuleFile, Program, Test, written};
 use hgl_diagnostics::Location;
 use hgl_source::Span;

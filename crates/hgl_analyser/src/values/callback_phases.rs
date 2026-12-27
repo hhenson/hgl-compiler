@@ -2,6 +2,7 @@
 //! capture category that only its caller can supply. Check the original source
 //! with concrete capture categories; actual calls still check their own graph.
 
+use crate::values::tables::BranchTables;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 

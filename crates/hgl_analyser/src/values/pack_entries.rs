@@ -9,6 +9,7 @@ use crate::hir::{Expr, ExprKind, LocalId, PackInput, PackKey, TypePackArgument, 
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use crate::values::SourceUse;
+use crate::values::operands::SourceOperands;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
@@ -390,6 +391,7 @@ impl<'a> Typer<'a> {
             return;
         };
         let key_binding = Location::new(self.env.file, name.span);
+        let type_queries = self.type_query_locations.len();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
@@ -410,6 +412,8 @@ impl<'a> Typer<'a> {
                         value,
                     });
                     self.flow.leave_pack_pass(outer);
+                    // TYPE-18: the next entry may give the same query a different type.
+                    self.restore_type_queries(type_queries);
                 }
                 Ok(None) => {}
                 Err((condition, _)) => self.results.diagnostics.emit(error(

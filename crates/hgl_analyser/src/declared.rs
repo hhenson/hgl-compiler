@@ -16,6 +16,9 @@
 //! A type that is not known, or a parent already reported, is left out
 //! of what follows from it (ERR-9).
 
+use crate::constant::ConstantSubstitution;
+use crate::substitution::Specialization;
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
 use crate::body::terms::{Aggregate, Head, Primitive};
@@ -459,7 +462,7 @@ const APPLICATIONS: usize = 16;
 /// A struct's generic arguments bound to its parameters, once, for the
 /// projection of one member's type or all of them
 /// ([`Program::specialized_member`]).
-struct MemberBinding<'a> {
+pub(crate) struct MemberBinding<'a> {
     /// Each parameter that takes an argument one for one, and the ones
     /// after a pack, with the argument they take.
     map: Vec<(Location, &'a Argument)>,
@@ -572,6 +575,8 @@ impl<'a> MemberBinding<'a> {
     }
 }
 
+/// The members and parents of a struct for its arguments.
+#[ext(MemberTypes)]
 impl Program {
     /// The type of each member of the struct `read`, with the struct's
     /// generic `arguments` in place, in the members' order. See
@@ -627,7 +632,7 @@ impl Program {
 
     /// `ty`, a member's type or a parent, with `binding`'s arguments in
     /// place.
-    fn specialize_member(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
+    pub(crate) fn specialize_member(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
         self.resolve_instance_type(self.placed(binding, ty))
     }
 
@@ -647,7 +652,7 @@ impl Program {
     }
 
     /// `ty` with `binding`'s arguments in place, its queries as they are.
-    fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
+    pub(crate) fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
         let Some(pack) = &binding.pack else {
             return substitute_within(ty, &binding.map);
         };
@@ -700,7 +705,7 @@ impl Program {
 
     /// GEN-17a: a negative key counts from the end of the expanded pack.
     /// A written expansion in that suffix can displace the selected type.
-    fn pack_position<'t, T>(
+    pub(crate) fn pack_position<'t, T>(
         &self,
         index: i64,
         entries: &'t [T],
@@ -735,7 +740,7 @@ impl Program {
     /// another declaration passed on among them, `...Us`, stands as its own
     /// expansion, so that a pattern written for it stays an expansion of
     /// it: `Columns<...Us>`'s `tuple<...list<Ts>>` is `tuple<...list<Us>>`.
-    fn passed_on(&self, types: &[Type]) -> Vec<Type> {
+    pub(crate) fn passed_on(&self, types: &[Type]) -> Vec<Type> {
         types
             .iter()
             .map(|ty| match ty {

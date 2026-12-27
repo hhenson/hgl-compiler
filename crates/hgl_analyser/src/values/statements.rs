@@ -8,6 +8,9 @@ use crate::body::{
     Slot, Term, Use,
     terms::{CoreName, Head, IterationKind, Operand, Policy, Primitive},
 };
+use crate::values::call_terms::GivenTerms;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::Typer;

@@ -5,6 +5,7 @@
 //! `out`, a yield and a trace's cell. The forms of a nullable connection are
 //! the `nullables` family's.
 
+use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_analyser::{NamedKind, Program, Type};
 use hgl_diagnostics::Location;

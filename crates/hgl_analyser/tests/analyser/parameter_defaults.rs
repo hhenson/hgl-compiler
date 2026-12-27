@@ -1,6 +1,8 @@
 //! Required evaluation and the expected type of parameter defaults (UNIT-8).
 
 use crate::common;
+use hgl_analyser::ConstInputs;
+use hgl_analyser::InstanceDefaults;
 
 use common::module;
 use hgl_analyser::call_inputs::{DefaultValue, LeftOut, left_out};
