@@ -1,0 +1,17 @@
+module probe.engine_order
+# eval-run: compiler, 4 tests: HGraph records for the hand-wired Rust engine regressions (#3796)
+
+errors { "order.near", "order.deep" }
+
+# TIME-2, ERR-17. A ref result is followed twice.
+fn relay(ref target: i64) -> ref i64 {
+    when modified(target) { return target }
+}
+fn pass(x: i64) -> i64 { when { return x } }
+fn near(x: i64) -> i64 expect x != 0 raises "order.near" { when { return x } }
+fn deep(x: i64) -> i64 expect x != 0 raises "order.deep" { when { return x } }
+fn raced(x: i64) -> i64 => near(relay(relay(x))) + deep(pass(pass(pass(x))))
+
+test reference_rank {
+    assert raises("order.near") { eval raced([0]) }
+}

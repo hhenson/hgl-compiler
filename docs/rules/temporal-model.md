@@ -67,6 +67,11 @@ hgraph: partial
 - Writes the feedbacks of the services an adaptor of HGL serves (SVC-23, SVC-24).
 - A `rolling_window` crosses a feedback as core's `CSVC-5` says (SVC-53).
 
+hgl-rust: partial
+
+- The engine follows a reference within its producer's rank, before its
+  readers (TIME-10, ERR-17, #3796). Feedback is left.
+
 ## TIME-3
 
 analyser: partial

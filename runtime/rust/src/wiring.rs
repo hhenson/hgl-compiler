@@ -147,7 +147,8 @@ pub(crate) struct Wired {
     /// Its type, as an index into [`Kinds`], and its index among those.
     kind: u32,
     of_kind: u32,
-    /// One more than the highest rank it reads, and 0 for a source (TIME-2).
+    /// One above its highest input, 0 for a source. A reference follower
+    /// shares its producer's rank (TIME-2, TIME-10).
     pub(crate) rank: u32,
     /// Where its inputs begin in [`Graph::edges`]. They end where those of the
     /// next node begin.

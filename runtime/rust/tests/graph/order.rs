@@ -95,3 +95,27 @@ fn time_does_not_go_back() {
     let mut run = Alone::start(&Arc::new(wiring.plan()), 5).expect("it starts");
     let _ = run.cycle(4);
 }
+
+/// TIME-2, ERR-17. Two reference producers put the failing reader at
+/// rank 3. The three ordinary passes put its competitor at rank 4.
+#[test]
+fn following_a_reference_adds_no_rank() {
+    use crate::common::members::drive;
+    use crate::common::refs::{Relay, row};
+
+    let mut wiring = Wiring::new();
+    let source = row(&mut wiring, "1");
+    let mut followed = source;
+    for _ in 0..2 {
+        let relay = wiring.node::<Relay>((), (followed,));
+        followed = wiring.follow(relay);
+    }
+    let near = wiring.node::<Pass>(3, (followed,));
+    let deep = (10..=13).fold(source, |last, id| wiring.node::<Pass>(id, (last,)));
+    let result = wiring.node::<Join>(20, (near, deep));
+    wiring.result(result);
+    fail(&["run 3", "run 13"]);
+    let failed = drive(wiring, |_| {}, |_, _: hgl_engine::In<'_, i64>| {}).unwrap_err();
+    fail(&[]);
+    assert_eq!((failed.first.code, failed.first.at.line), (TOLD, 3));
+}
