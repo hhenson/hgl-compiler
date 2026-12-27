@@ -58,7 +58,7 @@ const FIXTURES: [(&str, &str, &str); 16] = [
     ),
     (
         "comprehension/switch/m.hgl",
-        include_str!("fixtures/comprehension/switch/m.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/elements/m.hgl"),
         "comprehension_switch",
     ),
     (
