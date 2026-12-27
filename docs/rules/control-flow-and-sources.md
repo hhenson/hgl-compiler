@@ -515,8 +515,8 @@ analyser: partial
 - A type-test guard can also read a field name or a pack key. Each pass
   checks only the arm it selects. A guard reading an ordinary loop value
   checks both arms (#3166).
-- Left: the separate instance walk can still check a nested type-test arm
-  that an enclosing guard skips (#3356).
+- The instance walk checks a nested type-test arm only in passes that reach
+  it through the enclosing guards (#3356).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).

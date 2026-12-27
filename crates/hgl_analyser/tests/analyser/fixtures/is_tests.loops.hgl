@@ -262,16 +262,19 @@ const BESIDE_SQUARE: i64 = by_beside(SQUARE)
 
 # GEN-17: keys beside a name
 const fn keyed<T, ...Ts>() -> i64 {
-    for k in arg_keys(Ts) { for name, value in POINT { if T is Round && k == 0 && name == "x" { let s: set<T>? = null } } }
+    for k in arg_keys(Ts) { for name, value in POINT { if T is Round && k == 1 && name == "x" { let s: set<T>? = null } } }
     return 0
 }
 
-const fn by_keyed<T>(x: T, n: i64 = keyed<T, str>()) -> i64 => n
+const fn by_keyed<T>(x: T, n: i64 = keyed<T, str, i64>()) -> i64 => n
 
 const KEYED_ONE: i64 = by_keyed(1)
 
 # expect-error(type, "key.unstable")
 const KEYED_ROUND: i64 = by_keyed(ROUND)
+
+# The one-entry pack still visits the field loop, but has no key 1.
+const KEYED_ROUND_NO_MATCH: i64 = keyed<Round, str>()
 
 # UNIT-13: what each branch reads is a dependency
 const fn cyc<T>() -> i64 {
