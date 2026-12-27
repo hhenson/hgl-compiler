@@ -38,32 +38,3 @@ fn visible(show: bool, side: bool, price: i64) -> i64 =>
 test selector_returns {
     assert eval visible([true, false, true], [true], [40, 50]) == [40, _, 50]
 }
-
-errors { "lots.negative" }
-
-const fn checked(value: i64, attempt: i64) -> result<i64, error> {
-    if value < 0 { return err(error(message: "negative input", code: "lots.negative")) }
-    return ok(attempt)
-}
-fn attempt_number(value: i64) -> i64 {
-    state attempt: i64 = 0
-    when {
-        attempt += 1
-        return checked(value, attempt)
-    }
-}
-
-fn values(value: i64) -> i64 {
-    let seen = capture(attempt_number, value)
-    return seen.value
-}
-
-fn ended(value: i64) -> i64 {
-    let seen = capture{restart: false}(attempt_number, value)
-    return seen.value
-}
-
-test after_failure {
-    assert eval values([8, -1, _, 9]) == [1, _, _, 1]
-    assert eval ended([8, -1, _, 9]) == [1, _, _, _]
-}
