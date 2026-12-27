@@ -86,6 +86,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | A generic value of an operator, `operator priced<const rate: i64>(lots: i64) -> i64`, after the name or by name: its candidate has it either way | [GEN-8][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
+| `applied(apply_to_lots, lots, adjust: fn(n) => n + 1)` | The anonymous entry takes its input type, result type and kind from the callback parameter named `adjust` | [FN-8b][fn], [FN-17e][fn] |
 | `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
