@@ -753,7 +753,11 @@ impl<'a> Defaults<'a> {
                 let selected = report.primary;
                 report.primary = omission.at;
                 report = report.with_related(selected, "in the selected arm of the default");
-            } else if report.code == Code::Catalogued(codes::CONSTANT_FAILURE) {
+            } else if report.code == Code::Catalogued(codes::CONSTANT_FAILURE)
+                // One given to a generic value parameter is told as any other
+                // argument that is refused.
+                && report.rule != Some("GEN-8")
+            {
                 if self.reported.iter().chain(diagnostics.as_slice()).any(same) {
                     continue;
                 }

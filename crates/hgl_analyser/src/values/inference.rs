@@ -489,18 +489,9 @@ impl<'a> Typer<'a> {
             };
             self.remember_type_queries_in(&value);
             let read = self.source_constant(&value, expected);
-            if let Some(why) = self.not_constant(&read, value.view()) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    value.at(),
-                    format!(
-                        "`{}` is a generic value parameter, and this is no compile-time \
-                         constant: {why}",
-                        name.text.as_ref()
-                    ),
-                    "GEN-8",
-                ));
+            if let Some(why) = self.not_constant(&read, value.view(), expected) {
+                let report = why.report(value.at(), &format!("`{}`", name.text));
+                self.results.diagnostics.emit(report);
             }
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(&value),
@@ -703,6 +694,7 @@ impl<'a> Typer<'a> {
                     _ => None,
                 })
             }
+            ConstantValue::Octets { .. } => Some(Type::Scalar(Scalar::Bytes)),
             ConstantValue::Named {
                 module,
                 declaration,
@@ -1554,20 +1546,11 @@ impl<'a> Typer<'a> {
                             ..
                         }) = argument
                             && let Some(node) = sources[position].map(Written::retain)
-                            && let Some(why) =
-                                self.not_constant(&self.source_constant(&node, None), node.view())
+                            && let read = self.source_constant(&node, None)
+                            && let Some(why) = self.not_constant(&read, node.view(), None)
                         {
-                            self.results.diagnostics.emit(error(
-                                Category::Type,
-                                codes::GENERIC_ARGUMENT_CONSTANT,
-                                *at,
-                                format!(
-                                    "`{}` is a generic value parameter, and this is no \
-                                     compile-time constant: {why}",
-                                    generic.name
-                                ),
-                                "GEN-8",
-                            ));
+                            let report = why.report(*at, &format!("`{}`", generic.name));
+                            self.results.diagnostics.emit(report);
                         }
                         found[position] = Some(match argument {
                             Argument::Type(ty) => {
@@ -2158,6 +2141,13 @@ impl<'a> Typer<'a> {
             }
             value
         };
+        // EXPR-35: its place says which fixed-size list a slice is, and what
+        // it slices says what T is. It is read there, where it is written.
+        if let Some(value) = self.sliced_value(node, &read_as, false) {
+            let value = as_given(value);
+            self.learn_from(places, contexts, reading, &value, learned, takes);
+            return None;
+        }
         // With an ordered block among the arguments, every one is read
         // where it is written (CTRL-10).
         let ordered = given.first_block != given.assigned.len();

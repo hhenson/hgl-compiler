@@ -5,10 +5,7 @@
 //! the typing pass ([`super`]).
 
 use super::{Typer, Written};
-use crate::body::{
-    TokenSite,
-    terms::{CoreName, Role},
-};
+use crate::body::terms::{CoreName, Role};
 use crate::program::DeclarationKind;
 use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Signature, Type};
 
@@ -113,27 +110,39 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        let entries: Vec<_> = self.supplied(call).collect();
-        // EXPR-2: leave a positional argument after a label to the
-        // ordinary operator reader, which reports argument.order.
-        if entries.len() != 2 || matches!(entries.as_slice(), [(Some(_), _), (None, _)]) {
-            return None;
-        }
-        let mut slots: [Option<Written<'b>>; 2] = [None, None];
-        for (position, (label, value)) in entries.into_iter().enumerate() {
-            let slot = match label {
-                None => position,
-                Some(label) => position_of(public, label)?,
-            };
-            if slots.get(slot)?.is_some() {
-                return None;
-            }
-            slots[slot] = Some(value);
-        }
-        let [Some(value), Some(name)] = slots else {
+        let [Some(value), Some(name)] = self.ordinary_slots(call, public)? else {
             return None;
         };
         Some((value, name))
+    }
+
+    /// What `call` gives each of the first N ordinary parameters of `public`,
+    /// by position or by name (EXPR-2). `None` where it gives one twice, or
+    /// one that is not among them, or one by position after a named one:
+    /// "positional arguments come first".
+    pub(super) fn ordinary_slots<'b, const N: usize>(
+        &self,
+        call: Written<'b>,
+        public: &Signature,
+    ) -> Option<[Option<Written<'b>>; N]> {
+        let mut slots = [None; N];
+        let mut named = false;
+        for (position, (label, value)) in self.supplied(call).enumerate() {
+            let slot = match label {
+                None if named => return None,
+                None => position,
+                Some(label) => {
+                    named = true;
+                    (public.parameters.iter())
+                        .filter(|parameter| !parameter.configuration)
+                        .position(|parameter| parameter.name == label.text.as_ref())?
+                }
+            };
+            if slots.get_mut(slot)?.replace(value).is_some() {
+                return None;
+            }
+        }
+        Some(slots)
     }
 
     /// True when `ty` is a struct with the member `name`, or one whose
@@ -158,12 +167,4 @@ impl<'a> Typer<'a> {
             MemberName::Instance(_) => true,
         }
     }
-}
-
-/// The place of the public parameter a named argument gives.
-fn position_of(public: &Signature, label: &TokenSite) -> Option<usize> {
-    public
-        .parameters
-        .iter()
-        .position(|parameter| parameter.name == label.text.as_ref())
 }

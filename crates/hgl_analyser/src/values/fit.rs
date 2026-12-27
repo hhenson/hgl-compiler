@@ -17,7 +17,9 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
-use super::read_state::{DeferredProof, EntryKey, WrittenStep, opposite_sign_possible_length};
+use super::read_state::{
+    ChildPath, DeferredProof, EntryKey, Step, WrittenStep, opposite_sign_possible_length,
+};
 use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
@@ -730,7 +732,11 @@ impl<'a> Typer<'a> {
 
     /// What holds where `paths` meet ([`facts_met`]).
     pub(super) fn facts_met(&self, paths: &[&[Fact]]) -> Vec<Fact> {
-        facts_met(&|ty, parent| self.is_or_stated(ty, parent), paths)
+        facts_met(
+            &|ty, parent| self.is_or_stated(ty, parent),
+            &|guard, child| self.path_may_admit(guard, child),
+            paths,
+        )
     }
 
     /// GEN-7d, condition 3: whether the `requires` says that a `ty`, a
@@ -976,12 +982,94 @@ fn deferred_children_at_fixed_entries(paths: &[&[Fact]]) -> Vec<Fact> {
     candidates
 }
 
+/// FN-19d, GEN-7a: a guard can supply a candidate only if the candidate
+/// keeps every position the guard fixes. In particular, neither end of a
+/// dependent row alone records what a guard at each end requires.
+fn gives_sliced(
+    one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
+    guard: &ChildPath,
+    wanted: &ChildPath,
+) -> bool {
+    (guard.entry == Some(EntryKey::Sliced)
+        || guard.entry == wanted.entry
+            && wanted
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::BothEnds(..))))
+        && one_child(guard, wanted)
+        && guard
+            .steps
+            .iter()
+            .zip(&wanted.steps)
+            .all(|(given, step)| given.intersection(step).as_ref() == Some(step))
+}
+
+/// TIME-1, TIME-4: intersect the positions fixed by guards on alternative
+/// paths. One may fix the outer index and the other the inner index. An
+/// `all_valid` on the parent leaves the last position to the child's guard.
+fn sliced_children(paths: &[&[Fact]]) -> Vec<Fact> {
+    let guards = paths
+        .iter()
+        .copied()
+        .flatten()
+        .filter_map(|fact| match fact {
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child) => Some((child, false)),
+            Fact::AllValid(child) => Some((child, true)),
+            _ => None,
+        });
+    let mut candidates = Vec::new();
+    for (slice, all_slice) in guards.clone() {
+        if slice.entry != Some(EntryKey::Sliced) {
+            continue;
+        }
+        for (child, all_child) in guards.clone() {
+            if child.input != slice.input || child.entry.is_none() || child == slice {
+                continue;
+            }
+            let mut joined = child.clone();
+            let mut sliced = slice.steps.clone();
+            match (sliced.len(), joined.steps.len()) {
+                (a, b) if a == b => {}
+                (a, b) if all_slice && a + 1 == b => sliced.push(Step::Awaited),
+                (a, b) if all_child && b + 1 == a => joined.steps.push(Step::Awaited),
+                _ => continue,
+            }
+            let Some(steps) = joined
+                .steps
+                .iter()
+                .zip(&sliced)
+                .map(|(one, other)| one.intersection(other))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            joined.steps = steps;
+            // Only two proofs at the same depth give the child's own
+            // `all_valid`. Each test also supplies its validity separately.
+            let candidate = if all_slice && all_child && slice.steps.len() == child.steps.len() {
+                Fact::AllValid(joined)
+            } else {
+                Fact::ChildAdmitted(joined)
+            };
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates
+}
+
 /// What holds where `paths` meet: each fact that all of them have (ERR-3,
 /// ERR-12), and of a binding's structs, with `within` as GEN-3e's relation,
 /// EXPR-34's: "the struct that one of them has proved and each other has proved
 /// too, as that struct or as one that inherits from it." The closest of a
 /// binding comes last. Of two that are apart the rule names neither.
-pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]) -> Vec<Fact> {
+/// `one_child` tells whether two paths can name one child in an instance.
+fn facts_met(
+    within: &dyn Fn(&Type, &Type) -> bool,
+    one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
+    paths: &[&[Fact]],
+) -> Vec<Fact> {
     let gives = |found: &Fact, fact: &Fact| match (found, fact) {
         (Fact::Struct(at, found), Fact::Struct(local, ty)) => at == local && within(found, ty),
         (
@@ -1001,6 +1089,33 @@ pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]
         {
             parent.input == child.input && gives_entry(parent.entry.as_ref(), child.entry.as_ref())
         }
+        (
+            Fact::ChildValid(guard) | Fact::ChildAdmitted(guard),
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child),
+        )
+        | (Fact::AllValid(guard), Fact::AllValid(child))
+            if gives_sliced(one_child, guard, child) =>
+        {
+            true
+        }
+        (Fact::AllValid(guard), Fact::ChildValid(child) | Fact::ChildAdmitted(child))
+            if child.steps.last().is_some_and(|last| {
+                // The child is in the collection both guards name.
+                let mut guard = guard.clone();
+                guard.steps.push(last.clone());
+                gives_sliced(one_child, &guard, child)
+            }) =>
+        {
+            true
+        }
+        // TIME-1: `all_valid` of an entry that waits admits each child of it.
+        (
+            Fact::DeferredPackGuard {
+                pack,
+                all_valid: true,
+            },
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child),
+        ) if child.steps.len() == 1 => *pack == child.input && child.entry.is_some(),
         // GEN-7a: keep the fixed constraint when an unresolved alternative
         // may admit the same whole entry. A fitted join compares real keys.
         (Fact::DeferredPackGuard { pack, .. }, Fact::ChildValid(child))
@@ -1024,7 +1139,8 @@ pub(super) fn facts_met(within: &dyn Fn(&Type, &Type) -> bool, paths: &[&[Fact]]
         _ => found == fact,
     };
     let mut met: Vec<&Fact> = Vec::new();
-    let candidates = deferred_children_at_fixed_entries(paths);
+    let mut candidates = deferred_children_at_fixed_entries(paths);
+    candidates.extend(sliced_children(paths));
     for fact in paths.iter().copied().flatten().chain(&candidates) {
         let on_each = |path: &&[Fact]| path.iter().any(|found| gives(found, fact));
         if !met.contains(&fact) && paths.iter().all(on_each) {
@@ -1407,6 +1523,11 @@ pub(super) fn not_null(expected: Option<&Type>) -> Option<&Type> {
         Some(Type::Nullable(inner)) => not_null(Some(inner)),
         other => other,
     }
+}
+
+/// Whether `ty` is a list of no size, or a `T?` of one.
+pub(super) fn unsized_list(ty: &Type) -> bool {
+    matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
 }
 
 /// TYPE-10: true when `actual` supplies an unsized list at a position

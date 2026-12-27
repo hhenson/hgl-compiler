@@ -8,7 +8,8 @@ use hgl_diagnostics::Location;
 use super::read_state::{BoundPack, ChildOrigin};
 use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
-    hir::{Local, LocalId, PackKey, ValueCategory},
+    hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
+    program::LocalKind,
     types::{Argument, Type},
 };
 
@@ -295,6 +296,37 @@ impl Flow {
     /// declaration is found as it ([`Flow::declared`]).
     pub(super) fn declare_unnamed(&mut self, local: Local) -> LocalId {
         self.add_local(local, true)
+    }
+
+    /// Holds `value`, which is evaluated once and read more than once, in a
+    /// `let` of `category` with no written name, declared in `statements`. It
+    /// gives the read of that local.
+    pub(super) fn hold(
+        &mut self,
+        value: Expr,
+        category: ValueCategory,
+        statements: &mut Vec<Stmt>,
+    ) -> Expr {
+        let local = self.locals.len();
+        let (ty, at) = (value.ty.clone(), value.at);
+        self.declare_unnamed(Local {
+            name: format!("{FIELD_LOOP_LOCAL_PREFIX}{local}"),
+            at,
+            kind: LocalKind::Let,
+            ty: ty.clone(),
+            category,
+        });
+        statements.push(Stmt::Declare {
+            local,
+            value: Some(value),
+        });
+        Expr {
+            kind: ExprKind::Local(local),
+            ty,
+            at,
+            category,
+            widened: false,
+        }
     }
 
     fn add_local(&mut self, local: Local, assigned: bool) -> LocalId {

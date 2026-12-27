@@ -369,7 +369,7 @@ fn an_option_a_generic_parameter_gives_is_judged_by_its_requirements() {
 /// "Any other rejects". A generic argument that an instance works out,
 /// and whose evaluation fails there, an `i64` out of range or a division
 /// of two `i64` by zero, is rejected where the instance is made, as the
-/// same argument written in place is (`generic.argument_constant`): with
+/// same argument written in place is (`constant.failure`): with
 /// no `requires` anywhere, through another instance, and in a struct's
 /// construction. A call whose callee states a `requires` is judged where
 /// the body is declared, by what the body states (GEN-7;
@@ -406,13 +406,13 @@ fn a_generic_argument_that_fails_in_an_instance_rejects() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:70 type/generic.argument_constant GEN-8",
-            "m.hgl:14:24 type/generic.argument_constant GEN-8",
-            "m.hgl:16:24 type/generic.argument_constant GEN-8",
+            "m.hgl:6:70 type/constant.failure GEN-8",
+            "m.hgl:14:24 type/constant.failure GEN-8",
+            "m.hgl:16:24 type/constant.failure GEN-8",
             "m.hgl:19:24 constraint/requires.unmet GEN-3",
-            "m.hgl:21:24 type/generic.argument_constant GEN-8",
-            "m.hgl:22:24 type/generic.argument_constant GEN-8",
-            "m.hgl:24:30 type/generic.argument_constant GEN-8",
+            "m.hgl:21:24 type/constant.failure GEN-8",
+            "m.hgl:22:24 type/constant.failure GEN-8",
+            "m.hgl:24:30 type/constant.failure GEN-8",
         ],
         "{}",
         checked.report
