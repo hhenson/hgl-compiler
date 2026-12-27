@@ -1,0 +1,3 @@
+module demo.left
+# TYPE-7: the generated header declares an imported enum before its definition
+export enum Side { up, down }

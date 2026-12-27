@@ -13,6 +13,7 @@ mod core_target;
 mod file_length;
 mod launch;
 mod list_checks;
+mod packed;
 mod records;
 mod release;
 mod sdk_stamp;
@@ -47,6 +48,10 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Run the packed workspace and account for Linux's static list checks.
+    PackedWorkspace,
+    /// Run the plain SDK and Core checks in one relocated pack.
+    PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
@@ -174,6 +179,8 @@ enum Mode {
 
 fn run(mode: Mode) -> Result<bool> {
     match mode {
+        Mode::PackedWorkspace => return packed::workspace(),
+        Mode::PackedSdk { suite } => return packed::sdk(suite),
         Mode::CheckCore {
             hgl,
             core,
@@ -266,7 +273,13 @@ fn run(mode: Mode) -> Result<bool> {
 }
 
 fn main() -> ExitCode {
-    match run(Arguments::parse().mode) {
+    let result = run(Arguments::parse().mode);
+    #[cfg(unix)]
+    if packed::children::stopped() {
+        // The packed schedulers report cancellation as 128 + SIGTERM.
+        return ExitCode::from(143);
+    }
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {

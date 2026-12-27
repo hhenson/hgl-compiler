@@ -238,9 +238,15 @@ impl SourceUse {
         matches!(self.term(), Term::Lambda { .. })
     }
 
-    /// EXPR-2: the callable of an ordinary invocation, distinct from
-    /// the name made at a generic construction.
+    /// EXPR-1, EXPR-2: all readers, including instance replay and
+    /// candidate probes, see the same callable through grouping.
     pub(crate) fn callee(&self) -> Option<SourceUse> {
+        self.written_callable().map(|callee| callee.ungrouped())
+    }
+
+    /// The original operand for reading a callee as an expression.
+    /// A generic construction has its own name instead (GEN-8).
+    pub(crate) fn written_callable(&self) -> Option<SourceUse> {
         let Term::Apply {
             head: Head::Callable(callee),
             ..

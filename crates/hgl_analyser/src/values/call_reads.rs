@@ -355,8 +355,10 @@ impl<'a> Typer<'a> {
         used: bool,
         fit: ExpressionFit,
     ) -> (ExprKind, Type) {
-        let (Some(callee), Some(list)) = (node.callee(), node.list_site().map(|_| node.clone()))
-        else {
+        let (Some(callee), Some(list)) = (
+            node.written_callable(),
+            node.list_site().map(|_| node.clone()),
+        ) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         // EXPR-1: grouping preserves the callee's declaration or language form.
@@ -1017,9 +1019,8 @@ impl<'a> Typer<'a> {
                 let read = self.read_source(&node, None);
                 let mut category = self.category(&read);
                 if category == ValueCategory::Unsettled && !whole(&read.ty) {
-                    category = self.placed_pair_category(
-                        name, list, &node, (module, value, temporal), generics,
-                    );
+                    let pair = (module, value, temporal);
+                    category = self.placed_pair_category(name, list, &node, pair, generics);
                 }
                 self.selection.probe_saw_temporal = outer_saw_temporal;
                 category
