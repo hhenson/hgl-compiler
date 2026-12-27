@@ -161,11 +161,7 @@ pub(crate) fn lone_parameter(argument: &Argument) -> Option<Location> {
 /// it writes, or the one its places in the signature give it (GEN-13a,
 /// SVC-35 item 1). `None` where a call's argument gives it (item 2), and for a
 /// parameter that is no value.
-pub(crate) fn generic_value_type(
-    program: &Program,
-    signature: &Signature,
-    place: usize,
-) -> Option<Type> {
+fn generic_value_type(program: &Program, signature: &Signature, place: usize) -> Option<Type> {
     let generic = signature.generics.get(place)?;
     match &generic.kind {
         GenericKind::Value(Type::Unknown) => {}
@@ -175,12 +171,22 @@ pub(crate) fn generic_value_type(
     if generic.inferred_list_size {
         return Some(Type::Scalar(Scalar::I64));
     }
+    signature_placed_value_type(program, signature, generic.at)
+}
+
+/// GEN-13a: the type a generic struct in the callable's signature gives
+/// the value parameter declared at `at`.
+pub(crate) fn signature_placed_value_type(
+    program: &Program,
+    signature: &Signature,
+    at: Location,
+) -> Option<Type> {
     let mut types = signature
         .parameters
         .iter()
         .map(|parameter| &parameter.ty)
         .chain(&signature.result);
-    placed_type(program, &mut types, generic.at, &RefCell::new(Vec::new()))
+    placed_type(program, &mut types, at, &RefCell::new(Vec::new()))
 }
 
 /// The type the struct parameters give the value parameter declared at

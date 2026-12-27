@@ -991,6 +991,7 @@ fn resolve_type_declared(
             name,
             key,
             by_position,
+            sequence,
         } => {
             let mut resolved = Type::PackMember {
                 pack: *pack,
@@ -1011,6 +1012,12 @@ fn resolve_type_declared(
                     key.clone()
                 },
                 by_position: *by_position,
+                sequence: sequence.as_ref().map(|types| {
+                    types
+                        .iter()
+                        .map(|ty| resolve_type_declared(program, ty, sink.as_deref_mut(), pass))
+                        .collect()
+                }),
             };
             super::pack_lengths::normalize_pack_members(program, &mut resolved);
             resolved
