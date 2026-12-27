@@ -197,6 +197,8 @@ hgraph: partial
 - The host stops the failed part before its next sibling runs (TIME-2).
   A selector in the enclosing graph starts a fresh part on the next input
   tick unless restart is disabled.
+  An ordinary argument's value ticks can restart the part when the child
+  only forwards its designation to a `ref` parameter (`fixtures::captures`).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The

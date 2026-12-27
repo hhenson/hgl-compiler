@@ -260,19 +260,37 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
             CaptureArgument<P>::outside(wiring, args)...};
     }
 
+    template <class S, class Arg>
+    static auto watch(hgraph::Wiring& wiring, hgraph::Port<CaptureKey> pulse, const Arg& arg) {
+        const auto input = hgraph::Port<S>{wiring, hgraph::graph_wiring_detail::adapt_source_for_input(
+            wiring, hgraph::schema_descriptor<S>::ts_meta(), child_source<S>(wiring, arg))};
+        return hgraph::wire<CaptureTick<S>>(wiring, pulse, input);
+    }
+
+    template <std::size_t I, class P0, class Arg>
+    static void watch_argument(hgraph::Wiring& wiring, hgraph::Port<CaptureKey>& pulse, const Arg& arg) {
+        using Parameter = std::remove_cvref_t<P0>;
+        if constexpr (is_port<Parameter>) {
+            using S = typename Parameter::schema;
+            // ERR-8.3: follow value ticks when only the child's transport
+            // uses a reference. Its compose still receives the designation.
+            if constexpr (referenced<S>::value && requires { G::capture_watches_value(I); }) {
+                if constexpr (G::capture_watches_value(I)) {
+                    pulse = watch<typename referenced<S>::type>(wiring, pulse, arg);
+                    return;
+                }
+            }
+            pulse = watch<S>(wiring, pulse, arg);
+        }
+    }
+
     template <class... Args>
     static auto ticks(hgraph::Wiring& wiring, bool restart, const Args&... args) {
         auto pulse = never<CaptureKey>(wiring);
         if (restart) {
-            ([&] {
-                using Parameter = std::remove_cvref_t<P>;
-                if constexpr (is_port<Parameter>) {
-                    using S = typename Parameter::schema;
-                    const auto input = hgraph::Port<S>{wiring, hgraph::graph_wiring_detail::adapt_source_for_input(
-                        wiring, hgraph::schema_descriptor<S>::ts_meta(), child_source<S>(wiring, args))};
-                    pulse = hgraph::wire<CaptureTick<S>>(wiring, pulse, input);
-                }
-            }(), ...);
+            [&]<std::size_t... I>(std::index_sequence<I...>) {
+                (watch_argument<I, P>(wiring, pulse, args), ...);
+            }(std::index_sequence_for<P...>{});
         }
         return pulse;
     }
