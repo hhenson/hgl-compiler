@@ -5,6 +5,8 @@
 //! [`super::symbols`] and [`super::inference`] ask it of an argument, and
 //! [`super::slices`] reads each slice, now and in its place.
 
+use crate::values::call_terms::GivenTerms;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::Location;
 
 use super::candidates::typed_by_place;

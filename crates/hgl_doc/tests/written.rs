@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use hgl_analyser::written::{WrittenSlice, WrittenView};
 use hgl_analyser::{CORE_FILES, Declaration, ModuleFile, ParsedFile, Program, analyse, written};
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_lexer::lex;

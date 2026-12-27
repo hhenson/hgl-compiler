@@ -3,6 +3,9 @@
 //! tuple, a `str`, a `bytes`, a window or a dictionary (TYPE-7, EXPR-7,
 //! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
+use crate::declared::MemberTypes;
+use crate::values::deltas::DeltaProperties;
+use crate::values::written::OperandUses;
 use std::collections::HashSet;
 
 use super::Written;

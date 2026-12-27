@@ -9,6 +9,8 @@ use crate::body::{
     terms::{Aggregate, Head, Operand, Policy, Predicate, Primitive},
     walk::Edge,
 };
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use hgl_diagnostics::Category;
 
 use super::Typer;
@@ -273,6 +275,8 @@ impl<'a> Typer<'a> {
         }
     }
 }
+/// A field written with its key.
+#[ext(KeyedFieldSource)]
 impl SourceUse {
     /// TIME-8: only the key in a named aggregate can be a field label.
     pub(super) fn keyed_field(&self) -> bool {

@@ -13,6 +13,10 @@ use crate::body::{
     origin::TokenRole,
     terms::{Aggregate, CoreName, Head, Operand, Primitive},
 };
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 

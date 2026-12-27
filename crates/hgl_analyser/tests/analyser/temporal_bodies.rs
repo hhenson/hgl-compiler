@@ -359,8 +359,8 @@ fn activity_rejects_a_selected_pack_child_in_its_instance() {
     assert_eq!(checked.findings[0].message, checked.findings[1].message);
 }
 
-/// TIME-1 and TIME-9: a fitted delta read still needs the child's
-/// admission, and an atomic's element is no endpoint for a time read.
+/// TIME-1, TIME-9 and GEN-7a: an unguarded delta read rejects in its
+/// declaration. Fitting checks whether a time read names an endpoint.
 #[test]
 fn fitted_pack_child_observations_keep_the_ordinary_checks() {
     let checked = module(concat!(
@@ -383,8 +383,8 @@ fn fitted_pack_child_observations_keep_the_ordinary_checks() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:3:62 phase/payload.unguarded TIME-1",
             "m.hgl:6:62 phase/payload.unguarded TIME-1",
-            "m.hgl:8:64 phase/payload.unguarded TIME-1",
             "m.hgl:14:64 phase/endpoint.argument TIME-9",
             "m.hgl:16:72 phase/endpoint.argument TIME-9",
         ],

@@ -1454,13 +1454,13 @@ fn deferred_delta_needs_admission_at_the_use() {
 fn missing<...Ts>(items: ...Ts) -> i64 {
     when valid([]) {
         let c = items[0].ask
-        return delta_value(c) #! phase/payload.unguarded TIME-4
+        return delta_value(c) #! phase/payload.unguarded TIME-1
     }
 }
 fn other<...Ts>(items: ...Ts) -> i64 {
     when valid(items[1].ask) && valid([]) {
         let c = items[0].ask
-        return delta_value(c) #! phase/payload.unguarded TIME-4
+        return delta_value(c) #! phase/payload.unguarded TIME-1
     }
 }
 fn seen<...Ts>(items: ...Ts) -> i64 {

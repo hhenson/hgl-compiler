@@ -2,6 +2,7 @@
 //! from a direct call (FN-7) and the lexical context of their captures
 //! (FN-14). Part of the typing pass ([`super`]).
 
+use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
 use std::rc::Rc;
 

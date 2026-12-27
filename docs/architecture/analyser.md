@@ -29,6 +29,7 @@ It is built in passes:
 | Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, in the views of UNIT-14 and TST-1 too, and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
+The modules up to Resolution are the crate `hgl_program`; the rest is `hgl_analyser`, which runs them all.
 Its modules sit in layers, and a checked table holds the dependencies that run against them: [Analyser layers](analyser-layers.md).
 The entry points and the order of the passes are in `crates/hgl_analyser/src/pipeline.rs`.
 
@@ -64,7 +65,7 @@ Before the passes, `body` builds the body tree of the
 | --- | --- | --- |
 | Builder (`body::build`) | The parser's trees and mapped documentation fences: the analyser's one reader of `rowan` | The frozen `BodyStore`: a file header per file, and per source owner a descriptor, roots by slot and untyped core terms, with an origin for every syntax node |
 | Passes, from assembly to typing and instance requests | The store | Lexical facts by owner and term, then typed HIR |
-| Written views (`body::written`) | The store and typed construction sites | Spans and classified names for `hgl_doc` and the driver |
+| Written views (`written`) | The store and typed construction sites | Spans and classified names for `hgl_doc` and the driver |
 
 What a reader may ask:
 
@@ -85,7 +86,7 @@ key; the few readers that go back from it to the store are listed in the
 design under [What still joins by location](../design/body-tree.md#source-identity-lifetime-and-diagnostics),
 with what removes each.
 
-`body::boundary` checks this for every Rust file outside the builder,
+`boundary` checks this for every Rust file outside the builder,
 tests included, and `hgl_doc/src`: none names a parser or `rowan` type, or
 looks an exact span up. It has three tables of exact counts for each file:
 `WRITTEN_FORMS` (reads of a written form), `TOKEN_READS` (uses of a token

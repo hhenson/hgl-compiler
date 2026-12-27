@@ -265,8 +265,8 @@ pub(crate) struct Facts {
     /// matched with. The function is named as [`super::measure::called`] names one, and is
     /// empty for a use outside every function.
     pub(crate) named: BTreeMap<(usize, String, DefId), u64>,
-    /// For each type, the units that write one of its fields.
-    pub(crate) writers: BTreeMap<DefId, BTreeSet<usize>>,
+    /// For each type, what writes one of its fields, as [`Crate::writer_of`] names it.
+    pub(crate) writers: BTreeMap<DefId, BTreeSet<String>>,
     /// Method calls on a value of unknown type that several units could define: not counted.
     pub(crate) left_out: u64,
     /// The length, in lines, of each function written inside another's body.
@@ -693,8 +693,8 @@ impl<'c, 'a> Walker<'c, 'a> {
             && let Some(ft) = self.cx.fields.get(&(t, name))
         {
             if write {
-                let unit = self.unit();
-                self.facts.writers.entry(t).or_default().insert(unit);
+                let writer = self.cx.writer_of(self.module).to_string();
+                self.facts.writers.entry(t).or_default().insert(writer);
             }
             return ft.clone();
         }

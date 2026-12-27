@@ -1,5 +1,6 @@
 //! The identity of an instance requested by a call with captured arguments.
 
+use hgl_analyser::LayoutChecks;
 use std::ptr;
 
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
