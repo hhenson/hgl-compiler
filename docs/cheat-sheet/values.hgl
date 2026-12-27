@@ -51,6 +51,20 @@ test brackets_say_the_types {
     assert prices["a"] == 1.0
 }
 
+# EXPR-9, GEN-2: the nonempty branch supplies the nested collection types.
+const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
+
+test empty_brackets_beside_nested_collections {
+    assert accepts_levels(if false { [] } else { ["bid": [1, 2]] })
+}
+
+# GEN-1a, TYPE-16: a window publishes a single arrival as its delta.
+const fn arrival<T>(change: delta<T>) -> delta<T> => change
+
+test window_arrival {
+    assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }

@@ -81,7 +81,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
-| `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are | [EXPR-9][expr], [GEN-2][gen] |
+| `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for empty brackets beside them | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | A generic value of an operator, `operator priced<const rate: i64>(lots: i64) -> i64`, after the name or by name: its candidate has it either way | [GEN-8][gen] |
@@ -106,7 +106,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `Side(n)`, `Side(name)` | In a graph, of a connection: the member with that number or name | [TYPE-7][types] |
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. Not at a live index, nor in a `list<T>` or a `dict<K, V>` | [EXPR-15][expr] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
-| `delta<Quote>(ask: 3)` | A change, written out | [TYPE-16][types] |
+| `delta<Quote>(ask: 3)` | A change, written out. A window given as `T` in a generic `delta<T>` publishes its arriving value | [TYPE-16][types], [GEN-1][gen] |
 | `delta<Quote>(bid: 1, removed: ["ask"])`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: [1])` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
 | `delta_value(pair).updated[0]` | The change of a tuple's first position; null where it has none | [TYPE-16][types], [END-3][end] |
 | `ok_value(r)`, `err_value(r)`, `not_null(p)` | Values, or errors, of a `result`; values of a `T?`; the rest do not tick | [FILT-1][filt] |

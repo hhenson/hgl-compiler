@@ -7,7 +7,7 @@
 
 use super::arguments::{applies, given_none};
 use super::held::holds_trace;
-use super::held::{atomic_in_ordinary, ordinary_place};
+use super::held::{connection_in_ordinary, ordinary_place};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, settled_packs, spreads_two_packs,
@@ -1210,7 +1210,7 @@ impl<'a> Typer<'a> {
                 (name.text.as_ref(), call.listed),
                 Location::new(self.env.file, name.span),
                 signature,
-                found.iter().map(Option::as_ref),
+                (found.iter().map(Option::as_ref), &packs.known),
             );
         }
         Judgement {
@@ -1429,50 +1429,63 @@ impl<'a> Typer<'a> {
         (name, value): (&str, bool),
         at: Location,
         signature: &Signature,
-        arguments: impl Iterator<Item = Option<&'g Argument>>,
+        (arguments, packs): (
+            impl Iterator<Item = Option<&'g Argument>>,
+            &[hir::TypePackArgument],
+        ),
     ) {
-        // The types that stand in the signature's ordinary positions.
-        let positions: Vec<&Type> = if value {
-            (signature.result.iter())
-                .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
-                .filter(|ty| !matches!(ty, Type::Endpoint(_)))
-                .collect()
-        } else {
-            (signature.parameters.iter())
-                .filter_map(|parameter| match &parameter.ty {
-                    Type::Function(function) if function.value => Some(function.types()),
-                    _ => None,
-                })
-                .flatten()
-                .collect()
-        };
-        for (generic, found) in signature.generics.iter().zip(arguments) {
-            let Some(Argument::Type(ty)) = found else {
-                continue;
+        let inputs = || signature.parameters.iter().map(|parameter| &parameter.ty);
+        for (index, (generic, found)) in signature.generics.iter().zip(arguments).enumerate() {
+            let pack = packs.iter().find(|pack| pack.parameter == index);
+            let given = match (pack, found) {
+                (Some(pack), _) if !pack.types.is_empty() => None,
+                (None, Some(given @ Argument::Type(_))) => Some(given),
+                _ => continue,
             };
-            let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
-            let unfit = positions
-                .iter()
-                .filter(|position| mentions(position, &[generic.at]))
-                .any(|position| {
-                    let given = Argument::Type(ty.clone());
-                    ty.any_part(&window, &|_| false)
-                        || atomic_in_ordinary(
-                            self.env.program,
-                            &substitute_within(position, &[(generic.at, &given)]),
-                        )
-                });
-            if !unfit {
+            let pack_types =
+                pack.map(|pack| PackTypes::new(&signature.generics, std::slice::from_ref(pack)));
+            let program = self.env.program;
+            let unfit = |position: &Type| {
+                if matches!(position, Type::Endpoint(_)) || !mentions(position, &[generic.at]) {
+                    return false;
+                }
+                let placed = if let Some(given) = given {
+                    substitute_within(position, &[(generic.at, given)])
+                } else if let Some(pack_types) = &pack_types {
+                    // A bare variadic parameter spreads just as it does in a tuple.
+                    pack_types
+                        .project_known(&Type::Tuple(vec![position.clone()]), &[], &[])
+                        .0
+                } else {
+                    return false;
+                };
+                connection_in_ordinary(program, &placed)
+            };
+            let rejected = if value {
+                inputs().chain(&signature.result).any(unfit)
+            } else {
+                inputs().any(|input| {
+                    input.any_part_within(
+                        &|part| matches!(part, Type::Function(f) if f.value && f.types().any(unfit)),
+                        &|_| false,
+                        &|part| !matches!(part, Type::Endpoint(_) | Type::Delta(_)),
+                    )
+                })
+            };
+            if !rejected {
                 continue;
             }
+            let problem = match given {
+                Some(Argument::Type(ty)) => format!("`{ty}` is not an ordinary value type"),
+                _ => "a pack member is not an ordinary value type".to_string(),
+            };
             self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::TYPE_NOT_ORDINARY,
                     at,
                     format!(
-                        "`{ty}` is not an ordinary value type, and the `{}` of the {}`{name}` \
-                         stands for it here",
+                        "{problem}, and the `{}` of the {}`{name}` stands for it here",
                         generic.name,
                         if value {
                             "value function "
@@ -1757,7 +1770,7 @@ impl<'a> Typer<'a> {
             (&declared.name, listed),
             call.at,
             signature,
-            resolved.iter().map(Some),
+            (resolved.iter().map(Some), &packs),
         );
         if !sources.is_empty() {
             self.index_instance_locals();

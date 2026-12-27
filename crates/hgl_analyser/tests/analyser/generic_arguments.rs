@@ -459,3 +459,38 @@ fn any_destinations_allow_descriptors() {
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// GEN-2, EXPR-9: empty brackets leave nested collection types to the
+/// nonempty branches or entries beside them, in either order.
+#[test]
+fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
+    let checked = module(concat!(
+        "const fn deep<K, T>(values: dict<K, set<T>>) -> i64 => 5\n",
+        "const fn deep_list<T>(values: list<dict<str, set<T>>>) -> i64 => 6\n",
+        "const fn first(c: bool) -> i64 => deep(if c { [] } else { [\"a\": [1, 2]] })\n",
+        "const fn last(c: bool) -> i64 => deep(if c { [\"a\": [1, 2]] } else { [] })\n",
+        "const fn entry_first() -> i64 => deep_list([[], [\"a\": [1, 2]]])\n",
+        "const fn entry_last() -> i64 => deep_list([[\"a\": [1, 2]], []])\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-1a, FN-1, TYPE-12: type pack entries and nullable callback
+/// signatures also stand in ordinary positions.
+#[test]
+fn a_pack_and_a_wrapped_callback_require_ordinary_types() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "const fn kept_pack<...Ts>(xs: ...Ts) -> tuple<...Ts> => xs\n",
+        "fn opt_fn<T>(f: (const fn(T) -> T)?, x: T) -> T => x\n",
+        "fn bad_pack(q: atomic<Quote>) -> tuple<atomic<Quote>> => kept_pack<atomic<Quote>>(q)\n",
+        "fn bad_opt(w: rolling_window<f64, 5>) -> rolling_window<f64, 5> => opt_fn(fn(v) => v, w)\n",
+    ));
+    let summary = checked.summary();
+    let ordinary_errors: Vec<_> = summary
+        .iter()
+        .filter(|line| line.ends_with("type/type.not_ordinary FN-1"))
+        .filter_map(|line| line.split(':').nth(1))
+        .collect();
+    assert_eq!(ordinary_errors, ["5", "6"], "{}", checked.report);
+}

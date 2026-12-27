@@ -145,3 +145,17 @@ fn an_endpoints_generic_may_stand_for_a_window() {
     ));
     assert_eq!(checked.summary(), Vec::<String>::new());
 }
+
+/// GEN-1a, TYPE-11, TYPE-16: a generic window can stand inside a delta,
+/// including when the delta is in the fields of a struct.
+#[test]
+fn a_generic_window_can_supply_a_delta() {
+    let checked = module(concat!(
+        "struct Only<T> { value: i64, change: delta<T> }\n",
+        "const fn published<T>(change: delta<T>) -> delta<T> => change\n",
+        "const fn only<T>(x: Only<T>?) -> i64 => 1\n",
+        "fn nested() -> i64 => only<rolling_window<f64, 5>>(null)\n",
+        "fn direct() -> f64 => published<rolling_window<f64, 5>>(1.0)\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
