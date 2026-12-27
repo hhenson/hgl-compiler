@@ -22,9 +22,13 @@
 //! Every other type is not written yet: a window, a trace and anything
 //! temporal.
 
-use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
+use std::collections::HashSet;
+
+use hgl_analyser::{
+    ConstantValue, DeclarationKind, Detail, LayoutChecks, NamedKind, Program, Scalar, Type,
+};
 use hgl_diagnostics::Location;
-use hgl_lower::types::fixed_list_size;
+use hgl_lower::types::{fixed_list_size, walk_types};
 
 use super::Emitter;
 use super::composites;
@@ -301,14 +305,8 @@ impl Emitter<'_> {
                     == DeclarationKind::Struct
                 {
                     self.note_struct(*module, *declaration);
-                    if !arguments.is_empty()
-                        && self.abstract_structs.contains(&(*module, *declaration))
-                        && let Some(key) = ty.identity()
-                    {
-                        self.piece
-                            .applied_parents
-                            .entry(key)
-                            .or_insert_with(|| ty.clone());
+                    if !self.abstract_structs.is_empty() {
+                        self.note_applied_parents(ty, &mut HashSet::new(), &mut Vec::new());
                     }
                 } else {
                     self.note_enum(*module, *declaration);
@@ -341,6 +339,56 @@ impl Emitter<'_> {
             }
             _ => {}
         }
+    }
+
+    /// TYPE-4, TYPE-14: a null outer field can be the only use of a
+    /// concrete parent inside a generic struct. Follow substituted fields
+    /// without adding dependencies to the declaration's types header.
+    fn note_applied_parents(
+        &mut self,
+        ty: &Type,
+        seen: &mut HashSet<String>,
+        path: &mut Vec<(usize, usize)>,
+    ) {
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            return;
+        };
+        let owner = (*module, *declaration);
+        let Some(Detail::Struct(read)) = self.program.modules[*module].details.get(*declaration)
+        else {
+            return;
+        };
+        // A non-generic declaration already names its concrete fields.
+        if read.generics.is_empty() {
+            return;
+        }
+        let Some(key) = ty.identity() else { return };
+        if self.abstract_structs.contains(&owner) {
+            self.piece
+                .applied_parents
+                .entry(key.clone())
+                .or_insert_with(|| ty.clone());
+        }
+        // TYPE-6: stop a recursive declaration even when its arguments
+        // grow. Share completed applications between sibling fields.
+        if path.contains(&owner) || !seen.insert(key) {
+            return;
+        }
+        path.push(owner);
+        if let Some(fields) = self.program.field_types(ty) {
+            for field in fields {
+                walk_types(&field, &mut |part| {
+                    self.note_applied_parents(part, seen, path)
+                });
+            }
+        }
+        path.pop();
     }
 
     /// Notes enum `declaration` of `module`, where it is another module's

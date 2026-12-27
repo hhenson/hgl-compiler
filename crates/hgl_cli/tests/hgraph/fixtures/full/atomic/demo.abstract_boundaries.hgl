@@ -11,6 +11,7 @@ const fn has_pair(slot: Slot<tuple<i64, str>>) -> bool => slot.held != null
 abstract struct Shape { name: str }
 struct Round : Shape { radius: i64 }
 struct TaggedShape<T> : Shape { tag: T }
+struct PairedShape<T> : Shape { tag: tuple<i64, T> }
 struct Schema { item: Type }
 const fn label_of(shape: Shape) -> str => shape.name
 
@@ -20,6 +21,18 @@ test ordinary_widening {
     assert label_of(TaggedShape<Schema>(name: "ok", tag: Schema(item: type(1)))) == "ok"
     let items = [Schema(item: type(1))]
     assert label_of(TaggedShape<list<Schema>>(name: "nested", tag: items)) == "nested"
+    assert label_of(PairedShape<list<Schema>>(name: "pair", tag: (1, items))) == "pair"
+}
+
+# GEN-3, TYPE-10: inferring a candidate from Size<0> must not instantiate
+# a negative list extent or a specialization whose requires fails.
+abstract struct Size<const N: i64> {}
+struct Zero : Size<0> {}
+struct Tail<const N: i64> : Size<N> { rest: list<i64, N - 1> }
+struct Nonzero<const N: i64> : Size<N> requires N != 0 {}
+const fn zero(s: Size<0>) -> bool => true
+test only_zero {
+    assert zero(Zero())
 }
 
 # TYPE-3, TYPE-6, TYPE-9, TYPE-18: whole leaves need no delta.
@@ -98,6 +111,31 @@ test only_null_generic {
     assert eval empty_generic(x: [1]) == [GenericBox()]
 }
 
+# TYPE-3, TYPE-6, TYPE-9: a recursive leaf forwards its type parameter.
+abstract struct Root<T> { id: T }
+struct Branch<T> : Root<T> { next: Branch<T>? = null }
+fn branch(x: i64) -> atomic<Root<i64>> {
+    when { return Branch<i64>(id: x, next: Branch<i64>(id: 0)) }
+}
+test recursive_generic_leaf {
+    assert eval branch(x: [1]) == [Branch<i64>(id: 1, next: Branch<i64>(id: 0))]
+}
+
+# TYPE-4, TYPE-14, GEN-10: no constructors mention either specialization.
+struct Inner<T> { shape: GenericParent<T>? = null }
+abstract struct Variadic<...Ts> { cells: tuple<...Ts> }
+struct Missing<...Us> : Variadic<...Us> {}
+struct NestedBox {
+    inner: Inner<str>? = null
+    packed: Variadic<i64, str>? = null
+}
+fn empty_nested(x: i64) -> atomic<NestedBox> {
+    when { return NestedBox() }
+}
+test only_null_nested_and_pack {
+    assert eval empty_nested(x: [1]) == [NestedBox()]
+}
+
 # TYPE-3, TYPE-9, TYPE-16: both whole and delta dictionary writes.
 struct Box { shape: Shape }
 fn boxes(x: i64) -> dict<str, atomic<Box>> {
@@ -156,4 +194,4 @@ test fixed_and_nullable_positions {
     assert eval rows(x: [1, 0, 1]) == [["r": (1, r)], ["r": null], ["r": (1, r)]]
 }
 
-# eval-run: compiler, 9 tests: nominal bundle boundaries on hgraph (#3854)
+# eval-run: compiler, 12 tests: nominal bundle boundaries on hgraph (#3854)

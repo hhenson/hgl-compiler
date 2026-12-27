@@ -92,6 +92,9 @@ hgraph: partial
   a field of an atomic struct `atomic<Box>`). HGraph's nominal bundles record
   the nearest parents with schemas. A whole value retains its concrete type and fields
   through an upcast, even when the concrete type changes on the next tick (#3854).
+  A null field can require a generic leaf before any constructor runs.
+  Registration follows substituted fields and checks the sizes and requirements
+  of leaves whose arguments the parent supplies directly, including a pack.
 - Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
   structs (#2778 part 2), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.

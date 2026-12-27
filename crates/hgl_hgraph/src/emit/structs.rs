@@ -429,35 +429,17 @@ fn bundle_field(
     }
 }
 
-/// TYPE-9: the held schema of a field of type `ty` of a generic struct,
-/// written in the struct's template (`within` as `cpp_type_in` has it):
-/// the library's `bundle_value` of its C++ type, but for a window
-/// ([`generic_window_field`]), and a tuple, each of whose positions keeps
-/// its own schema, a window's among them, and whose position that names a
-/// type pack (GEN-10) stands for each of the pack's types. Each concrete
-/// instance holds the schema [`bundle_field`] writes for the same field.
+/// TYPE-9, GEN-10: map the complete C++ member, including any pack
+/// expansion. A tuple with an ordinary-only position must use the same
+/// fallback as a tuple supplied through a type parameter.
 fn generic_field(program: &Program, ty: &Type, within: Declaring) -> Option<String> {
-    let ns = runtime::NAMESPACE;
     match ty {
         Type::RollingWindow { value, maximum, .. } => {
             generic_window_field(program, value, maximum, within)
         }
-        Type::Tuple(positions) => {
-            let parts = positions
-                .iter()
-                .map(|position| {
-                    if super::composites::names_pack(program, position) {
-                        let written = cpp_type_in(program, position, Some(within))?;
-                        Some(format!("::{ns}::bundle_value<{written}>..."))
-                    } else {
-                        generic_field(program, position, within)
-                    }
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(format!("::{ns}::tuple_value<{}>", parts.join(", ")))
-        }
-        _ => cpp_type_in(program, ty, Some(within))
-            .map(|written| format!("::{ns}::bundle_value<{written}>")),
+        _ if generic_maximums(ty) => cpp_type_in(program, ty, Some(within))
+            .map(|written| format!("::{}::bundle_value<{written}>", runtime::NAMESPACE)),
+        _ => None,
     }
 }
 

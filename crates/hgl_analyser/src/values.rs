@@ -328,6 +328,51 @@ fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, Hash
     candidates
 }
 
+/// GEN-3, TYPE-10: check sizes and requirements of a concrete struct
+/// inferred from a parent. Its arguments have already been matched to
+/// the parameters, but the application need not occur in the source.
+/// An inapplicable candidate produces no diagnostic.
+pub fn inferred_struct_fits(
+    program: &Program,
+    (unit, index): (usize, usize),
+    arguments: &[crate::Argument],
+) -> bool {
+    let module = &program.modules[unit];
+    let declaration = &module.declarations[index];
+    let ty = Type::Named {
+        module: unit,
+        declaration: index,
+        kind: crate::NamedKind::Struct,
+        name: declaration.name.clone(),
+        arguments: arguments.to_vec(),
+    };
+    if !sizes::valid_struct_sizes(program, &ty) {
+        return false;
+    }
+    // The arguments come from a checked application. Only the newly
+    // inferred declaration can add a requirement.
+    if declaration.written_condition(program).is_none() {
+        return true;
+    }
+    let (written, calls) = tables(module);
+    let selecting = RefCell::new(Vec::new());
+    let found = Tables {
+        annotations: &written,
+        applications: &calls,
+        selecting: &selecting,
+    };
+    let empty = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: None,
+        reference: false,
+    };
+    let mut silent = Diagnostics::new();
+    Typer::bare(program, module, declaration, &empty, found, &mut silent)
+        .check_struct_applications(declaration.at, &ty);
+    !silent.has_errors()
+}
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,

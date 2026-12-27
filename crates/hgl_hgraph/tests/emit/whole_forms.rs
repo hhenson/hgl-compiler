@@ -379,7 +379,9 @@ fn deeply_nested_abstract_atomic_generic_emits_without_depth_cutoff() {
 /// with no delta. A nullable field can need a leaf never constructed.
 #[test]
 fn whole_leaves_are_described_independently_of_delta_and_construction() {
-    let source = include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.abstract_boundaries.hgl");
+    let source = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.abstract_boundaries.hgl"
+    );
     let emitted = super::emit_with(
         &[("demo.abstract_boundaries.hgl", source)],
         &hgl_hgraph::runtime::provides,
@@ -394,6 +396,10 @@ fn whole_leaves_are_described_independently_of_delta_and_construction() {
     for expected in [
         "::hgraph::value_schema_descriptor<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Unused_hgl>::value_meta()",
         "::hgraph::value_schema_descriptor<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Absent_hgl<::hgraph::Int>>::value_meta()",
+        "Absent_hgl<::hgraph::Str>>::value_meta()",
+        "Missing_hgl<::hgraph::Int, ::hgraph::Str>>::value_meta()",
+        "NominalBundle<\"demo.abstract_boundaries\", \"Branch\", false, ::hgraph::BundleParents<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Root_hgl<T_p_>>",
+        "Field<\"tag\", ::hglrt::bundle_value<::std::tuple<::hgraph::Int, T_p_>>>",
         "NominalBundle<\"demo.abstract_boundaries\", \"Both\", false, ::hgraph::BundleParents<::hgl::demo_hgl::abstract_boundaries_hgl::m_::Base_hgl>",
         "Field<\"held\", ::hglrt::bundle_value<::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>>>>",
         "Field<\"next\", ::hglrt::bundle_value<::hglrt::recursive<",
@@ -405,6 +411,44 @@ fn whole_leaves_are_described_independently_of_delta_and_construction() {
     ] {
         assert!(unit.contains(expected), "missing {expected}");
     }
+    for invalid in ["Tail_hgl<0>", "Nonzero_hgl<0>"] {
+        assert!(!unit.contains(invalid), "instantiated {invalid}");
+    }
+}
+
+/// GEN-3, TYPE-10: a size expression and a requirement can both rule out
+/// an inferred leaf at zero while admitting the same template at two.
+#[test]
+fn inferred_leaves_must_meet_their_own_requirements_and_sizes() {
+    let unit = written(
+        "module m\n\
+         abstract struct Size<const N: i64> {}\n\
+         struct Tail<const N: i64> : Size<N> { rest: list<i64, N - 1> }\n\
+         struct Nonzero<const N: i64> : Size<N> requires N != 0 {}\n\
+         struct Both {\n    a: Size<0>?\n    b: Size<2>?\n}\n",
+    );
+    for leaf in ["Tail", "Nonzero"] {
+        assert!(!unit.contains(&format!("{leaf}_hgl<0>")), "{leaf}");
+        assert!(
+            unit.contains(&format!("{leaf}_hgl<2>>::value_meta()")),
+            "{leaf}"
+        );
+    }
+}
+
+/// GEN-10: the parameter after a forwarded pack still takes the last
+/// argument. C++ declares it before the pack.
+#[test]
+fn a_forwarded_pack_leaves_the_suffix_for_the_fixed_parameter() {
+    let unit = written(
+        "module m\n\
+         abstract struct Variadic<...Ts> { cells: tuple<...Ts> }\n\
+         struct Last<...Us, T> : Variadic<...Us, T> {}\n\
+         struct Probe { value: Variadic<i64, str, f64>? = null }\n",
+    );
+    assert!(
+        unit.contains("Last_hgl<::hgraph::Float, ::hgraph::Int, ::hgraph::Str>>::value_meta()")
+    );
 }
 
 /// The C++ of `program`, all of whose forms are written.

@@ -96,21 +96,45 @@ pub(crate) fn specialized_leaf(program: &Program, owner: Decl, parent: &Type) ->
         if (m, d) != (module, declaration) {
             return None;
         }
-        let given = read
-            .generics
-            .iter()
-            .map(|parameter| {
-                let slot = pattern_args.iter().position(|argument| match argument {
-                    GenericArgument::Type(Type::Parameter { at, .. }) => *at == parameter.at,
-                    GenericArgument::Constant(c) => {
-                        matches!(c.value, ConstantValue::Parameter { at, .. } if at == parameter.at)
-                    }
-                    _ => false,
-                })?;
-                arguments.get(slot).cloned()
-            })
-            .collect::<Option<Vec<_>>>()?;
-        if program.checked_struct_type(read, &given, pattern)? != *parent {
+        // GEN-10: a forwarded pack occupies one pattern position but
+        // takes a range in the application, possibly the empty range.
+        let Detail::Struct(above) = program.modules[*m].details.get(*d)? else {
+            return None;
+        };
+        let mut given = Vec::new();
+        for parameter in &read.generics {
+            let slot = pattern_args.iter().position(|argument| match argument {
+                GenericArgument::Type(Type::Parameter { at, .. }) => *at == parameter.at,
+                GenericArgument::Constant(c) => {
+                    matches!(c.value, ConstantValue::Parameter { at, .. } if at == parameter.at)
+                }
+                _ => false,
+            })?;
+            let index = (0..above.generics.len())
+                .find(|&i| above.taken(i, pattern_args.len()).contains(&slot))?;
+            let pattern_range = above.taken(index, pattern_args.len());
+            let actual = above.taken(index, arguments.len());
+            // In Parent<...Us, T> both Us and T can be arguments of
+            // the same parent pack. Count the suffix from its end.
+            let prefix = &pattern_args[pattern_range.start..slot];
+            let suffix = pattern_range.end - slot - 1;
+            let start = actual.start + prefix.len();
+            let end = actual.end.checked_sub(suffix)?;
+            let range = if matches!(parameter.kind, GenericKind::Pack { .. }) {
+                start..end
+            } else if prefix
+                .iter()
+                .any(|arg| matches!(arg, GenericArgument::Type(ty) if names_pack(program, ty)))
+            {
+                end.checked_sub(1)?..end
+            } else {
+                start..start + 1
+            };
+            given.extend_from_slice(arguments.get(range)?);
+        }
+        if program.checked_struct_type(read, &given, pattern)? != *parent
+            || !hgl_analyser::inferred_struct_fits(program, owner, &given)
+        {
             return None;
         }
         struct_type(program, owner, &given, None, &mut Keeps::default())
@@ -245,11 +269,22 @@ fn declares_delta(program: &Program, owner: Decl) -> Option<bool> {
 /// temporal itself or connects a leaf to a temporal ancestor.
 pub(in crate::emit) fn nominal_layout(program: &Program, owner: Decl) -> bool {
     declares_delta(program, owner) == Some(true)
-        || has_temporal_ancestor(program, &ancestors(program, owner))
+        || has_temporal_ancestor(
+            program,
+            &ancestors(program, owner),
+            &layout_queries(program, owner),
+        )
 }
 
-fn has_temporal_ancestor(program: &Program, ancestors: &[Type]) -> bool {
-    ancestors.iter().any(|parent| has_delta(program, parent))
+fn has_temporal_ancestor(program: &Program, ancestors: &[Type], queries: &[ConstantValue]) -> bool {
+    // TYPE-3: the parent arguments can name the leaf template's parameters.
+    let within = Declaring {
+        queries,
+        delta: true,
+    };
+    ancestors
+        .iter()
+        .any(|parent| has_delta_in(program, parent, Some(within)))
 }
 
 /// True where the struct application `ty` has an emitted C++ delta layout
@@ -258,6 +293,10 @@ fn has_temporal_ancestor(program: &Program, ancestors: &[Type]) -> bool {
 /// value, each declared field's delta property has a C++ type, and the
 /// application's C++ delta type is written.
 pub(in crate::emit) fn has_delta(program: &Program, ty: &Type) -> bool {
+    has_delta_in(program, ty, None)
+}
+
+fn has_delta_in(program: &Program, ty: &Type, within: Option<Declaring>) -> bool {
     let Type::Named {
         module,
         declaration,
@@ -283,7 +322,7 @@ pub(in crate::emit) fn has_delta(program: &Program, ty: &Type) -> bool {
         program,
         (*module, *declaration),
         arguments,
-        None,
+        within,
         &mut keeps,
     )
     .is_none()
@@ -1398,7 +1437,7 @@ impl Emitter<'_> {
         // nullable_of to agree with the ordinary nullable representation.
         // TYPE-6, TYPE-18: a whole leaf and the intermediate schemas
         // connecting it to a temporal parent need no delta of their own.
-        if has_delta || has_temporal_ancestor(program, &ancestors) {
+        if has_delta || has_temporal_ancestor(program, &ancestors, &queries) {
             let bundle = self.bundle_traits(
                 index,
                 &qualified,
