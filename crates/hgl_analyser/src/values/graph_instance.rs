@@ -1087,9 +1087,7 @@ impl GraphDestinations {
                 field_value_type(expected)
             };
             let place = format!("the field `{}`", field.name);
-            if completed
-                && let Some(read) = contextual_field_tail(typer, value, &field_expected)
-            {
+            if completed && let Some(read) = contextual_field_tail(typer, value, &field_expected) {
                 let fitted = typer.fit(read, &field_expected, &place);
                 resolve_contextual_tail(value, (fitted.kind, fitted.ty));
             } else if completed && whole(&value.ty) && value.ty != field_expected {
