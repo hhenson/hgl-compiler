@@ -200,9 +200,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
 
     /// Sets the entry of a key: `out[key] = value`.
     pub fn set(&mut self, key: K, value: V) {
-        self.edit().set(key, value);
-        // What `settle` would find: one entry at least is valid, and it ticks.
-        self.publish();
+        if self.edit().set_endpoint(key, value) {
+            self.publish();
+        } else {
+            self.settle();
+        }
     }
 
     /// Takes a key and its entry out, if it is there: `remove(out, key)`.

@@ -1,0 +1,35 @@
+module demo.deltas
+fn relay(value: i64?) -> i64? {
+    when { return value }
+}
+fn read(value: i64?) -> i64? {
+    when { return delta_value(value) }
+}
+fn published(step: i64) -> i64? {
+    when {
+        if step == 0 { return delta<i64?>() }
+        if step == 1 { return delta<i64?>(value: 7) }
+        return null
+    }
+}
+fn relay_list(values: list<i64?>) -> list<i64?> {
+    when { return values }
+}
+fn read_list(values: list<i64?>) -> list<i64?> {
+    when { return delta_value(values) }
+}
+test a_nullable_publishes_its_delta {
+    assert eval relay(value: [1, null, 2]) == [1, null, 2]
+    assert eval read(value: [1, null, 2]) == [1, null, 2]
+    assert eval published(step: [0, 1, 2]) == [null, 7, null]
+    # A cell written as the delta it publishes, a published null among them.
+    assert eval relay(value: [delta<i64?>(), delta<i64?>(value: 3), 4]) ==
+        [null, delta<i64?>(value: 3), delta<i64?>(value: 4)]
+    assert eval read(value: [delta<i64?>(), 5]) == [delta<i64?>(), 5]
+}
+test a_list_of_nullables_publishes_its_delta {
+    assert eval relay_list(values: [[1, null], [null, 2]]) == [[1, null], [null, 2]]
+    assert eval read_list(values: [[1, null], delta<list<i64?>>(updated: [0: delta<i64?>()])]) ==
+        [[1, null], delta<list<i64?>>(updated: [0: delta<i64?>()])]
+}
+# eval-run: compiler, 2 tests: TYPE-16, TST-5: replay and publish nullable deltas including null list members

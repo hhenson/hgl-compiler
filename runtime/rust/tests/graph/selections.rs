@@ -1,13 +1,11 @@
 //! Hand-wired selections. Keys 1 and 2 stand for "a" and "b" as in refs.rs.
 //! Compare what the reader sees, including quiet cycles and losses.
 
-use hgl_engine::{
-    Cx, Dict, Fault, Fields, In, Join, Keyed, NodeDesc, Out, Piece, Ref, Wiring, stored,
-};
+use hgl_engine::{Cx, Dict, Fault, Fields, In, Join, NodeDesc, Out, Piece, Wiring, stored};
 
 use crate::common::members::Act::{Clear, Remove, Set};
 use crate::common::members::{MAP, Random, drive, maybe};
-use crate::common::refs::{Activity, Entry, RefModified, Sample, desc, keyed, row, shows};
+use crate::common::refs::{Activity, Entry, QuoteAt, RefModified, Sample, desc, keyed, row, shows};
 
 type Quote = Fields<i64, 2>;
 
@@ -28,20 +26,10 @@ node! {
             Some(4) => out.remove(2),
             Some(5) => out.set(2, both()),
             Some(6) => out.set(1, bid()),
+            Some(8) => out.set(1, Quote::new(cx, [None, None])),
             _ => {}
         }
     }
-}
-
-node! {
-    /// FN-16. Remember the logical key when the return runs.
-    QuoteAt, 2, {}, (key: i64, book: Keyed<Quote>) -> Ref<Quote>,
-    |_own, out, _cx| {
-        if let Some(key) = key.value() {
-            out.name(book.at(*key));
-        }
-    }
-    const PASSIVE: u64 = 0b10;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,6 +83,50 @@ fn a_lost_field_is_removed() {
             ]
         );
     }
+}
+
+node! {
+    /// TIME-7, TIME-9, CTRL-13. Inspect both views even on a quiet walk.
+    Compare, 7, {}, (step: i64, book: Dict<i64, Quote>, selected: Quote) -> i64,
+    |_own, out, _cx| {
+        let direct = book.get(1).expect("the key stays a member");
+        assert_eq!(direct.valid(), selected.valid());
+        assert_eq!(direct.modified(), selected.modified());
+        assert_eq!(direct.lost(), selected.lost());
+        assert_eq!(delta(direct), delta(selected));
+        for i in 0..2 {
+            assert_eq!(direct.field(i).held_before(), selected.field(i).held_before());
+        }
+        match step.value() {
+            Some(1) => {
+                assert!(direct.field(0).held_before());
+                assert_eq!(delta(direct).removed, [1]);
+            }
+            Some(2) => assert_eq!(book.removed().collect::<Vec<_>>(), [1]),
+            Some(3) => assert!(!book.modified()),
+            Some(4) => assert!(!direct.field(0).held_before()),
+            _ => {}
+        }
+        if selected.modified() {
+            out.write(*selected.field(0).value().unwrap());
+        } else if selected.lost() {
+            out.write(-1);
+        }
+    }
+}
+
+/// TIME-7, TIME-9, END-4. A whole write can remove just the ask, then
+/// the last field. Repeating the empty write is silent until recovery.
+#[test]
+fn direct_and_selected_readers_agree_across_replacement_and_loss() {
+    shows("1 2 -1 _ 1", |w| {
+        let step = row(w, "0 1 2 3 4");
+        let edit = row(w, "0 6 8 8 1");
+        let book = w.node::<Book>((), (edit,));
+        let one = row(w, "1");
+        let selected = w.select(book, one);
+        w.node::<Compare>((), (step, book, selected))
+    });
 }
 
 /// TIME-10, CTRL-13, END-4. A model with no slots or stamps. A write of

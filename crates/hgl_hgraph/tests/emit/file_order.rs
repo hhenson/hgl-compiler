@@ -33,6 +33,45 @@ fn written(files: &[(&str, &str)]) -> Vec<File> {
 }
 
 /// UNIT-1: change the actual FileIds, keeping source names and text.
+fn check_order(paths: &[std::path::PathBuf]) {
+    let sources: Vec<_> = paths
+        .iter()
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect();
+    let mut files: Vec<_> = paths
+        .iter()
+        .zip(&sources)
+        .map(|(path, text)| (path.file_name().unwrap().to_str().unwrap(), text.as_str()))
+        .collect();
+    files.push(EXTRA);
+    let output = written(&files);
+    files.reverse();
+    let reversed = written(&files);
+    assert_eq!(output.len(), reversed.len(), "{paths:?}");
+    for (a, b) in output.iter().zip(reversed) {
+        assert_eq!(a.path, b.path, "{paths:?}");
+        assert!(a.text == b.text, "{paths:?}: {} differs", a.path);
+    }
+}
+
+/// UNIT-1: the SDK harness builds a whole folder as one program. Keep
+/// all its module parts, imports and operator candidates together.
+#[test]
+fn sdk_output_is_independent_of_file_order() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_cli/tests/hgraph/fixtures");
+    let mut paths = walk(&root);
+    paths.sort();
+    assert!(!paths.is_empty());
+    // Sorting puts files in the same directory next to one another.
+    for program in paths.chunk_by(|a, b| a.parent() == b.parent()) {
+        // parse_files supplies bundled core, which this program replaces.
+        if !program.iter().any(|file| file.ends_with("core.hgl")) {
+            check_order(program);
+        }
+    }
+}
+
+/// UNIT-1: each emitter fixture and the module it imports, if any.
 #[test]
 fn fixture_output_is_independent_of_file_order() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -40,38 +79,22 @@ fn fixture_output_is_independent_of_file_order() {
     paths.sort();
     assert!(!paths.is_empty());
     for path in paths {
-        let name = path.file_name().unwrap().to_str().unwrap();
-        let dependency = match name {
+        let dependency = match path.file_name().unwrap().to_str().unwrap() {
             "demo.apps.live.hgl" | "demo.apps.backtest.hgl" => "demo.apps.hgl",
             "demo.store.quotes.hgl" | "demo.store.failing.hgl" | "demo.store.unbuilt.hgl" => {
                 "demo.store.hgl"
             }
-            "demo.function_arguments.hgl" => "demo.callback_library.hgl",
-            "demo.instance_selection.hgl" => "demo.instance_selection_library.hgl",
-            "demo.packdepends_tests.hgl" | "demo.packdepends_rejections.hgl" => {
-                "demo.packdepends.hgl"
+            "demo.packdepends_rejections.hgl" => {
+                "../../../hgl_cli/tests/hgraph/fixtures/full/packs/demo.packdepends.hgl"
             }
-            "other.hgl" => "module-stems/types/point.hgl",
-            "m.two.ex_tra.hgl" => "m.two.hgl",
             // GEN-17: deliberately rejected without an expect-error annotation.
             "demo.packdepends_missing_member.hgl" => continue,
             _ => "",
         };
-        let source = fs::read_to_string(&path).unwrap();
-        let mut files = vec![(name, source.as_str())];
-        let imported;
-        if !dependency.is_empty() {
-            imported = fs::read_to_string(root.join(dependency)).unwrap();
-            files.push((dependency, &imported));
-        }
-        files.push(EXTRA);
-        let output = written(&files);
-        files.reverse();
-        let reversed = written(&files);
-        assert_eq!(output.len(), reversed.len(), "{name}");
-        for (a, b) in output.iter().zip(reversed) {
-            assert_eq!(a.path, b.path, "{name}");
-            assert!(a.text == b.text, "{name}: {} differs", a.path);
+        if dependency.is_empty() {
+            check_order(&[path]);
+        } else {
+            check_order(&[path, root.join(dependency)]);
         }
     }
 }
@@ -79,10 +102,13 @@ fn fixture_output_is_independent_of_file_order() {
 /// UNIT-1, FN-6, FN-17: same offsets and types, different parts.
 #[test]
 fn a_part_and_the_unnamed_file_have_distinct_stable_names() {
-    let main = ("m.two.hgl", include_str!("../fixtures/m.two.hgl"));
+    let main = (
+        "m.two.hgl",
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/modules/m.two.hgl"),
+    );
     let part = (
         "m.two.ex_tra.hgl",
-        include_str!("../fixtures/m.two.ex_tra.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/modules/m.two.ex_tra.hgl"),
     );
     let offset = |needle| {
         let start = main.1.find(needle).unwrap();

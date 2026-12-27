@@ -332,7 +332,7 @@ impl<T: Stored + Copy + Default, F: ReduceStep<Member = T, Acc = T>, K: Key> Tre
     }
 }
 
-fn publish<T>(out: &mut Out<'_, T>, result: Option<T>) {
+fn publish<T: Stored>(out: &mut Out<'_, T>, result: Option<T>) {
     match result {
         Some(value) => out.write(value),
         None => out.invalidate(),

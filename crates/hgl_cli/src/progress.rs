@@ -344,7 +344,13 @@ impl Sink for Json {
             "modules": status.modules,
             "elapsed": status.elapsed.as_secs_f64(),
         });
-        say(&format!("{event}\n"));
+        // The application inherits stderr and may leave a partial line.
+        let boundary = if status.phase == Phase::Running && status.step == Step::End {
+            "\n"
+        } else {
+            ""
+        };
+        say(&format!("{boundary}{event}\n"));
     }
 
     fn summary(&mut self, summary: &Summary) {

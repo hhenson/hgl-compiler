@@ -193,7 +193,7 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
             .finish_with(|cell, valid| cell.publish(now, valid));
     }
 
-    fn slot(&mut self, key: K, restoring: bool) -> u32 {
+    fn slot(&mut self, key: K, restoring: bool) -> (u32, Option<u32>) {
         let (at, previous) = self.table.slot(key, restoring);
         let slots = &mut self.table.slots;
         if let Some(old) = previous {
@@ -202,7 +202,7 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
             let stamp = slots[old].entry.stamp();
             slots[at].entry = Cell(Payload::Empty(stamp));
         }
-        at
+        (at, previous)
     }
 
     fn put(&mut self, at: u32, value: V) {
@@ -210,9 +210,28 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
         self.table.edit(at, 0, HELD | VALID | WRITTEN).put(value);
     }
 
+    /// TIME-7, TIME-9. A whole record can lose its last field while its
+    /// key remains. On a rewalk a new slot still shares the cycle baseline
+    /// with the retired entry (CTRL-13, END-10).
+    pub(super) fn set_endpoint(&mut self, key: K, mut value: V) -> bool
+    where
+        V: Stored,
+    {
+        let (at, previous) = self.slot(key, true);
+        let old = &self.table.slots[previous.unwrap_or(at)].entry;
+        let valid = value.prepare_write(old.place().map(Stamped::inside), self.table.open);
+        if valid {
+            self.put(at, value);
+        } else {
+            self.table.index.advance(&self.table.slots);
+            self.table.edit(at, VALID | WRITTEN, HELD).put(value);
+        }
+        valid
+    }
+
     /// Publishes one entry in a dictionary that bars nothing (TIME-7).
     pub(super) fn set(&mut self, key: K, value: V) {
-        let at = self.slot(key, true);
+        let (at, _) = self.slot(key, true);
         self.put(at, value);
     }
 
@@ -324,7 +343,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
     /// MAP-10. Start a member without publishing an entry value.
     pub fn enter(&mut self, key: K) -> Result<(), &'static str> {
         self.dict.table.check_write()?;
-        let at = self.dict.slot(key, true);
+        let (at, _) = self.dict.slot(key, true);
         self.dict.table.mark(at, 0, HELD);
         Ok(())
     }
@@ -364,7 +383,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
     /// END-11, END-4. Invalidate only this child. Remember the barrier
     /// even for an absent key, without publishing or adding that key.
     pub fn invalidate_entry(&mut self, key: K) {
-        let at = self.dict.slot(key, false);
+        let (at, _) = self.dict.slot(key, false);
         let table = &mut self.dict.table;
         if table.held(at) {
             table.invalidate(at);

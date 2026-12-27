@@ -42,10 +42,11 @@ lowering: partial
 hgraph: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
-  child on selection changes and leaves outside producers running. A temporal
-  `if` stops its child when the condition loses its value. When the condition
-  returns, the fresh child samples its held inputs. The SDK gate checks both
-  the restart and that an outputless branch stops in the loss cycle (#3524).
+  child on selection changes and leaves outside producers running. Losing the
+  condition or selector stops the child in that cycle, including a sink.
+  No case or default runs until a value returns. The fresh child samples
+  its held inputs even if the key is unchanged (`demo.branch_samples`,
+  #3524, #3834).
 - Captured inputs that flow to a reference input cross the parent `switch_` boundary
   as `::hgraph::REF<S>` so the original designation survives, including across nested
   forwarding graphs and sink branches (#2051). When the same input also requires a value
@@ -156,6 +157,14 @@ analyser: done
 
 lowering: partial
 
+- A connection block with a temporal exit used directly in a declaration,
+  assignment to a local or return takes its consumer and the remaining graph
+  into the continuing path (#3833, CTRL-10). An anonymous graph, including
+  a `map` callback, owns its own returns (FN-14).
+- A wiring-time exit in an operand returns before the call runs.
+- Left: a temporal exit in a nested connection block (`BLOCK_RETURN`)
+  and a return from the graph in a composed comprehension (`COMPREHENSION_RETURN`)
+  are reported where lowering cannot carry the continuation.
 - A temporal return in a fixed-position or resolved constant-range loop selects the
   enclosing graph result. Only its continuing arm runs the rest of that pass,
   later passes and the graph tail. A return inside a statement block has the same
@@ -297,7 +306,9 @@ lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
-- In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. A block with neither is reported defensively (`WIRE_BLOCK`).
+- In a graph, a block with no statements gives its tail as a connection. A returning
+  block follows CTRL-5 above. Other blocks with statements are `Block` steps.
+  A block with neither statements nor a tail is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

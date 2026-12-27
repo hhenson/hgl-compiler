@@ -4,7 +4,7 @@
 
 use crate::memory::{In, Out, Stamped, Stored};
 use crate::stored::registered;
-use crate::{Cx, NEVER};
+use crate::{Cx, NEVER, Time};
 
 /// Values a resolver can deliver. Scalars are written whole. A record
 /// carries a stamp per field, including when the field is another record.
@@ -32,6 +32,27 @@ pub struct Fields<T, const N: usize> {
 
 registered! {
     [T: Stored, const N: usize] Fields<T, N> { Self { parts } }
+
+    // TIME-7, TIME-9, CTRL-13. Rebase every child, including an omitted
+    // subtree whose history may be needed on another walk of this cycle.
+    fn prepare_write(&mut self, previous: Option<&Self>, now: Time) -> bool {
+        let mut valid = N == 0;
+        for (i, part) in self.parts.iter_mut().enumerate() {
+            let old = previous.map(|record| &record.parts[i]);
+            let before = old.map(|place| *place.history()).unwrap_or_default();
+            let present = part.stamp() > NEVER;
+            let holds = part.inside_mut().prepare_write(old.map(Stamped::inside), now);
+            *part.history_mut() = if present && holds {
+                valid = true;
+                before.changed(now)
+            } else if before.time() > NEVER {
+                before.changed(-now)
+            } else {
+                before
+            };
+        }
+        valid
+    }
 }
 
 impl<T: Default, const N: usize> Default for Fields<T, N> {
@@ -42,7 +63,7 @@ impl<T: Default, const N: usize> Default for Fields<T, N> {
     }
 }
 
-impl<T: Default, const N: usize> Fields<T, N> {
+impl<T: Stored + Default, const N: usize> Fields<T, N> {
     /// Make an entry for a whole write in this evaluation. An omitted
     /// field has no value.
     pub fn new(cx: &Cx<'_>, values: [Option<T>; N]) -> Self {
@@ -74,7 +95,7 @@ impl<T: Selected, const N: usize> Selected for Fields<T, N> {
                 None => {}
             }
         }
-        if source.is_some() {
+        if source.is_some() && (N == 0 || out.inside().parts.iter().any(|p| p.stamp() > NEVER)) {
             out.publish();
         } else {
             out.invalidate();
@@ -109,16 +130,22 @@ impl<'c, T, const N: usize> In<'c, Fields<T, N>> {
     }
 }
 
-impl<T: Default, const N: usize> Out<'_, Fields<T, N>> {
+impl<T: Stored + Default, const N: usize> Out<'_, Fields<T, N>> {
     /// Publish one field of a member's result, retaining the other fields
     /// and their timestamps (TIME-7). A loss starts the next record empty.
     pub fn set_field(&mut self, index: usize, value: T) {
         let now = self.now();
-        if !self.valid() {
+        if !self.valid() && !self.was_valid() {
             *self.inside() = Fields::default();
         }
-        Out::new(&mut self.inside().parts[index], now).write(value);
-        self.publish();
+        let mut child = Out::new(&mut self.inside().parts[index], now);
+        child.write(value);
+        let changed = child.changed();
+        if !child.valid() && !self.inside().parts.iter().any(|p| p.stamp() > NEVER) {
+            self.invalidate();
+        } else if changed {
+            self.publish();
+        }
     }
 }
 
@@ -126,16 +153,75 @@ impl<T: Default, const N: usize> Out<'_, Fields<T, N>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Dict;
+    use crate::views::Evaluation;
 
     type Quote = Fields<i64, 2>;
+
+    fn quote(ask: bool) -> Quote {
+        let mut q = Quote::default();
+        Out::new(&mut q.parts[0], 1).write(1);
+        if ask {
+            Out::new(&mut q.parts[1], 1).write(9);
+        }
+        q
+    }
+
+    /// TIME-9, MAP-10. A record of zero fields is a value. A record
+    /// containing only an invalid record is not, but retains membership.
+    #[test]
+    fn validity_is_recursive_at_the_write_boundary() {
+        let mut empty = Stamped::never(Dict::<i64, Fields<i64, 0>>::default());
+        Evaluation::new(&mut empty, 1).set(1, Fields::default());
+        assert!(In::new(&empty, 1).child(1).modified());
+
+        type Nested = Fields<Quote, 1>;
+        let mut book = Stamped::never(Dict::<i64, Nested>::default());
+        for (time, valid) in [(1, true), (2, false), (3, false), (4, true)] {
+            let mut nested = Nested::default();
+            let value = if valid { quote(true) } else { Quote::default() };
+            Out::new(&mut nested.parts[0], time).write(value);
+            Evaluation::new(&mut book, time).set(1, nested);
+            let view = In::new(&book, time);
+            let entry = view.get(1).unwrap();
+            for (modified, lost) in [
+                (view.modified(), view.lost()),
+                (entry.modified(), entry.lost()),
+            ] {
+                assert_eq!(modified, valid);
+                assert_eq!(lost, time == 2);
+            }
+            assert_eq!(view.valid(), valid);
+            assert_eq!(entry.valid(), valid);
+        }
+    }
+
+    /// CTRL-13, END-10. Replacing a payload and retiring a slot must
+    /// both retain the field history from before the first walk.
+    #[test]
+    fn direct_reads_retain_field_history_across_walks() {
+        for held in [false, true] {
+            for retire in [false, true] {
+                let mut book = Stamped::never(Dict::<i64, Quote>::default());
+                Evaluation::new(&mut book, 1).set(1, quote(held));
+                Evaluation::new(&mut book, 2).set(1, quote(true));
+                if retire {
+                    Evaluation::new(&mut book, 2).remove(1);
+                }
+                Evaluation::new(&mut book, 2).set(1, quote(false));
+                let direct = In::new(&book, 2).child(1);
+                assert!(direct.field(0).held_before());
+                assert_eq!(direct.field(1).held_before(), held);
+                assert_eq!(direct.removed_fields().next(), held.then_some(1));
+            }
+        }
+    }
 
     /// CTRL-13, CTRL-2. The intermediate target has an ask, the last
     /// target has none. Only the first reader may have held it before.
     #[test]
     fn a_second_walk_uses_the_same_cycle_baseline() {
-        let mut both = Quote::default();
-        Out::new(&mut both.parts[0], 1).write(1);
-        Out::new(&mut both.parts[1], 1).write(9);
+        let both = quote(true);
         let mut bid = Quote::default();
         Out::new(&mut bid.parts[0], 1).write(2);
 

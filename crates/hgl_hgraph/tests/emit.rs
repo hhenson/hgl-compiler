@@ -361,6 +361,92 @@ fn parts_share_a_header_and_link_without_shadowing_a_sibling_module() {
     assert_eq!(output.tests[0].identity(), "desk::passes");
 }
 
+/// #3790, GEN-2, TST-1, TST-15: the two tests share a unit. Follow the
+/// selected test's generic call across parts, leaving its neighbour's
+/// callee out. Registration changes without moving either statement map.
+#[test]
+fn a_named_link_follows_definitions_instead_of_whole_modules() {
+    use hgl_hgraph::provider::{Committed, ProviderFiles, no_provider};
+    use hgl_hgraph::{Entries, transpile_entries};
+
+    let inputs = [
+        (
+            "desk.hgl",
+            "module desk\n\
+            test first { assert keep(yes()) }\n\
+            test second { assert other() }\n",
+        ),
+        (
+            "generic.hgl",
+            "module desk part generic\n\
+            const fn keep<T>(value: T) -> T => value\n\
+            const fn yes() -> bool => nested()\n",
+        ),
+        (
+            "nested.hgl",
+            "module desk part nested\nconst fn nested() -> bool => true\n",
+        ),
+        (
+            "other.hgl",
+            "module desk part other\nconst fn other() -> bool => true\n",
+        ),
+    ];
+    let (sources, program, mut diagnostics) = analysed(&inputs);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let mut write = |entries| {
+        transpile_entries(
+            &lowered,
+            &|at, line| Some((sources.file(at.file).name().to_string(), line)),
+            ProviderFiles {
+                root: &no_provider,
+                header: &|_| Committed::Missing,
+            },
+            entries,
+            &mut diagnostics,
+        )
+    };
+    let all = write(Entries::All);
+    let names = ["desk::first".to_string()].into();
+    let selected = write(Entries::Named(&names));
+    assert!(
+        !diagnostics.has_errors(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let executable = &selected.executables[0];
+    let linked: Vec<_> = executable
+        .units
+        .iter()
+        .map(|&unit| selected.units[unit].source.as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            "modules/mod-desk.cpp",
+            "modules/mod-desk.part-generic.cpp",
+            "modules/mod-desk.part-nested.cpp"
+        ]
+    );
+    assert_eq!(selected.tests.len(), 2);
+    for (before, after) in all.tests.iter().zip(&selected.tests) {
+        assert_eq!(before.executable, after.executable);
+        assert_eq!(before.statements(), after.statements());
+    }
+    for (before, after) in all.files.iter().zip(&selected.files) {
+        if after.path == executable.source {
+            assert!(after.text.contains("desk::first"));
+            assert!(!after.text.contains("desk::second"));
+        } else {
+            assert_eq!(before, after);
+        }
+    }
+}
+
 /// UNIT-1, UNIT-6. A part declaring only types contributes to the
 /// shared header without adding an object to the test executable.
 #[test]
@@ -761,7 +847,7 @@ fn structs_with_tuple_fields_are_temporal_values() {
     let emitted = emit_with(
         &[(
             "demo.tuple_fields.hgl",
-            include_str!("fixtures/demo.tuple_fields.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/types/demo.tuple_fields.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -920,7 +1006,7 @@ fn configurations_are_written() {
     let emitted = emit_with(
         &[(
             "demo.configurations.hgl",
-            include_str!("fixtures/demo.configurations.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.configurations.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1020,7 +1106,7 @@ fn temporal_code_is_written() {
     let emitted = emit_with(
         &[(
             "demo.temporal.hgl",
-            include_str!("fixtures/demo.temporal.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/temporal/demo.temporal.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1094,7 +1180,7 @@ fn control_flow_is_written() {
     let emitted = emit_with(
         &[(
             "demo.control.hgl",
-            include_str!("fixtures/demo.control.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.control.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1137,7 +1223,9 @@ fn fixed_list_loop_wires_the_producer_once_before_both_positions() {
     let emitted = emit_with(
         &[(
             "audit.loop_nonlocal.hgl",
-            include_str!("fixtures/audit.loop_nonlocal.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.loop_nonlocal.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1305,7 +1393,9 @@ fn a_fallible_read_in_a_selected_temporal_child_is_written() {
     let emitted = emit_with(
         &[(
             "audit.raise_temporal_branch.hgl",
-            include_str!("fixtures/audit.raise_temporal_branch.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/graph/audit.raise_temporal_branch.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1323,7 +1413,9 @@ fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     let emitted = emit_with(
         &[(
             "audit.wiring_switch_in_temporal_arm.hgl",
-            include_str!("fixtures/audit.wiring_switch_in_temporal_arm.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.wiring_switch_in_temporal_arm.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1360,7 +1452,9 @@ fn a_covering_switch_is_written_as_a_loop_return_continuation() {
     let emitted = emit_with(
         &[(
             "audit.covered_switch_loop_return.hgl",
-            include_str!("fixtures/audit.covered_switch_loop_return.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.covered_switch_loop_return.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1554,7 +1648,9 @@ fn a_store_read_that_drives_branch_wiring_is_written() {
     let emitted = emit_with(
         &[(
             "demo.store.child_start.hgl",
-            include_str!("fixtures/demo.store.child_start.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.store.child_start.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1621,7 +1717,7 @@ fn activity_and_enums_are_written() {
     let emitted = emit_with(
         &[(
             "demo.activity.hgl",
-            include_str!("fixtures/demo.activity.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.activity.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1795,7 +1891,7 @@ fn windows_are_written() {
     let emitted = emit_with(
         &[(
             "demo.windows.hgl",
-            include_str!("fixtures/demo.windows.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.windows.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1851,7 +1947,7 @@ fn a_dictionary_trace_keeps_the_window_arrival_delta() {
     let emitted = emit_with(
         &[(
             "demo.window_trace.hgl",
-            include_str!("fixtures/demo.window_trace.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1883,7 +1979,7 @@ fn list_and_tuple_traces_keep_the_window_arrival_delta() {
     let emitted = emit_with(
         &[(
             "demo.window_trace.hgl",
-            include_str!("fixtures/demo.window_trace.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -2220,7 +2316,7 @@ fn references_are_written() {
     let emitted = emit_with(
         &[(
             "demo.references.hgl",
-            include_str!("fixtures/demo.references.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/temporal/demo.references.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -2447,7 +2543,9 @@ fn a_field_assignment_rebinds_the_var() {
         &[
             (
                 "demo.rebind_place.hgl",
-                include_str!("fixtures/demo.rebind_place.hgl"),
+                include_str!(
+                    "../../hgl_cli/tests/hgraph/fixtures/full/places/demo.rebind_place.hgl"
+                ),
             ),
             (
                 "m.hgl",
@@ -3191,7 +3289,7 @@ fn lifting_code_is_written() {
     let emitted = emit_with(
         &[(
             "demo.lifting.hgl",
-            include_str!("fixtures/demo.lifting.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.lifting.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -3377,7 +3475,10 @@ fn a_capture_of_an_unprovided_native_is_reported() {
 #[test]
 fn nested_forms_are_written() {
     let emitted = emit_with(
-        &[("demo.nested.hgl", include_str!("fixtures/demo.nested.hgl"))],
+        &[(
+            "demo.nested.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.nested.hgl"),
+        )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -3623,7 +3724,9 @@ fn a_dictionary_of_atomic_structs_is_written() {
     let emitted = emit_with(
         &[(
             "demo.atomic_struct_dict.hgl",
-            include_str!("fixtures/demo.atomic_struct_dict.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.atomic_struct_dict.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -3844,7 +3947,10 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
 #[test]
 fn list_code_is_written() {
     let emitted = emit_with(
-        &[("demo.lists.hgl", include_str!("fixtures/demo.lists.hgl"))],
+        &[(
+            "demo.lists.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/collections/demo.lists.hgl"),
+        )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -3914,7 +4020,10 @@ test generic_specializations_use_one_list_type {
 #[test]
 fn timing_is_written() {
     let emitted = emit_with(
-        &[("demo.timing.hgl", include_str!("fixtures/demo.timing.hgl"))],
+        &[(
+            "demo.timing.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.timing.hgl"),
+        )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -3949,7 +4058,10 @@ fn timing_is_written() {
 #[test]
 fn keyed_temporal_code_is_written() {
     let emitted = emit_with(
-        &[("demo.keyed.hgl", include_str!("fixtures/demo.keyed.hgl"))],
+        &[(
+            "demo.keyed.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.keyed.hgl"),
+        )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -5123,9 +5235,8 @@ integration_test live_helper {
     }
 }
 
-/// A unit holds every function of its module that is written, and is
-/// linked whole. The test has a separate entry (TST-2) and links every
-/// unit its own calls into, even for callees the test never uses.
+/// The test has a separate entry (TST-2) and supplies every unit its
+/// own calls into, even for callees the linker may discard.
 #[test]
 fn an_executable_links_what_its_units_call() {
     let emitted = emit(&[
@@ -5228,7 +5339,9 @@ fn defaults_naming_generic_parameters_are_written() {
     let emitted = emit_with(
         &[(
             "demo.generic_call_defaults.hgl",
-            include_str!("fixtures/demo.generic_call_defaults.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/generics/demo.generic_call_defaults.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -5248,7 +5361,10 @@ fn defaults_naming_generic_parameters_are_written() {
 #[test]
 fn value_code_is_written() {
     let emitted = emit_with(
-        &[("demo.values.hgl", include_str!("fixtures/demo.values.hgl"))],
+        &[(
+            "demo.values.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.values.hgl"),
+        )],
         &provides_values,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -5786,7 +5902,7 @@ fn temporal_structs_and_nullables_are_written() {
     let emitted = emit_with(
         &[(
             "demo.structs.hgl",
-            include_str!("fixtures/demo.structs.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.structs.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -5935,7 +6051,7 @@ fn composite_values_are_written() {
     let emitted = emit_with(
         &[(
             "demo.composites.hgl",
-            include_str!("fixtures/demo.composites.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.composites.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -5964,7 +6080,9 @@ fn generic_field_defaults_write_both_lambda_types() {
     let emitted = emit_with(
         &[(
             "demo.field_defaults.hgl",
-            include_str!("fixtures/demo.field_defaults.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/generics/demo.field_defaults.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -5988,7 +6106,9 @@ fn generic_field_defaults_write_both_lambda_types() {
 fn inherited_defaults_resolve_in_parent_order() {
     let emitted = emit(&[(
         "demo.inherited_defaults.hgl",
-        include_str!("fixtures/demo.inherited_defaults.hgl"),
+        include_str!(
+            "../../hgl_cli/tests/hgraph/fixtures/full/generics/demo.inherited_defaults.hgl"
+        ),
     )]);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     for name in [

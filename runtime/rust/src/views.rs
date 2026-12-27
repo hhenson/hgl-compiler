@@ -382,8 +382,17 @@ impl<'c, T> Out<'c, T> {
     /// and is one change (TIME-7).
     ///
     /// The generated code, not this, refuses a write after `invalidate` (TIME-7).
-    pub fn write(&mut self, value: T) {
-        self.publish();
+    pub fn write(&mut self, mut value: T)
+    where
+        T: Stored,
+    {
+        let previous =
+            (self.valid() || self.place.stamp() == -self.now).then_some(self.place.inside());
+        if value.prepare_write(previous, self.now) {
+            self.publish();
+        } else {
+            self.invalidate();
+        }
         // It would end the evaluation of the value that goes. A later edit begins
         // one of this value.
         self.finish = None;
