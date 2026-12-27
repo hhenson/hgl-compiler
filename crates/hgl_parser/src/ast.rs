@@ -209,8 +209,8 @@ impl ApplicationDecl {
 }
 
 impl StoreStmt {
-    /// The statement inside: an `InjectDecl`, or an `ExprStmt` that
-    /// holds a call.
+    /// The statement inside, normally an `InjectDecl` or a call in an
+    /// `ExprStmt`. Other application statements are kept for UNIT-14.
     pub fn statement(&self) -> Option<SyntaxNode> {
         self.syntax.children().next()
     }
