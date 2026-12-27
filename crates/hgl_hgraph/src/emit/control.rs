@@ -871,9 +871,7 @@ impl Emitter<'_> {
             } else {
                 "::hgraph::compiled::switch_".to_string()
             };
-            format!(
-                "::hgraph::Port<void>{{{WIRING}, {select}({arguments})}}.as<{schema}>()"
-            )
+            format!("::hgraph::Port<void>{{{WIRING}, {select}({arguments})}}.as<{schema}>()")
         };
         // CTRL-14: each of several connections has its own sample.
         let sampled = match schemas.len() {
