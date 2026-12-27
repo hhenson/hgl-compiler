@@ -177,7 +177,8 @@ pub struct Executable {
     /// only the registered tests and the definitions they use.
     pub units: Vec<usize>,
     /// The providers it links, as positions in [`Output::providers`]: its
-    /// units' modules' own, and those its units call.
+    /// units' modules' own and those its units call, or every provider
+    /// for a debugger launch.
     pub providers: Vec<usize>,
 }
 
@@ -538,7 +539,8 @@ fn transpile_with(
             }
         })
         .collect();
-    let (output, blocking) = assemble::output(program, &written, natives, entries);
+    let (output, blocking) =
+        assemble::output(program, &written, natives, entries, positions.debugger);
     // A piece of the program that reaches a piece of core's that is not
     // written is reported with what that piece lacks, once.
     for diagnostic in blocking {

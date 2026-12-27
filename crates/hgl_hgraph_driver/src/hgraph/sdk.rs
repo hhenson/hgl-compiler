@@ -258,7 +258,7 @@ fn cmake_ninja(ninja: &Path, _: &Path) -> Result<PathBuf, String> {
 
 /// A version of what is made for a toolchain: raised when what this
 /// driver makes changes, so that what an older `hgl` made is not used.
-const FORMAT: u32 = 6;
+const FORMAT: u32 = 7;
 
 /// The family of compilers a platform builds the hgraph target with
 /// (`docs/hgraph-target.md`): GCC on Linux, Apple clang on macOS. Each way
@@ -375,29 +375,31 @@ impl Family {
 
     /// Let the linker discard unused definitions even within one module
     /// object (#3789). Mach-O already has symbol-level subdivisions.
-    fn section_flags(self) -> &'static [&'static str] {
+    /// RUN-1: the debugger needs addresses even for unwired functions.
+    fn section_flags(self, debug: bool) -> &'static [&'static str] {
         match self {
-            Family::Gcc => &["-ffunction-sections", "-fdata-sections"],
-            Family::AppleClang => &[],
+            Family::Gcc if !debug => &["-ffunction-sections", "-fdata-sections"],
+            Family::Gcc | Family::AppleClang => &[],
         }
     }
 
     /// The flags a link takes beyond those CMake describes.
-    fn link_flags(self, lld: bool) -> Vec<String> {
+    fn link_flags(self, lld: bool, debug: bool) -> Vec<String> {
         match self {
             // An `RPATH` of the program's, which the loader reads for
             // what it loads where that has no `RUNPATH` of its own, so
             // that an executable run by hand finds what it can.
             Family::Gcc => {
-                let mut flags = vec![
-                    "-Wl,--disable-new-dtags".to_string(),
-                    "-Wl,--gc-sections".to_string(),
-                ];
+                let mut flags = vec!["-Wl,--disable-new-dtags".to_string()];
+                if !debug {
+                    flags.push("-Wl,--gc-sections".to_string());
+                }
                 if lld {
                     flags.push("-fuse-ld=lld".to_string());
                 }
                 flags
             }
+            Family::AppleClang if debug => Vec::new(),
             Family::AppleClang => vec!["-Wl,-dead_strip".to_string()],
         }
     }
@@ -921,13 +923,13 @@ impl Toolchain {
         let mut description = description_of(&target, self.family, &self.compiler)?;
         description.compile.extend(
             self.family
-                .section_flags()
+                .section_flags(self.debug)
                 .iter()
                 .map(|flag| flag.to_string()),
         );
         description
             .link
-            .extend(self.family.link_flags(self.lld.is_some()));
+            .extend(self.family.link_flags(self.lld.is_some(), self.debug));
         description.libraries = [
             runtime.join("lib"),
             self.hgraph.sdk.join("lib"),
@@ -1644,22 +1646,31 @@ mod tests {
     /// The suffix of a shared library on this platform.
     const SUFFIX: &str = std::env::consts::DLL_SUFFIX;
 
+    /// RUN-1: keep breakpoint addresses with either linker on Linux and on macOS.
     #[test]
-    fn unused_definitions_can_be_removed_by_each_linker() {
+    fn only_ordinary_builds_discard_unused_definitions() {
         assert_eq!(
-            Family::Gcc.section_flags(),
+            Family::Gcc.section_flags(false),
             ["-ffunction-sections", "-fdata-sections"]
         );
+        assert!(Family::Gcc.section_flags(true).is_empty());
         for lld in [false, true] {
-            assert!(
-                Family::Gcc
-                    .link_flags(lld)
-                    .iter()
-                    .any(|flag| flag == "-Wl,--gc-sections")
-            );
+            let mut ordinary = vec!["-Wl,--disable-new-dtags", "-Wl,--gc-sections"];
+            let mut debug = vec!["-Wl,--disable-new-dtags"];
+            if lld {
+                ordinary.push("-fuse-ld=lld");
+                debug.push("-fuse-ld=lld");
+            }
+            assert_eq!(Family::Gcc.link_flags(lld, false), ordinary);
+            assert_eq!(Family::Gcc.link_flags(lld, true), debug);
         }
-        assert!(Family::AppleClang.section_flags().is_empty());
-        assert_eq!(Family::AppleClang.link_flags(false), ["-Wl,-dead_strip"]);
+        assert!(Family::AppleClang.section_flags(false).is_empty());
+        assert!(Family::AppleClang.section_flags(true).is_empty());
+        assert_eq!(
+            Family::AppleClang.link_flags(false, false),
+            ["-Wl,-dead_strip"]
+        );
+        assert!(Family::AppleClang.link_flags(false, true).is_empty());
     }
 
     /// Lays out in `directory` an SDK in `hgraph-sdk`, stamped as an

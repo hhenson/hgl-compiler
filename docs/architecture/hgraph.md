@@ -703,12 +703,17 @@ pieces until each unit fits or holds one piece. Further units use suffixes
 `.2.cpp`, `.3.cpp` and so on. Each has its own line mappings (TST-15).
 A full build links all units of each reachable module and view. Most
 definitions in a shared module can be unused in any one executable.
-After the provider object checks (NATIVE-7), Apple's linker discards
+In ordinary builds, after the provider checks (NATIVE-7), Apple's linker discards
 unreachable definitions with `-dead_strip`. On Linux the compiler gives
 each function and datum its own section (`-ffunction-sections`,
 `-fdata-sections`) for GNU ld or lld to discard with `--gc-sections`.
 
-For `hgl test --test NAME` and `hgl run` (#3790), assembly records the
+Debug applications and tests keep every definition in the modules they
+link so breakpoints can bind even in unwired functions (RUN-1). They link
+all program providers to resolve native calls in those definitions. This
+also applies when the debug build uses optimised SDK libraries.
+
+For ordinary `hgl test --test NAME` and `hgl run` (#3790), assembly records the
 final unit of each definition after splitting. Starting at the chosen
 tests or run statement, it follows calls by module, declaration and
 instance suffix (GEN-2). A test-scoped candidate can give the same

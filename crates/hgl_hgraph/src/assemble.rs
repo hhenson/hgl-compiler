@@ -54,6 +54,7 @@ pub(crate) fn output(
     written: &[Written],
     natives: Natives,
     entries: Entries<'_>,
+    debugger: bool,
 ) -> (Output, Vec<Diagnostic>) {
     let include_tests = matches!(entries, Entries::All | Entries::Named(_));
     let core = program.core();
@@ -406,6 +407,11 @@ pub(crate) fn output(
     // The providers an executable links: its units' modules' own, and those
     // the units call.
     let linked = |owners: &BTreeSet<UnitOwner>| -> Vec<usize> {
+        // RUN-1, NATIVE-7: a debug link keeps even unwired definitions.
+        // Supply every provider so their native references resolve.
+        if debugger {
+            return (0..providers.len()).collect();
+        }
         let modules: BTreeSet<usize> = owners
             .iter()
             .flat_map(|owner| {
