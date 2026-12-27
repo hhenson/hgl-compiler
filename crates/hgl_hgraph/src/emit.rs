@@ -207,6 +207,7 @@ pub(crate) fn module(
         services,
         graphs,
         nodes: &lowered.nodes,
+        functions: &lowered.functions,
         operations: &lowered.operations,
         sites: None,
         called: Vec::new(),
@@ -290,6 +291,8 @@ struct Emitter<'a> {
     graphs: &'a Graphs,
     /// Concrete written nodes including their reader variants (ERR-15).
     nodes: &'a hgl_lower::nodes::Nodes,
+    /// Value functions with a body and their instances (FN-1, GEN-2).
+    functions: &'a hgl_lower::code::Functions,
     /// Which of core's operations each of its native functions is.
     operations: &'a hgl_lower::operations::Operations,
     /// What the body being written calls of services, or what the entry's

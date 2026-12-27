@@ -340,22 +340,10 @@ impl Parser<'_> {
     /// Any other opens what follows the `requires`, as the body does in
     /// `requires stable { return 1 }`.
     fn constraint_options_ahead(&self, n: usize) -> bool {
-        if self.nth(n) != LBrace || self.nl_at(n) {
-            return false;
-        }
-        let mut depth = 0;
-        for offset in n.. {
-            match self.nth(offset) {
-                LBrace => depth += 1,
-                RBrace if depth == 1 => {
-                    return self.nth(offset + 1) == LParen && self.suffix_at(offset + 1);
-                }
-                RBrace => depth -= 1,
-                Eof => break,
-                _ => {}
-            }
-        }
-        false
+        !self.nl_at(n)
+            && self
+                .matching_brace(n)
+                .is_some_and(|close| self.nth(close + 1) == LParen && self.suffix_at(close + 1))
     }
 
     /// ```text
@@ -438,7 +426,7 @@ impl Parser<'_> {
             return;
         }
         // A set may hold sets; `enter` bounds that nesting.
-        if self.at(LBrace) && self.enter() {
+        if self.at(LBrace) && !self.block_operand_continues() && self.enter() {
             self.start(ConstraintSet);
             self.bump();
             // LEX-5: line breaks do not count inside a constraint set.
@@ -475,7 +463,7 @@ impl Parser<'_> {
                 parser.current(),
                 LParen | LBracket | Dot | Plus | Minus | Star | Slash | SlashSlash | Percent
             );
-            if parser.errors == errors && !goes_on {
+            if parser.errors == errors && !goes_on && !parser.call_configuration_at(0) {
                 Verdict::Yes
             } else {
                 Verdict::No
@@ -488,5 +476,17 @@ impl Parser<'_> {
             self.binary_expr(ADDITIVE);
             self.restrict_runs(start, true);
         }
+    }
+
+    /// GEN-3, CTRL-10: a postfix suffix or arithmetic operator after
+    /// the brace continues an additive expression.
+    fn block_operand_continues(&self) -> bool {
+        self.matching_brace(0).is_some_and(|close| {
+            let next = close + 1;
+            self.postfix_kind_at(next).is_some()
+                || !self.nl_at(next)
+                    && super::expressions::binary_tier(self.nth(next))
+                        .is_some_and(|tier| tier >= ADDITIVE)
+        })
     }
 }

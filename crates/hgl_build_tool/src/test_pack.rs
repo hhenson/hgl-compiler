@@ -9,29 +9,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use clap::Subcommand;
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Result;
+use crate::{Result, list_checks, packed::children};
 
 const MANIFEST: &str = "target/debug/programs.json";
-
-/// The packed launcher stopped on a cancellation signal.
-#[derive(Debug)]
-pub(crate) struct Interrupted;
-
-impl std::fmt::Display for Interrupted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("packed tests interrupted")
-    }
-}
-
-impl std::error::Error for Interrupted {}
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -278,10 +265,10 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
         ))
     });
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
-    let staged_archive = stage.path().join("programs.tar.xz");
+    let staged_archive = stage.path().join("programs.tar.gz");
     checked(
         Command::new("tar")
-            .arg("-cJf")
+            .args(["--use-compress-program=gzip -1", "-cf"])
             .arg(&staged_archive)
             .args(["hgl-tests", "tree"])
             .current_dir(stage.path()),
@@ -330,57 +317,14 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
     Ok(tree)
 }
 
-// A group can return an error across a thread boundary. Keep its concrete type
-// so main can still distinguish cancellation from a test failure.
+// The second group must be able to send its result back to the main thread.
 type HarnessResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-/// Track both groups. An interrupt also prevents the next harness from starting.
-#[derive(Default)]
-struct Harnesses {
-    active: Vec<Pid>,
-    stopped: bool,
-}
-
-impl Harnesses {
-    fn watch() -> Result<Arc<Mutex<Self>>> {
-        let harnesses = Arc::new(Mutex::new(Self::default()));
-        let state = Arc::clone(&harnesses);
-        ctrlc::set_handler(move || {
-            let mut state = state.lock().expect("harness state");
-            state.stopped = true;
-            for &group in &state.active {
-                // A harness may ignore TERM. The build step is already stopping.
-                let _ = kill_process_group(group, Signal::KILL);
-            }
-        })?;
-        Ok(harnesses)
-    }
-
-    fn run(state: &Mutex<Self>, command: &mut Command) -> HarnessResult<ExitStatus> {
-        let mut child = {
-            let mut state = state.lock().expect("harness state");
-            if state.stopped {
-                return Err(Interrupted.into());
-            }
-            let child = command.process_group(0).spawn()?;
-            state.active.push(Pid::from_child(&child));
-            child
-        };
-        let status = child.wait();
-        let mut state = state.lock().expect("harness state");
-        state.active.retain(|&pid| pid != Pid::from_child(&child));
-        if state.stopped {
-            return Err(Interrupted.into());
-        }
-        Ok(status?)
-    }
-}
 
 fn test(
     tree: &Path,
     program: &Program,
     threads: usize,
-    harnesses: &Mutex<Harnesses>,
+    passes: Option<&Mutex<list_checks::Passes>>,
 ) -> HarnessResult<bool> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
@@ -394,15 +338,33 @@ fn test(
     } else {
         format!("     Running {} ({})", program.label, path.display())
     };
-    // A file keeps both streams together without waiting for descendants
-    // that inherited the harness's output pipe. Print one whole Cargo record.
+    // Keep each Cargo record together. Only stdout can earn list credit.
     let mut log = tempfile::tempfile()?;
-    command.stdout(log.try_clone()?).stderr(log.try_clone()?);
-    let status = Harnesses::run(harnesses, &mut command)?;
+    command.stdout(log.try_clone()?);
+    let credit = passes
+        .filter(|_| program.kind != "doc")
+        .zip(program.path.file_name().and_then(|name| name.to_str()));
+    if credit.is_none() {
+        command.stderr(log.try_clone()?);
+    }
+    let child = match children::spawn(&mut command) {
+        Ok(child) => child,
+        Err(error) if children::stopped() => return Err(error.into()),
+        Err(error) => {
+            eprintln!("error: could not start {}: {error}", path.display());
+            return Ok(false);
+        }
+    };
+    let status = children::wait(child).map_err(|e| e.to_string())?;
     let mut output = io::stdout().lock();
     writeln!(output, "{header}")?;
     log.rewind()?;
-    io::copy(&mut log, &mut output)?;
+    if let Some((passes, harness)) = credit {
+        let names = list_checks::collect_passes(BufReader::new(log)).map_err(|e| e.to_string())?;
+        passes.lock().unwrap().insert(harness.into(), names);
+    } else {
+        io::copy(&mut log, &mut output)?;
+    }
     if !status.success() {
         writeln!(
             output,
@@ -414,10 +376,12 @@ fn test(
     Ok(status.success())
 }
 
-fn tests(tree: &Path, programs: Vec<Program>, harnesses: &Mutex<Harnesses>) -> Result<bool> {
+fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Result<bool> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
+    children::watch()?;
+    let passes = check_lists.then(|| Mutex::new(list_checks::Passes::new()));
     let jobs = ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
         .into_iter()
         .filter_map(|key| env::var(key).ok())
@@ -429,21 +393,25 @@ fn tests(tree: &Path, programs: Vec<Program>, harnesses: &Mutex<Harnesses>) -> R
     if jobs == 0 {
         return Err("test thread count must be positive".into());
     }
-    groups(programs, jobs, |program, threads| {
-        test(tree, program, threads, harnesses)
+    let passed = groups(programs, jobs, |program, threads| {
+        test(tree, program, threads, passes.as_ref())
     })
-    .map_err(|error| error as Box<dyn std::error::Error>)
+    .map_err(|error| error as Box<dyn std::error::Error>)?;
+    if let Some(passes) = passes {
+        return list_checks::finish_workspace(tree, passed, passes.into_inner().unwrap());
+    }
+    Ok(passed)
 }
 
 /// #3812: at six threads, the analyser and the rest of the workspace
 /// took 170 and 167 seconds respectively. Keep the deadline checks in
 /// analyser_declarations alone, with all the step's threads (#3220).
 fn groups(
-    programs: Vec<Program>,
+    programs: Vec<&Program>,
     jobs: usize,
     run: impl Fn(&Program, usize) -> HarnessResult<bool> + Sync,
 ) -> HarnessResult<bool> {
-    let group = |selected: &[Program], threads| -> HarnessResult<bool> {
+    let group = |selected: &[&Program], threads| -> HarnessResult<bool> {
         let mut passed = true;
         for program in selected {
             // Unlike &&, &= runs every test after a failure.
@@ -478,7 +446,7 @@ fn groups(
 
 /// Run exactly the harnesses of the successful --no-run build, without
 /// building the tool separately or rediscovering stale binaries on disk.
-pub(crate) fn workspace(args: &[OsString]) -> Result<bool> {
+pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<bool> {
     let source = env::current_dir()?;
     let mut programs = Vec::new();
     let mut complete = false;
@@ -496,23 +464,36 @@ pub(crate) fn workspace(args: &[OsString]) -> Result<bool> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let harnesses = Harnesses::watch()?;
-    let passed = tests(&source, programs, &harnesses)?;
-    let docs = Harnesses::run(
-        &harnesses,
+    let passed = run_programs(&source, programs.iter().collect(), false)?;
+    let docs = children::spawn(
         Command::new("cargo")
             .args(["test", "--workspace", "--doc"])
             .args(args),
+    )?;
+    Ok(children::wait(docs)?.success() && passed)
+}
+
+fn read_pack(tree: &Path) -> Result<Pack> {
+    Ok(serde_json::from_slice(&fs::read(tree.join(MANIFEST))?)?)
+}
+
+/// Run the ordinary harnesses in a relocated workspace, then credit their
+/// exact passes to Linux's static list checks.
+pub(crate) fn workspace() -> Result<bool> {
+    let tree = env::current_dir()?;
+    let pack = read_pack(&tree)?;
+    run_programs(
+        &tree,
+        pack.programs.iter().collect(),
+        cfg!(target_os = "linux"),
     )
-    .map_err(|error| error as Box<dyn std::error::Error>)?;
-    Ok(passed && docs.success())
 }
 
 /// Relocate the pack once, then run programs with libtest's fixed thread count.
 pub(crate) fn run(mode: PackCommand) -> Result<bool> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
-    let pack: Pack = serde_json::from_slice(&fs::read(root.join("tree").join(MANIFEST))?)?;
+    let pack = read_pack(&root.join("tree"))?;
     let tree = relocate(root, &pack)?;
     let programs = match mode {
         PackCommand::All { shard, shards } => {
@@ -520,7 +501,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<bool> {
                 return Err("expected 1 <= shard <= shards".into());
             }
             pack.programs
-                .into_iter()
+                .iter()
                 .skip(shard - 1)
                 .step_by(shards)
                 .collect::<Vec<_>>()
@@ -528,7 +509,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<bool> {
         PackCommand::Crate { name } => {
             let dir = Path::new("crates").join(name);
             pack.programs
-                .into_iter()
+                .iter()
                 .filter(|p| p.crate_dir == dir)
                 .collect()
         }
@@ -578,8 +559,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<bool> {
                 .into());
         }
     };
-    let harnesses = Harnesses::watch()?;
-    tests(&tree, programs, &harnesses)
+    run_programs(&tree, programs, false)
 }
 
 /// #3812: every group runs even after a failure. A single job stays
@@ -594,14 +574,14 @@ fn fixed_groups_share_the_budget_and_keep_failures() {
     };
     let deadline = "tests/analyser/analyser_declarations.rs";
     for jobs in [1, 5] {
-        let programs = vec![
+        let programs = [
             program("hgl_analyser", deadline),
             program("hgl_analyser", "calls"),
             program("hgl_cli", "emit"),
             program("hgl_cli", "check"),
         ];
         let calls = std::sync::Mutex::new(Vec::new());
-        let passed = groups(programs, jobs, |p, threads| {
+        let passed = groups(programs.iter().collect(), jobs, |p, threads| {
             calls.lock().unwrap().push((p.label.clone(), threads));
             Ok(p.label != "emit")
         })

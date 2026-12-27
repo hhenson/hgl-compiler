@@ -532,6 +532,19 @@ fn two_statements_on_one_line_are_rejected() {
     // Both statements are in the tree.
     let outcome = run(Entry::Statements, "let a = 1 let b = 2");
     assert!(!outcome.has_error_node());
+
+    let after_return = run(Entry::Statements, "return let x = 1");
+    assert_eq!(after_return.findings.len(), 1);
+    assert_eq!(after_return.findings[0].rule, Some("LEX-6"));
+    assert_eq!(after_return.findings[0].at, "1:8");
+    assert!(
+        after_return
+            .tree
+            .children()
+            .map(|node| node.kind())
+            .eq([SyntaxKind::ReturnStmt, SyntaxKind::LocalDecl,])
+    );
+    assert!(!after_return.has_error_node());
 }
 
 #[test]
@@ -4280,5 +4293,138 @@ fn capture_configuration() {
     for options in ["", "retry: true", "restart: true, restart: false"] {
         let source = format!("let seen = capture{{{options}}}(share, x)");
         rejected(Entry::Statements, &source);
+    }
+}
+
+#[test]
+fn field_defaults_stop_before_keyword_member_names() {
+    // LEX-5, LEX-9: these names can start a field or continue an expression.
+    for (value, name) in [("1", "is"), ("if true { 1 }", "else")] {
+        let single = format!("struct S {{ x: i64 = {value}\n{name}: i64 }}");
+        let blank = format!("struct S {{ x: i64 = {value}\n\n{name}: i64 }}");
+        same_tree(Entry::Declarations, &single, &blank);
+        assert_eq!(declarations(&single).matches("StructMember[").count(), 2);
+    }
+    assert!(statements("x\nis S").contains("IsExpr["));
+    assert!(statements("if true { 1 }\nelse { 2 }").contains("\"else\""));
+}
+
+#[test]
+fn a_missing_initializer_leaves_a_named_function() {
+    // UNIT-13, FN-10: the next fn starts a declaration if a name follows it.
+    let outcome = run(Entry::Declarations, "const X: i64 =\nfn keep() {}");
+    assert!(!outcome.findings.is_empty());
+    assert!(outcome.tree.children().any(|node| {
+        node.kind() == SyntaxKind::FnDecl && node.text().to_string().contains("fn keep() {}")
+    }));
+    assert!(!outcome.outline().contains("FnExpr["));
+    assert!(declarations("fn make() =>\nfn(x) => x").contains("FnExpr["));
+}
+
+#[test]
+fn relations_take_full_additive_operands() {
+    // GEN-3, EXPR-10, CTRL-10: braces within an operand can belong to a
+    // configured call or an arithmetic operand.
+    for (right, expected) in [
+        ("op{step: 1}(2)", "OperatorConfig["),
+        ("{ 1 } + 1", "BinaryExpr[Block["),
+        ("{ [1] }[0] + 1", "BinaryExpr[IndexExpr[Block["),
+    ] {
+        let source = format!("fn f<const N: i64>() requires N == {right} {{}}");
+        let tree = declarations(&source);
+        assert!(
+            tree.contains("ConstraintRelation[") && tree.contains(expected),
+            "{tree}"
+        );
+        assert!(tree.ends_with("Block[\"{\" \"}\"]]"), "{tree}");
+    }
+    assert!(!declarations("fn f<const N: i64>() requires N == M {}").contains("CallExpr["));
+    assert!(
+        declarations("fn f<const N: i64>() requires N in { 1, 2 } {}").contains("ConstraintSet[")
+    );
+}
+
+#[test]
+fn blank_lines_leave_stranded_declaration_prefixes() {
+    // LEX-5, ERR-10, TST-17: neither marker owns anything past a blank line.
+    for (prefix, item, kind) in [
+        (
+            "@",
+            "timeout(5s)\nintegration_test live {}",
+            SyntaxKind::StoreStmt,
+        ),
+        (
+            "@",
+            "@timeout(5s)\nintegration_test live {}",
+            SyntaxKind::TestDecl,
+        ),
+        (
+            "@timeout(5s)",
+            "integration_test live {}",
+            SyntaxKind::TestDecl,
+        ),
+        ("export", "integration_test live {}", SyntaxKind::TestDecl),
+        ("export", "fn keep() {}", SyntaxKind::FnDecl),
+    ] {
+        let input = format!("{prefix}\n\n{item}");
+        let outcome = run(Entry::Declarations, &input);
+        assert!(!outcome.findings.is_empty());
+        let mut children = outcome.tree.children();
+        assert_eq!(children.next().unwrap().kind(), SyntaxKind::Error);
+        let recovered = children.next().unwrap();
+        assert_eq!(recovered.kind(), kind);
+        assert!(
+            recovered
+                .text()
+                .to_string()
+                .trim_start()
+                .starts_with(item.lines().next().unwrap())
+        );
+        assert!(
+            outcome
+                .findings
+                .iter()
+                .all(|finding| finding.at.starts_with("1:"))
+        );
+    }
+    accepted(
+        Entry::Declarations,
+        "@timeout(5s)\nintegration_test live {}",
+    );
+    accepted(Entry::Declarations, "export\nfn keep() {}");
+}
+
+#[test]
+fn broken_angle_types_leave_outer_closers_and_parameters() {
+    // GEN-3, GEN-17, LEX-8: a missing inner closer or a missing outer
+    // angle delimiter does not consume a following parameter.
+    for (broken, complete, at, closers) in [
+        (
+            "list<list<strip_null(T>>",
+            "list<list<strip_null(T)>>",
+            ">",
+            2,
+        ),
+        ("list<list<Ps[k>>", "list<list<Ps[k]>>", ">", 2),
+        ("list<list<i64>", "list<list<i64>, N>", ",", 1),
+        ("tuple<list<i64>", "tuple<list<i64>, T>", ",", 1),
+    ] {
+        let outcome = run(
+            Entry::Declarations,
+            &format!("fn f(x: {broken}, y: i64) {{}}"),
+        );
+        assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
+        assert!(
+            outcome.findings[0]
+                .message
+                .contains(&format!("found `{at}`"))
+        );
+        assert_eq!(outcome.outline().matches("Param[").count(), 2);
+        assert_eq!(outcome.outline().matches("\">\"").count(), closers);
+        assert!(outcome.outline().contains("Block[\"{\" \"}\"]"));
+        accepted(
+            Entry::Declarations,
+            &format!("fn f(x: {complete}, y: i64) {{}}"),
+        );
     }
 }

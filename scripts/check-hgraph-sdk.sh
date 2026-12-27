@@ -30,10 +30,18 @@ else
     command=(cargo test --locked -p hgl_cli --test hgraph "$@" --)
 fi
 
-# Each job gets a process group. The logger is outside the command's
-# group so it can finish writing after the native children are stopped.
+ticks_per_second=$(getconf CLK_TCK)
+if [[ ! $ticks_per_second =~ ^[1-9][0-9]*$ ]]; then
+    echo 'SDK needs a positive host CLK_TCK' >&2
+    exit 2
+fi
+poll_interval=$(LC_ALL=C awk -v ticks="$ticks_per_second" 'BEGIN { printf "%.9f", 1 / ticks }')
+
+# Each job gets a process group. A regular log file can be read after the
+# group exits even if the worker dies before it opens stdout.
 set -m
 worker=
+worker_log=
 stop=0
 drain_group() {
     if kill "-$1" -- "-$worker" 2>/dev/null; then
@@ -41,6 +49,12 @@ drain_group() {
         sleep 5
         kill -KILL -- "-$worker" 2>/dev/null || :
     fi
+    wait "$worker" 2>/dev/null || :
+    # Waiting for the leader and delivering KILL do not wait for its descendants.
+    while kill -0 -- "-$worker" 2>/dev/null; do
+        kill -KILL -- "-$worker" 2>/dev/null || :
+        sleep "$poll_interval"
+    done
 }
 
 cancel() {
@@ -48,8 +62,7 @@ cancel() {
     if [[ -n $worker ]]; then
         trap '' TERM INT
         drain_group "$((stop - 128))"
-        wait "$worker" 2>/dev/null || :
-        wait "$logger" 2>/dev/null || :
+        cat "$worker_log" || :
         exit "$stop"
     fi
 }
@@ -57,22 +70,20 @@ trap 'cancel 143' TERM
 trap 'cancel 130' INT
 
 run_logged() {
-    local log=$1 pipe=$1.pipe status=0 logged=0
+    local log=$1 status=0 logged=0
     shift
     [[ $stop -eq 0 ]] || return "$stop"
-    mkfifo "$pipe"
-    tee "$log" < "$pipe" &
-    logger=$!
+    worker_log=$log
+    : > "$log"
     (
         cd "$cwd" && exec "${command[@]}" "$@"
-    ) > "$pipe" &
+    ) > "$log" &
     worker=$!
     if [[ $stop -ne 0 ]]; then cancel "$stop"; fi
-    # A descendant can hold the pipe open after the harness exits.
     wait "$worker" || status=$?
     drain_group 15
     worker=
-    wait "$logger" || logged=$?
+    cat "$log" || logged=$?
     [[ $stop -eq 0 ]] || return "$stop"
     if [[ $status -ne 0 ]]; then return "$status"; fi
     return "$logged"

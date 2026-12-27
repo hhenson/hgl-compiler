@@ -181,13 +181,14 @@ impl<'r> Cx<'r> {
         wants.set(*member, node, want, wanted);
     }
 
-    /// Adds a hint for the node whose body ran.
-    pub(crate) fn hint(&mut self, at: Time) {
-        let node = self.node;
-        if let Some((instance, hints)) = &mut self.run {
-            let instance = *instance;
-            hints.push(at, Hint { instance, node });
-        }
+    /// Move or cancel this node's hint, returning its new place if queued.
+    pub(crate) fn update_hint(&mut self, old: Option<u32>, at: Option<Time>) -> Option<u32> {
+        let (instance, hints) = self.run.as_mut()?;
+        let hint = Hint {
+            instance: *instance,
+            node: self.node,
+        };
+        hints.update(old, at, hint)
     }
 
     /// The time of the cycle, HGL's `clock.evaluation_time`. In `start` it is the

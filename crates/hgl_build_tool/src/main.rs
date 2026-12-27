@@ -13,6 +13,7 @@ mod core_target;
 mod file_length;
 mod launch;
 mod list_checks;
+mod packed;
 mod records;
 mod release;
 mod sdk_stamp;
@@ -68,6 +69,11 @@ enum Mode {
         #[command(subcommand)]
         command: test_pack::PackCommand,
     },
+    /// Run the packed workspace and account for Linux's static list checks.
+    #[cfg(unix)]
+    PackedWorkspace,
+    /// Run the plain SDK and Core checks in one relocated pack.
+    PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
@@ -196,7 +202,7 @@ enum Mode {
 fn run(mode: Mode) -> Result<bool> {
     match mode {
         #[cfg(unix)]
-        Mode::TestWorkspace { cargo_options } => return test_pack::workspace(&cargo_options),
+        Mode::TestWorkspace { cargo_options } => return test_pack::cargo_workspace(&cargo_options),
         #[cfg(unix)]
         Mode::PackTests {
             archive,
@@ -204,6 +210,9 @@ fn run(mode: Mode) -> Result<bool> {
         } => test_pack::create(&archive, &cargo_options)?,
         #[cfg(unix)]
         Mode::Packed { command } => return test_pack::run(command),
+        #[cfg(unix)]
+        Mode::PackedWorkspace => return test_pack::workspace(),
+        Mode::PackedSdk { suite } => return packed::sdk(suite),
         Mode::CheckCore {
             hgl,
             core,
@@ -296,16 +305,17 @@ fn run(mode: Mode) -> Result<bool> {
 }
 
 fn main() -> ExitCode {
-    match run(Arguments::parse().mode) {
+    let result = run(Arguments::parse().mode);
+    #[cfg(unix)]
+    if packed::children::stopped() {
+        // The packed commands report cancellation as 128 + SIGTERM.
+        return ExitCode::from(143);
+    }
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("hgl_build_tool: {error}");
-            #[cfg(unix)]
-            if error.is::<test_pack::Interrupted>() {
-                // The former packed launcher reported a stop as 128 + SIGTERM.
-                return ExitCode::from(143);
-            }
             if error.is::<records::Unreadable>() {
                 ExitCode::from(2)
             } else {

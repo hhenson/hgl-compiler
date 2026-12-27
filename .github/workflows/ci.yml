@@ -121,7 +121,7 @@ jobs:
         shell: bash
         run: |
           case "$SHARDS" in
-            2|3) CARGO_PROFILE_DEV_STRIP=symbols cargo run --locked -p hgl_build_tool -- pack-tests programs.tar.xz ;;
+            2|3) CARGO_PROFILE_DEV_STRIP=symbols cargo run --locked -p hgl_build_tool -- pack-tests programs.tar.gz ;;
             *) scripts/test-workspace.sh --locked --no-fail-fast ;;
           esac
       - if: ${{ vars.HGL_TEST_SHARDS == '2' || vars.HGL_TEST_SHARDS == '3' }}
@@ -129,7 +129,7 @@ jobs:
         with:
           name: programs-${{ matrix.os }}
           overwrite: true
-          path: programs.tar.xz
+          path: programs.tar.gz
           if-no-files-found: error
       - name: Test the documentation site in Chrome
         if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
@@ -173,7 +173,7 @@ jobs:
           name: programs-${{ matrix.os }}
       - shell: bash
         run: |
-          tar -xf programs.tar.xz
+          tar -xf programs.tar.gz
           ./hgl-tests packed all \
             --shard ${{ matrix.shard }} --shards ${{ vars.HGL_TEST_SHARDS }}
 
