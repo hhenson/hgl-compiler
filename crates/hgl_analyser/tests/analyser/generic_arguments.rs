@@ -459,3 +459,21 @@ fn any_destinations_allow_descriptors() {
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// GEN-13a, EXPR-5: a struct argument in the signature gives an
+/// unmarked value parameter its expected type at a call.
+#[test]
+fn written_value_arguments_fit_their_places_in_the_signature() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Held<T, const n: T> { v: T }
+const fn plain<N>() -> Held<i64, N> => Held<i64, N>(v: 1)
+const fn good() -> i64 => plain<1>().v
+const fn bad() -> i64 => plain<"bad">().v #! type/type.mismatch EXPR-5
+feed sample<T, N>() -> Held<T, N>
+fn good_feed() -> i64 => sample<i64, 1>().v
+fn bad_feed() -> i64 => sample<i64, "bad">().v #! type/type.mismatch EXPR-5
+"#,
+    )]);
+}

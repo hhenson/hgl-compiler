@@ -102,9 +102,9 @@ pub(crate) fn response<'t>(program: &Program, ty: &'t Type) -> Option<(&'t Type,
 /// with the arguments `given` writes in place: the interface's `T` in
 /// `const n: T` is what the `serves` gives T (SVC-35 item 1).
 pub(crate) fn served_value_type(program: &Program, given: &Served, place: usize) -> Option<Type> {
-    let interface = given.interface?;
-    let ty = generic_value_type(program, interface, place)?;
-    let map: Vec<(Location, &Argument)> = signature_of(program, interface)?
+    let signature = signature_of(program, given.interface?)?;
+    let ty = generic_value_type(program, signature, place)?;
+    let map: Vec<(Location, &Argument)> = signature
         .generics
         .iter()
         .map(|generic| generic.at)
@@ -157,12 +157,15 @@ pub(crate) fn lone_parameter(argument: &Argument) -> Option<Location> {
     }
 }
 
-/// The type of value parameter `place` of the declaration `id`: the one
-/// it writes, or the one its places in the signature give it (SVC-35
-/// item 1). `None` where a call's argument gives it (item 2), and for a
+/// The type of value parameter `place` of the callable: the one
+/// it writes, or the one its places in the signature give it (GEN-13a,
+/// SVC-35 item 1). `None` where a call's argument gives it (item 2), and for a
 /// parameter that is no value.
-fn generic_value_type(program: &Program, id: Id, place: usize) -> Option<Type> {
-    let signature = signature_of(program, id)?;
+pub(crate) fn generic_value_type(
+    program: &Program,
+    signature: &Signature,
+    place: usize,
+) -> Option<Type> {
     let generic = signature.generics.get(place)?;
     match &generic.kind {
         GenericKind::Value(Type::Unknown) => {}

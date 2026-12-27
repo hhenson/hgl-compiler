@@ -59,6 +59,24 @@ enum CallbackOrder {
     Shared { index: usize, input: SourceUse },
 }
 
+/// GEN-13a: a callable's signature can give a bare value parameter
+/// its type through a struct argument.
+pub(super) fn callable_value_pattern<'s>(
+    program: &Program,
+    signature: &'s Signature,
+    index: usize,
+) -> Option<Cow<'s, Type>> {
+    let GenericKind::Value(ty) = &signature.generics[index].kind else {
+        return None;
+    };
+    if *ty == Type::Unknown
+        && let Some(inferred) = crate::services::generic_value_type(program, signature, index)
+    {
+        return Some(Cow::Owned(inferred));
+    }
+    Some(Cow::Borrowed(ty))
+}
+
 /// GEN-13: substitute known generics into a value parameter's declared
 /// type. An unresolved parameter leaves its place unknown.
 pub(super) fn generic_value_place(
@@ -530,12 +548,13 @@ impl<'a> Typer<'a> {
             .zip(&written.arguments)
             .enumerate()
             .filter_map(|(index, (slot, (_, argument)))| {
-                let (GenericKind::Value(ty), Argument::Constant(value)) =
-                    (&signature.generics[slot].kind, argument)
-                else {
+                let Argument::Constant(value) = argument else {
                     return None;
                 };
-                if !names_parameter(ty) || matches!(value.value, ConstantValue::Unknown) {
+                let ty = callable_value_pattern(self.env.program, signature, slot)?;
+                if (!matches!(ty, Cow::Owned(_)) && !names_parameter(&ty))
+                    || matches!(value.value, ConstantValue::Unknown)
+                {
                     return None;
                 }
                 sources[index].map(|node| (slot, node.retain()))
@@ -600,29 +619,27 @@ impl<'a> Typer<'a> {
 
     /// What the generic value parameters of a function are at a call,
     /// once its arguments are read: supplied constants that need a body
-    /// context are held to their parameters' types, and each one nothing
-    /// says anything of takes its default.
+    /// context are held to their parameters' types.
     ///
     /// GEN-13: a generic value parameter has an ordinary type, which
     /// may name a type parameter, the `T` of `<T, const fallback: T>`:
     /// what the call gives `fallback` says what `T` is where the
-    /// parameters have not. GEN-8: "A generic value parameter the call
-    /// does not give takes its default, when it has one."
+    /// parameters have not.
     pub(super) fn generic_values(
         &mut self,
         callee: &TokenSite,
-        declaration: &Declaration,
-        generics: &[GenericParameter],
-        (named, defaulted): (&[(usize, SourceUse)], &[usize]),
+        signature: &Signature,
+        named: &[(usize, SourceUse)],
         found: &mut [Option<Argument>],
     ) {
+        let generics = &signature.generics;
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         // GEN-12: in the order they are declared, whatever order the
         // call writes them in.
         let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
         ordered.sort_by_key(|(index, _)| *index);
         for (index, node) in ordered {
-            let GenericKind::Value(pattern) = &generics[*index].kind else {
+            let Some(pattern) = callable_value_pattern(self.env.program, signature, *index) else {
                 continue;
             };
             // ERR-9: a parameter passed on that does not fit has been reported.
@@ -632,7 +649,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let place = format!("the generic value parameter `{}`", generics[*index].name);
-            let expected = generic_value_place(pattern, &own, found);
+            let expected = generic_value_place(&pattern, &own, found);
             if self
                 .env
                 .program
@@ -658,8 +675,8 @@ impl<'a> Typer<'a> {
                 // Its type names a parameter nothing has said anything
                 // of: what it is given says.
                 let value = self.read_source(node, Some(&Type::Unknown));
-                infer(pattern, &value.ty, generics, found);
-                let expected = generic_value_place(pattern, &own, found);
+                infer(&pattern, &value.ty, generics, found);
+                let expected = generic_value_place(&pattern, &own, found);
                 self.fit(value, &expected, &place);
                 expected
             };
@@ -674,15 +691,6 @@ impl<'a> Typer<'a> {
                     value,
                 }));
             }
-        }
-        if !defaulted.is_empty() {
-            self.generic_defaults(
-                Location::new(self.env.file, callee.span),
-                declaration,
-                generics,
-                defaulted,
-                found,
-            );
         }
     }
 
