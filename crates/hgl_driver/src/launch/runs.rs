@@ -516,6 +516,12 @@ mod tests {
             let _ = finish.send(finish_on(&threads, &mut command, limit, &launched));
         });
         waiting.recv().expect("a thread waits for the executable");
+        // It said so just before its wait. A look at the executable that
+        // comes first would find an end that is already there, and hide a
+        // wait that misses a later one. So another launch, with no limit,
+        // runs from start to end before this one is let end.
+        let between = finish_on(&System, &mut Command::new("true"), None, runs);
+        assert!(between.unwrap().0.status.success());
         let id = runs.lock().running[0].id();
         Held {
             id,
