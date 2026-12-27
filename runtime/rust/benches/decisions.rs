@@ -9,12 +9,6 @@ use std::sync::{Arc, Barrier, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-// Allocate even the 1 MiB case on the heap. Keeping N in the type lets
-// rustc emit fixed-size copies as it would for a generated value.
-fn value<const N: usize>(byte: u8) -> Box<[u8; N]> {
-    vec![byte; N].into_boxed_slice().try_into().unwrap()
-}
-
 fn time(rounds: usize, mut publish: impl FnMut(usize)) -> f64 {
     let start = Instant::now();
     for i in 0..rounds {
@@ -169,41 +163,49 @@ fn retain<const N: usize>(n: usize, changed: usize, threaded: bool, share: bool)
     }
 }
 
-// D3. After selection, either fill one resolver field for all readers
-// or publish the candidate number. Both slots live on the heap. Each
-// reader uses the whole quote (up to 16 bytes), even in a larger record.
-// Hide the published slot from the optimiser between independent reads.
-fn reference<const N: usize>(readers: usize, link: bool) -> f64 {
-    let source = [value::<N>(1), value::<N>(2)];
-    let mut field = value::<N>(3);
-    let mut at = Box::new(0usize);
-    let read = |v: &[u8; N]| {
-        if N == 8 {
-            black_box(*v.first_chunk::<8>().unwrap());
-        } else {
-            black_box(*v.first_chunk::<16>().unwrap());
+// D3. Share one timed link loop across all records with the same read
+// width. Specialising on record size changed the generated instructions
+// for black_box even when the linked reads were identical.
+#[inline(never)]
+fn linked<const W: usize>(readers: usize, at: &mut usize, source: [&[u8; W]; 2]) -> f64 {
+    time(100_000, |i| {
+        *at = black_box(i);
+        for _ in 0..readers {
+            black_box(*source[*black_box(&*at)]);
         }
-    };
-    if link {
-        time(100_000, |i| {
-            *black_box(&mut *at) = black_box(i);
-            for _ in 0..readers {
-                read(&source[*black_box(&*at)]);
-            }
-        })
-    } else {
-        // Bound the amount copied per sample for large values.
-        let rounds = (64 * 1024 * 1024 / N).min(100_000);
-        time(rounds, |i| {
-            *black_box(&mut *field) = *source[black_box(i)];
-            for _ in 0..readers {
-                read(black_box(&*field));
-            }
-        })
-    }
+    })
 }
 
-fn compare(key: &str, prefer_copy: bool, measure: impl Fn(bool) -> f64) {
+fn reference<const N: usize, const W: usize>(case: &str, readers: usize) {
+    // Each slot starts on its own 128-byte line. Align within the heap
+    // buffers so even a 1 MiB record never goes through the stack.
+    #[repr(C, align(128))]
+    struct Index(usize);
+    let mut at = Box::new(Index(0));
+    let mut buffers = [1u8, 2, 3].map(|byte| vec![byte; N + 127]);
+    let [left, right, field] = buffers.each_mut().map(|buf| {
+        let offset = buf.as_ptr().align_offset(128);
+        buf[offset..].first_chunk_mut::<N>().unwrap()
+    });
+    let source = [&*left, &*right];
+    let quotes = source.map(|v| v.first_chunk::<W>().unwrap());
+    compare(&format!("D3 {case} -"), N <= 16, |link| {
+        if link {
+            return linked(readers, &mut at.0, quotes);
+        }
+        // Copy the entire record once. Both paths hide the published
+        // slot from the optimiser and consume W bytes per reader.
+        let rounds = (64 * 1024 * 1024 / N).min(100_000);
+        time(rounds, |i| {
+            *field = *source[black_box(i)];
+            for _ in 0..readers {
+                black_box(*black_box(&*field).first_chunk::<W>().unwrap());
+            }
+        })
+    });
+}
+
+fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
     // Warm both paths. Alternate which runs first to share changes in load.
     measure(false);
     measure(true);
@@ -268,7 +270,11 @@ fn matrix(load: &str) {
                     retain::<N>(n, changed, true, b)
                 });
             }
-            compare(&format!("D3 {case} -"), N <= 16, |b| reference::<N>(n, b));
+            if N == 8 {
+                reference::<N, 8>(&case, n);
+            } else {
+                reference::<N, 16>(&case, n);
+            }
         }
     }
     size::<8>(load);
