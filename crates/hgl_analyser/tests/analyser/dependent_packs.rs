@@ -635,6 +635,43 @@ fn a_forwarding_call_reports_what_no_entry_can_reach() {
     assert!(open.findings.is_empty(), "{}", open.report);
 }
 
+/// GEN-5, EXPR-2, FN-18: the forwarded pack supplies the callback's
+/// arguments. It cannot fill a missing ordinary operator parameter.
+#[test]
+fn a_forwarded_operator_pack_cannot_supply_an_ordinary_input() {
+    let check = |call: &str, input_type: &str| {
+        module(&format!(
+            r#"operator needs<R, ...Ps, ...As>(
+    f: const fn(...{{Ps}}) -> R, t: {input_type}, args: ...{{As for f}},
+) -> R
+impl const fn needs<R, ...Ps, ...As>(
+    f: const fn(...{{Ps}}) -> R, t: {input_type}, args: ...{{As for f}},
+) -> R => f(...args)
+const fn leaf(a: i64, b: i64) -> i64 => a - b
+const fn relay<R, ...Ps, ...As>(
+    f: const fn(...{{Ps}}) -> R, args: ...{{As for f}},
+) -> R => {call}
+const fn used() -> i64 => relay(leaf, 5, 2)"#
+        ))
+    };
+    for call in ["needs(f, ...args)", "needs(f, 1, ...args)"] {
+        let checked = check(call, "i64");
+        let [found] = checked.findings.as_slice() else {
+            panic!("{call}: {}", checked.report);
+        };
+        assert_eq!(found.code, "operator/operator.no_candidate", "{call}");
+        assert_eq!(found.rule, "GEN-5", "{call}");
+        assert!(checked.report.contains("`t`"), "{}", checked.report);
+    }
+    for (call, input_type) in [
+        ("needs{t: 1}(f, ...args)", "i64"),
+        ("needs(f, ...args)", "i64?"),
+    ] {
+        let checked = check(call, input_type);
+        assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
+    }
+}
+
 /// EXPR-10, FN-18: the braces give a parameter the declaration writes
 /// after the function. No position in the parentheses is kept for it, as
 /// those after the function are the function's own.

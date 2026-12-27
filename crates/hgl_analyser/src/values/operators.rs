@@ -5,7 +5,7 @@
 
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
-    Chosen, DependentCallback, DictionaryFallback, Given, Key, Settled, contains_sequence,
+    Chosen, DependentCallback, DictionaryFallback, Given, Key, Settled, bound, contains_sequence,
     typed_by_place, unreadable,
 };
 use super::modes::Modes;
@@ -31,6 +31,7 @@ use super::inference::{ExplicitGenerics, mentions};
 use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
+use super::pack_entries::spread_operands;
 use super::requirements::cycle_reported;
 use super::slots::{Takes, null_is_omission};
 use super::{Candidate, Typer};
@@ -306,6 +307,13 @@ impl<'a> Typer<'a> {
         // been reported, and one whose type is not known says nothing
         // of the candidates: the call is then not judged (ERR-9).
         let faulty = self.results.diagnostics.len() != request.reported;
+        if !faulty
+            && request.dependent.is_some()
+            && spread_operands(list).next().is_some()
+            && self.missing_forwarded_operator_input(&request, &given)
+        {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
         // A function in a pack declared for a callback is read once the
         // callback's parameters are matched (FN-8, FN-17), below.
         let unknown = given.iter().any(|given| {
@@ -369,6 +377,55 @@ impl<'a> Typer<'a> {
             return (ExprKind::ParentList(Box::new(value)), ty);
         }
         self.resolve_operator_call(request, given, dictionary_fallback)
+    }
+
+    /// GEN-5, EXPR-2, FN-18: a settled spread can leave an ordinary
+    /// operator input empty. Reject it before reflection can defer on a
+    /// forwarded callback whose own parameter names are still unknown.
+    fn missing_forwarded_operator_input(
+        &mut self,
+        request: &PublicRequest<'_, 'a>,
+        given: &[Given],
+    ) -> bool {
+        let call = request.call;
+        let missing = call.public.positional_parameters().find(|(slot, public)| {
+            !public.has_default
+                && !matches!(public.ty, Type::Nullable(_))
+                && !given
+                    .iter()
+                    .any(|argument| argument.key.public_parameter(call.public) == Some(*slot))
+                && !request.candidates.is_empty()
+                && request.candidates.iter().all(|&(_, _, signature)| {
+                    call.public
+                        .candidate_parameters(signature)
+                        .nth(*slot)
+                        .flatten()
+                        .is_some_and(|index| {
+                            let parameter = &signature.parameters[index];
+                            !parameter.has_default
+                                && !matches!(parameter.ty, Type::Nullable(_))
+                                && bound(signature, call.public, given, request.dependent)
+                                    .is_some_and(|places| {
+                                        places.iter().all(|place| place.parameter() != Some(index))
+                                    })
+                        })
+                })
+        });
+        let Some((_, parameter)) = missing else {
+            return false;
+        };
+        let name = call.name.text.as_ref();
+        self.report_branch_admission(error(
+            Category::Operator,
+            codes::OPERATOR_NO_CANDIDATE,
+            Location::new(self.env.file, call.name.span),
+            format!(
+                "no candidate of operator `{name}` can take the call without `{}`",
+                parameter.name
+            ),
+            "GEN-5",
+        ));
+        true
     }
 
     /// The public request of a named call: the generic arguments it
