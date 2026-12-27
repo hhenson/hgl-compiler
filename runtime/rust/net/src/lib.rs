@@ -21,6 +21,7 @@
 //! | [`feed`] | Every change of a subscription, in order | `codec` |
 //! | [`image`] | The current state, with what is pending collapsed | `codec` |
 //! | [`locator`] | Who serves a name | `wire` |
+//! | [`session`] | Channels between two processes | `frame`, `link`, `mux` |
 //!
 //! `feed` and `image` hand bytes to a channel and do not know what carries it.
 //! `mux` carries bytes and does not know what they mean. One part above all of
@@ -49,6 +50,7 @@ pub mod image;
 pub mod link;
 pub mod locator;
 pub mod mux;
+pub mod session;
 pub mod wire;
 
 use std::time::Duration;

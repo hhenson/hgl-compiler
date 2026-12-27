@@ -16,12 +16,13 @@ use super::control::{Outcome, ValueUse};
 use super::fit::widen_tail;
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
-use super::held::{ordinary_place, struct_with_a_window};
+use super::held::{held_type, ordinary_place, struct_with_a_window};
 use super::lifting::{captured_binding, captured_output};
 use super::modes::{CapturePlace, Modes};
+use super::operands::written_null;
 use crate::hir::{
-    BinaryOperator, Body, Expr, ExprKind, Hook, Local, Node, NodeMut, Stmt, Value, ValueCategory,
-    walk_statement_nodes, walk_statement_nodes_mut,
+    BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, Value,
+    ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
 };
 use crate::program::{DeclarationKind, Injectable, LocalKind};
 use crate::program_tables::Entry;
@@ -673,7 +674,8 @@ impl<'a> Typer<'a> {
     /// outside the hooks, and hold values too (TIME-5, TIME-6).
     fn ordinary_local(&mut self, ty: Type, kind: LocalKind, at: Location) -> Type {
         let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
-        if !kept && self.modes.hook().is_none() {
+        // SOURCE-1: ordinary locals in a source hold values too.
+        if !kept && self.modes.hook().is_none() && !self.modes.generating() {
             return ty;
         }
         let Some(structure) = struct_with_a_window(self.env.program, &ty) else {
@@ -729,7 +731,8 @@ impl<'a> Typer<'a> {
         let selections_before = self.results.selections().len();
         // ERR-7: "What it gives is bound with `let`".
         let binds_capture = annotation.is_none() && kind == LocalKind::Let;
-        let value = binder.default.and_then(|v| node.child(v)).map(|value| {
+        let written = binder.default.and_then(|v| node.child(v));
+        let value = written.as_ref().map(|value| {
             let initializer = Some(value.ungrouped().at());
             let binding = if binds_child {
                 initializer
@@ -749,7 +752,7 @@ impl<'a> Typer<'a> {
             let value = self.with_position(Modes::BINDING_CHILD, binding, |typer| {
                 typer.with_position(Modes::HOLDING_FUNCTION, holding_function, |typer| {
                     typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
-                        typer.expression(&value, annotation.as_ref())
+                        typer.expression(value, annotation.as_ref())
                     })
                 })
             });
@@ -762,18 +765,17 @@ impl<'a> Typer<'a> {
         // Its initializer evaluates the receiver and index, and every
         // read of the payload is represented at the consuming use.
         let child = binds_child
-            .then(|| self.child_origin(value.as_ref()?))
+            .then(|| {
+                let value = value.as_ref()?;
+                self.child_origin(value)
+                    .or_else(|| self.deferred_child_origin(value))
+                    .or_else(|| self.deferred_binding_origin(value, written.as_ref()?.view()))
+            })
             .flatten();
         let value = value.map(|value| {
             if child.is_some() {
                 let (ty, at) = (Type::Endpoint(Box::new(value.ty.clone())), value.at);
-                Expr {
-                    kind: ExprKind::ChildEndpointOf(Box::new(value)),
-                    ty,
-                    at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                }
+                Expr::unsettled(ExprKind::ChildEndpointOf(Box::new(value)), ty, at)
             } else {
                 value
             }
@@ -787,20 +789,28 @@ impl<'a> Typer<'a> {
         // is declared with no value ... it is assigned from there". Asked of
         // the type written, whether or not a local may have it.
         let assigned = value.is_some() || matches!(ty, Type::Nullable(_));
-        // An untyped `let` can hold the endpoint, which is passed on (ERR-14).
-        let holds_value = annotation.is_some() || kind != LocalKind::Let;
-        let ty = if holds_value {
+        // ERR-14, TIME-7: only the input or child itself is an endpoint.
+        // An expression computed from it (an if, a list) holds a value.
+        let whole = value
+            .as_ref()
+            .filter(|_| binds_child && child.is_none())
+            .and_then(|value| self.whole_input_origin(value))
+            .filter(|_| struct_with_a_window(self.env.program, &ty).is_some());
+        let ty = if child.is_some() || whole.is_some() {
+            ty
+        } else {
             let written = binder
                 .annotation
                 .and_then(|written| node.child(written))
                 .map(|written| written.at());
             let at = written.or_else(|| value.as_ref().map(|value| value.at));
             self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
-        } else {
-            ty
         };
         let at = Location::new(self.env.file, name.span);
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
+        if annotation.is_none() {
+            self.record_inferred_held_local(local, value.as_ref());
+        }
         if annotation.is_none()
             && !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
@@ -816,7 +826,7 @@ impl<'a> Typer<'a> {
         {
             self.flow.record_untyped(local, parameter);
         }
-        if let Some(origin) = child {
+        if let Some(origin) = child.or(whole) {
             self.flow.record_child(local, origin);
         }
         // TIME-8: a local a capability is bound to is that capability.
@@ -847,6 +857,35 @@ impl<'a> Typer<'a> {
             self.remember_immediate_local(local, value);
         }
         Stmt::Declare { local, value }
+    }
+
+    /// GEN-7d, TYPE-14: remember when a nullable inferred hook local
+    /// reads a non-nullable held payload in at least one instance.
+    fn record_inferred_held_local(&mut self, local: LocalId, value: Option<&Expr>) {
+        if self.modes.hook().is_some()
+            && matches!(self.flow.locals()[local].ty, Type::Nullable(_))
+            && value
+                .and_then(Expr::local_read)
+                .is_some_and(|source| self.held_read_rejects_null(source))
+        {
+            self.flow.record_held_null_rejection(local);
+        }
+    }
+
+    /// GEN-7d, TYPE-14: check each admitted held type of the input, or
+    /// reuse the result for a local that already reads it.
+    fn held_read_rejects_null(&self, source: LocalId) -> bool {
+        self.flow.rejects_held_null(source)
+            || self.is_temporal_input(source)
+                && self
+                    .atomic_input_projections(&self.flow.locals()[source].ty)
+                    .iter()
+                    .any(|ty| {
+                        !matches!(
+                            held_type(self.env.program, ty.omission_removed()),
+                            Type::Nullable(_) | Type::Unknown
+                        )
+                    })
     }
 
     /// EXPR-3: "`let` is immutable; `var` may be assigned within the
@@ -1013,7 +1052,19 @@ impl<'a> Typer<'a> {
             // TIME-7: an assignment to `out` publishes to the result.
             None if is_out => self.published(&value, &target, "the node's result").0,
             None => {
-                let value = self.expression(&value, Some(&target));
+                // TYPE-14, GEN-7d: a written null must fit every held
+                // type the initializer can have, including the non-nullable
+                // one. Leave the local's read type intact for other uses.
+                let expected = match &target {
+                    Type::Nullable(payload)
+                        if written_null(&value.ungrouped())
+                            && self.flow.rejects_held_null(local) =>
+                    {
+                        payload.as_ref()
+                    }
+                    _ => &target,
+                };
+                let value = self.expression(&value, Some(expected));
                 self.fit(value, &target, "the type of the `var`")
             }
             Some(operator) => {
@@ -1458,20 +1509,5 @@ fn place_indices<'e>(place: &'e Expr, indices: &mut Vec<&'e Expr>) {
         }
         ExprKind::Field { base, .. } => place_indices(base, indices),
         _ => {}
-    }
-}
-
-impl SourceUse {
-    /// EXPR-3: a member or index written directly as a place.
-    pub(super) fn projection(&self) -> bool {
-        self.direct()
-            && matches!(
-                self.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::GetAttr | CoreName::GetItem),
-                    ..
-                }
-            )
-            && !self.implied()
     }
 }

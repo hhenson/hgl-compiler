@@ -55,6 +55,8 @@ pub(super) struct RequiredOption {
     /// The type, or the constant with the declaration's generic arguments
     /// in place.
     pub(super) given: Argument,
+    /// GEN-16h: contextual constant readings for candidate admission.
+    pub(super) readings: Option<std::sync::Arc<crate::program_tables::OptionReadings>>,
     /// The constant's type, as a candidate declares it, or the type itself.
     pub(super) ty: Type,
 }
@@ -67,14 +69,48 @@ impl PartialEq for RequiredOption {
     }
 }
 
+impl RequiredOption {
+    /// GEN-16h: equal values alone cannot justify reusing admission.
+    /// A dependent slot will also reread the original expression.
+    fn same_readings(&self, other: &Self) -> bool {
+        if let (Some(left), Some(right)) = (&self.readings, &other.readings)
+            && left.scope.is_some()
+            && right.scope.is_some()
+        {
+            // EXPR-5: the trial in an open slot can overflow as an
+            // integer. Its value is unavailable until inference. A
+            // repeated expression in the same scope will reread alike.
+            return self.node == other.node && left.scope == right.scope;
+        }
+        self.given == other.given && self.readings == other.readings
+    }
+}
+
 /// What a requirement asks for beside its types and its result. It is part
 /// of what makes two requirements the same one (GEN-16d).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Asking {
     /// The options named, in the order of their names.
     pub(super) options: Vec<RequiredOption>,
     /// GEN-16b: whether a temporal candidate answers it too.
     pub(super) temporal: bool,
+    /// FN-17b–c: a callback requires its exact result, including no result.
+    pub(super) callback: bool,
+}
+
+/// GEN-16d.2: two constants with the same first reading may reach
+/// different candidates. Compare every viable context for a repeat.
+impl PartialEq for Asking {
+    fn eq(&self, other: &Self) -> bool {
+        self.temporal == other.temporal
+            && self.callback == other.callback
+            && self.options.len() == other.options.len()
+            && self
+                .options
+                .iter()
+                .zip(&other.options)
+                .all(|(a, b)| a.name == b.name && a.same_readings(b))
+    }
 }
 
 /// A requirement under test: its operator, the types it is supplied
@@ -96,14 +132,26 @@ pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>, Asking);
 /// nested levels, so every list written out is within it.
 pub(super) const REQUIRING: usize = 128;
 
+/// Which value leaves a condition untold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Unvalued {
+    /// A `bool` option the call gives no value here: one given at run
+    /// time, or a generic parameter of the caller.
+    Option,
+    /// A constant this compiler does not work out.
+    Constant,
+    /// ERR-9: a required option failed for the supplied generic arguments.
+    FailedOption,
+}
+
 /// A candidate whose `requires` this compiler cannot tell at a call that
 /// leaves nothing in it open (GEN-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::values) struct Unjudged {
     /// Its module, and its position in that module's `declarations`.
     pub(in crate::values) candidate: (usize, usize),
-    /// Whether that is for a constant this compiler does not work out.
-    pub(in crate::values) constant: bool,
+    /// The value that prevented judgment, including an evaluated failure.
+    pub(in crate::values) unvalued: Option<Unvalued>,
 }
 
 /// Observations a speculative read can leave behind. Replay roots and repeat
@@ -400,8 +448,8 @@ pub(in crate::values) struct SolverSnapshot {
 
 /// The active requirement tests, their cached answers and the records
 /// used to recognize or replay a recursive test (GEN-10, GEN-13, GEN-16).
-#[derive(Default)]
-#[cfg_attr(debug_assertions, derive(Clone, Debug, PartialEq))]
+#[derive(Clone, Default)]
+#[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
 pub(in crate::values) struct Solver {
     progress: SolverProgress,
     /// The requirements being tested, outermost first: each operator
@@ -1448,7 +1496,7 @@ impl Solver {
             && let Some((index, answer)) = self
                 .admission_answered
                 .as_ref()
-                .and_then(|cache| cache.iter().position(|(tested, _)| *tested == *key))
+                .and_then(|cache| cache.iter().position(|(tested, _)| tested == key))
                 .map(|index| {
                     (
                         index,
@@ -1789,7 +1837,7 @@ mod tests {
         solver.count_cycle();
         solver.note_unjudged(Unjudged {
             candidate: (0, 2),
-            constant: false,
+            unvalued: None,
         });
         assert_ne!(solver.snapshot(), base2);
         solver.restore(&mark);

@@ -208,6 +208,10 @@ pub enum Wired {
 pub struct Call {
     /// The selected declaration or anonymous graph, including reference mode (FN-16).
     pub callee: Callee,
+    /// Where the typed call is, by which a channel's call is found among
+    /// those of its body (SVC-13). It is the step's own place, but for a
+    /// captured call, which is at the name it calls (ERR-17.3).
+    pub site: Location,
     /// The concrete position in Instances (GEN-2).
     pub instance: Option<usize>,
     /// Runtime inputs in parameter order.
@@ -302,6 +306,9 @@ pub struct Held<'a> {
     pub raw: &'a [usize],
     /// Arguments held as a `T` where the parameter is a `T?` (TYPE-14).
     pub widened: &'a [usize],
+    /// ERR-17.3: where a captured call's callable is named, which is where
+    /// that call is. Any other call is where its expression is.
+    pub named: Option<Location>,
 }
 
 /// A call made by a harness or by a child with inputs held already.
@@ -339,7 +346,7 @@ pub(crate) fn statement(
             };
             let declared = &site.locals[*local];
             // ERR-7: decide before an empty block is stripped from its tail.
-            declares = Some(if matches!(value.kind, ExprKind::Capture(_)) {
+            declares = Some(if matches!(value.kind, ExprKind::Capture { .. }) {
                 Declaration::Capture
             } else {
                 Declaration::Local(declared.kind)
@@ -363,8 +370,8 @@ pub(crate) fn statement(
             value,
             at,
         } => {
-            let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = place.place_root().kind
-            else {
+            let root = place.place_root();
+            let Some(local) = root.local_read() else {
                 return Ok(None);
             };
             if !(site.is_connection)(local) {
@@ -372,7 +379,7 @@ pub(crate) fn statement(
             }
             (
                 *at,
-                builder.rebound_place(place, operator.is_some(), value, *at),
+                builder.rebound_place(place, &root.ty, operator.is_some(), value, *at),
                 Some(Output::Var(local)),
             )
         }
@@ -685,7 +692,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                 Ok(Operand::Local { local: *local })
             }
             ExprKind::Call { .. } if expr.is_lifted() => {
-                self.lift(expr, &[], &[], Some(&expr.ty), None)
+                self.lift(expr, expr.at, &[], &[], Some(&expr.ty), None)
             }
             ExprKind::Field { .. } | ExprKind::Index { .. } if property(expr).is_none() => self
                 .child(expr)
@@ -703,14 +710,14 @@ impl<'a, 'p> Builder<'a, 'p> {
             | ExprKind::Pairs(_) => self
                 .made(expr)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
-            ExprKind::Capture(call) => self.capture(expr, call),
+            ExprKind::Capture { call, named } => self.capture(expr, call, *named),
             ExprKind::Receive { form, call, .. } => self.receive(expr, *form, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {
                     ExprKind::Local(id) | ExprKind::Narrowed(id) if (site.is_connection)(id) => {
                         Operand::Local { local: id }
                     }
-                    ExprKind::Capture(_) => self.port(capture)?,
+                    ExprKind::Capture { .. } => self.port(capture)?,
                     _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
                 };
                 Ok(self.push(

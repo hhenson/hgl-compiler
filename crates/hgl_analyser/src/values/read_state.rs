@@ -17,7 +17,7 @@ use super::env::{Env, InstanceArguments};
 use super::modes::Modes;
 use super::operands::SourceUse;
 use super::read_flow::Flow;
-use super::read_results::{Event, ResultsMark, Sinks};
+use super::read_results::{Observations, ResultsMark, Sinks};
 use super::requirement_solver::{SolverContext, SolverFootprint, Tested};
 use super::selection::SelectionMark;
 use super::typer::{CapturedOutput, Fact};
@@ -51,6 +51,8 @@ impl ValueUse {
 pub(super) enum ExpressionFit {
     Value,
     InputPattern,
+    /// TYPE-10: an unsized list parameter accepts a sized block tail.
+    ListParameter,
 }
 
 // ---- Anonymous bodies (FN-7, FN-14) ----
@@ -124,6 +126,9 @@ pub(super) struct LiftedChild {
 pub(super) enum EntryKey {
     Key(PackKey),
     FromEnd(u64),
+    /// GEN-7a: two projections using the same constant parameter select
+    /// the same entry, even though only the instance knows its position.
+    Parameter(Location),
 }
 
 impl EntryKey {
@@ -134,6 +139,7 @@ impl EntryKey {
             return true;
         }
         let (pos, from_end) = match (self, other) {
+            (Self::Parameter(_), _) | (_, Self::Parameter(_)) => return true,
             (Self::Key(PackKey::Position(pos)), Self::FromEnd(from_end))
             | (Self::FromEnd(from_end), Self::Key(PackKey::Position(pos))) => {
                 (u64::try_from(*pos).ok(), *from_end)
@@ -529,16 +535,25 @@ impl WrittenStep {
     }
 }
 
-/// TIME-1, GEN-7: true where a guard on the child at `guard` can admit the
-/// read of the one at `read`, both written from one entry: the read begins
-/// with that path. A child known only when the program runs is checked then.
-pub(super) fn may_admit(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
-    read.contains(&WrittenStep::Runtime)
-        || read.len() >= guard.len()
-            && read
-                .iter()
-                .zip(guard)
-                .all(|(read, guard)| read.may_be(guard))
+/// What a test tells us about a path before fitting (TIME-1, TIME-9).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum DeferredProof {
+    /// The endpoint is valid. Its payload might be atomic (TYPE-9).
+    Valid,
+    /// A guard below this path or its own `all_valid` proves it has children.
+    Collection,
+    /// Its immediate children are all valid.
+    AllValid,
+}
+
+/// GEN-7: a prefix can match even if only the instance says which
+/// member or element a step selects.
+pub(super) fn may_prefix(guard: &[WrittenStep], read: &[WrittenStep]) -> bool {
+    guard.len() <= read.len()
+        && read
+            .iter()
+            .zip(guard)
+            .all(|(read, guard)| read.may_be(guard))
 }
 
 /// The input and path captured by an inferred `let` (ERR-14). A path
@@ -548,6 +563,8 @@ pub(super) struct ChildOrigin {
     pub(super) input: LocalId,
     pub(super) entry: Option<EntryKey>,
     pub(super) steps: Option<Vec<Step>>,
+    /// GEN-7, ERR-14: a pack child whose steps await the entry's type.
+    pub(super) deferred: Option<Vec<WrittenStep>>,
     /// The steps to the collection the last step is into, where each is
     /// named when the program is compiled, whether or not the last one is:
     /// `xs` of `xs[i]`. `None` for the input itself.
@@ -858,8 +875,8 @@ pub(super) enum Read {
 
 /// One kept reading.
 pub(super) struct Reading<'a> {
-    // GEN-5 observations follow the HIR without making a pure read impure.
-    pub(super) reports: Box<[Event]>,
+    /// GEN-5, ERR-10: selection and warning facts follow the cached HIR.
+    pub(super) observations: Observations,
     pub(super) expected: Expected,
     pub(super) context: Context<'a>,
     pub(super) read: Read,
@@ -868,7 +885,7 @@ pub(super) struct Reading<'a> {
     pub(super) patterns: Box<[(PatternKey, PendingPattern)]>,
     /// True when it reported nothing.
     pub(super) clean: bool,
-    /// True when it left typing unchanged apart from its deferred calls.
+    /// True when it left typing unchanged and all observations can be replayed.
     pub(super) pure: bool,
 }
 
@@ -896,8 +913,8 @@ pub(super) struct Context<'a> {
     /// Whether the construct's allowance was spent: a reading made then
     /// reads less.
     pub(super) spent: bool,
-    /// First selection observation of this reading.
-    pub(super) reports: usize,
+    /// First observation and journal entry of this reading.
+    pub(super) results: ResultsMark,
     /// First deferred format call made by this reading.
     pub(super) patterns: usize,
     /// What the reading may change besides the flow: compared after it.
@@ -907,7 +924,10 @@ pub(super) struct Context<'a> {
 /// The counts and positions a reading that records something moves.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Footprint {
-    pub(super) results: ResultsMark,
+    /// GEN-16i: evidence of which requirements the body uses.
+    pub(super) requirement_uses: usize,
+    /// OPS-2: direct calls and type queries kept for a later part check.
+    pub(super) deferred_bodies: usize,
     pub(super) type_queries: usize,
     pub(super) immediate_calls: Option<usize>,
     pub(super) graph_immediate_values: Option<usize>,

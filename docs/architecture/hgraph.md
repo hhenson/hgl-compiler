@@ -513,7 +513,7 @@ toolchain, workspace, and processes for native builds and runs.
 | `HGL_HGRAPH_SDK` | hgraph's C++ SDK prefix. Defaults to `../libexec/hgraph-sdk` beside the resolved executable |
 | `HGL_HGRAPH_DEPS` | The SDK's dependency prefix. Defaults to `../libexec/hgraph-deps` beside the resolved executable |
 | `HGL_HGRAPH_DEBUG` | hgraph's libraries built for debugging, which a debug build links: a directory laid out as a release's `libexec`, with the SDK in `hgraph-sdk` and its dependency prefix in `hgraph-deps`. Defaults to `../libexec/hgraph-debug` beside the resolved executable, where the `hgl-debug` package installs them |
-| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set (to a value other than `0`) and the resolved SDK's `hgl-sdk.txt` `tag` or `commit` is missing or differs from `HGRAPH_TAG` or `HGRAPH_COMMIT` |
+| `HGL_HGRAPH_ALLOW_TAG_MISMATCH` | Allows `build`, `test` and `run` to continue with a warning when set to a non-empty value other than `0` and the resolved SDK's `hgl-sdk.txt` `tag` or `commit` is missing or differs from `HGRAPH_TAG` or `HGRAPH_COMMIT` |
 | `CXX` | The compiler, of the platform's family: GCC 15 or later on Linux, Apple clang 21 or later on macOS. Otherwise, on Linux, the first of `g++-17`, `g++-16`, `g++-15`, `g++` on the `PATH` that is GCC 15 or later, and on macOS `clang++`. A compiler is known by the macros it defines (`-dM -E`), not by its name |
 | `HGL_CPP_FLAGS` | Flags added to every compile and link, the runtime library's too: `-O2`, `-g`, the sanitizers |
 | `HGL_NATIVE_CACHE` | Where builds are kept; otherwise `hgl/native` in the user's cache directory |
@@ -537,8 +537,13 @@ hgraph's libraries built for debugging where they are given, and the
 optimised ones otherwise (`choose` in `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`):
 those `HGL_HGRAPH_DEBUG` names; else, where neither `HGL_HGRAPH_SDK` nor
 `HGL_HGRAPH_DEPS` is set, those in `../libexec/hgraph-debug` beside the
-resolved executable, where their `hgl-sdk.txt` names the hgraph tag
-`hgl` is built for. Either is taken only whole (`hgraph/sdk/package.rs`):
+resolved executable. Automatic selection requires both `tag` and
+`commit` in the bundled SDK's `hgl-sdk.txt` to match `HGRAPH_TAG` and
+`HGRAPH_COMMIT`. If either differs or is missing, the driver selects the
+optimised libraries even with `HGL_HGRAPH_ALLOW_TAG_MISMATCH` set. For an
+explicit `HGL_HGRAPH_DEBUG` package, the override can accept an SDK tag
+or commit mismatch with the warning described above.
+Either package is taken only whole (`hgraph/sdk/package.rs`):
 laid out as above; its SDK's `hgl-sdk.txt` saying `build-type=Debug`;
 the CMake packages a build configures from, hgraph's, fmt's, spdlog's
 and simdjson's, each there with every library it imports there; each of
@@ -561,12 +566,19 @@ description of a program are configured with the libraries' own build
 type, `Debug` for hgraph's debug libraries and `Release` for the
 optimised ones, which picks what a package imports where it imports a
 library of each configuration, so that a program links the build of fmt
-and spdlog hgraph's libraries were built against; the description takes
-none of the build type's flags. A debug build's runtime library is
-compiled with `-O0 -g` alone, whichever libraries it links. A debug build
-says on standard error, before it builds, which it links, and why where
-it links the optimised ones, and its JSON description says it too
-(below).
+and spdlog hgraph's libraries were built against. The description uses
+the toolchain's flags alone. A debug build appends `-O0 -g` to
+`HGL_CPP_FLAGS` in `CMAKE_CXX_FLAGS`. For the runtime library it clears
+`CMAKE_CXX_FLAGS_<CONFIG>` and `CMAKE_SHARED_LINKER_FLAGS_<CONFIG>`
+for the selected configuration, `DEBUG` or `RELEASE`.
+
+Before building, a debug build reports the selected libraries and any
+fallback reason on standard error. A successful
+`hgl build --debug --format json` includes `debugLaunch` for the
+application selected with `--application` or when the program has exactly
+one application and it is unblocked. Its `hgraph` object gives
+`libraries` (`debug` or `optimised`), `sdk` (the SDK prefix) and
+`dependencies` (the dependency prefix).
 
 Every CMake `hgl` runs, for an ordinary build and a debug one, finds
 packages in the SDK and the dependency prefix alone (`CONFINED` in
@@ -618,8 +630,8 @@ family and version, the build banner from the same predefined-macro probe,
 the selected `ld.lld` version, the flags, the runtime library's sources,
 the [precompiled header setting](cli.md#precompiled-c-header)
 and the compiler's environment (`MACOSX_DEPLOYMENT_TARGET` and `SDKROOT`
-on macOS). Under a lock, the runtime
-library is configured, built and installed with CMake; a small CMake
+on macOS). Under a lock, the driver marks the cache entry before CMake
+configures, builds and installs the runtime library. A small CMake
 project of the driver's own, a program linked with it, is configured,
 and CMake's file API describes how CMake compiles and links it, which
 is the description every generated unit is built with
@@ -640,10 +652,12 @@ each library on the way; it is run with no variable, as
 `DYLD_LIBRARY_PATH` naming the dependency prefix would load
 conda-forge's libc++ in place of the system's.
 
-A program's workspace is `programs/<hash>` under the cache, keyed by its
-source roots, or the directory named by `--out` or `--keep`. Both flags
-work on `hgl build`, `hgl run` and `hgl test`. The driver holds the workspace
-lock through the build and until its last executable ends. A stop during
+A program's default workspace under the cache is `programs/<hash>` for
+ordinary builds and `debug-programs/<hash>` for `hgl build --debug`, keyed
+by its source roots. An explicit `--out` or `--keep` directory takes
+precedence in either mode. Both flags work on `hgl build`, `hgl run` and
+`hgl test`. The driver holds the workspace lock through the build and
+until its last executable ends. A stop during
 preparation exits immediately. A first stop while waiting for a native tool
 lets that tool exit before the driver exits. A second stop exits immediately.
 Ninja inherits the workspace lock, and tools building the SDK runtime and
@@ -664,6 +678,11 @@ changes identity, the driver checks both stamp paths against the current
 roots before moving a recognized stamp aside. The build still reports
 the original error. An input at a stamp path takes precedence over
 changing that stamp (#3476).
+
+Before starting Ninja for a build, the driver checks its logs, the logs'
+`.recompact` paths, `.ninja_lock`, and the compiler depfile for each planned
+object against the same sources. It rejects unresolved symlinks at these
+outputs because the tools can create directories before writing them (#3550).
 
 `hgl build ROOT...` checks the program, writes production files and builds
 its production units and application executables. `--tests` includes test
@@ -686,8 +705,13 @@ The linker takes all units of each reachable module and view.
 workspace using `ninja -t compdb` for its module, entry and provider rules.
 The version 1 JSON description includes its absolute path as
 `compileCommands` when requested. A reused build can restore the
-database without compiling. An unchanged database keeps its timestamp,
-and a command without the flag leaves it alone.
+database without compiling. An unchanged database keeps its timestamp.
+An ordinary rebuild without `--compile-commands` leaves the database
+alone. With `--clean`, cleanup removes it if its contents match the
+recorded digest, even without an export request. Cleanup preserves
+edited and unrecorded databases.
+An export checks the database path against the sources on both cold and
+reused builds (#3550).
 
 The providers of the program's own native functions and adaptors
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
@@ -714,8 +738,13 @@ core, every file under `native/hgraph/` of each tree the sources are in and
 where each link to a directory there leads, where each source's providers
 are kept or why it has none, the HGL compiler version and executable
 contents, the prepared toolchain and flags, and any application
-replacements. The inventory
-records whether the tests were built. `hgl run` and `hgl test` reuse the
+replacements. Provider scans skip the selected toolchain's cache entry during
+preparation and recovery. Other entries need a local cache marker or a valid
+local description. In workspaces, generated C++ sources and provider digests
+need their compiler header, and compiled or linked outputs need a matching
+stamp digest. The output preflight protects scanned provider inputs alongside
+discovered HGL sources.
+The inventory records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
 A rebuild atomically moves the previous stamp aside. A failed or interrupted
 build leaves no runnable stamp. Its predecessor's digests remain available
@@ -781,23 +810,14 @@ at once, `failed interrupted`, and a second interrupt of `hgl` ends it
 too. The executable's standard input closed is such a request: what
 started it is gone.
 
-The crate's tests compare the C++ written for its fixture programs,
-`demo.calc`, `demo.values` (value code of every form written),
+The emitter tests compare the C++ written for fixture programs such as
 `demo.composites` (structs, sets, dictionaries and deltas),
-`demo.temporal` (the temporal forms written), `demo.windows` (windows),
-`demo.references` (`ref` parameters and results), `demo.apps` (the
-store and applications), `demo.timing` (schedulers, alarms and
-sources with hooks), `demo.activity` (an input's activity and an
-enum's temporal form), `demo.lifting` (lifted calls and captures),
-`demo.control` (control flow over connections), `demo.composites`
-(structs, sets, dictionaries and deltas), `demo.structs` (temporal
-structs, tuples and nullables), `demo.keyed` (a temporal set and
-dictionary), `demo.lists` (the temporal list) and `demo.nested` (forms
-made of other families' forms), with goldens under
-`crates/hgl_hgraph/tests/goldens/` (`HGL_UPDATE_GOLDENS=1 cargo test -p
-hgl_hgraph --test emit` writes them again; core's module is left out of
-them) and check what blocks what. `crates/hgl_cli/tests/hgraph.rs` checks
-the driver: what is said with no SDK and with a compiler not of the
+`demo.configurations` (configurations) and `demo.natives` (native calls).
+The [golden directory](../../crates/hgl_hgraph/tests/goldens/) lists all
+sets. `HGL_UPDATE_GOLDENS=1 cargo test -p hgl_hgraph --test emit` rewrites
+them, omitting core's module. The tests also check what blocks what.
+`crates/hgl_cli/tests/hgraph.rs` checks the driver: what is said with no
+SDK and with a compiler not of the
 platform's family, `emit` and `run`; and, given an
 SDK, the whole route, that a failed build runs no older executable,
 that `demo.values`, `demo.composites`, `demo.temporal`, `demo.windows`, `demo.references`, `demo.timing`, `demo.activity`, `demo.lifting`, `demo.control`, `demo.structs`, `demo.keyed`, `demo.lists` and `demo.nested` pass, where a failure is
@@ -1171,12 +1191,15 @@ For this checkout's own tag (`HGRAPH_TAG`), the script takes only the
 locked commit (`HGRAPH_COMMIT`) and its files: an SDK already in `DIR`, a
 checkout and a staged commit of the tag at another commit are refused, and
 the files it builds, checked out or staged, must give `HGRAPH_SOURCE_TREE`,
-so a changed, added or removed file is refused before CMake runs. `hgl` refuses an SDK, Release or Debug, whose stamp
-names another tag or commit unless `HGL_HGRAPH_ALLOW_TAG_MISMATCH` is set,
-and gives `runtime/hgraph` the tag and commit, whose CMake refuses an SDK
-not stamped with them and `arrow=off`, each on one line, and finds hgraph's
-package, fmt, spdlog and simdjson only in each checked prefix's own
-`lib/cmake/NAME`: a package directory cached for another SDK, given, or of
+so a changed, added or removed file is refused before CMake runs.
+For a matching SDK, `hgl` passes both pins, `HGL_HGRAPH_TAG` and
+`HGL_HGRAPH_COMMIT`, to CMake even when the override is set. For a
+mismatch accepted by `HGL_HGRAPH_ALLOW_TAG_MISMATCH`, it omits both pins.
+The runtime's CMake checks the stamp when it has a supplied or locally
+resolved pin. It requires one line for each pinned field and one
+`arrow=off` line. It finds hgraph's package, fmt, spdlog and simdjson
+only in each checked prefix's own `lib/cmake/NAME`: a package directory
+cached for another SDK, given, or of
 another SDK below the checked one is replaced by it. What is found is
 compared, resolved, with those exact directories under the canonical
 prefix, so a `lib` that is a symlink to another SDK's refuses. Every
@@ -1192,10 +1215,11 @@ since to another, even an older one, is refused.
 `build-type=Debug` line. A Release stamp omits the field entirely.
 Every reader of the stamp (`hgl`, the
 runtime CMake, the provisioner's reuse, packaging and the release audit)
-keeps one rule: the stamp is lines ended by LF, with no NUL or CR byte
-anywhere, so a CRLF stamp is refused whole; each field it reads is exactly
-one line, a blank one counted, whose value is compared as it is. They are
-all tested against the cases of `scripts/tests/sdk-stamps.txt`. The SDK is 14 MB (54 MB with Arrow), and
+reads LF-separated lines and accepts a final line without LF. Any NUL or
+CR byte, including in CRLF, causes the whole stamp to be refused. Each
+field it reads must appear on exactly one line, counting blank values,
+and the reader compares the value as written. The
+`scripts/tests/sdk-stamps.txt` cases exercise these rules. The SDK is 14 MB (54 MB with Arrow), and
 its runtime and wiring libraries need fmt and spdlog alone; it builds in
 28 to 33 s with 12 jobs here (77 s with Arrow). On a macOS machine (Apple
 Silicon, Apple clang 21) it is 12 MB and builds in 34 s with 12 jobs, 56 s

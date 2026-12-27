@@ -49,7 +49,7 @@ pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
 use env::{BodyKind, Env, InstanceInputs};
-use read_results::{BranchRead, ResolvedWritten};
+use read_results::{InstanceFact, ResolvedWritten};
 use read_state::Anonymous;
 use selection::Candidate;
 pub(crate) use tables::selected_branches;
@@ -58,8 +58,10 @@ use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 pub(crate) use candidates::Selecting;
 pub(crate) use selected_calls::select_in_instance;
 
-pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_labels};
-pub(crate) use lifting::record;
+pub(crate) use control::{
+    check_instance_switch_labels, covers_every_value, resolve_placed_switch_labels,
+};
+pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
     warn_unmatched,
@@ -163,6 +165,7 @@ mod operands;
 mod pack_entries;
 // How many types a type pack has in the body of its declaration (GEN-10).
 mod pack_lengths;
+pub(crate) use pack_lengths::resolved_tuple_position;
 // A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
 mod places;
 // The call an operator gives once its candidate is known (GEN-5, GEN-7).
@@ -185,7 +188,7 @@ pub(crate) use node::republished;
 // Omitted configuration defaults in selected operator calls (GEN-6, UNIT-8).
 mod operator_defaults;
 pub(crate) use operator_defaults::{
-    fit_operator_default, fit_required_configuration, operator_default_answers,
+    applied_parameter, fit_operator_default, fit_required_configuration, operator_default_answers,
 };
 // A requirement whose candidates tie on a nullable operand (GEN-5, GEN-16).
 mod nullable_ties;
@@ -256,6 +259,46 @@ use {
     typer::{Mark, REREADS},
 };
 
+/// GEN-5, CTRL-6: only fixed value candidates with configuration can
+/// supply a label. A body with its own switch needs the ordinary flow
+/// pass and cannot be evaluated as a single return by the label reader.
+fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, HashSet<usize>> {
+    let symbols = control::label_symbols(&program.body_tree);
+    let mut candidates = std::collections::BTreeMap::new();
+    if symbols.is_empty() {
+        return candidates;
+    }
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, declaration) in module.declarations.iter().enumerate() {
+            if matches!(
+                declaration.kind,
+                DeclarationKind::Implementation(Role::Value, _)
+            ) && let Some(&operands) = symbols.get(declaration.name.as_str())
+                && let Some(Detail::Callable(signature)) = module.details.get(position)
+                && signature.generics.is_empty()
+                && signature.parameters.len() > operands
+                && !program
+                    .body_tree
+                    .owner(declaration.typing_owner())
+                    .terms
+                    .iter()
+                    .any(|term| {
+                        matches!(
+                            term,
+                            crate::body::Term::Select {
+                                subject: Some(_),
+                                ..
+                            }
+                        )
+                    })
+            {
+                candidates.entry(index).or_default().insert(position);
+            }
+        }
+    }
+    candidates
+}
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,
@@ -318,7 +361,14 @@ pub(crate) fn check(
         program.modules[index].constants = constants;
         program.modules[index].direct_anonymous = direct.into_inner();
     }
-    for index in 0..program.modules.len() {
+    // CTRL-6: publish configured implementations before judging switch
+    // flow. Each declaration keeps its original slot and is typed once.
+    let candidates = label_candidates(program);
+    let early_modules = candidates.keys().map(|&index| (index, true));
+    let modules = (0..program.modules.len()).map(|index| (index, false));
+    for (index, early) in early_modules.chain(modules) {
+        let published = candidates.get(&index);
+        let mut selected = std::mem::take(&mut program.modules[index].selecting);
         let module = &program.modules[index];
         let (written, calls) = tables(module);
         let selecting = RefCell::new(Vec::new());
@@ -329,10 +379,10 @@ pub(crate) fn check(
             applications: &calls,
             selecting: &selecting,
         };
-        let mut bodies = Vec::with_capacity(module.declarations.len());
+        let mut bodies = vec![None; module.declarations.len()];
         // The calls each body selects for each instance, by the
         // declaration whose body it is.
-        let mut selected = Vec::with_capacity(module.declarations.len());
+        selected.resize_with(module.declarations.len(), Vec::new);
         let mut graph_sources = Vec::new();
         let mut graph_return_checks = Vec::with_capacity(module.declarations.len());
         let mut deferred_type_fits = Vec::new();
@@ -343,7 +393,11 @@ pub(crate) fn check(
         let mut expectations = Vec::with_capacity(module.declarations.len());
         let mut expect_selected = Vec::with_capacity(module.declarations.len());
         for (position, declaration) in module.declarations.iter().enumerate() {
-            {
+            let candidate = published.is_some_and(|positions| positions.contains(&position));
+            if early && !candidate {
+                continue;
+            }
+            if !early {
                 let of_struct;
                 let header_signature = match module.details.get(position) {
                     Some(Detail::Callable(signature)) => signature,
@@ -370,6 +424,7 @@ pub(crate) fn check(
             let generic_field_loop = Cell::new(false);
             let body_inferred_keys = RefCell::new(Vec::new());
             let body = match (&declaration.kind, module.details.get(position)) {
+                _ if candidate && !early => None,
                 // FN-1: a `const fn`. GEN-4: "an `impl const fn` a value
                 // candidate", whose body is a value function's.
                 (
@@ -383,6 +438,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -408,6 +464,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -442,6 +499,7 @@ pub(crate) fn check(
                             .record_direct_anonymous(&direct);
                     let generic = !signature.generics.is_empty();
                     typer.results.collect_deferrals(
+                        position,
                         &deferred_fit,
                         &generic_field_loop,
                         generic.then_some(&body_inferred_keys),
@@ -503,8 +561,11 @@ pub(crate) fn check(
             if let Some(body) = &body {
                 candidates::record_tag_tests(body, &mut calls);
             }
-            bodies.push(body);
-            selected.push(calls);
+            bodies[position] = body;
+            selected[position].extend(calls);
+            if early {
+                continue;
+            }
             graph_return_checks.push(check_return);
             // FN-20: the `expect` lines, read where the declaration is.
             let (lines, calls) = match module.details.get(position) {
@@ -514,10 +575,22 @@ pub(crate) fn check(
                     // UNIT-8: a condition's directly invoked anonymous
                     // function keeps its body, as a body's does, so the
                     // cycle check reads the calls in it.
-                    let lines =
+                    let facts = RefCell::new(Vec::new());
+                    let mut typer =
                         Typer::bare(program, module, declaration, signature, found, diagnostics)
-                            .record_direct_anonymous(&direct)
-                            .expectations(module.phases.get(position).copied().flatten());
+                            .record_direct_anonymous(&direct);
+                    typer.results.collect_instance_facts(&facts);
+                    let lines = typer.expectations(module.phases.get(position).copied().flatten());
+                    // FN-20, ERR-10: some calls use these conditions unchanged.
+                    module
+                        .warning_reads
+                        .borrow_mut()
+                        .extend(condition_drops(facts).map(|at| {
+                            crate::program::WarningRead::ConditionDrop {
+                                declaration: position,
+                                at,
+                            }
+                        }));
                     // GEN-7: the candidate a condition's call selects in an
                     // instance is no call of the body's: the lines keep
                     // their own, which each instance selects as it places
@@ -530,6 +603,19 @@ pub(crate) fn check(
             };
             expectations.push(lines);
             expect_selected.push(calls);
+        }
+        if early {
+            for body in bodies.iter_mut().flatten() {
+                lifting::record(program, body, false);
+            }
+            let module = &mut program.modules[index];
+            module.bodies = bodies;
+            module.selecting = selected;
+            module.direct_anonymous.extend(direct.into_inner());
+            apply_resolved_written(module, resolved_written.into_inner());
+            program.deferred_type_fits.extend(deferred_type_fits);
+            program.generic_field_loops.extend(generic_field_loops);
+            continue;
         }
         for &(file_index, owner) in &module.instantiations {
             let body = tree.owner(owner);
@@ -700,6 +786,11 @@ pub(crate) fn check(
                 *slot = Some(hir::DefaultExpr::from_body(body));
             }
         }
+        if let Some(positions) = published {
+            for &position in positions {
+                bodies[position] = program.modules[index].bodies[position].take();
+            }
+        }
         apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());
         program.modules[index].bodies = bodies;
         program.modules[index].test_bodies = test_bodies;
@@ -771,6 +862,8 @@ pub(crate) fn check(
 pub(crate) struct InstanceRead {
     /// The checked expressions and statements.
     pub(crate) body: hir::Body,
+    /// Expressions read as statements before grouping or selection (ERR-10).
+    pub(crate) dropped: Vec<Location>,
     /// The arms selected by this instance (CTRL-16).
     pub(crate) branches: Vec<Location>,
     /// The types written in the branches that a test of a type selects in
@@ -811,13 +904,26 @@ pub(crate) fn reread_instance_body(
     )
 }
 
+/// FN-20, ERR-10: the written statements dropped by a condition, after
+/// tentative reads have been taken back.
+fn condition_drops(facts: RefCell<Vec<InstanceFact>>) -> impl Iterator<Item = Location> {
+    facts
+        .into_inner()
+        .into_iter()
+        .filter_map(|fact| match fact {
+            InstanceFact::Dropped(at) => Some(at),
+            _ => None,
+        })
+}
+
 /// FN-20, GEN-7: the `expect` lines of `declaration` read again with
 /// the concrete types and inputs of an instance, as
 /// [`reread_instance_body`] reads its body: what only the instance
 /// decides is read and judged there, the type a selected candidate gives
 /// and each use of it (I3), the failure type of its result, a dependent
 /// pattern, the labels of a `switch` and a pack's entries. What reading
-/// them so reports is put in `diagnostics`, and gives `None`.
+/// them so reports is put in `diagnostics`, and gives `None`. Independent
+/// drops still count when another statement rejects (ERR-9, ERR-10).
 pub(crate) fn reread_instance_expectations(
     program: &Program,
     (module, declaration): (usize, usize),
@@ -825,6 +931,7 @@ pub(crate) fn reread_instance_expectations(
     inputs: crate::InstanceInputs<'_>,
     project: &dyn Fn(&Type) -> Type,
     diagnostics: &mut Diagnostics,
+    dropped: &mut Vec<Location>,
 ) -> Option<hir::Expectations> {
     let phase = program.modules[module]
         .phases
@@ -839,13 +946,26 @@ pub(crate) fn reread_instance_expectations(
         project,
         |env, found, _| {
             let mut reports = Diagnostics::new();
-            let lines = Typer::from_env(env, found.selecting, &mut reports).expectations(phase);
-            let failed = reports.has_errors();
+            let facts = RefCell::new(Vec::new());
+            let mut typer = Typer::from_env(env, found.selecting, &mut reports);
+            typer.results.collect_instance_facts(&facts);
+            let lines = typer.expectations(phase);
+            let failed = typer.results.diagnostics.has_errors();
+            if failed {
+                // ERR-9, UNIT-12: the rejected lines will be discarded, but
+                // another binding can still have a known type.
+                typer.results.record_warning_reads(&lines.locals, |visit| {
+                    for line in &lines.lines {
+                        line.condition.walk(visit);
+                    }
+                });
+            }
             for report in reports.as_slice() {
                 if !diagnostics.as_slice().contains(report) {
                     diagnostics.emit(report.clone());
                 }
             }
+            dropped.extend(condition_drops(facts));
             (!failed).then_some(lines)
         },
     )
@@ -1095,8 +1215,8 @@ fn read_instance_body<'e>(
         .map(|scope| (scope, Reports::default()));
     let mut typer = Typer::read(env, found.selecting, diagnostics)
         .report_calls(comparison.as_ref().map(|(_, reports)| reports), Part::Body);
-    let selected = RefCell::new(Vec::new());
-    typer.results.collect_pack_branches(&selected);
+    let facts = RefCell::new(Vec::new());
+    typer.results.collect_instance_facts(&facts);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
     // reading could not visit. Use this instance's actual callback bindings.
     let (body, sources) = if owner.phases[declaration] == Some(Phase::Graph) {
@@ -1105,8 +1225,8 @@ fn read_instance_body<'e>(
         let (body, _) = typer.graph();
         if open && typer.selection.unsettled_callback_pair() {
             typer.check_open_pair_reports(found, before);
-            // The independent reading supplies both the branches and the uses.
-            selected.borrow_mut().clear();
+            // Only the independent reading supplies the instance's facts.
+            facts.borrow_mut().clear();
             typer.independent_callback_body(found)
         } else {
             (body, typer.sources)
@@ -1124,14 +1244,17 @@ fn read_instance_body<'e>(
     }
     let mut branches = Vec::new();
     let mut branch_types = Vec::new();
-    for read in selected.into_inner() {
+    let mut dropped = Vec::new();
+    for read in facts.into_inner() {
         match read {
-            BranchRead::Arm(at) => branches.push(at),
-            BranchRead::Type(at, ty) => branch_types.push((at, ty)),
+            InstanceFact::Arm(at) => branches.push(at),
+            InstanceFact::Dropped(at) => dropped.push(at),
+            InstanceFact::Type(at, ty) => branch_types.push((at, ty)),
         }
     }
     Some(InstanceRead {
         body: body?,
+        dropped,
         branches,
         branch_types,
         sources,

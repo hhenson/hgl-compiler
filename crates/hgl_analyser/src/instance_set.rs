@@ -208,6 +208,8 @@ pub(crate) struct CheckedInstance {
     pub(crate) expectations: Option<Expectations>,
     /// The instance read the body from its store root with concrete types.
     pub(crate) reread_body: bool,
+    /// Written expressions the concrete reading drops (ERR-10).
+    pub(crate) dropped: Vec<Location>,
     /// Pack-key branches selected by this body for folded dependencies (CTRL-16).
     pub(crate) selected_pack_branches: Vec<Location>,
     /// The types written in the branches that a test of a type selects here,
@@ -320,7 +322,7 @@ pub(crate) fn captures_function_parameter(body: &Body) -> bool {
     walk_statements(&body.statements, &mut |value| {
         found |= matches!(
             &value.kind,
-            ExprKind::Capture(call) if call.category == crate::hir::ValueCategory::Unsettled
+            ExprKind::Capture { call, .. } if call.category == crate::hir::ValueCategory::Unsettled
                 && matches!(&call.kind, ExprKind::Call {
                     callee: Callee::Parameter { .. },
                     ..
@@ -1403,5 +1405,14 @@ impl CheckedInstance {
     /// Visit calls and references in the final body, including nested functions.
     pub(crate) fn walk_calls(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
         walk_body_calls(&self.body, visit);
+    }
+
+    /// [`CheckedInstance::walk_calls`], then the calls of its `expect`
+    /// lines where it reads them (FN-20).
+    pub(crate) fn walk_calls_with_lines(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
+        self.walk_calls(visit);
+        if let Some(lines) = &self.expectations {
+            walk_body_calls(&lines.as_body(), visit);
+        }
     }
 }

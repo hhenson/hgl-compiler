@@ -266,6 +266,7 @@ fn fact_local(fact: &Fact) -> Option<LocalId> {
         Fact::Struct(local, _) => Some(local),
         Fact::AllValid(_)
         | Fact::ChildValid(_)
+        | Fact::ChildAdmitted(_)
         | Fact::DeferredChildGuard { .. }
         | Fact::DeferredPackGuard { .. } => None,
     }
@@ -537,9 +538,7 @@ impl<'a> Typer<'a> {
         if let Some(read) = self.constant_member_read(call, name, found, generics) {
             return read;
         }
-        if generics.is_none()
-            && let Some(read) = self.written_index_read(call, found)
-        {
+        if let Some(read) = self.written_index_read(call, name, found, generics) {
             return read;
         }
         self.call_named(name, list, found, expected, generics)
@@ -549,6 +548,20 @@ impl<'a> Typer<'a> {
     /// `generics` is the generic arguments the call writes after the
     /// name, when it writes them (GEN-8).
     pub(super) fn call_named(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        found: (usize, &[usize]),
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+    ) -> (ExprKind, Type) {
+        self.with_witness_limit(list.at(), |typer| {
+            typer.read_named_call(name, list, found, expected, generics)
+        })
+        .unwrap_or((ExprKind::Unread, Type::Unknown))
+    }
+
+    fn read_named_call(
         &mut self,
         name: &TokenSite,
         list: &SourceUse,

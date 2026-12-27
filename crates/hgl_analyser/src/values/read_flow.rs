@@ -1,12 +1,12 @@
 //! Local bindings, facts and control state of a typing read. A speculative
 //! read snapshots the whole value so each field participates in rollback.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::Location;
 
 use super::read_state::{BoundPack, ChildOrigin};
-use super::{CapturedOutput, Fact};
+use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     hir::{Local, LocalId, PackKey, ValueCategory},
     types::{Argument, Type},
@@ -57,6 +57,9 @@ pub(super) struct Flow {
     /// Inferred bindings of a generic value parameter of no one known
     /// type, each with where that is declared (GEN-7d).
     untyped_locals: HashMap<LocalId, Location>,
+    /// Inferred hook locals whose held value is non-nullable in at least
+    /// one admitted instance (TYPE-14, GEN-7d).
+    held_null_rejections: HashSet<Location>,
     /// The locals a capability has been bound to, each with the
     /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
     /// `let` ... [is a use]"). The local is then the capability under
@@ -95,6 +98,10 @@ pub(super) struct Flow {
     field_names: Vec<(LocalId, Type, Option<Type>)>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     bound_packs: HashMap<LocalId, BoundPack>,
+    /// Guards and chosen sides of the active declaration admission reads.
+    admission_guards: Vec<(SourceUse, bool)>,
+    /// Pack members read in the current admission arms.
+    arm_pack_lookups: Vec<ArmPackLookup>,
     /// The generic value parameters of the declaration being read that
     /// its `requires` binds, each where it is declared with the constant
     /// it is bound to (GEN-3: "A positive conjunctive equality may bind
@@ -108,6 +115,16 @@ pub(super) struct Flow {
     /// The structs its `requires` says a type is, or inherits from (GEN-3e,
     /// GEN-7d).
     stated_structs: Vec<(StatedOf, Type)>,
+}
+
+/// GEN-17: a written member and the guard assumptions when it was read.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+pub(super) struct ArmPackLookup {
+    /// The reflected member type.
+    pub(super) member: Type,
+    /// The prefix of the admission guard stack that applied to the lookup.
+    pub(super) guards: usize,
 }
 
 /// A type of a body that its `requires` can state a struct for.
@@ -236,6 +253,16 @@ impl Flow {
         &self.bound_packs
     }
 
+    /// Guard assumptions within the active admission arms (CTRL-16).
+    pub(super) fn admission_guards(&self) -> &[(SourceUse, bool)] {
+        &self.admission_guards
+    }
+
+    /// Pack lookups already read in the active arms (GEN-17, ERR-9).
+    pub(super) fn arm_pack_lookups(&self) -> &[ArmPackLookup] {
+        &self.arm_pack_lookups
+    }
+
     /// The generic value parameters with a constant (GEN-3).
     pub(super) fn bound(&self) -> &[(Location, Argument)] {
         &self.bound
@@ -304,6 +331,7 @@ impl Flow {
         self.locals.clear();
         self.declared.clear();
         self.assigned.clear();
+        self.held_null_rejections.clear();
     }
 
     /// Hands over the locals at the end of a read.
@@ -359,9 +387,34 @@ impl Flow {
         self.untyped_locals.insert(local, parameter);
     }
 
+    /// A written null does not fit this held value in every instance.
+    pub(super) fn record_held_null_rejection(&mut self, local: LocalId) {
+        self.held_null_rejections.insert(self.locals[local].at);
+    }
+
+    /// Whether some instance rejects a null assigned to this held value.
+    pub(super) fn rejects_held_null(&self, local: LocalId) -> bool {
+        self.held_null_rejections.contains(&self.locals[local].at)
+    }
+
     /// The local names a pack (FN-19).
     pub(super) fn record_pack(&mut self, local: LocalId, pack: BoundPack) {
         self.bound_packs.insert(local, pack);
+    }
+
+    /// A guard assumption holds until its admission read is taken back.
+    pub(super) fn assume_admission_guard(&mut self, guard: SourceUse, selected: bool) {
+        self.admission_guards.push((guard, selected));
+    }
+
+    /// Keep lookups with their guard context as their types flow into locals.
+    pub(super) fn record_arm_pack_lookups(&mut self, members: Vec<Type>) {
+        let guards = self.admission_guards.len();
+        self.arm_pack_lookups.extend(
+            members
+                .into_iter()
+                .map(|member| ArmPackLookup { member, guards }),
+        );
     }
 }
 

@@ -31,7 +31,7 @@ use super::calls::changes;
 use super::expressions::reads_an_element;
 use super::names;
 use super::reasons;
-use hgl_lower::code::{Bind, Reads};
+use hgl_lower::code::{Bind, Reads, Selection, Value, ValueKind};
 
 mod hooks;
 use super::values::INDENT;
@@ -40,6 +40,8 @@ use super::values::INDENT;
 pub(super) struct Scope<'b> {
     /// The body.
     pub(super) body: &'b Body,
+    /// ERR-5. A value lambda shares its enclosing body's failure handler.
+    propagation: std::cell::OnceCell<hgl_lower::code::Propagation>,
     /// What its `let`s and loops are bound to (the copy rule).
     pub(super) copies: Copies,
     /// The body plans for target-independent optimisations.
@@ -94,6 +96,13 @@ pub(super) struct Scope<'b> {
 }
 
 impl<'b> Scope<'b> {
+    /// Only typed owners that can return an error need a catch.
+    pub(super) fn propagation(&self) -> hgl_lower::code::Propagation {
+        *self
+            .propagation
+            .get_or_init(|| hgl_lower::code::Propagation::of(&self.body.statements))
+    }
+
     /// The scope for a body and its locally bound places.
     pub(super) fn cold(program: &Program, body: &'b Body) -> Scope<'b> {
         let local_names = names::LocalNames::of(&body.locals);
@@ -108,6 +117,7 @@ impl<'b> Scope<'b> {
     ) -> Scope<'b> {
         Scope {
             body,
+            propagation: Default::default(),
             copies: Copies::of(program, body),
             optimisations: Optimisations::of(body),
             testing: false,
@@ -294,7 +304,8 @@ impl Emitter<'_> {
                 let declared = &body.locals[*local];
                 let bind = (declared.kind != LocalKind::Var)
                     .then(|| self.bind(self.program, &scope.copies, *local, &declared.ty, value));
-                self.declare(scope, *local, bind, value, &indent, text);
+                let value = self.values(scope).value(value);
+                self.declare(scope, *local, bind, &value, &indent, text);
             }
             // EXPR-3: "A binding must be definitely assigned before it is
             // read", so the value it starts with is never read.
@@ -364,8 +375,9 @@ impl Emitter<'_> {
                     return;
                 };
                 if let Some(append) = bytes_append(self.program, statement) {
-                    scope.acted |= reads_an_element(place);
                     let written = self.appended(scope, &written, &append);
+                    // EXPR-18: the element is looked up after the value.
+                    scope.acted |= reads_an_element(place);
                     text.push_str(&format!("{indent}{written};\n"));
                     return;
                 }
@@ -577,15 +589,15 @@ impl Emitter<'_> {
         scope: &mut Scope,
         local: LocalId,
         bind: Option<Bind>,
-        value: &Expr,
+        value: &Value,
         indent: &str,
         text: &mut String,
     ) {
         let declared = &scope.body.locals[local];
-        if !self.check_any_conversion(&declared.ty, value) {
+        if !self.accepts(&declared.ty, value) {
             return;
         }
-        let written = self.expression(scope, value);
+        let written = self.code_value(scope, value);
         let Some(ty) = self.written_type(&declared.ty, declared.at) else {
             return;
         };
@@ -596,6 +608,11 @@ impl Emitter<'_> {
             Some(Bind::Refer) => format!("const {ty}& {name} = {written};"),
         };
         text.push_str(&format!("{indent}[[maybe_unused]] {line}\n"));
+    }
+
+    fn code_condition(&mut self, scope: &mut Scope, condition: &Value) -> Option<String> {
+        self.accepts(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
+            .then(|| self.code_value(scope, condition))
     }
 
     fn if_condition(&mut self, scope: &mut Scope, condition: &Expr) -> Option<String> {
@@ -760,75 +777,89 @@ impl Emitter<'_> {
         }
     }
 
-    /// Writes the statements of `value`, a block or an `if` that may return
-    /// from the function, `depth` levels in, each branch that gives a value
-    /// giving it to `held`, an optional of the C++ type `ty` (CTRL-10).
+    /// CTRL-10. Each giving path returns from a value lambda or fills
+    /// the optional held outside an expression that can return early.
     pub(super) fn settled(
         &mut self,
         scope: &mut Scope,
-        value: &Expr,
-        (ty, held): (&str, &str),
+        value: &Value,
+        held: Option<(&str, &str)>,
         depth: usize,
         text: &mut String,
     ) {
         let indent = INDENT.repeat(depth);
         match &value.kind {
-            ExprKind::Block { .. } => {
-                text.push_str(&format!("{indent}{{\n"));
-                self.settled_run(scope, value, (ty, held), depth + 1, text);
-                text.push_str(&format!("{indent}}}\n"));
+            ValueKind::Do(_, _, _) => {
+                if held.is_some() {
+                    text.push_str(&format!("{indent}{{\n"));
+                }
+                self.settled_run(
+                    scope,
+                    value,
+                    held,
+                    depth + usize::from(held.is_some()),
+                    text,
+                );
+                if held.is_some() {
+                    text.push_str(&format!("{indent}}}\n"));
+                }
             }
-            ExprKind::If { .. } => {
-                // CTRL-10: "With no `else` it is as if its `else` were null".
-                let mut last = Some(value);
-                while let Some(Expr {
-                    kind: ExprKind::If { otherwise, .. },
-                    ..
-                }) = last
-                {
-                    last = otherwise.as_deref();
+            ValueKind::If(arms, _) => {
+                if let Some((_, name)) = held {
+                    let mut last = arms.as_ref();
+                    while let Some(Value {
+                        kind: ValueKind::If(next, _),
+                        ..
+                    }) = &last.otherwise
+                    {
+                        last = next;
+                    }
+                    if last.otherwise.is_none() {
+                        text.push_str(&format!("{indent}{name}.emplace();\n"));
+                    }
                 }
-                if last.is_none() {
-                    text.push_str(&format!("{indent}{held}.emplace();\n"));
-                }
-                self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
-                    let chosen = SettledIf {
-                        value: WrittenIf(value),
-                        ty,
-                        held,
-                    };
-                    emitter.if_text(scope, chosen, depth, text);
+                let mut whole = String::new();
+                self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, text| {
+                    emitter.if_text(scope, SettledIf { arms, held }, depth, text);
                 });
+                if held.is_some() {
+                    text.push_str(&whole);
+                } else {
+                    self.push_stamped(scope, value.at, &whole, text);
+                }
             }
             _ => {
                 let mut whole = String::new();
                 self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, text| {
-                    let value = emitter.expression(scope, value);
-                    text.push_str(&format!("{indent}{held}.emplace({ty}({value}));\n"));
+                    if let Some((ty, name)) = held {
+                        let value = emitter.code_value(scope, value);
+                        text.push_str(&format!("{indent}{name}.emplace({ty}({value}));\n"));
+                    } else if scope
+                        .result
+                        .clone()
+                        .is_none_or(|ty| emitter.accepts(&ty, value))
+                    {
+                        let value = emitter.code_value(scope, value);
+                        text.push_str(&format!("{indent}return {value};\n"));
+                    }
                 });
                 self.push_stamped(scope, value.at, &whole, text);
             }
         }
     }
 
-    /// The run of [`Self::settled`] inside the braces of `value`.
     fn settled_run(
         &mut self,
         scope: &mut Scope,
-        value: &Expr,
-        held: (&str, &str),
+        value: &Value,
+        held: Option<(&str, &str)>,
         depth: usize,
         text: &mut String,
     ) {
-        let ExprKind::Block {
-            statements,
-            value: last,
-        } = &value.kind
-        else {
+        let ValueKind::Do(statements, last, _) = &value.kind else {
             return self.settled(scope, value, held, depth, text);
         };
-        self.statements(scope, statements, depth, text);
-        // A block with no value leaves by a `return` on every path.
+        self.hook_block(scope, statements, depth, text);
         if let Some(last) = last {
             self.settled(scope, last, held, depth, text);
         }
@@ -1018,44 +1049,39 @@ impl<'i> Alternatives<'i> for WrittenIf<'i> {
     }
 }
 
-/// An `if` that gives a value, one branch of which may return from the
-/// function (CTRL-10): the value of any other is given to `held`, an
-/// optional of the C++ type `ty` ([`Emitter::settled`]).
+/// CTRL-10. A direct else-if stays chained only in a hoisted choice.
+/// A value lambda has a distinct stamped statement for each choice.
 #[derive(Clone, Copy)]
 struct SettledIf<'i> {
-    value: WrittenIf<'i>,
-    ty: &'i str,
-    held: &'i str,
+    arms: &'i Selection,
+    held: Option<(&'i str, &'i str)>,
 }
 
 impl<'i> Alternatives<'i> for SettledIf<'i> {
-    type Arm = (&'i Expr, &'i str, &'i str);
+    type Arm = (&'i Value, Option<(&'i str, &'i str)>);
 
     fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
-        self.value.condition(emitter, scope)
+        emitter.code_condition(scope, &self.arms.cond)
     }
-
     fn then(self) -> Self::Arm {
-        (self.value.then(), self.ty, self.held)
+        (&self.arms.then, self.held)
     }
-
     fn otherwise(self) -> Option<Self::Arm> {
-        let otherwise = self.value.otherwise()?;
-        Some((otherwise, self.ty, self.held))
+        Some((self.arms.otherwise.as_ref()?, self.held))
     }
-
-    fn else_if((arm, ty, held): Self::Arm) -> Option<Self> {
-        let value = WrittenIf::else_if(arm)?;
-        Some(Self { value, ty, held })
+    fn else_if((arm, held): Self::Arm) -> Option<Self> {
+        let ValueKind::If(arms, _) = &arm.kind else {
+            return None;
+        };
+        held.map(|_| Self { arms, held })
     }
-
     fn write(
-        (arm, ty, held): Self::Arm,
+        (arm, held): Self::Arm,
         emitter: &mut Emitter,
         scope: &mut Scope,
         depth: usize,
         text: &mut String,
     ) {
-        emitter.settled_run(scope, arm, (ty, held), depth, text);
+        emitter.settled_run(scope, arm, held, depth, text);
     }
 }

@@ -60,7 +60,10 @@ pub mod flow;
 mod timing;
 mod unmade;
 
-pub use adaptor::{AdaptorBody, CalledBody, ChannelInput, ChosenMember, ServedBody, ServiceTypes};
+pub use adaptor::{
+    AdaptorBody, CalledBody, ChannelInput, ChannelSite, ChannelWiring, ChosenMember, ServedBody,
+    ServiceTypes,
+};
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,

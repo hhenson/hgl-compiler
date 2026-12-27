@@ -6,6 +6,10 @@ use crate::body::terms::{Operand, Predicate};
 use crate::values::inference::{failing_default, generic_value_place};
 use crate::values::requirements::tests_its_body;
 
+/// Reads a candidate's default and whether it fails under the current bindings.
+pub(super) type CandidateDefault<'a> =
+    dyn Fn(&GenericParameter, &[Option<Argument>]) -> Option<(Constant, bool)> + 'a;
+
 /// What is known of the defaults a call takes with one candidate.
 #[derive(Default)]
 pub(in crate::values) struct TakenDefault {
@@ -73,6 +77,43 @@ pub(in crate::values) type Implementation<'c> = (
 );
 
 impl Typer<'_> {
+    /// FN-8, GEN-17: apply only defaults that decide which arguments
+    /// reflection excludes. The remaining generics may depend on the pack.
+    pub(in crate::values) fn arguments_for_reflection(
+        &self,
+        owner: &crate::Module,
+        declaration: &Declaration,
+        signature: &Signature,
+        found: &[Option<Argument>],
+    ) -> Vec<Argument> {
+        let dependent = dependent_slot(owner, signature)
+            .and_then(|slot| owner.dependent_packs.get(&signature.parameters[slot].at));
+        // FN-8d, GEN-2d.3: an exclusion can read another default, in
+        // either declaration order. Resolve in private and retain only
+        // the exclusions. The reflected pack can still bind other slots.
+        let mut provisional = found.to_vec();
+        if let Some(pack) = dependent
+            && !pack.without.is_empty()
+        {
+            let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
+            self.resolve_public_defaults(declaration, signature, &own, &[], &mut provisional);
+        }
+        signature
+            .generics
+            .iter()
+            .zip(found)
+            .zip(provisional)
+            .map(|((generic, value), trial)| {
+                if dependent.is_some_and(|pack| pack.without.contains(&generic.at)) {
+                    trial
+                } else {
+                    value.clone()
+                }
+                .unwrap_or(Argument::Type(Type::Unknown))
+            })
+            .collect()
+    }
+
     /// GEN-6g: the default the candidate's `generic` takes, as written:
     /// its own, or else the one the operator writes for the parameter of
     /// that name.
@@ -189,25 +230,44 @@ impl Typer<'_> {
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
 
-    /// GEN-2d: what an equality of the `requires` of `declaration` gives its
-    /// parameter at `index`, from what is `found` for the others but those
-    /// `defaulted` already. It comes before any default, so one that fails
-    /// is not taken where there is such a value. An option's default that
-    /// does not fail still decides whether the candidate is for the call
-    /// (GEN-6).
-    pub(in crate::values) fn bound_for_default(
+    /// GEN-2d, GEN-3c: settles omitted generic parameters of an operator
+    /// candidate after `candidate_bindings` has run `bind_by_requirement`.
+    /// Take defaults together before testing equalities again. A failure
+    /// reserves its slot so that a sibling default cannot replace it via
+    /// an equality. Keep dependent defaults for the later check of which
+    /// values admission or selection requires (GEN-2d, condition 7).
+    pub(in crate::values) fn settle_candidate_omitted(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
-        index: usize,
-        (found, defaulted): (&[Option<Argument>], &[usize]),
-    ) -> Option<Argument> {
-        let mut bound = found.to_vec();
-        for &index in defaulted {
-            bound[index] = None;
-        }
-        self.generic_value_equalities(declaration, generics, &mut bound);
-        bound.swap_remove(index)
+        evidence: (&[hir::TypePackArgument], &[Location]),
+        own: &[Location],
+        defaults: &CandidateDefault<'_>,
+        found: &mut [Option<Argument>],
+    ) -> Vec<usize> {
+        let mut defaulted = Vec::new();
+        crate::values::requirements::take_defaults(
+            found,
+            |index, found| {
+                let generic = &generics[index];
+                if !matches!(generic.kind, GenericKind::Value(_)) {
+                    return None;
+                }
+                let (default, fails) = defaults(generic, found)?;
+                let argument = if fails {
+                    Some(Argument::Constant(unsaid()))
+                } else {
+                    defaulted_argument(self.env.program, default, index, own, found)
+                };
+                if argument.is_some() {
+                    defaulted.push(index);
+                }
+                argument
+            },
+            |found| self.bind_unheld(declaration, generics, evidence, found),
+        );
+        defaulted.sort_unstable();
+        defaulted
     }
 
     /// GEN-2d, GEN-8c: each default of a call that admits the candidate

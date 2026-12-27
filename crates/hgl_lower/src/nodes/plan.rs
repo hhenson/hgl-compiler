@@ -251,7 +251,7 @@ pub enum Guard {
     /// A publication on any of these inputs.
     Modified(Vec<LocalId>),
     /// A remaining condition evaluated here.
-    Holds(Value),
+    Holds(Box<Value>),
 }
 
 /// A handler that can run (TIME-3).
@@ -415,6 +415,7 @@ impl Nodes {
                             body,
                             copies: &copies,
                             reads,
+                            selected_empty: false,
                         };
                         let of = NodeId {
                             reads: number,
@@ -673,12 +674,19 @@ impl Handler {
             required
                 .retain(|&local| !is_reference(&lower.body.locals, Some(lower.signature), local));
         }
+        let body = HookBody::of(
+            typed,
+            &Lower {
+                selected_empty: selects == Selects::None,
+                ..*lower
+            },
+        );
         let mut handler = Self {
             selects,
             guards: Vec::new(),
             scheduled: header.scheduled,
             conditions: header.conditions.clone(),
-            body: HookBody::of(typed, lower),
+            body,
         };
         let needs_timer = handler.needs_timer(!inputs.is_empty());
         if timer {
@@ -701,7 +709,7 @@ impl Handler {
                     operation: EndpointOperation::Modified,
                     inputs: named,
                 } => Guard::Modified(named.as_deref().unwrap_or(inputs).to_vec()),
-                _ => Guard::Holds(Value::of(part)),
+                _ => Guard::Holds(Box::new(lower.values().value(part))),
             });
         }
         Some(handler)

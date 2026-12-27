@@ -30,6 +30,7 @@ use crate::selection::{Branch, Form, Key, Output, Selection, Step};
 use crate::statement::{Evaluate, Ordinary, Statement};
 use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
+pub mod follow;
 pub(crate) mod passes;
 use passes::PassCount;
 
@@ -2576,7 +2577,7 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture(inner)
+            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)

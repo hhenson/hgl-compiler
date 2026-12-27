@@ -564,11 +564,11 @@ impl<'a> Typer<'a> {
         // condition is then read where it stands.
         self.flow.set_input_woken(false);
         if hook == Hook::When {
-            let record = match &header {
+            let (record, entry_facts) = match &header {
                 Some(header) => self.header_requires(header),
                 None => self.header_of(None),
             };
-            self.admit(&record);
+            self.admit(&record, entry_facts);
             // TIME-3: "An input's wake checks such a header with no wake
             // of the scheduler or alarm due, so a use under it can ask
             // for the first. The header's selectors alone are read."
@@ -580,12 +580,13 @@ impl<'a> Typer<'a> {
         // A header that is itself rejected says nothing sure of what it
         // admits: the reads in its body are then not judged (ERR-9).
         let rejected = self.results.diagnostics.len() != reported;
-        let record = (hook == Hook::When).then(|| self.header_of(condition.as_ref()));
+        let record_and_facts = (hook == Hook::When).then(|| self.header_of(condition.as_ref()));
         // The body is judged by the record of the header as it stands.
-        if let Some(record) = &record {
+        let record = record_and_facts.map(|(record, entry_facts)| {
             self.flow.cut_facts(frame);
-            self.admit(record);
-        }
+            self.admit(&record, entry_facts);
+            record
+        });
         if rejected {
             let inputs = self.temporal_inputs();
             self.flow.prove(inputs.iter().copied().map(Fact::Valid));
@@ -656,7 +657,7 @@ impl<'a> Typer<'a> {
     /// reading of each header and no more: it needs no bound, and the
     /// judgment of a header's reads never falls back to the default
     /// admission, however many handlers come before it.
-    fn header_requires(&mut self, header: &SourceUse) -> hir::Header {
+    fn header_requires(&mut self, header: &SourceUse) -> (hir::Header, Vec<Fact>) {
         let rereads = self.rereads;
         let mark = self.mark();
         let probe = self.header_condition(header);
@@ -676,7 +677,7 @@ impl<'a> Typer<'a> {
     /// header's record requires valid, to be valid where the header and
     /// its body are read (TIME-3, TIME-4). `out` among them is not
     /// admitted: the record's own words.
-    fn admit(&mut self, header: &hir::Header) {
+    fn admit(&mut self, header: &hir::Header, entry_facts: Vec<Fact>) {
         let admitted: Vec<LocalId> = header
             .required
             .iter()
@@ -684,13 +685,7 @@ impl<'a> Typer<'a> {
             .filter(|local| self.is_temporal_input(*local))
             .collect();
         self.flow.prove(admitted.into_iter().map(Fact::Valid));
-        self.flow.prove(
-            header
-                .required_entries
-                .iter()
-                .cloned()
-                .flat_map(|entry| children::pack_guard_facts(EndpointOperation::Valid, entry)),
-        );
+        self.flow.prove(entry_facts);
     }
 
     /// What a `when` header asks of its node, read from its typed
@@ -707,7 +702,7 @@ impl<'a> Typer<'a> {
     /// `&&{...}` is the call of the candidate its configuration selects,
     /// under which nothing is a top-level conjunct. The handler's reads
     /// are judged by the record too (`Typer::hook`).
-    fn header_of(&self, condition: Option<&Expr>) -> hir::Header {
+    fn header_of(&self, condition: Option<&Expr>) -> (hir::Header, Vec<Fact>) {
         let conjuncts = condition.map(Expr::conjuncts).unwrap_or_default();
         let inputs = self.temporal_inputs();
         // Every selector among the conjuncts adds what it names:
@@ -731,6 +726,7 @@ impl<'a> Typer<'a> {
         let own = |local: LocalId| Some(local) == self.flow.out();
         let mut subscribed_entries = Vec::new();
         let mut required_entries = Vec::new();
+        let mut entry_facts = Vec::new();
         let mut conditions = Vec::new();
         let mut scheduled = false;
         // TIME-3: "The empty selection `modified([])` subscribes to no
@@ -802,10 +798,15 @@ impl<'a> Typer<'a> {
                             if !direct.contains(&local) {
                                 direct.push(local);
                             }
-                        } else if let Some(entry) = self.pack_endpoint_selection(input)
-                            && !packed.contains(&entry)
-                        {
-                            packed.push(entry);
+                        } else {
+                            if *operation == EndpointOperation::Valid {
+                                entry_facts.extend(self.direct_pack_guard_facts(*operation, input));
+                            }
+                            if let Some(entry) = self.pack_endpoint_selection(input)
+                                && !packed.contains(&entry)
+                            {
+                                packed.push(entry);
+                            }
                         }
                     }
                 }
@@ -821,17 +822,20 @@ impl<'a> Typer<'a> {
         if !asks_valid && !alone {
             add(&mut required, &None);
         }
-        hir::Header {
-            selects: subscribed.is_some(),
-            subscribed: subscribed.unwrap_or_else(|| inputs.clone()),
-            subscribed_entries,
-            required,
-            required_entries,
-            asks_valid,
-            scheduled,
-            beside: empty.filter(|_| names),
-            conditions,
-        }
+        (
+            hir::Header {
+                selects: subscribed.is_some(),
+                subscribed: subscribed.unwrap_or_else(|| inputs.clone()),
+                subscribed_entries,
+                required,
+                required_entries,
+                asks_valid,
+                scheduled,
+                beside: empty.filter(|_| names),
+                conditions,
+            },
+            entry_facts,
+        )
     }
 
     /// A read of a temporal input's payload in a node.

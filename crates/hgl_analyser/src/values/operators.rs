@@ -923,15 +923,34 @@ impl<'a> Typer<'a> {
             callback.call = trial_call.clone();
         }
 
+        let unit = &self.env.program.modules[operator.module];
         let Requested {
             place: mut requested,
             among,
             origins,
-            generics: operator_generics,
             call_generics,
-            type_packs: mut operator_type_packs,
+            type_packs: operator_type_packs,
             unfit,
-        } = self.argument_output_requested(operator, public, found, given, said);
+            ..
+        } = if !dependent_callback && reflects(unit, public) {
+            match self.reflected_operator_call(
+                (operator, public, request.dependent),
+                (name, list),
+                (found, said),
+                given,
+            ) {
+                Ok(reflected) => {
+                    reflected.guard_arguments(&mut request.said_public);
+                    reflected
+                }
+                Err(fitting) => {
+                    self.reject_reflected_callbacks(public, given, &fitting);
+                    return None;
+                }
+            }
+        } else {
+            self.argument_output_requested(operator, public, found, given, said)
+        };
         // IDX-4: the fallback form gives the payload type a caller
         // writes. ERR-6: a plain read still requests the whole result of
         // that payload.
@@ -952,26 +971,6 @@ impl<'a> Typer<'a> {
             }
             None => None,
         };
-        let unit = &self.env.program.modules[operator.module];
-        if !dependent_callback && pending_default.is_none() && reflects(unit, public) {
-            match self.reflected_operator_call(
-                (operator, public, request.dependent),
-                (name, list),
-                &operator_generics,
-                given,
-            ) {
-                Ok(reflected) => {
-                    if let Some(projected) = reflected.projected {
-                        requested = Some(projected);
-                    }
-                    operator_type_packs = reflected.packs;
-                }
-                Err(fitting) => {
-                    self.reject_reflected_callbacks(public, given, &fitting);
-                    return None;
-                }
-            }
-        }
         Some(OperatorOutput {
             requested,
             among,
@@ -1161,7 +1160,7 @@ impl<'a> Typer<'a> {
         if report.code.as_str() != crate::codes::REQUIRES_CYCLE
             || !cycle_reported(self.results.diagnostics, report.primary)
         {
-            self.results.diagnostics.emit(report);
+            self.report_branch_admission(report);
         }
     }
 
@@ -1228,20 +1227,11 @@ impl<'a> Typer<'a> {
         (wanted, report): (&Wanted, &Wanted),
         (selected, excluded): (&[Chosen<'a>], usize),
     ) -> bool {
-        let program = self.env.program;
-        let formal_law = given.iter().any(|argument| {
-            matches!(&argument.value.kind, ExprKind::StaticCallable(callback)
-                if matches!(callback.as_ref(), Callee::Parameter { .. }))
-        }) && candidates.iter().any(|(module, declaration, _)| {
-            crate::laws::writes_predicate(
-                program,
-                &program.modules[*module].declarations[*declaration],
-            )
-        });
+        let formal_law = self.selection_asks_formal_law(candidates, given);
         if formal_law {
             let at = Location::new(self.env.file, call.name.span);
             self.report_decision(at, call.operator, report, given, selected, excluded);
-            self.results.diagnostics.emit(self.no_one_candidate(
+            self.report_branch_admission(self.no_one_candidate(
                 (call.name.text.as_ref(), at),
                 call.public,
                 (given, wanted),
@@ -1249,6 +1239,21 @@ impl<'a> Typer<'a> {
             ));
         }
         formal_law
+    }
+
+    /// GEN-7b.1, GEN-18b: a candidate may need a law of a formal
+    /// function even where the call's argument types are concrete.
+    fn selection_asks_formal_law(&self, candidates: &[Candidate<'a>], given: &[Given]) -> bool {
+        let program = self.env.program;
+        given
+            .iter()
+            .any(|argument| argument.function_parameter().is_some())
+            && candidates.iter().any(|(module, declaration, _)| {
+                crate::laws::writes_predicate(
+                    program,
+                    &program.modules[*module].declarations[*declaration],
+                )
+            })
     }
 
     /// The one candidate of those `selected` that the call takes. None
@@ -1309,7 +1314,13 @@ impl<'a> Typer<'a> {
             } else {
                 diagnostic
             };
-            self.results.diagnostics.emit(diagnostic);
+            if self.uses_generic_field(given, wanted.place)
+                || selected.is_empty() && self.selection_asks_formal_law(candidates, given)
+            {
+                self.report_branch_admission(diagnostic);
+            } else {
+                self.results.diagnostics.emit(diagnostic);
+            }
             return None;
         }
         let chosen = selected.pop()?;
@@ -1514,13 +1525,6 @@ impl<'a> Typer<'a> {
             .or_else(|| list.callee())
             .unwrap_or_else(|| list.clone());
         let name = named.name()?;
-        // GEN-19d: `getitem_(x, k)` is the read `x[k]` once `x` is known to
-        // be a list, a dictionary or a tuple.
-        if callable.is_none()
-            && let Some(read) = self.settled_index_read(deferred, list.view(), arguments)
-        {
-            return Some(read);
-        }
         let map: Vec<_> = self
             .env
             .instance()
@@ -1540,6 +1544,14 @@ impl<'a> Typer<'a> {
                 .collect(),
             declined: given.declined.clone(),
         });
+        // IDX-1, IDX-6, GEN-19b/d/e: the settled owner can make
+        // this call a member or index read before candidate selection.
+        if callable.is_none()
+            && let Some(read) =
+                self.settled_projection(deferred, list.view(), &name, written.as_ref(), arguments)
+        {
+            return Some(read);
+        }
         self.index_instance_locals();
         let selected = self.with_position(
             Modes::CALLABLE,
@@ -2574,6 +2586,14 @@ impl<'a> Typer<'a> {
                                 .to_string(),
                             "EXPR-2",
                         ));
+                        // EXPR-2: recover at the next free position, as
+                        // function calls do. The misplaced argument does
+                        // not give an earlier named parameter twice.
+                        position += public
+                            .positional_parameters()
+                            .skip(position)
+                            .take_while(|(index, _)| filled.contains(index))
+                            .count();
                     }
                     // FN-18: a surplus positional argument cannot fill a
                     // configuration slot, even where it has no default.

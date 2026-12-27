@@ -340,17 +340,28 @@ impl<'p> Fields<'p> {
                 let ConstantValue::Int(index) = key.value else {
                     return part;
                 };
-                let (Some((slot, _)), Ok(index)) = (scope.shape.pack, u64::try_from(index)) else {
+                let Some((slot, _)) = scope.shape.pack else {
                     return part;
                 };
                 if scope.shape.read.generics[slot].at == *pack {
-                    let front = slot as u64 + index;
-                    part.shown.places.add(Area {
-                        front: (front, front),
-                        ..scope.taken(slot)
-                    });
+                    let own = scope.taken(slot);
                     let fixed = scope.fixed();
-                    part.shown.lost = Runs::of((fixed, fixed.saturating_add(index)));
+                    if let Ok(index) = u64::try_from(index) {
+                        let front = own.front.0.saturating_add(index);
+                        part.shown.places.add(Area {
+                            front: (front, front),
+                            ..own
+                        });
+                        part.shown.lost = Runs::of((fixed, fixed.saturating_add(index)));
+                    } else {
+                        let from_end = index.unsigned_abs() - 1;
+                        let back = own.back.0.saturating_add(from_end);
+                        part.shown.places.add(Area {
+                            back: (back, back),
+                            ..own
+                        });
+                        part.shown.lost = Runs::of((fixed, fixed.saturating_add(from_end)));
+                    }
                 }
             }
             Type::Tuple(elements) => {

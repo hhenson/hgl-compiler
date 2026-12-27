@@ -9,8 +9,9 @@ use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
 use super::{Selecting, candidates::InstanceResultRead};
 use crate::TestCandidateScope;
 use crate::body::TermKey;
+use crate::hir;
 use crate::instance_set::Decision;
-use crate::program::DirectAnonymous;
+use crate::program::{DirectAnonymous, WarningRead};
 use crate::selections::{Call, Identity, Read, Selected};
 use crate::types::Type;
 
@@ -43,6 +44,27 @@ impl Reports {
         self.0.borrow_mut().truncate(len);
     }
 
+    /// GEN-5, GEN-10b: leave the written site unjudged if its search
+    /// exhausted. Keep decisions for independent calls in its operands.
+    pub(super) fn discard_decision(&self, start: usize, at: Location) {
+        let mut events = self.0.borrow_mut();
+        // Named calls enter at the whole expression, symbols at their token.
+        let token = events[start..]
+            .iter()
+            .find_map(|event| match event {
+                Event::Site(site) if site.call == at => Some(site.operator_at),
+                _ => None,
+            })
+            .unwrap_or(at);
+        events
+            .extract_if(start.., |event| {
+                matches!(event,
+                    Event::Decision(site, ..) | Event::Comparison(site, ..) if *site == token
+                )
+            })
+            .for_each(drop);
+    }
+
     pub(super) fn since(&self, start: usize) -> Box<[Event]> {
         self.0.borrow()[start..].into()
     }
@@ -65,11 +87,13 @@ impl Reports {
 /// resolved during body typing, by owner and term.
 pub(super) type ResolvedWritten = Vec<(TermKey, Type)>;
 
-/// What a concrete body reads of the branches it selects (CTRL-16).
+/// Source facts from one concrete reading (GEN-7), before lowering.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum BranchRead {
+pub(super) enum InstanceFact {
     /// The written location of a selected branch.
     Arm(Location),
+    /// The expression whose value is dropped, grouping included (ERR-10).
+    Dropped(Location),
     /// A type written in a branch that a test of a type selects, where it is
     /// written, as the instance has it (GEN-7j).
     Type(Location, Type),
@@ -87,8 +111,10 @@ pub(super) struct Results<'a> {
     pub(super) diagnostics: &'a mut Diagnostics,
     /// Where deferred candidate selections are collected (GEN-7).
     selecting: &'a RefCell<Vec<Selecting>>,
-    /// The committed pack branches a concrete body actually read (CTRL-16).
-    selected_pack_branches: Option<&'a RefCell<Vec<BranchRead>>>,
+    /// Position of a declaration whose body can be reused by an instance.
+    declared_body: Option<usize>,
+    /// The committed reads of a concrete body (CTRL-16, ERR-10).
+    instance_facts: Option<&'a RefCell<Vec<InstanceFact>>>,
     /// Whether a generic field loop needs a concrete struct layout (CTRL-12).
     generic_field_loop: Option<&'a Cell<bool>>,
     /// Whether a type check needs a concrete Type identity (TYPE-18).
@@ -99,6 +125,8 @@ pub(super) struct Results<'a> {
     inferred_keys: Option<&'a RefCell<Vec<TermKey>>>,
     /// Directly invoked anonymous bodies for cycle checking (UNIT-8).
     direct_anonymous: Option<&'a RefCell<Vec<DirectAnonymous>>>,
+    /// UNIT-12, ERR-10: facts from expressions absent from the final body.
+    warning_reads: Option<&'a RefCell<Vec<WarningRead>>>,
     /// Names seen during the lexical default audit (UNIT-7).
     default_name_visits: Option<Vec<TermKey>>,
     /// Observed classifications of keys during a capability capture check.
@@ -111,6 +139,8 @@ pub(super) struct Results<'a> {
     reports: Option<&'a Reports>,
     /// The source region currently being typed.
     part: crate::selections::Part,
+    /// Reports made by D2–D4 during an arm trial (GEN-7j).
+    branch_admissions: Vec<Diagnostic>,
     changes: RefCell<Vec<Change>>,
     /// The operator of each selection recorded, those a reading took
     /// back among them: a directly invoked anonymous function's are
@@ -122,7 +152,7 @@ pub(super) struct Results<'a> {
 /// reading sets ([`Results::sinks`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Sinks {
-    collecting: [bool; 8],
+    collecting: [bool; 10],
     unsettled_list_size: bool,
     nested_query_selects: bool,
 }
@@ -133,7 +163,8 @@ enum Change {
     Selection,
     SelectionRead(Box<SelectionReadEdit>),
     SelectionScope(usize),
-    PackBranch,
+    InstanceFact,
+    InstanceDrop(Location),
     FieldLoop,
     DeferredFit,
     WrittenType,
@@ -141,6 +172,7 @@ enum Change {
     DirectAnonymous,
     DefaultName,
     CaptureKey,
+    BranchAdmission,
     ListSize,
     NestedQuerySelects(bool),
 }
@@ -161,7 +193,16 @@ impl Change {
     }
 }
 
-/// The shared journal position and the two diagnostic sink offsets for a read.
+/// GEN-5, UNIT-12, ERR-10: outputs that do not affect typing. A cached
+/// reading must restore them if its original trial was taken back.
+#[derive(Default)]
+pub(super) struct Observations {
+    reports: Box<[Event]>,
+    warnings: Box<[WarningRead]>,
+    instance_drops: Box<[Location]>,
+}
+
+/// The shared journal position and the diagnostic and warning offsets for a read.
 /// Two equal marks taken around one reading say it recorded nothing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ResultsMark {
@@ -170,7 +211,9 @@ pub(super) struct ResultsMark {
     changes: usize,
     /// Number of ordered diagnostic reports before the read.
     pub(super) diagnostics: usize,
+    admissions: usize,
     warnings: usize,
+    warning_reads: usize,
 }
 
 impl<'a> Results<'a> {
@@ -182,18 +225,21 @@ impl<'a> Results<'a> {
         Self {
             diagnostics,
             selecting,
-            selected_pack_branches: None,
+            declared_body: None,
+            instance_facts: None,
             generic_field_loop: None,
             deferred_type_fit: None,
             resolved_written: None,
             inferred_keys: None,
             direct_anonymous: None,
+            warning_reads: None,
             default_name_visits: None,
             capture_key_reads: None,
             unsettled_list_size: false,
             nested_query_selects: false,
             reports: None,
             part: crate::selections::Part::Body,
+            branch_admissions: Vec::new(),
             changes: RefCell::new(Vec::new()),
             recorded: Vec::new(),
         }
@@ -202,26 +248,29 @@ impl<'a> Results<'a> {
     /// Collects what a body leaves to its instances: a type check that
     /// needs a concrete Type identity (TYPE-18), a field loop that needs a
     /// concrete struct layout (CTRL-12) and, for a generic declaration,
-    /// the inferred brace keys that need a generic argument.
+    /// the inferred brace keys that need a generic argument. Instances
+    /// reusing the body also take its dropped expressions (ERR-10).
     pub(super) fn collect_deferrals(
         &mut self,
+        declaration: usize,
         type_fit: &'a Cell<bool>,
         field_loop: &'a Cell<bool>,
         inferred_keys: Option<&'a RefCell<Vec<TermKey>>>,
     ) {
+        self.declared_body = Some(declaration);
         self.deferred_type_fit = Some(type_fit);
         self.generic_field_loop = Some(field_loop);
         self.inferred_keys = inferred_keys;
     }
 
-    /// Collects the pack branches a concrete body reads (CTRL-16).
-    pub(super) fn collect_pack_branches(&mut self, target: &'a RefCell<Vec<BranchRead>>) {
-        self.selected_pack_branches = Some(target);
+    /// Collects source facts for a concrete body (GEN-7).
+    pub(super) fn collect_instance_facts(&mut self, target: &'a RefCell<Vec<InstanceFact>>) {
+        self.instance_facts = Some(target);
     }
 
-    /// Collects the pack branches where `outer` does, if it does (CTRL-16).
-    pub(super) fn share_pack_branches(&mut self, outer: &Results<'a>) {
-        self.selected_pack_branches = outer.selected_pack_branches;
+    /// Shares the enclosing instance's source facts (GEN-7).
+    pub(super) fn share_instance_facts(&mut self, outer: &Results<'a>) {
+        self.instance_facts = outer.instance_facts;
     }
 
     /// Collects resolved written types in `target`, or nowhere, and gives
@@ -236,6 +285,12 @@ impl<'a> Results<'a> {
     /// Collects the directly invoked anonymous bodies (UNIT-8).
     pub(super) fn collect_direct_bodies(&mut self, target: &'a RefCell<Vec<DirectAnonymous>>) {
         self.direct_anonymous = Some(target);
+    }
+
+    /// Keep warning facts even in an instance, which has no cycle-check sink.
+    pub(super) fn with_warning_reads(mut self, target: &'a RefCell<Vec<WarningRead>>) -> Self {
+        self.warning_reads = Some(target);
+        self
     }
 
     /// Starts the lexical audit of the names a default reaches (UNIT-7).
@@ -314,21 +369,80 @@ impl<'a> Results<'a> {
         self.diagnostics.remove(index)
     }
 
+    /// Remembers a declaration check that should survive an arm trial.
+    pub(super) fn record_branch_admission(&mut self, report: &Diagnostic) {
+        self.branch_admissions.push(report.clone());
+        self.changes.get_mut().push(Change::BranchAdmission);
+    }
+
+    /// The declaration checks the trial still reports, in diagnostic order.
+    pub(super) fn branch_admissions_since(&self, mark: &ResultsMark) -> Vec<Diagnostic> {
+        let admitted = &self.branch_admissions[mark.admissions..];
+        self.diagnostics.as_slice()[mark.diagnostics..]
+            .iter()
+            .filter(|report| admitted.contains(report))
+            .cloned()
+            .collect()
+    }
+
     /// Saves one position in the results journal and the diagnostic sink.
     pub(super) fn mark(&self) -> ResultsMark {
         ResultsMark {
             reports: self.reports.map_or(0, Reports::len),
             changes: self.changes.borrow().len(),
             diagnostics: self.diagnostics.len(),
+            admissions: self.branch_admissions.len(),
             warnings: self.diagnostics.warning_mark(),
+            warning_reads: self.warning_reads.map_or(0, |reads| reads.borrow().len()),
         }
     }
 
-    /// Selection observations replay with a pure cached reading (#1039).
-    pub(super) fn footprint(&self) -> ResultsMark {
-        ResultsMark {
-            reports: 0,
-            ..self.mark()
+    /// Only observations may change in a reusable reading (EXPR-5, FN-17).
+    /// A branch choice or a written type still needs a fresh reading.
+    pub(super) fn unchanged_since(&self, start: ResultsMark) -> bool {
+        let now = self.mark();
+        now.diagnostics == start.diagnostics
+            && now.admissions == start.admissions
+            && now.warnings == start.warnings
+            && now.warning_reads >= start.warning_reads
+            && now.reports >= start.reports
+            && now.changes >= start.changes
+            && self.changes.borrow()[start.changes..]
+                .iter()
+                .all(|change| matches!(change, Change::InstanceDrop(_)))
+    }
+
+    /// Save the observations of one pure reading.
+    pub(super) fn observations_since(&self, start: ResultsMark) -> Observations {
+        Observations {
+            reports: self
+                .reports
+                .map(|reports| reports.since(start.reports))
+                .unwrap_or_default(),
+            warnings: self
+                .warning_reads
+                .map(|reads| reads.borrow()[start.warning_reads..].into())
+                .unwrap_or_default(),
+            instance_drops: self.changes.borrow()[start.changes..]
+                .iter()
+                .filter_map(|change| match change {
+                    Change::InstanceDrop(at) => Some(*at),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// Replay into the current trial so its own rollback still works.
+    pub(super) fn replay(&self, observations: &Observations) {
+        if let Some(reports) = self.reports {
+            reports.replay(&observations.reports);
+        }
+        if let Some(reads) = self.warning_reads {
+            reads.borrow_mut().extend_from_slice(&observations.warnings);
+        }
+        for &at in &observations.instance_drops {
+            self.record_dropped(at);
         }
     }
 
@@ -337,12 +451,14 @@ impl<'a> Results<'a> {
     pub(super) fn sinks(&self) -> Sinks {
         Sinks {
             collecting: [
-                self.selected_pack_branches.is_some(),
+                self.declared_body.is_some(),
+                self.instance_facts.is_some(),
                 self.generic_field_loop.is_some(),
                 self.deferred_type_fit.is_some(),
                 self.resolved_written.is_some(),
                 self.inferred_keys.is_some(),
                 self.direct_anonymous.is_some(),
+                self.warning_reads.is_some(),
                 self.default_name_visits.is_some(),
                 self.capture_key_reads.is_some(),
             ],
@@ -353,6 +469,9 @@ impl<'a> Results<'a> {
 
     /// Discards a tentative reading, keeping spent reading-limit reports (EXPR-5).
     pub(super) fn take_back(&mut self, mark: &ResultsMark) -> bool {
+        if let Some(reads) = self.warning_reads {
+            reads.borrow_mut().truncate(mark.warning_reads);
+        }
         if let Some(reports) = self.reports {
             reports.truncate(mark.reports);
         }
@@ -417,8 +536,8 @@ impl<'a> Results<'a> {
             Change::SelectionScope(index) => {
                 self.selecting.borrow_mut()[index].scope = None;
             }
-            Change::PackBranch => {
-                self.selected_pack_branches.unwrap().borrow_mut().pop();
+            Change::InstanceFact | Change::InstanceDrop(_) => {
+                self.instance_facts.unwrap().borrow_mut().pop();
             }
             Change::FieldLoop => self.generic_field_loop.unwrap().set(false),
             Change::DeferredFit => self.deferred_type_fit.unwrap().set(false),
@@ -436,6 +555,9 @@ impl<'a> Results<'a> {
             }
             Change::CaptureKey => {
                 self.capture_key_reads.as_mut().unwrap().pop();
+            }
+            Change::BranchAdmission => {
+                self.branch_admissions.pop();
             }
             Change::ListSize => self.unsettled_list_size = false,
             Change::NestedQuerySelects(previous) => self.nested_query_selects = previous,
@@ -510,21 +632,34 @@ impl<'a> Results<'a> {
 
     /// Records the source arms selected by a concrete pack read (CTRL-16).
     pub(super) fn record_pack_branches(&mut self, arms: impl Iterator<Item = Location>) {
-        if let Some(target) = self.selected_pack_branches {
+        if let Some(target) = self.instance_facts {
             let mut selected = target.borrow_mut();
             for arm in arms {
-                selected.push(BranchRead::Arm(arm));
-                self.changes.get_mut().push(Change::PackBranch);
+                selected.push(InstanceFact::Arm(arm));
+                self.changes.get_mut().push(Change::InstanceFact);
             }
+        }
+    }
+
+    /// ERR-10: keep the original statement even if the instance folds it.
+    pub(super) fn record_dropped(&self, at: Location) {
+        if let Some(target) = self.instance_facts {
+            target.borrow_mut().push(InstanceFact::Dropped(at));
+            self.changes.borrow_mut().push(Change::InstanceDrop(at));
+        } else if let (Some(declaration), Some(reads)) = (self.declared_body, self.warning_reads) {
+            // GEN-7: a placed body keeps the reads of the declaration.
+            reads
+                .borrow_mut()
+                .push(WarningRead::Dropped { declaration, at });
         }
     }
 
     /// Records a type written in a branch that this instance selects, for the
     /// instance walk to follow the structs it applies (GEN-3, GEN-7j).
     pub(super) fn record_branch_type(&mut self, at: Location, ty: &Type) {
-        if let Some(target) = self.selected_pack_branches {
-            target.borrow_mut().push(BranchRead::Type(at, ty.clone()));
-            self.changes.get_mut().push(Change::PackBranch);
+        if let Some(target) = self.instance_facts {
+            target.borrow_mut().push(InstanceFact::Type(at, ty.clone()));
+            self.changes.get_mut().push(Change::InstanceFact);
         }
     }
 
@@ -564,8 +699,43 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// Keeps a directly called body for cycle checking (UNIT-8).
-    pub(super) fn record_direct_body(&mut self, at: Location, statements: &[crate::hir::Stmt]) {
+    /// Save known binding types and callback results before restoring the
+    /// enclosing flow. TYPE-18 keeps none of the operand in runtime HIR.
+    pub(super) fn record_warning_reads(
+        &self,
+        locals: &[hir::Local],
+        walk: impl FnOnce(&mut dyn FnMut(&hir::Expr)),
+    ) {
+        let Some(target) = self.warning_reads else {
+            return;
+        };
+        let mut reads = target.borrow_mut();
+        let binding = |local: &hir::Local| {
+            Some(WarningRead::Binding {
+                at: local.at,
+                function: crate::resolve::function_binding(&local.ty)?,
+            })
+        };
+        reads.extend(locals.iter().filter_map(binding));
+        walk(&mut |expr| {
+            crate::resolve::visit_anonymous(expr, &mut |function| {
+                reads.push(WarningRead::Callback {
+                    at: function.at,
+                    void: function.template.result.is_none(),
+                });
+                reads.extend(function.body.locals.iter().filter_map(binding));
+            });
+        });
+    }
+
+    /// Keeps a directly called body for cycle and hiding checks (UNIT-8, UNIT-12).
+    pub(super) fn record_direct_body(
+        &mut self,
+        at: Location,
+        statements: &[crate::hir::Stmt],
+        locals: &[crate::hir::Local],
+    ) {
+        self.record_warning_reads(locals, |visit| hir::walk_statements(statements, visit));
         if let Some(target) = self.direct_anonymous {
             let body = DirectAnonymous {
                 at,
@@ -619,7 +789,7 @@ impl<'a> Results<'a> {
 pub(super) struct ResultsState {
     reports: usize,
     changes: usize,
-    selected_pack_branches: Option<Vec<BranchRead>>,
+    instance_facts: Option<Vec<InstanceFact>>,
     unsettled_list_size: bool,
     nested_query_selects: bool,
     generic_field_loop: Option<bool>,
@@ -630,6 +800,7 @@ pub(super) struct ResultsState {
     selecting: Vec<Selecting>,
     default_name_visits: Option<Vec<TermKey>>,
     capture_key_reads: Option<Vec<(Location, bool)>>,
+    branch_admissions: Vec<Diagnostic>,
     diagnostics: Diagnostics,
 }
 
@@ -640,8 +811,8 @@ impl Results<'_> {
         ResultsState {
             reports: self.reports.map_or(0, Reports::len),
             changes: self.changes.borrow().len(),
-            selected_pack_branches: self
-                .selected_pack_branches
+            instance_facts: self
+                .instance_facts
                 .map(|selected| selected.borrow().clone()),
             unsettled_list_size: self.unsettled_list_size,
             nested_query_selects: self.nested_query_selects,
@@ -655,6 +826,7 @@ impl Results<'_> {
             selecting: self.selections().to_vec(),
             default_name_visits: self.default_name_visits.clone(),
             capture_key_reads: self.capture_key_reads.clone(),
+            branch_admissions: self.branch_admissions.clone(),
             diagnostics: self.diagnostics.clone(),
         }
     }
@@ -680,7 +852,7 @@ impl ResultsState {
         unchanged!(
             reports,
             changes,
-            selected_pack_branches,
+            instance_facts,
             unsettled_list_size,
             nested_query_selects,
             generic_field_loop,
@@ -691,6 +863,7 @@ impl ResultsState {
             selecting,
             default_name_visits,
             capture_key_reads,
+            branch_admissions,
         );
         // EXPR-5's reading.limit report deliberately survives its rollback.
         let mut expected_diagnostics = self.diagnostics.clone();
@@ -716,6 +889,62 @@ mod tests {
     use hgl_diagnostics::Category;
     use hgl_source::{SourceMap, Span};
 
+    /// ERR-10, GEN-7: reusing a body must not bring back statements
+    /// from a discarded reading.
+    #[test]
+    fn a_reused_body_keeps_only_committed_drops() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "xy").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let selecting = RefCell::new(Vec::new());
+        let reads = RefCell::new(Vec::new());
+        let mut reports = Diagnostics::new();
+        let fit = Cell::new(false);
+        let field_loop = Cell::new(false);
+        let mut results = Results::new(&selecting, &mut reports).with_warning_reads(&reads);
+        results.collect_deferrals(3, &fit, &field_loop, None);
+        results.record_dropped(at);
+        let mark = results.mark();
+        let later = Location::new(file, Span::new(1, 2));
+        results.record_dropped(later);
+        assert!(results.unchanged_since(mark));
+        let saved = results.observations_since(mark);
+        let original = reads.borrow().clone();
+        assert!(results.take_back(&mark));
+        assert_eq!(
+            *reads.borrow(),
+            [WarningRead::Dropped { declaration: 3, at }]
+        );
+        // FN-17: committing the cached callback restores just its own drop.
+        results.replay(&saved);
+        assert_eq!(*reads.borrow(), original);
+    }
+
+    /// ERR-10, CTRL-16: an instance can replay a dropped expression.
+    /// Selecting a branch still prevents reuse.
+    #[test]
+    fn a_cached_instance_drop_can_be_taken_back_again() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "x").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let selecting = RefCell::new(Vec::new());
+        let facts = RefCell::new(Vec::new());
+        let mut reports = Diagnostics::new();
+        let mut results = Results::new(&selecting, &mut reports);
+        results.collect_instance_facts(&facts);
+        let mark = results.mark();
+        results.record_dropped(at);
+        assert!(results.unchanged_since(mark));
+        let saved = results.observations_since(mark);
+        assert!(results.take_back(&mark));
+        results.replay(&saved);
+        assert_eq!(*facts.borrow(), [InstanceFact::Dropped(at)]);
+        results.record_pack_branches(std::iter::once(at));
+        assert!(!results.unchanged_since(mark));
+        assert!(results.take_back(&mark));
+        assert!(facts.borrow().is_empty());
+    }
+
     #[test]
     fn partial_size_rollback_keeps_results_for_the_enclosing_mark() {
         let mut sources = SourceMap::new();
@@ -725,21 +954,32 @@ mod tests {
         let selecting = RefCell::new(Vec::new());
         let written = RefCell::new(Vec::new());
         let bodies = RefCell::new(Vec::new());
+        let reads = RefCell::new(Vec::new());
+        let facts = RefCell::new(Vec::new());
         let mut reports = Diagnostics::new();
-        let mut results = Results::new(&selecting, &mut reports);
+        let mut results = Results::new(&selecting, &mut reports).with_warning_reads(&reads);
+        results.collect_instance_facts(&facts);
         results.resolved_written = Some(&written);
         results.direct_anonymous = Some(&bodies);
 
         // UNIT-8: a repeated observation is one body for the cycle check.
-        results.record_direct_body(earlier, &[]);
+        results.record_direct_body(earlier, &[], &[]);
         let outer = results.mark();
         let size = results.mark();
-        results.record_direct_body(earlier, &[]);
+        results.record_direct_body(earlier, &[], &[]);
         results.record_written(
             crate::body::TermKey::new(crate::body::OwnerId(0), crate::body::TermId(0)),
             &Type::Unknown,
         );
-        results.record_direct_body(later, &[]);
+        let local = hir::Local {
+            name: "n".into(),
+            at: later,
+            kind: crate::program::LocalKind::Let,
+            ty: Type::TypeValue,
+            category: hir::ValueCategory::Value,
+        };
+        results.record_direct_body(later, &[], &[local]);
+        results.record_dropped(later);
         results.defer_list_size();
         results.set_nested_query_selects(true);
 
@@ -749,7 +989,13 @@ mod tests {
         assert!(!results.unsettled_list_size);
         assert!(results.nested_query_selects);
         assert_eq!(bodies.borrow().len(), 2);
+        // UNIT-12: the tentative binding survives the size check alone.
+        assert_eq!(reads.borrow().len(), 1);
+        // ERR-10: only committed instance reads can support a warning.
+        assert_eq!(*facts.borrow(), [InstanceFact::Dropped(later)]);
         assert!(results.take_back(&outer));
+        assert!(reads.borrow().is_empty());
+        assert!(facts.borrow().is_empty());
         assert!(!results.nested_query_selects);
         assert_eq!(bodies.borrow().len(), 1);
         assert_eq!(bodies.borrow()[0].at, earlier);

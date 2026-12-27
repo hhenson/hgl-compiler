@@ -13,7 +13,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use super::candidates::Selecting;
 use super::env::Env;
@@ -23,8 +23,8 @@ use super::operands::ReadSources;
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
-    AnonymousFlow, ChildPath, EntryKey, ImmediateBindings, NullableTies, PairPhases, Readings,
-    WrittenStep,
+    AnonymousFlow, ChildPath, DeferredProof, EntryKey, ImmediateBindings, NullableTies, PairPhases,
+    Readings, WrittenStep,
 };
 #[cfg(debug_assertions)]
 use super::requirement_solver::SolverSnapshot;
@@ -114,6 +114,8 @@ pub(super) struct Typer<'a> {
     /// reports at, as its reading reports there. Source structure, so a
     /// reading taken back leaves it as it is.
     pub(super) symbol_tokens: HashMap<Location, Location>,
+    /// GEN-10b: the symbol whose operand probes or replay own the allowance.
+    pub(super) scoped_symbol: Option<Location>,
     /// TYPE-16: the constant each position and property written in a
     /// list's delta comes to, by where it is written; none where two
     /// passes of a loop over a pack give two. A reading taken back leaves
@@ -153,6 +155,43 @@ pub(super) const REREADS: u32 = 10_000;
 pub(super) const REREADS_PER_NODE: u32 = 16;
 
 impl<'a> Typer<'a> {
+    /// GEN-10b, ERR-9: an incomplete search gives no result. Report it
+    /// once at the call, replacing any tentative inference diagnostics.
+    pub(super) fn with_witness_limit<T>(
+        &mut self,
+        at: Location,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        let _call = crate::program::WitnessAllowance::enter(self.env.program);
+        let before = self.results.mark();
+        let answer = read(self);
+        if self.env.program.witness_paths.get() != Some(0) {
+            return Some(answer);
+        }
+        self.results.discard_selections(&before);
+        if let Some(reports) = self.results.reports() {
+            reports.discard_decision(before.reports, at);
+        }
+        self.results.drop_diagnostics(before.diagnostics);
+        self.results.diagnostics.emit(crate::error(
+            hgl_diagnostics::Category::Type,
+            crate::codes::GENERIC_UNRESOLVED,
+            at,
+            "too many combinations of types to decide this call; write the type arguments out"
+                .to_string(),
+            "GEN-10b",
+        ));
+        None
+    }
+
+    /// Report a declaration check and keep it across a deferred-arm read.
+    pub(super) fn report_branch_admission(&mut self, report: Diagnostic) {
+        if self.modes.admitting_branch() {
+            self.results.record_branch_admission(&report);
+        }
+        self.results.diagnostics.emit(report);
+    }
+
     /// True when the function acknowledges the warning `code` (ERR-10):
     /// "At a named function, `@suppress_warning(\"node.no_activation\")`
     /// acknowledges the dormant-node warning for that declaration."
@@ -187,13 +226,15 @@ impl<'a> Typer<'a> {
         let declaration = env.declaration;
         let rereads = allowance(env.tree().origin(env.read_root()).written_node_count);
         Typer {
+            results: Results::new(selecting, diagnostics)
+                .with_warning_reads(&env.module.warning_reads),
             env: Rc::new(env),
             sources: ReadSources::default(),
-            results: Results::new(selecting, diagnostics),
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),
+            scoped_symbol: None,
             delta_constants: HashMap::new(),
             rereads,
             expressing: 0,
@@ -321,12 +362,26 @@ impl<'a> Typer<'a> {
         self.flow.assign_all();
     }
 
+    /// GEN-16i: the owner's evidence before a trial or a cached reading.
+    /// A cold test query (TYPE-18) may have no declaration.
+    pub(super) fn requirement_use_mark(&self) -> usize {
+        self.env.declaration.owner.map_or(0, |owner| {
+            self.env
+                .program
+                .requirement_uses
+                .borrow()
+                .get(&owner)
+                .map_or(0, crate::program_tables::RequirementUses::mark)
+        })
+    }
+
     /// What a reading may change, as it stands now: see
     /// [`Typer::take_back`].
     pub(super) fn mark(&self) -> Mark {
         Mark {
             results: self.results.mark(),
             patterns: self.env.program.pattern_mark(),
+            requirement_uses: self.requirement_use_mark(),
             reported_parts: self.env.program.reported_parts.borrow().len(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
@@ -354,6 +409,12 @@ impl<'a> Typer<'a> {
     pub(super) fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
         self.env.program.restore_patterns(mark.patterns);
+        // GEN-16i: only the chosen reading states uses of requirements.
+        if let Some(owner) = self.env.declaration.owner {
+            self.env
+                .program
+                .restore_requirement_uses(owner, mark.requirement_uses);
+        }
         // OPS-2, GEN-7: a part a taken-back reading reported is no
         // report the declaration made.
         self.env
@@ -584,6 +645,8 @@ pub(super) struct Selected<'e> {
 pub(super) struct Mark {
     /// The reading's result and diagnostic checkpoint.
     pub(super) results: ResultsMark,
+    /// GEN-16i: the insertion checkpoint for this declaration.
+    requirement_uses: usize,
     /// Deferred module patterns before the reading (FMT-3).
     pub(super) patterns: usize,
     /// How many parts the declaration's readings have reported
@@ -713,6 +776,9 @@ pub(super) enum Fact {
     /// This child of a type with children is valid: `valid(parts[1])`,
     /// which admits "that one" (TIME-1).
     ChildValid(ChildPath),
+    /// TIME-1, ERR-14: each branch admits this child, but a parent's
+    /// `all_valid` on one branch leaves its presence unproved.
+    ChildAdmitted(ChildPath),
     /// A guard selects an entry, but its key needs the instance (GEN-7).
     DeferredPackGuard { pack: LocalId, all_valid: bool },
     /// A guard names a child of this entry before its shape is fitted, by
@@ -720,7 +786,9 @@ pub(super) enum Fact {
     /// admission (TIME-4, GEN-7).
     DeferredChildGuard {
         pack: LocalId,
-        key: EntryKey,
+        /// Only the instance can identify the entry when this is None.
+        key: Option<EntryKey>,
         path: Vec<WrittenStep>,
+        proof: DeferredProof,
     },
 }

@@ -3,5 +3,3 @@
 # missing. `hgl_build_tool compare-records` reads it: a test listed here may be
 # absent from hgl-rust's record, and one that is in it fails the comparison
 # until it is taken off, so the list only gets shorter.
-#
-# It is empty: the engine runs every baseline program.
