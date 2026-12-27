@@ -44,7 +44,8 @@ hgraph: partial
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
   child on selection changes and leaves outside producers running. A temporal
   `if` stops its child when the condition loses its value. When the condition
-  returns, the fresh child samples its held inputs (#3524).
+  returns, the fresh child samples its held inputs. The SDK gate checks both
+  the restart and that an outputless branch stops in the loss cycle (#3524).
 - Captured inputs that flow to a reference input cross the parent `switch_` boundary
   as `::hgraph::REF<S>` so the original designation survives, including across nested
   forwarding graphs and sink branches (#2051). When the same input also requires a value
@@ -309,6 +310,14 @@ hgraph: partial
   endpoint or may fail (EXPR-2), and where it assigns a variable that an operand
   before it reads. A call, a constructed struct, a set and a dictionary count as
   ones that may fail.
+
+hgl-rust: partial
+
+- Written scalar handlers use Rust branches as statements and values, with
+  scoped locals and early returns. Null-only arms and blocks take the expected
+  optional type, and a tail after an unconditional return is discarded.
+  The generated node tests exercise both arms and early exits.
+- Left: branches whose expressions or statements have unsupported forms.
 
 ## CTRL-11
 

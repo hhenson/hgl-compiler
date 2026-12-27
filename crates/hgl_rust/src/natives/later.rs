@@ -10,6 +10,8 @@ const CAPABILITIES: &str = "Capability emission (2c.3)";
 #[cfg(test)]
 const COLLECTIONS: &str = "Collection storage and emission (3b, 3c)";
 #[cfg(test)]
+const SLICES: &str = "Slices of a str, a bytes and a list, with ClosedEnds (3b)";
+#[cfg(test)]
 const ENDPOINTS: &str = "Endpoint and delta emission (3c)";
 #[cfg(test)]
 const ACTIVITY: &str = "Input activity emission (2c.3)";
@@ -94,6 +96,9 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
     ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
     ("native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
+    ("native const fn slice_str(text: str, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> str", SLICES),
+    ("native const fn slice_bytes(data: bytes, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> bytes", SLICES),
+    ("native const fn slice_walk<T>(values: list<T>, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> tuple<i64, i64>", SLICES),
     ("export native const fn append<V>(var values: list<V>, item: V)", COLLECTIONS),
     ("export native const fn extend<V>(var values: list<V>, items: list<V>)", COLLECTIONS),
     (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
@@ -116,14 +121,16 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     const join: Join = .inner,
 }(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> list<R>
     requires any arg in arg_keys(As) { As[arg] == list<Ps[arg]> }
-          && each arg in arg_keys(As) { As[arg] in {Ps[arg], list<Ps[arg]>} }"#, MAP),
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], list<Ps[arg]>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == i64)"#, MAP),
     (r#"native impl fn map<R, ...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,
 }(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> list<R>
     requires any arg in arg_keys(As) { As[arg] in {list<Ps[arg]>, list<strip_null(Ps[arg])>} }
           && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
                                                    list<Ps[arg]>, list<strip_null(Ps[arg])>} }
-          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], list<Ps[arg]>} }"#, MAP),
+          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], list<Ps[arg]>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == i64)"#, MAP),
     (r#"native impl fn map<K, ...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,
     keys: set<K>? = null,
@@ -144,14 +151,16 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     const join: Join = .inner,
 }(f: fn(...{Ps}), args: ...{As for f without key})
     requires any arg in arg_keys(As) { As[arg] == list<Ps[arg]> }
-          && each arg in arg_keys(As) { As[arg] in {Ps[arg], list<Ps[arg]>} }"#, MAP),
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], list<Ps[arg]>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == i64)"#, MAP),
     (r#"native impl fn map<...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,
 }(f: fn(...{Ps}), args: ...{As for f without key})
     requires any arg in arg_keys(As) { As[arg] in {list<Ps[arg]>, list<strip_null(Ps[arg])>} }
           && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
                                                    list<Ps[arg]>, list<strip_null(Ps[arg])>} }
-          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], list<Ps[arg]>} }"#, MAP),
+          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], list<Ps[arg]>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == i64)"#, MAP),
     (r#"native impl fn reduce<V, const associative: bool = associative(f)>(
     f: fn(V, V) -> V, items: list<V>, zero: V? = null) -> V
     requires associative"#, REDUCE),
