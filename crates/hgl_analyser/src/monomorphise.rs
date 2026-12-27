@@ -736,14 +736,12 @@ impl Monomorphised {
             module,
             declaration,
             generics,
-            requirements,
             ..
         }
         | Callee::Candidate {
             module,
             declaration,
             generics,
-            requirements,
             ..
         }) = callee
         else {
@@ -756,41 +754,29 @@ impl Monomorphised {
         let mut found = Vec::new();
         if let Some(reduction) = ordered_list_reduction(program, value) {
             found.extend(self.asks(program, layouts, &reduction.combiner, expanding));
-        }
-        if let Some(Ok(map)) = keyed_map_call(program, value) {
+        } else if let Some(Ok(map)) = keyed_map_call(program, value) {
             found.extend(self.asks(program, layouts, &map.callback, expanding));
-        }
-        // Check the borrowed arguments before cloning them into a request.
-        // FN-17: a borrowed callable argument is checked against the
-        // target's limits before it is copied; a declined request is
-        // recorded, and the search goes on from the others.
-        let depths = if self.instanced_call(program, callee) {
-            let depths = request_depths(program, (*module, *declaration), arguments, &self.limits);
-            if let Err(limit) = depths {
-                self.declined.borrow_mut().push((value.at, limit));
-            }
-            depths.ok()
         } else {
-            None
-        };
-        if let Some(depths) = depths
-            && let Ok(constants) = program.call_const_inputs(callee, arguments)
-        {
-            found.push(Asked {
-                module: *module,
-                declaration: *declaration,
-                generics: generics.clone(),
-                type_packs: callee.type_packs().to_vec(),
-                constants,
-                captures: Captures::of(program, callee, signature, arguments),
-                requirements: requirements.clone(),
-                test_candidates: callee.test_candidates(),
-                functions: functions_of(arguments),
-                depths,
-                materialized: false,
-                at: value.at,
-            });
+            let declared = &program.modules[*module].declarations[*declaration];
+            if Some(*module) == program.core()
+                && matches!(
+                    declared.kind,
+                    DeclarationKind::NativeCandidate(Role::Temporal, _)
+                )
+                && matches!(declared.name.as_str(), "map" | "reduce")
+                && let Some(slot) = signature
+                    .parameters
+                    .iter()
+                    .position(|parameter| parameter.name == "f")
+                && let Some(argument) = arguments.iter().find(|arg| arg.parameter == Some(slot))
+                && let ExprKind::StaticCallable(target) = &argument.value.kind
+            {
+                // CTRL-7, SVC-11: admission reads the given callback with
+                // no call arguments when lowering has no child adapter.
+                found.extend(self.call_request(program, target, &[], argument.value.at));
+            }
         }
+        found.extend(self.call_request(program, callee, arguments, value.at));
         // A taken default can introduce concrete calls and layouts that
         // do not exist in the declaration's open expression (UNIT-8, GEN-6g).
         if !generics.is_empty() || matches!(callee, Callee::Candidate { .. }) {
@@ -843,6 +829,57 @@ impl Monomorphised {
             }
         }
         found
+    }
+
+    /// The instance of a call, or of a callback that admission reads as given.
+    fn call_request(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+        at: Location,
+    ) -> Option<Asked> {
+        let (Callee::Function {
+            module,
+            declaration,
+            requirements,
+            ..
+        }
+        | Callee::Candidate {
+            module,
+            declaration,
+            requirements,
+            ..
+        }) = callee
+        else {
+            return None;
+        };
+        let declaration_id = (*module, *declaration);
+        let Detail::Callable(signature) = &program.modules[*module].details[*declaration] else {
+            return None;
+        };
+        if !self.instanced_call(program, callee) {
+            return None;
+        }
+        // FN-17: check borrowed arguments before copying them into a request.
+        let depths = request_depths(program, declaration_id, arguments, &self.limits)
+            .map_err(|limit| self.declined.borrow_mut().push((at, limit)))
+            .ok()?;
+        let constants = program.call_const_inputs(callee, arguments).ok()?;
+        Some(Asked {
+            module: *module,
+            declaration: *declaration,
+            generics: callee.generics().to_vec(),
+            type_packs: callee.type_packs().to_vec(),
+            constants,
+            captures: Captures::of(program, callee, signature, arguments),
+            requirements: requirements.clone(),
+            test_candidates: callee.test_candidates(),
+            functions: functions_of(arguments),
+            depths,
+            materialized: false,
+            at,
+        })
     }
 
     /// The instances the calls in `statements` ask for, in the order
