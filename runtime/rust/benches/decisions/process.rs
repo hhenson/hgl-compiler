@@ -313,13 +313,22 @@ fn report(load: &str, size: usize, n: usize) {
     } else {
         "-"
     };
-    println!("D4 {load} {size} {n} {a} {b} {x} {y} {skipped} {wins}/3 {flag}");
+    let key = format!("D4 {load} {size} {n} ");
+    let recorded = include_str!("macos-process.txt")
+        .lines()
+        .find_map(|line| line.strip_prefix(&key))
+        .expect("missing D4 measurement");
+    println!("{key}{a} {b} {x} {y} {skipped} {wins}/3 {flag}    {recorded}");
 }
 
 /// Report one-way latency and lost updates at the same sizes as D1–D3.
 pub(super) fn matrix(load: &str) {
     println!("ns from writer timestamp to a validated quote in another process");
-    println!("id load bytes readers log_p50 log_p99 slot_p50 slot_p99 skipped wins current_flag");
+    print!("id load bytes readers");
+    for run in ["current", "macOS1", "macOS2", "macOS3"] {
+        print!("    {run}_log_p50 log_p99 slot_p50 slot_p99 skipped wins {run}_flag");
+    }
+    println!();
     for size in SIZES {
         for n in [1, 4, 10] {
             report(load, size, n);
