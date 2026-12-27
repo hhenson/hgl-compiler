@@ -192,7 +192,7 @@ the job the way the design needs is dropped.
 | `toml` | `hgl_manifest`, `hgl_build_tool`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
 | `ctrlc` | `hgl_hgraph_driver` | handles stops during preparation, native builds and application execution |
-| `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli` tests on Linux | passes the build lock to native jobs, sets the parent-death signal on Linux and observes lock opens with inotify in tests |
+| `nix` | `hgl_hgraph_driver` and `hgl_cli`'s tests on Linux and macOS, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block a signal and check that a child was reaped |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
 | `rustix` | `hgl_net_tcp` | safe nonblocking connect, socket limits, readiness and process CPU time |
 | `petgraph` | `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; the cycles among the adaptors of a run (SVC-39) |
@@ -204,7 +204,7 @@ the job the way the design needs is dropped.
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`'s and `hgl_manifest`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for documentation, builds, releases, fetched library trees, the lock and tests |
 | `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, and the CLI source guard |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
-| `shared_child` | `hgl_driver` | waits for a test executable in one thread, up to its time limit, while the interrupt handler can end it from another |
+| `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |

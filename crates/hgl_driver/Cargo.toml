@@ -30,5 +30,8 @@ same-file = "1.0.6"
 hgl_lower.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", features = ["process"] }
+
 [lints]
 workspace = true

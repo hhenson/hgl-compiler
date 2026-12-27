@@ -5,8 +5,9 @@
 use std::io::{self, Read as _};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // Unlike the standard library's child, one that a thread can end while
 // another waits for it. It never signals a process already waited for.
@@ -156,7 +157,7 @@ pub(super) fn finish(
     } else {
         (None, read())
     };
-    let ended = wait(&child, limit.map(|limit| Instant::now() + limit));
+    let ended = wait(&child, limit);
     if ended.is_err() {
         // A failed wait must not leave the executable behind.
         let _ = child.kill();
@@ -178,17 +179,28 @@ pub(super) fn finish(
 }
 
 /// Waits for `child` to end, and gives how it did and whether it was
-/// ended here, at `deadline`.
-fn wait(child: &SharedChild, deadline: Option<Instant>) -> io::Result<(ExitStatus, bool)> {
-    let Some(deadline) = deadline else {
+/// ended here, once `limit` had passed.
+fn wait(child: &Arc<SharedChild>, limit: Option<Duration>) -> io::Result<(ExitStatus, bool)> {
+    let Some(limit) = limit else {
         return Ok((child.wait()?, false));
     };
-    if let Some(status) = child.wait_deadline(deadline)? {
-        return Ok((status, false));
+    // A thread of its own waits for the end, so that the limit needs no
+    // signal: `hgl` may have been started with SIGCHLD blocked.
+    let (end, ended) = channel();
+    let waited = Arc::clone(child);
+    std::thread::spawn(move || end.send(waited.wait()));
+    match ended.recv_timeout(limit) {
+        Ok(status) => Ok((status?, false)),
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("its wait was lost")),
+        Err(RecvTimeoutError::Timeout) => {
+            if let Some(status) = child.try_wait()? {
+                return Ok((status, false));
+            }
+            // It may have ended by itself since.
+            let _ = child.kill();
+            Ok((child.wait()?, true))
+        }
     }
-    // It may have ended by itself since.
-    let _ = child.kill();
-    Ok((child.wait()?, true))
 }
 
 /// Holds a thread that has nothing left to do until the stop exits the
@@ -202,7 +214,12 @@ fn until_exit() -> ! {
 #[cfg(all(test, unix))]
 mod tests {
     use std::path::Path;
-    use std::sync::mpsc::channel;
+    use std::sync::mpsc::Sender;
+    use std::thread::{Scope, ScopedJoinHandle};
+
+    use nix::errno::Errno;
+    use nix::sys::wait::{WaitPidFlag, waitpid};
+    use nix::unistd::Pid;
 
     use super::*;
 
@@ -210,17 +227,38 @@ mod tests {
     fn endless(directory: &Path) -> Command {
         let pipe = directory.join("pipe");
         if !pipe.exists() {
-            assert!(
-                Command::new("mkfifo")
-                    .arg(&pipe)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+            assert!(made.success());
         }
         let mut command = Command::new("cat");
         command.arg(pipe);
         command
+    }
+
+    /// What [`TestRuns::start`] gives.
+    type Started = io::Result<Option<Arc<SharedChild>>>;
+
+    /// Begins a start in a thread of its own, and returns while it is
+    /// going on. It gives what `spawn` does once the sender is told. One
+    /// that holds the lock meanwhile fails here, and does not hang.
+    fn paused_start<'scope>(
+        scope: &'scope Scope<'scope, '_>,
+        runs: &'scope TestRuns,
+        spawn: impl FnOnce() -> io::Result<SharedChild> + Send + 'scope,
+    ) -> (Sender<()>, ScopedJoinHandle<'scope, Started>) {
+        let (begin, begun) = channel();
+        let (release, released) = channel();
+        let start = scope.spawn(move || {
+            runs.start(|| {
+                let free = runs.0.active.try_lock().is_ok();
+                assert!(free, "started under the lock");
+                begin.send(()).unwrap();
+                released.recv().unwrap();
+                spawn()
+            })
+        });
+        begun.recv().expect("the start reaches its pause");
+        (release, start)
     }
 
     /// TST-17: a launch is ended at its own limit while another is still
@@ -228,24 +266,14 @@ mod tests {
     #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
     #[test]
     fn a_slow_start_does_not_hold_up_another_limit() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path();
-        let runs = &TestRuns::default();
+        let directory = tempfile::tempdir().unwrap();
+        let runs = TestRuns::default();
         std::thread::scope(|scope| {
-            // Made in here, so that a failure drops them and ends each wait.
-            let (begin, begun) = channel();
-            let (release, released) = channel::<()>();
-            let slow = scope.spawn(move || {
-                runs.start(|| {
-                    assert!(runs.0.active.try_lock().is_ok(), "started under the lock");
-                    begin.send(()).unwrap();
-                    released.recv().unwrap();
-                    Err(io::Error::other("it did not start"))
-                })
-            });
-            begun.recv().unwrap();
+            let (release, slow) =
+                paused_start(scope, &runs, || Err(io::Error::other("it did not start")));
             let limit = Some(Duration::from_millis(1));
-            let (_, timed_out) = finish(&mut endless(directory), limit, Some(runs)).unwrap();
+            let (_, timed_out) =
+                finish(&mut endless(directory.path()), limit, Some(&runs)).unwrap();
             assert!(timed_out);
             assert!(runs.lock().running.is_empty());
             release.send(()).unwrap();
@@ -253,26 +281,41 @@ mod tests {
         });
     }
 
+    /// TST-17: a limit that passes ends its own executable and not one
+    /// that was running before it. That one ends by itself, as its input
+    /// does; one that was sent a kill first cannot.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+    #[test]
+    fn a_limit_ends_only_its_own_executable() {
+        let directory = tempfile::tempdir().unwrap();
+        let runs = TestRuns::default();
+        let sibling = runs
+            .start(|| SharedChild::spawn(Command::new("cat").stdin(Stdio::piped())))
+            .unwrap()
+            .unwrap();
+        let input = sibling.take_stdin().unwrap();
+        let limit = Some(Duration::from_millis(1));
+        let finished = finish(&mut endless(directory.path()), limit, Some(&runs));
+        // The sibling is gone before anything is checked.
+        drop(input);
+        let ended = sibling.wait().unwrap();
+        assert!(finished.unwrap().1);
+        assert!(ended.success(), "the sibling was ended: {ended}");
+        let running = &runs.lock().running;
+        assert!(matches!(&running[..], [one] if Arc::ptr_eq(one, &sibling)));
+    }
+
     /// TST-17, #2216: a stop asked for while an executable is being
-    /// started lets no other start, and ends that one too.
+    /// started lets no other start, and ends and reaps that one too.
     #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
     #[test]
     fn a_stop_during_a_start_ends_what_was_started() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path();
-        let runs = &TestRuns::default();
+        let directory = tempfile::tempdir().unwrap();
+        let runs = TestRuns::default();
         std::thread::scope(|scope| {
-            // Made in here, so that a failure drops them and ends each wait.
-            let (begin, begun) = channel();
-            let (release, released) = channel::<()>();
-            let starting = scope.spawn(move || {
-                runs.start(|| {
-                    begin.send(()).unwrap();
-                    released.recv().unwrap();
-                    SharedChild::spawn(&mut endless(directory))
-                })
+            let (release, starting) = paused_start(scope, &runs, || {
+                SharedChild::spawn(&mut endless(directory.path()))
             });
-            begun.recv().unwrap();
             runs.request();
             let queued = runs.start(|| panic!("a queued executable was started"));
             assert!(queued.unwrap().is_none());
@@ -283,6 +326,12 @@ mod tests {
         });
         let active = runs.lock();
         assert_eq!((active.starting, active.running.len()), (0, 1));
-        assert!(active.running[0].try_wait().unwrap().is_some());
+        // Only the stop waited for it. The system no longer has it as a
+        // child of this process, as it has one that ended and was not reaped.
+        let process = Pid::from_raw(active.running[0].id().cast_signed());
+        assert_eq!(
+            waitpid(process, Some(WaitPidFlag::WNOHANG)),
+            Err(Errno::ECHILD)
+        );
     }
 }
