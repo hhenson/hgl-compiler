@@ -163,12 +163,22 @@ pub(crate) struct Wired {
 pub(crate) struct Graph {
     pub(crate) nodes: Vec<Wired>,
     /// Captures which can stop hearing their inputs permanently.
-    pub(crate) terminal: Vec<u32>,
+    terminal: Vec<u32>,
     edges: Vec<Edge>,
     refs: References,
 }
 
 impl Graph {
+    /// ERR-8, FN-3. Reserve a retirement bitmap only when a permanent
+    /// capture survives pruning.
+    pub(crate) fn retired_words(&self, used: &[bool], count: usize) -> u32 {
+        if self.terminal.iter().any(|&node| used[node as usize]) {
+            (count as u32).div_ceil(64)
+        } else {
+            0
+        }
+    }
+
     /// What a node reads, in the order of its inputs. All of it was wired
     /// before the node.
     pub(crate) fn inputs(&self, node: u32) -> &[Edge] {
@@ -566,6 +576,8 @@ pub struct Wiring {
     /// What the calls so far put in the store of the run. While the graph of a member is
     /// wired, that one has it.
     pub(crate) globals: Store,
+    /// A slot is reserved while its clients are wired.
+    pub(crate) services: Vec<Option<crate::services::Service>>,
 }
 
 impl Default for Wiring {
@@ -591,6 +603,7 @@ impl Wiring {
             begins: Vec::new(),
             outer: None,
             globals: Store::default(),
+            services: Vec::new(),
         }
     }
 

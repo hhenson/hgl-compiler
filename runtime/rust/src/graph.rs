@@ -173,11 +173,12 @@ pub(crate) fn end(
     started: u32,
     given: &Given,
 ) -> Result<(), Failure> {
-    // No walk can enter this frame again. Retire the root in constant
-    // time, even on failure with an entire subtree due. Start::frame
-    // zeroes every level before the storage can serve a new instance.
-    if let Some(root) = frame.due().first_mut() {
-        *root = 0;
+    #[cfg(test)]
+    let before = crate::trial::before_end(frame.due());
+    crate::due::end(frame.due());
+    #[cfg(test)]
+    if let Some(before) = before {
+        crate::trial::after_end(before, frame.due());
     }
     let started = plan.stops.partition_point(|seq| *seq < started);
     let mut cx = Cx::ending(now).of(plan, given);

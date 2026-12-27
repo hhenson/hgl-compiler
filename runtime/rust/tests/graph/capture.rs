@@ -10,7 +10,7 @@ use hgl_engine::{
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{Count, Div, MAP, Shown, desc, dict, drive, gives, maybe, said, say};
 use crate::common::{Alone, START};
-use crate::nodes::{Pass, fail, log, panic_in};
+use crate::nodes::{Pass, Quiet, fail, log, panic_in};
 use crate::timed::{AsksAndFails, Breaks, Once, OnceAfter};
 
 const CAP: &NodeDesc = &desc("capture", 1);
@@ -356,7 +356,7 @@ fn a_due_grandchild_cannot_cross_a_restart() {
 }
 
 #[test]
-fn a_later_walk_at_the_same_time_samples_held_arguments_once() {
+fn only_a_tick_in_a_later_cycle_can_restart_the_part() {
     let mut w = Wiring::new();
     let x = maybe(&mut w, vec![(1, Some(-1))]);
     let side = maybe(&mut w, vec![(1, Some(0)), (2, Some(1)), (3, Some(2))]);
@@ -367,9 +367,9 @@ fn a_later_walk_at_the_same_time_samples_held_arguments_once() {
     w.result(c.value);
     let mut run = Alone::start(&Arc::new(w.plan()), START).unwrap();
     run.wake(x.node());
-    for expected in [None, Some(1), Some(1)] {
+    for (time, expected) in [(1, None), (1, None), (2, Some(1))] {
         run.wake(side.node());
-        run.cycle(START + 1).unwrap();
+        run.cycle(START + time).unwrap();
         assert_eq!(run.result::<i64>().unwrap().value().copied(), expected);
     }
     run.stop().unwrap();
@@ -435,4 +435,78 @@ fn a_captured_map_port_forwards_vacant_members() {
     });
     w.result(keys);
     gives::<Book>(w, &["0 {1: 101}", "1 {2: 102}", "2 {} -1"]);
+}
+
+/// TIME-2.3, ERR-17. The unused rank-three argument puts both fields
+/// after the sibling at rank two, even with restart disabled.
+#[test]
+fn an_unread_argument_counts_for_the_capture_rank() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 3)]);
+    let one = w.node::<Pass>(1, (x,));
+    let two = w.node::<Pass>(2, (one,));
+    let late = w.node::<Pass>(3, (two,));
+    let c = w.capture_with_restart(CAP, false, |p| {
+        p.outer(late);
+        let x = p.outer(x);
+        p.node::<Breaks>(4, (x,))
+    });
+    w.result(c.error);
+    let sibling = w.node::<Pass>(5, (one,));
+    w.node::<Quiet>((), (sibling,));
+    fail(&["break 4", "stop 4", "run 5"]);
+    let failed = drive(w, |_| {}, |_, _: In<'_, CapturedError>| unreachable!()).unwrap_err();
+    fail(&[]);
+    assert_eq!((failed.first.phase, failed.first.at.line), (Phase::Run, 5));
+    assert_eq!(failed.stop.unwrap().at.line, 4);
+}
+
+/// ERR-8. A failed stop must leave the previous error and stamp intact.
+#[test]
+fn failed_teardown_does_not_publish_an_error() {
+    let mut w = Wiring::new();
+    let x = maybe(&mut w, vec![(1, Some(3)), (2, Some(3))]);
+    let c = w.capture(CAP, |p| {
+        let x = p.outer(x);
+        p.node::<Breaks>(1, (x,))
+    });
+    w.result(c.error);
+    let mut run = Alone::start(&Arc::new(w.plan()), START).unwrap();
+    fail(&["break 1"]);
+    run.wake(x.node());
+    run.cycle(START + 1).unwrap();
+    fail(&["break 1", "stop 1"]);
+    run.wake(x.node());
+    let failure = run.cycle(START + 2).unwrap_err();
+    fail(&[]);
+    assert_eq!(failure.phase, Phase::Stop);
+    let error = run.result::<CapturedError>().unwrap();
+    assert!(!error.modified());
+    assert_eq!(error.last_modified(), Some(START + 1));
+    assert_eq!(error.value().unwrap().evaluation_time, START + 1);
+    run.stop().unwrap();
+}
+
+node! {
+    /// Publish an empty dictionary or fail before writing.
+    Empty, 5, {}, (x: i64) -> Book,
+    |_own, out, _cx| {
+        if x.value() == Some(&0) {
+            return Err(Fault::new("test.empty", Self::DESC.at));
+        }
+        out.clear();
+    }
+}
+
+/// ERR-8.5, CTRL-13. The first valid result ticks even with no entry edits.
+#[test]
+fn empty_replaces_empty_on_restart() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, 0), (2, 1)]);
+    let c = w.capture(CAP, |p| {
+        let x = p.outer(x);
+        p.node::<Empty>((), (x,))
+    });
+    w.result(c.value);
+    gives::<Book>(w, &["0 {}", "2 {}"]);
 }

@@ -225,9 +225,12 @@ hgl-rust: partial
 
 - The first part starts with its parent. Evaluation failure stops it after
   completed writes, including the other due map members (MAP-12). A new
-  part starts on an input publication unless restart is disabled. Lifecycle
-  failures and panics escape. The host retains the error site and time and
-  copies scalar results and dictionary entries, including vacant keys.
+  part starts in the next cycle with an input publication unless restart
+  is disabled. Further walks in the failure cycle cannot restart it.
+  Lifecycle failures and panics escape without publishing a new error.
+  The host retains the error site and time and copies scalar results and
+  dictionary entries, including vacant keys. A fresh empty dictionary
+  ticks even when the retained dictionary was empty.
 - Tested by hand in `runtime/rust/tests/graph/capture.rs` and
   `runtime/rust/src/capture/tests.rs`. Window expiry, reference and nested
   collection results, service inputs and Rust emission remain open.
@@ -403,6 +406,7 @@ parser: done
 analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
+- GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
 

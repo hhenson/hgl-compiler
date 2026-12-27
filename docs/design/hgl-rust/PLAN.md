@@ -121,12 +121,13 @@ The generated program still has to match hgraph.
 | 4d | S | By hand in `runtime/rust` (#3856), scalar and dictionary results and sinks. `capture`: the end of a part, its new start, `restart`, `.value` and `.error` held by the host; failures in members, a cut-short walk through hosts | Pack ERR, CAP; lifecycle L2's program; `examples.captured_lifetimes` (ERR-8); a restart by an input that the part reads only passively; a new part whose `dict` result lacks an old key | no scan in a cut-short walk; a `map` finishes its due members (MAP-12); `restart: false`: a million later ticks evaluate nothing (count) | 4b |
 | 4e.1 to 4e.4 | S each | References through a scalar resolver, selections and keys, whole structs and lists, then `switch` and `if` with collections and references | `reference_ticks.hgl`, `reference_children.hgl`, the row tests, random graphs against the model; `examples.changed_endpoint` in 4e.2 to 4e.4; the four tests of references 4.1 in 4e.3 and 4e.4 | ns a reader reported; watch 24 B | 4a, R1b.2 |
 | 4f | M | References in members of `map` and `reduce`; `reduce(map)`, `map` in `map`, a result of designations | Row 6; the composed programs before any host figure is quoted | bytes a member of five nodes with one reference | 4c, 4e.4 |
+| Mesh by hand (#3857) | M | One host for joined meshes. Keyed feeds choose reads before stateful computation. Outside requests, inline creation, changing ranks, circles and retirement. Nested graph walks and service wiring follow separately | [mesh.md](mesh.md) §2 traces and a recursive model, including reversals, handovers and repairs | Three computations per sparse tick at 1,000 and 100,000 members. One visit per member per pass to count holds on a ring, one membership list per ring. Times in the graph bench | R1b.2 |
 
 **Stages 5 to 9.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
 | 5 | M | Windows: ring, the value that left, an exit cycle only where read | Pack windows (END-9); with 4d: a window in the `.value` of a `capture` that empties while the part is ended | no cycle for an unread exit | 3a for the ring alone (#3571), 3b and 4d for the full slice |
-| 6a | M | Service books, gather and post; `feed`, `subscribe` | Pack SVC, CSVC with simulated channels; record | 10,000 members calling in a cycle make one tick | 4f |
+| 6a (#3858) | M | Hand-wired `feed` and `subscribe` in graphs and `map` members, direct and feedback key books (`i64` keys) | Simulated SVC and CSVC traces, hgraph activity records for shared and keyed reads | 10,000 members make one keys tick, one changed entry wakes one of 10,000 distinct readers. Times in the graph bench | R1b.2 by hand, 4f for generation |
 | 6b | M | `request`, `publish`, clients in members, ids, time-outs | Pack; late client, removed client | post O(answers) by counter; a feed read by every member reported | 6a |
 | 6c | M | Channels and `Connector`; HGL adaptors; the connector pack (scripted offers and cycles) | The connector pack on both targets | offer at the bound refused; nothing allocated a tick | 6b |
 | T | M | Tenors as HGL over four primitives; the remaining value natives. **Every case of core and std passes** | The whole pack on both; nightly random programs | all gates | 5, 6c, V3b |
@@ -203,7 +204,7 @@ landed on main. Frame (#3536) merged into `operator/net-base`. Until it reaches 
 in the stack for both the simulated session (#3546) and the single-thread TCP trial (#3547).
 Exercise link, mux, image and locator in virtual time. The session joins frame, link and mux.
 The TCP trial can start with frame and mux. It and the shared-memory prototype (#3548) precede
-service binding. Generating HGL `feed` and `subscribe` remains in 6a.
+service binding. Generating HGL `feed` and `subscribe` follows the hand-wired 6a runtime.
 
 ## 7. The four costs, where each is first measured
 | Cost | By hand | On generated code | Acceptance |
@@ -225,4 +226,4 @@ service binding. Generating HGL `feed` and `subscribe` remains in 6a.
 
 ## 9. Not in this plan
 A checkpoint; threads in a graph; merging (after its note); giving chunks back and compaction of a slab; a proactor for macOS
-and Windows; narrow stamps; users' observers; `mesh`, which will come later. Each is kept possible by section 4.
+and Windows; narrow stamps; users' observers; generated `mesh`. Each is kept possible by section 4.

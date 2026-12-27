@@ -261,7 +261,14 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
                 copy(at);
             }
         }
-        self.settle()
+        // ERR-8.5, CTRL-13. Entry into the new part publishes even
+        // when both dictionaries are empty and the delta is empty.
+        if replace && input.valid() {
+            self.publish();
+            News::Value
+        } else {
+            self.settle()
+        }
     }
 
     /// Stamps the dictionary with what this evaluation did so far, and gives

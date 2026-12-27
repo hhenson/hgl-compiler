@@ -1,15 +1,15 @@
 //! ERR-8. Only the host's two outputs and its place in the parent's
 //! wake queue outlive an attempt. A failed part cannot be resumed.
 
-use crate::branch::{child_walk, find, up};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
 use crate::memory::{Called, Frame, Link, Lower, Node, Off, Stamped};
-use crate::outer::{Parent, Source, Tell};
+use crate::outer::{Source, Tell};
 use crate::publications::Publications;
 use crate::stored::registered;
 use crate::views::{Evaluation, News};
+use crate::whole::{self, Whole, find, up};
 use crate::{
     Cx, Dict, Failure, Fault, In, InstanceId, Key, NEVER, NodeDesc, Out, Phase, Plan, Stored, Time,
     Wakes,
@@ -138,27 +138,17 @@ impl<V: CaptureValue> Host<V> {
         let Some(mut part) = state.live.take() else {
             return state.rollback.take().map_or(Ok(()), Err);
         };
-        let up = up(
+        whole::end(
+            &self.plan,
+            &mut part.frame,
             host,
             cx,
-            part.frame.read().started(),
             part.started_walk,
-            true,
             &part.unseen,
-        );
-        graph::end(
-            &self.plan,
-            &mut part.frame.write().inside(&up),
-            cx.now(),
-            child_walk(&up, cx),
-            u32::MAX,
-            cx.given(),
         )
         .map_err(Box::new)
     }
 
-    // Gather once across waits. As in a branch, a new frame sees held
-    // arguments as publications, even on a later walk at this time.
     fn walk(
         &self,
         host: Lower<'_>,
@@ -167,75 +157,33 @@ impl<V: CaptureValue> Host<V> {
         out: &mut Out<'_, V>,
         news: &mut News,
     ) -> Result<Walked, Box<Failure>> {
-        let plan = &self.plan;
-        let now = cx.now();
-        let mut up = up(
+        let child = Whole {
+            region: &mut part.frame,
+            hints: &mut part.hints,
+            publications: &mut part.publications,
+            unseen: &mut part.unseen,
+            started_walk: part.started_walk,
+            walking: &mut part.walking,
+        };
+        child.walk(
+            &self.plan,
             host,
             cx,
-            part.frame.read().started(),
-            part.started_walk,
-            false,
-            &[],
-        );
-        if !part.walking {
-            while let Some(hint) = part
-                .hints
-                .take_due(now, |time, hint| find(plan, &mut part.frame, time, hint))
-            {
-                plan.levels.add(part.frame.write().due(), hint.node);
-            }
-        }
-        let mut child = Cx::new(now, InstanceId(0), &mut part.hints, true).of(plan, cx.given());
-        child.walk = child_walk(&up, cx);
-        if child.walk != 0 {
-            let report = part.publications.get_or_insert_with(Box::default);
-            if !part.walking {
-                report.clear();
-            }
-            child.publications = Some(report);
-        }
-        if !part.walking {
-            let mut frame = part.frame.write().inside(&up);
-            for (port, (source, tell, _)) in self.ports.iter().enumerate() {
-                let (event, valid) = tell(&frame.read(), now, child.report());
-                if up.started == now {
-                    part.unseen[port] = (!valid).then_some(*source);
-                } else if valid || event == News::Value {
-                    part.unseen[port] = None;
+            self.ports.iter().map(|(source, tell, _)| (*source, tell)),
+            self.result,
+            |input, event, _| {
+                if event != News::None && (!part.replacing || input.valid()) {
+                    let keys = V::retain(input, out, !part.copied);
+                    part.copied = true;
+                    part.replacing = false;
+                    if out.changed() {
+                        *news = News::Value;
+                    } else if keys {
+                        *news = News::Keys;
+                    }
                 }
-                for &reader in plan.ports[port].hearing(event) {
-                    plan.levels.add(frame.due(), reader);
-                }
-            }
-        }
-        up.parent = Some(Parent {
-            report: cx.report(),
-            unseen: &part.unseen,
-        });
-        let mut frame = part.frame.write().inside(&up);
-        let walked = graph::walk(plan, &mut frame, &mut child);
-        part.walking = matches!(walked, Ok(Walked::Waits));
-        // Even the failing node may have published before the raise.
-        if !part.walking
-            && let Some(result) = self.result
-        {
-            let lower = frame.read();
-            let input = lower.input(result, now);
-            let event = child
-                .report()
-                .map_or_else(|| input.news(), |report| lower.publication(result, report));
-            if event != News::None && (!part.replacing || input.valid()) {
-                let keys = V::retain(input, out, !part.copied);
-                part.copied = true;
-                part.replacing = false;
-                if out.changed() {
-                    *news = News::Value;
-                } else if keys {
-                    *news = News::Keys;
-                }
-            }
-        }
-        walked
+            },
+        )
     }
 
     fn next(&self, part: &mut Part) -> Time {
@@ -259,7 +207,9 @@ impl<V: CaptureValue> Host<V> {
         if state.live.is_none() {
             // As for a switched input, filter before entering the body.
             // Neither an input loss nor a key-only change restarts a part.
+            // ERR-8.3. Further walks at the failure time are the same cycle.
             if !self.restart
+                || error.stamp() == now
                 || !self
                     .ports
                     .iter()
@@ -294,15 +244,16 @@ impl<V: CaptureValue> Host<V> {
                 if failure.phase != Phase::Run || failure.code == Failure::PANIC {
                     return Flow::Fail(failure);
                 }
+                // ERR-8. A failed stop escapes without publishing an error.
+                if let Err(failure) = self.stop(host, state, cx) {
+                    return Flow::Fail(failure);
+                }
                 Out::new(error, now).write(CapturedError {
                     failure,
                     evaluation_time: now,
                 });
                 cx.record(self.at.second(), News::Value);
                 first = 0;
-                if let Err(failure) = self.stop(host, state, cx) {
-                    return Flow::Fail(failure);
-                }
             }
         }
         state.wakes.after(now + 1, cx);

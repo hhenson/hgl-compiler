@@ -61,6 +61,7 @@ impl Wiring {
         let mut child = self.child(None);
         wire(&mut child);
         self.finish_child(&mut child);
+        let rank = self.child_rank(&child);
         let (edges, mut uses) = child.child_edges(0, Some(restart), |_| false);
         uses.stops = true;
         let error = Rc::new(Cell::new(None));
@@ -74,6 +75,7 @@ impl Wiring {
             error: error.clone(),
         });
         let value = self.host(kind, index, edges, uses);
+        self.graph.nodes[value.node.index as usize].rank = rank;
         if !restart {
             self.graph.terminal.push(value.node.index);
         }

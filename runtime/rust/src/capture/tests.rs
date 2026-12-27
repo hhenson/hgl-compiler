@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::common::members::{Act::Set, Count, Div, MAP, dict, drive, gives};
-use crate::common::{Alone, Step, Ticks, chained};
+use crate::common::{Alone, Step, Ticks, branches::Check};
 use crate::{CapturedError, Dict, In, Join, Wiring, trial};
 
 /// A million subsequent source publications. Neither the host nor any
@@ -42,15 +42,20 @@ fn permanent_failure_retires_the_host() {
     run.stop().unwrap();
 }
 
-/// The unused tail is live by FN-3 but never walked. The width of the
-/// due set costs only its depth when the head fails.
+/// ERR-8. All readers of the source are due together. The first
+/// fails, leaving a dense set of independent sinks below the root.
 #[test]
 fn failure_does_not_walk_the_tail() {
+    let _watch = trial::watch_end();
     let mut w = Wiring::new();
+    let width: usize = if cfg!(miri) { 128 } else { 10_000 };
     let c = w.capture(MAP, |p| {
         let x = p.replay(vec![(0, 0)]);
-        let fail = p.node::<Div>((), (x,));
-        chained(p, fail, if cfg!(miri) { 8 } else { 10_000 })
+        let first = p.node::<Div>((), (x,));
+        for _ in 0..width {
+            p.node::<Check>((), (x,));
+        }
+        first
     });
     w.result(c.error);
     drive(
@@ -63,7 +68,9 @@ fn failure_does_not_walk_the_tail() {
             assert!(error.modified());
             // Host, source, division, error notification.
             assert_eq!(counts.nodes, 4);
-            assert!(counts.words < 40);
+            assert!(counts.pending_words > width / 64);
+            assert_eq!(counts.cleared_words, 1);
+            assert_eq!(counts.end_accesses, 1);
         },
     )
     .unwrap();

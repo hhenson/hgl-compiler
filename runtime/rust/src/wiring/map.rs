@@ -448,15 +448,7 @@ impl Wiring {
             "the result of a member is a node of its own graph"
         );
 
-        // TIME-2 item 3. Every argument counts for rank. Compute it
-        // before FN-3 drops ports with no live readers, so those ports
-        // still need neither a record nor a subscription.
-        let rank = member
-            .ports()
-            .iter()
-            .map(|port| self.graph.nodes[port.around as usize].rank + 1)
-            .max()
-            .expect("a map has at least one split");
+        let rank = self.child_rank(&member);
         let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
         let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<S::Key, V>>();
         let of_kind = hosts.len() as u32;
@@ -502,34 +494,18 @@ impl Wiring {
         self.globals = std::mem::take(&mut child.globals);
     }
 
-    /// An ended capture has no frame. Keep the parent view of each
-    /// argument too, so only a new publication can start another part.
-    pub(super) fn capture_ports(
-        &mut self,
-        around: &mut Sources<'_>,
-    ) -> Box<[(Source, Tell, Tell)]> {
-        self.outer
-            .as_ref()
-            .expect(NO_OUTER)
-            .ports
+    /// TIME-2.3 counts every argument before FN-3 prunes unread ports.
+    pub(super) fn child_rank(&self, child: &Wiring) -> u32 {
+        child
+            .ports()
             .iter()
-            .enumerate()
-            .map(|(nth, port)| {
-                let node = &self.graph.nodes[port.node as usize];
-                let Led {
-                    to,
-                    seen: (source, inside),
-                } = (port.lead)(nth, around, &mut self.kinds, node);
-                let (To::Whole(outside) | To::Dict(outside, _)) = to else {
-                    unreachable!("a capture has no splits")
-                };
-                (source, inside, outside)
-            })
-            .collect()
+            .map(|port| self.graph.nodes[port.around as usize].rank + 1)
+            .max()
+            .unwrap_or(0)
     }
 
-    /// Leads the whole inputs of a branch in the same order as its edges.
-    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
+    /// Bind whole inputs in edge order, retaining the views each host needs.
+    fn whole_ports<T>(&mut self, around: &mut Sources<'_>, keep: impl Fn(Led) -> T) -> Box<[T]> {
         let ports = self.outer.as_ref().expect(NO_OUTER);
         ports
             .ports
@@ -537,9 +513,32 @@ impl Wiring {
             .enumerate()
             .map(|(nth, port)| {
                 let node = &self.graph.nodes[port.node as usize];
-                (port.lead)(nth, around, &mut self.kinds, node).seen
+                keep((port.lead)(nth, around, &mut self.kinds, node))
             })
             .collect()
+    }
+
+    /// An ended capture has no child frame, so keep the parent view too.
+    pub(super) fn capture_ports(
+        &mut self,
+        around: &mut Sources<'_>,
+    ) -> Box<[(Source, Tell, Tell)]> {
+        self.whole_ports(
+            around,
+            |Led {
+                 to,
+                 seen: (source, inside),
+             }| {
+                let (To::Whole(outside) | To::Dict(outside, _)) = to else {
+                    unreachable!("a capture has no splits")
+                };
+                (source, inside, outside)
+            },
+        )
+    }
+
+    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
+        self.whole_ports(around, |led| led.seen)
     }
 
     /// A value of the graph around, for the nodes of a member or branch (CTRL-2).

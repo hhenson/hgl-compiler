@@ -4,19 +4,19 @@
 use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
-use crate::hints::{Hint, Hints};
+use crate::hints::Hints;
 use crate::memory::{
     Called, Frame, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
 use crate::numbers::ByNumber;
-use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up};
+use crate::outer::{Source, Tell};
 use crate::piece::{Cx, Fault, NodeDesc};
 use crate::plan::Plan;
 use crate::publications::Publications;
 use crate::sched::InstanceId;
 use crate::stored::registered;
-use crate::views::{NEVER, News, Time};
-use crate::wakes::Found;
+use crate::views::{NEVER, News};
+use crate::whole::{self, Whole, find, up};
 
 /// One fully linked child. A default has no label.
 pub(crate) struct Branch<K, V> {
@@ -142,46 +142,6 @@ impl State {
     }
 }
 
-/// A fresh graph is on walk zero even if its parent has already walked
-/// at this time. Its stops must see the same walk as its runs (END-4).
-pub(crate) fn child_walk(up: &Up<'_>, cx: &Cx<'_>) -> u64 {
-    if up.started == cx.now() { 0 } else { cx.walk }
-}
-
-/// Branch ports are whole inputs. A split further up still follows its
-/// link through this frame to the map that owns it.
-pub(crate) fn up<'a>(
-    host: Lower<'a>,
-    cx: &'a Cx<'_>,
-    started: Time,
-    walk: u64,
-    stops: bool,
-    unseen: &'a [Option<Source>],
-) -> Up<'a> {
-    let later = started == cx.now() && walk != cx.walk;
-    Up {
-        host,
-        parent: Some(Parent {
-            report: cx.report(),
-            unseen,
-        }),
-        splits: &[None; MOST_SPLITS],
-        slots: &[],
-        valid: 0,
-        started: if later { -started } else { started },
-        stops,
-        others: None,
-    }
-}
-
-/// A hint belongs to the current branch. The queue is emptied on a flip.
-pub(crate) fn find(plan: &Plan, region: &mut Frame, at: Time, hint: Hint) -> Found {
-    let mut found = Found::Nothing;
-    plan.records
-        .call(hint.node, Job::Find(region.write(), at, &mut found));
-    found
-}
-
 impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
     /// ERR-4. Preserve the inner node and prepend this selection.
     fn inside(&self, mut failure: Box<Failure>, key: i64) -> Box<Failure> {
@@ -201,22 +161,13 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         };
         let branch = &self.branches[index];
         let region = own.storage.frame.as_mut().expect("the branch is live");
-        let up = up(
+        let stopped = whole::end(
+            &branch.plan,
+            region,
             host,
             cx,
-            region.read().started(),
             own.started_walk,
-            true,
             &own.storage.unseen,
-        );
-        let mut frame = region.write().inside(&up);
-        let stopped = graph::end(
-            &branch.plan,
-            &mut frame,
-            cx.now(),
-            child_walk(&up, cx),
-            u32::MAX,
-            cx.given(),
         );
         // A failed stop ends the run (ERR-8). Only save buffers for reuse
         // after every stop completed successfully.
@@ -327,65 +278,31 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             ..
         } = &mut own.storage;
         let region = frame.as_mut().expect("the branch is live");
-        let mut up = up(
+        let child = Whole {
+            region,
+            hints,
+            publications,
+            unseen,
+            started_walk: own.started_walk,
+            walking: &mut own.walking,
+        };
+        let walked = child.walk(
+            plan,
             host,
             cx,
-            region.read().started(),
-            own.started_walk,
-            false,
-            &[],
+            ports.iter().map(|(source, tell)| (*source, tell)),
+            Some(*result),
+            |input, news, first| {
+                // CTRL-13. Entry and a simultaneous publication are one tick.
+                if first || news == News::Value {
+                    match input.value() {
+                        Some(value) => out.write(*value),
+                        None => out.invalidate(),
+                    }
+                }
+            },
         );
-        let first = up.started == now;
         if !own.walking {
-            while let Some(hint) = hints.take_due(now, |at, hint| find(plan, region, at, hint)) {
-                plan.levels.add(region.write().due(), hint.node);
-            }
-        }
-        let mut child = Cx::new(now, InstanceId(0), hints, true).of(plan, cx.given());
-        child.walk = child_walk(&up, cx);
-        if child.walk != 0 {
-            let all = publications.get_or_insert_with(Box::default);
-            if !own.walking {
-                all.clear();
-            }
-            child.publications = Some(all);
-        }
-        if !own.walking {
-            let mut frame = region.write().inside(&up);
-            for (port, (source, tell)) in ports.iter().enumerate() {
-                let (news, valid) = tell(&frame.read(), now, child.report());
-                if first {
-                    unseen[port] = (!valid).then_some(*source);
-                } else if valid || news == News::Value {
-                    // A passive input may have returned without waking us.
-                    // A reported loss proves it held a value (END-5, TIME-3).
-                    unseen[port] = None;
-                }
-                for &reader in plan.ports[port].hearing(news) {
-                    plan.levels.add(frame.due(), reader);
-                }
-            }
-        }
-        up.parent = Some(Parent {
-            report: cx.report(),
-            unseen,
-        });
-        let mut frame = region.write().inside(&up);
-        let walked = graph::walk(plan, &mut frame, &mut child);
-        own.walking = matches!(walked, Ok(Walked::Waits));
-        if !own.walking {
-            // CTRL-13. Entry and a simultaneous publication are one tick.
-            let lower = frame.read();
-            let input = lower.input(*result, now);
-            let news = child
-                .report()
-                .map_or_else(|| input.news(), |r| lower.publication(*result, r));
-            if first || news == News::Value {
-                match input.value() {
-                    Some(value) => out.write(*value),
-                    None => out.invalidate(),
-                }
-            }
             own.wakes.pending = hints
                 .first_wake(|at, hint| find(plan, region, at, hint))
                 .unwrap_or(NEVER);

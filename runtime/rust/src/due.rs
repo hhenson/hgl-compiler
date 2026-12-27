@@ -116,6 +116,14 @@ impl Levels {
     }
 }
 
+/// ERR-8. No walk can enter this frame again. Retire only the root,
+/// even with a whole subtree due. Start::frame resets all levels on reuse.
+pub(crate) fn end(words: &mut [u64]) {
+    if !words.is_empty() {
+        *word(words, 0) = 0;
+    }
+}
+
 /// Whether no node is due in such words.
 pub(crate) fn is_empty(words: &[u64]) -> bool {
     words.first().is_none_or(|top| *top == 0)
