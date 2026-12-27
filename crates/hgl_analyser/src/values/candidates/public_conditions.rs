@@ -4,6 +4,8 @@
 //! whose selection asks both.
 
 use super::*;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 
 impl<'a> Typer<'a> {
     /// GEN-18, GEN-3: what this call answers to each law the operator's

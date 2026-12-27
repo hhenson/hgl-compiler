@@ -144,7 +144,7 @@ fn compare(files: &[(String, Vec<u8>)]) {
         analysis_dump(&fresh),
         analysis_dump(&shared),
     );
-    if name.starts_with("hgl_analyser/src/body/goldens/") {
+    if name.starts_with("hgl_program/src/body/goldens/") {
         let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join(name)
@@ -331,7 +331,7 @@ fn corpus(cases: &mut Vec<Files>) {
     cases.extend(directories.into_values());
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for root in [
-        "hgl_analyser/src/body/goldens",
+        "hgl_program/src/body/goldens",
         "hgl_lower/src/tests/fixtures",
     ] {
         for entry in walkdir::WalkDir::new(crates.join(root)).sort_by_file_name() {

@@ -14,6 +14,10 @@
 //! arrow are then those asked, and the operator's and the candidate's
 //! conditions could hold but for the tie.
 
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::requirements::RequirementSource;
 use std::collections::HashMap;
 use std::rc::Rc;
 
