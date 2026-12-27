@@ -112,6 +112,13 @@ struct OperatorCall<'c, 'a> {
     replay: Option<ReplayedCall<'c>>,
 }
 
+/// Expansion settings and the constant step found while binding arguments.
+struct OperatorSpread<'a> {
+    before_spread: bool,
+    supposed: Option<&'a [(SourceUse, Expr)]>,
+    zero_step: &'a mut Option<Location>,
+}
+
 /// What a named call asks of an operator before its arguments are read.
 struct PublicRequest<'c, 'a> {
     /// The call, its place as the public signature takes it.
@@ -482,7 +489,11 @@ impl<'a> Typer<'a> {
             ),
             &options,
             pack.as_ref(),
-            (call.before_spread, call.supposed, &mut zero_step),
+            OperatorSpread {
+                before_spread: call.before_spread,
+                supposed: call.supposed,
+                zero_step: &mut zero_step,
+            },
         );
         if self.declined_specialization(&written) {
             return None;
@@ -2558,11 +2569,11 @@ impl<'a> Typer<'a> {
         (public, dependent): (&Signature, Option<(usize, Option<usize>)>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
-        (before_spread, supposed, zero_step): (
-            bool,
-            Option<&[(SourceUse, Expr)]>,
-            &mut Option<Location>,
-        ),
+        OperatorSpread {
+            before_spread,
+            supposed,
+            zero_step,
+        }: OperatorSpread<'_>,
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
         let (dependent, function) = dependent.unzip();
         let function = function.flatten();
