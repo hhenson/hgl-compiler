@@ -7,7 +7,7 @@ use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program
 use crate::types::{Argument, Detail, GenericKind, Parameter, Scalar, Signature, Type};
 use crate::values::candidates::ParameterTypes;
 use crate::values::dependent_packs::covers_widths;
-use crate::values::fit::parents_above;
+use crate::values::fit::{known_same, parents_above};
 use crate::values::inference::pack_bounds;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::requirements::{abstract_struct, conjoined_terms, matching_condition};
@@ -270,7 +270,11 @@ pub(super) fn bound_inputs(
             program.written_of(a.owner, a.used),
             program.written_of(b.owner, b.used),
         ) {
-            return same_type(&given.ty, &substitute_within(&expected.ty, bindings)) == Some(true);
+            // GEN-39b.7: a law alternative must be the same in both
+            // scopes. An undecided selector binding proves no equality.
+            return parameters
+                .dispatch_input(public, signature, bindings, &expected.ty, &given.ty)
+                .is_some_and(|bound| known_same(&given.ty, &bound) == Some(true));
         }
         if let (Some(Binding::Local { at, .. }), Some(Binding::Local { at: other, .. })) = (
             program.binding_of(a.owner, a.used),

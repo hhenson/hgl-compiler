@@ -231,9 +231,36 @@ struct D : Base<i64, bool> {}
 dispatch d<A, B>(x: atomic<Base<A, B>>, a: A)
 impl fn d<U>(x: atomic<U>, a: i64) requires U in {C, D} {}
 impl fn d<U>(x: atomic<U>, a: bool) requires U in {C, D} {} #! operator/impl.parameter GEN-39b
+dispatch law<A, B, V>(x: atomic<Base<A, B>>, f: const fn(i64, i64) -> i64, a: V) requires associative(f) || B == str
+impl fn law<U, W>(x: atomic<U>, g: const fn(i64, i64) -> i64, a: W) requires U in {C, D} && (associative(g) || W == str) {} #! operator/impl.parameter GEN-39b
 "#,
     )]);
     assert_eq!(checked.findings[0].primary, "a");
+    // GEN-18, GEN-39b.7: B varies with the selector. W is independent.
+    assert_eq!(checked.findings[1].primary, "g");
+}
+
+/// GEN-6b, GEN-39b.2: check a repeated type within each parent before
+/// retaining the bindings that are common to the whole selector set.
+#[test]
+fn a_repeated_selector_argument_is_checked_in_each_parent() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base<A, B, T> {
+    first: A
+    second: B
+    third: T
+}
+struct C : Base<i64, i64, str> {}
+struct D : Base<i64, i64, bool> {}
+struct E : Base<i64, bool, str> {}
+dispatch d<A, B>(x: atomic<Base<A, A, B>>, a: A)
+impl fn d<U>(x: atomic<U>, a: i64) requires U in {C, D} {}
+impl fn d<U>(x: atomic<U>, a: i64) requires U in {C, E} {} #! operator/impl.parameter GEN-39b
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "x");
 }
 
 /// GEN-39b.6–7, GEN-17, GEN-23: compare options, packs and ordinary
@@ -279,12 +306,27 @@ impl fn callback<...Qs>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {}
 impl fn callback<...Qs{1}>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {} #! operator/impl.parameter GEN-39b
 dispatch one<...Ps{1}>(x: atomic<S>, f: const fn(...{Ps}) -> i64)
 impl fn one<...Qs>(x: atomic<C>, g: const fn(...{Qs}{1}) -> i64) {}
-dispatch fixed<...Ps>(x: atomic<S>, f: const fn(...{Ps}{1}) -> i64)
-impl fn fixed<...Qs{1}>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {}
-impl fn fixed<...Qs>(x: atomic<C>, g: const fn(...{Qs}) -> i64) {}
+dispatch fixed<...Ps>(x: atomic<S>, f: const fn(...{Ps}{1}) -> i64, h: const fn(...{Ps}) -> i64)
+impl fn fixed<...Qs{1}>(x: atomic<C>, g: const fn(...{Qs}) -> i64, h: const fn(...{Qs}) -> i64) {}
+impl fn fixed<...Qs>(x: atomic<C>, g: const fn(...{Qs}) -> i64, h: const fn(...{Qs}) -> i64) {}
 dispatch member<...Ps, const key: str = "item">(x: atomic<S>, f: const fn(...{Ps}) -> i64, a: Ps[key])
 impl fn member<...Qs, const key: str>(x: atomic<C>, g: const fn(...{Qs}) -> i64, a: Qs[key]) {}
 "#,
     )]);
     assert_eq!(checked.findings[0].primary, "g");
+}
+
+/// GEN-17b, GEN-18, GEN-39b.7: a member in a law alternative refers to
+/// the same reflected input and key as the sibling parameter.
+#[test]
+fn law_alternatives_share_the_candidates_pack_scope() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct S { id: str }
+struct C : S {}
+dispatch member<...Ps, const key: str = "item">(x: atomic<S>, f: const fn(...{Ps}) -> i64, a: Ps[key], op: const fn(i64, i64) -> i64) requires associative(op) || Ps[key] == i64
+impl fn member<...Qs, const key: str>(x: atomic<C>, g: const fn(...{Qs}) -> i64, a: Qs[key], op: const fn(i64, i64) -> i64) requires associative(op) || Qs[key] == i64 {}
+"#,
+    )]);
 }

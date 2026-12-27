@@ -35,30 +35,6 @@ pub(super) fn infer(
     infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
 }
 
-/// GEN-39b.2: a selector set contributes only the bindings that every
-/// alternative gives. Base<i64, str> and Base<i64, bool> fix A in Base<A, B>.
-pub(super) fn infer_common(
-    pattern: &Type,
-    alternatives: &[Type],
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) {
-    let Some((first, rest)) = alternatives.split_first() else {
-        return;
-    };
-    infer(pattern, first, generics, found);
-    for other in rest {
-        let mut reading = vec![None; generics.len()];
-        infer(pattern, other, generics, &mut reading);
-        for (shared, next) in found.iter_mut().zip(reading) {
-            if !matches!((&*shared, next), (Some(a), Some(b)) if same_argument(a, &b) == Some(true))
-            {
-                *shared = None;
-            }
-        }
-    }
-}
-
 /// What a requested output decides about the result's type (GEN-2).
 /// A nullable place alone leaves a bare type parameter open. An
 /// explicit type argument decides it whole. A requested payload of a
