@@ -165,6 +165,9 @@ fn foreign() -> Foreign {
         .expect("[dependencies]")
         .keys()
     {
+        if name == LOWER {
+            continue;
+        }
         foreign.crates.insert(name.replace('-', "_"));
         let src = manifest.join("..").join(name).join("src");
         if src.is_dir() {
@@ -174,14 +177,31 @@ fn foreign() -> Foreign {
     foreign
 }
 
+/// The crate that holds layers 1 to 4 (#3748). Cargo keeps it from calling up, so the
+/// table has it as one unit. The guard still reads it, for the types of its fields and
+/// results: without them the calls of the layers above are not resolved.
+const LOWER: &str = "hgl_program";
+
+/// The analyser's files, with those of [`LOWER`] as a module of that name.
+fn both_crates(manifest: &Path) -> BTreeMap<String, String> {
+    let mut files = read_tree(&manifest.join("src"));
+    let root = files.get_mut("lib.rs").expect("lib.rs");
+    root.push_str(&format!("\nmod {LOWER};\n"));
+    for (path, text) in read_tree(&manifest.join("..").join(LOWER).join("src")) {
+        let path = match path.as_str() {
+            "lib.rs" => format!("{LOWER}.rs"),
+            _ => format!("{LOWER}/{path}"),
+        };
+        files.insert(path, text.replace("crate::", &format!("crate::{LOWER}::")));
+    }
+    files
+}
+
 /// The real analyser against the real table.
 fn real() -> (Report, String) {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let table = std::fs::read_to_string(manifest.join("layers.toml")).expect("layers.toml");
-    (
-        guard(&read_tree(&manifest.join("src")), &table, &foreign()),
-        table,
-    )
+    (guard(&both_crates(manifest), &table, &foreign()), table)
 }
 
 #[test]

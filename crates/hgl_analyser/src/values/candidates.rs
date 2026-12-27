@@ -7,6 +7,7 @@
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
+use crate::constant::ConstantSubstitution;
 use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
@@ -14,7 +15,15 @@ use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
+use crate::substitution::Specialization;
 use crate::values::SourceUse;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::slices::GivenSlices;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -3992,6 +4001,8 @@ struct Found {
     fits: HashMap<(usize, String), bool>,
 }
 
+/// What a call gives a parameter, by its operand.
+#[ext(GivenOperands)]
 impl Given {
     /// Only actual calls can be committed, replayed or read as symbols.
     /// A GEN-6 witness stops at candidate admission.
@@ -4016,7 +4027,7 @@ impl Given {
         })
     }
 
-    fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
+    pub(super) fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
         let node = self.node.as_ref()?;
         Some(program.operand_use(node.owner, node.used))
     }
@@ -5408,9 +5419,8 @@ mod tests {
     #[test]
     fn configured_unary_is_not_a_written_integer() {
         for (expr, expected) in [("-{k: 1} x", false), ("-{k: x} 1", false), ("-1", true)] {
-            let tree = crate::body::tests::store(&format!(
-                "module m\nconst fn f(x: i64) -> i64 => {expr}\n"
-            ));
+            let tree =
+                crate::tests::store(&format!("module m\nconst fn f(x: i64) -> i64 => {expr}\n"));
             let owner = crate::body::OwnerId(0);
             let body = tree.owner(owner);
             let root = SourceUse {
@@ -5519,7 +5529,7 @@ mod tests {
                 ),
             )
             .unwrap();
-        let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+        let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
         // GEN-3: the ordinary parameter rejects where the `requires`
         // names it. It still tells which candidate a call is for.
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");

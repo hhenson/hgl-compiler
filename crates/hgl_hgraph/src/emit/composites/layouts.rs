@@ -1,5 +1,7 @@
 //! Writes struct declarations, templates, layouts and their C++ traits.
 
+use hgl_analyser::LayoutChecks;
+use hgl_analyser::TypeValues;
 use std::collections::{BTreeSet, HashMap};
 
 use hgl_analyser::{

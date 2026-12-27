@@ -33,7 +33,7 @@ pub(crate) const STATES: &[(&str, &str, &str)] = &[
     ("flow_writers", "Flow", "values/read_flow"),
     ("modes_writers", "Modes", "values/modes"),
     ("results_writers", "Results", "values/read_results"),
-    ("program_writers", "Program", "program"),
+    ("program_writers", "Program", "hgl_program"),
 ];
 
 /// What was measured.

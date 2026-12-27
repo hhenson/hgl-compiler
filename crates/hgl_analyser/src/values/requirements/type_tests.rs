@@ -14,8 +14,10 @@ use crate::type_facts::mentions_any;
 use crate::types::{Argument, ConstantValue, Scalar, Type};
 use crate::values::fit::{is_or_inherits, whole};
 use crate::values::modes::Modes;
+use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Code, Location};
 
 impl Typer<'_> {
@@ -191,6 +193,8 @@ impl Typer<'_> {
     }
 }
 
+/// Which naming a type is.
+#[ext(NamingReads)]
 impl Naming {
     fn of(ty: &Type) -> Self {
         match ty {

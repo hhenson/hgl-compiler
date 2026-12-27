@@ -7,14 +7,19 @@ use crate::body::{
     Term,
     terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
 };
+use crate::const_inputs::ConstInputReads;
+use crate::instance::InstanceReads;
 pub(crate) use crate::instance_set::has_forwarded_calls;
 pub(super) use crate::instance_set::{
     statements_need_pack_inputs, visit_anonymous_bodies, walk_nested_calls,
 };
+use crate::values::instance_requests::InstanceRequests;
+use crate::values::operands::SourceOperands;
 use crate::values::{
     SourceUse,
     operands::{arguments_of, ungrouped},
 };
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
@@ -946,6 +951,8 @@ impl CallableCheck {
     }
 }
 
+/// What a call passes to a pack.
+#[ext(CallPackInputs)]
 impl crate::Program {
     /// The type and source key of each pack entry bound to a call (FN-8,
     /// FN-19). A concrete parameter type takes precedence over the type
@@ -1602,8 +1609,9 @@ mod tests {
     #[test]
     fn pack_entry_references_keep_their_input_mode() {
         use crate::body::{OwnerId, Slot};
+        use crate::values::operands::SourceOperands;
 
-        let tree = crate::body::tests::store(
+        let tree = crate::tests::store(
             "module m\nconst fn f<...Ts>(xs: ...Ts) -> i64 =>\n\
              pick(...{for k in arg_keys(Ts): { let a: Ts = Ts\n a }})\n",
         );

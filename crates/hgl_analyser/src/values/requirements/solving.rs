@@ -2,8 +2,13 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::GivenOperands;
 use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, CycleMark, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
     Unjudged,

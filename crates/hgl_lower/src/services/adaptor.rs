@@ -45,6 +45,8 @@
 //!
 //! No target knowledge is here.
 
+use hgl_analyser::InterfaceReads;
+use hgl_analyser::ServiceInstances;
 use hgl_analyser::hir::{
     Argument as Given, Body, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
     ValueCategory, remap_locals, walk_statement_nodes_mut,

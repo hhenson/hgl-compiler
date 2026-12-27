@@ -12,6 +12,8 @@
 //! reads the positions taken.
 //! [`super::pack_slices`] reads a slice of a pack, which is no value.
 
+use crate::values::call_terms::GivenTerms;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::constants::INTEGER;

@@ -7,7 +7,7 @@
 # root with its private children.
 
 # Files that hold their private children: one unit each.
-families = ["values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "body/build", "body/written", "ordinary"]
+families = ["hgl_program", "values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "ordinary"]
 
 # Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
 # R3 of #1951), one by one: the function that calls, what it calls, how often, and why.
@@ -110,47 +110,14 @@ functions_over_400 = 2
 largest_cycle = 102
 largest_cycle_without_doors = 53
 modes_writers = 1
-program_writers = 22
+program_writers = 12
 results_writers = 1
 
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
 [layers]
-# 1 Ground
+# 1 to 4 are a crate of their own, one unit here: Cargo refuses a call up from it (#3748).
+"hgl_program" = 4
 "lib" = 1
-# 2 Body tree
-"body" = 2
-"body/build" = 2
-"body/clean" = 2
-"body/dump" = 2
-"body/input" = 2
-"body/operators" = 2
-"body/origin" = 2
-"body/owner" = 2
-"body/sites" = 2
-"body/terms" = 2
-"body/verify" = 2
-"body/walk" = 2
-# 3 Model
-"octets" = 3
-"types" = 3
-"hir" = 3
-"program" = 3
-"program_tables" = 3
-"type_facts" = 3
-"selections" = 3
-"instance_set" = 3
-"canonical" = 3
-"test_candidates" = 3
-"signals" = 3
-"lookup" = 3
-# 4 Names
-"assemble" = 4
-"declare" = 4
-"imports" = 4
-"error_codes" = 4
-"resolve" = 4
-"struct_lines" = 4
-"body/selected" = 4
 # 5 Constants
 "constant" = 5
 "constant/left_out" = 5
@@ -290,7 +257,6 @@ results_writers = 1
 "layout_applications" = 16
 "pack_slots" = 16
 "typed_dump" = 16
-"body/written" = 16
 # 17 Entry
 "pipeline" = 17
 

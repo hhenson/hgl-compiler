@@ -44,6 +44,8 @@
 //! is a statement of its own, in that order, in a lambda called where
 //! the call is written.
 
+use hgl_analyser::PartEqualities;
+use hgl_analyser::StoreKeys;
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Value};
 use hgl_analyser::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, NamedKind, OperatorRef,

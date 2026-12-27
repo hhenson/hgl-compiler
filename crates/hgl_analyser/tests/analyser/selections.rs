@@ -1,6 +1,7 @@
 //! GEN-5 observations of lexical calls. Compare the entire diagnostic sink
 //! with the ordinary analyser on both accepted and rejected inputs.
 
+use hgl_analyser::FieldDefaultInstances;
 use hgl_analyser::{analyse, analyse_with_selections, codes, selections::*};
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;

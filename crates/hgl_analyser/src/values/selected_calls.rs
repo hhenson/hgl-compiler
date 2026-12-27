@@ -27,6 +27,9 @@ use crate::program_tables::{Given, Selecting};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Parameter, Signature, Type,
 };
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Location};
 use std::collections::HashSet;

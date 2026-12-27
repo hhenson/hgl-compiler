@@ -7,6 +7,9 @@
 //! instance's arguments (TYPE-18): `Program::instance_query_type`, a door of
 //! the layers, answers it.
 
+use crate::constant::ConstantSubstitution;
+use crate::values::InstanceQueries;
+use easy_ext::ext;
 use hgl_diagnostics::Location;
 
 use crate::program::Program;
@@ -527,6 +530,8 @@ fn specialize_query_bindings(
         .unwrap_or(ConstantValue::InstanceTypeQuery { at, bindings })
 }
 
+/// A type or constant with arguments in the place of parameters.
+#[ext(Specialization)]
 impl Program {
     /// Specialize a declared type, including cold queries whose overload is
     /// chosen by a concrete generic application (TYPE-18).

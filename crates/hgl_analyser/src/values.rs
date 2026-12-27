@@ -32,6 +32,8 @@
 //! again where it is used (ERR-9).
 
 use crate::instance_set::walk_body_calls;
+use crate::values::reports::EqualityRecords;
+use crate::values::tables::InstanceSiteReads;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -214,7 +216,22 @@ mod references;
 mod receiving;
 mod reports;
 pub(crate) use read_results::Reports;
-pub(crate) use reports::TestEqualities;
+// Methods that the units outside `values` call too.
+pub(crate) use call_terms::SelectingTerms;
+pub(crate) use constants::FieldDefaults;
+pub(crate) use control::CaseLabels;
+pub use defaults::FieldDefaultInstances;
+pub use endpoints::EndpointShapes;
+pub use forwarded_packs::CallPackInputs;
+pub(crate) use inference::ContextualPacks;
+pub(crate) use instance_requests::InstanceRequests;
+pub(crate) use operands::DeclarationOperands;
+pub use operator_defaults::ConfigurationDefaults;
+pub(crate) use operator_defaults::OperatorDefaultReads;
+pub use part_equalities::PartEqualities;
+pub use services::InterfaceReads;
+pub(crate) use tables::BranchTables;
+pub(crate) use type_queries::InstanceQueries;
 // Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
 mod readings;
 mod requirement_solver;

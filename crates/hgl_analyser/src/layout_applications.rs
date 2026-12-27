@@ -6,6 +6,9 @@
 //! so the walk sits above the typing layers, and the table and its readers
 //! below them.
 
+use crate::substitution::Specialization;
+use crate::values::InstanceQueries;
+use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -14,6 +17,8 @@ use crate::hir::{Body, Callee, DefaultExpr, Expr, ExprKind, Value, walk_statemen
 use crate::layout_queries::query_key;
 use crate::{Argument, ConstantValue, Detail, NamedKind, Program, Signature, Type};
 
+/// The queries of each struct layout, answered before lowering.
+#[ext(LayoutPreparation)]
 impl Program {
     /// Prepare checked layouts for declarations before lowering follows calls
     /// in them, including calls made by omitted inherited field defaults.

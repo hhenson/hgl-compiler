@@ -1,5 +1,6 @@
 //! Resolves named types and reads generic arguments and constants.
 
+use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
 use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};

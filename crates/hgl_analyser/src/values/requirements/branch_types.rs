@@ -8,6 +8,9 @@
 //! ([`Typer::branch_types`]). Neither judges a branch whose condition names
 //! what a loop binds ([`tables::loop_named_branches`], hgl-compiler#3166).
 
+use crate::layout_queries::LayoutChecks;
+use crate::values::operands::SourceOperands;
+use crate::values::tables::BranchTables;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

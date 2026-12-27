@@ -47,6 +47,8 @@
 mod callbacks;
 mod graphs;
 
+use crate::layout_queries::LayoutChecks;
+use crate::values::BranchTables;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::body::terms::{CoreName, Head, Operand, Role as InputRole};
@@ -1040,7 +1042,7 @@ fn report_defaults(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &m
 #[cfg(test)]
 mod tests {
     use super::{CallbackUses, PackBodies, parts_of};
-    use crate::body::tests::analyse_files;
+    use crate::tests::analyse_files;
     use hgl_diagnostics::Diagnostics;
     use hgl_source::SourceMap;
 

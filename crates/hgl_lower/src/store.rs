@@ -3,6 +3,7 @@
 //! fixes (FN-1) so targets can check them when the node attaches. Each
 //! operation still checks its key as it is evaluated.
 
+use hgl_analyser::StoreKeys;
 use std::cell::Cell;
 
 use hgl_analyser::hir::{
