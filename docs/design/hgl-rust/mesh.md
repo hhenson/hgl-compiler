@@ -457,7 +457,13 @@ on with that, all others carry on, and it mends when the data does.
 - **On a circle** is a member that comes back to itself by the reads of this cycle. Who only reads such a member is not on it: it gets the `err` as any other value,
   and may make something else of it.
 - **Its own result is not shown** as long as it is on a circle, but its nodes run, so its state misses no tick (proposed).
-- **It mends in the cycle in which one of the reads goes.** Each member that is on no circle any more shows its own result, in one tick.
+- **It mends in the cycle in which one of the reads goes.** Each member that is on no circle any more shows its own result as it then stands. The mesh has no
+  rule of its own for this (run on the hgraph target, with an `if` in place of the mesh):
+  - It has a value: its readers see that in one tick.
+  - It has none: the `err` goes and no value takes its place. A and B are aliases of each other, and A moves to C, whose terms are cold. C starts in this cycle and has no value
+    yet, so neither have A and B. Their active readers wake once, without a tick (TIME-3, TIME-10, CTRL-13). They tick when C publishes.
+  - What a node holds is such a value. `spread` is not called while an argument has none (FN-11), and its result stays. So where A is a `.carry` that moves in the same way, it
+    shows the `err` that it had made of B's, until C publishes.
 - **The `err` is the standard `error`** (the owner), with a code of its own. Its text names the member's own mesh and no keys (proposed). So it is the same in each cycle,
   and does not tick as a circle grows, also into another mesh. The keys go to the log.
 - **No order is seen in it.** In 202,000 random plans, 176,000 with a circle, six orders each gave the same values and the same reads, and the `err` for exactly the
@@ -558,7 +564,7 @@ passes. The trial stops the mesh there. What follows is proposed. The architect 
 3. **The members have one `needed` together,** in which edges inside do not count. Otherwise they would hold each other for ever. They live as long as anybody outside needs
    one of them, and all stop in the cycle in which the last one lets go.
 4. **In a later cycle in which one of its members is due,** the edges inside are set aside, and each member looks again. If the circle closes again, nothing ticks.
-   Otherwise each member that is on none any more shows its own result.
+   Otherwise each member that is on none any more shows its own result as it then stands, or none (section 2).
 
 A mesh without a circle pays nothing for this but the field.
 
@@ -728,7 +734,9 @@ of section 5, and the random runs. These shapes must be among them:
   again goes on as the first does; one with a request on its way;
 - a circle: of one member, of two, two that share a member, one inside a `map`; one with two ways round, as the basket in section 3, asked for in one pass and in two, and with F steady from an earlier cycle where only X changes; closed in the first cycle and later; one that grows by what a member asks for after it has
   read the `err`; a reader outside that makes a value of the `err`, and is due before and after the circle; a tick of a member on it, which shows nothing and is in its
-  state; mended at one read of several; the last one outside lets go, and all of its members stop; none of its nodes runs twice in a cycle;
+  state; mended at one read of several, to a valid value;
+  A and B, aliases of each other and both asked for, where A moves to a cold C: in that cycle both lose the `err`, and active readers wake once without a tick; no tick until C
+  publishes, and then one; the same with a `.carry` for A, which shows the `err` that it had made until then; the last one outside lets go, and all of its members stop; none of its nodes runs twice in a cycle;
 - the signature: a plain `f64` and another error type refused at the declaration; the warning where a mesh neither asks in line nor is asked, and none where it asks itself by way of
   a graph that it calls, where another mesh asks it, or where it asks another;
 - two meshes: one makes a member of the other in the same cycle; they ask each other; an alias, and a last reader that lets go, across both; a circle across both, and one that
