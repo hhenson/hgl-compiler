@@ -2648,6 +2648,9 @@ impl<'a> Typer<'a> {
         }
         stating.retain(|said| said.asking.options.is_empty());
         let result = said_result(&stating).ok()?;
+        if let Some(at) = first_operand(public, given) {
+            self.note_stated(operator, at, stating.iter().map(|said| said.required.index));
+        }
         stating
             .into_iter()
             .map(|said| said.required)
@@ -2716,6 +2719,11 @@ impl<'a> Typer<'a> {
             } else {
                 stating = matching;
             }
+        }
+        // GEN-16i, conditions 3 and 4: credit the matches with the options
+        // given, or keep the incomplete requirements credited if none fits.
+        if let Some(at) = first_operand(public, &operands) {
+            self.note_stated(operator, at, stating.iter().map(|said| said.required.index));
         }
         let gives = said_result(&stating)
             .ok()
@@ -2937,9 +2945,6 @@ impl<'a> Typer<'a> {
         if found.iter().any(|said| said.gives) {
             found.retain(|said| said.gives);
         }
-        if let Some(at) = first_operand(public, given) {
-            self.note_stated(operator, at, found.iter().map(|said| said.required.index));
-        }
         found
     }
 
@@ -2972,8 +2977,15 @@ impl<'a> Typer<'a> {
                 gives: true,
             })
             .collect();
-        self.note_stated(operator, at, stating.iter().map(|said| said.required.index));
         let complete = stating.iter().any(|said| said.asking.options.is_empty());
+        self.note_stated(
+            operator,
+            at,
+            stating
+                .iter()
+                .filter(|said| !complete || said.asking.options.is_empty())
+                .map(|said| said.required.index),
+        );
         let incomplete = (!complete).then(|| Incomplete::of(Vec::new(), &stating));
         (!stating.is_empty(), incomplete.flatten())
     }

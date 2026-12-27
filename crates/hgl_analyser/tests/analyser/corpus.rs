@@ -108,14 +108,6 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         "examples.requirement_repeat",
         &[(19, "warning/requires.unused")],
     ),
-    (
-        "examples.requirement_matches_body",
-        &[
-            (8, "warning/requires.unused"),
-            (11, "warning/requires.incomplete"),
-            (16, "warning/requires.excluded"),
-        ],
-    ),
 ];
 
 /// Named specification examples that still need pending syntax or analysis.
@@ -512,6 +504,33 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                     .map(move |(line, code)| format!("{name}:{line} {code}"))
             })
             .collect();
+        if module == "examples.requirement_matches_body" {
+            // GEN-16i: locate each warning within its declaration so these
+            // expectations also work with the specification pin from #3843.
+            let lines = split_lines(first_text);
+            for (name, target, code) in [
+                ("repeated", "add_(", "requires.unused"),
+                ("near", "=={abs:", "requires.incomplete"),
+                ("either", "{i64, bool}", "requires.excluded"),
+                ("near_plain", "eq_(T, T)", "requires.unused"),
+            ] {
+                // The example gains near_plain with the raised pin.
+                if name == "near_plain"
+                    && !lines
+                        .iter()
+                        .any(|line| line.trim_start().starts_with("const fn near_plain<"))
+                {
+                    continue;
+                }
+                let line = declaration_lines(first_text, name)
+                    .find(|&line| {
+                        let source = lines[line - 1].trim_start();
+                        !source.starts_with('#') && source.contains(target)
+                    })
+                    .unwrap_or_else(|| panic!("{module}: missing {target} in {name}"));
+                expected.push(format!("{first_file}:{line} warning/{code}"));
+            }
+        }
         // A finding is at `file:line:column`; the column is dropped.
         let mut found: Vec<String> = checked
             .findings
