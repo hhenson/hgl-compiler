@@ -608,6 +608,8 @@ version = "2026.12.16"
 dependencies = [
  "clap",
  "hgl_alloc_count",
+ "hgl_engine",
+ "hgl_io",
  "hgl_net",
  "rustix",
  "serde_json",

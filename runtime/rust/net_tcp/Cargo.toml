@@ -13,11 +13,13 @@ test = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+hgl_net = { path = "../net" }
+hgl_io = { path = "../io" }
 
 [dev-dependencies]
 clap.workspace = true
 serde_json.workspace = true
-hgl_net = { path = "../net" }
+hgl_engine = { path = ".." }
 hgl_alloc_count = { path = "../alloc_count" }
 
 [lints]
