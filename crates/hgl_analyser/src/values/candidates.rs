@@ -2657,51 +2657,6 @@ impl<'a> Typer<'a> {
             )
     }
 
-    /// GEN-5, GEN-6g, UNIT-8: every fixed candidate input must be given
-    /// or permit omission. This check also works before reflection has
-    /// supplied the types of a candidate's bound arguments.
-    pub(super) fn fixed_candidate_inputs_supplied(
-        &self,
-        (signature, written): (&Signature, &Signature),
-        (operator, public): (&Declaration, &Signature),
-        bound: &[Place],
-        excluded: Option<&[&str]>,
-    ) -> bool {
-        let mut declared = vec![None; signature.parameters.len()];
-        for (parameter, index) in public
-            .parameters
-            .iter()
-            .zip(public.candidate_parameters(signature))
-        {
-            if let Some(index) = index {
-                declared[index] = Some(parameter);
-            }
-        }
-        signature
-            .parameters
-            .iter()
-            .enumerate()
-            .all(|(index, parameter)| {
-                parameter.pack.is_some()
-                || bound.iter().any(|place| place.parameter() == Some(index))
-                || parameter.has_default
-                || excluded.is_some_and(|excluded| {
-                    let name = declared[index].map_or(&parameter.name, |public| &public.name);
-                    excluded.contains(&name.as_str())
-                })
-                || declared[index].is_some_and(|public| {
-                    public.has_default
-                        // GEN-6: the public default `null` does not
-                        // supply a narrowed, non-nullable candidate input.
-                        && (!matches!(public.ty, Type::Nullable(_))
-                            || default_at(self.env.program, operator, public)
-                                .is_none_or(|default| !written_null(&default)))
-                })
-                // Only a parameter written as nullable supplies implicit null.
-                || matches!(written.parameters[index].ty, Type::Nullable(_))
-            })
-    }
-
     /// True when the candidate `signature`, of an operator whose public
     /// signature is `public`, admits a call that gives it `given` and of
     /// which `wanted` is expected (GEN-5). With `widening`, an integer
