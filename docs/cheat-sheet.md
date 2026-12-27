@@ -86,6 +86,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | A generic value of an operator, `operator priced<const rate: i64>(lots: i64) -> i64`, after the name or by name: its candidate has it either way | [GEN-8][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
+| `applied(apply_to_lots, lots, adjust: fn(n) => n + 1)` | The anonymous entry takes its input type, result type and kind from the callback parameter named `adjust` | [FN-8b][fn], [FN-17e][fn] |
 | `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
@@ -250,7 +251,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
 | `let checked_value: i64 = checked(value, value)` | How a failure is raised: an `err` taken where its value is expected. There is no `raise` to write | `raise` | [ERR-5][err], [ERR-15][err] |
 | `expect lots > 0 raises "lots.negative"` | A check of each call, before the body, that raises this code | an `if` and a `raise` | [FN-20][fn] |
-| `errors { "lots.negative" }` | The codes of a module's own failures | none | [ERR-16][err] |
+| `errors { "lots.negative" }` | Declare a module's own codes here. Use `"impl.unmatched"` and `"graph.instance_limit"` directly in `error(...)`. Declaring either gives `name/error_code.duplicate` | none | [ERR-16][err], [GEN-42][gen] |
 | `assert raises("lots.negative") { doubled(-1) }` | In a test, a failure that nothing captures | `pytest.raises` | [TST-10][tst] |
 | `assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]` | In a test, one that is captured: its message and code are compared, its `.context` is not | `eval_node` | [ERR-4][err] |
 
@@ -372,6 +373,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 
 | Write | What is missing | Rule |
 | --- | --- | --- |
+| `dispatch label(what: atomic<Instrument>) -> str` | The concrete struct held by the first argument chooses an implementation at run time. **Not yet** ([#3844][i3844]) | [GEN-39][gen] |
+| `kind(Square(name: "b", sides: 4))` | With candidates for `Flat` and its parent `Shape`, preferring the nearer parent `Flat` is proposed and **not yet** supported ([#3850][i3850]) | [GEN-41][gen] |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
@@ -425,5 +428,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
 [i3826]: https://github.com/hhenson/hgl-compiler/issues/3826
+[i3844]: https://github.com/hhenson/hgl-compiler/issues/3844
+[i3850]: https://github.com/hhenson/hgl-compiler/issues/3850
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

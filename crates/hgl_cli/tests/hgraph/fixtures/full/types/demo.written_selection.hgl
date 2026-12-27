@@ -194,25 +194,20 @@ test a_nullable_branch_is_kept {
     assert with_null(false) == 2
 }
 
-# EXPR-5, GEN-8c: a value after the name has the type the operator declares.
+# EXPR-5, GEN-8c, TYPE-14: both spellings use the declared generic value type.
 
 operator score<const rate: f64>(x: bool) -> i64
 impl const fn score<const rate: f64 = 1.0>(x: bool) -> i64 => 1
 impl const fn score(x: any) -> i64 => 2
 
-test a_value_after_the_name_has_its_declared_type {
+operator maybe<const m: f64?>(x: bool) -> i64
+impl const fn maybe<const m: f64? = null>(x: bool) -> i64 => if m == null { 1 } else { 3 }
+
+test a_generic_value_has_its_declared_type {
     assert score<1>(true) == 1
     assert score<1.0>(true) == 1
     assert score(true, rate: 1) == 1
     assert score(true, rate: 1.0) == 1
-}
-
-# GEN-8c, TYPE-14: both spellings supply a present nullable constant.
-
-operator maybe<const m: f64?>(x: bool) -> i64
-impl const fn maybe<const m: f64? = null>(x: bool) -> i64 => if m == null { 1 } else { 3 }
-
-test a_nullable_generic_value {
     assert maybe(true) == 1
     assert maybe(true, m: 2.0) == 3
     assert maybe<2.0>(true) == 3

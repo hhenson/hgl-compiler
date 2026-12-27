@@ -13,6 +13,10 @@ pub struct Set<K> {
     table: Table<K>,
 }
 
+crate::stored::registered! {
+    [K: Stored] Set<K> { Self { table } }
+}
+
 impl<K: Stored + Eq + Hash + Default> Default for Set<K> {
     fn default() -> Self {
         Self {
