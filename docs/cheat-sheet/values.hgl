@@ -163,6 +163,7 @@ fn name_of(row: tuple<i64, str>) -> str {
 fn later_of(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
 fn newest_pair(prices: list<f64, 3>) -> list<f64, 2> => prices[-2:]
 fn first_few(sizes: list<i64>, count: i64) -> list<i64> => sizes[:count]
+fn top_of(levels: list<i64, 3>, const depth: i64) -> list<i64> => levels[:depth]
 
 test slices {
     assert after((1, "a", 2.0)) == ("a", 2.0)
@@ -179,6 +180,8 @@ test slices {
     assert eval later_of(row: [(1, "a", 2.0)]) == [("a", 2.0)]
     assert eval newest_pair(prices: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
     assert eval first_few(sizes: [[1, 2, 3], _], count: [_, 2]) == [_, [1, 2]]
+    # The third level is not taken, so its tick is none of the slice's.
+    assert eval top_of(levels: [[1, 2, 3], delta<list<i64, 3>>(updated: [2: 9])], depth: 2) == [[1, 2], _]
 }
 
 struct Desk {

@@ -224,8 +224,12 @@ impl Builder<'_, '_> {
                     left_out_with_parameter(program, callee, original(index), parameter);
                 // GEN-21h, condition 4: brackets wait for an end and a step of
                 // a type with no `?`. Neither a default nor a null stands in.
-                let waits =
-                    *form == Form::Slice && !matches!(ty.omission_removed(), Type::Nullable(_));
+                // What is sliced, the first ordinary parameter, follows FN-11.
+                let ordinary =
+                    (signature.parameters.iter()).position(|parameter| !parameter.configuration);
+                let waits = *form == Form::Slice
+                    && ordinary != Some(index)
+                    && !matches!(ty.omission_removed(), Type::Nullable(_));
                 let omitted = omitted.filter(|_| !waits);
                 let fallback = omitted.map(|omitted| match omitted {
                     LeftOut::Default(default) => default_operand(original(index), default),

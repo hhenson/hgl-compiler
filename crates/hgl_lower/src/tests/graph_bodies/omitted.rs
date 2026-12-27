@@ -176,6 +176,9 @@ fn brackets_wait_for_their_parts() {
 fn brackets(xs: list<i64>, n: i64, k: i64) -> list<i64> => xs[:n:k]
 fn named(xs: list<i64>, n: i64, k: i64) -> list<i64> => slice(xs, end: n, step: k)
 fn nullable(xs: list<i64>, n: i64? = null) -> list<i64> => xs[:n]
+struct Mark { at: i64 }
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Mark = Mark(at: 7), begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => sequence.at
+fn defaulted(mark: Mark, k: i64) -> i64 => mark[::k]
 "#;
     let program = program(&[("m.hgl", source)]);
     let lowered = lower(&program);
@@ -188,4 +191,6 @@ fn nullable(xs: list<i64>, n: i64? = null) -> list<i64> => xs[:n]
     assert_eq!(left_out("brackets"), [false, false, false]);
     assert_eq!(left_out("named"), [false, true, true]);
     assert_eq!(left_out("nullable"), [false, true]);
+    // What is sliced has its candidate's default (FN-11).
+    assert_eq!(left_out("defaulted"), [true, false]);
 }

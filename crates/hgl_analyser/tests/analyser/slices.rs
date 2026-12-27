@@ -443,6 +443,66 @@ fn a_const_input(const row: tuple<i64, str>, const text: str) -> str => row[1:][
     );
 }
 
+/// TYPE-10, GEN-21h: a type can name any length, and no position of one is
+/// written out where a slice is read.
+#[test]
+fn a_slice_in_a_graph_of_the_longest_list_is_read() {
+    sliced(
+        r#"module m
+fn clip(xs: list<i64, 9223372036854775807>, const n: i64) -> list<i64> => xs[:n]
+fn named(xs: list<i64, 9223372036854775807>, const k: i64) -> list<i64> => slice(xs, step: k)
+fn pair(xs: list<i64, 9223372036854775807>) -> list<i64, 2> => xs[:2]
+fn all(xs: list<i64, 9223372036854775807>) -> list<i64, 9223372036854775807> => xs[:]
+"#,
+    );
+}
+
+/// GEN-7, GEN-21h: where the size is generic, the ends that are no constants
+/// are judged in the declaration, and the slice is a `list<T>`.
+#[test]
+fn a_slice_in_a_graph_of_a_generic_size_is_judged_where_it_is_written() {
+    sliced(
+        r#"module m
+fn built<N>(xs: list<i64, N>, const n: i64) -> list<i64> => xs[:n]
+fn named<N>(xs: list<i64, N>, const n: i64) -> list<i64> => slice(xs, end: n)
+fn of_three(xs: list<i64, 3>) -> list<i64> => built(xs, 2) + named(xs, 1)
+fn sized<N>(xs: list<i64, N>, const n: i64) -> list<i64, 2> => xs[:n] #! type/type.mismatch TYPE-10
+fn text<N>(xs: list<i64, N>) -> list<i64> => xs[:"a"] #! type/type.mismatch EXPR-5
+fn zero<N>(xs: list<i64, N>, const n: i64) -> list<i64> => xs[:n:0] #! type/slice.step EXPR-35
+"#,
+    );
+}
+
+/// GEN-21h, condition 4: an end is a connection by what its block gives, a
+/// local of the block among them, and the call is lifted with the list whole.
+#[test]
+fn a_slice_in_a_graph_is_lifted_by_an_end_that_a_block_gives() {
+    let checked = sliced(
+        r#"module m
+fn inner(xs: list<i64, 3>, n: i64) -> list<i64> => xs[:{
+    let end = n + 1
+    end
+}]
+"#,
+    );
+    let mut lifted = 0;
+    walk_statement_nodes(&body(&checked, "inner").statements, &mut |node| {
+        if let Node::Expression(value) = node {
+            assert!(!matches!(value.kind, ExprKind::ListComprehension { .. }));
+            lifted += usize::from(
+                matches!(
+                    &value.kind,
+                    ExprKind::Call {
+                        form: Form::Slice,
+                        ..
+                    }
+                ) && value.is_lifted(),
+            );
+        }
+    });
+    assert_eq!(lifted, 1);
+}
+
 /// GEN-21h, GEN-7: a candidate that a test declares has each graph's instance
 /// read its destinations again. The slice keeps the size it has.
 #[test]

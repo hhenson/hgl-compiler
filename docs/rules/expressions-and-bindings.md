@@ -545,8 +545,9 @@ analyser: partial
 - Left: a slice of a tuple whose type is past the bound of a type's size (GEN-10) is `slice.unsupported`.
 - A slice of a connection, or by one, is as GEN-21 has it (#3720).
 
-hgraph: done
+hgraph: partial
 
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
 - A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
 - A slice of a connection, or by one, runs (GEN-21h, #3720). Tests: `elements::graph_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
+- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351), and a null of a connection of a tuple's `T?`, which fails the slice as it does an index (#3771).
