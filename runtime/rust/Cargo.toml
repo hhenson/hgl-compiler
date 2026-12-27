@@ -11,7 +11,7 @@ repository.workspace = true
 hgl_value_rules.workspace = true
 
 # The D4 benchmark maps one segment shared with its reader processes.
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+[dev-dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["fs", "mm"] }
 tempfile.workspace = true

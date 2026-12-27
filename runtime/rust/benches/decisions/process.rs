@@ -2,6 +2,7 @@
 //! a single segment and a seqlock alternative, outside the engine.
 #![allow(unsafe_code, reason = "map a private segment and read the raw clock")]
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 use std::hint::{black_box, spin_loop};
 use std::os::fd::AsFd;
@@ -190,8 +191,11 @@ pub(super) fn reader() -> bool {
         region.word(off).load(Relaxed);
     }
     region.word(0).fetch_add(1, Release);
-    // Bound the spin if the writer exits early.
-    let limit = now() + 30_000_000_000;
+    // The writer holds the read end of our results pipe until we exit.
+    // Poll only for closure, occasionally, outside successful reads.
+    let stdout = std::io::stdout();
+    // macOS needs write interest to report a broken pipe.
+    let mut pipe = [PollFd::new(&stdout, PollFlags::OUT)];
     while seen < count as u64 {
         let sample = if slot {
             region.latest(seen, &mut copy)
@@ -209,7 +213,16 @@ pub(super) fn reader() -> bool {
             spin_loop();
             spins = spins.wrapping_add(1);
             if spins == 0 {
-                assert!(now() < limit, "writer stopped");
+                match poll(&mut pipe, Some(&Timespec::default())) {
+                    Ok(_) => assert!(
+                        !pipe[0]
+                            .revents()
+                            .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL),
+                        "writer closed the results pipe"
+                    ),
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(e) => panic!("poll results pipe: {e}"),
+                }
             }
         }
     }
@@ -236,7 +249,7 @@ fn run(size: usize, n: usize, slot: bool) -> [u64; 3] {
     for off in (0..len).step_by(4096) {
         region.word(off).store(0, Relaxed);
     }
-    let children: Vec<_> = (0..n)
+    let mut children: Vec<_> = (0..n)
         .map(|_| {
             Command::new(std::env::current_exe().unwrap())
                 .args(["--reader", &size.to_string(), &slot.to_string()])
@@ -246,10 +259,13 @@ fn run(size: usize, n: usize, slot: bool) -> [u64; 3] {
                 .unwrap()
         })
         .collect();
-    let limit = now() + 30_000_000_000;
     while region.word(0).load(Acquire) != n as u64 {
+        for child in &mut children {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("reader exited during startup: {status}");
+            }
+        }
         spin_loop();
-        assert!(now() < limit, "reader failed to start");
     }
     let mut bytes = vec![0; size];
     let gap = if size >= 1 << 20 { 500_000 } else { 50_000 };
@@ -283,17 +299,7 @@ fn run(size: usize, n: usize, slot: bool) -> [u64; 3] {
 }
 
 fn report(load: &str, size: usize, n: usize) {
-    let mut logs = [[0; 3]; 3];
-    let mut slots = [[0; 3]; 3];
-    for (i, (log, slot)) in logs.iter_mut().zip(&mut slots).enumerate() {
-        if i % 2 == 0 {
-            *log = run(size, n, false);
-            *slot = run(size, n, true);
-        } else {
-            *slot = run(size, n, true);
-            *log = run(size, n, false);
-        }
-    }
+    let [mut logs, mut slots] = super::paired::<3, _>(|slot| run(size, n, slot));
     // Require the same improvement in a majority of the paired trials
     // and for the middle runs. A fast reader can miss whole versions.
     let faster = |[a, b, _]: [u64; 3], [x, y, _]: [u64; 3]| a * 5 > x * 6 && y <= b;
