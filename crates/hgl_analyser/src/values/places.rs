@@ -37,7 +37,9 @@ impl Typer<'_> {
                         }
                     };
                 }
-                ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => {
+                ExprKind::Field { base, .. }
+                | ExprKind::DeferredMember { base, .. }
+                | ExprKind::Index { base, .. } => {
                     // GEN-20b: an element of a `str` or a `bytes`, and in
                     // composition one of a window, is read-only. A hook has
                     // a window as the list it holds (TYPE-11).
@@ -82,6 +84,7 @@ impl Typer<'_> {
     pub(super) fn place_base(place: &Expr) -> Option<&Expr> {
         match &place.kind {
             ExprKind::Field { base, .. }
+            | ExprKind::DeferredMember { base, .. }
             | ExprKind::Index { base, .. }
             | ExprKind::ErrorPart { base, .. }
             | ExprKind::Payload { result: base, .. }

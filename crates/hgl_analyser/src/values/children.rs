@@ -35,6 +35,7 @@ use hgl_diagnostics::{Category, Location};
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
 use super::member_calls::MemberName;
+use super::members::dependent_member_type;
 use super::read_state::{
     ChildOrigin, ChildPath, DeferredProof, EntryKey, Length, LengthConstraints, LengthTerm,
     LiftedChild, Step, WrittenStep, may_prefix,
@@ -98,6 +99,18 @@ pub(super) fn collection(ty: &Type) -> bool {
                 ..
             }
     )
+}
+
+/// GEN-7: a dot path can contain a field whose position and type are
+/// supplied by the instance. An atomic or nullable base has no children.
+fn dependent_projection(mut value: &Expr) -> bool {
+    while let ExprKind::DeferredMember { base, .. } = &value.kind {
+        if dependent_member_type(&base.ty) {
+            return true;
+        }
+        value = base;
+    }
+    false
 }
 
 /// A child of an entry of a pack of one type, as the declaration knows it
@@ -213,6 +226,11 @@ impl<'a> Typer<'a> {
     /// steps from it, `None` where one is known only when the program
     /// runs.
     pub(super) fn steps_of(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
+        self.projection_steps(value, false)
+    }
+
+    /// A dependent field can provisionally start at a generic input.
+    fn projection_steps(&self, value: &Expr, dependent: bool) -> Option<(ChildOrigin, Location)> {
         match &value.kind {
             // A `T?` is no collection, though a test against null has
             // refined the read to its T (ERR-12): it publishes whole.
@@ -229,10 +247,11 @@ impl<'a> Typer<'a> {
                     Some(_) => self.packed_input_type(origin.input, None)?,
                     None => &self.flow.locals()[origin.input].ty,
                 };
-                collection(ty).then_some((origin, value.at))
+                (collection(ty) || (dependent && dependent_member_type(ty)))
+                    .then_some((origin, value.at))
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
-                self.packed_child_root(value)
+                self.packed_child_root(value, dependent)
             }
             ExprKind::BoundChild(local) => self
                 .flow
@@ -256,18 +275,20 @@ impl<'a> Typer<'a> {
                 }
                 Some((origin, at))
             }
-            // GEN-8c: a member whose name each instance gives is a child of
-            // the struct, and which one it is the instance says.
+            // GEN-7, GEN-8c: the instance gives the field's position,
+            // from the base type or from a generic field name.
             ExprKind::DeferredMember { base, .. }
-                if matches!(
+                if (matches!(
                     base.ty,
                     Type::Named {
                         kind: NamedKind::Struct,
                         ..
                     }
-                ) && !self.reads_atomic(base) =>
+                ) || dependent_projection(value))
+                    && !self.reads_atomic(base) =>
             {
-                let (mut origin, at) = self.steps_of(base)?;
+                let (mut origin, at) =
+                    self.projection_steps(base, dependent_member_type(&base.ty))?;
                 origin.parent = origin.steps.take();
                 origin.may_be_absent = false;
                 Some((origin, at))
@@ -317,7 +338,7 @@ impl<'a> Typer<'a> {
 
     /// A structural entry has children of its own (FN-19, TIME-1).
     /// Use the input's endpoint type before any hook payload projection.
-    fn packed_child_root(&self, value: &Expr) -> Option<(ChildOrigin, Location)> {
+    fn packed_child_root(&self, value: &Expr, dependent: bool) -> Option<(ChildOrigin, Location)> {
         let written = self.retained_operand(Read::Pack, value.at)?;
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.pack_entries_of(root)?;
@@ -336,7 +357,7 @@ impl<'a> Typer<'a> {
             }
             _ => return None,
         };
-        collection(ty).then(|| {
+        (collection(ty) || (dependent && dependent_member_type(ty))).then(|| {
             (
                 ChildOrigin {
                     input,
@@ -680,11 +701,12 @@ impl<'a> Typer<'a> {
             }
             // The member's name is the last token (LEX-9).
             Some(CoreName::GetAttr) => {
-                walk::tokens(parent.body(), parent.used)
-                    .last()
-                    .is_some_and(|name| {
-                        self.struct_member(ty, &MemberName::Field(name.text.to_string()))
-                    })
+                dependent_member_type(ty)
+                    || walk::tokens(parent.body(), parent.used)
+                        .last()
+                        .is_some_and(|name| {
+                            self.struct_member(ty, &MemberName::Field(name.text.to_string()))
+                        })
             }
             _ => self
                 .member_call(parent)
@@ -808,6 +830,11 @@ impl<'a> Typer<'a> {
     /// the read names it, `valid(parts[1])` for `parts[1]`".
     pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
+            return value;
+        }
+        // GEN-7: the instance checks admission once the projection
+        // has a concrete path, including whether it has a child at all.
+        if dependent_projection(&value) {
             return value;
         }
         // ERR-14: the alias selects the same entry and child as its

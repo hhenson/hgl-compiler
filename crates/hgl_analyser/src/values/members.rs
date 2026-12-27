@@ -339,6 +339,11 @@ fn member_base_shape(mut ty: &Type) -> &Type {
     ty
 }
 
+/// GEN-7: the instance supplies the shape of a type parameter or pack member.
+pub(super) fn dependent_member_type(ty: &Type) -> bool {
+    matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+}
+
 impl Typer<'_> {
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
@@ -489,7 +494,9 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        Some(self.member_value(base.clone(), name, at, variant_proven, None))
+        let resolved = self.member_value(base.clone(), name, at, variant_proven, None);
+        // A type parameter is whole but may still need a fitted instance.
+        (!matches!(resolved.0, ExprKind::DeferredMember { .. })).then_some(resolved)
     }
 
     /// GEN-7: a member read through a type parameter or pack member
@@ -502,10 +509,7 @@ impl<'a> Typer<'a> {
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
         at: Location,
     ) -> bool {
-        if !matches!(
-            member_base_shape(ty),
-            Type::Parameter { .. } | Type::PackMember { .. }
-        ) {
+        if !dependent_member_type(member_base_shape(ty)) {
             return false;
         }
         if self.env.signature.generics.is_empty()
@@ -622,7 +626,19 @@ impl<'a> Typer<'a> {
             ..
         } = whole
         else {
-            self.defer_dependent_member(whole, origin, at);
+            if self.defer_dependent_member(whole, origin, at)
+                || matches!(base.kind, ExprKind::DeferredMember { .. })
+            {
+                return (
+                    ExprKind::DeferredMember {
+                        base: Box::new(base),
+                        name: name.to_owned(),
+                        at,
+                        variant_proven,
+                    },
+                    Type::Unknown,
+                );
+            }
             return (ExprKind::Unread, Type::Unknown);
         };
         if atomic && *kind != NamedKind::Struct {

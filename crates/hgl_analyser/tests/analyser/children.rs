@@ -1976,3 +1976,35 @@ fn pick_apart(a: i64, b: i64) -> i64 => pick<0>(a, b) #! phase/payload.unguarded
 "#,
     )]);
 }
+
+/// GEN-7, EXPR-7, TIME-1, TIME-9, FN-16: a dependent dot path can name
+/// an endpoint. Each instance checks admission for the concrete field.
+#[test]
+fn dependent_dot_members_name_child_endpoints() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64, ask: i64 }
+struct Book { quote: Quote }
+
+fn observed<T>(book: T) -> i64 requires T == Book {
+    when valid(book.quote.bid) && valid([]) {
+        let changed = modified(book.quote.bid)
+        let last = last_modified(book.quote.bid)
+        let delta = delta_value(book.quote.bid)
+        return book.quote.bid
+    }
+}
+fn designated<T>(ref quote: T) -> ref i64 requires T in {Quote} {
+    when { return quote.bid }
+}
+fn sibling<T>(quote: T) -> i64 requires T == Quote {
+    when valid(quote.bid) && valid([]) { return quote.ask }
+}
+
+fn observe(book: Book) -> i64 => observed<Book>(book)
+fn designate(quote: Quote) -> i64 => designated<Quote>(quote)
+fn invalid(quote: Quote) -> i64 => sibling<Quote>(quote) #! phase/payload.unguarded TIME-1
+"#,
+    )]);
+}
