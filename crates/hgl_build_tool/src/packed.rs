@@ -84,18 +84,21 @@ pub(crate) fn sdk(suite: Suite) -> Result<bool> {
     let mut log = tempfile::tempfile()?;
     let child = children::spawn(&mut command)?;
     let core = || run_core((jobs / 2).max(1), &log);
-    let (passed, core) = if jobs == 1 {
-        (children::wait(child)?, core())
+    let (sdk, core) = if jobs == 1 {
+        let status = children::wait(child)?;
+        (Ok(status), core())
     } else {
         let result = core();
-        (children::wait(child)?, result)
+        // Even on cancellation, replay the completed Core work below.
+        (children::wait(child), result)
     };
 
     // Keep Core's "Running ..." headers out of the SDK transcript. Replay
     // both streams verbatim so diagnostics keep their original locations.
     log.rewind()?;
     io::copy(&mut log, &mut io::stdout())?;
-    Ok(core? && passed.success())
+    let passed = sdk?.success();
+    Ok(core? && passed)
 }
 
 fn run_core(jobs: usize, log: &fs::File) -> Result<bool> {
