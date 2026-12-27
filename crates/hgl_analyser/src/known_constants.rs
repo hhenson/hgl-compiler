@@ -191,7 +191,7 @@ fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
     let operands = match form {
         Form::Binary(_) => 2,
         Form::Unary(_) => 1,
-        Form::Named => return None,
+        Form::Named | Form::Slice => return None,
     };
     (arguments.len() > operands).then_some((callee.declaration()?, arguments))
 }
@@ -1036,7 +1036,7 @@ pub(crate) fn builtin_operation(program: &Program, value: &Expr) -> bool {
             let arity = match form {
                 Form::Binary(_) => 2,
                 Form::Unary(_) => 1,
-                Form::Named => return false,
+                Form::Named | Form::Slice => return false,
             };
             if arguments.len() != arity {
                 return false;

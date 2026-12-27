@@ -1934,6 +1934,32 @@ fn missing(d: ...Outer) -> Recent {
     }
 }
 
+/// TIME-1, TIME-4 and GEN-7a/l/p: opposite pack positions can guard
+/// the same delta in a one-entry pack. Bounds can rule out that match.
+#[test]
+fn a_deferred_delta_join_checks_opposite_pack_positions() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn read<...Ts>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[-1].bid) || valid(items[0].bid) { return delta_value(items[0].bid) }
+    }
+}
+fn same(a: Quote) -> i64 => read(a)
+fn apart(a: Quote, b: Quote) -> i64 => read(a, b) #! phase/payload.unguarded TIME-1
+
+fn exact_two<...Ts{2}>(items: ...Ts) -> i64 {
+    when valid([]) {
+        if valid(items[-1].bid) || valid(items[0].bid) {
+            return delta_value(items[0].bid) #! phase/payload.unguarded TIME-1
+        }
+    }
+}"#,
+    )]);
+}
+
 /// TIME-4 and GEN-7a: each alternative can admit the same concrete
 /// child. Fitting checks both the selected entry and the child's index.
 #[test]
