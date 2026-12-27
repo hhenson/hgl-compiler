@@ -509,3 +509,44 @@ fn a_parameter_beside_a_constant_keeps_its_own_evidence() {
         checked.report
     );
 }
+
+/// GEN-13a, UNIT-10: a constant compared with a value is not reported. A
+/// type which that value is compared with, in a set that cannot make a type
+/// of the value, is then the fault itself, in either order.
+#[test]
+fn a_constant_that_is_not_reported_leaves_the_conflict_at_the_type() {
+    let checked = module(concat!(
+        "const C: i64 = 3\n",
+        "const fn a<T, N>(v: T) -> bool requires N == C && N in {T, 3} => true\n",
+        "const fn b<T, N>(v: T) -> bool requires N in {T, 3} && N == C => true\n",
+        "const fn c<T, N>(v: T) -> bool requires C == N && N in {3, T} => true\n",
+        "const fn far<T, M, N>(v: T) -> bool requires N in {T, 3} && N == M && M == C => true\n",
+        "const fn both<T, N>(v: T) -> bool requires T == C && N == C && N in {T, 3} => true\n",
+        "const fn swap<T, N>(v: T) -> bool requires N in {T, 3} && N == C && T == C => true\n",
+        "const fn held<U, N>(x: Type = U) -> bool requires U == i64 && N == C && N in {U, 3} => true\n",
+        "const fn back<U, N>(x: Type = U) -> bool requires N in {U, 3} && N == C && U == i64 => true\n",
+        "const fn all<T, N>(v: T) -> bool requires N == C && N in {T, N} => true\n",
+        "const fn sole<T, N>(v: T) -> bool requires N == C && N in {T} => true\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:57 type/generic.kind_conflict GEN-13",
+            "m.hgl:4:47 type/generic.kind_conflict GEN-13",
+            "m.hgl:5:60 type/generic.kind_conflict GEN-13",
+            "m.hgl:6:52 type/generic.kind_conflict GEN-13",
+            // T is compared with C itself as well, and is reported there.
+            "m.hgl:7:49 type/type.not_a_type UNIT-10",
+            "m.hgl:7:70 type/generic.kind_conflict GEN-13",
+            "m.hgl:8:50 type/generic.kind_conflict GEN-13",
+            "m.hgl:8:74 type/type.not_a_type UNIT-10",
+            "m.hgl:9:51 type/generic.kind_conflict GEN-13",
+            "m.hgl:10:76 type/generic.kind_conflict GEN-13",
+            "m.hgl:11:59 type/generic.kind_conflict GEN-13",
+            // `N in {T}` makes a type of N, and so C is reported.
+            "m.hgl:12:49 type/type.not_a_type UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}

@@ -151,11 +151,11 @@ pub(super) struct Evidence {
     /// The value cannot itself be a type (TYPE-18), so a comparison
     /// with it also makes the other operand a value.
     non_type_value: bool,
-    /// True when only the name of a constant says that it is no type, one
-    /// it is compared with or that is behind another parameter. Where it
-    /// is a type, the fault is reported at that name (UNIT-10), and so
-    /// `as_value` does not have it.
-    by_constant: bool,
+    /// Where it is compared, when only the name of a constant says that it
+    /// is no type, one it is compared with or that is behind another
+    /// parameter. Where it is a type, the fault is reported at that name
+    /// (UNIT-10), and so `as_value` does not have it.
+    by_constant: Option<Location>,
     /// True when something this pass does not read may yet say what
     /// it is: another constraint uses it, or it is given to a type whose
     /// declaration is not known.
@@ -209,7 +209,7 @@ impl Compared {
             Self::Fixed(kind) => kind == Kind::Value,
             Self::Constant => false,
             Self::Parameter(index, _) => {
-                self.kind(evidence) == Kind::Value && !evidence[index].by_constant
+                self.kind(evidence) == Kind::Value && evidence[index].by_constant.is_none()
             }
         }
     }
@@ -233,15 +233,16 @@ impl Compared {
             }
             Kind::Value if !said.non_type_value => {
                 let conflicts = said.as_type.is_some() && said.as_value.is_some();
-                said.by_constant = !conflicts && !own_evidence;
-                if !said.by_constant {
+                if conflicts || own_evidence {
                     said.as_value.get_or_insert(used);
+                } else {
+                    said.by_constant = Some(used);
                 }
                 said.non_type_value = true;
             }
-            Kind::Value if said.by_constant && own_evidence => {
+            Kind::Value if said.by_constant.is_some() && own_evidence => {
                 said.as_value.get_or_insert(used);
-                said.by_constant = false;
+                said.by_constant = None;
             }
             _ => return false,
         }
@@ -1335,6 +1336,17 @@ impl Reader<'_> {
                 break;
             }
         }
+        // UNIT-10: a constant is reported only beside a type. One that
+        // makes a value of a parameter that is none is not, and so that
+        // value tells a type it is compared with, `T` of `N in {T, 3}`.
+        for evidence in &mut self.evidence {
+            if evidence.as_type.is_none()
+                && let Some(used) = evidence.by_constant.take()
+            {
+                evidence.as_value.get_or_insert(used);
+            }
+        }
+        self.propagate(&relations, Kind::Value);
         // What may yet be told of one side may tell the other. A side
         // with a kind of its own is not changed by it.
         loop {
@@ -1618,7 +1630,7 @@ impl Reader<'_> {
             }
             match (evidence.as_type, evidence.as_value) {
                 // `x: Type = U` with `U == i64 && U == C`: reported at C.
-                (Some(_), Some(_)) if evidence.by_constant => {}
+                (Some(_), Some(_)) if evidence.by_constant.is_some() => {}
                 (Some(as_type), Some(as_value)) => {
                     // Reported at the later use; the other is shown.
                     let (at, other, other_is) = if as_type.span.start > as_value.span.start {
@@ -1639,9 +1651,6 @@ impl Reader<'_> {
                 }
                 (Some(_), None) => self.generics[index].kind = GenericKind::Type,
                 (None, Some(_)) => self.generics[index].kind = GenericKind::Value(Type::Unknown),
-                (None, None) if evidence.by_constant => {
-                    self.generics[index].kind = GenericKind::Value(Type::Unknown);
-                }
                 // Something may yet say what it is.
                 (None, None) if evidence.open => {}
                 // A callable's parameter that its signature does not
