@@ -36,9 +36,9 @@ fn times(xs: dict<i64, i64>) -> dict<i64, i64> => map(timed, xs)
 
 fn sample(member: i64, w: rolling_window<i64, 2us, 0us>) -> i64 => by_time(w)
 fn joined(xs: dict<i64, i64>, x: i64) -> dict<i64, i64> => map(sample, xs, recent(x))
-
+# TST-9. Update individual keys so the other members keep their windows.
 test displace { eval counted([2, 4, _, 7]) }
 test expire { eval timed([2, 4, _, 7]) }
-test member_counts { eval counts([{1: 2}, {2: 6}, {1: 4}, {1: 7, 2: 8}]) }
-test member_times { eval times([{1: 2}, {2: 6}, _, {1: 7}]) }
-test join_on_exit { eval joined([{1: 1}, _, _, {2: 2}], [2, 4, _, 7]) }
+test member_counts { eval counts([{1: 2}, delta<dict<i64, i64>>(updated: {2: 6}), delta<dict<i64, i64>>(updated: {1: 4}), {1: 7, 2: 8}]) }
+test member_times { eval times([{1: 2}, delta<dict<i64, i64>>(updated: {2: 6}), _, delta<dict<i64, i64>>(updated: {1: 7})]) }
+test join_on_exit { eval joined([{1: 1}, _, _, delta<dict<i64, i64>>(updated: {2: 2})], [2, 4, _, 7]) }
