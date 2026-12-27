@@ -188,11 +188,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.nearest_parent",
-        "GEN-41: prefer the nearer parent at an operator (#3850)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_requires_of_callee",
         "GEN-7c: reject a body that gives its function and pack on and does not state what the callee requires (#2367)",
     ),
