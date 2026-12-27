@@ -21,6 +21,18 @@ use crate::Result;
 
 const MANIFEST: &str = "target/debug/programs.json";
 
+/// The packed launcher stopped on a cancellation signal.
+#[derive(Debug)]
+pub(crate) struct Interrupted;
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("packed tests interrupted")
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
 pub(crate) enum PackCommand {
@@ -318,6 +330,10 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
     Ok(tree)
 }
 
+// A group can return an error across a thread boundary. Keep its concrete type
+// so main can still distinguish cancellation from a test failure.
+type HarnessResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
 /// Track both groups. An interrupt also prevents the next harness from starting.
 #[derive(Default)]
 struct Harnesses {
@@ -340,14 +356,11 @@ impl Harnesses {
         Ok(harnesses)
     }
 
-    fn run(state: &Mutex<Self>, command: &mut Command) -> io::Result<ExitStatus> {
+    fn run(state: &Mutex<Self>, command: &mut Command) -> HarnessResult<ExitStatus> {
         let mut child = {
             let mut state = state.lock().expect("harness state");
             if state.stopped {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "tests interrupted",
-                ));
+                return Err(Interrupted.into());
             }
             let child = command.process_group(0).spawn()?;
             state.active.push(Pid::from_child(&child));
@@ -357,12 +370,9 @@ impl Harnesses {
         let mut state = state.lock().expect("harness state");
         state.active.retain(|&pid| pid != Pid::from_child(&child));
         if state.stopped {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "tests interrupted",
-            ));
+            return Err(Interrupted.into());
         }
-        status
+        Ok(status?)
     }
 }
 
@@ -371,7 +381,7 @@ fn test(
     program: &Program,
     threads: usize,
     harnesses: &Mutex<Harnesses>,
-) -> io::Result<bool> {
+) -> HarnessResult<bool> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
     command
@@ -419,9 +429,10 @@ fn tests(tree: &Path, programs: Vec<Program>, harnesses: &Mutex<Harnesses>) -> R
     if jobs == 0 {
         return Err("test thread count must be positive".into());
     }
-    Ok(groups(programs, jobs, |program, threads| {
+    groups(programs, jobs, |program, threads| {
         test(tree, program, threads, harnesses)
-    })?)
+    })
+    .map_err(|error| error as Box<dyn std::error::Error>)
 }
 
 /// #3812: at six threads, the analyser and the rest of the workspace
@@ -430,15 +441,15 @@ fn tests(tree: &Path, programs: Vec<Program>, harnesses: &Mutex<Harnesses>) -> R
 fn groups(
     programs: Vec<Program>,
     jobs: usize,
-    run: impl Fn(&Program, usize) -> io::Result<bool> + Sync,
-) -> io::Result<bool> {
-    let group = |selected: &[Program], threads| {
+    run: impl Fn(&Program, usize) -> HarnessResult<bool> + Sync,
+) -> HarnessResult<bool> {
+    let group = |selected: &[Program], threads| -> HarnessResult<bool> {
         let mut passed = true;
         for program in selected {
             // Unlike &&, &= runs every test after a failure.
             passed &= run(program, threads)?;
         }
-        Ok::<_, io::Error>(passed)
+        Ok(passed)
     };
     let mut analyser = Vec::new();
     let mut rest = Vec::new();
@@ -456,10 +467,10 @@ fn groups(
         group(&analyser, jobs)? & group(&rest, jobs)?
     } else {
         // The scoped thread borrows the list only until both groups finish.
-        std::thread::scope(|scope| {
+        std::thread::scope(|scope| -> HarnessResult<bool> {
             let other = scope.spawn(|| group(&rest, jobs / 2));
             let first = group(&analyser, jobs - jobs / 2)?;
-            Ok::<_, io::Error>(first & other.join().expect("workspace group panicked")?)
+            Ok(first & other.join().expect("workspace group panicked")?)
         })?
     };
     Ok(passed & group(&exclusive, jobs)?)
@@ -492,7 +503,8 @@ pub(crate) fn workspace(args: &[OsString]) -> Result<bool> {
         Command::new("cargo")
             .args(["test", "--workspace", "--doc"])
             .args(args),
-    )?;
+    )
+    .map_err(|error| error as Box<dyn std::error::Error>)?;
     Ok(passed && docs.success())
 }
 

@@ -301,6 +301,11 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("hgl_build_tool: {error}");
+            #[cfg(unix)]
+            if error.is::<test_pack::Interrupted>() {
+                // The former packed launcher reported a stop as 128 + SIGTERM.
+                return ExitCode::from(143);
+            }
             if error.is::<records::Unreadable>() {
                 ExitCode::from(2)
             } else {
