@@ -106,11 +106,13 @@ analyser: done
 
 lowering: partial
 
+- A direct service target uses temporal call wiring, which resolves its instance (SVC-3, SVC-3a, #3919).
 - An eval's result is compared read whole after each publication where its delta is no T and it is no window (`hgl_lower::runs::Record::whole`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
+- Runs a direct `feed`, `subscribe`, or `publish` against the bound service instance. A `publish` runs the sink without recording a result (TST-8, #3919).
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
