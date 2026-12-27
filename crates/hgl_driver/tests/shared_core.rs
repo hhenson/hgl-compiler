@@ -6,7 +6,8 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use hgl_analyser::{
@@ -75,13 +76,16 @@ fn shared_core_matches_fresh() {
         .and_then(|n| n.parse().ok())
         .unwrap_or(2usize)
         .clamp(1, cases.len());
+    let next = AtomicUsize::new(0);
     thread::scope(|scope| {
-        for worker in 0..jobs {
+        for _ in 0..jobs {
             let cases = &cases;
+            let next = &next;
             thread::Builder::new()
                 .stack_size(hgl_analyser::stack_size(Limits::DEFAULT))
                 .spawn_scoped(scope, move || {
-                    for files in cases.iter().skip(worker).step_by(jobs) {
+                    // The counter only assigns distinct indices into immutable cases.
+                    while let Some(files) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
                         compare(files);
                     }
                 })
@@ -176,11 +180,12 @@ fn compare(files: &[(String, Vec<u8>)]) {
             );
         }
     }
-    if files
-        .iter()
-        .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("expect-error"))
+    // Plain analysis does not omit and restore owners. Keep the two-path
+    // runner check on the focused restoration case (TST-13).
+    if let Some((text, _)) = sample
+        && text.contains("expect-error")
     {
-        rejection_cases(name, &fresh, &shared, sample.is_some());
+        rejection_cases(name, &fresh, &shared);
     }
     // TST-1, SDOC-6: production checks the source without runnable examples.
     let production = |use_base| {
@@ -199,10 +204,7 @@ fn compare(files: &[(String, Vec<u8>)]) {
 }
 
 /// TST-13: check that a candidate really is restored and rejected.
-fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed, sample: bool) {
-    // The runner has its own worker pool. Run one group of cases at a time.
-    static CASES: Mutex<()> = Mutex::new(());
-    let _guard = CASES.lock().unwrap();
+fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed) {
     let check = |parsed: &Parsed| {
         hgl_driver::checked::check(
             &parsed.sources,
@@ -214,14 +216,12 @@ fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed, sample: bool) {
     };
     let a = check(fresh);
     let b = check(shared);
-    if sample {
-        assert_eq!(
-            (a.passed, a.failed, a.expected.len()),
-            (1, 0, 1),
-            "{:?}",
-            a.diagnostics
-        );
-    }
+    assert_eq!(
+        (a.passed, a.failed, a.expected.len()),
+        (1, 0, 1),
+        "{:?}",
+        a.diagnostics
+    );
     assert_eq!((a.passed, a.failed), (b.passed, b.failed), "{name}");
     assert_eq!(a.expected.len(), b.expected.len(), "{name}");
     for (x, y) in a.expected.iter().zip(&b.expected) {
@@ -272,9 +272,23 @@ fn same(name: &str, stage: &str, left: String, right: String) {
     }
 }
 
-/// Every pinned file and fence, including fragments and known rejections.
-/// Keep companion modules, conformance parts and application roots together.
+/// Keep whole programs that may declare an operator candidate (GEN-4) or
+/// inherit from a core struct (TYPE-3). Search the original text so declarations
+/// in tests, documentation examples and rejection owners count too. A match
+/// may be in a comment, or target a user operator or parent. Resolving either
+/// target would require the analysis this filter is meant to save.
+fn may_extend_core(files: &[(String, Vec<u8>)]) -> bool {
+    files.iter().any(|(_, bytes)| {
+        let text = String::from_utf8_lossy(bytes);
+        text.contains("impl") || (text.contains("struct") && text.contains(':'))
+    })
+}
+
+/// Collect pinned files and fences, preserving companion modules,
+/// conformance parts and application roots. Always include compiler goldens
+/// and lowering fixtures, which exercise the dumps directly.
 fn corpus(cases: &mut Vec<Files>) {
+    let first = cases.len();
     let samples = common::spec_hgl();
     let modules = common::example_modules();
     let applications = samples
@@ -330,6 +344,14 @@ fn corpus(cases: &mut Vec<Files>) {
         }
     }
     cases.extend(directories.into_values());
+    let total = cases.len() - first;
+    let selected = cases
+        .drain(first..)
+        .filter(|files| may_extend_core(files))
+        .collect::<Vec<_>>();
+    eprintln!("selected {} of {total} corpus programs", selected.len());
+    cases.extend(selected);
+
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for root in [
         "hgl_program/src/body/goldens",
