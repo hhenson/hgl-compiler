@@ -163,9 +163,9 @@ impl Builder<'_, '_> {
                 } else {
                     return None;
                 };
-                // TYPE-14, TYPE-15: a nullable is held whole, so any is
-                // compared with null, and one of a scalar or a tuple with
-                // another; the target says whether it writes the payload.
+                // TYPE-9, TYPE-14, TYPE-15: compare a nullable endpoint
+                // with null, or two supported nullable endpoints with
+                // each other. The target decides which forms it writes.
                 if !input.is_connection() || !compared(&input.ty, other.is_some()) {
                     return None;
                 }
@@ -271,6 +271,11 @@ pub fn property(value: &Expr) -> Option<&Expr> {
 /// null, and, where it has `another` connection beside it, one of a scalar or
 /// a tuple (OPS-2).
 fn compared(ty: &Type, another: bool) -> bool {
+    // ERR-12, TYPE-9: a null test can inspect the held optional of an
+    // atomic connection without expanding its payload into children.
+    if let Type::Atomic(held) = ty {
+        return !another && matches!(held.as_ref(), Type::Nullable(_));
+    }
     let Type::Nullable(payload) = ty else {
         return false;
     };

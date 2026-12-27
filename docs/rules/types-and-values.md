@@ -292,6 +292,7 @@ lowering: partial
 
 hgraph: partial
 
+- A nullable struct field projected from an atomic struct publishes an atomic optional. A null guard projects the present payload as one whole struct endpoint (ERR-12, #3826).
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
   atomic struct connections, and maps supported children to endpoints. An atomic
   struct's whole value carries a list field, fixed or growing, across hgraph's value

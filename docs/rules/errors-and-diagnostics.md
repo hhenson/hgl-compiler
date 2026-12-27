@@ -297,7 +297,7 @@ hgraph: partial
 - Left: a test of a value, `shape is Round`, and a read of the struct it
   proves (#2779).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
-- Left: a guarded nullable field of an atomic struct in a graph (#3826).
+- A graph can compare a nullable field of an atomic struct with null and pass the proved payload as an atomic connection (TYPE-9, #3826). The HGraph cheat-sheet tests exercise the guard and the explicit `not_null` filter.
 
 hgl-rust: partial
 
