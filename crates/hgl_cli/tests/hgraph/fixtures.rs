@@ -10,6 +10,7 @@ use hgl_driver::case_results::CaseResult;
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
 
+use super::common::cases::sources_below;
 use super::{argument, hgl_in, sdk_named, text};
 
 /// TST-12 to TST-15, TST-17: account for every parsed case, even one
@@ -18,6 +19,13 @@ pub(super) fn run(root: &Path, integration: bool) {
     if !sdk_named() {
         return;
     }
+    // UNIT-1: enumerate files independently so a missed directory entry
+    // in the CLI cannot also disappear from the expected cases.
+    let files: Vec<_> = sources_below(root)
+        .into_iter()
+        .map(SourcePath::given)
+        .collect();
+    let parsed = parse_program_as_written(&files, Default::default(), true).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let report = scratch.path().join("results.json");
     let directory = argument(root);
@@ -41,12 +49,6 @@ pub(super) fn run(root: &Path, integration: bool) {
         text(&output.stderr)
     );
     let cases: Vec<CaseResult> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
-    let parsed = parse_program_as_written(
-        &[SourcePath::given(root.to_owned())],
-        Default::default(),
-        true,
-    )
-    .unwrap();
     let mut expected: HashSet<_> = hgl_runner::inventory(
         &parsed.sources,
         &parsed.files,
