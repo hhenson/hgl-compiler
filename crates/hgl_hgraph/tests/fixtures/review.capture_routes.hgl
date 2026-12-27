@@ -40,8 +40,10 @@ fn gate_error(sel: i64, a: i64, permit: i64) -> str {
     return seen.error.code
 }
 
+# ERR-8: after failure the next permit tick samples the held designation.
+# The payload alone still does not wake a live or an ended part.
 test check_on_first_write {
-    assert eval gate_error([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+    assert eval gate_error([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed","gate.closed",_,"gate.closed"]
 }
 
 test no_check_on_payload {
@@ -59,7 +61,7 @@ fn named(sel: i64, a: i64, permit: i64) -> str {
 }
 
 test named_check_on_first_write {
-    assert eval named([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+    assert eval named([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed","gate.closed",_,"gate.closed"]
 }
 
 test named_check_on_loss {
@@ -78,7 +80,7 @@ fn nested(sel: i64, a: i64, permit: i64) -> str {
 }
 
 test nested_check_on_first_write {
-    assert eval nested([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+    assert eval nested([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed","gate.closed",_,"gate.closed"]
 }
 
 test nested_check_on_loss {
@@ -103,7 +105,7 @@ fn inside(open: bool, sel: i64, a: i64, permit: i64) -> str {
 }
 
 test branched_check_on_first_write {
-    assert eval branched([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+    assert eval branched([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed","gate.closed",_,"gate.closed"]
 }
 
 test branched_check_on_loss {
@@ -111,7 +113,7 @@ test branched_check_on_loss {
 }
 
 test inside_check_on_first_write {
-    assert eval inside([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+    assert eval inside([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed","gate.closed",_,"gate.closed"]
 }
 
 test inside_check_on_loss {

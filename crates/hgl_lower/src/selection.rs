@@ -27,7 +27,7 @@ use crate::{
     instances::Instances,
     reasons::{self, Reason},
     statement::{self, Evaluate, Statement},
-    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, readers::Readers},
+    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, readers::Collector},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
@@ -62,8 +62,8 @@ pub(crate) struct Site<'a> {
     /// For each local, whether it holds a connection there (CTRL-14: "A
     /// `var` keeps the category of its first value").
     pub is_connection: &'a dyn Fn(usize) -> bool,
-    /// ERR-12, ERR-15: the contextual reads available at a consuming node.
-    pub readers: &'a Readers,
+    /// ERR-12, ERR-15: collect contextual reads as each consuming node is wired.
+    pub readers: &'a Collector,
     /// Whether a composition loop still encloses this selection after pass expansion.
     pub unrolled: bool,
     /// The result of the graph, which a `return` gives.

@@ -131,6 +131,8 @@ pub(crate) struct Piece {
     /// nothing: an operator, or a native function, which the runtime
     /// library or its module's provider defines.
     pub(crate) text: String,
+    /// Whether this piece wires a fixed child for capture (ERR-8).
+    pub(crate) capture: bool,
     /// Whether the piece uses the Core value-formatting header.
     pub(crate) formatting: bool,
     /// Whether the piece uses the library's header of services (SVC-4 to

@@ -5,21 +5,20 @@ use super::reads::reader_chain;
 use super::{Reading, reader_inner, reader_operand};
 use crate::calls::runtime_arguments;
 use crate::instances::Instances;
-use hgl_analyser::hir::{
-    Body, Callee, Expr, ExprKind, NodeMut, Stmt, Value, walk_statement_nodes_mut, walk_statements,
-};
+use hgl_analyser::hir::{Callee, Expr, ExprKind, NodeMut, Stmt, Value, walk_statement_nodes_mut};
 use hgl_analyser::{Constant, ConstantValue, Detail, Phase, Program, Type};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 type InstanceKey = (usize, usize, Option<String>);
 
-// GEN-2, ERR-12: two specializations can read the same types at the same
-// span from different operands. Keep the original forms for identity in
-// lowering. The printer receives only the selected reads.
+/// GEN-2, ERR-12: two specializations can read the same types at the same
+/// span from different operands. Keep the operand forms until numbering ends.
 #[derive(PartialEq)]
-struct Variant {
+pub(super) struct Variant {
     forms: Vec<Form>,
-    reads: Vec<Reading>,
+    /// The physical input reads in argument order.
+    pub(super) reads: Vec<Reading>,
 }
 
 /// The full operand shape, with float literals compared as constants.
@@ -69,59 +68,53 @@ pub(crate) fn take_floats(statements: &mut [Stmt], floats: &mut Vec<Constant>) {
     });
 }
 
+/// ERR-12, ERR-15, END-4: collect variants at the calls being wired.
+/// CTRL-5 gives each loop pass fresh locals. A lookup by the original
+/// operand would miss them and put a separate reader between the node
+/// and the input whose loss it must observe.
+#[derive(Default)]
+pub struct Collector {
+    // Wiring sites share the collector. Borrow it only while numbering a
+    // call, so its arguments and anonymous graph can register calls too.
+    variants: RefCell<BTreeMap<InstanceKey, Vec<Variant>>>,
+}
+
+impl Collector {
+    /// Assign the same number to repeated uses of the same typed operand.
+    pub(super) fn register(&self, key: InstanceKey, wanted: Variant) -> usize {
+        let mut table = self.variants.borrow_mut();
+        let variants = table.entry(key).or_default();
+        if let Some(number) = variants.iter().position(|variant| *variant == wanted) {
+            return number;
+        }
+        let number = variants.len();
+        variants.push(wanted);
+        number
+    }
+
+    /// After wiring, only the numbered reads are needed for node planning.
+    pub fn finish(self) -> Readers {
+        let variants = self
+            .variants
+            .into_inner()
+            .into_iter()
+            .map(|(key, variants)| {
+                let reads = variants.into_iter().map(|variant| variant.reads).collect();
+                (key, reads)
+            })
+            .collect();
+        Readers { variants }
+    }
+}
+
 /// Physical input variants used by calls in the program, including
 /// those in resolved generic bodies (GEN-2).
 #[derive(Default)]
 pub struct Readers {
-    variants: BTreeMap<InstanceKey, Vec<Variant>>,
+    variants: BTreeMap<InstanceKey, Vec<Vec<Reading>>>,
 }
 
 impl Readers {
-    /// Collect the input variants a node needs across all modules.
-    pub fn of(program: &Program, instances: &Instances) -> Self {
-        let mut readers = Self::default();
-        let mut collect = |body: &Body| readers.collect(program, instances, body);
-        for (module, unit) in program.modules.iter().enumerate() {
-            for (declaration, body) in unit.bodies.iter().enumerate() {
-                if let Some(body) = body
-                    && !instances.instanced(program, module, declaration)
-                {
-                    collect(body);
-                }
-                for instance in instances.declared(module, declaration) {
-                    collect(&instance.body);
-                }
-            }
-            for body in unit.test_bodies.iter().flatten() {
-                collect(body);
-            }
-        }
-        readers
-    }
-
-    /// Walk the body and any anonymous function it invokes.
-    fn collect(&mut self, program: &Program, instances: &Instances, body: &Body) {
-        walk_statements(&body.statements, &mut |value| {
-            if let ExprKind::Call {
-                callee: Callee::Anonymous(function),
-                ..
-            } = &value.kind
-            {
-                self.collect(program, instances, &function.body);
-            }
-            let Some((key, variant)) = node_reads(program, instances, value) else {
-                return;
-            };
-            if variant.reads.is_empty() {
-                return;
-            }
-            let variants = self.variants.entry(key).or_default();
-            if !variants.contains(&variant) {
-                variants.push(variant);
-            }
-        });
-    }
-
     /// The wiring variants this declaration or instance writes.
     pub fn declared(
         &self,
@@ -133,26 +126,13 @@ impl Readers {
             .get(&(module, declaration, instance.map(str::to_string)))
             .into_iter()
             .flatten()
-            .map(|variant| variant.reads.as_slice())
-    }
-
-    /// The wiring variant and its physical reads for this HIR call.
-    pub(super) fn at_call(
-        &self,
-        program: &Program,
-        instances: &Instances,
-        value: &Expr,
-    ) -> Option<(usize, &[Reading])> {
-        let (key, wanted) = node_reads(program, instances, value)?;
-        let variants = self.variants.get(&key)?;
-        let number = variants.iter().position(|variant| *variant == wanted)?;
-        Some((number, &variants[number].reads))
+            .map(Vec::as_slice)
     }
 }
 
 /// The resolved node and the reads of its concrete inputs (FN-8,
 /// ERR-12, ERR-15). A `ref` parameter designates the projected endpoint.
-fn node_reads(
+pub(super) fn node_reads(
     program: &Program,
     instances: &Instances,
     value: &Expr,
@@ -183,7 +163,7 @@ fn node_reads(
         None
     };
     let signature = instance.map_or(signature, |instance| &instance.signature);
-    let (forms, reads) = runtime_arguments(arguments)
+    let (forms, reads): (Vec<_>, Vec<_>) = runtime_arguments(arguments)
         .filter_map(|(_, argument)| {
             let parameter = instance.map_or_else(
                 || argument.parameter.filter(|_| argument.pack.is_none()),
@@ -205,6 +185,9 @@ fn node_reads(
             Some((Form::of(&argument.value), reading))
         })
         .unzip();
+    if reads.is_empty() {
+        return None;
+    }
     let suffix = instance.map(|instance| instance.suffix.clone());
     Some(((module, declaration, suffix), Variant { forms, reads }))
 }

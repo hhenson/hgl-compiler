@@ -102,7 +102,7 @@ use crate::body::Graphs;
 use crate::instances::Instances;
 use crate::runs::Runs;
 use crate::services::Services;
-use crate::wire::readers::Readers;
+use crate::wire::readers::{Collector, Readers};
 
 /// What lowering makes of an analysed program: the one value a
 /// transpiler takes (#1942).
@@ -145,9 +145,9 @@ pub struct Lowered<'a> {
 ///
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
-/// lowering then names them, collects the readers each needs, plans each
-/// eval's run and each application's run statement, and lowers each graph's
-/// body. The services of a run are planned with the instances, as each asks
+/// lowering then names them and collects reader variants while wiring runs
+/// and graph bodies, before planning the nodes that use those variants.
+/// The services of a run are planned with the instances, as each asks
 /// for the other. A run that fails admission is reported to `diagnostics`
 /// (RUN-2, SVC-11).
 ///
@@ -167,11 +167,12 @@ pub fn lower<'a>(
     let (made, mut services) = Services::of(program, limits, diagnostics);
     let instances = Instances::of(program, made);
     services.time(program, &instances, diagnostics);
-    let readers = Readers::of(program, &instances);
-    let operations = operations::Operations::of(program);
-    let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
+    let readers = Collector::default();
     let mut runs = Runs::of(program, &instances, &readers, passes);
     let graphs = Graphs::of(program, &instances, &readers, &services, passes);
+    let readers = readers.finish();
+    let operations = operations::Operations::of(program);
+    let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
         program,

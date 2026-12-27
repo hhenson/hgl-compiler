@@ -4271,3 +4271,14 @@ fn a_parenthesised_condition_on_a_declaration_with_no_body_is_a_clause() {
         .any(|found| found.contains("takes no `expect`"))
     );
 }
+
+/// LEX-10, ERR-8: restart is contextual and the single entry admits a trailing comma.
+#[test]
+fn capture_configuration() {
+    statements("let restart = true\nlet seen = capture{restart: restart,}(share, x)");
+    statements("let seen = other{retry: true}(x)");
+    for options in ["", "retry: true", "restart: true, restart: false"] {
+        let source = format!("let seen = capture{{{options}}}(share, x)");
+        rejected(Entry::Statements, &source);
+    }
+}

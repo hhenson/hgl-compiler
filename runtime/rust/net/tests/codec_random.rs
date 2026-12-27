@@ -3,6 +3,7 @@
 mod damage;
 #[path = "codec_random/model.rs"]
 mod model;
+mod random;
 
 use hgl_net::codec::*;
 use model::*;

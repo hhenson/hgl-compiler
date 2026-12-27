@@ -175,8 +175,9 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 `let seen = capture(f, x)` is hgraph's `try_except_(f, x)`, `try_except` in Python. It wires `f(x)` in a child graph of its own.
 `seen.value` is its normal output, hgraph's `out`. `seen.error` ticks each time an evaluation in it fails, hgraph's `exception` ([ERR-7][err]).
 
-- **Decided for the coming Rust target, `hgl-rust`, not built yet** (the owner, 25 December 2026). A failure inside a captured part ends that part: it stops, and its state is gone. The error is published, and everything outside goes on. A clean new instance starts when an input ticks again; with `capture{restart: false}(f, x)` none does. A captured node is the same as a captured graph with only that node. [ERR-8][err] now says this ([spec 645][p645]).
-- **On hgraph**, today's target, the part, node or graph, is not ended, and for now that stays so. The error is published and everything outside goes on, but the same instance stays, with its state, and runs again at its next tick; its `start` does not run again.
+A failure stops the captured part and discards its state and pending wakes.
+The next input tick starts a fresh part with the other inputs sampled.
+Use `capture{restart: false}` to leave it stopped ([ERR-8][err], [spec 645][p645]).
 
 As it runs on hgraph:
 
@@ -207,7 +208,7 @@ fn failures(value: i64) -> error {
 
 test a_captured_failure {
     let negative = error(message: "negative input", code: "lots.negative")
-    assert eval values(value: [8, -1, _, 9]) == [1, _, _, 3]
+    assert eval values(value: [8, -1, _, 9]) == [1, _, _, 1]
     assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]
 }
 ```
@@ -215,10 +216,10 @@ test a_captured_failure {
 | Cycle | 1 | 2 | 3 | 4 |
 | --- | --- | --- | --- | --- |
 | `value` | 8 | -1 | no tick | 9 |
-| `seen.value` | 1 | no tick | no tick | 3 |
+| `seen.value` | 1 | no tick | no tick | 1 |
 | `seen.error` | no tick | `"negative input"` | no tick | no tick |
 
-The 3 shows the count going on through the failure. On `hgl-rust` a clean new instance is to give 1 there. After cycle 2 `seen.error` stays valid, with its last error.
+The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, with its last error.
 
 | Not captured | What happens | Rule |
 | --- | --- | --- |
@@ -226,16 +227,16 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `stop {` | So does a failure at stop | [ERR-8][err] |
 | `when { return checked(value, value) }` | In a node that gives a `result`, an `err(...)` is data: `seen.value` ticks it, `seen.error` does not | [ERR-7][err] |
 
-| With a `map` | What a failure ends on `hgl-rust`, once built | What it stops on hgraph | hgraph's form |
+| With a `map` | What a failure ends | What restarts | hgraph's form |
 | --- | --- | --- | --- |
-| `map(guarded, book)`, a `capture` in `guarded` | That member alone: the others go on, in the same cycle too | That member's evaluation alone; its state stays | `map_` of a graph with a `try_except` |
-| `capture(attempts, book)`, a `map` in `attempts` | The whole `map`, with the state of every member. One error, with no key | That cycle's evaluation of the whole `map`, so other members too; the state of each stays | `try_except` round the `map_` |
+| `map(guarded, book)`, a `capture` in `guarded` | That member alone: the others go on, in the same cycle too | That member on its next input tick | `map_` of a graph with a `try_except` |
+| `capture(map, attempt_number, book)` | The whole `map`, with the state of every member. One error, with no key | All current members on the next input tick | `try_except` round the `map_` |
 | `map(guarded_error, book)` | As the first, and it gives the errors by key | As the first | `exception_time_series` of a `map_` |
 
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
 | `let seen = capture(attempt_number, value)` | A failure as a tick, and the run goes on. In a graph only | `try_except_`; of one node, `exception_time_series` | [ERR-7][err] |
-| `capture{restart: false}(beats, value)` | `restart` is `true` unless written. With `false` the first failure is the last: no new instance starts, `seen.error` ticks once, and `seen.value` keeps its last value. **Not yet**: decided for `hgl-rust`, and refused today | none | [ERR-8][err] |
+| `capture{restart: false}(attempt_number, value)` | `restart` is `true` unless written. With `false` the first failure is the last: no new instance starts, `seen.error` ticks once, and `seen.value` keeps its last value. | none | [ERR-8][err] |
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
 | `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |
 | `ok(attempt)` | The value of a `result` | none | [ERR-2][err] |
@@ -355,7 +356,7 @@ The 3 shows the count going on through the failure. On `hgl-rust` a clean new in
 | `# expect-error(type, "for.sequence")` | The next line must be refused with this code, and the module still tests | none | [TST-12][tst] |
 | `@suppress_warning("name.hides_declaration")` | No such warning for this function | none | [ERR-10][err] |
 | `test {` | With no name: functions, types and tests that no program has | none | [TST-2][tst] |
-| `integration_test live {`, `@timeout(5s)` | A test in real time, run when asked for, and its limit | none | [TST-17][tst] |
+| `integration_test live {`, `@timeout(5s)` | A real-time test run on request, with a five-second limit. An interrupt of `hgl test --target hgraph` while test executables run stops them all and exits 130 | none | [TST-17][tst] |
 
 ## Also not yet
 

@@ -393,7 +393,7 @@ T read_bound_child(result<T> read, std::source_location where) {
     if (std::string_view{where.file_name()}.ends_with(".hgl")) {
         failure.message += std::format(", raised at {}:{}", where.file_name(), where.line());
     }
-    count_failure();
+    count_failure(failure.context.has_value());
     throw hgraph::ExecutionFailure{std::move(failure)};
 }
 
@@ -696,7 +696,8 @@ namespace detail {
 
 /// END-4, END-9: invalidate an entire output, or clean up only the gaps
 /// left by sampling a collection whose other windows are still live.
-enum class WindowReset { All, Withdrawn };
+// Handover also visits dynamic slots, which survive a capture restart.
+enum class WindowReset { All, Withdrawn, Handover };
 
 /// Discard retained samples without publishing a change to the parent.
 void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);

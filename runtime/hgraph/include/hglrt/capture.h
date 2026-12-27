@@ -1,50 +1,13 @@
-// A temporal error boundary, `capture(callable, args...)` (the language's
-// ERR-7 and ERR-8), and the temporal values of what HGL's errors are: an
-// `error` and a `result<T, error>` (ERR-2, ERR-4), with `result` registered
-// with hgraph as an atomic (`value_form`, failure.h), by which a trace of
-// either is compared and written, and a replay of one is configuration
-// hgraph can intern.
-//
-// ERR-7: "In composition, `capture(callable, args...)` creates a temporal
-// error boundary ... read through two connections: `.value` retains the
-// normal output type; outputless calls expose only `.error`, a connection
-// of `error`". The compiler writes the call a capture covers as a graph of
-// its own, `G`, whose `compose` takes the call's connections as ports and
-// its other arguments as scalars, and calls the callable with them. hgraph's
-// `try_except_` wires that graph as the child of one node, with canonical
-// errors: the child's output is forwarded to the field `value` of the
-// node's output, and a failure of the child's evaluation is published, as
-// hgraph's `CanonicalError`, to the field `error`, or to the whole output
-// of a capture of a call with no result. What hgraph does is what ERR-7 and
-// ERR-8 ask:
-//
-//   - "Each evaluation failure ticks its canonical error; before failure
-//     the stream is invalid, and later success leaves its retained error
-//     valid but unmodified": the error is published in the cycle of the
-//     failure, and only then.
-//   - "Capture ends the failed pass without rollback or immediate retry.
-//     The child remains live for future ordinary work ... Earlier writes
-//     remain visible": the child's evaluation stops where it failed, and
-//     what its nodes changed stays changed.
-//   - "Start/stop failures escape": a failure of a child's `start` or
-//     `stop` is not caught, and fails the run.
-//   - ERR-4: "On first graph failure, attach original node identity,
-//     phase, and evaluation time; propagation/capture preserve them": the
-//     error keeps the context it has, and is given the failing node's
-//     where it has none.
-//
-// The boundary is hgraph's `compiled::try_except_`, of the front end for
-// generated code (`generated.h`), as the branches of `if` and `switch` are
-// its `compiled::switch_`: the child is compiled for the arguments of the
-// call (`compile_shaped_child`, boundary.h), so that a list written in the
-// graph crosses position by position, and the boundary is given the call's
-// connections. Each capture is a node of its own, which hgraph interns with
-// no other: two given configurations that are `==`, as `0.0` and `-0.0` are,
-// stay two.
+// ERR-7, ERR-8: try_except_ supplies canonical errors and preserves writes
+// made before failure. Its child lifetime is shorter than the boundary's.
+// A switch selects a fresh attempt. Its parent holds both outputs.
+// Each switch owns its selector, including in a map or another capture.
 #pragma once
 
 #include <hglrt/boundary.h>
+#include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
+#include <hglrt/key_sets.h>
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
@@ -52,7 +15,10 @@
 
 #include <cstddef>
 #include <expected>
+#include <functional>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -69,25 +35,6 @@ using captured = hgraph::UnNamedTSB<hgraph::Field<"value", S>, hgraph::Field<"er
 /// what the boundary publishes is HGL's `error` (ERR-4), and not hgraph's
 /// `NodeError`.
 inline constexpr hgraph::ErrorCaptureOptions capture_options{.canonical_errors = true};
-
-/// `capture(callable, args...)` (ERR-7) of the graph `G` the compiler
-/// writes for the call: `args` are what `G::compose` takes, the call's
-/// connections as ports and its other arguments as values, in the order
-/// written. It gives a port of `captured<S>` where `G` gives a port of `S`,
-/// and a port of `error` where `G` gives nothing: "outputless calls expose
-/// only `.error`".
-template <class G, class... Args>
-auto capture(hgraph::Wiring& wiring, const Args&... args) {
-    using output = typename hgraph::StaticGraphSignature<G>::output_type;
-    ShapedChild child = compile_shaped_child<G>(wiring, args...);
-    const hgraph::Port<void> boundary{
-        wiring, hgraph::compiled::try_except_(wiring, child.inputs, std::move(child.graph), capture_options)};
-    if constexpr (std::is_void_v<output>) {
-        return boundary.template as<hgraph::TS<error>>();
-    } else {
-        return boundary.template as<captured<typename output::schema>>();
-    }
-}
 
 namespace detail {
 /// The port of the field `index` of the capture `boundary`, which is a node's
@@ -120,6 +67,265 @@ hgraph::Port<hgraph::TS<error>> captured_error(const hgraph::Port<captured<S>>& 
 /// connection of `error` itself.
 inline hgraph::Port<hgraph::TS<error>> captured_error(const hgraph::Port<hgraph::TS<error>>& boundary) {
     return boundary;
+}
+
+namespace detail {
+using CaptureKey = hgraph::TS<i64>;
+
+/// ERR-8: the selector owns the current attempt, separately for each activation.
+hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks);
+
+/// ERR-8 item 5: store both results outside the switch.
+hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
+                                     hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
+                                     const hgraph::WiringPortRef* moved);
+
+/// The initial host, and the switch that owns subsequent attempts.
+const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor = false);
+
+/// END-10: only a publication ticks. A valid empty designation is a
+/// publication too, while a withdrawal is not.
+template <class S>
+struct CaptureTick {
+    static constexpr auto name = "hgl.capture_tick";
+    static void eval(hgraph::In<"previous", CaptureKey, hgraph::InputValidity::Unchecked> previous,
+                     hgraph::In<"input", S, hgraph::InputValidity::Unchecked> input,
+                     hgraph::Out<CaptureKey> out) {
+        if (fn_modified(input) || fn_modified(previous)) {
+            out.set(i64{1});
+        }
+    }
+};
+
+/// RUN-4, SVC-4: collect the feeds the part reads while
+/// composing the restart branch. Each enclosing capture also watches those
+/// feeds, including ones named by deferred members.
+struct CaptureWiring {
+    using Pulse = hgraph::Port<CaptureKey>;
+    using Watch = std::function<Pulse(hgraph::Wiring&, Pulse)>;
+    inline static thread_local CaptureWiring* current = nullptr;
+    CaptureWiring* outer = std::exchange(current, this);
+    std::vector<Watch> watches;
+    std::optional<hgraph::CompiledSubGraph> part;
+
+    CaptureWiring() = default;
+    CaptureWiring(const CaptureWiring&) = delete;
+    CaptureWiring& operator=(const CaptureWiring&) = delete;
+    ~CaptureWiring() { current = outer; }
+};
+
+/// Register the child that try_except_ actually starts. Only this graph
+/// stops on failure. The enclosing branch can still publish both fields.
+struct CapturePart {
+    static constexpr auto name = "hgl.capture_part";
+    static void start(hgraph::NodeView node, hgraph::DateTime now);
+    static void eval(hgraph::DateTime) {}
+};
+
+struct EndCapture {
+    static constexpr auto name = "hgl.end_capture";
+    static void eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::NodeView node,
+                     hgraph::DateTime now);
+};
+
+// TIME-10, FN-16: the switch can bind a REF to its input slot even
+// while the caller designates nothing. Carry the actual designation as
+// data through both child boundaries, just as a split map input does.
+using CaptureReference = hgraph::TS<hgraph::TimeSeriesReference>;
+
+template <class S>
+struct ReadDesignation {
+    static constexpr auto name = "hgl.capture_designation";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"target", hgraph::REF<S>, hgraph::InputValidity::Unchecked> target,
+                     hgraph::Out<CaptureReference> out) {
+        // TIME-10: retain validity separately from the designation.
+        if (target.valid()) {
+            out.set(target.value());
+        } else if (out.valid()) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+template <class P>
+struct CaptureArgument {
+    using Type = P;
+
+    template <class A>
+    static const A& outside(hgraph::Wiring&, const A& input) {
+        return input;
+    }
+
+    static decltype(auto) inside(hgraph::Wiring&, P& input) {
+        return std::forward<P>(input);
+    }
+};
+
+template <class S>
+struct CaptureArgument<hgraph::Port<hgraph::REF<S>>> {
+    using Type = hgraph::Port<CaptureReference>;
+
+    template <class A>
+    static Type outside(hgraph::Wiring& wiring, const hgraph::Port<A>& input) {
+        return hgraph::wire<ReadDesignation<S>>(wiring, designated(wiring, input));
+    }
+
+    static auto inside(hgraph::Wiring& wiring, const Type& input) {
+        return hgraph::wire<key_sets_detail::SplitReference<S, true>>(wiring, input);
+    }
+};
+
+template <class G, class Signature = decltype(&G::compose)>
+struct CaptureBranches;
+
+template <class G, class R, class... P>
+struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
+    struct Part : named<G> {
+        static R compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type... parameters) {
+            hgraph::wire<CapturePart>(wiring);
+            if constexpr (std::is_void_v<R>) {
+                G::compose(wiring, CaptureArgument<P>::inside(wiring, parameters)...);
+            } else {
+                auto result = G::compose(wiring, CaptureArgument<P>::inside(wiring, parameters)...);
+                // A list of boundary inputs has no single output for the
+                // enclosing switch to follow. Give it a local writer (EXPR-9).
+                if constexpr (list_schema<typename R::schema>::value) {
+                    if (result.erased().is_structural_source() ||
+                        (!result.erased().is_null_source() && !result.node())) {
+                        return selected_child_result(wiring, result);
+                    }
+                }
+                return result;
+            }
+        }
+    };
+
+    struct Live {
+        // nested_ requires a C string for its host. The captured Part
+        // keeps G's own name, which may be a std::string (ERR-4).
+        static constexpr auto name = "hgl.capture_live";
+
+        static auto compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type... parameters) {
+            // RUN-4: both wrappers bind their own ports to a single
+            // compilation of the call, including service composition.
+            auto& part = CaptureWiring::current->part;
+            if (!part) {
+                part.emplace(compile_shaped_child<Part>(wiring, parameters...).graph);
+            }
+            std::vector<hgraph::WiringPortRef> inputs;
+            ([&] {
+                if constexpr (is_port<std::remove_cvref_t<decltype(parameters)>>) {
+                    inputs.push_back(parameters.erased());
+                }
+            }(), ...);
+            const hgraph::Port<void> boundary{
+                wiring, hgraph::compiled::try_except_(wiring, inputs, hgraph::CompiledSubGraph{*part}, capture_options)};
+            if constexpr (std::is_void_v<R>) {
+                auto failure = boundary.template as<hgraph::TS<error>>();
+                hgraph::wire<EndCapture>(wiring, failure);
+                return failure;
+            } else {
+                auto result = boundary.template as<captured<typename R::schema>>();
+                hgraph::wire<EndCapture>(wiring, captured_error(result));
+                return result;
+            }
+        }
+    };
+
+    using Result = typename hgraph::StaticGraphSignature<Live>::output_type;
+    // ERR-8.6: identical calls still own separate lifetimes. Give nested_
+    // the same unique selector input as switch_ so it cannot intern two
+    // initial hosts together. The selector is not an argument of the call.
+    struct Initial {
+        static constexpr auto name = Live::name;
+
+        static Result compose(hgraph::Wiring& wiring, hgraph::Port<CaptureKey>,
+                              typename CaptureArgument<P>::Type... parameters) {
+            return Live::compose(wiring, std::forward<typename CaptureArgument<P>::Type>(parameters)...);
+        }
+    };
+
+    struct Ended {
+        static Result compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type...) {
+            return never<typename Result::schema>(wiring);
+        }
+    };
+
+    template <class... Args>
+    static auto inputs(hgraph::Wiring& wiring, const Args&... args) {
+        // Keep configurations by reference and own any newly wired ports.
+        return std::tuple<decltype(CaptureArgument<P>::outside(wiring, args))...>{
+            CaptureArgument<P>::outside(wiring, args)...};
+    }
+
+    template <class... Args>
+    static auto ticks(hgraph::Wiring& wiring, bool restart, const Args&... args) {
+        auto pulse = never<CaptureKey>(wiring);
+        if (restart) {
+            ([&] {
+                using Parameter = std::remove_cvref_t<P>;
+                if constexpr (is_port<Parameter>) {
+                    using S = typename Parameter::schema;
+                    const auto input = hgraph::Port<S>{wiring, hgraph::graph_wiring_detail::adapt_source_for_input(
+                        wiring, hgraph::schema_descriptor<S>::ts_meta(), child_source<S>(wiring, args))};
+                    pulse = hgraph::wire<CaptureTick<S>>(wiring, pulse, input);
+                }
+            }(), ...);
+        }
+        return pulse;
+    }
+};
+} // namespace detail
+
+/// ERR-8, RUN-4: compose the call once. The default branch accepts successive
+/// live keys, so even a tick immediately following a failure selects afresh.
+template <class G, class... Args>
+auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... args) {
+    using Branches = detail::CaptureBranches<G>;
+    using Result = typename Branches::Result;
+    // CRUN-1: the first part belongs to the parent lifecycle, including
+    // when a stop or an upstream failure prevents any selector evaluation.
+    auto ticks = Branches::ticks(wiring, restart, args...);
+    const auto inputs = Branches::inputs(wiring, args...);
+    auto [live, initial, key] = std::apply([&](const auto&... ports) {
+        detail::CaptureWiring scope;
+        auto child = compile_shaped_child<typename Branches::Live>(wiring, ports...);
+        if (restart) {
+            for (const auto& watch : scope.watches) {
+                ticks = watch(wiring, ticks);
+            }
+        }
+        // TIME-2, ERR-8: EndCapture runs inside the fixed host. Find
+        // hgraph::nested_ by argument-dependent lookup at instantiation.
+        // Only units wiring captures include <hgraph/types/subgraph_wiring.h>.
+        const auto selector = detail::capture_key(wiring, ticks);
+        auto first = nested_<typename Branches::Initial>(wiring, selector, ports...);
+        return std::tuple{std::move(child), first.erased(), selector};
+    }, inputs);
+    auto ended = std::apply([&](const auto&... ports) {
+        return compile_shaped_child<typename Branches::Ended>(wiring, ports...);
+    }, inputs);
+    std::vector<hgraph::SwitchBranchGraph> branches;
+    branches.push_back({hgraph::Value{i64{0}}, std::move(ended.graph)});
+    hgraph::SwitchBranchGraph fallback{{}, std::move(live.graph)};
+    auto branch = hgraph::compiled::switch_(wiring, key.erased(), live.inputs, std::move(branches),
+                                            std::move(fallback));
+    using Keys = key_ticks::KeyTicks<typename Result::schema>;
+    if constexpr (Keys::any) {
+        const auto moved = key_ticks::all_key_ticks(wiring, {
+            Keys::of(wiring, Result{wiring, initial}), Keys::of(wiring, Result{wiring, branch})}).erased();
+        return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, &moved)};
+    } else {
+        return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr)};
+    }
+}
+
+/// ERR-7: a capture with the default restart policy.
+template <class G, class... Args>
+auto capture(hgraph::Wiring& wiring, const Args&... args) {
+    return capture_with_restart<G>(wiring, true, args...);
 }
 
 } // namespace hglrt

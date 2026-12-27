@@ -10,7 +10,7 @@ use crate::choice::Choice;
 use crate::instances::{CallableLimits, Instances};
 use crate::selection::{Output, Selection, Site, Step};
 use crate::statement::{Evaluate, Ordinary, Statement};
-use crate::wire::{self, Operand, Run, Temp, Wired, readers::Readers};
+use crate::wire::{self, Operand, Run, Temp, Wired, readers::Collector};
 
 use super::{body, program, returned, signature};
 
@@ -34,7 +34,7 @@ fn at<R>(program: &Program, name: &str, then: impl FnOnce(&Site, &Body) -> R) ->
             growth: 16,
         },
     );
-    let readers = Readers::of(program, &instances);
+    let readers = Collector::default();
     let bound: Vec<usize> = (0..body.locals.len())
         .filter(|&local| body.locals[local].kind == LocalKind::Parameter)
         .collect();
@@ -52,7 +52,7 @@ fn site<'a>(
     body: &'a Body,
     bound: &'a [usize],
     is_connection: &'a dyn Fn(usize) -> bool,
-    readers: &'a Readers,
+    readers: &'a Collector,
 ) -> Site<'a> {
     Site {
         program,
@@ -614,7 +614,7 @@ fn the_debug_check_panics_on_a_broken_run() {
     run.result = Operand::Local { local: 0 };
     let body = body(&program, "m", "nested");
     let instances = Instances::default();
-    let readers = Readers::default();
+    let readers = Collector::default();
     let site = site(&program, &instances, body, &[], &|_| false, &readers);
     check::debug_run(&Ok(run), &site, 0);
 }

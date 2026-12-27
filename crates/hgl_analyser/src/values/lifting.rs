@@ -439,6 +439,21 @@ fn check_const_arguments(
     kind: &ExprKind,
     diagnostics: &mut Diagnostics,
 ) {
+    // ERR-8: repeat the check when a generic instance settles the category.
+    if let ExprKind::Capture {
+        restart: Some(option),
+        ..
+    } = kind
+        && category(program, locals, option) == ValueCategory::Connection
+    {
+        diagnostics.emit(error(
+            Category::Phase,
+            codes::CONNECTION_AS_CONSTANT,
+            option.at,
+            "the restart option of `capture` needs a wiring-time bool".to_string(),
+            "ERR-8",
+        ));
+    }
     let ExprKind::Call {
         callee, arguments, ..
     } = kind

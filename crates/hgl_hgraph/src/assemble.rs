@@ -722,6 +722,14 @@ fn unit_text(
 ) -> String {
     let path = &program.modules[index].path;
     let mut unit = format!("{GENERATED_HEADER}\n#include \"{}\"\n", header_name(path));
+    // ERR-8: the SDK exposes fixed children only in its full wiring API.
+    if content
+        .pieces()
+        .chain(headers.iter().copied())
+        .any(|piece| piece.capture)
+    {
+        unit.push_str("#include <hgraph/types/subgraph_wiring.h>\n");
+    }
     if content
         .pieces()
         .chain(headers.iter().copied())
