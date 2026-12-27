@@ -8,9 +8,10 @@ results".
 
 | Standing | What |
 | --- | --- |
-| Decided by the owner, 25 and 27 December, on the issue | The spelling, and that the main form is keys and `self` alone ("In HGL"). Which keys a result shows, `join`, that equal calls are one mesh, that a result is a `mesh<K, V>`, which is a `dict<K, V>`, and who can extend it (section 1). Circles and errors (section 2). **Where nothing else is said, a `mesh` behaves as a `map`** |
-| Proposed, in no rule yet | What is reported when a whole reader stands before one who asks (section 1). The draft of the rule text is on the issue, with the points that these answers leave open |
-| Where `mesh` departs from a rule that stands | MAP-3: with `keys`, no argument need be split. MAP-7: a member whose key leaves still runs if it ticked, and stops at the end of the cycle. MAP-10: a member that only another member asked for is not in the result. FN-3, "What is not shared": two equal calls share their members. TIME-10: a missing key asks, where it would give the empty designation |
+| Decided by the owner, 25 and 27 December, on the issue | The spelling, and that a mesh takes no input, only the function ("In HGL"). Which keys a result shows, that equal calls are one mesh, that a result is a `mesh<K, V>`, which is a `dict<K, V>`, and who can extend it (section 1). Circles and errors (section 2). **Where nothing else is said, a `mesh` behaves as a `map`** |
+| With the owner now | A key leaves `keys` in the cycle in which its member ticks: does the member still run (section 2, rule 3; point A of the draft) |
+| Proposed, in no rule yet | What is reported when a whole reader stands before one who asks (section 1). The draft of the rule text is on the issue |
+| Where `mesh` departs from a rule that stands | MAP-7: a member whose last reader lets go still runs if it ticked, and stops at the end of the cycle. MAP-9: the key goes to the first parameter, whatever its name. MAP-10: a member that only another member asked for is not in the result. FN-3, "What is not shared": two equal calls share their members. TIME-10: a missing key asks, where it would give the empty designation. MAP-1 to MAP-6 and MAP-8 are about inputs, and a mesh has none |
 
 **Main case: pricing and risk.** Members are prices or risk measures. An option asks for its underlying and a volatility, a
 basket for its shares, a portfolio for its positions. Many members read the same few at the bottom. The depth is a few levels.
@@ -26,12 +27,12 @@ Marks: (run) is seen in a run of hgraph 0.9.41 or of the trial, (test) is a test
 (read) is from hgraph's source, (proposed) is neither built nor run.
 
 ## In HGL
-The owner chose this form: the function takes the mesh's own results as an ordinary parameter, and `self` names it. "That is a better
-explanation, and it seems reasonable with the only real constraint [that the] computation needs to have a "self" reference which is
-reasonable and easy enough to support."
+**A mesh takes a function, and nothing else** (the owner, 27 December). `mesh{keys: wanted}(price)` has a member for each key of `wanted`, and
+`mesh(price)` for each key that somebody asks for. The function has two parameters, by position: the key, and the other members as an ordinary
+`mesh<K, V>`. One that asks for nobody can leave out the second.
 
-**A mesh is driven by its keys.** The owner, 27 December: "A mesh is largely driven by its keys, does it really benefit from inputs?" and
-"These could be obtained through subscription or reference services." So a member gets its own data by its key:
+A member gets its own data by its key. The owner: "A mesh is largely driven by its keys, does it really benefit from inputs?" and "These could be
+obtained through subscription or reference services."
 
 ```hgl
 module book
@@ -68,35 +69,49 @@ fn price(id: str, others: mesh<str, f64>) -> f64 {
 
 # The value of each position.
 fn book(positions: dict<str, f64>) -> dict<str, f64> {
-    let prices = mesh{keys: keys(positions), key: "id", self: "others"}(price)
+    let prices = mesh{keys: keys(positions)}(price)
     return map(mul_, prices, positions)
 }
 ```
 
 | In `price` | Where it comes from |
 | --- | --- |
-| `id` | The key of the member; `key` names the parameter, as in `map` (MAP-9) |
-| `others` | The results of the mesh itself; `self` names the parameter. No argument is given for it |
+| `id` | The key of the member |
+| `others` | The results of the mesh itself. Declared as `dict<str, f64>` it works too |
 | `terms_of(id)`, `spot_of(id)` | Services. A member is a client: it joins when it starts and leaves when it stops (SVC-9). Only the arm `.share` joins `spot_of`. What all members share comes from a `feed` |
 
 - **`others[k]` inside a member asks for member `k`:** it is made if it is absent, and the reader sees its result of this cycle.
 - **`prices` has one entry for each key of `positions`,** and none for what only a member asked for (section 1).
 - **What a subscription costs.** A tick reaches the member in its cycle (SVC-22). A key that another client holds already has its value at once. The
   first client gets it one cycle later where the adaptor works it out from its keys (SVC-23). So a new chain whose links come from subscribed
-  terms takes about one cycle for each level. Until then its members have no value, and no half-made price goes out.
+  terms takes about one cycle for each level.
+- **What shows until then.** A price that needs all its parts has no value: `.alias`, `.carry`, `.option`. The basket above does not wait: `reduce`
+  takes the parts that are there (RED-2), so a new one shows 0.0 and then sums of some legs. One that waits for all has a node in place of `reduce`
+  (run on the hgraph target, with a dictionary for `others` and a loop that counts for `len`):
+  ```hgl
+  fn whole_sum(parts: dict<str, f64>, legs: dict<str, f64>) -> f64 {
+      when modified(parts) || modified(legs) {
+          var total = 0.0
+          for key, value in parts { total += value }
+          if len(parts) == len(legs) { return total }
+      }
+  }
+  ```
 
-**With inputs,** for small graphs and for tests. A dictionary is split as by `map`, or goes in whole:
+**What comes from around the mesh comes in by a lambda:** a constant, a live value, or an entry of a dictionary by the member's key. That is also
+the form for small graphs and tests, since all data is then there in the first cycle:
 ```hgl
-fn price(id: str, terms: Terms, spot: f64, others: dict<str, f64>) -> f64 {
-    # as above, with `spot` for `spot_of(id)`
-}
-mesh{keys: keys(positions), key: "id", self: "others"}(price, terms, spots)
+# fn price{rate: f64 = 0.01}(id: str, others: mesh<str, f64>, spot: f64, shift: f64) -> f64
+mesh{keys: wanted}(fn(id: str, others: mesh<str, f64>) => price{rate: 0.05}(id, others, spots[id], shift))
 ```
-- All data is there in the first cycle. An option has no entry in `spots`: its `spot` has no value (MAP-8), and only the arm `.share` reads it.
-- A whole dictionary read by the member's key, `spots[id]`, gives the same values, and a member runs as often (run by the operator, with a `map`).
+- `spots[id]` ticks its own member alone, and has no value where the key is absent (TIME-10). By this read a member of a `map` runs as often as with
+  a split argument (run by the operator).
+- `mesh(price{rate: 0.05})` is refused, as for `map`: only a service is given with its options (SVC-3a).
+- **Two lambdas with the same text are two functions (FN-24), and so give two meshes.** Section 1, "Two equal calls are one mesh", has the way to
+  share one.
 
 Checked with the compiler 2026.12.14, which knows no `mesh`: with `dict` for the type, that name at the call is the only error, and with a `map`
-for the call both programs pass.
+over one split argument for the call these forms pass.
 
 ### A mesh behind a service
 Keys go in, a dictionary comes out, and equal keys are shared: that is what the adaptor of a `subscribe` does. **A mesh can serve one
@@ -105,10 +120,10 @@ directly, with one line and no new rule,** since an adaptor assigns a `dict<K, V
 export subscribe price_of(id: str) -> f64
 
 adaptor pricer serves price_of {
-    price_of = mesh{keys: price_of.keys, key: "id", self: "others"}(price)
+    price_of = mesh{keys: price_of.keys}(price)
 }
 ```
-| | A read of a mesh called with `keys: {,}` | A call of `price_of(id)` |
+| | A read of `mesh(price)` by key | A call of `price_of(id)` |
 | --- | --- | --- |
 | Who shares the members | All who read it in one graph | Every client in the run, at any depth |
 | A key that nobody holds | In the same cycle | One cycle later: the output depends on the keys, so these come through a feedback (SVC-23) |
@@ -116,10 +131,10 @@ adaptor pricer serves price_of {
 | A key whose member lives only for another member | In the same cycle | One cycle later; the member does not run for that |
 | Another process | No | The interface stays, and the `bind` there names an adaptor that sends the keys across and brings the prices back. The mesh does not change |
 
-- **Members ask through `self`, never through the service:** an adaptor that calls a `subscribe` that it serves fails admission (SVC-39, item 4).
+- **Members ask through `others`, never through the service:** an adaptor that calls a `subscribe` that it serves fails admission (SVC-39, item 4).
   So this is what a mesh adds to a `subscribe`: its keys may depend on each other, within one cycle.
 - The adaptor for another process is not written: the network protocol is #3527, and the engine's `subscribe` is step 6a (PLAN.md).
-- Checked as above. Not run: no `mesh` exists to run it.
+- Not run: no `mesh` exists to run it.
 
 ## 1. Shared members: the first requirement
 The owner, 25 December: "There are always shared nodes in these computations and we want an efficient means of computing this info."
@@ -135,15 +150,15 @@ The random runs of section 5 assert rule 1 for each member in each cycle. In a c
 an edge that was set aside (section 3); in 2.4 million cycles 23 members ran for that reason alone.
 
 ### What identifies a member
-**The mesh, the function and the value of the key. Nothing else**, so not who asks, and not the other arguments: they are the mesh's own and
-the same for every member. What makes two results differ belongs in the key: the curve of a scenario has the key `{ccy, scenario}`.
+**The mesh, the function and the value of the key. Nothing else**, so not who asks. What the function takes from around is the same for every
+member. What makes two results differ belongs in the key: the curve of a scenario has the key `{ccy, scenario}`.
 A key that comes back after its member has stopped is a new member.
 
 | Who needs the same result | hgraph | Here |
 | --- | --- | --- |
 | Two members of one mesh | One member | One member (run) |
 | Two books: `mesh` called twice, equal but for `keys` | Two meshes, all of it computed twice (run, 0.9.37). Two calls that are equal in everything are one | **One mesh.** Each result shows its own keys (the owner; run) |
-| Two functions: `prices` and `risks` both need a curve | Each has its own, or `curves` is a mesh before both, which must be told its keys beforehand: `curves[k]` makes nothing there (read) | `curves` is a mesh called with `keys: {,}`, and `curves[k]` in a member of either asks for `k` (the owner; run) |
+| Two functions: `prices` and `risks` both need a curve | Each has its own, or `curves` is a mesh before both, which must be told its keys beforehand: `curves[k]` makes nothing there (read) | `curves` is a mesh called without `keys`, and `curves[k]` in a member of either asks for `k` (the owner; run) |
 | The graph around the mesh, and a `map` in it | It reads the result, and cannot ask | It asks such a mesh by key, and gets the same member (the owner; run) |
 | A step that is the same for every member | Computed once for each member: 6 times where 2 would do (run) | The graph around computes it and passes it in, or a `feed` has it. It is read in place |
 
@@ -153,26 +168,28 @@ were requested."
 
 | Asked for by | Where it shows |
 | --- | --- |
-| `keys` of the call, or without it the join of the split dictionaries (MAP-5) | In the result of that call, which has these keys and no others |
-| A read by key from outside, of a mesh called with `keys: {,}`: `curves["USD"]` in `map(price, terms, curves)` | In the result of the call that was read, while somebody reads it so |
-| A member, through its `self` parameter: `others["a"]` | For the members only, not in the result: a total must not change when a basket gets another share |
+| `keys` of the call | In the result of that call, which has these keys and no others |
+| A read by key from outside, of a mesh called without `keys`: `curves["USD"]` in `map(price, terms, curves)` | In the result of the call that was read, while somebody reads it so |
+| A member, through its second parameter: `others["a"]` | For the members only, not in the result: a total must not change when a basket gets another share |
 
-- **A call is one or the other.** Only one with `keys: {,}` can be extended from outside. Where keys are given or taken from the dictionaries,
-  a read by key is that of any dictionary: a missing key gives nothing (TIME-10).
+- **A call is one or the other, and its text says which.** Only one without `keys`, or with the literal `keys: {,}`, which means the same, can be
+  extended from outside. Where `keys` is given, a read by key is that of any dictionary: a missing key gives nothing (TIME-10). A set that happens
+  to be empty is a set that is given.
+- **Who forgets `keys` gets an empty result, and no error,** where nobody asks by key: `reduce(add_, mesh(price), 0.0)` is 0.0.
 - Asked for both inside and outside: it shows.
 - The last reader outside leaves: the entry goes in that cycle, as any removal (run). One that leaves and one that comes in the same cycle
   change nothing (run). The member lives on if another member reads it.
 - A key that is asked for while its member already lives enters with the value it has, and the member does not run for that (run).
 
 ### What a result is
-The owner: "The result from a mesh, whilst it has the form of a dictionary, it would be a mesh dictionary, i.e. a mesh result that can be extended
-using the dictionary call (and only when called with the empty set)." And: "If we think of mesh<K,V> is dict<K,V> (i.e. it is subclass of dict) or
-carries the traits of dict then this is not a question either."
+The owner: "it would be a mesh dictionary, i.e. a mesh result that can be extended using the dictionary call (and only when called with the empty
+set)", and "mesh<K,V> is dict<K,V> (i.e. it is subclass of dict)".
 
-**`mesh<K, V>` is a `dict<K, V>`.**
-- It goes wherever a dictionary goes, `map` and `reduce` among them, with no conversion. It stays a mesh there: behind a parameter of
-  `dict<K, V>` a read by key in a graph asks too, as an overridden `[]` of a subclass does.
-- **So a read asks the mesh that is chosen while the program runs.** With `a` and `b` called with `keys: {,}`:
+- **`mesh<K, V>` goes wherever a `dict<K, V>` goes,** with no conversion, and stays a mesh there: through a binding, a parameter, also one of
+  `dict<K, V>`, the result of a graph, and a temporal `if` or `switch`. A node that hands it on as a `ref`, a field of a struct, a list or a
+  service gives a plain dictionary, which no place declared `mesh<K, V>` takes.
+- **A mesh that a member of a `map` returns** is asked in that member: `books["eu"]["VOD"]`. The host of the `map` is then entered again (not run).
+- **So a read asks the mesh that is chosen while the program runs.** With `a` and `b` called without `keys`:
   ```hgl
   let chosen = if live { a } else { b }
   return chosen["EUR"]
@@ -180,17 +197,22 @@ carries the traits of dict then this is not a question either."
   When `live` flips, the reader lets go of the key in one and asks the other in the same cycle. It sees one tick, with the value held there
   (CTRL-13; run).
 - **Only a read in a graph asks.** A node's body, a `when`, reads what the dictionary holds in that cycle.
-- The `self` parameter is a `mesh<K, V>`. Declared as `dict<K, V>` it works too.
 
 ### Two equal calls are one mesh
 ```hgl
-let london = mesh{keys: london_ids, key: "id", self: "others"}(price)
-let tokyo = mesh{keys: tokyo_ids, key: "id", self: "others"}(price)
+let london = mesh{keys: london_ids}(price)
+let tokyo = mesh{keys: tokyo_ids}(price)
 ```
 The owner: one shared mesh, and no setting for it. The rule has to say:
-- **What "equal" is.** What FN-3 asks of two calls that share a node, with `keys` and `join` left out, since these two only say which keys a
-  call provides: the same function with the same other settings, and inputs that are the same endpoints. Equal values from two endpoints
-  are not enough.
+- **What "equal" is.** The same function, with the same captures (FN-3). `keys` is left out, since it only says which keys a call provides. A
+  captured live value must be the same endpoint: equal values from two are not enough.
+- **With a lambda, write it once.** Written out in both calls it is two functions (FN-24, proposed), so two meshes, and every shared price is
+  computed twice. In a helper that both books call, it is one, with the same captures:
+  ```hgl
+  fn prices_of(ids: set<str>, shift: f64) -> mesh<str, f64> =>
+      mesh{keys: ids}(fn(id: str, others: mesh<str, f64>) => bumped(id, others, shift))
+  ```
+  A call with `keys` and one without share it where a helper takes the function as a parameter, and calls `mesh{keys: ids}(f)` and `mesh(f)`.
 - **Where.** Within one graph. A mesh inside a member of a `map` is that member's own, and so is one in a branch of a temporal `if` or
   `switch`, or in a `capture`: a child shares no node with the graph around it (FN-3). For one mesh in the whole run, put it behind a service
   ("In HGL").
@@ -200,57 +222,34 @@ The owner: one shared mesh, and no setting for it. The rule has to say:
   the same cycle (run). `london` does not change by that, so nothing waits for itself.
 
 ### Who reads a mesh by key
-A member of a `map` or of a mesh that reads `curves[k]`, where `curves` is called with `keys: {,}`, asks for `k`. The mesh makes it in the same
-cycle, once for all who ask, and stops it when nobody reads it any more. **A `map` can do this, and it needs no `self` and no host shared with
-the mesh.** So can a read in no `map` and no `mesh` (run): `let c = curves[ccy]` means the same around a `map` as inside its function.
+A member of a `map` or of a mesh that reads `curves[k]`, where `curves` is called without `keys`, asks for `k`. The mesh makes it in the same
+cycle, once for all who ask, and stops it when nobody reads it any more. **A `map` can do this, and it
+shares no host with the mesh.** So can a read in no `map` and no `mesh` (run): `let c = curves[ccy]` means the same around a `map` as inside its
+function.
 - **How.** The reader waits, as a member does (section 3). Its host goes on with its other members and then answers "waits" to the walk of the
   graph around. That runs the mesh's piece again, where only new members run, and then the reader's piece, from what waited. The walk takes the
   first due piece, so it goes back by itself. No node runs twice.
-- **Not as one host.** That was the first answer here, and it would refuse this plain program: `total` lies between two that ask `curves`, so the
-  one host would wait for itself. As it is now, it runs (run, as the same shape in the trial):
+- **What one reader makes may go into the next.** `total` lies between two that ask `curves` (run, as the same shape in the trial):
   ```hgl
-  let curves = mesh{keys: {,}, key: "id", self: "others"}(curve)
+  let curves = mesh(curve)
   let prices = map(price, terms, curves)          # reads curves[ccy]
   let total = reduce(add_, prices, 0.0)
   let risks = map(risk, terms, curves, total)     # reads curves[ccy] too
   ```
 - **In the steady state nobody waits** (run): every member has finished before the readers begin.
-- **What a `map` that reads no mesh pays: nothing.** Whether a template reads a mesh by key is known when it is assembled, by the type. Only then
-  can its host answer "waits". This is by construction, and not measured.
+- **What a `map` that reads no mesh pays: nothing.** Wiring knows from which call each dictionary comes, so whether a template reads a mesh by key is
+  known when it is assembled. Only then can its host answer "waits". This is by construction, and not measured.
 - **No circle can come of it alone.** A name is bound before it is used, so what a mesh takes from around never depends on its readers.
-
-### The keys of a call that splits dictionaries
-- **Without `keys`** a mesh takes the keys of the dictionaries it is split over (the owner: as in HGraph). MAP-5 holds unchanged, and a `map` that
-  becomes a `mesh` keeps its keys. For only the members that somebody asks for, write an empty set. `quotes` has 1,000 currencies, and the
-  positions are in USD and EUR:
-  ```hgl
-  mesh{key: "id", self: "others"}(curve, quotes)               # 1,000 curves
-  mesh{keys: {,}, key: "id", self: "others"}(curve, quotes)    # two
-  ```
-  **Who forgets the empty `keys` gets the right numbers, and more work:** `curves["USD"]` finds an entry that is there. A member with state has
-  begun earlier, and a failure or a circle in one of the 998 that nobody reads ends the run.
-- **Over several dictionaries** the setting `join` of MAP-5 says which keys, as for `map`. `.inner` is the default. `.outer` is what hgraph does (read).
-  `terms` has every id and `spots` only the shares:
-  ```hgl
-  mesh{key: "id", self: "others"}(price, terms, spots)                  # the ids in both: the shares
-  mesh{key: "id", self: "others", join: .outer}(price, terms, spots)    # the ids in either: the options too
-  ```
-  What a member sees where a dictionary has no entry for its id (MAP-8; run with a `map`):
-  - **An option, which is not in `spots`:** `spot` has no value. Only the arm `.share` reads it, so the option has its price. Under `.inner`
-    an option that another member asks for sees the same: the join did not choose that key, so what MAP-8 says of `.inner` does not reach it.
-    The draft of the rule text says so.
-  - **An id that is only in `spots`,** under `.outer`: `terms` has no value, so no arm is chosen. The result has the key, and no value for it
-    (MAP-10). `join: .left` takes the keys of `terms` alone: it provides no such member, though another member can still ask for one.
 
 ### The whole of a result comes after all who ask it
 Who reads a result as a whole (a total, a loop, `keys(curves)`, a split argument, an output of the graph) sees all that it shows.
-- **With keys given or taken from the dictionaries** the result is complete when the mesh's piece has run. Nothing waits for its readers.
-- **With `keys: {,}`** the reader of the whole runs after all who ask that call by key (run). The call has a closing piece for this, placed at
+- **With `keys` given** the result is complete when the mesh's piece has run. Nothing waits for its readers.
+- **Without `keys`** the reader of the whole runs after all who ask that call by key (run). The call has a closing piece for this, placed at
   assembly. It gives the keys and the delta. A member stops only after it, so that a removed entry still has its key.
 
 **So a whole reader before one who asks is a circle** (TIME-2):
 ```hgl
-let curves = mesh{keys: {,}, key: "id", self: "others"}(curve)
+let curves = mesh(curve)
 let level = reduce(add_, map(mid, curves), 0.0)
 return map(price, terms, curves, level)            # reads curves[ccy], and needs `level`
 ```
@@ -261,11 +260,11 @@ start does. No such code is in the catalogue. Proposed:
 `level` needs the whole of `curves`, and a reader that waits for `level` asks `curves` for keys
     let level = reduce(add_, map(mid, curves), 0.0)    reads `curves` as a whole: after all who ask it
     map(price, terms, curves, level)                   asks `curves` for keys, and needs `level`
-help: take the whole from an equal call with its own `keys`. Equal calls are one mesh, so nothing is computed twice
+help: take the whole from a call of the same function with its own `keys`. The two are one mesh, so nothing is computed twice
 ```
 - **The same lines with `keys` given are valid,** since a read by key asks for nothing then. This is a weight in an index:
   ```hgl
-  let prices = mesh{keys: members, key: "id", self: "others"}(price)
+  let prices = mesh{keys: members}(price)
   let index = reduce(add_, prices, 0.0)
   return map(fn(key: str, amount: f64) => prices[key] * amount / index, positions)
   ```
@@ -283,17 +282,13 @@ selection is one, inside the member, and the host needs nothing new (run):
   had a value. The delta counts from what the alias showed before the cycle (CTRL-13, `references.md` 4.1).
 - **What a reader held can still be read then.** Nothing is freed inside a cycle. And it is never the member that runs, which the slab's function
   refuses (section 3): what a member held lay below it before the cycle. That holds only if each alias on the way is read by what it named
-  BEFORE the cycle. By what it names now, the way can end at the running member (section 5).
+  BEFORE the cycle. By what it names now, the way can end at the running member (run, as a planted fault).
 
 ### What carries over from hgraph's interning
 hgraph makes nodes one while wiring, by definition, inputs and scalar arguments. HGL says the same in FN-3, and that a child shares no node
-with another child.
-- **Inside a member:** all of it, once, in the template.
-- **Between members: the key table is the interner.** Function and arguments are the same for all members, so the key is all that is left of
-  "equal call". It is looked up when a selection gets a new key, and never in a steady tick.
-- **Equal nodes in two members stay two.** To join them while running, a node's identity would be its inputs, and these move with every
-  selection: a hash for each node at each start, and a node with state would split or merge at a move. Who wants a step shared makes it a
-  member, and its arguments the key.
+with another child. So inside a member it all holds, once, in the template. **Between members the key table is the interner:** the function is
+the same for all, so the key is all that is left of "equal call". It is looked up when a selection gets a new key, and never in a steady tick.
+Equal nodes in two members stay two. Who wants a step shared makes it a member, and its arguments the key.
 
 ### Measured
 100 quotes, 1,000 curves and surfaces of 10 quotes each, 100,000 prices that read one of each. "Smallest" is worked out from the edges
@@ -332,12 +327,12 @@ In the traces a member is a number. Its value is its own number and the values i
 | 6 | The only reader of 1 leaves in the cycle in which another arrives | 1 lives on, keeps its state and does not tick | 1 is built again: its state is lost, and it ticks (run, test; hgraph#2373) | Lives on (run), as MAP-7 has it for a key of `map` that is removed and restored |
 | 7 | Two members swap direction in one cycle: 1 read 2, now 2 reads 1 | `1:10* 2:15*` | Error "dependency cycle". Mended on main (hgraph#2375, read) | No error, whichever of the two starts (the owner; run) |
 | 8 | A circle: 1 reads 2 and 2 reads 1 | An error in the cycle that closes it: a cycle passes only through a feedback, and no source text writes one (TIME-2) | The same (run, test) | The same (the owner; run). It is the failure of the mesh, not of one member |
-| 9 | A circle that would be gone by the end of the cycle: 2 begins to read 1, and 3, the only one that asked for 1, lets go | An error in the cycle that closes it | The same (run) | The same (the owner; run) |
+| 9 | A circle that would be gone by the end of the cycle: 1 reads 2. Now 2 begins to read 1, and 3, the only one that asked for 1, lets go | An error in the cycle that closes it | The same (run) | The same (the owner; run) |
 | 10 | A member fails | An error that it returns lies under its key. A failure that nobody declared ends the run, or the part that a `capture` holds (below) | A failure ends the run (run). An error output for each member is listed as not supported (read) | As in a `map` (the owner). Run by the operator with a `map` in two levels |
 | 11 | A member stops and comes back two cycles later | A new member: `1:12* 2:12*`, no state from before | The same (run, test) | The same (run) |
 | 12 | A pause inside a `map` inside a `switch` inside a member, while keys enter and leave that `map` | Each inner member starts, stops and counts once | (test, without the key changes) | The same (run, at random) |
 | 13 | A mesh in a mesh | The inner host waits and ends as an inner `map` does, and its other members go on | A name leads to the innermost mesh of that name (read) | As an inner `map` (the owner). Not run |
-| 14 | A read by key from outside: `curves[k]` in a `map`, where `curves` is called with `keys: {,}` | The member is made in this cycle, and the result shows `k` | Makes no member (read) | Makes it (the owner; run) |
+| 14 | A read by key from outside: `curves[k]` in a `map`, where `curves` is called without `keys` | The member is made in this cycle, and the result shows `k` | Makes no member (read) | Makes it (the owner; run) |
 | 15 | The keys of the result | Only 4 is asked for, and it makes 1, 2 and 3 | All four (run), as MAP-10 has it: an entry for each live child | Only 4 (the owner; section 1) |
 
 Three rules cover the table:
@@ -349,6 +344,7 @@ Three rules cover the table:
    circle exactly where the reads that the living members hold in this cycle close one, needed or not. That depends on no order (run).
 3. **A member that is alive at the start of a cycle lives to its end, and runs if it ticked,** also when its last reader lets go. At the end it stops
    if nobody asks for it. One that is left and asked for again in one cycle has not gone.
+   *With the owner:* whether it also runs where its key leaves `keys` and nobody reads it, or stops at once as in a `map` (MAP-7). The trial runs it.
 
 From 2 and 3: a failure or a circle in a member that is let go in this cycle still counts.
 
@@ -358,19 +354,7 @@ keys." So a mesh has no rule of its own for errors, and gives no dictionary of e
 
 **An error that a member returns** is a `result<T, error>`:
 ```hgl
-fn per_lot(total: i64, lots: i64) -> result<i64, error> {
-    when modified(total) || modified(lots) {
-        if lots == 0 { return err(error(message: "no lots")) }
-        return ok(total // lots)
-    }
-}
-
-const fn sum_of(own: result<i64, error>, base: result<i64, error>) -> result<i64, error> {
-    let first: i64 = own
-    let second: i64 = base
-    return ok(first + second)
-}
-
+# per_lot gives `err` where there are no lots, and sum_of the first `err` of the two
 fn price(id: str, others: mesh<str, result<i64, error>>) -> result<i64, error> {
     let terms = terms_of(id)
     let own = per_lot(terms.total, terms.lots)
@@ -378,7 +362,7 @@ fn price(id: str, others: mesh<str, result<i64, error>>) -> result<i64, error> {
 }
 ```
 With no lots, the id has `err` under its key, and what is based on it has the same `err`. The others go on. All recover when the lots are right again
-(run by the operator, with a `map` in two levels).
+(run by the operator, with a `map` in two levels; the whole program is on the issue).
 
 **A failure that nobody declared,** here a division by zero, ends the run, or the part that a `capture` holds:
 ```hgl
@@ -390,7 +374,18 @@ fn price(id: str) -> i64 {
 }
 ```
 The captured part ends and `.value` keeps what it held, so the readers of the member go on with the last good price. A new part starts when an input
-ticks again (ERR-8). `capture(mesh, ...)` is as `capture(map, ...)`: the failure of one member, or a circle, ends every member (ERR-8, item 6).
+ticks again (ERR-8).
+
+**A `capture` around a mesh** is as one around a `map`: the failure of one member ends every member (ERR-8, item 6). Only this one takes a circle; one
+inside a member does not, since which member closes a circle depends on the order. `capture` takes a name and no settings (ERR-7), so a mesh with
+`keys` stands in a function:
+```hgl
+fn prices(wanted: set<str>) -> dict<str, f64> => mesh{keys: wanted}(price)
+
+let held = capture(prices, wanted).value
+```
+A new part starts when `wanted`, a captured value or a `feed` ticks, and not when a quote of a `subscribe` does: the clients went with the part
+(as we read ERR-8, items 1 and 3). So for one bad price, capture in the member.
 
 ## 3. The engine
 ### What the host holds
@@ -402,7 +397,7 @@ of a mesh never sees the answer "waits".
 | key index, generation, handle of the block | As in `map`. The result column is the slab itself (DESIGN.md 9): entry k is the result field of member k |
 | `rank: i32` | Every edge that counts leads from a higher rank to a lower one |
 | `needed: u32` | How many ask: each call that provides the key, each reader in the mesh and each one outside. A member with 0 stops at the end of the host's turn. The count never says who runs |
-| `provided` or `asked`, for each call | With keys given: whether that call provides the key, by `keys` or by its join. With `keys: {,}`: how many readers outside ask that call for it. Its result is a view of the slab that shows these slots. The closing piece of the second kind compares that with what was shown before the cycle |
+| `provided` or `asked`, for each call | With `keys`: whether that call provides the key. Without: how many readers outside ask that call for it. Its result is a view of the slab that shows these slots. The closing piece of the second kind compares that with what was shown before the cycle |
 | two list heads | The edges to its readers and to what it reads |
 
 | By edge | |
@@ -440,7 +435,7 @@ lies in its frame, never in a local** (section 5, fault 1).
 
 **The first piece met after a pause is the one that waited.** All that a paused member has read lies below it and is done in this cycle, so
 no earlier piece of it becomes due again. Only this one piece goes on. Those behind it begin as in any cycle: a `map` behind a selection
-that waited has not run its passes 1 and 2 yet, nor, in a new member, started anything (section 5, fault 8).
+that waited has not run its passes 1 and 2 yet, nor, in a new member, started anything (section 5, fault 6).
 
 ### Who holds whom
 A selection holds a weak designation: slot and generation. `needed` decides who lives on, and the host alone changes it, between two walks.
@@ -475,8 +470,8 @@ asks to a list, and the host applies them after the walk. Generated code sees an
 ### What stays out
 - **A member does not read which members exist.** The graph around can pass in the set that it gives as `keys`.
   hgraph gives a new key to a member that has already run one cycle later (hgraph#2334), which is a feedback that TIME-2 does not allow.
-- **A whole read of `others` in a member is a circle:** it includes the member's own entry. What `keys(others)` gives there is open (the draft on
-  the issue).
+- **A whole read of `others` in a member is a circle:** it includes the member's own entry. `keys(others)` and `k in others` are refused, since the
+  set depends on what this member asks.
 - A selection stands in a graph, never inside a node's body, so no body waits.
 
 ## 4. What versions 1 to 4 must not do
@@ -484,11 +479,11 @@ The twelve rows of comment 173307 on #3022 stand after the trial. The trial brok
 
 ## 5. The trial
 About 600 lines of Rust by hand, on the memory module of #3018 unchanged. Not for the repository. A member is
-`switch(kind) { share | sum = map + reduce | option | one whose key follows a price | deal on two curves | one price + reduce(map(...)) }` and a node with
-state, or a curve, the second function of the same host, whose result may be another curve, 256 bytes read through. All data comes in as split
-inputs; members that are clients of services were not run. Readers outside are two `map`s and the graph around, over several calls. One call is
-read as a whole and gives the keys of the next; two hosts ask one call, and the key of the second comes from the result of the first; one reader
-flips between two calls, as `if live { a } else { b }`.
+`switch(kind) { share | sum = map + reduce | option | one whose key follows a price | deal on two curves | one price + reduce(map(...)) }` and a node
+with state, or a curve, the second function of the same host, whose result may be another curve, 256 bytes read through. All data comes in by the
+member's key, as `spots[id]` does. Readers outside are two `map`s and the graph around, over several calls. One call is read as a whole and gives the
+keys of the next; two hosts ask one call, and the key of the second comes from the result of the first; one reader flips between two calls, as `if
+live { a } else { b }`.
 
 It is compared after every cycle with a model of about 60 lines that works everything out by recursion: values, ticks, losses,
 which members live, how often each node ran, circles, and that nobody publishes twice. This is the run under the rules of 27 December. No difference
@@ -507,12 +502,12 @@ Seven faults were planted on purpose for these rules, and all are caught: a memb
 counts for a circle without a look, one whose reader is not told to look again, one that is read while in question, a circle of new reads
 that is not seen, a stop that does not follow what the member read, and a chosen read that keeps its key in the call it left.
 
-The version before ran 25 million cycles of the same kinds under the earlier rules, with 37 planted faults. 35 were caught. Two change nothing: a
-reader that is woken twice, and one that ignores the generation (section 3). One reads what was held by what an alias on the way names now: it
-ended at the member that was running. 241,000 members stopped there while they waited, which now only a failure of the mesh can bring.
+The version before ran 25 million cycles of the same kinds under the earlier rules. Of its 37 planted faults 35 were caught, and two change nothing:
+a reader that is woken twice, and one that ignores the generation (section 3).
 
 Not done: a mesh as the outside reader of another mesh (a `map` and the graph around were run), a run under Miri (not installed here), a failure
-inside a member, `capture` around a mesh, a mesh in a mesh, a checkpoint, a delta read through an alias that moved (only values, ticks and losses).
+inside a member, `capture` around a mesh, a mesh in a mesh, members that are clients of services, a checkpoint, a delta read through an alias that
+moved (only values, ticks and losses).
 
 **What broke.** These are the tests a real slice needs first:
 1. A `switch` whose branch changed kept "the old value is lost" in a local. The new branch paused, and the loss was forgotten.
@@ -523,10 +518,7 @@ inside a member, `capture` around a mesh, a mesh in a mesh, a checkpoint, a delt
    just mended the same thing.
 5. Raising the reader each time made the reversal of a chain quadratic: 69 ms at a depth of 4,000. Putting the asked one lower
    where nothing else moves makes it 1.7 ms, and 2.7 ms at 8,000. A shape that is still quadratic may exist.
-6. The first tests did not see that a reader above a circle could run on an old price in the failing cycle.
-7. While a circle that nobody needed was allowed, the count let one live on: 2 reads 1 twice, 1 begins to read 2, and the only one that asked for
-   them lets go. Each counted the other. Rule 2 of section 2 ends this: the cycle fails.
-8. **A selection in front of an inner `map`,** the architect's shape, which no member had. Read against it, the code was wrong twice: that the
+6. **A selection in front of an inner `map`,** the architect's shape, which no member had. Read against it, the code was wrong twice: that the
    `map` had never run was kept in a local, so after the pause it started no member; and "goes on" would have reached a `map` that had not
    begun. Both were then planted and are caught.
 
@@ -588,7 +580,7 @@ the trial's are the middle of three.
 
 ## 7. A slice for it, when it comes
 After R1b.2 and 4e. The host by itself (order, asks, `needed`, circles) with the model beside it, then the pause through each nested host,
-then readers outside and closing pieces, then `capture`, then checkpoints. Tests: sections 1 and 2, the eight faults of section 5, and the
+then readers outside and closing pieces, then `capture`, then checkpoints. Tests: sections 1 and 2, the six faults of section 5, and the
 random runs. These shapes must be among them:
 - a member with a selection in front of an inner `map`: the first piece met after a pause is the one that waited;
 - a member let go of in the cycle in which it ticks: it runs, then stops; one that also begins to read what asked for it: a circle;
@@ -596,15 +588,15 @@ random runs. These shapes must be among them:
 - an alias that moves, small and large, and one behind it that moves in the same cycle: the delta counts from what was shown before, and the
   member that was named begins to read the alias in that very cycle;
 - a key that enters and leaves a result, by `keys` and by a read, while its member lives for another reader: the member does not run;
-- two equal calls, one that joins later, two where the keys of one depend on the other, and two that differ in `join` alone;
-- each `join` over two dictionaries, with a key that leaves one of them: under `.outer` the member lives on and loses that input, under `.inner`
-  its entry goes, and it lives on only if another member asks for it;
+- two equal calls, one that joins later, two where the keys of one depend on the other, two that capture the same live value, and two
+  lambdas with the same text, which are two meshes;
 - a reader outside that waits, twice in a row too; two hosts that ask one call, with a value of the first going into the second; one that
   leaves a circle in the cycle that closes it, which fails; one that flips between two meshes; the whole of a result after its last reader by key;
   the error where that cannot be, also by way of a second mesh;
 - a mesh as the adaptor of a `subscribe`, after 6a: a key that comes one cycle later, and one whose member already lives for another;
 - a chain of new members that learn their links from a `subscribe`: one level in a cycle, and no value before;
-- a reader several levels below the graph of the mesh, and one that asks two meshes at different levels (not run in the trial). Expected: a walk
+- a reader several levels below the graph of the mesh, one that asks two meshes at different levels, and one that asks a mesh inside a
+  member of a `map` (not run in the trial). Expected: a walk
   that gets "waits" goes on while a mesh of its own graph has an ask, and otherwise answers "waits" itself.
 
 Budgets: a tick that reaches 3 members costs the same at 1,000 and at 100,000 members but for the cache; the start costs per member no more
