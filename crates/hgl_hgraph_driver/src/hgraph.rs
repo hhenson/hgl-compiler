@@ -45,7 +45,7 @@ use hgl_driver::tree::{SourcePath, SourceTrees};
 use providers::{Files, Providers};
 
 use sdk::{Description, Toolchain};
-use stamp::{PreviousBuild, Stamp};
+use stamp::{Coverage, PreviousBuild, Request, Stamp};
 
 /// Connects the CLI target interface to hgraph's emitter and build driver.
 pub struct Hgraph;
@@ -279,11 +279,11 @@ impl BuildSession {
         key
     }
 
-    fn reused(&mut self, key: &str, tests: Option<bool>) -> Option<BuiltProgram> {
+    fn reused(&mut self, key: &str, request: Request<'_>) -> Option<BuiltProgram> {
         if !self
             .previous
             .as_ref()?
-            .reusable(&self.workspace, key, tests)
+            .reusable(&self.workspace, key, request)
         {
             return None;
         }
@@ -301,12 +301,12 @@ impl BuildSession {
     /// A mixed build is optional for a run. If it cannot be opened or
     /// verified (including rejection owners, TST-13, TST-14), keep the
     /// locked production workspace for the rebuild.
-    fn run_inventory(&mut self, key: &str) -> Option<BuiltProgram> {
+    fn run_inventory(&mut self, key: &str, request: Request<'_>) -> Option<BuiltProgram> {
         let other = self.workspace.mixed()?.protect(self.inputs.paths()).ok()?;
         let previous = PreviousBuild::read(&other)?;
         let production = std::mem::replace(&mut self.workspace, other);
         let original = self.previous.replace(previous);
-        let reused = self.reused(key, None);
+        let reused = self.reused(key, request);
         if reused.is_none() {
             self.workspace = production;
             self.previous = original;
@@ -348,7 +348,13 @@ impl BuildSession {
         program: &plan::Program,
         interrupt: &Interrupt,
     ) -> Result<Description, String> {
-        self.finish_native(key, written, program, interrupt, None)
+        self.finish_native(
+            key,
+            written,
+            program,
+            interrupt,
+            BuildPlan::program(&written.output, program.tests.is_some()),
+        )
     }
 
     fn finish_native(
@@ -357,14 +363,10 @@ impl BuildSession {
         written: &Written,
         program: &plan::Program,
         interrupt: &Interrupt,
-        debug_tests: Option<&BTreeSet<&str>>,
+        plan: BuildPlan,
     ) -> Result<Description, String> {
         interrupt.check()?;
         let Written { output, providers } = written;
-        let plan = match debug_tests {
-            Some(stems) => BuildPlan::debug_tests(output, stems)?,
-            None => BuildPlan::program(output, program.tests.is_some()),
-        };
         let plan = plan.with_core_pch(output, self.toolchain.pch_family());
         self.workspace.check_outputs(output, &plan)?;
         providers.check_headers()?;
@@ -400,7 +402,7 @@ impl BuildSession {
             .workspace
             .build(ninja, plan, providers, jobs, previous, interrupt);
         interrupt.check()?;
-        let mut artifacts = artifacts?;
+        let (mut artifacts, coverage) = artifacts?;
         // A reusable debug launch needs the sources from its line tables
         // as well as the executable.
         artifacts.extend(debug_sources);
@@ -408,7 +410,6 @@ impl BuildSession {
             return Err("the C++ toolchain changed during the build".to_string());
         }
         self.files.validate()?;
-        let retained = debug_tests.and(previous);
         // Re-read `.hgl-previous-build.json` so compiler side products and
         // debug copies recorded during this build carry into the saved stamp.
         let history = PreviousBuild::read(&self.workspace);
@@ -417,8 +418,8 @@ impl BuildSession {
             key,
             artifacts,
             program,
-            debug_tests.is_some(),
-            retained,
+            &coverage,
+            previous,
             history.as_ref().or(self.previous.as_ref()),
         )?;
         interrupt.finish()?;
@@ -450,21 +451,21 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(interrupt) => interrupt,
         Err(reason) => return commands::build_error(reason),
     };
-    let (inputs, session) = match commands::BuildRequest::tests(arguments).start(paths, &interrupt)
-    {
-        Ok(commands::BuildStart::Hit(session, built)) => {
-            let cases = built.program.tests.as_deref().unwrap_or_default();
-            let ready = interrupt.finish();
-            return match ready {
-                Ok(()) => session.hosted(&built.description, |host| {
-                    show_tests(cases, selection, Ok(host), record, json, &runs)
-                }),
-                Err(reason) => show_tests(cases, selection, Err(&reason), record, json, &runs),
-            };
-        }
-        Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
-        Err(status) => return status,
-    };
+    let (inputs, session) =
+        match commands::BuildRequest::tests(arguments).start(paths, &interrupt, Some(selection)) {
+            Ok(commands::BuildStart::Hit(session, built)) => {
+                let cases = built.program.tests.as_deref().unwrap_or_default();
+                let ready = interrupt.finish();
+                return match ready {
+                    Ok(()) => session.hosted(&built.description, |host| {
+                        show_tests(cases, selection, Ok(host), record, json, &runs)
+                    }),
+                    Err(reason) => show_tests(cases, selection, Err(&reason), record, json, &runs),
+                };
+            }
+            Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
+            Err(status) => return status,
+        };
     let super::Parsed {
         sources,
         files,
@@ -479,6 +480,31 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     let Some(program) = prepared.program else {
         return super::print_report(&sources, &prepared.report, None);
     };
+    // TST-14, TST-15: prepare_all checked every owner. Restrict only
+    // registration and native links, using qualified identities even
+    // when the caller gave a bare name shared by several modules.
+    let named = (!selection.tests.is_empty()).then(|| {
+        let mut names = BTreeSet::new();
+        if let Ok((session, key)) = &session
+            && let Some(previous) = &session.previous
+            && let Some(registered) = previous.registrations(key)
+        {
+            names.clone_from(registered);
+        }
+        for case in &prepared.report.cases {
+            if case.kind == hgl_runner::CaseKind::Executable
+                && selection.selects_case(
+                    &case.identity,
+                    case.kind,
+                    case.selection,
+                    &case.site.place.file,
+                )
+            {
+                names.insert(case.identity.clone());
+            }
+        }
+        names
+    });
     let mut unwritten = Diagnostics::new();
     let file_name = |at: Location| sources.file(at.file).name().to_string();
     progress::begin(Phase::Lowering);
@@ -495,7 +521,16 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             hgl_hgraph::RETURNING_PASSES,
             &mut unwritten,
         );
-        hgl_hgraph::transpile(&lowered, &file_name, kept, &mut unwritten)
+        let entries = named
+            .as_ref()
+            .map_or(hgl_hgraph::Entries::All, hgl_hgraph::Entries::Named);
+        hgl_hgraph::transpile_entries(
+            &lowered,
+            &|at, line| Some((file_name(at), line)),
+            kept,
+            entries,
+            &mut unwritten,
+        )
     };
     let providers = Providers::new(&output, &sources, &trees);
     let written = Written { output, providers };
@@ -526,13 +561,26 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         }
         return print_cases(&chosen, Err("the target gave it no outcome"), record, json);
     }
-    match session {
-        Ok((session, key)) => match session.finish_build(&key, &written, &program, &interrupt) {
-            Ok(description) => session.hosted(&description, |host| {
-                print_cases_with_stop(&chosen, Ok(host), record, json, Some(&runs))
-            }),
-            Err(reason) => print_cases(&chosen, Err(&reason), record, json),
-        },
+    let build = session.and_then(|(session, key)| {
+        let plan = if let Some(names) = named {
+            let stems = chosen
+                .iter()
+                .filter_map(|case| match &case.action {
+                    Action::Run(test) => Some(test.stem.as_str()),
+                    Action::Checked(_) => None,
+                })
+                .collect();
+            BuildPlan::tests(output, &stems, Coverage::Named(names))?
+        } else {
+            BuildPlan::program(output, true)
+        };
+        let description = session.finish_native(&key, &written, &program, &interrupt, plan)?;
+        Ok((session, description))
+    });
+    match build {
+        Ok((session, description)) => session.hosted(&description, |host| {
+            print_cases_with_stop(&chosen, Ok(host), record, json, Some(&runs))
+        }),
         Err(reason) => print_cases(&chosen, Err(&reason), record, json),
     }
 }

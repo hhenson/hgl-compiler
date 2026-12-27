@@ -683,6 +683,74 @@ fn a_header_that_is_not_the_declarations_stops_the_build() {
     assert!(!root.join(source).exists(), "a build writes no source");
 }
 
+/// #3790, NATIVE-7: both partial plans check even an unrelated provider
+/// before linking, and recheck a changed provider after a successful launch.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn selected_launches_check_providers() {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project("providers/selected");
+    write(
+        &root,
+        "src/app.hgl",
+        "application demo.app\n\
+        use demo.twice::{twice}\n\
+        fn pulse(const value: i64) -> i64 { yield 1s: twice(value) }\n\
+        eval pulse(value: 3)\n",
+    );
+    // Neither launch imports this module. Its provider is checked but
+    // is absent from both executables' link inputs.
+    write(
+        &root,
+        "src/spare.hgl",
+        "module demo.spare\nexport native const fn spare(value: i64) -> i64\n",
+    );
+    prepared(&root);
+    let spare = "native/hgraph/demo/spare.cpp";
+    let stub = fs::read_to_string(root.join(spare)).unwrap();
+    let source = "native/hgraph/demo/twice.cpp";
+    for (arguments, target) in [
+        (
+            &[
+                "test", "--target", "hgraph", "--test", "probe", "--keep", "build",
+            ][..],
+            "bin/test-demo-twice",
+        ),
+        (&["run", "--keep", "build"], "run/app-demo-app"),
+    ] {
+        let executable = root
+            .join("build")
+            .join(format!("{target}{}", std::env::consts::EXE_SUFFIX));
+        write(&root, source, &twice(TWICE_BODY));
+        write(&root, spare, &stub);
+        let (passed, said) = test_result(&root, arguments);
+        assert!(
+            !passed && said.contains("the native function `spare` is not defined"),
+            "{said}"
+        );
+        assert!(
+            !executable.exists(),
+            "linked {target} before checking spare"
+        );
+
+        write(&root, spare, &twice(TWICE_BODY).replace("twice", "spare"));
+        let (passed, said) = test_result(&root, arguments);
+        assert!(passed, "{said}");
+        assert!(executable.is_file());
+        fs::remove_file(root.join(source)).unwrap();
+        let (passed, said) = test_result(&root, arguments);
+        assert!(!passed && said.contains("twice.cpp is missing"), "{said}");
+        write(&root, source, &twice(""));
+        let (passed, said) = test_result(&root, arguments);
+        assert!(
+            !passed && said.contains("the native function `twice` is not defined"),
+            "{said}"
+        );
+    }
+}
+
 /// LIB-15g, NATIVE-7: a function the source does not define, or defines with other
 /// parameters or another result, stops the build before anything runs, and
 /// is named as HGL declares it.

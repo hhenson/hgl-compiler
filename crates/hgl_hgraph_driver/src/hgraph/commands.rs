@@ -19,8 +19,8 @@ use super::application::{self, RanApplication};
 use super::build::Interrupt;
 use super::plan;
 use super::providers::{self, Providers};
-use super::stamp::debug_source_path;
-use super::{BuildSession, BuiltProgram, DEBUG_SOURCES, Replacements, Written, sdk};
+use super::stamp::{Request, debug_source_path};
+use super::{BuildPlan, BuildSession, BuiltProgram, DEBUG_SOURCES, Replacements, Written, sdk};
 use crate::{
     BuildArgs, BuildFormat, EXIT_FAILED, EXIT_REJECTED, LimitArgs, ProgramSources, RunArgs,
     TestArgs, count,
@@ -192,6 +192,7 @@ impl<'a> BuildRequest<'a> {
         &self,
         paths: Option<&[SourcePath]>,
         interrupt: &Interrupt,
+        selection: Option<&Selection>,
     ) -> Result<BuildStart, ExitCode> {
         // Keep source diagnostics ahead of a failure to open the workspace.
         let workspace = self.lock();
@@ -212,9 +213,17 @@ impl<'a> BuildRequest<'a> {
             Ok((mut session, key)) => {
                 // A build reports the requested inventory. A run can use
                 // the same verified application from either inventory.
-                let tests = (!self.running).then_some(self.tests);
+                let request = if self.running {
+                    Request::Run(self.replacements.application)
+                } else if let Some(selection) =
+                    selection.filter(|selection| !selection.tests.is_empty())
+                {
+                    Request::Named(selection)
+                } else {
+                    Request::Build(self.tests)
+                };
                 if (!self.compile_commands || session.workspace.manifest().is_file())
-                    && let Some(built) = session.reused(&key, tests)
+                    && let Some(built) = session.reused(&key, request)
                 {
                     return Ok(BuildStart::Hit(session, built));
                 }
@@ -222,7 +231,7 @@ impl<'a> BuildRequest<'a> {
                     return Ok(BuildStart::Miss(inputs, Err(reason)));
                 }
                 if self.running
-                    && let Some(built) = session.run_inventory(&key)
+                    && let Some(built) = session.run_inventory(&key, request)
                 {
                     return Ok(BuildStart::Hit(session, built));
                 }
@@ -234,7 +243,7 @@ impl<'a> BuildRequest<'a> {
     }
 
     fn build(&self, interrupt: &Interrupt) -> Result<(BuildSession, BuiltProgram), ExitCode> {
-        let (inputs, session) = match self.start(None, interrupt)? {
+        let (inputs, session) = match self.start(None, interrupt, None)? {
             BuildStart::Hit(session, built) => {
                 interrupt.finish().map_err(build_error)?;
                 return Ok((session, built));
@@ -254,9 +263,15 @@ impl<'a> BuildRequest<'a> {
                 .check_compile_commands()
                 .map_err(build_error)?;
         }
-        let description = session
-            .finish_build(&key, &written, &program, interrupt)
-            .map_err(|reason| self.failed(chosen.as_deref(), reason))?;
+        let description = if self.running
+            && let Some(path) = &chosen
+        {
+            BuildPlan::application(&written.output, path)
+                .and_then(|plan| session.finish_native(&key, &written, &program, interrupt, plan))
+        } else {
+            session.finish_build(&key, &written, &program, interrupt)
+        }
+        .map_err(|reason| self.failed(chosen.as_deref(), reason))?;
         Ok((
             session,
             BuiltProgram {
@@ -309,6 +324,10 @@ impl<'a> BuildRequest<'a> {
             &checked.sources,
             &inputs.trees,
             checked.original_source.as_ref(),
+            checked
+                .chosen
+                .as_deref()
+                .filter(|_| self.running && !self.debug),
         );
         let program = plan::Program::new(&written.output, None, &checked.sources);
         Ok((written, program, checked.chosen))
@@ -331,7 +350,7 @@ impl<'a> BuildRequest<'a> {
                 matches!(failure, TestFailure::Summary),
             ));
         };
-        let written = self.lower(&program, &sources, trees, original_source);
+        let written = self.lower(&program, &sources, trees, original_source, None);
         let program = plan::Program::new(&written.output, Some(&checked.report), &sources);
         let chosen = self
             .replacements
@@ -347,6 +366,7 @@ impl<'a> BuildRequest<'a> {
         sources: &SourceMap,
         trees: &SourceTrees,
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
+        application: Option<&str>,
     ) -> Written {
         hgl_driver::progress::begin(hgl_driver::progress::Phase::Lowering);
         let bundled = RefCell::new(BTreeMap::new());
@@ -382,7 +402,15 @@ impl<'a> BuildRequest<'a> {
             hgl_hgraph::RETURNING_PASSES,
             &mut unwritten,
         );
-        let mut output = if !self.tests {
+        let mut output = if let Some(path) = application {
+            hgl_hgraph::transpile_entries(
+                &lowered,
+                &position,
+                kept,
+                hgl_hgraph::Entries::Application(path),
+                &mut unwritten,
+            )
+        } else if !self.tests {
             hgl_hgraph::transpile_production(&lowered, &position, self.debug, kept, &mut unwritten)
         } else if self.debug {
             hgl_hgraph::transpile_for_debugger(&lowered, &position, kept, &mut unwritten)
