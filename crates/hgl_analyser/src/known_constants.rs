@@ -516,6 +516,7 @@ impl<'a> Reader<'a> {
                     entries.into_iter().nth(position).ok_or(Unread)?.kind
                 }
             }
+            ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
                 _ => return Err(Unread),
