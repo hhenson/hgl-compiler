@@ -96,6 +96,7 @@ const UNIX_GATE_TESTS: &[&str] = &[
     "build_reuse::runs_extend_the_application_inventory",
     "build_reuse::build_debug_reports_the_application_launch",
     "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
+    "progress::child_output_leaves_the_running_end_on_its_own_json_line",
     "providers::a_projects_own_provider_is_built_reused_and_built_again",
 ];
 
