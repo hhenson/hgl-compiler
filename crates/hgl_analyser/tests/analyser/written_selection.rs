@@ -287,13 +287,22 @@ impl const fn typed<T, const v: T>(x: bool) -> i64 requires T == f64 => 1
 impl const fn typed(x: any) -> i64 => 2
 const fn whole() -> i64 => score<1>(true)
 const fn real() -> i64 => score<1.0>(true)
+const fn named_whole() -> i64 => score(true, rate: 1)
+const fn named_real() -> i64 => score(true, rate: 1.0)
 const fn negative() -> i64 => score<-1>(true)
 const fn passed_on<const n: f64>() -> i64 => score<n>(true)
 const fn listed() -> i64 => rates<[1, 2]>(true)
 const fn member() -> i64 => side<.sell>(true)
 const fn dependent() -> i64 => typed<f64, 2>(true)",
     );
-    for function in ["whole", "real", "negative", "passed_on"] {
+    for function in [
+        "whole",
+        "real",
+        "named_whole",
+        "named_real",
+        "negative",
+        "passed_on",
+    ] {
         assert_eq!(selected(&checked, function), ["score(bool)"], "{function}");
     }
     assert_eq!(selected(&checked, "listed"), ["rates(bool)"]);
@@ -332,6 +341,10 @@ fn mixed(value: f64) -> i64 => 7
 const fn two(a: i64, b: i64) -> i64 => a + b
 fn two(a: i64, b: i64) -> i64 => a * b
 const fn same<T>(value: T) -> T => value
+const fn one<T>(x: T) -> i64 => 2
+fn one<T>(x: T) -> i64 => 3
+const fn many(xs: ...i64) -> i64 => 2
+fn many(xs: ...i64) -> i64 => 3
 operator made<R>() -> R
 impl const fn made() -> i64 => 21
 impl const fn made() -> f64 => 2.5
@@ -343,6 +356,8 @@ fn named(t: i64) -> i64 => t + doubled(value: made())
 fn nested(t: i64) -> i64 => t + doubled(doubled(made()))
 fn through(t: i64) -> i64 => t + doubled(same(made()))
 fn differing(t: i64) -> i64 => t + mixed(made())
+fn explicit(t: i64) -> i64 => t + one<i64>(made())
+fn packed(t: i64) -> i64 => t + many(made())
 fn connection(t: i64) -> i64 => doubled(live(t))
 fn beside(t: i64) -> i64 => two(made(), t)",
     );
@@ -351,6 +366,39 @@ fn beside(t: i64) -> i64 => two(made(), t)",
     }
     assert_eq!(roles(&checked, "nested", "doubled"), [Role::Value; 2]);
     assert_eq!(roles(&checked, "differing", "mixed"), [Role::Value]);
+    assert_eq!(roles(&checked, "explicit", "one"), [Role::Value]);
+    assert_eq!(roles(&checked, "packed", "many"), [Role::Value]);
     assert_eq!(roles(&checked, "connection", "doubled"), [Role::Temporal]);
     assert_eq!(roles(&checked, "beside", "two"), [Role::Temporal]);
+}
+
+/// EXPR-5, GEN-5h, GEN-8: fixing i64 rules out the floating-point
+/// reading of a literal, including one in a block or a conditional.
+#[test]
+fn a_literal_fixed_to_i64_fits_no_float_candidate() {
+    for argument in ["7", "{ 7 }", "if q { 7 } else { 8 }"] {
+        let checked = module(&format!(
+            "operator real<T>(x: T) -> i64
+impl const fn real(x: f64) -> i64 => 1
+const fn rejected(q: bool) -> i64 => real<i64>({argument})"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:38 operator/operator.no_candidate GEN-5"],
+            "{argument}"
+        );
+    }
+}
+
+/// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
+/// payload type gives both the literal and the null branch their place.
+#[test]
+fn a_written_payload_types_a_literal_beside_null() {
+    let checked = accepted(
+        "operator which<T>(x: T?) -> i64
+impl const fn which(x: i64?) -> i64 => 1
+impl const fn which(x: f64?) -> i64 => 2
+const fn chosen(q: bool) -> i64 => which<f64>(if q { 7 } else { null })",
+    );
+    assert_eq!(selected(&checked, "chosen"), ["which(f64?)"]);
 }

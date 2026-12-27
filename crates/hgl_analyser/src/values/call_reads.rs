@@ -23,12 +23,14 @@ use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
 use super::slots::{Slot, Takes, takes_any_size};
 use super::{Fact, Read, Typer};
-use crate::declared::names_parameter;
+use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
     self, Callee, EndpointOperation, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
 use crate::program::{Binding, DeclarationKind, InterfaceKind, OperatorRef, Role};
-use crate::types::{CallArguments, Detail, FunctionType, GenericKind, NamedKind, Signature, Type};
+use crate::types::{
+    CallArguments, Detail, FunctionType, GenericKind, NamedKind, Parameter, Signature, Type,
+};
 use crate::{codes, error, local_error};
 
 /// Maximum cached scope variants per pair call site.
@@ -589,7 +591,7 @@ impl<'a> Typer<'a> {
                     self.selection.pair_phases = Some(PairPhases::at(list));
                 }
                 let (operands, all_fn_args_probed) =
-                    self.pair_operands(name, list, module, (value, temporal));
+                    self.pair_operands(name, list, (module, value, temporal), generics);
                 let open_callback_role = operands == ValueCategory::Unsettled
                     && self
                         .env
@@ -964,8 +966,8 @@ impl<'a> Typer<'a> {
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
-        module: usize,
-        (value, temporal): (usize, usize),
+        (module, value, temporal): (usize, usize, usize),
+        generics: Option<&CallArguments>,
     ) -> (ValueCategory, bool) {
         let cache = self
             .selection
@@ -1015,8 +1017,9 @@ impl<'a> Typer<'a> {
                 let read = self.read_source(&node, None);
                 let mut category = self.category(&read);
                 if category == ValueCategory::Unsettled && !whole(&read.ty) {
-                    category =
-                        self.placed_pair_category(name, list, &node, module, (value, temporal));
+                    category = self.placed_pair_category(
+                        name, list, &node, (module, value, temporal), generics,
+                    );
                 }
                 self.selection.probe_saw_temporal = outer_saw_temporal;
                 category
@@ -1051,27 +1054,47 @@ impl<'a> Typer<'a> {
         name: &TokenSite,
         list: &SourceUse,
         node: &SourceUse,
-        module: usize,
-        (value, temporal): (usize, usize),
+        (module, value, temporal): (usize, usize, usize),
+        generics: Option<&CallArguments>,
     ) -> ValueCategory {
         let details = &self.env.program.modules[module].details;
         for declaration in [value, temporal] {
             let Some(Detail::Callable(signature)) = details.get(declaration) else {
                 continue;
             };
-            let Some(ty) = self
+            let Some(parameter) = self
                 .pair_arguments(name, list, signature)
                 .into_iter()
-                .find_map(|(given, ty)| (given.site() == node.site()).then_some(ty))
-                .filter(|ty| whole(ty) && !names_parameter(ty))
+                .find_map(|(given, parameter)| (given.site() == node.site()).then_some(parameter))
+                .filter(|parameter| parameter.type_pack(&signature.generics).is_none())
             else {
                 continue;
             };
+            let mark = self.mark();
+            // GEN-8: a written generic can fix the operand's place, including
+            // the element type of a homogeneous pack.
+            let mut ty = parameter.ty.clone();
+            if names_parameter(&ty)
+                && generics.is_some()
+                && let Some(written) = self.explicit_generics(name, signature, list, generics)
+            {
+                let bindings: Vec<_> = signature
+                    .generics
+                    .iter()
+                    .zip(&written.fixed)
+                    .filter_map(|(parameter, value)| Some((parameter.at, value.as_ref()?)))
+                    .collect();
+                ty = substitute_within(&ty, &bindings);
+            }
+            if !whole(&ty) || names_parameter(&ty) {
+                self.take_back(mark, false);
+                continue;
+            }
             if !self.may_reread() {
+                self.take_back(mark, false);
                 break;
             }
-            let mark = self.mark();
-            let read = self.read_source(node, Some(ty));
+            let read = self.read_source(node, Some(&ty));
             let category = self.category(&read);
             if self.take_back(mark, false) && category != ValueCategory::Unsettled {
                 return category;
@@ -1080,14 +1103,14 @@ impl<'a> Typer<'a> {
         ValueCategory::Unsettled
     }
 
-    /// The arguments written for the fixed parameters of `signature`, one
-    /// definition of a pair, each with the type its parameter declares.
+    /// The written arguments of one definition of a pair, each with the
+    /// parameter that takes it (FN-4, FN-8).
     fn pair_arguments(
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
         signature: &'a Signature,
-    ) -> Vec<(SourceUse, &'a Type)> {
+    ) -> Vec<(SourceUse, &'a Parameter)> {
         let slots: Vec<_> = signature
             .parameters
             .iter()
@@ -1120,7 +1143,7 @@ impl<'a> Typer<'a> {
             .filter(|argument| argument.forwarded.is_none())
             .filter_map(|argument| {
                 let parameter = signature.parameters.get(argument.slot?)?;
-                (parameter.pack.is_none()).then_some((argument.value, &parameter.ty))
+                Some((argument.value, parameter))
             })
             .collect()
     }
@@ -1152,8 +1175,10 @@ impl<'a> Typer<'a> {
         }
         let given = |typer: &mut Self, signature: &'a Signature| {
             let arguments = typer.pair_arguments(name, list, signature).into_iter();
-            arguments.filter_map(|(node, ty)| match ty {
-                Type::Function(template) => Some((node, template.as_ref())),
+            arguments.filter_map(|(node, parameter)| match &parameter.ty {
+                Type::Function(template) if parameter.pack.is_none() => {
+                    Some((node, template.as_ref()))
+                }
                 _ => None,
             })
         };

@@ -90,7 +90,19 @@ impl Emitter<'_> {
             }
             K::Literal(Constant::Written(literal)) => {
                 scope.acted |= value.fails;
-                self.literal(literal, &value.ty, at)
+                // GEN-8, TYPE-14: a present generic constant can already
+                // have nullable type, even though its literal is a scalar.
+                if let Type::Nullable(payload) = &value.ty
+                    && !matches!(literal, Value::Null)
+                {
+                    let Some(ty) = self.written_type(&value.ty, at) else {
+                        return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
+                    };
+                    let payload = self.literal(literal, payload, at);
+                    format!("{ty}{{{payload}}}")
+                } else {
+                    self.literal(literal, &value.ty, at)
+                }
             }
             K::Literal(Constant::Named(module, declaration)) => {
                 scope.read = true;
