@@ -705,8 +705,10 @@ fn an_inherited_field_takes_its_type_from_a_pack_passed_on() {
 #[test]
 fn inherited_indexed_fields_follow_the_expanded_pack() {
     let definitions = concat!(
-        "abstract struct First<...Ts> { value: Ts[1] }\n",
-        "abstract struct Last<...Ts> { value: Ts[-2] }\n",
+        "const SECOND: i64 = 1\n",
+        "const PENULTIMATE: i64 = -2\n",
+        "abstract struct First<...Ts> { value: Ts[SECOND] }\n",
+        "abstract struct Last<...Ts> { value: Ts[PENULTIMATE] }\n",
         "struct Child<...Us> : First<...Us, str> {}\n",
         "struct Pattern<...Us> : Last<i64, ...list<Us>, str> {}\n",
     );
@@ -739,15 +741,15 @@ fn inherited_indexed_fields_follow_the_expanded_pack() {
 fn a_forwarded_indexed_field_is_checked_again_at_the_call() {
     let definitions = concat!(
         "struct Pick<const k: i64, ...Ts> { value: Ts[k] }\n",
-        "const fn get<...Us>(p: Pick<1, ...Us, str>) -> str => p.value\n",
+        "const fn read_forwarded_pick<...Us>(p: Pick<1, ...Us, str>) -> str => p.value\n",
     );
     let accepted = module(&format!(
-        "{definitions}export const fn okay() -> str => get<i64>(Pick<1, i64, str>(value: \"tail\"))\n"
+        "{definitions}export const fn okay() -> str => read_forwarded_pick<i64>(Pick<1, i64, str>(value: \"tail\"))\n"
     ));
     assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
 
     let rejected = module(&format!(
-        "{definitions}export const fn wrong() -> str => get<i64, bool>(Pick<1, i64, bool, str>(value: true))\n"
+        "{definitions}export const fn wrong() -> str => read_forwarded_pick<i64, bool>(Pick<1, i64, bool, str>(value: true))\n"
     ));
     assert!(rejected.rejected, "{}", rejected.report);
 }

@@ -1793,8 +1793,10 @@ fn indexed_storage_rejects_only_the_type_containing_deltas() {
 fn indexed_inherited_storage_follows_the_expanded_pack() {
     let definitions = concat!(
         "module m\n",
-        "abstract struct First<...Ts> { value: Ts[0] }\n",
-        "abstract struct Second<...Ts> { value: Ts[1] }\n",
+        "const FIRST: i64 = 0\n",
+        "const SECOND: i64 = 1\n",
+        "abstract struct First<...Ts> { value: Ts[FIRST] }\n",
+        "abstract struct Second<...Ts> { value: Ts[SECOND] }\n",
         "struct ChildFirst<...Us> : First<...Us> {}\n",
         "struct ChildSecond<...Us> : Second<...Us, i64> {}\n",
         "struct Pattern<...Us> : Second<...list<Us>, i64> {}\n",
