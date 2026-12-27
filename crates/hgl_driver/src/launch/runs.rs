@@ -231,11 +231,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let directory = temp.path();
         let runs = &TestRuns::default();
-        let (begin, begun) = channel();
-        let (release, released) = channel::<()>();
         std::thread::scope(|scope| {
+            // Made in here, so that a failure drops them and ends each wait.
+            let (begin, begun) = channel();
+            let (release, released) = channel::<()>();
             let slow = scope.spawn(move || {
                 runs.start(|| {
+                    assert!(runs.0.active.try_lock().is_ok(), "started under the lock");
                     begin.send(()).unwrap();
                     released.recv().unwrap();
                     Err(io::Error::other("it did not start"))
@@ -259,9 +261,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let directory = temp.path();
         let runs = &TestRuns::default();
-        let (begin, begun) = channel();
-        let (release, released) = channel::<()>();
         std::thread::scope(|scope| {
+            // Made in here, so that a failure drops them and ends each wait.
+            let (begin, begun) = channel();
+            let (release, released) = channel::<()>();
             let starting = scope.spawn(move || {
                 runs.start(|| {
                     begin.send(()).unwrap();
