@@ -151,9 +151,10 @@ pub(super) struct Evidence {
     /// The value cannot itself be a type (TYPE-18), so a comparison
     /// with it also makes the other operand a value.
     non_type_value: bool,
-    /// True when only the name of a constant it is compared with says that
-    /// it is no type. Where it is a type, the fault is reported at that
-    /// name (UNIT-10), and so `as_value` does not have it.
+    /// True when only the name of a constant says that it is no type, one
+    /// it is compared with or that is behind another parameter. Where it
+    /// is a type, the fault is reported at that name (UNIT-10), and so
+    /// `as_value` does not have it.
     by_constant: bool,
     /// True when something this pass does not read may yet say what
     /// it is: another constraint uses it, or it is given to a type whose
@@ -201,14 +202,28 @@ impl Compared {
         !std::mem::replace(&mut evidence[index].open, true)
     }
 
+    /// True for a value that is one by more than a constant's name: a
+    /// literal, or a parameter which a literal, a size or a use makes one.
+    fn is_own_evidence(self, evidence: &[Evidence]) -> bool {
+        match self {
+            Self::Fixed(kind) => kind == Kind::Value,
+            Self::Constant => false,
+            Self::Parameter(index, _) => {
+                self.kind(evidence) == Kind::Value && !evidence[index].by_constant
+            }
+        }
+    }
+
     /// Record new evidence once. A Type value may compare with a type
     /// without itself becoming a type parameter (TYPE-18). `from` is what
-    /// it is compared with: a literal is evidence that a constant's name
-    /// beside it is not (`by_constant`).
+    /// it is compared with: one that makes a value [of its own
+    /// accord](Self::is_own_evidence) is evidence that a constant's name
+    /// beside it is not (`by_constant`), whichever is read first.
     fn infer(self, kind: Kind, from: &[Self], evidence: &mut [Evidence]) -> bool {
         let Self::Parameter(index, used) = self else {
             return false;
         };
+        let own_evidence = from.iter().any(|other| other.is_own_evidence(evidence));
         let said = &mut evidence[index];
         match kind {
             Kind::Type
@@ -218,16 +233,13 @@ impl Compared {
             }
             Kind::Value if !said.non_type_value => {
                 let conflicts = said.as_type.is_some() && said.as_value.is_some();
-                said.by_constant =
-                    !conflicts && from.iter().all(|other| matches!(other, Self::Constant));
+                said.by_constant = !conflicts && !own_evidence;
                 if !said.by_constant {
                     said.as_value.get_or_insert(used);
                 }
                 said.non_type_value = true;
             }
-            Kind::Value
-                if said.by_constant && from.iter().any(|other| matches!(other, Self::Fixed(_))) =>
-            {
+            Kind::Value if said.by_constant && own_evidence => {
                 said.as_value.get_or_insert(used);
                 said.by_constant = false;
             }

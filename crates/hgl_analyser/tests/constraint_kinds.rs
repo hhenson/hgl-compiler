@@ -460,3 +460,52 @@ fn a_type_compared_with_a_constant_is_reported_at_the_constant() {
         checked.report
     );
 }
+
+/// GEN-3c, GEN-13a, UNIT-10: what a parameter is compared with is evidence
+/// of its own beside a constant's name, in either order, where a literal, a
+/// size or a use made a value of it. Where only the constant did, by way of
+/// another parameter, the one fault is at the constant.
+#[test]
+fn a_parameter_beside_a_constant_keeps_its_own_evidence() {
+    let checked = module(concat!(
+        "const C: i64 = 3\n",
+        "const fn a<U, N>(x: Type = U) -> bool requires U == i64 && N == 3 && U == C && U == N => true\n",
+        "const fn b<U, N>(x: Type = U) -> bool requires U == i64 && N == 3 && U == N && U == C => true\n",
+        "const fn late<U, N>(x: Type = U) -> bool requires U == C && U == N && U == i64 && N == 3 => true\n",
+        "const fn far<U, M, N>(x: Type = U) -> bool\n",
+        "    requires U == i64 && U == C && U == M && M == C && M == N && N == 3 => true\n",
+        "const fn only<U, N>(x: Type = U) -> bool requires U == i64 && N == C && U == C && U == N => true\n",
+        "const fn also<U, N>(x: Type = U) -> bool requires U == i64 && N == C && U == N && U == C => true\n",
+        "const fn value<X, N>() -> bool requires X == N && N == C => true\n",
+        "const fn given() -> bool => value<3, 3>()\n",
+        "const fn wrong() -> bool => value<i64, 3>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:48 type/generic.kind_conflict GEN-13",
+            "m.hgl:3:75 type/type.not_a_type UNIT-10",
+            "m.hgl:3:85 type/generic.kind_conflict GEN-13",
+            "m.hgl:4:48 type/generic.kind_conflict GEN-13",
+            "m.hgl:4:75 type/generic.kind_conflict GEN-13",
+            "m.hgl:4:85 type/type.not_a_type UNIT-10",
+            "m.hgl:5:56 type/type.not_a_type UNIT-10",
+            "m.hgl:5:71 type/generic.kind_conflict GEN-13",
+            "m.hgl:5:83 type/generic.kind_conflict GEN-13",
+            // N == 3 reaches U by way of M, which is compared with C too.
+            "m.hgl:7:14 type/generic.kind_conflict GEN-13",
+            "m.hgl:7:31 type/type.not_a_type UNIT-10",
+            "m.hgl:7:51 type/type.not_a_type UNIT-10",
+            "m.hgl:7:56 type/generic.kind_conflict GEN-13",
+            "m.hgl:7:66 type/generic.kind_conflict GEN-13",
+            // Nothing but C makes a value of N or of U.
+            "m.hgl:8:68 type/type.not_a_type UNIT-10",
+            "m.hgl:8:78 type/type.not_a_type UNIT-10",
+            "m.hgl:9:68 type/type.not_a_type UNIT-10",
+            "m.hgl:9:88 type/type.not_a_type UNIT-10",
+            "m.hgl:12:35 type/generic.argument_kind GEN-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
