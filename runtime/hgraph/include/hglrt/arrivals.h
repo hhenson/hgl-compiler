@@ -547,16 +547,28 @@ class MergedList {
         return true;
     }
 
-    /// Consecutive removal-only offers can share a step when the first already
-    /// names every position in the second (TYPE-16h.6, CSVC-11).
-    static bool repeats_removal(const D& earlier, const D& later)
+    /// Accumulates consecutive valid removal-only offers. With no update or
+    /// resize between them, each position needs one removal (TYPE-16h.6, CSVC-11).
+    static bool merge_removals(D& earlier, D& later)
         requires M::keeps_size
     {
-        const auto only_removes = [](const D& change) {
-            return !change.size_modified.has_value() && change.updated.empty() && !change.removed.empty();
+        const auto valid_removals_only = [](const D& change) {
+            if (change.size_modified.has_value() || !change.updated.empty() || change.removed.empty() ||
+                *change.removed.begin() < 0) {
+                return false;
+            }
+            if constexpr (Shape::growing) {
+                // A nonnegative position outside a growing list is ignored.
+                return true;
+            } else {
+                return static_cast<std::uint64_t>(*change.removed.rbegin()) < Shape::size;
+            }
         };
-        return only_removes(earlier) && only_removes(later) &&
-               std::ranges::includes(earlier.removed, later.removed);
+        if (!valid_removals_only(earlier) || !valid_removals_only(later)) {
+            return false;
+        }
+        earlier.removed.merge(later.removed);
+        return true;
     }
 
     void merge(D&& change) {
@@ -864,10 +876,10 @@ class Merging {
     void merge(D&& delta) {
         if (!steps_.empty()) {
             Step& last = steps_.back();
-            // One alone is held, and published, as it was offered.
+            // Keep a separate step when the offer cannot merge.
             if (D* alone = std::get_if<D>(&last); alone != nullptr) {
-                if constexpr (requires { Merged::repeats_removal(*alone, delta); }) {
-                    if (Merged::repeats_removal(*alone, delta)) {
+                if constexpr (requires { Merged::merge_removals(*alone, delta); }) {
+                    if (Merged::merge_removals(*alone, delta)) {
                         return;
                     }
                 }

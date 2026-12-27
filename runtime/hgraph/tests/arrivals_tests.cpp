@@ -402,6 +402,35 @@ TEST_CASE("CSVC-11, TYPE-16h.6: repeated removals of a row share one publication
     CHECK(pending.take() == std::vector<D>{remove, update, remove});
 }
 
+TEST_CASE("CSVC-11, TYPE-16h.6: alternating row removals share a step until an offer changes the list") {
+    using Fixed = TSL<Rows, 2>;
+    using D = Change<Fixed>;
+    const D first{.removed = {0}};
+    const D second{.removed = {1}};
+    const D both{.removed = {0, 1}};
+    const D update{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+    std::vector<D> offers;
+    for (int i = 0; i < 10'000; ++i) {
+        offers.push_back(i % 2 == 0 ? first : second);
+    }
+    offers.push_back(update);
+    offers.push_back(second);
+    offers.push_back(first);
+    CHECK(conflated<Fixed>(std::move(offers)) == std::vector<D>{both, update, both});
+
+    for (const D& malformed : {D{.removed = {-1}}, D{.removed = {2}}}) {
+        CHECK(conflated<Fixed>({first, malformed, second}) == std::vector<D>{first, malformed, second});
+    }
+
+    using Nested = Growing<Rows>;
+    using NestedD = Change<Nested>;
+    const NestedD remove_first{.removed = {0}};
+    const NestedD remove_second{.removed = {1}};
+    const NestedD shrink{.size_modified = 1};
+    CHECK(conflated<Nested>({remove_first, shrink, remove_second}) ==
+          std::vector<NestedD>{remove_first, shrink, remove_second});
+}
+
 TEST_CASE("CSVC-11, TYPE-16f: a delta that no list can take merges with none, and fails where it is published") {
     using Two = TSL<Int, 2>;
     using TwoD = Change<Two>;
