@@ -178,6 +178,18 @@ impl Compared {
         }
     }
 
+    fn is_open(self, evidence: &[Evidence]) -> bool {
+        matches!(self, Self::Parameter(index, _) if evidence[index].open)
+    }
+
+    /// Leaves a parameter open; true when it was not.
+    fn open(self, evidence: &mut [Evidence]) -> bool {
+        let Self::Parameter(index, _) = self else {
+            return false;
+        };
+        !std::mem::replace(&mut evidence[index].open, true)
+    }
+
     /// Record new evidence once. A Type value may compare with a type
     /// without itself becoming a type parameter (TYPE-18).
     fn infer(self, kind: Kind, evidence: &mut [Evidence]) -> bool {
@@ -201,12 +213,19 @@ impl Compared {
     }
 }
 
-/// TYPE-14, TYPE-18: a descriptor fits both Type and Type?. An open
-/// type such as a parameter may still admit one.
-fn excludes_descriptor(ty: &Type) -> bool {
+/// TYPE-14, TYPE-18: whether a value of `ty` can be a type, as one of
+/// `Type` and of `Type?` can. `None` where `ty` does not tell yet, such
+/// as a parameter, which may still stand for `Type`.
+fn admits_descriptor(ty: &Type) -> Option<bool> {
     match ty {
-        Type::Nullable(inner) => excludes_descriptor(inner),
-        _ => !crate::constant::unknown(ty) && *ty != Type::TypeValue,
+        // GEN-3d, TYPE-9, TYPE-16a: each is its operand, or a type that
+        // admits a descriptor no more than the operand does.
+        Type::Nullable(inner)
+        | Type::StripNull(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner) => admits_descriptor(inner),
+        _ if crate::constant::unknown(ty) => None,
+        _ => Some(*ty == Type::TypeValue),
     }
 }
 
@@ -885,15 +904,22 @@ impl Reader<'_> {
     }
 
     /// GEN-13a, TYPE-18: `value` is a value of `expected`, the type a
-    /// default or a generic argument's slot declares. A lone parameter
-    /// there is no type itself, unless `expected` admits a descriptor.
+    /// default or a generic argument's slot declares; `None` where that
+    /// is not known here.
     pub(super) fn note_held(&mut self, value: Use, expected: Option<&Type>) {
+        self.note_admits(value, expected.and_then(admits_descriptor));
+    }
+
+    /// GEN-13a, TYPE-18: `value` stands where a type can, or cannot, be
+    /// the value given, as `admits` says. A lone parameter where none can
+    /// is no type itself; where that is not known, it stays open.
+    pub(super) fn note_admits(&mut self, value: Use, admits: Option<bool>) {
         if self.in_signature
-            && expected.is_some_and(excludes_descriptor)
             && let Some((declared, _)) = self.lone_generic(value)
             && let Some(evidence) = self.evidence_of(declared)
         {
-            evidence.non_type_value = true;
+            evidence.non_type_value |= admits == Some(false);
+            evidence.open |= admits.is_none();
         }
     }
 
@@ -1050,91 +1076,124 @@ impl Reader<'_> {
         else {
             return Vec::new();
         };
-        let [left, right] = inputs.as_slice() else {
-            return Vec::new();
-        };
-        let (left, right) = (left.value, right.value);
-        let queried = |side: Use| {
-            self.queried_parameter(walk::ungrouped(body, side).term)
-                .map(|(declared, _)| declared)
-        };
-        let of = |query: Use, types: &[Use]| {
-            queried(query).filter(|_| types.iter().all(|ty| self.excludes_descriptors(*ty)))
-        };
-        match predicate {
-            Predicate::And => {
-                let mut both = self.no_descriptors(left);
-                both.extend(self.no_descriptors(right));
+        match (predicate, inputs.as_slice()) {
+            (Predicate::And, [left, right]) => {
+                let mut both = self.no_descriptors(left.value);
+                both.extend(self.no_descriptors(right.value));
                 both
             }
             // Only what each side says holds of the whole.
-            Predicate::Or => {
-                let mut either = self.no_descriptors(left);
-                let other = self.no_descriptors(right);
+            (Predicate::Or, [left, right]) => {
+                let mut either = self.no_descriptors(left.value);
+                let other = self.no_descriptors(right.value);
                 either.retain(|declared| other.contains(declared));
                 either
             }
-            Predicate::Equal => of(left, &[right])
-                .or_else(|| of(right, &[left]))
-                .into_iter()
-                .collect(),
-            Predicate::Membership => {
-                let members = match body.term(walk::own(body, right).term) {
-                    Term::Apply {
-                        head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
-                        inputs,
-                    } => inputs.iter().map(|input| input.value).collect(),
-                    _ => vec![right],
-                };
-                // `i64 in {type(N)}` is an equality with its one member.
-                let reversed = match members.as_slice() {
-                    [member] => of(*member, &[left]),
-                    _ => None,
-                };
-                of(left, &members).or(reversed).into_iter().collect()
-            }
-            _ => Vec::new(),
+            _ => match self.queried_type(used.term) {
+                Some((query, Some(false))) => self
+                    .queried_parameter(query)
+                    .map(|(declared, _)| declared)
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            },
         }
     }
 
-    /// TYPE-18: true where no value of the written type, or of the
-    /// category, `used` is a type. False where that is not known here.
-    fn excludes_descriptors(&self, used: Use) -> bool {
+    /// GEN-13b: where `relation` holds a query `type(N)` to written types,
+    /// on either side of `==` or `in`: the query, and whether one of the
+    /// types admits a descriptor ([`Self::written_admits`]).
+    fn queried_type(&self, relation: TermId) -> Option<(TermId, Option<bool>)> {
         let body = self.body();
-        let used = walk::ungrouped(body, used);
-        if matches!(body.term(used.term), Term::Atom(Literal::Category(_))) {
-            return true;
-        }
-        match super::constructor_of(body, used) {
-            Some(TypeConstructor::Nullable) => {
-                super::type_input(body, used).is_some_and(|inner| self.excludes_descriptors(inner))
-            }
-            // Each of these can stand for its operand itself.
-            Some(
-                TypeConstructor::Atomic
-                | TypeConstructor::Delta
-                | TypeConstructor::StripNull
-                | TypeConstructor::PackMember
-                | TypeConstructor::Pack,
-            ) => false,
-            Some(_) => true,
-            // The reader of constants knows a scalar, an enum and `Type`;
-            // a struct and a native type are told by their declaration.
-            None => crate::constant::written_type(
-                (self.owner, body, used),
-                self.program,
-                self.file,
-                &self.constants,
-            )
-            .map_or_else(
-                || {
-                    matches!(
-                        self.declared_kind(used),
-                        Some(DeclarationKind::Struct | DeclarationKind::NativeType)
-                    )
+        let Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(predicate)),
+            inputs,
+        } = body.term(relation)
+        else {
+            return None;
+        };
+        let [left, right] = inputs.as_slice() else {
+            return None;
+        };
+        let (left, right) = (left.value, right.value);
+        let members = match (predicate, body.term(walk::own(body, right).term)) {
+            (
+                Predicate::Membership,
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
+                    inputs,
                 },
-                |ty| excludes_descriptor(&ty),
-            ),
+            ) => inputs.iter().map(|input| input.value).collect(),
+            (Predicate::Equal | Predicate::Membership, _) => vec![right],
+            _ => return None,
+        };
+        let query = |side: Use| {
+            let query = walk::ungrouped(body, side).term;
+            self.queried_parameter(query).map(|_| query)
+        };
+        if let Some(query) = query(left) {
+            let told: Vec<_> = members
+                .iter()
+                .map(|ty| self.written_admits((self.owner, body, *ty), self.file))
+                .collect();
+            let admits = if told.contains(&Some(true)) {
+                Some(true)
+            } else if told.contains(&None) {
+                None
+            } else {
+                Some(false)
+            };
+            return Some((query, admits));
+        }
+        // `i64 in {type(N)}` is an equality with its one member.
+        let &[member] = members.as_slice() else {
+            return None;
+        };
+        let admits = self.written_admits((self.owner, body, left), self.file);
+        Some((query(member)?, admits))
+    }
+
+    /// TYPE-18: [`admits_descriptor`] of a type as `owner` writes it in
+    /// `file`, or of a category. A type the reader of constants does not
+    /// know, `dict<str, i64>`, is told by its form.
+    pub(super) fn written_admits(
+        &self,
+        (owner, body, used): (OwnerId, &OwnerBody, Use),
+        file: FileId,
+    ) -> Option<bool> {
+        let used = walk::ungrouped(body, used);
+        match super::constructor_of(body, used) {
+            // Each is its operand, as [`admits_descriptor`] says.
+            Some(
+                TypeConstructor::Nullable
+                | TypeConstructor::StripNull
+                | TypeConstructor::Atomic
+                | TypeConstructor::Delta,
+            ) => {
+                let inner = super::type_input(body, used)?;
+                return self.written_admits((owner, body, inner), file);
+            }
+            Some(TypeConstructor::PackMember | TypeConstructor::Pack) => return None,
+            Some(_) => return Some(false),
+            None => {}
+        }
+        let written = (owner, body, used);
+        if let Some(ty) =
+            crate::constant::written_type(written, self.program, file, &self.constants)
+        {
+            return admits_descriptor(&ty);
+        }
+        match body.term(used.term) {
+            // `struct` and `enum`, and `error`: `any` was read above.
+            Term::Atom(Literal::Category(_)) | Term::Ref(NameKey::Builtin(_)) => Some(false),
+            _ => {
+                let (_, declaration) = self.sole_declaration(owner, used)?;
+                matches!(
+                    declaration.kind,
+                    DeclarationKind::Struct | DeclarationKind::NativeType
+                )
+                .then_some(false)
+            }
         }
     }
 
@@ -1151,6 +1210,29 @@ impl Reader<'_> {
         // TYPE-10: sizes are integers.
         for (generic, evidence) in self.generics.iter().zip(&mut self.evidence) {
             evidence.non_type_value |= generic.inferred_list_size;
+        }
+        // A query whose types are all told says nothing more of its
+        // parameter; under a `!` it may.
+        let negated: Vec<TermId> = written
+            .iter()
+            .filter_map(|written| match body.term(written.term) {
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Predicate(Predicate::Not)),
+                    inputs,
+                } => Some(inputs.iter().map(|input| input.value)),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|operand| walk::written(body, [operand]))
+            .map(|written| written.term)
+            .collect();
+        for relation in written {
+            if let Some((query, Some(_))) = self.queried_type(relation.term)
+                && !negated.contains(&relation.term)
+                && let Some(subject) = super::first_operand(body, query)
+            {
+                open.remove(&subject.term);
+            }
         }
         let mut relations = Vec::new();
         for relation in written {
@@ -1213,6 +1295,22 @@ impl Reader<'_> {
                 break;
             }
         }
+        // What may yet be told of one side may tell the other. A side
+        // with a kind of its own is not changed by it.
+        loop {
+            let mut changed = false;
+            for (subject, members) in &relations {
+                let sides = || std::iter::once(subject).chain(members);
+                if sides().any(|side| side.is_open(&self.evidence)) {
+                    for side in sides() {
+                        changed |= side.open(&mut self.evidence);
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
     }
 
     /// Carries `kind` through `relations`, each a subject and what it is
@@ -1257,10 +1355,13 @@ impl Reader<'_> {
     }
 
     /// GEN-13a: what is known before propagating comparison evidence.
-    /// None leaves an expression to the reader that can determine its type.
+    /// None leaves an expression to the reader that can determine its type,
+    /// and with it what it is compared with. A value that is known to
+    /// admit a type is of no kind either way (TYPE-18).
     fn compared(&self, used: Use) -> Option<Compared> {
         let body = self.body();
         let used = walk::ungrouped(body, used);
+        let value = |admits| if admits { Kind::Unknown } else { Kind::Value };
         let kind = match body.term(used.term) {
             Term::Atom(Literal::Category(_) | Literal::Absent) => return None,
             Term::Atom(_) => Kind::Value,
@@ -1274,54 +1375,63 @@ impl Reader<'_> {
                     let index = self.generics.iter().position(|g| g.at == declared)?;
                     match &self.generics[index].kind {
                         GenericKind::Plain => return Some(Compared::Parameter(index, at)),
-                        GenericKind::Value(ty) if excludes_descriptor(ty) => Kind::Value,
-                        _ => Kind::Unknown,
+                        GenericKind::Value(ty) => value(admits_descriptor(ty)?),
+                        _ => return None,
                     }
                 } else if matches!(path.as_slice(), [name] if &*name.text == "Type") {
                     // TYPE-18: the unqualified descriptor has no declaration.
                     Kind::Type
                 } else {
-                    match self.declared_kind(used) {
-                        Some(
-                            DeclarationKind::Struct
-                            | DeclarationKind::Enum
-                            | DeclarationKind::NativeType,
-                        ) => Kind::Type,
-                        Some(DeclarationKind::Constant) if self.non_type_constant(used) => {
-                            Kind::Value
-                        }
-                        _ => Kind::Unknown,
+                    let (id, declaration) = self.sole_declaration(self.owner, used)?;
+                    match declaration.kind {
+                        DeclarationKind::Struct
+                        | DeclarationKind::Enum
+                        | DeclarationKind::NativeType => Kind::Type,
+                        DeclarationKind::Constant => value(self.constant_admits(used, id)?),
+                        _ => return None,
                     }
                 }
             }
             _ if super::type_position(body, used) => Kind::Type,
             // GEN-8, TYPE-7, EXPR-5: use the constant reader for arithmetic,
             // signed literals, qualified members and enum constructions.
-            _ if self.non_type_constant(used) => Kind::Value,
+            _ if self.typed_admits(used) == Some(false) => Kind::Value,
             _ => return None,
         };
         Some(Compared::Fixed(kind))
     }
 
-    /// GEN-8, UNIT-13: only a known ordinary type can rule out a descriptor.
-    fn non_type_constant(&self, used: Use) -> bool {
-        self.typed_constant(used, None)
-            .is_ok_and(|read| read.ty().is_some_and(excludes_descriptor))
+    /// GEN-8, UNIT-13: [`admits_descriptor`] of the type the constant
+    /// expression `used` has, as far as the reader of constants tells it.
+    fn typed_admits(&self, used: Use) -> Option<bool> {
+        admits_descriptor(self.typed_constant(used, None).ok()?.ty()?)
     }
 
-    /// The kind of the one declaration a name refers to, if unambiguous.
-    fn declared_kind(&self, used: Use) -> Option<DeclarationKind> {
+    /// [`Self::typed_admits`] for the name of the constant `id`, or else
+    /// what the type its declaration writes says.
+    fn constant_admits(&self, used: Use, id: Id) -> Option<bool> {
+        self.typed_admits(used).or_else(|| {
+            let (owner, body) = self.body_of(id)?;
+            let written = super::constant_type(body)?;
+            let file = self.program.modules[id.0].declarations[id.1].at.file;
+            self.written_admits((owner, body, written), file)
+        })
+    }
+
+    /// The one declaration a name of `owner` refers to, if unambiguous.
+    fn sole_declaration(&self, owner: OwnerId, used: Use) -> Option<(Id, &Declaration)> {
         let Binding::Declarations {
             module,
             declarations,
-        } = self.binding(used)?
+        } = self.program.binding_of(owner, used)?
         else {
             return None;
         };
         let &[index] = declarations.as_slice() else {
             return None;
         };
-        Some(self.program.modules[*module].declarations[index].kind)
+        let declaration = &self.program.modules[*module].declarations[index];
+        Some(((*module, index), declaration))
     }
 
     /// GEN-13b: keeps what each term `type(N) == f64` or `type(N) in

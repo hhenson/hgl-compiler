@@ -295,3 +295,82 @@ fn a_type_default_does_not_excuse_a_number_compared_with_types() {
         checked.report
     );
 }
+
+/// GEN-3d, GEN-13a, TYPE-9, TYPE-16a: a form which stands for a type of
+/// its operand says what the operand says, and `error` holds no type.
+#[test]
+fn a_form_of_a_concrete_type_tells_what_its_operand_does() {
+    let checked = module(concat!(
+        "struct Strip<X, N> requires X == N && type(N) == strip_null(i64?) { v: i64 }\n",
+        "struct Pirts<X, N> requires X == N && strip_null(i64?) == type(N) { v: i64 }\n",
+        "struct Atom<X, N> requires X == N && type(N) == atomic<i64> { v: i64 }\n",
+        "struct Mota<X, N> requires X == N && atomic<i64> == type(N) { v: i64 }\n",
+        "struct Change<X, N> requires X == N && type(N) == delta<i64> { v: i64 }\n",
+        "struct Egnahc<X, N> requires X == N && delta<i64> == type(N) { v: i64 }\n",
+        "struct Failed<X, N> requires X == N && type(N) == error { v: i64 }\n",
+        "struct Deliaf<X, N> requires X == N && error == type(N) { v: i64 }\n",
+        "struct Exempt<X, N> requires X == N && type(N) == strip_null(Type?) { v: i64 }\n",
+        "struct Tpmexe<X, N> requires X == N && strip_null(Type?) == type(N) { v: i64 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:15 type/generic.kind_unresolved GEN-13",
+            "m.hgl:11:15 type/generic.kind_unresolved GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        values_first(&checked),
+        [
+            "Strip", "Pirts", "Atom", "Mota", "Change", "Egnahc", "Failed", "Deliaf"
+        ]
+    );
+}
+
+/// GEN-10, GEN-13a: a slot whose type is read only with the program's
+/// types, a dictionary or a struct, rules out a type by its form.
+#[test]
+fn a_slot_of_any_written_type_says_what_its_argument_is() {
+    let checked = module(concat!(
+        "struct Row { v: i64 }\n",
+        "struct Slot<const K: dict<str, i64>, ...Ts> { v: i64 }\n",
+        "struct Rows<const K: Row?, ...Ts> { v: i64 }\n",
+        "struct None<X, N> requires X == N { s: Slot<N> }\n",
+        "struct One<X, N> requires N == X { s: Slot<N, i64> }\n",
+        "struct Two<X, N> requires X == N { s: Slot<N, i64, str> }\n",
+        "struct Named<X, N> requires X == N { s: Rows<N, i64, str> }\n",
+        "struct Bad<U> requires U == i64 { s: Slot<U, i64, str> }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:43 type/generic.kind_conflict GEN-13"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        values_first(&checked),
+        ["Slot", "Rows", "None", "One", "Two", "Named"]
+    );
+}
+
+/// GEN-13a: where this pass cannot tell whether a value admits a type,
+/// what it is compared with stays open, through a chain too.
+#[test]
+fn an_operand_of_a_type_not_told_leaves_the_other_open() {
+    let checked = module(concat!(
+        "struct Row { v: i64 }\n",
+        "const ROW: Row = Row(v: 1)\n",
+        "struct Of<const K: T, T> { v: i64 }\n",
+        "struct Asked<X, N, const M: i64> requires X == N && type(N) == type(M) { v: i64 }\n",
+        "struct Unlike<X, N> requires X == N && type(N) != Type { v: i64 }\n",
+        "struct Negated<X, N> requires X == N && !(type(N) == Type) { v: i64 }\n",
+        "struct Given<X, N, T> requires X == N {\n    s: Of<N, T>\n    v: T\n}\n",
+        "struct Typed<X, T, const N: T> requires X == N { v: T }\n",
+        "struct Chain<X, Y, N> requires X == Y && Y == N && type(N) != Type { v: i64 }\n",
+        "struct Whole<X> requires X == ROW { v: i64 }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    assert_eq!(values_first(&checked), ["Of", "Whole"]);
+}
