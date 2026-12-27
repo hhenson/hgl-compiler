@@ -718,7 +718,12 @@ fn selected_launches_check_providers() {
             ][..],
             "bin/test-demo-twice",
         ),
-        (&["run", "--keep", "build"], "run/app-demo-app"),
+        // #3789: tests took the outer workspace, so the application
+        // is built in its production inventory.
+        (
+            &["run", "--keep", "build"],
+            ".hgl-production/run/app-demo-app",
+        ),
     ] {
         let executable = root
             .join("build")
@@ -738,7 +743,10 @@ fn selected_launches_check_providers() {
         write(&root, spare, &twice(TWICE_BODY).replace("twice", "spare"));
         let (passed, said) = test_result(&root, arguments);
         assert!(passed, "{said}");
-        assert!(executable.is_file());
+        assert!(
+            executable.is_file(),
+            "missing {target} after {arguments:?}: {said}"
+        );
         fs::remove_file(root.join(source)).unwrap();
         let (passed, said) = test_result(&root, arguments);
         assert!(!passed && said.contains("twice.cpp is missing"), "{said}");
