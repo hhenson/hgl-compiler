@@ -111,11 +111,26 @@ pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWrit
     if resolved.is_empty() {
         return;
     }
-    let latest: HashMap<_, _> = resolved.into_iter().collect();
+    let mut latest = HashMap::new();
+    let mut in_passes: HashMap<_, Vec<Type>> = HashMap::new();
+    for (key, ty, in_pass) in resolved {
+        if in_pass {
+            in_passes.entry(key).or_default().push(ty);
+        } else {
+            latest.insert(key, ty);
+        }
+    }
     for slot in 0..module.annotation_keys.len() {
-        if let Some(ty) = latest.get(&module.annotation_keys[slot]) {
+        let key = module.annotation_keys[slot];
+        if let Some(ty) = latest.get(&key) {
             module.resolve_annotation(slot, ty.clone());
         }
+        // CTRL-16: the table can store only one type at a source location, and
+        // each pass has its own.
+        let at = module.annotation(slot).at;
+        let types = in_passes.remove(&key).unwrap_or_default();
+        let types = types.into_iter().map(|ty| (key, WrittenType { at, ty }));
+        module.pass_types.extend(types);
     }
 }
 

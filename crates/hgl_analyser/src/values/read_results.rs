@@ -105,8 +105,9 @@ impl Reports {
 }
 
 /// Non-generic body written types whose deferred `type(...)` arguments
-/// resolved during body typing, by owner and term.
-pub(super) type ResolvedWritten = Vec<(TermKey, Type)>;
+/// resolved during body typing, by owner and term, and whether that is what one
+/// loop pass gives them, which no other reader of the source has (CTRL-16).
+pub(super) type ResolvedWritten = Vec<(TermKey, Type, bool)>;
 
 /// Source facts from one concrete reading (GEN-7), before lowering.
 #[derive(Debug, Clone, PartialEq)]
@@ -686,8 +687,9 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// Records a type written in a branch that this instance selects, for the
-    /// instance walk to follow the structs it applies (GEN-3, GEN-7j).
+    /// Records a type written in a branch that this instance selects, or as one
+    /// of its loop passes has it, for the instance walk to follow the structs it
+    /// applies (GEN-3, GEN-7j, CTRL-16).
     pub(super) fn record_branch_type(&mut self, at: Location, ty: &Type) {
         if let Some(target) = self.instance_facts {
             target.borrow_mut().push(InstanceFact::Type(at, ty.clone()));
@@ -715,10 +717,11 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// Records a written type for the driver to resolve in the module table (TYPE-18).
-    pub(super) fn record_written(&mut self, at: crate::body::TermKey, ty: &Type) {
+    /// Records a written type for the driver to resolve in the module table
+    /// (TYPE-18), or, `in_pass`, to keep beside it (CTRL-16).
+    pub(super) fn record_written(&mut self, at: crate::body::TermKey, ty: &Type, in_pass: bool) {
         if let Some(target) = self.resolved_written {
-            target.borrow_mut().push((at, ty.clone()));
+            target.borrow_mut().push((at, ty.clone(), in_pass));
             self.changes.get_mut().push(Change::WrittenType);
         }
     }
@@ -1002,6 +1005,7 @@ mod tests {
         results.record_written(
             crate::body::TermKey::new(crate::body::OwnerId(0), crate::body::TermId(0)),
             &Type::Unknown,
+            false,
         );
         let local = hir::Local {
             name: "n".into(),

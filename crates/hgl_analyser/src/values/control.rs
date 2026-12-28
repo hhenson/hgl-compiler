@@ -1232,10 +1232,6 @@ impl<'a> Typer<'a> {
         let name = &names[0];
         let name_at = Location::new(self.env.file, name.span);
         let type_queries = self.type_query_locations.len();
-        // A written type inside the loop may differ in every pass.
-        // Each HIR binding keeps its own type. The module's written
-        // table can store only one type at a source location.
-        let outer_written = self.results.collect_written(None);
         for field in members {
             let observed = self.results.reports().map_or(0, Reports::len);
             let name_ty = Type::Scalar(Scalar::Str);
@@ -1298,7 +1294,6 @@ impl<'a> Typer<'a> {
             }
             statements.push(pass_block(pass, at));
         }
-        self.results.collect_written(outer_written);
         pass_block(statements, at)
     }
 

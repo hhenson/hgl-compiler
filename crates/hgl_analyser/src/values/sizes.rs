@@ -612,7 +612,7 @@ pub(super) fn applied_sizes(program: &Program, diagnostics: &mut Diagnostics) {
 }
 
 /// The fault of each struct application in `written`, by its own arguments.
-fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Diagnostic> {
+pub(super) fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Diagnostic> {
     let mut applications = Vec::new();
     applications_in(&written.ty, &mut applications);
     let faults = applications.into_iter().filter_map(|application| {

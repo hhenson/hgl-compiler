@@ -502,19 +502,27 @@ impl InstanceBranches {
     }
 
     /// GEN-3: adds to `discovered` each struct applied by a type written in a
-    /// selected branch of `made`, as the instance has it: the walk holds it to
-    /// its `requires`, and what its own fields apply to theirs, at any depth.
+    /// selected branch of `made`, or by one that a loop pass of `checked`, its
+    /// reading, has, as the instance has it: the walk holds it to its
+    /// `requires`, and what its own fields apply to theirs, at any depth.
     pub(super) fn applied(
         &self,
         program: &Program,
         made: &Made,
-        (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
+        (map, packs, checked): (
+            &[(Location, &Argument)],
+            &PackTypes<'_>,
+            Option<&crate::instance::CheckedInstance>,
+        ),
         discovered: &mut Vec<Made>,
     ) {
         let unit = &program.modules[made.callee.0];
         let test_only = unit.declarations[made.callee.1].test_only;
         let scope = crate::TestCandidateScope::of(program, unit, test_only);
         let scope = scope.or(made.test_candidates);
+        for (at, ty) in checked.into_iter().flat_map(|read| &read.branch_types) {
+            applied_in(program, ty, *at, scope, discovered);
+        }
         for (branch, pass) in &self.selected {
             let map = with_pass(map, pass);
             let within = program.written_in_branch(*branch);

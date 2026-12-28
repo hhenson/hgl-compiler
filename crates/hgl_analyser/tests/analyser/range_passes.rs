@@ -286,3 +286,34 @@ fn each_pass_keeps_its_own_application() {
         "no pass's type stands for the source"
     );
 }
+
+/// CTRL-16, TYPE-10: a struct that a pass applies is held to the sizes it gives,
+/// where a construction writes the type and where an annotation alone does.
+#[test]
+fn a_type_written_in_a_pass_is_held_to_its_sizes() {
+    let row = "struct Row<const N: i64> { values: list<f64, N>? }";
+    for (written, range, code) in [
+        ("var row: Row<i>", "0..<2", None),
+        ("var row: Row<i>", "-1..<0", Some("type/list.size")),
+        ("let row = Row<i>(values: null)", "0..<2", None),
+        (
+            "let row = Row<i>(values: null)",
+            "-1..<0",
+            Some("type/list.size"),
+        ),
+    ] {
+        let graph = format!("fn plain() {{\n    for i in {range} {{ {written} }}\n}}\n");
+        let (from, to) = range.split_once("..<").expect("a range");
+        let generic = format!(
+            "fn sized<const A: i64, const B: i64>() {{\n    for i in A..<B {{ {written} }}\n}}\n\
+             fn called() {{ sized<{from}, {to}>() }}\n"
+        );
+        for body in [graph, generic] {
+            let text = format!("module m\n{row}\n{body}");
+            let checked = check(&[("m.hgl", &text)]);
+            let mut codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            codes.dedup();
+            assert_eq!(codes, Vec::from_iter(code), "{text}{}", checked.report);
+        }
+    }
+}
