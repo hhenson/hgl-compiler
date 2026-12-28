@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, typed_by_place};
-use super::dependent_packs::{PackTypes, pack_and_callback};
+use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
 use super::fit::{
     display_sized_type, fixed_list_for_unsized, not_null, nullable, open, placed, whole,
 };
@@ -1649,8 +1649,7 @@ impl<'a> Typer<'a> {
             if !patterns.iter().any(|ty| mentions(ty, &unfound)) {
                 continue;
             }
-            // GEN-10b, GEN-13: a literal cannot settle its own place
-            // ahead of a witness in an unfinished pack.
+            // GEN-10b, GEN-13: an unfinished pack can still set the literal's type.
             if self.modes.graph()
                 && !self.env.signature.generics.is_empty()
                 && generics
@@ -1677,9 +1676,7 @@ impl<'a> Typer<'a> {
                         (default.is_none() && unfound.contains(&generic.at)).then_some(generic.at)
                     })
                     .collect();
-                // GEN-2b: defer only the components an ordinary input
-                // or a pack can still decide. The others can already
-                // give a sibling argument its context (EXPR-9).
+                // GEN-2b, EXPR-9: keep bindings that do not depend on late inputs.
                 let mut reserved = pack_bindings(
                     program,
                     &program.modules[module].declarations[declaration],
@@ -1708,8 +1705,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-2, GEN-13: learn what a written constant supplies on its
-    /// own. Roll back the read so only the final fit issues diagnostics.
+    /// GEN-2, GEN-13: infer bindings from a provisional read without diagnostics.
     pub(super) fn probe_written_value(
         &mut self,
         node: &SourceUse,
@@ -1725,7 +1721,6 @@ impl<'a> Typer<'a> {
             .program
             .is_field_name_argument(node.owner, node.used)
         {
-            // A bare value generic can have type-position syntax.
             if let Ok(value) = self.typed_value(node.view(), None)
                 && let Some(ty) = value.ty()
             {
@@ -1748,9 +1743,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-2, GEN-12: infer generic bindings in declaration order, then
-    /// fit inputs to the completed places. Contextual literals take
-    /// their type from their place.
+    /// GEN-2, GEN-12: infer bindings in declaration order and fit the inputs.
     pub(super) fn infer_arguments(
         &mut self,
         name: &TokenSite,
@@ -1910,7 +1903,7 @@ impl<'a> Typer<'a> {
         });
         let assigning = self.results.diagnostics.len();
         let (assigned, computed) =
-            self.assign_dependent(name, list, places.slots, takes, places.aside, dependent);
+            self.assign_inferred((name, list), places, found, takes, dependent);
         // FN-8: an argument the assignment rejected, given twice for
         // one, is not in the pack declared for the callback either.
         let rejected_dependent = dependent.is_some() && self.results.diagnostics.len() != assigning;
@@ -2788,6 +2781,7 @@ impl<'a> Typer<'a> {
             .forwarded_from
             .is_some()
             .then(|| tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program));
+        let callback_names = names_pack(places.patterns.iter().copied(), generic.at).is_some();
         for (slot, input) in places.slots.iter().enumerate() {
             if input.type_pack == Some(pack.parameter) {
                 let entries = || {
@@ -2825,19 +2819,24 @@ impl<'a> Typer<'a> {
                 // A pack a function argument reflects keeps the names
                 // that function gave it (GEN-2, GEN-17).
                 if input.pack == Some(Pack::Named)
+                    && !callback_names
+                    && !given.computed
                     && pack.reflected.is_none()
                     && Some(sites.len() as u64) == length
                 {
-                    pack.keys = entries()
-                        .enumerate()
-                        .map(|(position, entry)| {
-                            entry
-                                .name_text()
-                                .map_or(hir::PackKey::Position(position), |name| {
-                                    hir::PackKey::Name(name.to_string())
-                                })
-                        })
-                        .collect();
+                    super::arguments::capture_named_pack_keys(&mut pack, entries());
+                }
+                if input.pack == Some(Pack::Named)
+                    && !callback_names
+                    && (given.computed || self.env.inputs.pack_inputs.is_none())
+                {
+                    pack.keys_forwarded |= self.forwards_named_spread(
+                        list,
+                        places.slots,
+                        &given.assigned,
+                        slot,
+                        &pack,
+                    );
                 }
             }
         }
@@ -5319,7 +5318,7 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
 /// field selects the collection "whether or not its element types are bound
 /// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
 /// What this says is held to the place when the value is read again there.
-fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
+pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
     // Entries or branches share one type. An empty sequence can select
     // a collection without supplying the shape of its nested entries.
     fn each<'e>(pattern: &Type, entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {

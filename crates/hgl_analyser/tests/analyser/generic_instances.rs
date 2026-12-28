@@ -6,6 +6,7 @@
 //! rule.
 
 mod admitted_uses;
+mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
 mod result_projections;

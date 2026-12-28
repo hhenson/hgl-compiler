@@ -3,9 +3,9 @@
 //! that holds a pack of the caller's, by its bounds and by what the
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
-use super::{conjoined_terms, guaranteed_member, pack_view, type_pack_bounds};
+use super::{conjoined_terms, guaranteed_member, pack_view};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
-use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
+use crate::body::terms::{CoreName, Head, Operand, Predicate, Term};
 use crate::declared::same_type;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
@@ -13,7 +13,7 @@ use crate::types::{ConstantValue, Pack, Signature, Type};
 use crate::values::dependent_packs::reads_names;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::pack_lengths::keyed_by_name;
+use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -46,7 +46,9 @@ fn pack_key(value: &ConstantValue) -> Option<PackKey> {
 pub(super) fn takes_names(signature: &Signature, pack: Location) -> bool {
     signature.parameters.iter().any(|parameter| {
         parameter.pack == Some(Pack::Named)
-            && matches!(parameter.ty, Type::Parameter { at, .. } if at == pack)
+            && parameter
+                .type_pack(&signature.generics)
+                .is_some_and(|index| signature.generics[index].at == pack)
             || reads_names(&parameter.ty, pack)
     })
 }
@@ -88,8 +90,7 @@ pub(super) fn has_key(
         most = most.zip(high).map(|(most, high)| most.saturating_add(high));
     }
     // GEN-32 (proposed): the call gave each of the types its key.
-    let given = pack.keys.iter().any(|key| matches!(key, PackKey::Name(_)));
-    if given && fewest == pack.keys.len() as u64 && most == Some(fewest) {
+    if pack.keys_from_arguments {
         return Some(pack.keys.contains(&key));
     }
     // A pack with no entry has no key, by name or by position.
@@ -124,6 +125,50 @@ fn present(keys: &[(PackKey, bool)]) -> impl Iterator<Item = &PackKey> {
 }
 
 impl Typer<'_> {
+    /// FN-19: a spread retains its keys where no entry can be
+    /// consumed by another slot.
+    pub(in crate::values) fn spread_keys_avoid_slots(
+        &self,
+        source: Location,
+        slots: &[crate::values::slots::Slot<'_>],
+        assigned: &[crate::values::slots::Assigned],
+        receiver: usize,
+    ) -> bool {
+        let source = self.stated_pack(source);
+        let known_names = present(&source.keys)
+            .filter(|key| matches!(key, PackKey::Name(_)))
+            .count() as u64;
+        let all_named = source.most.is_some_and(|most| known_names >= most);
+        // GEN-17a: the position of an unnamed entry is below the width.
+        // Count distinct exclusions instead of walking a potentially large bound.
+        let no_positions = all_named
+            || source.most.is_some_and(|most| {
+                let excluded: std::collections::HashSet<_> = source
+                    .keys
+                    .iter()
+                    .filter_map(|(key, has)| match key {
+                        PackKey::Position(at) if !has && (*at as u64) < most => Some(*at),
+                        _ => None,
+                    })
+                    .collect();
+                excluded.len() as u64 == most
+            });
+        slots
+            .iter()
+            .enumerate()
+            .all(|(index, slot)| match slot.pack {
+                Some(Pack::Named) => index == receiver,
+                Some(Pack::Positional) => no_positions,
+                None if assigned.iter().any(|entry| entry.slot == Some(index)) => true,
+                None => {
+                    let has_name = source.keys.iter().find_map(|(key, has)| {
+                        matches!(key, PackKey::Name(name) if name == slot.name).then_some(*has)
+                    });
+                    (no_positions || slot.configuration) && !has_name.unwrap_or(!all_named)
+                }
+            })
+    }
+
     /// GEN-17: whether an admission read already has evidence for a key.
     pub(in crate::values) fn admission_has_pack_key(&self, member: &Type, guards: usize) -> bool {
         let Type::PackMember {
@@ -237,7 +282,7 @@ impl Typer<'_> {
     pub(super) fn stated_pack(&self, pack: Location) -> StatedPack {
         let program = self.env.program;
         let signature = self.env.signature;
-        let declared = type_pack_bounds(program, pack).unwrap_or((0, None));
+        let declared = pack_lengths(program, pack).unwrap_or((0, None));
         let (fewest, most) = reflected_widths(signature, pack, declared);
         let mut stated = StatedPack {
             fewest,
@@ -255,13 +300,7 @@ impl Typer<'_> {
             &mut conjuncts,
         );
         for node in &conjuncts {
-            // GEN-10: an `any` over no entry does not hold.
-            if node.quantifier() == Some(CollectionMode::Any)
-                && let Some(domain) = node.iteration_domain()
-                && self.view_of(domain, pack).is_some()
-            {
-                stated.fewest = stated.fewest.max(1);
-            } else if node.predicate() == Some(Predicate::Not) {
+            if node.predicate() == Some(Predicate::Not) {
                 let absent = node.operand(Operand::Sole);
                 let key = absent.and_then(|node| self.stated_key(&node.condition_term(), pack));
                 stated.keys.extend(key.map(|key| (key, false)));

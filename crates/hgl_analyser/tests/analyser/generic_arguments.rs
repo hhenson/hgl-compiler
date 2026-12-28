@@ -612,8 +612,8 @@ fn a_field_name_must_fit_all_signature_placements() {
         r#"module m
 struct Row { bid: str }
 struct Held<T, const n: T> { v: T }
-feed both<T, U, N>() -> tuple<Held<T, N>, Held<U, N>>
-fn scan(row: Row) {
+const fn both<T, U, N>() -> tuple<Held<T, N>, Held<U, N>>? => null
+const fn scan(row: Row) {
     for field, value in row {
         let good = both<str, str, field>()
         let bad = both<str, i64, field>() #! type/type.mismatch EXPR-5
