@@ -81,7 +81,7 @@ test the_average_waits_for_two_readings {
 }
 ```
 
-An operator can give the window too, here for a feed of any type
+An operator can give the window too, here for a feed of ordinary values
 ([GEN-5c][generics]):
 
 ```hgl

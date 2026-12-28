@@ -55,7 +55,7 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 /** The mean of the readings of the last five seconds. */
 export fn timed_average(reading: f64) -> f64 => mean_of(last_5s(reading))
 
-/** A window of the last three values of a feed of any type, read once there are two. */
+/** A window of the last three values of a feed of ordinary values, read once there are two. */
 operator recent<V>(value: V) -> rolling_window<V, 3, 2>
 
 impl fn recent<V>(value: V) -> rolling_window<V, 3, 2> {
