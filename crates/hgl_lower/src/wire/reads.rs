@@ -24,7 +24,8 @@ pub enum ReadKind {
     /// NATIVE-6: read the property of a native value at this position, or
     /// the one of a `bytes` (TYPE-24).
     Property(usize),
-    /// ERR-12: a guard proved this local present.
+    /// ERR-12, TIME-9: project the present payload, clearing the output on
+    /// null. A guard may prove presence, or a child endpoint may need it.
     Present,
     /// OPS-2: equality (true) or inequality, with null or a second input.
     Compare(bool),
@@ -221,7 +222,8 @@ impl Builder<'_, '_> {
         Some(Ok(self.read_step(value, input, vec![read], None)))
     }
 
-    fn read_step(
+    /// Wire a payload operation separately from its producer.
+    pub(super) fn read_step(
         &mut self,
         value: &Expr,
         input: &Expr,

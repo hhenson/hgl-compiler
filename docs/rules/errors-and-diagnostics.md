@@ -347,6 +347,7 @@ parser: done
 analyser: done
 
 - `ok`, `err`, `is_ok`, `is_err` and `capture` as the callee of a call are the forms, looked up nowhere; no declaration, import alias, parameter or local takes one of the five names (`name.duplicate`)
+- EXPR-1 grouping around `ok` or `err` preserves the payload's contribution to GEN-5g candidate ranking.
 
 ## ERR-14
 
@@ -420,6 +421,8 @@ analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
 - GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
+- `struct.unknown` is reserved the same way. Its TIME-9a failure is pending (#3868).
+- `mesh.circle` is reserved the same way. Its member error is pending (MESH-6, #3903, #3905).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
 
