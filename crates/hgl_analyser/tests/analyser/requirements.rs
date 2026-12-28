@@ -3462,6 +3462,23 @@ fn a_listed_type_answers_a_callees_operator_requirement() {
     }
 }
 
+/// GEN-7p: distinct struct applications can fail below the same root call.
+#[test]
+fn a_root_call_reports_each_failing_struct_application() {
+    let checked = module(concat!(
+        "struct Sum<T> requires add_(T, T) -> T { v: T }\n",
+        "struct Left<T> { v: Sum<T>? }\n",
+        "struct Right<T> { v: Sum<T>? }\n",
+        "struct Both<T> {\n    left: Left<T>?\n    right: Right<T>?\n}\n",
+        "const fn forward<T>(v: T) -> Both<T> => Both<T>(left: null, right: null)\n",
+        "const fn use_it() -> bool {\n    let both = forward(true)\n    return true\n}\n",
+    ));
+    for instance in ["Left<bool>", "Right<bool>"] {
+        let label = format!("this call makes the instance `{instance}`");
+        assert!(checked.report.contains(&label), "{}", checked.report);
+    }
+}
+
 /// GEN-7b, GEN-16: a candidate that requires a type to lack an operator
 /// takes no type the body says nothing of (#2364), by value and in a graph.
 /// A listed type that lacks it, a stated call and the stated negation each
@@ -6369,6 +6386,24 @@ fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let any = "any k in arg_keys(Us) { marked(Ts[k]) }";
     let checked = module(&source(any, "tuple<i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let outer = concat!(
+        "operator outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n",
+        "    requires via(tuple<...Us>, tuple<...Ts>)\n",
+        "impl const fn outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n",
+        "const fn use_it",
+    );
+    let nested = |second| {
+        source(each, second)
+            .replace("const fn use_it", outer)
+            .replace("=> via(u, t)", "=> outer(u, t)")
+    };
+    let checked = module(&nested("tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    let checked = module(&nested("tuple<i64, i64>"));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 

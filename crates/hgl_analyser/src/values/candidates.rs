@@ -1828,6 +1828,7 @@ impl<'a> Typer<'a> {
         let asked = (wanted.place, wanted.said);
         let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
         let mark = self.mark();
+        let _ = self.solver.replace_unjudged(None);
         // GEN-17b.5: retain a reached lookup fault with this trial. Ranking
         // decides whether the reading matters to the call.
         let member_fault = RefCell::new(None);
@@ -1840,6 +1841,7 @@ impl<'a> Typer<'a> {
                 Some(&member_fault),
             )
             .map_or((None, None), |(_, holds, why)| (holds, why));
+        let nested = self.solver.replace_unjudged(None);
         self.take_back(mark, false);
         let member_report = member_fault
             .into_inner()
@@ -1851,7 +1853,9 @@ impl<'a> Typer<'a> {
                 unvalued,
                 member_report,
             });
-        (held, failure)
+        // A nested answer matters only if the public condition remains untold.
+        let nested = nested.filter(|why| held.is_none() && why.member_report.is_some());
+        (held, failure.or(nested))
     }
 
     /// GEN-5j: true when the public requirement, which does not hold,

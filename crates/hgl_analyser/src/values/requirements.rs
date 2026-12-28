@@ -2045,9 +2045,6 @@ impl<'a> Typer<'a> {
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return;
         };
-        if unmet_reported(self.results.diagnostics, at) {
-            return;
-        }
         // GEN-16: a cycle found under the test of this `requires` is
         // its rejection, already reported where the test began.
         if self.solver.cycles() > cycles_before {
@@ -2072,9 +2069,11 @@ impl<'a> Typer<'a> {
             },
             Some(true) => return,
         };
-        self.results
-            .diagnostics
-            .emit(line_reports::with_making_calls(report, &[path()]));
+        // GEN-7p: the same root can make distinct failing applications.
+        let report = line_reports::with_making_calls(report, &[path()]);
+        if !self.results.diagnostics.as_slice().contains(&report) {
+            self.results.diagnostics.emit(report);
+        }
     }
 
     /// Whether the `requires` of `callee` holds with `generics` for its

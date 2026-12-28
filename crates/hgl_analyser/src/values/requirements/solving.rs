@@ -294,11 +294,15 @@ impl<'a> Typer<'a> {
             result.as_ref(),
             node,
         );
-        if let Some(why) = self.solver.replace_unjudged(earlier) {
+        if let Some(why) = self.solver.replace_unjudged(earlier.clone()) {
             if why.unvalued == Some(Unvalued::FailedOption) {
                 unvalued.set(why.unvalued);
             }
-            self.solver.note_unjudged(why);
+            if why.member_report.is_some()
+                || earlier.is_none_or(|previous| previous.member_report.is_none())
+            {
+                self.solver.note_unjudged(why);
+            }
         }
         held
     }
