@@ -45,10 +45,10 @@ use crate::types::{
 use crate::{codes, error};
 
 /// Public input evidence known before candidate matching (GEN-2, TYPE-5).
-#[derive(Default)]
 struct OperatorContext<'a> {
     generics: Option<&'a [Option<Argument>]>,
     brace_schemas: &'a [Option<Type>],
+    probing_callback: bool,
     /// One for each of the operator's parameters ([`lambda_kinds`]).
     lambda_kinds: &'a [LambdaKind],
 }
@@ -603,6 +603,7 @@ impl<'a> Typer<'a> {
     fn callback_context(
         &mut self,
         request: &PublicRequest<'_, 'a>,
+        brace_schemas: &[Option<Type>],
     ) -> (Option<Vec<Option<Argument>>>, Vec<Location>) {
         let public = request.call.public;
         let mut literal_only = Vec::new();
@@ -636,8 +637,9 @@ impl<'a> Typer<'a> {
                 request.operands.iter().cloned(),
                 OperatorContext {
                     generics: Some(&inferred),
+                    brace_schemas,
+                    probing_callback: true,
                     lambda_kinds: &request.lambda_kinds,
-                    ..Default::default()
                 },
                 request.pack.as_ref(),
                 request.call.replay,
@@ -680,9 +682,9 @@ impl<'a> Typer<'a> {
                                     public,
                                     &probe,
                                     &non_literal_refs,
-                                    &by_literal,
-                                    index,
-                                    decided,
+                                    (&request.found, &by_literal),
+                                    brace_schemas,
+                                    (index, decided),
                                 )
                     }
                     (Some(Argument::Type(ty)), _) => !whole(ty),
@@ -698,35 +700,18 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2b, FN-17: the peer must type every masked argument that
-    /// supplies this generic. Keep the other bindings from the probe
-    /// so a literal-only U in tuple<T, U> cannot decide T too.
+    /// supplies this generic. Leave unfixed sibling type parameters open so
+    /// a provisional U in tuple<T, U> cannot veto the peer's T.
     fn types_callback_literals(
         &mut self,
         public: &Signature,
         probe: &[Given],
         masked: &[Option<&Type>],
-        by_literal: &[Option<Argument>],
-        index: usize,
-        decided: &Argument,
+        (fixed, by_literal): (&[Option<Argument>], &[Option<Argument>]),
+        brace_schemas: &[Option<Type>],
+        (index, decided): (usize, &Argument),
     ) -> bool {
-        // GEN-2b, FN-17: as in read_operator_arguments, an unbound
-        // sibling type gives no context until a candidate supplies it.
         let unknown = Argument::Type(Type::Unknown);
-        let bindings: Vec<_> = public
-            .generics
-            .iter()
-            .zip(by_literal)
-            .enumerate()
-            .filter_map(|(i, (generic, value))| {
-                let value = match value {
-                    _ if i == index => decided,
-                    Some(value) => value,
-                    None if matches!(generic.kind, GenericKind::Type) => &unknown,
-                    None => return None,
-                };
-                Some((generic.at, value))
-            })
-            .collect();
         let mut matched = false;
         for argument in probe {
             let Some(slot) = argument.key.public_parameter(public) else {
@@ -742,6 +727,29 @@ impl<'a> Typer<'a> {
                 continue;
             }
             matched = true;
+            // TYPE-5: retain the public schema for this operand, including
+            // sibling bindings inferred from other operands.
+            found.fill(None);
+            if let Some(Some(schema)) = brace_schemas.get(slot) {
+                super::unification::infer(pattern, schema, &public.generics, &mut found);
+            }
+            let bindings: Vec<_> = public
+                .generics
+                .iter()
+                .enumerate()
+                .filter_map(|(i, generic)| {
+                    let value = if i == index {
+                        decided
+                    } else if let Some(known) = fixed[i].as_ref().or(found[i].as_ref()) {
+                        known
+                    } else if matches!(generic.kind, GenericKind::Type) {
+                        &unknown
+                    } else {
+                        by_literal[i].as_ref()?
+                    };
+                    Some((generic.at, value))
+                })
+                .collect();
             let expected = substitute_within(pattern, &bindings);
             if !types_literals(&expected, argument.ty(), mask) {
                 return false;
@@ -763,19 +771,21 @@ impl<'a> Typer<'a> {
     /// the operator's public signature says of them.
     fn read_operator_operands(&mut self, request: &mut PublicRequest<'_, 'a>) -> Vec<Given> {
         let public = request.call.public;
-        let (context, literal_only) = self.callback_context(request);
-        let written = std::mem::take(&mut request.operands);
-        let operands: Vec<_> = written
+        let operands: Vec<_> = request
+            .operands
             .iter()
             .map(|(key, node, ready)| (key, node.view(), ready.as_ref()))
             .collect();
         let brace_schemas = self.operator_brace_schemas(public, &request.found, &operands);
+        let (context, literal_only) = self.callback_context(request, &brace_schemas);
+        let written = std::mem::take(&mut request.operands);
         let mut given = self.read_operator_arguments(
             request.signature,
             written,
             OperatorContext {
                 generics: context.as_deref(),
                 brace_schemas: &brace_schemas,
+                probing_callback: false,
                 lambda_kinds: &request.lambda_kinds,
             },
             request.pack.as_ref(),
@@ -1666,6 +1676,7 @@ impl<'a> Typer<'a> {
         OperatorContext {
             generics: context,
             brace_schemas,
+            probing_callback,
             lambda_kinds,
         }: OperatorContext,
         pack: Option<&hir::TypePackArgument>,
@@ -2007,7 +2018,13 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
-                    self.give_in(key, node.clone(), Some(schema))
+                    let mut given = self.give_in(key, node.clone(), Some(schema));
+                    if probing_callback {
+                        // TYPE-5, FN-17: a schema makes the shorthand readable.
+                        // It does not make neighboring literals explicit evidence.
+                        given.explicit = None;
+                    }
+                    given
                 } else if dependent_positions.contains(&position)
                     && self.deferred_pack_function(&node)
                 {
