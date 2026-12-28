@@ -211,10 +211,7 @@ fn selected_plain(items: set<i64>, selected: bool) -> bool =>
 # A held price is sampled, and a set that a node in the same arm makes is
 # that node's publication, with a capture and without one.
 fn single(x: i64) -> set<i64> {
-    when {
-        let members: set<i64> = {x}
-        return members
-    }
+    when { return {x,} }
 }
 
 fn mixed(held: i64, made: set<i64>) -> bool {
