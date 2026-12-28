@@ -802,9 +802,11 @@ fn a_forwarded_set_uses_the_callers_element_type_equality() {
             "\
 const fn take<const M: set<tuple<i64, str>>>() -> bool => true
 const fn relay<T, const N: set<tuple<T, str>>>() -> bool requires T == i64 => take<N>()
+const fn bad<T, const N: set<tuple<T, str>>>() -> bool => take<N>()
+const fn wrong<T, const N: set<tuple<T, bool>>>() -> bool requires T == i64 => take<N>()
 "
         ),
-        [] as [&str; 0]
+        ["3:64 type/type.mismatch", "4:85 type/type.mismatch"]
     );
     assert_eq!(
         findings(
