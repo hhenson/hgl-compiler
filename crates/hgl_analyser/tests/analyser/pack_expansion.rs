@@ -1567,6 +1567,31 @@ fn a_body_proves_what_stands_behind_a_spread_of_exact_width() {
     assert_eq!(codes_by_line(&body(" requires T == str")), NONE);
 }
 
+/// GEN-7c, condition 5, GEN-10d: a spread of an exact width that ends where the
+/// struct's own pack begins, or begins where it ends, leaves the pack known.
+#[test]
+fn a_body_proves_the_pack_beside_a_spread_of_exact_width() {
+    for (parameters, given) in [
+        ("A, B, ...Ps", "...Us, T"),
+        ("...Ps, A, B", "T, ...Us"),
+        ("A, ...Ps, B", "...Vs, T, ...Vs"),
+    ] {
+        let declared = format!(
+            "struct S<{parameters}> requires each P in types(Ps) {{ P == str }} {{ v: tuple<A, B> }}\n"
+        );
+        let body = |requires: &str| {
+            let packs = "...Us{2}, ...Vs{1}";
+            format!("{declared}const fn f<T, {packs}>(x: S<{given}>) -> i64{requires} => 1\n")
+        };
+        assert_eq!(
+            codes_by_line(&body("")),
+            ["3 constraint/requires.unmet"],
+            "{given}"
+        );
+        assert_eq!(codes_by_line(&body(" requires T == str")), NONE, "{given}");
+    }
+}
+
 /// GEN-3, GEN-10d: a pack spread over a fixed parameter and the struct's own
 /// pack says what each takes only once its length is known.
 #[test]

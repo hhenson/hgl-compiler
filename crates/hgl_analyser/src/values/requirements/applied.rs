@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use hgl_diagnostics::Location;
 
 use crate::hir::TypePackArgument;
-use crate::key_types::struct_packs;
+use crate::key_types::type_pack_argument;
 use crate::pack_types::type_pack_bounds;
 use crate::program::Program;
 use crate::types::{Argument, Detail, GenericKind, GenericParameter, StructType, Type};
@@ -37,19 +37,20 @@ pub(super) fn applied_packs(
     arguments: &[Argument],
 ) -> Option<Vec<TypePackArgument>> {
     let read = packed_struct(program, callee)?;
-    Settled::of(program, read, arguments).packed?;
-    let mut packs = struct_packs(read, arguments);
-    let pack = packs.first_mut()?;
+    let packed = Settled::of(program, read, arguments).packed?;
+    let mut parameters = read.generics.iter().enumerate();
+    let (slot, minimum, maximum) = parameters.find_map(|(slot, generic)| match generic.kind {
+        GenericKind::Pack { minimum, maximum } => Some((slot, minimum, maximum)),
+        _ => None,
+    })?;
+    let mut pack = type_pack_argument(slot, packed)?;
     if pack.types == [Type::Unknown] {
         return None;
     }
-    let GenericKind::Pack { minimum, maximum } = read.generics[pack.parameter].kind else {
-        return None;
-    };
     pack.mark_sources(|ty| spread_source(program, ty));
     let held = pack.types.len() as u64;
     let counted = held >= minimum && maximum.is_none_or(|maximum| held <= maximum);
-    (counted || pack.forwarded_from.is_some()).then_some(packs)
+    (counted || pack.forwarded_from.is_some()).then(|| vec![pack])
 }
 
 /// The type pack that `ty`, one of a struct's arguments, spreads, held as the
@@ -79,9 +80,10 @@ struct Settled<'g> {
     /// The argument each parameter takes. `None` for a pack, and for one that a
     /// spread fills or may fill.
     fixed: Vec<Option<&'g Argument>>,
-    /// The arguments the struct's pack takes. `None` where a spread fills
-    /// another parameter as well, and for two packs, which divide the
-    /// arguments between them no one way.
+    /// The arguments the struct's pack takes: those between what the parameters
+    /// on its two sides take. `None` where a spread may fill the pack and
+    /// another parameter, and for two packs, which divide the arguments
+    /// between them no one way.
     packed: Option<&'g [Argument]>,
 }
 
@@ -96,25 +98,28 @@ impl<'g> Settled<'g> {
         let mut fixed = vec![None; count];
         let before = fill(program, &front, arguments.iter(), &mut fixed);
         let after = fill(program, &back, arguments.iter().rev(), &mut fixed);
-        let until = arguments.len().checked_sub(back.len());
-        let packed = until
-            .filter(|_| before && after && first == last)
-            .and_then(|until| arguments.get(first..until));
+        let packed = match (before, after) {
+            (Some(before), Some(after)) if first == last => {
+                arguments.get(before..arguments.len().saturating_sub(after))
+            }
+            _ => None,
+        };
         Self { fixed, packed }
     }
 }
 
 /// Gives the parameters `slots` of `fixed`, in their order, the `arguments` in
 /// theirs, as far as the widths of the packs spread among those are exact.
-/// Whether each of `slots` took one argument.
+/// How many arguments they take, a spread as one, where the last of them ends
+/// with the last of `slots`. `None` where it does not, or that is not told.
 fn fill<'g>(
     program: &Program,
     slots: &[usize],
     arguments: impl Iterator<Item = &'g Argument>,
     fixed: &mut [Option<&'g Argument>],
-) -> bool {
+) -> Option<usize> {
     let mut at = 0usize;
-    let mut one_each = true;
+    let mut taken = 0usize;
     for argument in arguments {
         let Some(&slot) = slots.get(at) else {
             break;
@@ -128,13 +133,13 @@ fn fill<'g>(
                 Some((least, Some(most))) if least == most => {
                     usize::try_from(least).unwrap_or(usize::MAX)
                 }
-                _ => return false,
+                _ => return None,
             },
         };
-        one_each &= width == 1;
+        taken += 1;
         at = at.saturating_add(width);
     }
-    one_each && at == slots.len()
+    (at == slots.len()).then_some(taken)
 }
 
 /// GEN-10d: for each parameter of the struct `callee`, whether what
