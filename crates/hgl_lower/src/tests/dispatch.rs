@@ -132,7 +132,7 @@ test before_a_value {
 fn an_abstract_selector_switches_by_number() {
     with_lowered(RUNS, |lowered| {
         let module = unit(lowered.program);
-        let [call] = calls(lowered, graph(lowered, "any_kind"))
+        let [call]: [Call; 1] = calls(lowered, graph(lowered, "any_kind"))
             .try_into()
             .expect("one call");
         let dispatched = call.dispatch.as_deref().expect("a dispatch call");
@@ -164,7 +164,7 @@ fn an_abstract_selector_switches_by_number() {
 fn a_concrete_selector_is_a_plain_call() {
     with_lowered(RUNS, |lowered| {
         let program = (unit(lowered.program), Some(1));
-        let [call] = calls(lowered, graph(lowered, "a_share"))
+        let [call]: [Call; 1] = calls(lowered, graph(lowered, "a_share"))
             .try_into()
             .expect("one call");
         let dispatched = call.dispatch.as_deref().expect("a dispatch call");
