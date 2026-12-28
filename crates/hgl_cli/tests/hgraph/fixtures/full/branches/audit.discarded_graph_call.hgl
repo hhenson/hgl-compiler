@@ -1,0 +1,54 @@
+module audit.discarded_graph_call
+
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+
+fn stopped(x: i64, const early: bool) -> i64 {
+    charge(if early { return 0 } else { x })
+    return x
+}
+
+fn divided(x: i64, const n: i64, const k: i64) -> i64 {
+    charge(x + n // k)
+    return x
+}
+
+# ERR-10, CTRL-5: the return in the argument exits the composing graph.
+test discarded_call_can_return_from_the_graph {
+    assert eval stopped(x: [8], early: true) == [0]
+    assert eval stopped(x: [8], early: false) == [8]
+}
+
+# ERR-10, FN-3: the unread connection still needs its wiring-time argument.
+test discarded_call_can_fail_in_wiring {
+    assert eval divided(x: [8], n: 6, k: 2) == [8]
+    assert raises("numeric.division_by_zero") { eval divided(x: [8], n: 6, k: 0) }
+}
+
+fn recorded_charge(x: i64) -> i64 {
+    inject global_state
+    when {
+        put(global_state, "amount", x)
+        return x + 1
+    }
+}
+
+fn read_charge(tick: i64) -> i64 {
+    inject global_state
+    when modified(tick) { return get<i64>(global_state, "amount") }
+}
+
+fn null_sink(value: i64) { when modified(value) { } }
+
+fn invoice(x: i64, tick: i64) -> i64 {
+    inject global_state
+    put(global_state, "amount", 0)
+    null_sink(recorded_charge(x))
+    return read_charge(tick)
+}
+
+# ERR-10, FN-3: the second tick observes the charge kept by the sink.
+test null_sink_keeps_charge_live {
+    assert eval invoice(x: [8, _], tick: [_, 1]) == [_, 8]
+}
+
+# eval-run: compiler, 3 tests: Lowering preserves an argument return, a wiring-time failure and the retained sink input (#3017).

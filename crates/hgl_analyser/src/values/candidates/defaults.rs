@@ -511,7 +511,7 @@ impl Typer<'_> {
     /// as it is written, for a constant no longer names what a known left
     /// operand skips: that side reads none, and one that `&&` or `||` may
     /// skip in an instance reads there.
-    fn read_by_value(
+    pub(in crate::values) fn read_by_value(
         &self,
         part: &SourceUse,
         given: &[(Location, &Argument)],

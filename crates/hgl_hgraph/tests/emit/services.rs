@@ -720,7 +720,7 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
             "{.names = {\"socket\", \"wire\", \"\"}, .max_pending = ",
             ".max_status_pending = ",
             "::linked_hgl(wiring_, \"market::heard\", \"market::wire\", channel_",
-            ".wake)",
+            ".wake, [] {",
         ],
     );
 }

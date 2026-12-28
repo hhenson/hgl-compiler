@@ -145,7 +145,9 @@ impl Value {
 
     /// ERR-12, CTRL-10. Test declared bindings before refinement. An
     /// untyped compound operand can give null or exit the enclosing body.
-    pub(crate) fn tested_as(&self, nullable: impl Fn(LocalId) -> bool) -> Tested {
+    /// TYPE-14. An omission marker leaves the held value's own nullability
+    /// to decide the test.
+    pub(crate) fn tested_as<'a>(&self, declared: impl Fn(LocalId) -> &'a Type) -> Tested {
         if self.null_only
             || (self.ty == Type::Unknown
                 && matches!(
@@ -155,7 +157,7 @@ impl Value {
         {
             Tested::Null
         } else if let Some(id) = self.local()
-            && nullable(id)
+            && matches!(declared(id).omission_removed(), Type::Nullable(_))
         {
             Tested::Binding(id)
         } else if matches!(self.ty, Type::Nullable(_)) {
@@ -437,8 +439,7 @@ impl Values<'_> {
                         return None;
                     };
                     let tested = part(tested);
-                    let test =
-                        tested.tested_as(|id| matches!(self.locals[id].ty, Type::Nullable(_)));
+                    let test = tested.tested_as(|id| &self.locals[id].ty);
                     K::TestNull(tested, equal, test)
                 }
                 _ => return None,
