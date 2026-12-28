@@ -1,6 +1,7 @@
 module sheet.services
 
-export feed fee() -> i64
+export feed
+fee() -> i64
 export subscribe price(symbol: str) -> i64
 export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>
 channel wire(command: str) -> i64

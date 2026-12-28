@@ -1472,6 +1472,28 @@ fn an_enums_numbers_are_integers_no_two_alike() {
 
 // ---- Integer literals ----
 
+/// LEX-7: neither endpoint of a cardinality can use the magnitude of
+/// the signed minimum.
+#[test]
+fn pack_cardinalities_use_the_i64_literal_range() {
+    let checked = module(concat!(
+        "fn exact(xs: ...i64{9223372036854775808}) -> i64 => 1\n",
+        "fn bounded(xs: ...i64{0:9223372036854775808}) -> i64 => 1\n",
+        "fn generic<...Ts{9223372036854775808:*}>() -> i64 => 1\n",
+        "fn within(xs: ...i64{9223372036854775807}) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:21 parse/number.integer_range LEX-7",
+            "m.hgl:3:25 parse/number.integer_range LEX-7",
+            "m.hgl:4:18 parse/number.integer_range LEX-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// LEX-7: each of many least integers in one list is under its own minus,
 /// and those that are not reject in source order.
 #[test]

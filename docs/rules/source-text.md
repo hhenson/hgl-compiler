@@ -31,6 +31,7 @@ parser: done
 parser: done
 
 - A line break is ignored in a list, in an incomplete statement, and before a token that cannot begin one; two or more always separate
+- An inject name and a constraint call’s result arrow can continue across one line break.
 - A body's opening brace may follow its incomplete header across one line break. A brace after a complete statement begins a separate statement.
 - A statement beginning with `switch` and an `assert raises(...)` both take their opening brace on the header's line or the next.
 
@@ -48,7 +49,7 @@ lexer: done
 
 analyser: done
 
-- 2^63 is an integer only directly under a minus; an enum's numbers are held as `i64`, the least included
+- 2^63 is an integer only directly under a minus. Pack cardinality bounds use the positive i64 range, including zero. Enum numbers admit the signed minimum.
 
 ## LEX-8
 
@@ -156,7 +157,7 @@ parser: done
 
 lexer: done
 
-- A malformed numeric, duration or temporal run is one rejected token
+- A malformed numeric, duration or temporal run is one rejected token. Two digits after a sign attached to a date-time begin an offset. Separate duration arithmetic with whitespace.
 
 ## LEX-19
 
