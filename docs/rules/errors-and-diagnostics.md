@@ -199,6 +199,8 @@ hgraph: partial
   A selector in the enclosing graph starts a fresh part on the next input
   tick unless restart is disabled. Two distinct live switch branches share
   one compiled graph so consecutive input ticks can each start a fresh part.
+  An ordinary argument's value ticks can restart the part when the child
+  only forwards its designation to a `ref` parameter (`fixtures::captures`).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The
