@@ -128,11 +128,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "EXPR-7: field types read from an atomic struct (#3865)",
     ),
     (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.configured_values",
-        "EXPR-6, EXPR-20: configured Boolean links give no guard facts (#3886)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.options",
         "TYPE-6: dispatch through cross-module recursive fields (#3865)",

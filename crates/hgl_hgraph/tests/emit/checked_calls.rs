@@ -251,10 +251,10 @@ const fn given() -> i64 => apply(first)
     )]));
 }
 
-/// EXPR-6, ERR-12, hgl-compiler#2669: the null test on the left of a
+/// EXPR-20, ERR-12, hgl-compiler#2669: the null test on the left of a
 /// configured link does not have a call of connections on its right read the
 /// optional unchecked, though the narrowed operand would select one. The
-/// link is one of two values, which the target does not write yet.
+/// link of two values is the call of its candidate, and is written.
 #[test]
 fn a_configured_link_reads_no_unchecked_optional() {
     for link in [
@@ -272,13 +272,58 @@ fn a_configured_link_reads_no_unchecked_optional() {
              test absent {{ let r = eval linked(x: null) }}\n"
         );
         let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        let blocked = emitted.blocked("absent");
-        assert_eq!(
-            blocked.as_deref(),
-            Some("m.hgl:7:37 the hgraph target does not write this expression yet"),
-            "{link}"
-        );
+        assert_eq!(emitted.blocked("absent"), None, "{link}");
     }
+}
+
+/// EXPR-6, EXPR-20, CTRL-16 (#4095): a configured link in value code is
+/// written as the call of its candidate, with a block for an operand. The
+/// case of `is_tests.configured_proofs` of the full tier.
+#[test]
+fn a_configured_link_of_values_is_written() {
+    let source = r#"module m
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs
+const fn both<T>(x: str?, args: ...Point) -> i64 {
+    let check = x != null &&{strict: true} {
+        let y = x
+        for name in POINT {
+            if type(y) == type("") { if T is Point { let s: set<i64>? = null } }
+        }
+        true
+    }
+    return 0
+}
+test scalar_proofs {
+    assert both<i64>("text") == 0
+    assert both<i64>(null) == 0
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.blocked("scalar_proofs"), None);
+    module(emitted);
+}
+
+/// GEN-8, GEN-17, CTRL-16 (#4095): each pass over a pack gives its key as a
+/// generic value argument, and the instance it asks for is written. The case
+/// of `is_tests.conditions` of the full tier.
+#[test]
+fn a_pack_key_given_as_a_generic_argument_is_written() {
+    let source = r#"module m
+const fn pass_number<const Key: i64>() -> i64 => Key
+const fn pack_keys<...Ps>() -> i64 {
+    var n: i64 = 0
+    for k in arg_keys(Ps) { n = n * 10 + pass_number<k>() + 1 }
+    return n
+}
+test loop_passes {
+    assert pack_keys<i64, str>() == 12
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.blocked("loop_passes"), None);
+    module(emitted);
 }
 
 /// FN-14, TIME-9 (#3078): a value lambda of a hook that asks about a child of

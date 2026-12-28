@@ -6,7 +6,8 @@ struct Point { x: i64 }
 const POINT: Point = Point(x: 1)
 
 impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs
-# EXPR-6: the left operand must hold to reach the right of &&.
+# EXPR-20: a configured link evaluates both operands, so its left one proves
+# nothing in its right one: `y` is a `str?`, and the arm is skipped.
 const fn both<T>(x: str?, args: ...Point) -> i64 {
     let check = x != null &&{strict: true} {
         let y = x
@@ -19,8 +20,23 @@ const fn both<T>(x: str?, args: ...Point) -> i64 {
 }
 
 instantiate both<i64>
-# expect-error(type, "key.unstable")
 instantiate both<Round>
+
+# EXPR-6, ERR-12: a plain link guards its right operand, where `y` is a `str`.
+const fn guarded<T>(x: str?, args: ...Point) -> i64 {
+    let check = x != null && {
+        let y = x
+        for name in POINT {
+            if type(y) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+        true
+    }
+    return 0
+}
+
+instantiate guarded<i64>
+# expect-error(type, "key.unstable")
+instantiate guarded<Round>
 
 const fn absent<T>(x: str?, args: ...Point) -> i64 {
     let check = x == null &&{strict: true} {
@@ -34,7 +50,7 @@ const fn absent<T>(x: str?, args: ...Point) -> i64 {
 
 instantiate absent<Round>
 
-# EXPR-6, EXPR-20: a temporal input makes this configured link eager.
+# EXPR-6, EXPR-20: the link of a temporal input proves nothing either.
 fn eager<T, ...Ts>(x: str?, args: ...Ts) -> bool {
     return x != null &&{strict: true} {
         for k in arg_keys(Ts) {
@@ -46,7 +62,7 @@ fn eager<T, ...Ts>(x: str?, args: ...Ts) -> bool {
 
 instantiate eager<Round, i64>
 
-# ERR-12: a graph's two ordinary operands retain scalar flow.
+# EXPR-20: nor does a graph's link of two ordinary operands.
 fn scalar<T, ...Ts>(const x: str?, args: ...Ts) -> bool {
     return x != null &&{strict: true} {
         for k in arg_keys(Ts) {
@@ -56,11 +72,13 @@ fn scalar<T, ...Ts>(const x: str?, args: ...Ts) -> bool {
     }
 }
 
-# expect-error(type, "key.unstable")
 instantiate scalar<Round, i64>
 
-# ERR-12, CTRL-16: the skipped arms retain the generic set check.
+# EXPR-20, CTRL-16: both operands are evaluated, and the skipped arms write
+# no set of an unstable key.
 test scalar_proofs {
     assert both<i64>("text") == 0
+    assert both<i64>(null) == 0
+    assert both<Round>("text") == 0
     assert absent<Round>(null) == 0
 }

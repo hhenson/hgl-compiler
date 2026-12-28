@@ -356,12 +356,12 @@ hgl-rust: partial
 analyser: partial
 
 - Boolean forms take bools. Composition selects `and_`, `or_` or `not_`, and an unparenthesized chain of three or more operands selects `all_` or `any_` over the whole chain.
-- Configured links still need eager operand checking in value code (EXPR-6, EXPR-20, #3886).
+- A configured link is the call of its candidate in value code too, and guards nothing (EXPR-6, EXPR-20).
 
 hgraph: partial
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
-- Eager value-code emission for configured links remains pending (#3886).
+- A configured link in value code is written as a call, which evaluates both operands (EXPR-20).
 
 hgl-rust: partial
 
