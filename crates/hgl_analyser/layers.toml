@@ -248,8 +248,10 @@ results_writers = 1
 "const_inputs" = 14
 "obligations" = 14
 # 15 Whole-program checks
+"call_inputs" = 15
 "cycles" = 15
 "values/dispatch" = 15
+"values/dispatch/rounds" = 15
 "channel_sites" = 15
 "pools" = 15
 "service_instances" = 15
@@ -257,7 +259,6 @@ results_writers = 1
 # 16 Output
 "open_calls" = 16
 "monomorphise" = 16
-"call_inputs" = 16
 "layout_applications" = 16
 "pack_slots" = 16
 "typed_dump" = 16

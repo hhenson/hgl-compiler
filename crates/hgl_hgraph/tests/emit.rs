@@ -841,6 +841,23 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
     assert!(!unit.contains("reaches_a_division"), "{unit}");
 }
 
+/// EXPR-18 and TYPE-9: a guarded compound update reads the atomic
+/// payload and publishes the operator result through the whole output.
+#[test]
+fn a_compound_update_publishes_a_whole_atomic_output() {
+    let unit = module(concat!(
+        "module m\n",
+        "struct Meter { total: f64 }\n",
+        "impl const fn add_(lhs: Meter, rhs: Meter) -> Meter => Meter(total: lhs.total + rhs.total)\n",
+        "export fn metered(x: atomic<Meter>) -> atomic<Meter> {\n",
+        "    inject out\n",
+        "    when { if valid(out) { out += x } else { out = x } }\n",
+        "}\n",
+    ));
+    assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
+    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
+}
+
 /// TYPE-9: a whole atomic struct can carry supported set, map and growing
 /// list fields to lifted helpers. The unsupported shape is reported at
 /// the declaration and the trace that uses it.
@@ -4647,13 +4664,16 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, one with an atomic position or a
+/// whose delta the held value cannot take, one with a
 /// `timezone?` or `zoned_time?` position, a connection of a tuple given where
 /// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
-/// or null (TIME-7, ERR-7).
+/// or null (TIME-7, ERR-7). In `wrapped`, the atomic position makes the
+/// tuple non-ordinary. Its `?` marks omission, so the input has a tuple
+/// schema (TYPE-9, TYPE-14). The comparison still requires a nullable
+/// schema and is reported at `x != null` (OPS-2).
 #[test]
 fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     let emitted = emit_with(
@@ -4716,7 +4736,7 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
-            "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
+            "m.hgl:9:54 the hgraph target does not write this connection yet",
         ]
     );
 }
@@ -5577,8 +5597,8 @@ fn a_propagation_after_a_constant_read_is_written() {
     assert_propagation(&emitted);
 }
 
-/// EXPR-3, EXPR-13: a compound assignment reads its place first, and a
-/// read of a list's element may fail before the value is evaluated (EXPR-7).
+/// EXPR-18: the right operand can propagate a failure before the
+/// compound assignment looks up the list element.
 #[test]
 fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
     let emitted = emit(&[(
@@ -5596,8 +5616,8 @@ fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
     assert_propagation(&emitted);
 }
 
-/// EXPR-2: a `var` argument's place is read first, and an element's
-/// lookup is checked before a later argument reads a result.
+/// FN-15: a later argument can propagate a failure before the call
+/// looks up the element designated by the `var` argument.
 #[test]
 fn a_propagation_after_a_var_place_is_written() {
     let emitted = emit(&[(
@@ -6076,8 +6096,8 @@ fn temporal_structs_and_nullables_are_written() {
 
 /// Report temporal shapes still beyond the target: a struct whose field
 /// has no form of its own (a set of sets), a struct with an
-/// unsupported generic value argument kind (`str`), and a tuple with an
-/// atomic position.
+/// unsupported generic value argument kind (`str`). A standalone tuple
+/// with an atomic struct position has a schema (TYPE-9, FN-12).
 #[test]
 fn temporal_structs_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -6109,7 +6129,6 @@ fn temporal_structs_not_written_yet_are_reported() {
         [
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
-            "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
         ]
     );
 }
