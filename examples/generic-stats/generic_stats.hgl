@@ -6,11 +6,18 @@ abstract struct Reading { unit: str }
 abstract struct Measurement : Reading { value: f64 }
 struct Temperature : Measurement {}
 struct Count : Reading { value: i64 }
+struct Scaled : Reading {
+    factor: f64
+    source_reading: atomic<Reading?> = null
+}
 
 dispatch magnitude(sample: atomic<Reading>) -> f64
 # GEN-39c. A candidate for a parent covers Temperature too.
 impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
 impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
+# GEN-39g. Each call strips off one scale factor.
+impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
+    sample.factor * magnitude(not_null(sample.source_reading))
 
 /** An amount of money in one currency, in minor units. */
 export struct Money {
@@ -420,4 +427,19 @@ fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample
 
 test publishes_the_named_field {
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
+}
+
+/** Whether the chosen field of an amount changed. */
+const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
+    for name, value in before {
+        if name == Key { return value != getattr_(after, name) }
+    }
+    return false
+}
+
+test audits_only_the_chosen_amount_field {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert amount_field_changed<"minor">(before, after)
+    assert !amount_field_changed<"currency">(before, after)
 }

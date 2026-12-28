@@ -789,6 +789,15 @@ const fn parent<const V: Base>() -> i64 => V.id
 instantiate parent<F>
 ";
     assert!(findings(shared).is_empty());
+    // FN-4, GEN-8: only the accepting role survives each request.
+    // The other role's deferred struct mismatch stays in its trial.
+    let paired = module(&format!(
+        "{shared}const fn choose<const V: S>(x: i64) -> i64 => x
+fn choose<const V: Other>(x: i64) -> i64 => x
+instantiate choose<F>, choose<G>
+"
+    ));
+    assert!(paired.findings.is_empty(), "{}", paired.report);
     assert_eq!(
         findings(&format!("{shared}instantiate take<G>\n")),
         ["10:18 type/type.mismatch"]

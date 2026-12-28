@@ -4,15 +4,15 @@
 //! ([`super`]).
 
 use super::unification::{
-    bare_parameter, expanded_pack, infer, infer_callback_parts, tuple_pack_cardinality, type_pack,
-    value_position,
+    bare_parameter, expanded_pack, infer, infer_callback_parts, infer_whole_packs,
+    tuple_pack_cardinality, type_pack, value_position,
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
     settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
-use crate::body::terms::{CollectionMode, Predicate, Term};
+use crate::body::terms::{Aggregate, CollectionMode, Predicate, Term};
 use crate::substitution::Specialization;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -36,7 +36,7 @@ use super::quantifiers;
 use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
-    open_callback_inputs, open_pack, packed_value_pattern, partial_packs, reopen, waiting_for_part,
+    open_callback_places, open_pack, packed_value_pattern, partial_packs, reopen, waiting_for_part,
     without_later_parts, without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
@@ -93,15 +93,13 @@ impl<'a> Typer<'a> {
         widenable_by_later: &[bool],
     ) -> Option<Expr> {
         let unknown = Argument::Type(Type::Unknown);
-        let map: Vec<_> = generics
-            .iter()
-            .zip(found.iter())
-            .map(|(generic, value)| (generic.at, value.as_ref().unwrap_or(&unknown)))
-            .collect();
-        let Type::Function(mut template) = substitute_within(pattern, &map) else {
+        // The widths only shape the template: what decides a pack is the
+        // type the function given turns out to have.
+        let known = self.callback_widths(node, pattern, generics, found);
+        let Type::Function(mut template) = self.callback_template(pattern, generics, &known) else {
             return None;
         };
-        open_callback_inputs(pattern, generics, found, &mut template);
+        open_callback_places(pattern, generics, &known, &mut template);
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
         let fn_node = node.ungrouped();
@@ -128,7 +126,7 @@ impl<'a> Typer<'a> {
                     },
                 );
         let actual = self.function_argument(node, &template);
-        infer(pattern, &actual.ty, generics, found);
+        infer_whole_packs(pattern, &actual.ty, generics, found);
         let reusable = can_reuse
             && self.results.diagnostics.len() == reported
             && matches!(actual.kind, hir::ExprKind::StaticCallable(_))
@@ -2947,7 +2945,10 @@ impl<'a> Typer<'a> {
                     && pack.reflected.is_none()
                     && Some(sites.len() as u64) == length
                 {
-                    super::arguments::capture_named_pack_keys(&mut pack, entries());
+                    super::arguments::capture_named_pack_keys(
+                        &mut pack,
+                        entries().map(Assigned::name_text),
+                    );
                 }
                 if input.pack == Some(Pack::Named)
                     && !callback_names
@@ -3455,9 +3456,18 @@ impl<'a> Typer<'a> {
             // Only a generic graph has an instance to replay it (GEN-7).
             || in_packs && {
                 let leaf = node.ungrouped();
+                // FN-17d: the settled pack also selects a generic function
+                // or an operator given by its name.
+                let callback = match &slot.ty {
+                    Type::Function(template) => {
+                        leaf.lambda()
+                            || template.named_pack.is_none()
+                                && (leaf.is_name() || leaf.reference())
+                    }
+                    _ => false,
+                };
                 takes_its_type(&leaf)
-                    || (contains_contextual_leaf(program, &leaf)
-                        || matches!(slot.ty, Type::Function(_)) && leaf.lambda())
+                    || (contains_contextual_leaf(program, &leaf) || callback)
                         && placing.supplies_context(program, pattern, slot.type_pack)
             }
     }
@@ -3731,7 +3741,8 @@ impl<'a> Typer<'a> {
         };
         // FN-17d: one set of bindings must satisfy every fixed input
         // and result. Only the open parts wait for the graph instance.
-        let equations = reference_equations(signature, template);
+        let read = super::fit::lifted_template(template, kind.role() == Some(Role::Value));
+        let equations = reference_equations(signature, &read);
         let mut found = bindings.explicit.fixed;
         let generics = &signature.generics;
         let conflict = !infer_callback_parts(&equations, generics, &mut found);
@@ -5260,7 +5271,6 @@ fn entry_count(length: usize) -> Option<Constant> {
 /// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose
 /// written entries are available from the source before HIR exists.
 pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Type) {
-    use crate::body::terms::Aggregate;
     let node = node.ungrouped();
     match (
         node.aggregate(),
