@@ -19,6 +19,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hglrt::detail {
@@ -169,6 +170,22 @@ constexpr const char* result_name = capture_result_name;
 /// member, including dictionary key removal and window history.
 struct CaptureResult {
     bool following = false;
+    // The part held a value as this started, which is still to be published.
+    bool starting = false;
+
+    /// CTRL-2, CTRL-13: a call that gives an argument straight back holds its
+    /// value at once in a graph that starts during the run, and hgraph binds it
+    /// with no tick. No node of the part publishes that value, so sample it.
+    /// Nothing has a value yet as the run itself starts (CRUN-1).
+    static void start(const hgraph::NodeView& node, hgraph::DateTime now) {
+        auto& state = *static_cast<CaptureResult*>(node.runtime_cache());
+        state = CaptureResult{};
+        const auto source = node.input(now).indexed_child_at(0);
+        if (source.schema()->kind == hgraph::TSTypeKind::TSB && source.indexed_child_at(0).valid()) {
+            state.starting = true;
+            node.graph().schedule_node(node.node_index(), now);
+        }
+    }
 
     static void publish_error(const hgraph::TSOutputView& output, const hgraph::TSInputView& source,
                               const hgraph::TSInputView& key, hgraph::DateTime now) {
@@ -184,6 +201,7 @@ struct CaptureResult {
 
     static void evaluate(const hgraph::NodeView& node, hgraph::DateTime now) {
         auto& state = *static_cast<CaptureResult*>(node.runtime_cache());
+        const bool starting = std::exchange(state.starting, false);
         const auto inputs = node.input(now);
         const auto key = inputs.indexed_child_at(1);
         const auto selector = key.bound_output().owner_node();
@@ -211,7 +229,10 @@ struct CaptureResult {
         }
         const auto value = source.indexed_child_at(0);
         const auto held = output.indexed_child_at(0);
-        if (value.valid() && value.modified()) {
+        if (value.valid() && !value.modified() && starting) {
+            keyed_detail::publish_map_entry(held, value);
+            state.following = true;
+        } else if (value.valid() && value.modified()) {
             if (value.schema()->kind == hgraph::TSTypeKind::TS ||
                 value.schema()->kind == hgraph::TSTypeKind::REF) {
                 hgraph::forward_delta(held, value);
@@ -509,6 +530,7 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
                                              {"branch", inputs[2].schema}, {"designation", inputs[3].schema}});
     }
     auto descriptor = cached_compute<CaptureResult>(result_name, schema, inputs[0].schema, active);
+    descriptor.callbacks.start = &CaptureResult::start;
     return hgraph::graph_wiring_detail::add_concrete_node(
         wiring, typeid(CaptureResult), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)),
         inputs, hgraph::Value{});

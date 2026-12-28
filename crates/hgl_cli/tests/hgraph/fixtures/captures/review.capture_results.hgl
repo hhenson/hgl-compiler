@@ -229,6 +229,28 @@ fn stopped_inside(on: bool, price: i64, limit: i64) -> i64 =>
 
 test a_stopped_graph_in_a_branch_keeps_its_last_value { assert eval stopped_inside([true], [7, _, 9, 10], [8, 7, _, _]) == [7] }
 
+# CTRL-2: an argument given straight back is there as the branch opens, whether
+# it ticks in that cycle or was held from before, also through another capture.
+fn passed_inside(on: bool, price: i64) -> i64 {
+    return if on {
+        let seen = capture(same, price)
+        seen.value
+    } else { 0 }
+}
+
+fn passed_inside_nested(on: bool, price: i64) -> i64 {
+    return if on {
+        let seen = capture(inner_same, price)
+        seen.value
+    } else { 0 }
+}
+
+test a_returned_argument_in_a_branch {
+    assert eval passed_inside([true], [7, _, 8]) == [7, _, 8]
+    assert eval passed_inside([false, true, _], [7, _, 8]) == [0, 7, 8]
+    assert eval passed_inside_nested([false, true, _], [7, _, 8]) == [0, 7, 8]
+}
+
 # CTRL-13: a temporal selection in the captured graph. A saved reader keeps the
 # bid, an ordinary one follows the branch, and a change of branch that gives the
 # same connection still ticks.
@@ -429,4 +451,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 28 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)
+# eval-run: compiler, 29 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)
